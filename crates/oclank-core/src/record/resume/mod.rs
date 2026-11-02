@@ -7,6 +7,7 @@
 //! the records alone, running resume again after a crash at any point
 //! settles nothing twice.
 
+mod authority;
 mod settle;
 
 use std::sync::Arc;
@@ -14,10 +15,9 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use super::{
-    ConfigSource, Cost, Effects, Layout, LedgerOverflow, MAX_LINE_BYTES, Omitted, OpenError,
-    Opened, PermissionMode, Policy, Purpose, ReconcileEntry, Record, RecordBody, Replay, Resumed,
-    SandboxState, Seq, SessionId, ToolIntent, TurnEnd, TurnFinished, Usage, WriteError, Writer,
-    open,
+    Cost, Effects, Layout, LedgerOverflow, MAX_LINE_BYTES, Omitted, OpenError, Opened, Purpose,
+    ReconcileEntry, Record, RecordBody, Replay, Resumed, RuleRef, SandboxState, Seq, SessionId,
+    ToolIntent, TurnEnd, TurnFinished, Usage, WriteError, Writer, open,
 };
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
@@ -59,6 +59,10 @@ pub struct ResumedSession {
     /// Whether full-auto was lowered to ask because the sandbox is
     /// unavailable, which the user has to be told.
     pub lowered_to_ask: bool,
+    /// Allow and ask rules left out of the policy because they now carry a
+    /// known credential, which the user has to be told; named by where they
+    /// were recorded, never by their text.
+    pub dropped_rules: Vec<RuleRef>,
 }
 
 /// Why a session could not be resumed.
@@ -73,6 +77,10 @@ pub enum ResumeError {
     /// The recorded spending passes the range of money.
     #[error(transparent)]
     Ledger(#[from] LedgerOverflow),
+    /// A deny rule or protected path now carries a known credential, so it
+    /// cannot be recorded again, and leaving it out would widen what may run.
+    #[error("a deny rule or protected path carries a known credential; resume refused")]
+    CredentialInDenial,
 }
 
 /// The open session and the records written so far, kept together so that
@@ -81,6 +89,7 @@ struct Session {
     writer: Writer,
     records: Vec<Record>,
     id: SessionId,
+    redactor: Arc<Redactor>,
 }
 
 impl Session {
@@ -108,7 +117,7 @@ pub fn resume(
         records,
         repaired,
         writer,
-    } = open(Arc::clone(effects), redactor, layout.clone())?;
+    } = open(Arc::clone(effects), Arc::clone(&redactor), layout.clone())?;
     let payloads = Payloads::new(effects.as_ref(), layout);
     let found = Replay::fold(&records, &payloads)?;
     let from_seq = records.last().map_or(Seq(0), |record| record.seq);
@@ -123,8 +132,9 @@ pub fn resume(
         writer,
         records,
         id,
+        redactor,
     };
-    let lowered_to_ask = reestablish_authority(&mut session, &found, invocation)?;
+    let authority = authority::reestablish(&mut session, &found, invocation)?;
     let reconcile = settle::operations(&mut session, &found.operations, inspector)?;
     finish_open_turn(&mut session, &found)?;
     session.append(RecordBody::Resumed(resumed_record(
@@ -136,7 +146,8 @@ pub fn resume(
         replay,
         reconcile,
         repaired,
-        lowered_to_ask,
+        lowered_to_ask: authority.lowered_to_ask,
+        dropped_rules: authority.dropped_rules,
     })
 }
 
@@ -186,36 +197,6 @@ fn bound<T: Serialize>(items: &mut Vec<T>) -> u64 {
     let omitted = (items.len() - fits) as u64;
     items.truncate(fits);
     omitted
-}
-
-/// Writes the policy this invocation runs under: the latest snapshot with a
-/// fresh probe and the current flag, so that no record restores an
-/// exemption. Returns whether full-auto had to be lowered.
-fn reestablish_authority(
-    session: &mut Session,
-    found: &Replay,
-    invocation: &Invocation,
-) -> Result<bool, WriteError> {
-    // Without a policy no turn ever started, so nothing ran under one.
-    let Some((_, latest)) = &found.policy else {
-        return Ok(false);
-    };
-    let lowered = latest.mode == PermissionMode::FullAuto
-        && !invocation.sandbox.available
-        && !invocation.no_sandbox;
-    session.append(RecordBody::Policy(Policy {
-        mode: if lowered {
-            PermissionMode::Ask
-        } else {
-            latest.mode
-        },
-        sandbox: invocation.sandbox.clone(),
-        no_sandbox_flag: invocation.no_sandbox,
-        source: ConfigSource::Resume,
-        from_answer: None,
-        ..latest.clone()
-    }))?;
-    Ok(lowered)
 }
 
 /// Ends the turn a crash cut, with the totals of every attempt it made. An

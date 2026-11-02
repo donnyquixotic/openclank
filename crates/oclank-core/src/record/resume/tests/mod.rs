@@ -8,6 +8,8 @@ use crate::record::sim::{Fault, SimFs};
 use crate::record::*;
 use crate::redact::Redactor;
 
+mod authority;
+mod sizes;
 mod sweeps;
 mod table;
 

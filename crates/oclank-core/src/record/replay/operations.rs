@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::super::{
     Answer, CompactionStarted, ContentHash, Decision, Op, Origin, Ownership, PermissionDecided,
     ProcessStarted, Reconciled, RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq,
-    SessionId, Spill, StoredBlock, ToolCall, ToolIntent, ToolOutcome, UndoIntent, UndoOutcome,
+    SessionId, StoredBlock, ToolCall, ToolIntent, ToolOutcome, UndoIntent, UndoOutcome,
 };
 
 /// The tools whose effects stay inside the worktree and the session's own
@@ -176,8 +176,6 @@ pub struct UncalledToolUse {
     pub index: u32,
     pub id: String,
     pub name: String,
-    /// What the call's `args_display` will show.
-    pub display: String,
 }
 
 /// Every operation in a session, keyed by its op.
@@ -295,26 +293,12 @@ impl Operations {
     /// Records the tool uses of a turn's output, before any of its calls.
     pub(super) fn tool_uses(&mut self, output: Seq, content: &[StoredBlock]) {
         for (index, block) in content.iter().enumerate() {
-            if let StoredBlock::ToolUse {
-                id,
-                name,
-                args,
-                display,
-                ..
-            } = block
-            {
-                let display = match (display, args) {
-                    (Some(display), _) => display.clone(),
-                    // A map with string keys always serializes.
-                    (None, Spill::Inline(args)) => serde_json::to_string(args).unwrap_or_default(),
-                    (None, Spill::Spilled(_)) => String::new(),
-                };
+            if let StoredBlock::ToolUse { id, name, .. } = block {
                 self.uncalled.push(UncalledToolUse {
                     output,
                     index: u32::try_from(index).unwrap_or(u32::MAX),
                     id: id.clone(),
                     name: name.clone(),
-                    display,
                 });
             }
         }

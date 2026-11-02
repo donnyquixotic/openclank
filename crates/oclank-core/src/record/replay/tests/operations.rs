@@ -207,10 +207,7 @@ fn only_what_the_record_can_prove_stayed_inside_is_confined() {
 fn a_tool_use_without_its_call_is_listed_and_one_with_it_is_not() {
     let mut session = Session::new();
     let op = session.reserve(Purpose::Turn);
-    let blocks = vec![
-        tool_use("a", json!({})),
-        tool_use("b", json!({"cmd": "ls"})),
-    ];
+    let blocks = vec![tool_use("a", json!({})), tool_use("b", json!({}))];
     let output = session.output(op, blocks);
     session.call("a", "shell", model_origin(output), "x");
     let uncalled = session.replay().operations.uncalled;
@@ -221,7 +218,6 @@ fn a_tool_use_without_its_call_is_listed_and_one_with_it_is_not() {
             index: 1,
             id: "b".to_owned(),
             name: "shell".to_owned(),
-            display: r#"{"cmd":"ls"}"#.to_owned(),
         }]
     );
 }
