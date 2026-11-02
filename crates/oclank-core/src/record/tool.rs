@@ -288,11 +288,28 @@ pub enum OwnershipSettled {
     Resolved,
 }
 
+/// What the engine saw after asking a recorded supervisor to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopObserved {
+    Exited,
+    /// Still alive when the wait ran out.
+    Running,
+    /// Nothing was sent: the supervisor exited first, or the signal failed.
+    NotSignalled,
+}
+
 /// The user settled an open operation or unresolved ownership.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reconciled {
     pub op: Op,
-    pub verdict: Verdict,
+    /// Absent for an acknowledgement of an operation that has its outcome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+    /// At most 4 KiB; may be empty.
     pub note: String,
     pub ownership: OwnershipSettled,
+    /// Only with a verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<StopObserved>,
 }

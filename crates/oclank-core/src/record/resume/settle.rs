@@ -9,9 +9,9 @@ use super::{Inspector, Session};
 use crate::record::{
     Accounting, Answer, ApprovalAnswered, Attempt, CompactionFailed, CompactionFailure, Cost,
     DenyReason, Envelope, GrantDecline, Money, Op, Operations, Origin, Ownership, ProcessOutcome,
-    ReconcileEntry, ReconcileKind, RecordBody, RequestOutcome, RequestReserved, RequestStatus, Seq,
-    Spill, ToolCall, ToolOperation, ToolOutcome, ToolState, ToolStatus, UncalledToolUse, Usage,
-    Verdict, WriteError,
+    ReconcileEntry, ReconcileKind, Reconciled, RecordBody, RequestOutcome, RequestReserved,
+    RequestStatus, Seq, Spill, StopObserved, ToolCall, ToolOperation, ToolOutcome, ToolState,
+    ToolStatus, UncalledToolUse, Usage, Verdict, WriteError,
 };
 
 /// What a model is told about an operation a crash cut.
@@ -211,21 +211,10 @@ fn settle_tool(
         ToolState::Expired => not_executed(op, DenyReason::Expired),
         ToolState::Uncertain if tool.is_confined() => interrupted(tool, inspector),
         ToolState::Uncertain => return Ok(Some(ReconcileKind::UncertainEffect)),
-        ToolState::ReconciledWithoutOutcome => {
-            let result = tool.reconciled.as_ref().map(|reconciled| {
-                let verdict = match reconciled.verdict {
-                    Verdict::Done => "done",
-                    Verdict::Failed => "failed",
-                };
-                format!("The user settled this as {verdict}: {}", reconciled.note)
-            });
-            ToolOutcome {
-                status: ToolStatus::Reconciled,
-                reason: None,
-                result: Spill::Inline(result.unwrap_or_default()),
-                ..not_executed(op, DenyReason::Resumed)
-            }
-        }
+        ToolState::ReconciledWithoutOutcome => match &tool.reconciled {
+            Some(reconciled) => settled(reconciled),
+            None => return Ok(None),
+        },
         // On a confined operation unknown ownership is shown and blocks
         // nothing: whatever survived stays inside roots the next command sees.
         ToolState::OwnershipUnknown if tool.is_confined() => return Ok(None),
@@ -286,6 +275,45 @@ fn denied(op: Op, reason: Option<DenyReason>) -> ToolOutcome {
         reason,
         ..not_executed(op, DenyReason::Resumed)
     }
+}
+
+/// The outcome of an operation the user gave a verdict on.
+pub(super) fn settled(reconciled: &Reconciled) -> ToolOutcome {
+    ToolOutcome {
+        status: ToolStatus::Reconciled,
+        reason: None,
+        result: Spill::Inline(settled_text(reconciled)),
+        ..not_executed(reconciled.op, DenyReason::Resumed)
+    }
+}
+
+/// What a model is told about an operation the user settled: the verdict,
+/// the note in place of the full stop when there is one, and what a stop of
+/// its supervisor showed.
+fn settled_text(reconciled: &Reconciled) -> String {
+    let verdict = match reconciled.verdict {
+        Some(Verdict::Done) => "done",
+        Some(Verdict::Failed) => "failed",
+        None => return String::new(),
+    };
+    let mut text = format!("The user settled this as {verdict}");
+    if reconciled.note.is_empty() {
+        text.push('.');
+    } else {
+        text.push_str(": ");
+        text.push_str(&reconciled.note);
+    }
+    text.push_str(match reconciled.stop {
+        None => "",
+        Some(StopObserved::Exited) => " The supervisor was asked to stop at resume and exited.",
+        Some(StopObserved::Running) => {
+            " The supervisor was asked to stop at resume and was still running ten seconds later."
+        }
+        Some(StopObserved::NotSignalled) => {
+            " No stop signal was sent, so whether the supervisor exited was not confirmed."
+        }
+    });
+    text
 }
 
 /// The outcome of a confined operation a crash cut: what the inspector

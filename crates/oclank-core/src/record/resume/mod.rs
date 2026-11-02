@@ -11,6 +11,7 @@
 mod children;
 mod grants;
 mod probe;
+mod reconcile;
 mod settle;
 
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use crate::record::replay::Payloads;
 use crate::redact::Redactor;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
 pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, Unbound, probe};
+pub use reconcile::{Action, MAX_NOTE_BYTES, ReconcileError};
 
 /// The most JSON each list in `resumed` may hold: three of them stay inside
 /// the line bound with room for the rest of the record.
@@ -59,6 +61,11 @@ pub struct ResumedSession {
     /// The `always` answers whose rules could not be shown durable, which
     /// stay open and are named to the user.
     pub pending_grants: Vec<PendingGrant>,
+    /// Every record on disk, `writer`'s included, which `replay` folds.
+    records: Vec<Record>,
+    id: SessionId,
+    effects: Arc<dyn Effects>,
+    layout: Layout,
 }
 
 /// Why a session could not be resumed.
@@ -152,6 +159,10 @@ pub fn resume(
         repaired,
         grants: stored.closures,
         pending_grants: stored.pending,
+        records: session.records,
+        id,
+        effects: Arc::clone(effects),
+        layout: layout.clone(),
     })
 }
 

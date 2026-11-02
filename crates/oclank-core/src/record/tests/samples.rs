@@ -405,9 +405,17 @@ fn tool_bodies() -> Vec<RecordBody> {
         plain_outcome(),
         RecordBody::Reconciled(Reconciled {
             op: Seq(7),
-            verdict: Verdict::Failed,
+            verdict: Some(Verdict::Failed),
             note: "it never started".to_owned(),
             ownership: OwnershipSettled::Resolved,
+            stop: Some(StopObserved::Running),
+        }),
+        RecordBody::Reconciled(Reconciled {
+            op: Seq(7),
+            verdict: None,
+            note: String::new(),
+            ownership: OwnershipSettled::Resolved,
+            stop: None,
         }),
     ]
 }

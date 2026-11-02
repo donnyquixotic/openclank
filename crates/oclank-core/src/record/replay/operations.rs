@@ -28,6 +28,8 @@ pub struct ToolOperation {
     pub answer: Option<Answer>,
     pub intent: Option<ToolIntent>,
     pub process: Option<ProcessStarted>,
+    /// The `reconciled` that counts: the first with a verdict, else the
+    /// first.
     pub reconciled: Option<Reconciled>,
     pub outcome: Option<ToolOutcome>,
 }
@@ -76,6 +78,15 @@ impl ToolOperation {
         }
     }
 
+    /// Takes in a `reconciled`. The first one with a verdict counts, and any
+    /// one resolves ownership, so a duplicate changes nothing.
+    fn reconcile(&mut self, reconciled: &Reconciled) {
+        let counted = self.reconciled.as_ref();
+        if counted.is_none_or(|counted| counted.verdict.is_none() && reconciled.verdict.is_some()) {
+            self.reconciled = Some(reconciled.clone());
+        }
+    }
+
     /// The row of the transition table this operation is in.
     #[must_use]
     pub fn state(&self) -> ToolState {
@@ -90,7 +101,9 @@ impl ToolOperation {
             };
         }
         if self.intent.is_some() {
-            return if self.reconciled.is_some() {
+            // An acknowledgement cannot stand in for a verdict.
+            let verdict = self.reconciled.as_ref().and_then(|r| r.verdict);
+            return if verdict.is_some() {
                 ToolState::ReconciledWithoutOutcome
             } else {
                 ToolState::Uncertain
@@ -229,7 +242,7 @@ impl Operations {
             }
             RecordBody::Reconciled(reconciled) => {
                 if let Some(tool) = self.tool(reconciled.op) {
-                    tool.reconciled = Some(reconciled.clone());
+                    tool.reconcile(reconciled);
                 }
             }
             RecordBody::ToolOutcome(outcome) => {

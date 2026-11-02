@@ -81,11 +81,16 @@ fn reconciled(session: &mut Session, op: Seq) {
 }
 
 fn reconciled_as(session: &mut Session, op: Seq, verdict: Verdict, note: &str) {
+    reconciled_with(session, op, Some(verdict), note);
+}
+
+fn reconciled_with(session: &mut Session, op: Seq, verdict: Option<Verdict>, note: &str) {
     session.append(RecordBody::Reconciled(Reconciled {
         op,
         verdict,
         note: note.to_owned(),
         ownership: OwnershipSettled::Resolved,
+        stop: None,
     }));
 }
 
@@ -291,6 +296,33 @@ fn an_undo_without_its_outcome_is_open() {
 }
 
 #[test]
+fn an_acknowledgement_never_stands_in_for_a_verdict_and_the_first_verdict_counts() {
+    let acknowledged = |session: &mut Session| {
+        let op = shell_call(session);
+        intent(session, op, "user_shell", unsandboxed());
+        reconciled_with(session, op, None, "seen");
+        op
+    };
+    let mut session = Session::new();
+    let op = acknowledged(&mut session);
+    let state = session.replay().operations.tools[&op].state();
+    assert_eq!(state, ToolState::Uncertain, "no verdict, still uncertain");
+    let mut session = Session::new();
+    let op = acknowledged(&mut session);
+    reconciled_as(&mut session, op, Verdict::Failed, "first");
+    reconciled_as(&mut session, op, Verdict::Done, "second");
+    reconciled_with(&mut session, op, None, "later");
+    let replay = session.replay();
+    let tool = &replay.operations.tools[&op];
+    assert_eq!(tool.state(), ToolState::ReconciledWithoutOutcome);
+    let kept = tool.reconciled.as_ref().unwrap();
+    assert_eq!(
+        (kept.verdict, kept.note.as_str()),
+        (Some(Verdict::Failed), "first")
+    );
+}
+
+#[test]
 fn a_reconciliation_keeps_its_verdict_and_note_until_the_outcome() {
     for (verdict, note) in [
         (Verdict::Done, "it ran"),
@@ -303,7 +335,7 @@ fn a_reconciliation_keeps_its_verdict_and_note_until_the_outcome() {
         let tool = &session.replay().operations.tools[&op];
         assert_eq!(tool.state(), ToolState::ReconciledWithoutOutcome);
         let kept = tool.reconciled.as_ref().unwrap();
-        assert_eq!((kept.verdict, kept.note.as_str()), (verdict, note));
+        assert_eq!((kept.verdict, kept.note.as_str()), (Some(verdict), note));
     }
 }
 
