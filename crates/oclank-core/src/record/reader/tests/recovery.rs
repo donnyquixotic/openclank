@@ -79,6 +79,7 @@ fn a_credential_in_a_dropped_tail_is_not_quoted() {
         panic!("not a repair");
     };
     assert!(repair.dropped_prefix.contains("[REDACTED:api-key]"));
+    assert!(opened.records[1].redacted, "the quote was changed");
     drop(opened);
     let found = file(&fs, 1)
         .windows(shaped.len())

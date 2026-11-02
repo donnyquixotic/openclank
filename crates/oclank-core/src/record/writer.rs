@@ -473,7 +473,7 @@ fn try_create_dir(effects: &dyn Effects, dir: &Path) -> io::Result<bool> {
 /// an earlier attempt may have failed that very sync. Only denied permission
 /// excuses that, on the ground that a parent we may not read is not one we
 /// made.
-fn create_dir_durably(effects: &dyn Effects, dir: &Path) -> io::Result<()> {
+pub(super) fn create_dir_durably(effects: &dyn Effects, dir: &Path) -> io::Result<()> {
     let Some(parent) = containing_dir(dir) else {
         return Ok(());
     };

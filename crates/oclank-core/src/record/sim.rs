@@ -47,6 +47,7 @@ struct State {
     /// Writes to let pass before `short_write` applies.
     writes_before_short: usize,
     unsyncable_dirs: BTreeMap<PathBuf, io::ErrorKind>,
+    removed_dirs: BTreeSet<PathBuf>,
     clock: u64,
 }
 
@@ -215,6 +216,14 @@ impl SimFs {
         state.durable_names.insert(path.to_path_buf(), inode);
     }
 
+    /// Deletes a directory from durable state, for arranging a test.
+    pub(crate) fn remove_dir_for_test(&self, dir: &Path) {
+        let mut state = self.state();
+        state.live_dirs.remove(dir);
+        state.durable_dirs.remove(dir);
+        state.removed_dirs.insert(dir.to_path_buf());
+    }
+
     /// Deletes a file from durable state, for arranging a test.
     pub(crate) fn remove_for_test(&self, path: &Path) {
         let mut state = self.state();
@@ -327,12 +336,19 @@ impl Effects for SimFs {
             return Err(io::ErrorKind::NotFound.into());
         }
         state.live_dirs.insert(dir.to_path_buf());
+        state.removed_dirs.remove(dir);
         Ok(())
     }
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn StoreFile>> {
         let mut state = self.state();
         state.step()?;
+        if path
+            .parent()
+            .is_some_and(|dir| state.removed_dirs.contains(dir))
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let inode = if let Some(inode) = state.live_names.get(path).copied() {
             state.inodes[inode].live.clear();
             inode

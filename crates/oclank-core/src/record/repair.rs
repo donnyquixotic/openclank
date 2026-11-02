@@ -5,6 +5,7 @@
 //! second crash is replayed by inspecting the file against that marker, so a
 //! finished repair is never truncated again.
 
+use std::borrow::Cow;
 use std::io;
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,8 @@ pub(super) struct Marker {
     dropped_bytes: u64,
     dropped_prefix: String,
     pub(super) expected_seq: Seq,
+    #[serde(default)]
+    redacted: bool,
 }
 
 /// What a marker left by a crash asks of the session.
@@ -61,7 +64,7 @@ impl Marker {
                 dropped_bytes: self.dropped_bytes,
                 dropped_prefix: self.dropped_prefix.clone(),
             }),
-            redacted: false,
+            redacted: self.redacted,
         };
         let line = encode_line(&record).map_err(|error| OpenError::Io(error.into()))?;
         let mut file = effects.open_append(&layout.segment(self.segment))?;
@@ -165,16 +168,15 @@ pub(super) fn repair_tail(
     tail: &[u8],
     expected_seq: Seq,
 ) -> Result<Repaired, OpenError> {
+    let text = String::from_utf8_lossy(tail);
+    let quoted = redactor.redact(&text);
     let marker = Marker {
         segment,
         offset,
         dropped_bytes: tail.len() as u64,
-        dropped_prefix: redactor
-            .redact(&String::from_utf8_lossy(tail))
-            .chars()
-            .take(DROPPED_PREFIX_CHARS)
-            .collect(),
+        dropped_prefix: quoted.chars().take(DROPPED_PREFIX_CHARS).collect(),
         expected_seq,
+        redacted: matches!(quoted, Cow::Owned(_)),
     };
     let bytes = serde_json::to_vec(&marker).map_err(|error| OpenError::Io(error.into()))?;
     let tmp = layout.repair_marker_tmp();

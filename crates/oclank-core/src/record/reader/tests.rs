@@ -236,6 +236,44 @@ fn a_newer_segment_is_refused_before_anything_changes() {
 }
 
 #[test]
+fn a_newer_schema_is_refused_whatever_else_the_line_carries() {
+    for extra in [
+        "\"next_header\":\"anything\"",
+        "\"next_header\":7",
+        "\"later\":[1]",
+    ] {
+        let fs = session(1);
+        let replacement = format!("\"schema\":2,{extra}");
+        let newer =
+            String::from_utf8(file(&fs, 1))
+                .unwrap()
+                .replacen("\"schema\":1", &replacement, 1);
+        let mut bytes = newer.into_bytes();
+        bytes.extend_from_slice(b"{\"seq\":3,\"to");
+        fs.put(&layout().segment(1), &bytes);
+        fs.put(&layout().payloads().join("9-args"), b"garbage");
+        assert_refused_unchanged(&fs, is_newer);
+    }
+}
+
+#[test]
+fn a_closing_record_naming_a_newer_header_is_refused_whatever_else_it_carries() {
+    let fs = new_fs();
+    let mut writer = start(&fs).unwrap();
+    writer.rotate().unwrap();
+    drop(writer);
+    fs.remove_for_test(&layout().segment(2));
+    let closed = String::from_utf8(file(&fs, 1)).unwrap();
+    let last = closed.lines().last().unwrap();
+    let newer = last.replacen("\"schema\":1", "\"schema\":2,\"next_header\":3", 1);
+    fs.put(
+        &layout().segment(1),
+        closed.replace(last, &newer).as_bytes(),
+    );
+    assert_refused_unchanged(&fs, is_newer);
+}
+
+#[test]
 fn a_newer_successor_named_by_a_closing_record_is_refused() {
     let fs = new_fs();
     let mut writer = start(&fs).unwrap();
@@ -369,6 +407,27 @@ fn captured_output_survives_while_its_outcome_exists() {
     fs.put(&stdout, b"x");
     reopen(&fs);
     assert!(fs.snapshot().contains_key(&stdout));
+}
+
+#[test]
+fn a_missing_payload_directory_comes_back_so_a_spill_can_work() {
+    let fs = new_fs();
+    fs.put_dir(&layout().payloads());
+    drop(start(&fs).unwrap());
+    fs.remove_dir_for_test(&layout().payloads());
+
+    let mut opened = reopen(&fs);
+    let text = "x".repeat(MAX_INLINE_BYTES + 1);
+    let spilled = opened.writer.append(RecordBody::ModelOutput(ModelOutput {
+        op: Seq(2),
+        attempt: 1,
+        content: vec![StoredBlock::Text {
+            text: Spill::Inline(text),
+        }],
+        partial: false,
+        truncated_output: false,
+    }));
+    assert!(spilled.is_ok());
 }
 
 #[test]

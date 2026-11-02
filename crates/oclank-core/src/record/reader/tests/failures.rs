@@ -148,3 +148,116 @@ fn a_crash_at_any_step_of_finishing_a_repair_keeps_its_evidence() {
         }
     }
 }
+
+/// Fails each step of an open, then stops the retry at each of its steps, and
+/// checks what the crash leaves. Crashing only after a clean retry would miss
+/// a step the retry assumed had already become durable.
+fn at_every_failure_then_crash(arrange: impl Fn() -> SimFs, check: impl Fn(&[Record], &str)) {
+    for fail in 0.. {
+        let probe = arrange();
+        probe.plan(fail, Fault::Fail);
+        drop(try_open(&probe));
+        if probe.steps() <= fail {
+            return;
+        }
+        for stop in 0.. {
+            let fs = arrange();
+            fs.plan(fail, Fault::Fail);
+            drop(try_open(&fs));
+            fs.plan(stop, Fault::Stop);
+            drop(try_open(&fs));
+            for keep in [0, usize::MAX] {
+                let records = reopen(&fs.crash(keep)).records;
+                check(
+                    &records,
+                    &format!("failed {fail}, stopped {stop}, kept {keep}"),
+                );
+            }
+            if !fs.is_stopped() {
+                break;
+            }
+        }
+    }
+}
+
+fn assert_continuous(records: &[Record], context: &str) {
+    let expected: Vec<u64> = (1..=records.len() as u64).collect();
+    assert_eq!(seqs(records), expected, "{context}");
+}
+
+#[test]
+fn a_crash_during_any_retry_of_a_repair_keeps_exactly_one_repair() {
+    at_every_failure_then_crash(
+        || torn_session(5),
+        |records, context| {
+            assert_eq!(repairs(records), 1, "{context}");
+            assert_eq!(inputs(records), ["input 0"], "{context}");
+            assert_continuous(records, context);
+        },
+    );
+}
+
+#[test]
+fn a_crash_during_any_retry_of_a_rotation_keeps_the_session_whole() {
+    at_every_failure_then_crash(interrupted_rotation, |records, context| {
+        assert_eq!(inputs(records), ["first"], "{context}");
+        assert_continuous(records, context);
+    });
+}
+
+#[test]
+fn a_crash_during_any_retry_of_a_clean_open_loses_nothing() {
+    at_every_failure_then_crash(
+        || session(2),
+        |records, context| {
+            assert_eq!(inputs(records), ["input 0", "input 1"], "{context}");
+            assert_continuous(records, context);
+        },
+    );
+}
+
+/// Fails each step of `action` on a live writer, then stops the reopen at
+/// each of its steps.
+fn at_every_writer_failure_then_crash(action: impl Fn(&mut Writer)) {
+    let arrange = |fail: usize| {
+        let fs = session(1);
+        let mut writer = reopen(&fs).writer;
+        fs.plan(fail, Fault::Fail);
+        action(&mut writer);
+        drop(writer);
+        fs
+    };
+    for fail in 0.. {
+        if arrange(fail).steps() <= fail {
+            return;
+        }
+        for stop in 0.. {
+            let fs = arrange(fail);
+            fs.plan(stop, Fault::Stop);
+            drop(try_open(&fs));
+            for keep in [0, usize::MAX] {
+                let context = format!("failed {fail}, stopped {stop}, kept {keep}");
+                let records = reopen(&fs.crash(keep)).records;
+                assert_eq!(inputs(&records)[0], "input 0", "{context}");
+                assert_continuous(&records, &context);
+            }
+            if !fs.is_stopped() {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_crash_while_reopening_after_a_failed_rotation_keeps_the_session_whole() {
+    at_every_writer_failure_then_crash(|writer| {
+        let _ = writer.rotate();
+    });
+}
+
+#[test]
+fn a_crash_while_reopening_after_a_failed_append_keeps_the_session_whole() {
+    at_every_writer_failure_then_crash(|writer| {
+        let _ = writer.append(input("failing"));
+    });
+}

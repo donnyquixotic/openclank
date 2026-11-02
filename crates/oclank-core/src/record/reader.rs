@@ -5,13 +5,14 @@
 //! only a session that is whole except for an interrupted rotation or a torn
 //! tail is completed. Anything else is refused and left exactly as found.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
 use super::repair::{PendingRepair, finish_marker, inspect_marker, remove_marker_tmp, repair_tail};
 use super::segments::{Completion, Segment, Torn, Validated, load_segments, validate};
-use super::writer::{ResumedWriter, encode_line, publish_segment, take_lock};
+use super::writer::{ResumedWriter, create_dir_durably, encode_line, publish_segment, take_lock};
 use super::{
     Effects, Header, Layout, Record, RecordBody, SCHEMA, ToolOutcome, WriteError, Writer, fields,
 };
@@ -29,7 +30,7 @@ pub enum OpenError {
     NoSession,
     /// A newer build wrote this session; nothing was changed.
     #[error("created by a newer oclank: {file} has schema {schema}, this build reads {SCHEMA}")]
-    NewerSchema { file: String, schema: u32 },
+    NewerSchema { file: String, schema: u64 },
     /// The session is damaged beyond what repair may touch; nothing was
     /// changed.
     #[error("corrupt session: {file}{}: {reason}", line.map_or_else(String::new, |l| format!(" line {l}")))]
@@ -73,12 +74,12 @@ fn collect_garbage(
     let mut referenced = BTreeSet::new();
     for record in records {
         for reference in fields::payload_references(&record.body) {
-            referenced.insert(reference.payload.as_str().to_owned());
+            referenced.insert(Cow::Borrowed(reference.payload.as_str()));
         }
         if let RecordBody::ToolOutcome(outcome) = &record.body
             && outcome.capture.is_some()
         {
-            referenced.extend(capture_keys(outcome));
+            referenced.extend(capture_keys(outcome).map(Cow::Owned));
         }
     }
     let payloads = layout.payloads();
@@ -175,6 +176,9 @@ fn complete(
         PendingRepair::None => {}
         PendingRepair::Finished(marker) => finish_marker(effects, layout, marker)?,
         PendingRepair::Unfinished(marker) => {
+            // The marker may exist only until a crash, if the attempt that
+            // renamed it failed the sync that followed.
+            effects.sync_dir(layout.dir())?;
             let repaired = marker.apply(effects, layout)?;
             segment_bytes = repaired.segment_bytes;
             validated.records.push(repaired.record);
@@ -204,6 +208,9 @@ fn complete(
         segment_bytes = repaired.segment_bytes;
         validated.records.push(repaired.record);
     }
+    // A damaged payload directory degrades to markers on replay, and must
+    // not take the next spill down with it.
+    create_dir_durably(effects, &layout.payloads())?;
     collect_garbage(effects, layout, &validated.records)?;
     sync_segment(effects, layout, segment)?;
     // What a file's presence shows says nothing about what is durable: an

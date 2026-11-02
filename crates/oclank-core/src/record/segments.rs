@@ -3,7 +3,7 @@
 
 use std::io;
 
-use serde::Deserialize;
+use serde_json::Value;
 
 use super::reader::OpenError;
 use super::{Effects, Layout, Record, RecordBody, SCHEMA, SegmentClosed, Seq, SessionId};
@@ -28,21 +28,17 @@ impl Segment {
     }
 }
 
-/// The parts of a header line and of a closing record a schema check needs.
-/// Anything newer than this build can only be trusted this far.
-#[derive(Deserialize)]
-struct SchemaProbe {
-    schema: Option<u32>,
-    next_header: Option<Box<Self>>,
-}
-
+/// Refuses a line that names a newer schema. A newer build's line may carry
+/// anything else, so only the two values that matter are looked at; a line
+/// that is not JSON at all is for validation to judge.
 fn refuse_if_newer(file: &str, line: &[u8]) -> Result<(), OpenError> {
-    let Ok(probe) = serde_json::from_slice::<SchemaProbe>(line) else {
+    let Ok(line) = serde_json::from_slice::<Value>(line) else {
         return Ok(());
     };
-    let nested = probe.next_header.and_then(|header| header.schema);
-    match probe.schema.into_iter().chain(nested).max() {
-        Some(schema) if schema > SCHEMA => Err(OpenError::NewerSchema {
+    let schema_of = |value: &Value| value.get("schema").and_then(Value::as_u64);
+    let nested = line.get("next_header").and_then(schema_of);
+    match schema_of(&line).into_iter().chain(nested).max() {
+        Some(schema) if schema > u64::from(SCHEMA) => Err(OpenError::NewerSchema {
             file: file.to_owned(),
             schema,
         }),
