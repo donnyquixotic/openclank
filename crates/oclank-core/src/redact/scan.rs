@@ -220,7 +220,18 @@ impl Scan<'_> {
         if line_end.is_none() && cut_off {
             self.mark_unfinished(start);
         }
-        self.push(start, line_end.unwrap_or(limit), RedactionKind::PrivateKey);
+        let end = line_end.unwrap_or_else(|| self.char_boundary_from(limit));
+        self.push(start, end, RedactionKind::PrivateKey);
+    }
+
+    /// The first character boundary at or after `at`: the span limit is a
+    /// byte count, and a span must end where the text can be cut.
+    fn char_boundary_from(&self, at: usize) -> usize {
+        let continuation = self.text[at..]
+            .iter()
+            .take_while(|b| **b & 0b1100_0000 == 0b1000_0000)
+            .count();
+        at + continuation
     }
 
     fn is_token_start(&self, at: usize) -> bool {

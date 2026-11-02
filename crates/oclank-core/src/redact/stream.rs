@@ -1,5 +1,7 @@
 //! Redaction of text that arrives in chunks.
 
+use std::fmt;
+
 use super::{Redactor, replace};
 
 /// Applies a [`Redactor`] across chunks, so a secret split by a chunk
@@ -8,13 +10,22 @@ use super::{Redactor, replace};
 /// Text is released as soon as no rule could still match it, so ordinary
 /// prose passes straight through and only the start of what may be a
 /// credential waits for the next chunk.
-#[derive(Debug)]
 pub struct StreamRedactor<'a> {
     redactor: &'a Redactor,
     held: String,
     /// The last byte released, because a pattern depends on what precedes it.
     before: Option<u8>,
     changed: bool,
+}
+
+// Held text is exactly what may be a credential, so it is never shown.
+impl fmt::Debug for StreamRedactor<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StreamRedactor")
+            .field("held_bytes", &self.held.len())
+            .field("changed", &self.changed)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> StreamRedactor<'a> {

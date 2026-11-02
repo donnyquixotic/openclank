@@ -1,5 +1,6 @@
 use proptest::prelude::*;
 
+use super::scan::MAX_RULE_SPAN;
 use super::*;
 
 const KNOWN: &str = "canary-9f8e7d6c5b4a";
@@ -105,6 +106,81 @@ fn a_truncated_private_key_is_covered_to_the_end_of_the_text() {
         Redactor::new().redact(&format!("{PLAIN_BEGIN}\nMIIE")),
         "[REDACTED:private-key]"
     );
+}
+
+#[test]
+fn a_key_cut_off_inside_a_character_ends_after_that_character() {
+    for padding in MAX_RULE_SPAN - PLAIN_BEGIN.len() - 3..=MAX_RULE_SPAN - PLAIN_BEGIN.len() {
+        let text = format!("{PLAIN_BEGIN}{}é tail", "a".repeat(padding));
+        let redactor = Redactor::new();
+        let once = redactor.redact(&text);
+        assert!(once.starts_with("[REDACTED:private-key]"), "{padding}");
+        assert!(once.ends_with(" tail"), "{padding}");
+        assert_eq!(streamed(&redactor, &[&text]), once, "{padding}");
+    }
+}
+
+#[test]
+fn every_token_prefix_is_redacted_with_its_tail_and_kept_without_it() {
+    let redactor = Redactor::new();
+    for (prefix, min_tail) in [
+        ("AKIA", 16),
+        ("sk-", 20),
+        ("ghp_", 20),
+        ("gho_", 20),
+        ("ghu_", 20),
+        ("ghs_", 20),
+        ("ghr_", 20),
+        ("github_pat_", 20),
+        ("glpat-", 20),
+        ("AIza", 20),
+        ("xoxa-", 10),
+        ("xoxb-", 10),
+        ("xoxp-", 10),
+        ("xoxr-", 10),
+        ("xoxs-", 10),
+    ] {
+        let token = format!("{prefix}{}", "A".repeat(min_tail));
+        assert!(redactor.finds_credential(&token), "{token}");
+        let short = format!("{prefix}{}", "A".repeat(min_tail - 1));
+        assert!(!redactor.finds_credential(&short), "{short}");
+        let inside_a_word = format!("x{token}");
+        assert!(
+            !redactor.finds_credential(&inside_a_word),
+            "{inside_a_word}"
+        );
+    }
+}
+
+#[test]
+fn every_secret_name_marks_an_assignment() {
+    let redactor = Redactor::new();
+    for name in [
+        "api_key",
+        "apikey",
+        "api-key",
+        "secret",
+        "token",
+        "password",
+        "passwd",
+        "private_key",
+        "access_key",
+    ] {
+        let assigned = format!("{name} = abcdefghijklmnop1234");
+        assert!(redactor.finds_credential(&assigned), "{assigned}");
+        let longer_name = format!("{name}_id = abcdefghijklmnop1234");
+        assert!(!redactor.finds_credential(&longer_name), "{longer_name}");
+    }
+}
+
+#[test]
+fn held_text_never_appears_in_debug_output() {
+    let redactor = redactor();
+    let mut stream = redactor.stream();
+    assert_eq!(stream.push(API_KEY), "");
+    let shown = format!("{stream:?}");
+    assert!(shown.contains("held_bytes"), "{shown}");
+    assert!(!shown.contains("abcdefghij"), "{shown}");
 }
 
 #[test]
