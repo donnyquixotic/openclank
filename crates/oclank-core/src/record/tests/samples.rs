@@ -184,7 +184,7 @@ fn session_bodies() -> Vec<RecordBody> {
     ]
 }
 
-pub(super) fn request_bodies() -> Vec<RecordBody> {
+fn request_bodies() -> Vec<RecordBody> {
     vec![
         RecordBody::RequestReserved(RequestReserved {
             op: Seq(5),
@@ -319,7 +319,7 @@ fn plain_outcome() -> RecordBody {
     })
 }
 
-pub(super) fn tool_bodies() -> Vec<RecordBody> {
+fn tool_bodies() -> Vec<RecordBody> {
     vec![
         RecordBody::ToolCall(ToolCall {
             op: Seq(7),

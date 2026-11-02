@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use serde_json::json;
@@ -6,7 +7,7 @@ use super::*;
 
 mod samples;
 
-use samples::{from_json, header, money, request_bodies, sample_records, tool_bodies};
+use samples::{from_json, header, money, sample_records};
 
 fn parse(line: &str) -> Result<Record, serde_json::Error> {
     serde_json::from_str(line)
@@ -193,20 +194,53 @@ fn money_reads_only_from_strings() {
 }
 
 #[test]
-fn intents_and_inputs_are_synced_and_streamed_outcomes_are_not() {
-    let synced = |body: &RecordBody| body.syncs_immediately();
-    let tools = tool_bodies();
-    let intent = tools
-        .iter()
-        .find(|b| matches!(b, RecordBody::ToolIntent(_)))
-        .unwrap();
-    assert!(synced(intent));
-    let outcome = tools
-        .iter()
-        .find(|b| matches!(b, RecordBody::ToolOutcome(_)))
-        .unwrap();
-    assert!(!synced(outcome));
-    let requests = request_bodies();
-    assert!(synced(&requests[0]), "a reservation precedes the request");
-    assert!(!synced(&requests[1]));
+fn every_record_type_has_its_durability_class() {
+    const SYNCED: [&str; 20] = [
+        "header",
+        "segment_closed",
+        "repair",
+        "user_input",
+        "policy",
+        "bindings",
+        "approval_answered",
+        "tool_intent",
+        "process_started",
+        "request_reserved",
+        "checkpoint",
+        "undo_intent",
+        "undo_outcome",
+        "compaction_started",
+        "compaction",
+        "reconciled",
+        "resumed",
+        "turn_started",
+        "turn_finished",
+        "shutdown",
+    ];
+    const DEFERRED: [&str; 10] = [
+        "error",
+        "title",
+        "command",
+        "request_outcome",
+        "model_output",
+        "tool_call",
+        "permission_decided",
+        "approval_requested",
+        "tool_outcome",
+        "compaction_failed",
+    ];
+    let mut seen = BTreeSet::new();
+    for record in sample_records() {
+        let line = serde_json::to_value(&record).unwrap();
+        let kind = line["type"].as_str().unwrap().to_owned();
+        let synced = record.body.syncs_immediately();
+        assert_eq!(synced, SYNCED.contains(&kind.as_str()), "{kind}");
+        assert_eq!(!synced, DEFERRED.contains(&kind.as_str()), "{kind}");
+        seen.insert(kind);
+    }
+    assert_eq!(
+        seen.len(),
+        SYNCED.len() + DEFERRED.len(),
+        "a type has no sample"
+    );
 }
