@@ -109,8 +109,8 @@ impl BoundSupervisor {
         }
         match self.handle.wait_exit(STOP_WAIT) {
             Ok(true) => StopObserved::Exited,
-            // An exit that cannot be confirmed is reported as still running,
-            // so the user is told the command tree may be alive.
+            // An exit not confirmed, a failed wait included, is reported as
+            // running, so the user is told the command tree may be alive.
             Ok(false) | Err(_) => StopObserved::Running,
         }
     }

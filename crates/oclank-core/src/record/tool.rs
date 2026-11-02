@@ -293,7 +293,8 @@ pub enum OwnershipSettled {
 #[serde(rename_all = "snake_case")]
 pub enum StopObserved {
     Exited,
-    /// Still alive when the wait ran out.
+    /// Its exit was not confirmed: still alive when the wait ran out, or
+    /// the wait failed.
     Running,
     /// Nothing was sent: the supervisor exited first, or the signal failed.
     NotSignalled,
