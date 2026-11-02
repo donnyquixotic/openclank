@@ -339,9 +339,13 @@ impl<'r> Assembler<'r> {
     /// so no provider string reaches a record unscreened.
     fn screened(&self, reason: StopReason) -> StopReason {
         match reason {
+            // A label is checked as delivered and decoded once, and never
+            // parsed: D5's bound for it stops there.
+            StopReason::Other(named) if screen::hides_credential(self.redactor, &named) => {
+                StopReason::Other(screen::WITHHELD.to_owned())
+            }
             StopReason::Other(named) => {
-                let shown = screen::presentable(self.redactor, &named);
-                StopReason::Other(bounded(&shown, MAX_LABEL_BYTES).to_owned())
+                StopReason::Other(bounded(&named, MAX_LABEL_BYTES).to_owned())
             }
             known => known,
         }

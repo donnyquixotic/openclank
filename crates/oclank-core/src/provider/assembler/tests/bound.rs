@@ -117,3 +117,51 @@ fn a_json_round_trip_keeps_a_literal_escape_so_the_screening_decoding_is_the_eng
     );
     assert!(screen::hides_credential(&knowing(), literal));
 }
+
+#[test]
+fn a_credential_in_arguments_that_are_not_an_object_takes_precedence() {
+    let redactor = knowing();
+    for raw in [
+        "[\"\\\\u0068unter2-hunter2\"]",
+        "\"\\\\u0068unter2-hunter2\"",
+    ] {
+        let mut events = vec![started(), call(0, "a"), args(0, raw), end(0)];
+        events.extend(tail(StopReason::ToolUse));
+        let completion = done(run(&redactor, events).1);
+        assert_eq!(
+            calls(&completion)[0].1,
+            Disposition::NotExecutable(RejectReason::Credential),
+            "{raw}"
+        );
+        let display = completion.content.iter().find_map(|block| match block {
+            ContentBlock::ToolUse { display, .. } => display.clone(),
+            _ => None,
+        });
+        assert_eq!(
+            display.as_deref(),
+            Some("[withheld: it carried a credential]")
+        );
+    }
+}
+
+#[test]
+fn a_stop_label_is_checked_as_delivered_and_decoded_once_and_never_parsed() {
+    let redactor = knowing();
+    let stop = |label: &str| {
+        let mut events = vec![started(), text("t")];
+        events.extend(tail(StopReason::Other(label.to_owned())));
+        done(run(&redactor, events).1).stop
+    };
+    let parsed_only = "{\"x\":\"\\\\u0068unter2-hunter2\"}";
+    assert_eq!(
+        stop(parsed_only),
+        Some(StopReason::Other(parsed_only.to_owned())),
+        "finding it would take a parse and another decoding"
+    );
+    assert_eq!(
+        stop("\\u0068unter2-hunter2"),
+        Some(StopReason::Other(
+            "[withheld: it carried a credential]".to_owned()
+        ))
+    );
+}

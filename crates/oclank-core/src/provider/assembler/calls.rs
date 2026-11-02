@@ -128,21 +128,18 @@ impl Calls {
     pub(super) fn end(&mut self, index: u32, redactor: &Redactor) -> Result<(), InvalidReason> {
         let call = self.newest_open(index)?;
         if call.disposition == Disposition::Executable {
-            match serde_json::from_str::<JsonObject>(&call.args) {
-                Err(_) if hides_credential(redactor, &call.args) => {
-                    call.reject(RejectReason::Credential);
-                }
-                Err(_) => call.reject(RejectReason::Unparsed),
-                Ok(args) => {
-                    let object = Value::Object(args);
-                    if hides_credential(redactor, &call.args)
-                        || carries_credential(redactor, &object)
-                    {
-                        call.reject(RejectReason::Credential);
-                    } else if let Value::Object(args) = object {
-                        call.parsed = Some(args);
-                    }
-                }
+            // Screened before the shape is judged, so a credential takes
+            // precedence over arguments that are not an object.
+            let parsed = serde_json::from_str::<Value>(&call.args).ok();
+            let nested = parsed
+                .as_ref()
+                .is_some_and(|value| carries_credential(redactor, value));
+            if nested || hides_credential(redactor, &call.args) {
+                call.reject(RejectReason::Credential);
+            } else if let Some(Value::Object(args)) = parsed {
+                call.parsed = Some(args);
+            } else {
+                call.reject(RejectReason::Unparsed);
             }
         }
         self.open.remove(&index);
