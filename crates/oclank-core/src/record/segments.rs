@@ -67,6 +67,7 @@ pub(super) fn load_segments(
         Err(error) => return Err(error.into()),
     };
     let mut segments = Vec::new();
+    let mut stray = None;
     for name in &names {
         let Some(name) = name.to_str() else { continue };
         let Some((number, temporary)) = Layout::parse_segment_name(name) else {
@@ -74,9 +75,20 @@ pub(super) fn load_segments(
         };
         let bytes = effects.read(&layout.dir().join(name))?;
         check_schema(name, &bytes)?;
-        if !temporary {
+        if name.strip_suffix(".tmp").unwrap_or(name) != Layout::segment_name(number) {
+            stray = Some(name.to_owned());
+        } else if !temporary {
             segments.push(Segment { number, bytes });
         }
+    }
+    // Reported only now, so that a newer schema anywhere is what gets named.
+    // Recovery works on canonical names and would write past this file.
+    if let Some(file) = stray {
+        return Err(OpenError::Corrupt {
+            file,
+            line: None,
+            reason: "not a canonical segment name".to_owned(),
+        });
     }
     segments.sort_by_key(|segment| segment.number);
     Ok(segments)

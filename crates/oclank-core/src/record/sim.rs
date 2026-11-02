@@ -429,6 +429,12 @@ impl Effects for SimFs {
     fn try_lock(&self, path: &Path, owner: &str) -> io::Result<LockAttempt> {
         let mut state = self.state();
         state.step()?;
+        if path
+            .parent()
+            .is_some_and(|dir| state.removed_dirs.contains(dir))
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         if state.locks.contains(path) {
             let holder = &state.inodes[state.inode(path)?].live;
             return Ok(LockAttempt::Busy {
