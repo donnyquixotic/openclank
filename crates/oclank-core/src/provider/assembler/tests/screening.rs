@@ -78,7 +78,7 @@ fn a_credential_behind_a_json_escape_is_found_in_arguments_and_kept_from_display
         ]
     );
     let line = serde_json::to_string(&completion.content).unwrap();
-    assert!(!line.contains("unter2-hunter2"), "{line}");
+    assert!(!line.contains("2-hunter2"), "{line}");
 }
 
 #[test]
