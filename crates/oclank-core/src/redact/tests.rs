@@ -117,7 +117,7 @@ fn ordinary_text_is_left_alone() {
         "secret = \"your-secret-here-please\"",
         "the task-force risk-free",
         "password = short",
-        concat!("a", "sk-anything-you-like-to-ask-today"),
+        concat!("ask-", "anything-you-like-to-ask-today"),
         concat!("xsk-", "abcdefghijklmnopqrstuvwxyz0123"),
         "-----BEGIN CERTIFICATE-----",
     ] {
