@@ -1,0 +1,317 @@
+//! Where every operation stands, by the transition table resume settles.
+//!
+//! An operation is open until its terminal record exists. These types hold
+//! what the records say about each one; deciding what to write is resume's.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::super::{
+    Answer, CompactionStarted, Decision, Op, Origin, Ownership, PermissionDecided, ProcessStarted,
+    Reconciled, RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq, SessionId,
+    StoredBlock, ToolCall, ToolIntent, ToolOutcome, UndoIntent, UndoOutcome,
+};
+
+/// The tools whose effects stay inside the worktree and the session's own
+/// directories however they run.
+const CONFINED_TOOLS: [&str; 3] = ["edit", "write", "web_fetch"];
+
+/// What the records hold for one tool operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolOperation {
+    pub call: ToolCall,
+    pub decision: Option<PermissionDecided>,
+    pub prompted: bool,
+    pub answer: Option<Answer>,
+    pub intent: Option<ToolIntent>,
+    pub process: Option<ProcessStarted>,
+    pub reconciled: Option<Reconciled>,
+    pub outcome: Option<ToolOutcome>,
+}
+
+/// Where a tool operation stands, one variant per row of the transition
+/// table, plus the settled state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolState {
+    /// The terminal record exists and nothing about it is open.
+    Settled,
+    /// Only the `tool_call` exists.
+    NotEvaluated,
+    /// A deny was decided and its outcome is missing.
+    Denied,
+    /// An ask was decided and no prompt was shown.
+    NotPrompted,
+    /// The prompt was shown and never answered.
+    AwaitingApproval,
+    /// The user said no and the outcome is missing.
+    Refused,
+    /// The prompt expired and the outcome is missing.
+    Expired,
+    /// The call was allowed or approved and never started.
+    NotStarted,
+    /// The intent exists without an outcome: the effect may or may not have
+    /// happened.
+    Uncertain,
+    /// The user settled the effect and its outcome is missing.
+    ReconciledWithoutOutcome,
+    /// The outcome says something may have outlived the process, and nobody
+    /// has acknowledged it.
+    OwnershipUnknown,
+}
+
+impl ToolOperation {
+    const fn new(call: ToolCall) -> Self {
+        Self {
+            call,
+            decision: None,
+            prompted: false,
+            answer: None,
+            intent: None,
+            process: None,
+            reconciled: None,
+            outcome: None,
+        }
+    }
+
+    /// The row of the transition table this operation is in.
+    #[must_use]
+    pub fn state(&self) -> ToolState {
+        if let Some(outcome) = &self.outcome {
+            let unknown = outcome
+                .process
+                .is_some_and(|process| process.ownership == Ownership::Unknown);
+            return if unknown && self.reconciled.is_none() {
+                ToolState::OwnershipUnknown
+            } else {
+                ToolState::Settled
+            };
+        }
+        if self.intent.is_some() {
+            return if self.reconciled.is_some() {
+                ToolState::ReconciledWithoutOutcome
+            } else {
+                ToolState::Uncertain
+            };
+        }
+        match (
+            self.answer,
+            self.prompted,
+            self.decision.as_ref().map(|d| d.decision),
+        ) {
+            (Some(Answer::No), ..) => ToolState::Refused,
+            (Some(Answer::Expired), ..) => ToolState::Expired,
+            (Some(Answer::Yes | Answer::Always), ..) | (None, _, Some(Decision::Allow)) => {
+                ToolState::NotStarted
+            }
+            (None, true, _) => ToolState::AwaitingApproval,
+            (None, false, Some(Decision::Ask)) => ToolState::NotPrompted,
+            (None, false, Some(Decision::Deny)) => ToolState::Denied,
+            (None, false, None) => ToolState::NotEvaluated,
+        }
+    }
+
+    /// Whether the effect could not have reached outside the worktree, the
+    /// session's temporary directory and the declared cache roots. What the
+    /// record cannot establish counts as unconfined.
+    #[must_use]
+    pub fn is_confined(&self) -> bool {
+        let Some(intent) = &self.intent else {
+            return true;
+        };
+        match intent.tool.as_str() {
+            tool if CONFINED_TOOLS.contains(&tool) => true,
+            "shell" | "user_shell" => {
+                intent.sandbox.applied != SandboxKind::None && !intent.sandbox.network
+            }
+            _ => false,
+        }
+    }
+
+    /// The child session a `delegate` intent spawned.
+    #[must_use]
+    pub fn child(&self) -> Option<SessionId> {
+        self.intent.as_ref().and_then(|intent| intent.child)
+    }
+}
+
+/// One attempt of a model request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attempt {
+    pub reserved: RequestReserved,
+    pub outcome: Option<RequestOutcome>,
+}
+
+/// An undo and, once it ended, how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UndoOperation {
+    pub intent: UndoIntent,
+    pub outcome: Option<UndoOutcome>,
+}
+
+/// A compaction attempt and whether it ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompactionOperation {
+    pub started: CompactionStarted,
+    /// `compaction` or `compaction_failed` exists.
+    pub ended: bool,
+}
+
+/// A tool use in a model output that no `tool_call` record took up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UncalledToolUse {
+    pub output: Seq,
+    pub index: u32,
+    pub id: String,
+    pub name: String,
+}
+
+/// Every operation in a session, keyed by its op.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Operations {
+    pub tools: BTreeMap<Op, ToolOperation>,
+    /// Keyed by op, then by attempt.
+    pub requests: BTreeMap<Op, BTreeMap<u32, Attempt>>,
+    pub undos: BTreeMap<Op, UndoOperation>,
+    pub compactions: BTreeMap<Op, CompactionOperation>,
+    /// In record order, which is the order resume writes their calls.
+    pub uncalled: Vec<UncalledToolUse>,
+}
+
+impl Operations {
+    fn tool(&mut self, op: Op) -> Option<&mut ToolOperation> {
+        self.tools.get_mut(&op)
+    }
+
+    /// Takes in one record.
+    pub(super) fn record(&mut self, body: &RecordBody) {
+        match body {
+            RecordBody::ToolCall(call) => {
+                self.tools.insert(call.op, ToolOperation::new(call.clone()));
+            }
+            RecordBody::PermissionDecided(decided) => {
+                if let Some(tool) = self.tool(decided.op) {
+                    tool.decision = Some(decided.clone());
+                }
+            }
+            RecordBody::ApprovalRequested(requested) => {
+                if let Some(tool) = self.tool(requested.op) {
+                    tool.prompted = true;
+                }
+            }
+            RecordBody::ApprovalAnswered(answered) => {
+                if let Some(tool) = self.tool(answered.op) {
+                    tool.answer = Some(answered.answer);
+                }
+            }
+            RecordBody::ToolIntent(intent) => {
+                if let Some(tool) = self.tool(intent.op) {
+                    tool.intent = Some(intent.clone());
+                }
+            }
+            RecordBody::ProcessStarted(started) => {
+                if let Some(tool) = self.tool(started.op) {
+                    tool.process = Some(started.clone());
+                }
+            }
+            RecordBody::Reconciled(reconciled) => {
+                if let Some(tool) = self.tool(reconciled.op) {
+                    tool.reconciled = Some(reconciled.clone());
+                }
+            }
+            RecordBody::ToolOutcome(outcome) => {
+                if let Some(tool) = self.tool(outcome.op) {
+                    tool.outcome = Some(outcome.clone());
+                }
+            }
+            _ => self.other(body),
+        }
+    }
+
+    fn other(&mut self, body: &RecordBody) {
+        match body {
+            RecordBody::RequestReserved(reserved) => {
+                let attempt = Attempt {
+                    reserved: reserved.clone(),
+                    outcome: None,
+                };
+                let attempts = self.requests.entry(reserved.op).or_default();
+                attempts.insert(reserved.attempt, attempt);
+            }
+            RecordBody::RequestOutcome(outcome) => {
+                let attempt = self
+                    .requests
+                    .get_mut(&outcome.op)
+                    .and_then(|attempts| attempts.get_mut(&outcome.attempt));
+                if let Some(attempt) = attempt {
+                    attempt.outcome = Some(outcome.clone());
+                }
+            }
+            RecordBody::UndoIntent(intent) => {
+                let undo = UndoOperation {
+                    intent: intent.clone(),
+                    outcome: None,
+                };
+                self.undos.insert(intent.op, undo);
+            }
+            RecordBody::UndoOutcome(outcome) => {
+                if let Some(undo) = self.undos.get_mut(&outcome.op) {
+                    undo.outcome = Some(outcome.clone());
+                }
+            }
+            RecordBody::CompactionStarted(started) => {
+                let compaction = CompactionOperation {
+                    started: *started,
+                    ended: false,
+                };
+                self.compactions.insert(started.op, compaction);
+            }
+            RecordBody::Compaction(compaction) => self.end_compaction(compaction.op),
+            RecordBody::CompactionFailed(failed) => self.end_compaction(failed.op),
+            _ => {}
+        }
+    }
+
+    fn end_compaction(&mut self, op: Op) {
+        if let Some(compaction) = self.compactions.get_mut(&op) {
+            compaction.ended = true;
+        }
+    }
+
+    /// Records the tool uses of a turn's output, before any of its calls.
+    pub(super) fn tool_uses(&mut self, output: Seq, content: &[StoredBlock]) {
+        for (index, block) in content.iter().enumerate() {
+            if let StoredBlock::ToolUse { id, name, .. } = block {
+                self.uncalled.push(UncalledToolUse {
+                    output,
+                    index: u32::try_from(index).unwrap_or(u32::MAX),
+                    id: id.clone(),
+                    name: name.clone(),
+                });
+            }
+        }
+    }
+
+    /// Drops the tool uses a `tool_call` took up.
+    pub(super) fn settle_uncalled(&mut self) {
+        let called: BTreeSet<(Seq, u32)> = self
+            .tools
+            .values()
+            .filter_map(|tool| match tool.call.origin {
+                Origin::Model { output, index } => Some((output, index)),
+                Origin::User => None,
+            })
+            .collect();
+        self.uncalled
+            .retain(|tool_use| !called.contains(&(tool_use.output, tool_use.index)));
+    }
+
+    /// The number of the next attempt in a compaction `episode`.
+    #[must_use]
+    pub fn next_compaction_attempt(&self, episode: Seq) -> u32 {
+        let attempts = self
+            .compactions
+            .values()
+            .filter(|compaction| compaction.started.episode == episode)
+            .count();
+        u32::try_from(attempts).map_or(u32::MAX, |count| count.saturating_add(1))
+    }
+}

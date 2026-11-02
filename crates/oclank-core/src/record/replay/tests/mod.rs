@@ -8,6 +8,8 @@ use crate::record::sim::SimFs;
 use crate::record::*;
 use crate::redact::Redactor;
 
+mod ledger;
+mod operations;
 mod payloads;
 
 const OVER_INLINE: usize = MAX_INLINE_BYTES + 1;
@@ -159,7 +161,7 @@ impl Session {
 fn replay_of(fs: &SimFs) -> Replay {
     let opened = open(Arc::new(fs.clone()), Arc::new(Redactor::new()), layout()).unwrap();
     let layout = layout();
-    Replay::fold(&opened.records, &Payloads::new(fs, &layout))
+    Replay::fold(&opened.records, &Payloads::new(fs, &layout)).unwrap()
 }
 
 fn hash() -> ContentHash {

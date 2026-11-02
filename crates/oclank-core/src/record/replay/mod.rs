@@ -5,11 +5,19 @@
 //! marker instead of a rerun.
 
 mod blocks;
+mod ledger;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod operations;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use blocks::{attachment_text, image_block, stored_block, user_text};
+pub use ledger::{Ledger, LedgerOverflow};
+pub use operations::{
+    Attempt, CompactionOperation, Operations, ToolOperation, ToolState, UncalledToolUse,
+    UndoOperation,
+};
 
 use super::{
     Bindings, Compaction, ContentHash, Effects, Layout, ModelOutput, Origin, PayloadRef, Policy,
@@ -63,6 +71,8 @@ pub struct Replay {
     pub last_seq: Option<Seq>,
     /// Payloads that could not be read, each listed once.
     pub payloads_missing: Vec<String>,
+    pub operations: Operations,
+    pub ledger: Ledger,
 }
 
 /// A message and the record that produced it, which a compaction selects by.
@@ -119,6 +129,7 @@ impl<'r> Fold<'r> {
         if self.purposes.get(&output.op) != Some(&Purpose::Turn) {
             return;
         }
+        self.state.operations.tool_uses(seq, &output.content);
         let content: Vec<ContentBlock> = output
             .content
             .iter()
@@ -197,6 +208,7 @@ impl<'r> Fold<'r> {
 
     fn record(&mut self, record: &'r Record, payloads: &Payloads<'_>) {
         let seq = record.seq;
+        self.state.operations.record(&record.body);
         match &record.body {
             RecordBody::UserInput(input) => {
                 self.inputs.insert(seq, input);
@@ -244,7 +256,9 @@ impl<'r> Fold<'r> {
         self.state.last_seq = Some(seq);
     }
 
-    fn finish(mut self) -> Replay {
+    fn finish(mut self) -> Result<Replay, LedgerOverflow> {
+        self.state.operations.settle_uncalled();
+        self.state.ledger = Ledger::of(&self.state.operations)?;
         self.state.conversation = self.entries.into_iter().map(|e| e.message).collect();
         self.state.queued_inputs = self
             .inputs
@@ -253,14 +267,18 @@ impl<'r> Fold<'r> {
             .copied()
             .collect();
         self.state.payloads_missing = self.missing.into_iter().collect();
-        self.state
+        Ok(self.state)
     }
 }
 
 impl Replay {
     /// Folds `records`, in order, into the state they describe.
-    #[must_use]
-    pub fn fold(records: &[Record], payloads: &Payloads<'_>) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LedgerOverflow`] when the recorded spending passes the range
+    /// of money, which no real session reaches.
+    pub fn fold(records: &[Record], payloads: &Payloads<'_>) -> Result<Self, LedgerOverflow> {
         let mut fold = Fold::default();
         for record in records {
             fold.record(record, payloads);
