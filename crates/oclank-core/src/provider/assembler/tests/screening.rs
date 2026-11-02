@@ -185,3 +185,97 @@ fn a_capped_serialization_stops_at_its_cap() {
     );
     assert_eq!(screen::serialized_within(&block, full.len() - 1), None);
 }
+
+/// The content of a completion built from one call with `raw` arguments.
+fn one_call(redactor: &Redactor, raw: &str) -> Completion {
+    let mut events = vec![started(), call(0, "a"), args(0, raw), end(0)];
+    events.extend(tail(StopReason::ToolUse));
+    done(run(redactor, events).1)
+}
+
+#[test]
+fn an_escaped_key_cannot_split_an_assignment_pattern() {
+    let redactor = Redactor::new();
+    let completion = one_call(&redactor, "{\"api\\u005fkey\":\"abcdefghijklmnop\"}");
+    assert_eq!(
+        calls(&completion)[0].1,
+        Disposition::NotExecutable(RejectReason::Credential)
+    );
+    let line = serde_json::to_string(&completion.content).unwrap();
+    assert!(!line.contains("abcdefghijklmnop"), "{line}");
+}
+
+#[test]
+fn a_rejected_display_withholds_what_either_form_shows() {
+    let redactor = Redactor::new();
+    let completion = one_call(&redactor, "{\"token\":\"abc\\\"def!ghi\\\"jkl!mno\"}");
+    assert_ne!(calls(&completion)[0].1, Disposition::Executable);
+    let line = serde_json::to_string(&completion.content).unwrap();
+    assert!(
+        !line.contains("jkl!mno") && !line.contains("def!ghi"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_known_value_behind_a_surrogate_pair_is_found_and_withheld() {
+    let redactor = knowing("hunter\u{1F600}hunter");
+    for raw in [
+        "{\"x\":\"hunter\\ud83d\\ude00hunter\"}",
+        "{\"x\":\"hunter\\ud83d\\ude00hunter\"",
+    ] {
+        let completion = one_call(&redactor, raw);
+        assert_eq!(
+            calls(&completion)[0].1,
+            Disposition::NotExecutable(RejectReason::Credential),
+            "{raw}"
+        );
+        let line = serde_json::to_string(&completion.content).unwrap();
+        assert!(
+            !line.contains("hunter\\\\ud83d") && !line.contains("ude00hunter"),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn an_error_excerpt_with_an_encoded_credential_is_withheld() {
+    let redactor = knowing("quote\"d-secret-value");
+    let mut assembler = Assembler::new(&redactor);
+    drop(assembler.push(Ok(started())));
+    drop(assembler.push(Err(ProviderError::Status {
+        code: 400,
+        retry_after: None,
+        body_excerpt: "{\"message\":\"quote\\\"d-secret-value\"}".to_owned(),
+        usage: UsageSeen::default(),
+    })));
+    let (_, error) = failed(assembler.finish());
+    let shown = format!("{error} {error:?}");
+    assert!(!shown.contains("d-secret-value"), "{shown}");
+}
+
+/// Serializes as a long sequence and counts the items it produced.
+struct Counted(std::cell::Cell<usize>);
+
+impl serde::Serialize for Counted {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(10_000))?;
+        for _ in 0..10_000 {
+            self.0.set(self.0.get() + 1);
+            seq.serialize_element("item")?;
+        }
+        seq.end()
+    }
+}
+
+#[test]
+fn a_capped_serialization_stops_as_soon_as_it_passes_its_cap() {
+    let counted = Counted(std::cell::Cell::new(0));
+    assert_eq!(screen::serialized_within(&counted, 64), None);
+    assert!(
+        counted.0.get() < 20,
+        "stopped after {} items",
+        counted.0.get()
+    );
+}

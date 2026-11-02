@@ -7,7 +7,7 @@ use super::super::{ContentBlock, Disposition, InvalidReason, RejectReason};
 use serde_json::Value;
 
 use super::bounded;
-use super::screen::{carries_credential, decoded};
+use super::screen::{carries_credential, hides_credential, presentable};
 use crate::record::JsonObject;
 use crate::redact::Redactor;
 
@@ -129,13 +129,13 @@ impl Calls {
         let call = self.newest_open(index)?;
         if call.disposition == Disposition::Executable {
             match serde_json::from_str::<JsonObject>(&call.args) {
-                Err(_) if redactor.finds_credential(&decoded(&call.args)) => {
+                Err(_) if hides_credential(redactor, &call.args) => {
                     call.reject(RejectReason::Credential);
                 }
                 Err(_) => call.reject(RejectReason::Unparsed),
                 Ok(args) => {
                     let object = Value::Object(args);
-                    if redactor.finds_credential(&call.args)
+                    if hides_credential(redactor, &call.args)
                         || carries_credential(redactor, &object)
                     {
                         call.reject(RejectReason::Credential);
@@ -182,10 +182,7 @@ impl Calls {
                             }
                             rejected @ Disposition::NotExecutable(_) => rejected,
                         };
-                        // Decoded first, so an escape cannot carry a
-                        // credential past the redactor.
-                        let arrived = decoded(&call.args);
-                        let shown = redactor.redact(&arrived);
+                        let shown = presentable(redactor, &call.args);
                         let display = bounded(&shown, MAX_DISPLAY_BYTES).to_owned();
                         (disposition, JsonObject::new(), Some(display))
                     }

@@ -327,7 +327,7 @@ impl<'r> Assembler<'r> {
             }
             _ => false,
         };
-        if hidden || self.redactor.finds_credential(&serialized) {
+        if hidden || screen::hides_credential(self.redactor, &serialized) {
             self.opaque_refused = true;
         } else {
             self.parts.push(Part::Block(block));
