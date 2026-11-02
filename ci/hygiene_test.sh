@@ -36,15 +36,34 @@ commit_file() {
     git -C "$1" commit -q -m "chore: add $2"
 }
 
-# expect <status> <name> <repo> [gate arguments]
+# expect <status> <name> <repo> [gate arguments]: runs the gate and keeps its
+# combined output in `output` for the assertions below.
 expect() {
     local want=$1 name=$2 dir=$3 got
     shift 3
-    (cd "$dir" && "$GATE" "$@") > /dev/null 2>&1
+    output=$(cd "$dir" && "$GATE" "$@" 2>&1)
     got=$?
     count=$((count + 1))
     if [ "$got" -ne "$want" ]; then
         printf 'FAIL %s: expected status %s, got %s\n' "$name" "$want" "$got" >&2
+        failed=$((failed + 1))
+    fi
+}
+
+# shown <text> <name>: the last output names the finding or its location.
+shown() {
+    count=$((count + 1))
+    if [[ "$output" != *"$1"* ]]; then
+        printf 'FAIL %s: output lacks %s\n' "$2" "$1" >&2
+        failed=$((failed + 1))
+    fi
+}
+
+# hidden <text> <name>: the last output never reproduces the matched content.
+hidden() {
+    count=$((count + 1))
+    if [[ "$output" == *"$1"* ]]; then
+        printf 'FAIL %s: output reproduces the matched content\n' "$2" >&2
         failed=$((failed + 1))
     fi
 }
@@ -55,10 +74,15 @@ expect 0 "clean repository" "$clean"
 d=$(repo file-path)
 commit_file "$d" notes.md 'see /home/someone/project/file'
 expect 1 "private path in a file" "$d"
+shown "notes.md:1" "private path in a file is located"
+hidden "/home/someone" "private path in a file is not echoed"
 
 d=$(repo file-credential)
 commit_file "$d" config.toml 'token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"'
 expect 1 "credential in a file" "$d"
+shown "credential-looking strings in tracked files" "credential in a file is named"
+shown "config.toml:1" "credential in a file is located"
+hidden "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" "credential in a file is not echoed"
 
 d=$(repo file-trailer)
 commit_file "$d" doc.md $'Text\nCo-Authored-By: Someone <someone@example.com>\n'
@@ -84,6 +108,7 @@ expect 0 "empty range" "$d" HEAD~1 HEAD~1
 d=$(repo message-path)
 git -C "$d" commit -q --allow-empty -m 'feat: change' -m 'built at /Users/someone/src'
 expect 1 "private path in a commit message" "$d" HEAD~1 HEAD
+hidden "/Users/someone" "private path in a commit message is not echoed"
 
 d=$(repo message-clean)
 git -C "$d" commit -q --allow-empty -m 'feat: change' -m 'Adds the thing the issue asked for.'
@@ -95,6 +120,9 @@ expect 2 "wrong argument count" "$clean" HEAD
 
 PR_BODY='Reviewed-by: someone' expect 1 "trailer in the pull request body" "$clean"
 PR_BODY='token sk-or-v1-0123456789abcdef0123' expect 1 "credential in the pull request body" "$clean"
+shown "credential-looking strings in the pull request body" "credential in the body is named"
+hidden "sk-or-v1-0123456789abcdef0123" "credential in the body is not echoed"
+PR_BODY='built from /home/first.last/project/file' expect 1 "dotted user name in a private path" "$clean"
 PR_BODY=$'## Change\n\nAdds the thing.\n' expect 0 "clean pull request body" "$clean"
 PR_TITLE='feat: add the thing 🤖' expect 1 "attribution in the pull request title" "$clean"
 PR_TITLE='feat: add the thing' expect 0 "clean pull request title" "$clean"

@@ -31,19 +31,26 @@ labels=(
     "references to private material"
 )
 patterns=(
-    '(/home/[a-z][a-z0-9_-]*/|/Users/[A-Za-z][A-Za-z0-9_.-]*/|[A-Za-z]:\\Users\\)'
+    '(/home/[a-z][a-z0-9_.-]*/|/Users/[A-Za-z][A-Za-z0-9_.-]*/|[A-Za-z]:\\Users\\)'
     '(sk-[A-Za-z0-9_-]{20,}|sk-or-v1-[0-9a-f]{16,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
     '(^(co-authored-by|generated[- ](with|by)|reviewed-by|signed-off-by)|🤖)'
     '(openclank-notes|review outcome|closure review|acceptance review)'
 )
 
-# report <source> <grep status> <hits> <label>: grep answers 0 for matches,
-# 1 for none and anything else for a failure, which must not pass as clean.
+# report <source> <grep status> <hits> <label> <shape>: grep answers 0 for
+# matches, 1 for none and anything else for a failure, which must not pass
+# as clean. Only locations are printed, never the matching text, so that a
+# detected credential is not copied into the log. The shape of the hits is
+# "files" for `git grep -n` output, "text" for `grep -n` output, or "paths".
 report() {
     case "$2" in
         0)
-            fail "$4 in $1:"
-            printf '%s\n' "$3" >&2
+            fail "$4 in $1 at:"
+            case "$5" in
+                files) printf '%s\n' "$3" | cut -d: -f1,2 >&2 ;;
+                text) printf '%s\n' "$3" | cut -d: -f1 | sed 's/^/line /' >&2 ;;
+                paths) printf '%s\n' "$3" >&2 ;;
+            esac
             ;;
         1) ;;
         *) abort "scanning $1 for $4 failed with status $2" ;;
@@ -56,7 +63,7 @@ scan_files() {
     local i hits
     for i in "${!patterns[@]}"; do
         hits=$(git grep -n -I -i -E -e "${patterns[$i]}" -- ':(exclude)ci/hygiene.sh' ':(exclude)ci/hygiene_test.sh')
-        report "tracked files" "$?" "$hits" "${labels[$i]}"
+        report "tracked files" "$?" "$hits" "${labels[$i]}" files
     done
 }
 
@@ -65,13 +72,13 @@ scan_text() {
     local i hits
     for i in "${!patterns[@]}"; do
         hits=$(grep -n -i -E -e "${patterns[$i]}" <<< "$2")
-        report "$1" "$?" "$hits" "${labels[$i]}"
+        report "$1" "$?" "$hits" "${labels[$i]}" text
     done
 }
 
 endings=$(git ls-files --eol) || abort "git ls-files failed"
-hits=$(grep -E '^i/(crlf|mixed)' <<< "$endings")
-report "tracked files" "$?" "$hits" "non-LF line endings"
+hits=$(grep -E '^i/(crlf|mixed)' <<< "$endings" | cut -f2)
+report "tracked files" "${PIPESTATUS[0]}" "$hits" "non-LF line endings" paths
 
 # Guides and the architecture overview live on the documentation site.
 tracked_docs=$(git ls-files -- 'docs/*') || abort "git ls-files failed"
