@@ -77,8 +77,10 @@ scan_text() {
 }
 
 endings=$(git ls-files --eol) || abort "git ls-files failed"
-hits=$(grep -E '^i/(crlf|mixed)' <<< "$endings" | cut -f2)
-report "tracked files" "${PIPESTATUS[0]}" "$hits" "non-LF line endings" paths
+crlf=$(grep -E '^i/(crlf|mixed)' <<< "$endings")
+crlf_status=$?
+hits=$(printf '%s\n' "$crlf" | cut -f2)
+report "tracked files" "$crlf_status" "$hits" "non-LF line endings" paths
 
 # Guides and the architecture overview live on the documentation site.
 tracked_docs=$(git ls-files -- 'docs/*') || abort "git ls-files failed"
