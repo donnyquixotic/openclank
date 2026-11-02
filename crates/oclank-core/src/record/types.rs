@@ -96,6 +96,20 @@ impl Money {
         amount.abs() < Self::LIMIT
     }
 
+    /// The amount in billionths of a dollar, exactly, since an amount has at
+    /// most nine fractional digits; `None` for a negative amount.
+    pub(crate) fn nanos(self) -> Option<u128> {
+        let mantissa = u128::try_from(self.0.mantissa()).ok()?;
+        mantissa.checked_mul(10_u128.checked_pow(9_u32.checked_sub(self.0.scale())?)?)
+    }
+
+    /// The amount of `nanos` billionths of a dollar, or `None` beyond the
+    /// range.
+    pub(crate) fn from_nanos(nanos: u128) -> Option<Self> {
+        let amount = Decimal::try_from_i128_with_scale(i128::try_from(nanos).ok()?, 9).ok()?;
+        Self::in_range(amount).then_some(Self(amount.normalize()))
+    }
+
     /// The exact sum of two amounts, or `None` beyond the range.
     #[must_use]
     pub fn checked_add(self, other: Self) -> Option<Self> {
