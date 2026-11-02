@@ -12,6 +12,10 @@ homepage = "https://openclank.ai"
 publish = false
 
 [workspace.dependencies]
+# The `Stream` trait a provider's response is, without the rest of `futures`.
+futures-core = "0.3.34"
+# The cancellation token every await and every provider stream honors.
+tokio-util = { version = "0.7.20", default-features = false }
 # Typed command-line parsing.
 clap = { version = "4.6.7", features = ["derive"] }
 # The content hash of the session record.

@@ -5,6 +5,8 @@
 //! are the ones requests, completions and the session record all carry.
 
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod contract;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod stream;
@@ -14,6 +16,10 @@ mod usage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use contract::{
+    BoxStream, Cache, Capabilities, InvalidReason, MAX_ATTEMPTS, Provider, ProviderError,
+    Reasoning, RefusedReason, TokenEstimate,
+};
 pub use request::{
     EndpointId, Limits, ModelId, ModelRef, ModelRequest, SystemBlock, Tags, ToolChoice, ToolSpec,
 };
