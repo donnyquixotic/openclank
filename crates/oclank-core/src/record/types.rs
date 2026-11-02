@@ -49,7 +49,7 @@ pub enum InvalidValue {
 
 /// A BLAKE3 hash in lowercase hexadecimal.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(try_from = "String")]
 pub struct ContentHash(String);
 
 impl TryFrom<String> for ContentHash {
@@ -65,12 +65,6 @@ impl TryFrom<String> for ContentHash {
     }
 }
 
-impl From<ContentHash> for String {
-    fn from(hash: ContentHash) -> Self {
-        hash.0
-    }
-}
-
 impl ContentHash {
     /// The hexadecimal text of the hash.
     #[must_use]
@@ -80,6 +74,10 @@ impl ContentHash {
 }
 
 /// An exact amount of US dollars, written as a decimal string.
+///
+/// Amounts stay below a quintillion dollars, so that with nine fractional
+/// digits a sum of two always fits the decimal's coefficient. Beyond that
+/// range the decimal type rounds instead of failing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Money(Decimal);
@@ -88,10 +86,18 @@ impl Money {
     /// Nothing at all, the amount of a released reservation.
     pub const ZERO: Self = Self(Decimal::ZERO);
 
-    /// The sum of two amounts, or `None` beyond the decimal range.
+    /// One past the largest amount.
+    const LIMIT: Decimal = Decimal::from_parts(0xA764_0000, 0x0DE0_B6B3, 0, false, 0);
+
+    fn in_range(amount: Decimal) -> bool {
+        amount.abs() < Self::LIMIT
+    }
+
+    /// The exact sum of two amounts, or `None` beyond the range.
     #[must_use]
     pub fn checked_add(self, other: Self) -> Option<Self> {
-        self.0.checked_add(other.0).map(Self)
+        let sum = self.0.checked_add(other.0)?;
+        Self::in_range(sum).then_some(Self(sum))
     }
 }
 
@@ -100,7 +106,7 @@ impl FromStr for Money {
 
     fn from_str(text: &str) -> Result<Self, InvalidValue> {
         match Decimal::from_str_exact(text) {
-            Ok(amount) if amount.scale() <= 9 => Ok(Self(amount)),
+            Ok(amount) if amount.scale() <= 9 && Self::in_range(amount) => Ok(Self(amount)),
             _ => Err(InvalidValue::Money),
         }
     }
@@ -187,7 +193,7 @@ pub struct ErrorInfo {
 /// lowercase names and numbers, so that a key read back from a file can
 /// never name a path outside the directory.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(try_from = "String")]
 pub struct PayloadKey(String);
 
 impl PayloadKey {
@@ -212,12 +218,6 @@ impl TryFrom<String> for PayloadKey {
         } else {
             Err(InvalidValue::PayloadKey)
         }
-    }
-}
-
-impl From<PayloadKey> for String {
-    fn from(key: PayloadKey) -> Self {
-        key.0
     }
 }
 

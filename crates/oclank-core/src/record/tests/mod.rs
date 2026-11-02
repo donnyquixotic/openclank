@@ -76,20 +76,48 @@ fn a_required_field_cannot_be_missing() {
 }
 
 #[test]
-fn a_spilled_field_reads_as_a_reference_and_a_plain_one_as_inline() {
-    let spilled = json!({"payload": "9-result", "bytes": 3, "hash": "c".repeat(64)});
+fn a_string_field_reads_as_inline_text_or_as_a_reference() {
+    let reference = json!({"payload": "9-result", "bytes": 3, "hash": "c".repeat(64)});
     assert!(matches!(
-        from_json::<Spill<String>>(spilled),
+        from_json::<Spill<String>>(reference),
         Spill::Spilled(_)
     ));
     assert_eq!(
         from_json::<Spill<String>>(json!("text")),
         Spill::Inline("text".to_owned())
     );
-    assert!(matches!(
-        from_json::<Spill<JsonObject>>(json!({"payload": "not a key"})),
-        Spill::Inline(_)
-    ));
+}
+
+#[test]
+fn an_object_shaped_like_a_reference_reads_as_a_reference() {
+    let hash = "c".repeat(64);
+    for reference in [
+        json!({"payload": "9-args", "bytes": 3, "hash": hash}),
+        json!({"payload": "9-args", "bytes": 3, "hash": hash, "later_field": 1}),
+    ] {
+        assert!(matches!(
+            from_json::<Spill<JsonObject>>(reference.clone()),
+            Spill::Spilled(_)
+        ));
+        assert!(matches!(
+            from_json::<Spill<serde_json::Value>>(reference),
+            Spill::Spilled(_)
+        ));
+    }
+}
+
+#[test]
+fn an_object_that_is_not_a_valid_reference_reads_as_inline() {
+    for object in [
+        json!({"payload": "not a key", "bytes": 3, "hash": "c".repeat(64)}),
+        json!({"payload": "9-args", "bytes": 3}),
+        json!({"payload": "9-args", "bytes": 3, "hash": "short"}),
+    ] {
+        assert!(matches!(
+            from_json::<Spill<JsonObject>>(object),
+            Spill::Inline(_)
+        ));
+    }
 }
 
 #[test]
@@ -133,6 +161,30 @@ fn money_keeps_its_digits_and_refuses_a_tenth_fractional_digit() {
         Some(money("0.3")),
         "decimal addition is exact"
     );
+}
+
+#[test]
+fn money_addition_never_rounds_inside_the_range() {
+    let largest = money("999999999999999999.999999999");
+    let smallest = money("0.000000001");
+    assert_eq!(
+        money("999999999999999998.999999999").checked_add(money("1")),
+        Some(largest)
+    );
+    assert_eq!(largest.checked_add(smallest), None);
+    assert_eq!(largest.checked_add(largest), None);
+    assert_eq!(
+        largest.checked_add(money("-0.000000001")),
+        Some(money("999999999999999999.999999998"))
+    );
+}
+
+#[test]
+fn money_beyond_the_range_is_refused() {
+    assert!("1000000000000000000".parse::<Money>().is_err());
+    assert!("-1000000000000000000".parse::<Money>().is_err());
+    assert!("-999999999999999999.999999999".parse::<Money>().is_ok());
+    assert!("7922816251426433759354395033.5".parse::<Money>().is_err());
 }
 
 #[test]
