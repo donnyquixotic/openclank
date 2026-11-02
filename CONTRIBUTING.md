@@ -50,7 +50,7 @@ Code is reviewed for the following, in addition to passing the gates:
 
 - One concern per pull request, a few hundred changed lines at most, on a `feat/`, `fix/`, `docs/` or `chore/` branch.
 - A Conventional Commit title, `type(scope): summary`, which becomes the squash commit on `main`.
-- The template, filled in: the change and the requirement or issue it maps to, the validation performed, the polish checklist, and the risk tier.
+- The template, filled in: a summary naming the requirement or issue, the validation performed as a short list, the checklist, and which review the change needs.
 - The body describes the final state only: what the change does and why, and how it was validated. It carries no interim fixes, no review history, no co-author or generated-by trailers, and no reference to tools used to write the change.
 - Dependency updates arrive from Dependabot weekly, grouped, and go through the same gates.
 
@@ -58,9 +58,9 @@ Code is reviewed for the following, in addition to passing the gates:
 
 | Tier | Covers | Required before merge |
 | --- | --- | --- |
-| A | Anything touching an authority or trust boundary: permissions, rules, the sandbox, secrets, shell and git execution, the session record format, provider request and billing paths, the release workflow, and dependency updates to crates on those paths | Tests for the change, green CI on all three platforms, and an independent review in a fresh context by a reviewer who did not write the change |
-| B | Features, the interface, skills, adapter happy paths, catalog data, other dependency updates | Tests, green CI, and the author's self-review against the polish list above |
-| C | Documentation and chores | Green CI |
+| A, independent review | Anything touching an authority or trust boundary: permissions, rules, the sandbox, secrets, shell and git execution, the session record format, provider request and billing paths, the release workflow, and dependency updates to crates on those paths | Tests for the change, green CI on all three platforms, and an independent review in a fresh context by a reviewer who did not write the change |
+| B, self-review | Features, the interface, skills, adapter happy paths, catalog data, other dependency updates | Tests, green CI, and the author's self-review against the polish list above |
+| C, CI only | Documentation and chores | Green CI |
 
 ## Releases
 
