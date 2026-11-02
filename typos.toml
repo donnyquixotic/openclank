@@ -1,0 +1,6 @@
+[files]
+extend-exclude = ["Cargo.lock", "*.snap"]
+
+[default.extend-words]
+# Project vocabulary.
+oclank = "oclank"

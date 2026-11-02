@@ -1,0 +1,5 @@
+//! Model providers for OpenClank.
+//!
+//! Adapters translate the engine's provider contract into each wire protocol,
+//! OpenAI-compatible and Anthropic, and the catalog describes the models an
+//! endpoint offers, with pricing and limits, keyed by endpoint and model.
