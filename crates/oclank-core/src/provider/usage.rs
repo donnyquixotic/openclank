@@ -2,18 +2,19 @@
 //! settles them into the record's `Usage`, and the cost and reservation of a
 //! request, computed exactly and rounded once at the end.
 
-use rust_decimal::Decimal;
-
 use crate::record::{Money, Usage};
 
 /// Token counts as a stream reports them, each absent until the adapter has
 /// seen it.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PendingUsage {
+    /// Prompt tokens billed at the input price, cached ones excluded.
     pub input: Option<u64>,
+    /// Every generated token, reasoning included.
     pub output: Option<u64>,
+    /// Prompt tokens served from a cache.
     pub cache_read: Option<u64>,
+    /// Prompt tokens written to a cache.
     pub cache_write: Option<u64>,
 }
 
@@ -97,15 +98,22 @@ impl Prices {
 }
 
 /// The exact sum of `tokens × price per million / 1,000,000` over `terms`,
-/// rounded once.
+/// rounded half-up to nine fractional digits once.
+///
+/// A price in billionths of a dollar times a token count is an exact integer
+/// in units of 10⁻¹⁵ dollars, so the whole sum is exact in integers. A term
+/// or sum that passes `u128` is far beyond the range of money anyway.
 fn sum(terms: &[(u64, Money)]) -> Option<Money> {
-    let million = Decimal::from(1_000_000_u32);
-    let mut total = Decimal::ZERO;
+    // Per million tokens, in billionths of a dollar: a millionth of a
+    // billionth per token.
+    const PER_NANO: u128 = 1_000_000;
+    let mut femtos: u128 = 0;
     for &(tokens, price) in terms {
-        let term = Decimal::from(tokens).checked_mul(price.decimal())?;
-        total = total.checked_add(term.checked_div(million)?)?;
+        let term = u128::from(tokens).checked_mul(price.nanos()?)?;
+        femtos = femtos.checked_add(term)?;
     }
-    Money::rounded(total)
+    let nanos = femtos / PER_NANO + u128::from(femtos % PER_NANO >= PER_NANO / 2);
+    Money::from_nanos(nanos)
 }
 
 #[cfg(test)]

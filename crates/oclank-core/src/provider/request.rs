@@ -44,9 +44,9 @@ pub struct ModelRequest {
 }
 
 /// A block of the system prompt.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemBlock {
-    /// The prompt text.
     pub text: String,
     /// Set after the stable prefix, where a prefix cache may be split; an
     /// adapter uses it or ignores it.
@@ -54,11 +54,10 @@ pub struct SystemBlock {
 }
 
 /// A tool the model may call.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolSpec {
-    /// What the model calls it by.
     pub name: String,
-    /// What the model reads about it.
     pub description: String,
     /// The JSON Schema of its arguments.
     pub parameters: JsonObject,

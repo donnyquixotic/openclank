@@ -7,13 +7,11 @@ use super::usage::{PendingUsage, UsageSeen};
 use crate::record::Usage;
 
 /// One event of a response stream.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
     /// The response began.
-    Started {
-        /// The provider's id for the response, when it gives one.
-        response_id: Option<String>,
-    },
+    Started { response_id: Option<String> },
     /// Response text.
     TextDelta(String),
     /// Reasoning summary text, shown and recorded and never sent back.
@@ -22,28 +20,21 @@ pub enum StreamEvent {
     ToolCallStart {
         /// The provider's position for the call; calls may interleave.
         index: u32,
-        /// The provider's id for the call.
         id: String,
-        /// The tool called.
         name: String,
     },
     /// A fragment of a call's arguments.
     ToolCallArgsDelta {
-        /// The call it belongs to.
         index: u32,
-        /// The fragment, raw.
+        /// Raw, not yet checked for credentials.
         text: String,
     },
     /// A tool call's arguments are complete.
-    ToolCallEnd {
-        /// The call that ended.
-        index: u32,
-    },
+    ToolCallEnd { index: u32 },
     /// Provider state echoed back verbatim to the same protocol, complete.
     Opaque(ContentBlock),
     /// The counts seen so far; exactly one is final.
     Usage {
-        /// The counts, each absent until the adapter has seen it.
         usage: PendingUsage,
         /// Set once, at the end of the stream; only this one settles.
         is_final: bool,
@@ -72,6 +63,7 @@ pub enum StopReason {
 }
 
 /// A response as the engine assembled it from its stream.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
     /// In stream order, rejected tool calls in their safe shape.
@@ -80,9 +72,7 @@ pub struct Completion {
     pub stop: Option<StopReason>,
     /// What the record settles by, from `usage_seen` alone.
     pub usage: Usage,
-    /// The counts the stream reported.
     pub usage_seen: UsageSeen,
-    /// The provider's id for the response, when it gave one.
     pub response_id: Option<String>,
     /// The stream failed after accepting this content.
     pub partial: bool,

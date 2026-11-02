@@ -132,3 +132,76 @@ fn rounding_happens_once_on_the_sum_never_per_term() {
     // Each term is 4e-10 and would round to zero alone; their sum rounds up.
     assert_eq!(tiny.cost(&usage), Some(money("0.000000001")));
 }
+
+#[test]
+fn a_large_price_beside_a_tiny_term_keeps_every_digit_until_the_final_rounding() {
+    let usage = Usage {
+        input: 1_000_000,
+        output: 1,
+        ..Usage::default()
+    };
+    let prices = Prices {
+        input: money("100000000000000000"),
+        output: money("0.0004999"),
+        cache_read: None,
+        cache_write: None,
+    };
+    // Exactly 100000000000000000.0000000004999, which rounds down.
+    assert_eq!(prices.cost(&usage), Some(money("100000000000000000")));
+}
+
+#[test]
+fn present_zeros_cache_counts_and_final_counts_are_what_settles() {
+    let zeros = PendingUsage {
+        input: Some(0),
+        output: Some(0),
+        cache_read: Some(0),
+        cache_write: Some(0),
+    };
+    let settled = UsageSeen {
+        final_usage: Some(zeros),
+        progress: None,
+    }
+    .settled();
+    assert!(settled.reported, "zero counts are still reported");
+    let cached = PendingUsage {
+        input: Some(10),
+        output: Some(2),
+        cache_read: Some(300),
+        cache_write: Some(40),
+    };
+    let larger = PendingUsage {
+        input: Some(999),
+        output: Some(999),
+        cache_read: Some(999),
+        cache_write: Some(999),
+    };
+    let settled = UsageSeen {
+        final_usage: Some(cached),
+        progress: Some(larger),
+    }
+    .settled();
+    assert_eq!(
+        (
+            settled.input,
+            settled.output,
+            settled.cache_read,
+            settled.cache_write
+        ),
+        (10, 2, 300, 40),
+        "the final counts, never the progress"
+    );
+}
+
+#[test]
+fn a_negative_price_costs_nothing_computable() {
+    let negative = Prices {
+        input: money("-1"),
+        ..prices()
+    };
+    let usage = Usage {
+        input: 1,
+        ..Usage::default()
+    };
+    assert_eq!(negative.cost(&usage), None);
+}

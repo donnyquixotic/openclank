@@ -3,7 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -96,16 +96,18 @@ impl Money {
         amount.abs() < Self::LIMIT
     }
 
-    /// `amount` rounded half-up to nine fractional digits, or `None` for a
-    /// negative amount or one beyond the range.
-    pub(crate) fn rounded(amount: Decimal) -> Option<Self> {
-        let rounded = amount.round_dp_with_strategy(9, RoundingStrategy::MidpointAwayFromZero);
-        (rounded >= Decimal::ZERO && Self::in_range(rounded)).then_some(Self(rounded))
+    /// The amount in billionths of a dollar, exactly, since an amount has at
+    /// most nine fractional digits; `None` for a negative amount.
+    pub(crate) fn nanos(self) -> Option<u128> {
+        let mantissa = u128::try_from(self.0.mantissa()).ok()?;
+        mantissa.checked_mul(10_u128.checked_pow(9_u32.checked_sub(self.0.scale())?)?)
     }
 
-    /// The amount as a decimal, for arithmetic that rounds once at the end.
-    pub(crate) const fn decimal(self) -> Decimal {
-        self.0
+    /// The amount of `nanos` billionths of a dollar, or `None` beyond the
+    /// range.
+    pub(crate) fn from_nanos(nanos: u128) -> Option<Self> {
+        let amount = Decimal::from_i128_with_scale(i128::try_from(nanos).ok()?, 9);
+        Self::in_range(amount).then_some(Self(amount.normalize()))
     }
 
     /// The exact sum of two amounts, or `None` beyond the range.
