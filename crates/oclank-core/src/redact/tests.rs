@@ -269,6 +269,19 @@ fn a_quote_that_never_closes_falls_back_to_the_bare_value() {
 }
 
 #[test]
+fn an_escaped_newline_still_ends_a_quoted_value() {
+    let redactor = Redactor::new();
+    let text = "password = \"abcdefghijklmnop1234\\\ncontinued\"";
+    let expected = "password = \"[REDACTED:secret-assignment]\\\ncontinued\"";
+    assert!(redactor.finds_credential(text));
+    assert_eq!(redactor.redact(text), expected);
+    for split in 0..=text.len() {
+        let out = streamed(&redactor, &[&text[..split], &text[split..]]);
+        assert_eq!(out, expected, "split at {split}");
+    }
+}
+
+#[test]
 fn a_quoted_value_split_across_chunks_never_escapes() {
     let redactor = Redactor::new();
     let text = r#"a password = "correct!horse!battery!staple" b"#;
@@ -413,6 +426,7 @@ fn fragment() -> impl Strategy<Value = String> {
         Just("correct!horse!battery!".to_owned()),
         Just("\"".to_owned()),
         Just("\\\"".to_owned()),
+        Just("\\\n".to_owned()),
         Just("abcdefghijklmnop1234".to_owned()),
         Just(format!("{RSA_BEGIN}\n")),
         Just(format!("{RSA_END}\n")),

@@ -378,8 +378,8 @@ fn close_of(text: &[u8], from: usize, quote: u8) -> Close {
     let mut at = from;
     while let Some(&byte) = text.get(at) {
         match byte {
-            b'\\' => at += 2,
-            b'\n' => return Close::EndOfLine,
+            b'\\' if text.get(at + 1) != Some(&b'\n') => at += 2,
+            b'\\' | b'\n' => return Close::EndOfLine,
             _ if byte == quote => return Close::At(at),
             _ => at += 1,
         }
