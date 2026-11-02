@@ -14,7 +14,8 @@ publish = false
 [workspace.dependencies]
 # Typed command-line parsing.
 clap = { version = "4.6.7", features = ["derive"] }
-
+# Substring search whose cost does not grow with the needle.
+memchr = "2.8.3"
 # Exact decimal money, as the provider contract requires.
 rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
 # The durable record is JSON lines.
@@ -27,6 +28,7 @@ uuid = { version = "1.20.0", default-features = false, features = ["std", "v7", 
 
 # Test-only.
 insta = "1.49.0"
+proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 
 # The lint table is the code-quality rule: the groups and the listed lints are
 # errors, `expect` with a reason is the only exception mechanism, and
