@@ -6,6 +6,8 @@
 //! provider contract. Nothing in this crate draws a terminal or speaks a
 //! provider's wire protocol.
 
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+pub mod frontend;
 pub mod provider;
 pub mod record;
 pub mod redact;
