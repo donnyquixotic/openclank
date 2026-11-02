@@ -1,14 +1,12 @@
 //! The process probe: whether a supervisor a crash left behind still runs,
-//! and the only way to signal it.
-//!
-//! A pid alone names whatever process holds it now, so it is never
-//! authority to signal. The probe opens a handle bound to the process that
-//! holds the recorded pid, reads that pid's identity while the handle is
-//! held, and compares it with the record. A match proves the handle refers to
-//! the recorded supervisor: had the pid been reused, the identity read would
-//! differ, or the handle would refer to a process that has since exited.
-//! Only a handle bound this way can stop the supervisor, which then kills
-//! and reaps its group. Without one, nothing is signalled.
+//! and the only way to signal it. A pid names whatever process holds it now,
+//! so it is never authority to signal; the probe opens a handle bound to the
+//! process holding the recorded pid, reads that pid's identity while the
+//! handle is held, and compares it with the record. A match proves the
+//! handle refers to the recorded supervisor, since a reused pid would make
+//! the identity differ or leave the handle on a process that has exited, and
+//! only a handle bound this way can stop it. Without one, nothing is
+//! signalled.
 
 use std::io;
 

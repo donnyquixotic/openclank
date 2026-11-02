@@ -22,6 +22,14 @@ struct Table {
     /// Every process a signal reached.
     signalled: Vec<ProcessIdentity>,
     unreadable: bool,
+    /// Applied to the recorded pid just before the next identity read.
+    before_read: Option<Race>,
+}
+
+/// What happens to a pid between opening its handle and reading its identity.
+enum Race {
+    Replaced(ProcessIdentity),
+    Freed,
 }
 
 /// A process table where a handle stays bound to the process that held the
@@ -73,7 +81,13 @@ impl Processes for Fake {
 
 impl ProcessHandle for Handle {
     fn identity(&self) -> io::Result<ProcessIdentity> {
-        let table = self.table.lock().unwrap();
+        let mut table = self.table.lock().unwrap();
+        if let Some(holder) = table.before_read.take() {
+            match holder {
+                Race::Replaced(process) => table.holders.insert(process.pid, process),
+                Race::Freed => table.holders.remove(&self.bound.pid),
+            };
+        }
         if table.unreadable {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
@@ -133,6 +147,17 @@ fn a_pid_replaced_after_the_probe_is_not_signalled_through_the_handle() {
         [],
         "the new holder of the pid is untouched"
     );
+}
+
+#[test]
+fn a_pid_replaced_or_freed_between_the_open_and_the_identity_read_is_never_bound() {
+    let fake = Fake::running(recorded());
+    fake.table.lock().unwrap().before_read = Some(Race::Replaced(identity(40, 9, "boot")));
+    assert!(matches!(unknown(&fake), Unbound::Replaced));
+    let fake = Fake::running(recorded());
+    fake.table.lock().unwrap().before_read = Some(Race::Freed);
+    assert!(matches!(unknown(&fake), Unbound::Exited));
+    assert_eq!(fake.signalled(), []);
 }
 
 #[test]
