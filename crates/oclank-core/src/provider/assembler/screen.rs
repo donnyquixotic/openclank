@@ -11,15 +11,15 @@ use serde_json::Value;
 use super::super::{ProviderError, UsageSeen};
 use crate::redact::Redactor;
 
-/// Whether any key or string inside `value`, decoded, carries a known
-/// credential value or a credential pattern. The serialized text alone can
-/// hide one behind an escape, or split one a newline joins.
+/// Whether any key or string inside `value` carries a credential in its
+/// parsed or its decoded form: the serialized text alone can hide one behind
+/// an escape, and a parsed string can itself hold an escape.
 pub(super) fn carries_credential(redactor: &Redactor, value: &Value) -> bool {
     match value {
-        Value::String(text) => redactor.finds_credential(text),
+        Value::String(text) => hides_credential(redactor, text),
         Value::Array(items) => items.iter().any(|item| carries_credential(redactor, item)),
         Value::Object(fields) => fields.iter().any(|(key, field)| {
-            redactor.finds_credential(key) || carries_credential(redactor, field)
+            hides_credential(redactor, key) || carries_credential(redactor, field)
         }),
         Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
@@ -38,10 +38,13 @@ pub(super) fn hides_credential(redactor: &Redactor, raw: &str) -> bool {
 }
 
 /// What a presentation copy of `raw` may show: the text when no form of it
-/// carries a credential, and [`WITHHELD`] otherwise, so no partial
-/// redaction of one form can leave a credential in the other.
+/// carries a credential, its parsed strings included when it is JSON, and
+/// [`WITHHELD`] otherwise, so no partial redaction of one form can leave a
+/// credential in the other.
 pub(super) fn presentable(redactor: &Redactor, raw: &str) -> String {
-    if hides_credential(redactor, raw) {
+    let parsed = serde_json::from_str::<Value>(raw).ok();
+    let nested = parsed.is_some_and(|value| carries_credential(redactor, &value));
+    if nested || hides_credential(redactor, raw) {
         WITHHELD.to_owned()
     } else {
         raw.to_owned()

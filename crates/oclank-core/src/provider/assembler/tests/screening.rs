@@ -340,3 +340,73 @@ fn escaped_credentials_in_provider_metadata_are_screened() {
         ))
     );
 }
+
+/// A JSON string whose parsed value is itself an escape spelling the secret.
+const DOUBLY: &str = "\\\\u0068unter2-hunter2";
+
+#[test]
+fn an_escape_inside_a_parsed_argument_string_or_key_rejects_the_call() {
+    let redactor = knowing(SECRET);
+    for raw in [
+        format!("{{\"x\":\"{DOUBLY}\"}}"),
+        format!("{{\"{DOUBLY}\":1}}"),
+    ] {
+        let completion = one_call(&redactor, &raw);
+        assert_eq!(
+            calls(&completion)[0].1,
+            Disposition::NotExecutable(RejectReason::Credential),
+            "{raw}"
+        );
+        let line = serde_json::to_string(&completion.content).unwrap();
+        assert!(
+            line.contains("[withheld: it carried a credential]"),
+            "{line}"
+        );
+        assert!(!line.contains("0068"), "{line}");
+    }
+}
+
+#[test]
+fn a_duplicate_call_display_withholds_an_escape_inside_its_strings() {
+    let redactor = knowing(SECRET);
+    let raw = format!("{{\"x\":\"{DOUBLY}\"}}");
+    let mut events = vec![
+        started(),
+        call(0, "a"),
+        args(0, "{}"),
+        end(0),
+        call(0, "b"),
+        args(0, &raw),
+        end(0),
+    ];
+    events.extend(tail(StopReason::ToolUse));
+    let completion = done(run(&redactor, events).1);
+    let line = serde_json::to_string(&completion.content).unwrap();
+    assert!(!line.contains("0068"), "{line}");
+}
+
+#[test]
+fn an_escape_inside_an_opaque_string_or_key_refuses_the_block() {
+    let redactor = knowing(SECRET);
+    let inner = "\\u0068unter2-hunter2";
+    for payload in [json!({"signature": inner}), json!({ inner: 1 })] {
+        let mut events = vec![
+            started(),
+            StreamEvent::Opaque(ContentBlock::Opaque {
+                protocol: Protocol::AnthropicMessages,
+                payload,
+            }),
+        ];
+        events.extend(tail(StopReason::End));
+        let Outcome::Done {
+            completion,
+            opaque_refused,
+            ..
+        } = run(&redactor, events).1
+        else {
+            panic!("done");
+        };
+        assert!(opaque_refused);
+        assert_eq!(completion.content, []);
+    }
+}
