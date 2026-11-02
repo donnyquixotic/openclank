@@ -3,7 +3,7 @@
 //! An operation is open until its terminal record exists. These types hold
 //! what the records say about each one; deciding what to write is resume's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{
     Answer, CompactionStarted, Decision, Op, Origin, Ownership, PermissionDecided, ProcessStarted,
@@ -292,7 +292,7 @@ impl Operations {
 
     /// Drops the tool uses a `tool_call` took up.
     pub(super) fn settle_uncalled(&mut self) {
-        let called: Vec<(Seq, u32)> = self
+        let called: BTreeSet<(Seq, u32)> = self
             .tools
             .values()
             .filter_map(|tool| match tool.call.origin {

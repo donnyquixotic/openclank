@@ -308,3 +308,41 @@ fn a_started_process_keeps_its_supervisor_and_its_group_apart() {
     let started = tool.process.as_ref().unwrap();
     assert_eq!((started.supervisor.clone(), started.pgid), (supervisor, 42));
 }
+
+#[test]
+fn a_successful_compaction_ends_its_attempt() {
+    let mut session = Session::new();
+    let op = compaction_started(&mut session, Seq(2), 1);
+    session.append(RecordBody::Compaction(Compaction {
+        op,
+        summary: Spill::Inline("short".to_owned()),
+        omitted: Vec::new(),
+        paths_touched: Vec::new(),
+        tokens_before: 10,
+        tokens_after: 1,
+    }));
+    assert!(session.replay().operations.compactions[&op].ended);
+}
+
+#[test]
+fn an_undo_keeps_its_outcome() {
+    let mut session = Session::new();
+    let op = session.writer.next_seq();
+    session.append(RecordBody::UndoIntent(UndoIntent {
+        op,
+        checkpoint: Seq(1),
+        paths: Vec::new(),
+    }));
+    let outcome = UndoOutcome {
+        op,
+        status: UndoStatus::Abandoned,
+        restored: Vec::new(),
+        deleted: Vec::new(),
+        refused: Vec::new(),
+    };
+    session.append(RecordBody::UndoOutcome(outcome.clone()));
+    assert_eq!(
+        session.replay().operations.undos[&op].outcome,
+        Some(outcome)
+    );
+}

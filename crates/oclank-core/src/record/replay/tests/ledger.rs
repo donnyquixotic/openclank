@@ -166,16 +166,33 @@ fn each_attempt_of_one_request_has_its_own_line() {
     );
 }
 
-#[test]
-fn spending_past_the_range_of_money_is_an_error() {
-    let mut session = Session::new();
-    reserve_for(&mut session, "999999999999999999");
-    reserve_for(&mut session, "999999999999999999");
+fn fold_of(session: Session) -> Result<Replay, LedgerOverflow> {
     let Session { fs, mut writer } = session;
     writer.sync_pending().unwrap();
     drop(writer);
     let opened = open(Arc::new(fs.clone()), Arc::new(Redactor::new()), layout()).unwrap();
     let layout = layout();
-    let folded = Replay::fold(&opened.records, &Payloads::new(&fs, &layout));
-    assert_eq!(folded, Err(LedgerOverflow));
+    Replay::fold(&opened.records, &Payloads::new(&fs, &layout))
+}
+
+#[test]
+fn charged_and_uncertain_spending_past_the_range_together_is_an_error() {
+    let mut session = Session::new();
+    let op = reserve_for(&mut session, "0");
+    settle(
+        &mut session,
+        op,
+        Accounting::Settled,
+        cost("600000000000000000", "0"),
+    );
+    reserve_for(&mut session, "600000000000000000");
+    assert_eq!(fold_of(session), Err(LedgerOverflow));
+}
+
+#[test]
+fn spending_past_the_range_of_money_is_an_error() {
+    let mut session = Session::new();
+    reserve_for(&mut session, "999999999999999999");
+    reserve_for(&mut session, "999999999999999999");
+    assert_eq!(fold_of(session), Err(LedgerOverflow));
 }

@@ -71,6 +71,8 @@ impl Ledger {
                 (None, None) => {}
             }
         }
+        // A budget check adds the two, so their sum has to fit as well.
+        ledger.committed().ok_or(LedgerOverflow)?;
         Ok(ledger)
     }
 }
