@@ -144,6 +144,13 @@ fn an_empty_directory_is_no_session() {
 }
 
 #[test]
+fn a_directory_that_is_not_there_is_no_session() {
+    let fs = new_fs();
+    fs.remove_dir_for_test(layout().dir());
+    assert!(matches!(try_open(&fs), Err(OpenError::NoSession)));
+}
+
+#[test]
 fn a_directory_with_only_a_partial_first_segment_is_no_session() {
     let fs = new_fs();
     fs.put(&layout().segment_tmp(1), b"{\"seq\":1");
@@ -207,6 +214,29 @@ fn a_seq_gap_is_refused() {
         format!("{}\n{}\n", lines[0], lines[2]).as_bytes(),
     );
     assert_refused_unchanged(&fs, is_corrupt);
+}
+
+#[test]
+fn a_segment_under_a_noncanonical_name_is_refused() {
+    let fs = rotated_session();
+    let successor = file(&fs, 2);
+    fs.remove_for_test(&layout().segment(2));
+    let stray = layout().dir().join("records-2.jsonl");
+    fs.put(&stray, &successor[..5]);
+    assert_refused_unchanged(&fs, is_corrupt);
+}
+
+#[test]
+fn a_newer_schema_is_named_before_a_noncanonical_file() {
+    let fs = session(1);
+    // Sorts ahead of the canonical name, so an early refusal would win.
+    fs.put(&layout().dir().join("records-0000001.jsonl"), b"");
+    let newer =
+        String::from_utf8(file(&fs, 1))
+            .unwrap()
+            .replacen("\"schema\":1", "\"schema\":2", 1);
+    fs.put(&layout().segment(1), newer.as_bytes());
+    assert_refused_unchanged(&fs, is_newer);
 }
 
 #[test]

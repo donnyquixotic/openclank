@@ -236,6 +236,9 @@ pub fn open(
     let now = effects.now();
     let lock = take_lock(effects.as_ref(), &layout, &now).map_err(|error| match error {
         WriteError::InUse { owner } => OpenError::InUse { owner },
+        WriteError::Create(error) if error.kind() == io::ErrorKind::NotFound => {
+            OpenError::NoSession
+        }
         other => OpenError::Write(other),
     })?;
     let mut segments = load_segments(effects.as_ref(), &layout)?;
