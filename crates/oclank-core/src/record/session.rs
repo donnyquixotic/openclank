@@ -193,6 +193,22 @@ pub struct Policy {
     pub source: ConfigSource,
     /// The `always` answer this snapshot completes.
     pub from_answer: Option<SessionSeq>,
+    /// Set only with `from_answer`, when the answer was closed without
+    /// storing its rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declined: Option<GrantDecline>,
+}
+
+/// Why an `always` rule was not stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GrantDecline {
+    /// The rule now carries a known credential value or pattern.
+    Credential,
+    /// The rule fails the grammar this build accepts.
+    Invalid,
+    /// The rules file has no room for it under the policy bound.
+    NoRoom,
 }
 
 /// How hard a model should reason.

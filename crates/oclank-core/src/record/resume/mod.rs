@@ -8,6 +8,7 @@
 //! records alone, running resume again after a crash at any point settles
 //! nothing twice.
 
+mod grants;
 mod settle;
 
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use super::{
 };
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
+pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
 
 /// The most JSON each list in `resumed` may hold: three of them stay inside
 /// the line bound with room for the rest of the record.
@@ -46,6 +48,12 @@ pub struct ResumedSession {
     pub reconcile: Vec<ReconcileEntry>,
     /// Whether a torn tail was removed on open.
     pub repaired: bool,
+    /// The `always` answers whose rules this resume stored or declined,
+    /// which the session-start path closes with `policy {from_answer}`.
+    pub grants: Vec<GrantClosure>,
+    /// The `always` answers whose rules could not be shown durable, which
+    /// stay open and are named to the user.
+    pub pending_grants: Vec<PendingGrant>,
 }
 
 /// Why a session could not be resumed.
@@ -89,6 +97,7 @@ pub fn resume(
     redactor: Arc<Redactor>,
     layout: &Layout,
     inspector: &dyn Inspector,
+    grants: &dyn Grants,
 ) -> Result<ResumedSession, ResumeError> {
     let Opened {
         records,
@@ -110,7 +119,13 @@ pub fn resume(
         records,
         id,
     };
-    let reconcile = settle::operations(&mut session, &found.operations, inspector)?;
+    let stored = grants::store_unclosed(&session.records, id, grants);
+    let reconcile = settle::operations(
+        &mut session,
+        &found.operations,
+        inspector,
+        &stored.declined_calls,
+    )?;
     finish_open_turn(&mut session, &found)?;
     session.append(RecordBody::Resumed(resumed_record(
         from_seq, repaired, &reconcile, found,
@@ -121,6 +136,8 @@ pub fn resume(
         replay,
         reconcile,
         repaired,
+        grants: stored.closures,
+        pending_grants: stored.pending,
     })
 }
 

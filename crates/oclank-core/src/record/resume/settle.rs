@@ -1,13 +1,16 @@
 //! The transition table: what resume writes for each operation a crash left
 //! open, and which ones it leaves to the user.
 
+use std::collections::BTreeMap;
+
+use super::grants::declined_text;
 use super::{Inspector, Session};
 use crate::record::{
     Accounting, Answer, ApprovalAnswered, Attempt, CompactionFailed, CompactionFailure, Cost,
-    DenyReason, Money, Op, Operations, Origin, Ownership, ProcessOutcome, ReconcileEntry,
-    ReconcileKind, RecordBody, RequestOutcome, RequestReserved, RequestStatus, Seq, Spill,
-    ToolCall, ToolOperation, ToolOutcome, ToolState, ToolStatus, UncalledToolUse, Usage, Verdict,
-    WriteError,
+    DenyReason, GrantDecline, Money, Op, Operations, Origin, Ownership, ProcessOutcome,
+    ReconcileEntry, ReconcileKind, RecordBody, RequestOutcome, RequestReserved, RequestStatus, Seq,
+    Spill, ToolCall, ToolOperation, ToolOutcome, ToolState, ToolStatus, UncalledToolUse, Usage,
+    Verdict, WriteError,
 };
 
 /// What a model is told about an operation a crash cut.
@@ -68,10 +71,11 @@ pub(super) fn operations(
     session: &mut Session,
     operations: &Operations,
     inspector: &dyn Inspector,
+    declined: &BTreeMap<Op, GrantDecline>,
 ) -> Result<Vec<ReconcileEntry>, WriteError> {
     let mut reconcile = Vec::new();
     for operation in open_operations(operations) {
-        if let Some((op, kind)) = settle(session, operation, inspector)? {
+        if let Some((op, kind)) = settle(session, operation, inspector, declined)? {
             reconcile.push(ReconcileEntry {
                 session: session.id,
                 op: Some(op),
@@ -87,10 +91,11 @@ fn settle(
     session: &mut Session,
     operation: Open<'_>,
     inspector: &dyn Inspector,
+    declined: &BTreeMap<Op, GrantDecline>,
 ) -> Result<Option<(Op, ReconcileKind)>, WriteError> {
     let body = match operation {
         Open::Tool(tool) => {
-            let kind = settle_tool(session, tool, inspector)?;
+            let kind = settle_tool(session, tool, inspector, declined.get(&tool.call.op))?;
             return Ok(kind.map(|kind| (tool.call.op, kind)));
         }
         Open::Uncalled(tool_use) => return settle_uncalled(session, tool_use).map(|()| None),
@@ -115,13 +120,19 @@ fn settle_tool(
     session: &mut Session,
     tool: &ToolOperation,
     inspector: &dyn Inspector,
+    declined: Option<&GrantDecline>,
 ) -> Result<Option<ReconcileKind>, WriteError> {
     let op = tool.call.op;
     let outcome = match tool.state() {
         ToolState::Settled => return Ok(None),
-        ToolState::NotEvaluated | ToolState::NotPrompted | ToolState::NotStarted => {
-            not_executed(op, DenyReason::Resumed)
-        }
+        ToolState::NotEvaluated | ToolState::NotPrompted => not_executed(op, DenyReason::Resumed),
+        ToolState::NotStarted => match declined {
+            Some(reason) => ToolOutcome {
+                result: Spill::Inline(declined_text(*reason).to_owned()),
+                ..not_executed(op, DenyReason::Resumed)
+            },
+            None => not_executed(op, DenyReason::Resumed),
+        },
         ToolState::Denied => match tool.decision.as_ref().and_then(|d| d.deny_reason) {
             Some(reason) => denied(op, Some(reason.into())),
             // A decision recorded without its reason is not given a guessed one.

@@ -38,7 +38,9 @@ pub use replay::{
     ToolOperation, ToolState, UncalledToolUse, UndoOperation,
 };
 pub use request::*;
-pub use resume::{Inspector, ResumeError, ResumedSession, resume};
+pub use resume::{
+    GrantClosure, Grants, Inspector, PendingGrant, ResumeError, ResumedSession, Stored, resume,
+};
 pub use session::*;
 pub use tool::*;
 pub use types::*;
