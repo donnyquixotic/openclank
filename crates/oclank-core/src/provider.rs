@@ -10,13 +10,13 @@ use serde_json::Value;
 use crate::record::{ContentHash, JsonObject, PayloadRef};
 
 /// The wire protocol of an endpoint.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
     /// Chat completions, as OpenRouter, OpenAI and local servers speak it.
     #[serde(rename = "openai_compatible")]
     OpenAiCompatible,
-    /// The Anthropic messages protocol.
     AnthropicMessages,
 }
 
@@ -45,57 +45,41 @@ pub enum Disposition {
 }
 
 /// One ordered block of a message.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
-    /// Presentation text.
     Text {
-        /// The text.
         text: String,
     },
-    /// An image whose bytes live in a payload.
     Image {
-        /// The image's media type.
         media_type: String,
-        /// The payload holding the bytes.
         payload: PayloadRef,
-        /// The hash of the bytes.
         hash: ContentHash,
-        /// The size of the image.
         bytes: u64,
     },
-    /// A tool call from the model.
     ToolUse {
         /// The provider's call id.
         id: String,
-        /// The tool's name.
         name: String,
-        /// Whether the call may proceed.
         disposition: Disposition,
-        /// The parsed arguments, empty for a rejected call.
+        /// Empty for a rejected call.
         args: JsonObject,
         /// The redacted copy of a rejected call's arguments.
         display: Option<String>,
     },
-    /// The result of a tool call.
     ToolResult {
-        /// The call this answers.
         tool_use_id: String,
-        /// The result text.
         text: String,
-        /// Whether the call failed.
         is_error: bool,
     },
-    /// A reasoning summary, for display and the record, never sent back.
+    /// For display and the record, never sent back.
     ReasoningSummary {
-        /// The summary.
         text: String,
     },
     /// Provider state echoed back verbatim to the same protocol.
     Opaque {
-        /// The protocol this state belongs to.
         protocol: Protocol,
-        /// The state.
         payload: Value,
     },
 }

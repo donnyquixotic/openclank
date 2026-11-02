@@ -14,7 +14,6 @@ use super::types::{
 pub enum Origin {
     /// The user's `!command`.
     User,
-    /// A block of a model output.
     #[serde(untagged)]
     Model {
         /// The `model_output` record.
@@ -29,13 +28,10 @@ pub enum Origin {
 pub struct ToolCall {
     /// This record's own `seq`.
     pub op: Op,
-    /// The provider's call id, empty for a user command.
+    /// Empty for a user command.
     pub call_id: String,
-    /// The tool's name.
     pub tool: String,
-    /// The arguments for display.
     pub args_display: String,
-    /// Where the call came from.
     pub origin: Origin,
 }
 
@@ -43,11 +39,8 @@ pub struct ToolCall {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
-    /// The call may run.
     Allow,
-    /// The user must answer.
     Ask,
-    /// The call may not run.
     Deny,
 }
 
@@ -56,7 +49,6 @@ pub enum Decision {
 pub struct RuleRef {
     /// The `policy` record holding the rule.
     pub policy: Seq,
-    /// The rule's index.
     pub index: u32,
 }
 
@@ -64,17 +56,11 @@ pub struct RuleRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DenyReason {
-    /// A deny rule matched.
     Rule,
-    /// The path is protected.
     ProtectedPath,
-    /// The path matches a secret exclusion.
     SecretExclusion,
-    /// The arguments carry a credential.
     CredentialInArguments,
-    /// The user said no.
     User,
-    /// The approval expired.
     Expired,
     /// A crash cut the operation before it ran.
     Resumed,
@@ -85,28 +71,21 @@ pub enum DenyReason {
 /// The engine evaluated a call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionDecided {
-    /// The tool operation.
     pub op: Op,
-    /// The decision.
     pub decision: Decision,
-    /// The rule behind it.
     pub rule: Option<RuleRef>,
-    /// The reason, as shown to the user.
     pub reason: String,
     /// The turn's snapshot, consulted for allow and ask.
     pub policy: Seq,
-    /// The live policy, consulted for denies.
+    /// Consulted for denies, which always win.
     pub live_policy: SessionSeq,
 }
 
 /// An approval prompt was shown.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalRequested {
-    /// The tool operation.
     pub op: Op,
-    /// The hash of the intent the prompt describes.
     pub intent_hash: ContentHash,
-    /// What the prompt showed.
     pub display: String,
 }
 
@@ -114,9 +93,7 @@ pub struct ApprovalRequested {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
-    /// This operation may run.
     Yes,
-    /// It may not.
     No,
     /// It may, and a rule says so from now on.
     Always,
@@ -127,11 +104,8 @@ pub enum Answer {
 /// The user answered, or resume expired the prompt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalAnswered {
-    /// The tool operation.
     pub op: Op,
-    /// The hash the answer approved.
     pub intent_hash: ContentHash,
-    /// The answer.
     pub answer: Answer,
     /// The validated rule an `always` answer creates.
     pub rule: Option<Rule>,
@@ -140,60 +114,46 @@ pub struct ApprovalAnswered {
 /// The expected content of a path about to be written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preimage {
-    /// The path.
     pub path: PathRef,
-    /// The hash of its current content.
     pub hash: ContentHash,
 }
 
 /// The confinement a tool runs under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppliedSandbox {
-    /// The mechanism applied.
     pub applied: SandboxKind,
-    /// Whether the network is open.
     pub network: bool,
 }
 
 /// What is about to happen, durable before it does.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolIntent {
-    /// The tool operation.
     pub op: Op,
-    /// The tool's name.
     pub tool: String,
-    /// The arguments, verbatim.
+    /// Verbatim: executable text is never altered.
     pub args: Spill<JsonObject>,
-    /// The hash binding this intent to its approval.
+    /// Binds this intent to its approval.
     pub intent_hash: ContentHash,
-    /// The working directory.
     pub cwd: PathRef,
-    /// The expected content of the path being edited.
     pub preimage: Option<Preimage>,
-    /// The paths seen to be absent.
     pub observed_absent: Vec<PathRef>,
-    /// The confinement applied.
     pub sandbox: AppliedSandbox,
-    /// The hash of the environment policy.
     pub env_policy: ContentHash,
-    /// The time limit.
     pub timeout_ms: u64,
-    /// The policy in force.
+    /// The `policy` record in force.
     pub policy: Seq,
-    /// The child session, for `delegate`.
+    /// Set for `delegate`.
     pub child: Option<SessionId>,
-    /// The child's budget cap, for `delegate`.
+    /// Set for `delegate`.
     pub child_budget_usd: Option<Money>,
 }
 
 /// The supervisor reported its spawn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessStarted {
-    /// The tool operation.
     pub op: Op,
-    /// The supervisor's identity.
     pub supervisor: ProcessIdentity,
-    /// The process group of the command.
+    /// The command's group, not the supervisor's.
     pub pgid: u32,
 }
 
@@ -201,17 +161,12 @@ pub struct ProcessStarted {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolStatus {
-    /// It succeeded.
     Ok,
-    /// It failed.
     Error,
     /// The policy or the user refused it.
     Denied,
-    /// The user cancelled it.
     Cancelled,
-    /// Its time limit expired.
     Timeout,
-    /// It never ran.
     NotExecuted,
     /// A confined operation was cut by a crash; written by resume.
     Interrupted,
@@ -223,9 +178,7 @@ pub enum ToolStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Exit {
-    /// It exited with this code.
     Code(i32),
-    /// A signal killed it.
     Signal(i32),
 }
 
@@ -242,11 +195,8 @@ pub enum Ownership {
 /// What became of an operation's process group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessOutcome {
-    /// The process group.
     pub pgid: Option<u32>,
-    /// Whether the supervisor reaped it.
     pub reaped: bool,
-    /// Whether anything may have survived.
     pub ownership: Ownership,
 }
 
@@ -254,7 +204,6 @@ pub struct ProcessOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EditClass {
-    /// The change was applied.
     Applied,
     /// The old text was not found.
     NoMatch,
@@ -262,7 +211,6 @@ pub enum EditClass {
     Ambiguous,
     /// The file changed since it was read.
     Stale,
-    /// The call was malformed.
     Malformed,
     /// A new file's path was not seen to be absent.
     NotObservedAbsent,
@@ -271,36 +219,24 @@ pub enum EditClass {
 /// The classification of an edit's result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditOutcome {
-    /// What happened.
     pub class: EditClass,
 }
 
 /// A tool operation ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOutcome {
-    /// The tool operation.
     pub op: Op,
-    /// How it ended.
     pub status: ToolStatus,
-    /// Why it was denied or not executed.
     pub reason: Option<DenyReason>,
-    /// The failure, classified.
     pub error: Option<ErrorInfo>,
-    /// How its process ended.
     pub exit: Option<Exit>,
-    /// How long it ran.
     pub duration_ms: u64,
     /// The bounded text the model receives.
     pub result: Spill<String>,
-    /// The state of its captured output.
     pub capture: Option<Capture>,
-    /// The paths it changed.
     pub touched: Option<Vec<Touched>>,
-    /// What became of its process group.
     pub process: Option<ProcessOutcome>,
-    /// How an edit went.
     pub edit: Option<EditOutcome>,
-    /// A delegated child's result.
     pub envelope: Option<Envelope>,
 }
 
@@ -325,12 +261,8 @@ pub enum OwnershipSettled {
 /// The user settled an open operation or unresolved ownership.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reconciled {
-    /// The tool operation.
     pub op: Op,
-    /// The verdict.
     pub verdict: Verdict,
-    /// The user's note.
     pub note: String,
-    /// The settled ownership.
     pub ownership: OwnershipSettled,
 }

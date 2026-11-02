@@ -36,13 +36,10 @@ impl fmt::Display for SessionId {
 /// Why a string is not a valid value of a validated record type.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidValue {
-    /// The string is not 64 lowercase hexadecimal characters.
     #[error("not a BLAKE3 hash")]
     Hash,
-    /// The string is not a decimal of at most nine fractional digits.
     #[error("not a money amount")]
     Money,
-    /// The string does not have the shape of a payload key.
     #[error("not a payload key")]
     PayloadKey,
 }
@@ -139,9 +136,7 @@ pub struct Usage {
     pub input: u64,
     /// Generated tokens, reasoning included.
     pub output: u64,
-    /// Prompt tokens served from a cache.
     pub cache_read: u64,
-    /// Prompt tokens written to a cache.
     pub cache_write: u64,
     /// Whether final usage was reported; when false every count is zero.
     pub reported: bool,
@@ -164,15 +159,10 @@ pub enum ErrorClass {
     PreExecution,
     /// The tool ran and failed.
     Execution,
-    /// An input or output failure.
     Io,
-    /// A time limit expired.
     Timeout,
-    /// The user cancelled.
     Cancelled,
-    /// A request failure the retry policy may retry.
     Retryable,
-    /// A request failure that is never retried.
     Final,
     /// The request needs something the adapter or model lacks.
     Unsupported,
@@ -181,9 +171,8 @@ pub enum ErrorClass {
 /// A classified failure.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorInfo {
-    /// What kind of failure this was.
     pub class: ErrorClass,
-    /// Presentation text, at most 4 KiB.
+    /// At most 4 KiB.
     pub message: String,
 }
 
@@ -224,11 +213,8 @@ impl TryFrom<String> for PayloadKey {
 /// A reference to a field that lives in a payload file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PayloadRef {
-    /// The payload's key.
     pub payload: PayloadKey,
-    /// The size of the payload file.
     pub bytes: u64,
-    /// The hash of the payload file's bytes.
     pub hash: ContentHash,
 }
 
@@ -239,22 +225,17 @@ pub struct PayloadRef {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Spill<T> {
-    /// The field lives in a payload file.
     Spilled(PayloadRef),
-    /// The field is in the record.
     Inline(T),
 }
 
 /// A file's git mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
-    /// A regular file.
     #[serde(rename = "100644")]
     Regular,
-    /// An executable file.
     #[serde(rename = "100755")]
     Executable,
-    /// A symbolic link.
     #[serde(rename = "120000")]
     Symlink,
 }
@@ -262,15 +243,10 @@ pub enum Mode {
 /// A path an edit changed, with its state on either side; null means absent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Touched {
-    /// The path.
     pub path: PathRef,
-    /// The hash before the change.
     pub before: Option<ContentHash>,
-    /// The hash after the change.
     pub after: Option<ContentHash>,
-    /// The mode before the change.
     pub mode_before: Option<Mode>,
-    /// The mode after the change.
     pub mode_after: Option<Mode>,
 }
 
@@ -278,18 +254,16 @@ pub struct Touched {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureState {
-    /// Every byte was retained.
     Complete,
     /// The first and last parts were retained and the middle dropped.
     Sampled,
-    /// An input or output failure stopped retention.
+    /// An input or output failure stopped retention; what was written stays.
     Failed,
 }
 
 /// The capture of one output stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureStream {
-    /// How much was retained.
     pub state: CaptureState,
     /// What the command wrote.
     pub bytes_total: u64,
@@ -300,9 +274,7 @@ pub struct CaptureStream {
 /// The capture of a command's output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capture {
-    /// The standard output stream.
     pub stdout: CaptureStream,
-    /// The standard error stream.
     pub stderr: CaptureStream,
 }
 
@@ -310,34 +282,27 @@ pub struct Capture {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EnvelopeStatus {
-    /// The child finished its task.
     Completed,
-    /// The child failed.
     Failed,
-    /// The child was cancelled.
     Cancelled,
     /// A crash cut the child short.
     Interrupted,
     /// The child's final output did not satisfy the envelope.
     InvalidOutput,
-    /// The child's records could not be read.
     Unreadable,
 }
 
 /// The bounded result a delegated child returns to its parent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Envelope {
-    /// How the child ended.
     pub status: EnvelopeStatus,
-    /// What the child reports, at most 64 KiB inline.
+    /// At most 64 KiB inline.
     pub findings: Spill<String>,
     /// The paths the child reports as affected.
     pub paths: Vec<PathRef>,
-    /// The child's session.
     pub transcript: SessionId,
-    /// The child's total usage.
+    /// The child's totals, which settle its reservation in the parent.
     pub usage: Usage,
-    /// The child's total cost.
     pub cost_usd: Cost,
 }
 
@@ -358,11 +323,9 @@ pub enum Accounting {
 /// The identity of a process, stable across pid reuse.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessIdentity {
-    /// The process id.
     pub pid: u32,
-    /// The process start time, in the platform's clock ticks since boot.
+    /// In the platform's clock ticks since boot.
     pub start_time: u64,
-    /// The identifier of the boot the process started in.
     pub boot_id: String,
 }
 
@@ -374,8 +337,6 @@ pub struct Rule(pub JsonObject);
 /// A record in some session, used where a reference crosses sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSeq {
-    /// The session.
     pub session: SessionId,
-    /// The record.
     pub seq: Seq,
 }

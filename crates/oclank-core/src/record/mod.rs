@@ -5,11 +5,17 @@
 //! it, and resume rebuilds the engine from it alone. This module holds the
 //! vocabulary of that stream, and field names here are stable identifiers.
 
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod compaction;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod session;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod tool;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod types;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod undo;
 
 pub use compaction::*;
@@ -31,83 +37,54 @@ pub const MAX_LINE_BYTES: usize = 256 * 1024;
 pub const MAX_INLINE_BYTES: usize = 64 * 1024;
 
 /// One line of a session segment.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
-    /// The record's position in the session; the only ordering authority.
+    /// The only ordering authority.
     pub seq: Seq,
-    /// When it was written, RFC 3339 UTC with milliseconds; informational.
+    /// RFC 3339 UTC with milliseconds; informational, and may move backwards.
     pub at: String,
-    /// The type and its fields.
     #[serde(flatten)]
     pub body: RecordBody,
-    /// Whether presentation text was changed by the redactor.
+    /// Whether the redactor changed presentation text.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub redacted: bool,
 }
 
 /// A record's type and fields.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RecordBody {
-    /// The first line of a segment.
     Header(Header),
-    /// The last line of a segment before rotation.
     SegmentClosed(SegmentClosed),
-    /// A torn tail was removed.
     Repair(Repair),
-    /// Resume finished its automatic writes.
     Resumed(Resumed),
-    /// The last record of a clean exit.
     Shutdown(Shutdown),
-    /// An engine error the user saw.
     Error(EngineError),
-    /// The session title.
     Title(Title),
-    /// A permission policy snapshot.
     Policy(Policy),
-    /// A model bindings snapshot.
     Bindings(Bindings),
-    /// A turn started.
     TurnStarted(TurnStarted),
-    /// A turn ended.
     TurnFinished(TurnFinished),
-    /// User input arrived.
     UserInput(UserInput),
-    /// A slash command was issued.
     Command(Command),
-    /// A request attempt's reservation.
     RequestReserved(RequestReserved),
-    /// What a request attempt came to.
     RequestOutcome(RequestOutcome),
-    /// What a model attempt produced.
     ModelOutput(ModelOutput),
-    /// A tool call entered the engine.
     ToolCall(ToolCall),
-    /// The engine evaluated a call.
     PermissionDecided(PermissionDecided),
-    /// An approval prompt was shown.
     ApprovalRequested(ApprovalRequested),
-    /// An approval prompt was answered.
     ApprovalAnswered(ApprovalAnswered),
-    /// An effect is about to happen.
     ToolIntent(ToolIntent),
-    /// The supervisor reported its spawn.
     ProcessStarted(ProcessStarted),
-    /// A tool operation ended.
     ToolOutcome(ToolOutcome),
-    /// The user settled an open operation.
     Reconciled(Reconciled),
-    /// A git tree of the worktree.
     Checkpoint(Checkpoint),
-    /// An undo is about to change files.
     UndoIntent(UndoIntent),
-    /// An undo ended.
     UndoOutcome(UndoOutcome),
-    /// A compaction attempt began.
     CompactionStarted(CompactionStarted),
-    /// A compaction produced usable headroom.
     Compaction(Compaction),
-    /// A compaction attempt failed.
     CompactionFailed(CompactionFailed),
 }
 
