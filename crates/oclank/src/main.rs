@@ -7,7 +7,9 @@ use clap::Parser;
 
 /// OpenClank, a terminal coding harness.
 #[derive(Debug, Parser)]
-#[command(name = "oclank", version, about)]
+// `bin_name` keeps the usage line at `oclank` on every platform; without it
+// clap shows the executable file name, which is `oclank.exe` on Windows.
+#[command(name = "oclank", bin_name = "oclank", version, about)]
 struct Cli {}
 
 fn main() -> ExitCode {
