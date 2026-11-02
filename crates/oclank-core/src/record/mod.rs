@@ -39,7 +39,8 @@ pub use replay::{
 };
 pub use request::*;
 pub use resume::{
-    GrantClosure, Grants, Inspector, PendingGrant, ResumeError, ResumedSession, Stored, resume,
+    BoundSupervisor, GrantClosure, Grants, Inspector, PendingGrant, Probe, ProcessHandle,
+    Processes, ResumeError, ResumedSession, Stored, Unbound, probe, resume,
 };
 pub use session::*;
 pub use tool::*;
