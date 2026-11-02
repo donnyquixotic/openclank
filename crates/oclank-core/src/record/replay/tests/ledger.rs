@@ -1,0 +1,136 @@
+//! The spending the records prove, and what they keep uncertain.
+
+use super::*;
+
+fn money(text: &str) -> Money {
+    text.parse().unwrap()
+}
+
+fn reserve_for(session: &mut Session, amount: &str) -> Seq {
+    let op = session.writer.next_seq();
+    session.append(RecordBody::RequestReserved(RequestReserved {
+        op,
+        attempt: 1,
+        purpose: Purpose::Turn,
+        role: Role::Implementer,
+        endpoint: "local".to_owned(),
+        model: "m".to_owned(),
+        reservation_usd: money(amount),
+        budget_remaining_usd: None,
+        prefix_hash: hash(),
+        output_limit: 10,
+    }))
+}
+
+fn settle(session: &mut Session, op: Seq, accounting: Accounting, cost: Cost) {
+    session.append(RecordBody::RequestOutcome(RequestOutcome {
+        op,
+        attempt: 1,
+        status: RequestStatus::Completed,
+        error: None,
+        usage: Usage::default(),
+        accounting,
+        cost_usd: cost,
+        stop_reason: None,
+    }));
+}
+
+fn cost(charged: &str, uncertain: &str) -> Cost {
+    Cost {
+        charged: money(charged),
+        uncertain: money(uncertain),
+    }
+}
+
+#[test]
+fn a_settled_attempt_charges_what_it_cost() {
+    let mut session = Session::new();
+    let op = reserve_for(&mut session, "1");
+    settle(&mut session, op, Accounting::Settled, cost("0.25", "0"));
+    let ledger = session.replay().ledger;
+    assert_eq!(
+        (ledger.charged, ledger.uncertain),
+        (money("0.25"), Money::ZERO)
+    );
+}
+
+#[test]
+fn a_released_attempt_costs_nothing_and_a_transmitted_one_keeps_its_bound() {
+    let mut session = Session::new();
+    let refused = reserve_for(&mut session, "1");
+    settle(&mut session, refused, Accounting::Released, cost("0", "0"));
+    let failed = reserve_for(&mut session, "2");
+    settle(&mut session, failed, Accounting::Uncertain, cost("0", "2"));
+    let ledger = session.replay().ledger;
+    assert_eq!(ledger.uncertain, money("2"));
+    assert_eq!(ledger.charged, Money::ZERO);
+}
+
+#[test]
+fn an_open_reservation_counts_as_uncertain() {
+    let mut session = Session::new();
+    reserve_for(&mut session, "0.5");
+    let ledger = session.replay().ledger;
+    assert_eq!(ledger.uncertain, money("0.5"));
+    assert_eq!(ledger.committed(), Some(money("0.5")));
+}
+
+fn delegate(session: &mut Session, cap: &str) -> Seq {
+    let op = session.call("", "delegate", Origin::User, "review");
+    session.append(RecordBody::ToolIntent(ToolIntent {
+        op,
+        tool: "delegate".to_owned(),
+        args: Spill::Inline(JsonObject::new()),
+        intent_hash: hash(),
+        cwd: "/work/proj".to_owned(),
+        preimage: None,
+        observed_absent: Vec::new(),
+        sandbox: AppliedSandbox {
+            applied: SandboxKind::None,
+            network: false,
+        },
+        env_policy: hash(),
+        timeout_ms: 10,
+        policy: Seq(1),
+        child: Some(serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000002")).unwrap()),
+        child_budget_usd: Some(money(cap)),
+    }));
+    op
+}
+
+#[test]
+fn a_child_budget_counts_until_its_envelope_settles_it() {
+    let mut session = Session::new();
+    delegate(&mut session, "3");
+    assert_eq!(session.replay().ledger.uncertain, money("3"));
+
+    let mut session = Session::new();
+    let op = delegate(&mut session, "3");
+    session.append(RecordBody::ToolOutcome(ToolOutcome {
+        op,
+        status: ToolStatus::Ok,
+        reason: None,
+        error: None,
+        exit: None,
+        duration_ms: 0,
+        result: Spill::Inline(String::new()),
+        capture: None,
+        touched: None,
+        process: None,
+        edit: None,
+        envelope: Some(Envelope {
+            status: EnvelopeStatus::Completed,
+            findings: Spill::Inline("fine".to_owned()),
+            paths: Vec::new(),
+            transcript: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000002"))
+                .unwrap(),
+            usage: Usage::default(),
+            cost_usd: cost("1.5", "0.25"),
+        }),
+    }));
+    let ledger = session.replay().ledger;
+    assert_eq!(
+        (ledger.charged, ledger.uncertain),
+        (money("1.5"), money("0.25"))
+    );
+}

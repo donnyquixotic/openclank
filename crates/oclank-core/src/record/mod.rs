@@ -32,7 +32,10 @@ pub use compaction::*;
 pub use effects::*;
 pub use layout::Layout;
 pub use reader::{OpenError, Opened, open};
-pub use replay::{Payloads, Replay};
+pub use replay::{
+    Attempt, CompactionOperation, Ledger, LedgerOverflow, Operations, Payloads, Replay,
+    ToolOperation, ToolState, UncalledToolUse, UndoOperation,
+};
 pub use request::*;
 pub use session::*;
 pub use tool::*;

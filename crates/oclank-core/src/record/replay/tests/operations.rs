@@ -1,0 +1,269 @@
+//! Every row of the transition table, as the records describe it.
+
+use super::*;
+
+fn decided(session: &mut Session, op: Seq, decision: Decision) {
+    session.append(RecordBody::PermissionDecided(PermissionDecided {
+        op,
+        decision,
+        rule: None,
+        reason: "because".to_owned(),
+        policy: Seq(1),
+        live_policy: SessionSeq {
+            session: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
+            seq: Seq(1),
+        },
+    }));
+}
+
+fn prompted(session: &mut Session, op: Seq) {
+    session.append(RecordBody::ApprovalRequested(ApprovalRequested {
+        op,
+        intent_hash: hash(),
+        display: "run?".to_owned(),
+    }));
+}
+
+fn answered(session: &mut Session, op: Seq, answer: Answer) {
+    session.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
+        op,
+        intent_hash: hash(),
+        answer,
+        rule: None,
+    }));
+}
+
+fn intent(session: &mut Session, op: Seq, tool: &str, sandbox: AppliedSandbox) {
+    session.append(RecordBody::ToolIntent(ToolIntent {
+        op,
+        tool: tool.to_owned(),
+        args: Spill::Inline(JsonObject::new()),
+        intent_hash: hash(),
+        cwd: "/work/proj".to_owned(),
+        preimage: None,
+        observed_absent: Vec::new(),
+        sandbox,
+        env_policy: hash(),
+        timeout_ms: 10,
+        policy: Seq(1),
+        child: None,
+        child_budget_usd: None,
+    }));
+}
+
+fn sandboxed(network: bool) -> AppliedSandbox {
+    AppliedSandbox {
+        applied: SandboxKind::Landlock,
+        network,
+    }
+}
+
+fn unsandboxed() -> AppliedSandbox {
+    AppliedSandbox {
+        applied: SandboxKind::None,
+        network: false,
+    }
+}
+
+fn reconciled(session: &mut Session, op: Seq) {
+    session.append(RecordBody::Reconciled(Reconciled {
+        op,
+        verdict: Verdict::Done,
+        note: "checked".to_owned(),
+        ownership: OwnershipSettled::Resolved,
+    }));
+}
+
+fn outcome_with_ownership(session: &mut Session, op: Seq, ownership: Ownership) {
+    session.append(RecordBody::ToolOutcome(ToolOutcome {
+        op,
+        status: ToolStatus::Ok,
+        reason: None,
+        error: None,
+        exit: None,
+        duration_ms: 0,
+        result: Spill::Inline(String::new()),
+        capture: None,
+        touched: None,
+        process: Some(ProcessOutcome {
+            pgid: Some(7),
+            reaped: false,
+            ownership,
+        }),
+        edit: None,
+        envelope: None,
+    }));
+}
+
+fn shell_call(session: &mut Session) -> Seq {
+    session.call("", "user_shell", Origin::User, "make")
+}
+
+type Build = fn(&mut Session, Seq);
+
+fn state_after(build: impl FnOnce(&mut Session, Seq)) -> ToolState {
+    let mut session = Session::new();
+    let op = shell_call(&mut session);
+    build(&mut session, op);
+    let replay = session.replay();
+    replay.operations.tools[&op].state()
+}
+
+#[test]
+fn each_open_state_of_the_table_is_told_apart() {
+    let cases: [(ToolState, Build); 11] = [
+        (ToolState::NotEvaluated, |_, _| {}),
+        (ToolState::Denied, |s, op| decided(s, op, Decision::Deny)),
+        (ToolState::NotPrompted, |s, op| {
+            decided(s, op, Decision::Ask);
+        }),
+        (ToolState::AwaitingApproval, |s, op| {
+            decided(s, op, Decision::Ask);
+            prompted(s, op);
+        }),
+        (ToolState::Refused, |s, op| {
+            decided(s, op, Decision::Ask);
+            prompted(s, op);
+            answered(s, op, Answer::No);
+        }),
+        (ToolState::Expired, |s, op| {
+            decided(s, op, Decision::Ask);
+            prompted(s, op);
+            answered(s, op, Answer::Expired);
+        }),
+        (ToolState::NotStarted, |s, op| {
+            decided(s, op, Decision::Allow);
+        }),
+        (ToolState::NotStarted, |s, op| {
+            decided(s, op, Decision::Ask);
+            prompted(s, op);
+            answered(s, op, Answer::Always);
+        }),
+        (ToolState::Uncertain, |s, op| {
+            decided(s, op, Decision::Allow);
+            intent(s, op, "user_shell", unsandboxed());
+        }),
+        (ToolState::ReconciledWithoutOutcome, |s, op| {
+            intent(s, op, "user_shell", unsandboxed());
+            reconciled(s, op);
+        }),
+        (ToolState::OwnershipUnknown, |s, op| {
+            intent(s, op, "user_shell", unsandboxed());
+            outcome_with_ownership(s, op, Ownership::Unknown);
+        }),
+    ];
+    for (expected, build) in cases {
+        assert_eq!(state_after(build), expected);
+    }
+}
+
+#[test]
+fn an_outcome_settles_and_an_acknowledged_ownership_settles_too() {
+    let settled = state_after(|s, op| {
+        intent(s, op, "user_shell", unsandboxed());
+        outcome_with_ownership(s, op, Ownership::Known);
+    });
+    assert_eq!(settled, ToolState::Settled);
+    let acknowledged = state_after(|s, op| {
+        intent(s, op, "user_shell", unsandboxed());
+        outcome_with_ownership(s, op, Ownership::Unknown);
+        reconciled(s, op);
+    });
+    assert_eq!(acknowledged, ToolState::Settled);
+}
+
+fn confinement(tool: &str, sandbox: AppliedSandbox) -> bool {
+    let mut session = Session::new();
+    let op = shell_call(&mut session);
+    intent(&mut session, op, tool, sandbox);
+    session.replay().operations.tools[&op].is_confined()
+}
+
+#[test]
+fn only_what_the_record_can_prove_stayed_inside_is_confined() {
+    assert!(confinement("shell", sandboxed(false)));
+    assert!(confinement("user_shell", sandboxed(false)));
+    assert!(confinement("edit", unsandboxed()));
+    assert!(confinement("write", unsandboxed()));
+    assert!(confinement("web_fetch", unsandboxed()));
+    assert!(
+        !confinement("shell", sandboxed(true)),
+        "the network was open"
+    );
+    assert!(!confinement("shell", unsandboxed()));
+    assert!(
+        !confinement("git", sandboxed(false)),
+        "a remote is not provable"
+    );
+    assert!(!confinement("delegate", unsandboxed()));
+}
+
+#[test]
+fn a_tool_use_without_its_call_is_listed_and_one_with_it_is_not() {
+    let mut session = Session::new();
+    let op = session.reserve(Purpose::Turn);
+    let blocks = vec![tool_use("a", json!({})), tool_use("b", json!({}))];
+    let output = session.output(op, blocks);
+    session.call("a", "shell", model_origin(output), "x");
+    let uncalled = session.replay().operations.uncalled;
+    assert_eq!(
+        uncalled,
+        [UncalledToolUse {
+            output,
+            index: 1,
+            id: "b".to_owned(),
+            name: "shell".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn a_title_requests_tool_uses_need_no_call() {
+    let mut session = Session::new();
+    let op = session.reserve(Purpose::Title);
+    session.output(op, vec![tool_use("a", json!({}))]);
+    assert_eq!(session.replay().operations.uncalled, []);
+}
+
+fn compaction_started(session: &mut Session, episode: Seq, attempt: u32) -> Seq {
+    let op = session.writer.next_seq();
+    session.append(RecordBody::CompactionStarted(CompactionStarted {
+        op,
+        turn: 1,
+        trigger: CompactionTrigger::Threshold,
+        episode,
+        attempt,
+        request_op: Seq(op.0 + 1),
+    }))
+}
+
+#[test]
+fn compaction_attempts_count_within_their_episode() {
+    let mut session = Session::new();
+    let episode = compaction_started(&mut session, Seq(2), 1);
+    session.append(RecordBody::CompactionFailed(CompactionFailed {
+        op: episode,
+        reason: CompactionFailure::NoHeadroom,
+        tokens_before: 10,
+        tokens_after: 10,
+    }));
+    let open = compaction_started(&mut session, episode, 2);
+    let replay = session.replay();
+    assert_eq!(replay.operations.next_compaction_attempt(episode), 3);
+    assert_eq!(replay.operations.next_compaction_attempt(Seq(99)), 1);
+    assert!(replay.operations.compactions[&episode].ended);
+    assert!(!replay.operations.compactions[&open].ended);
+}
+
+#[test]
+fn an_undo_without_its_outcome_is_open() {
+    let mut session = Session::new();
+    let op = session.writer.next_seq();
+    session.append(RecordBody::UndoIntent(UndoIntent {
+        op,
+        checkpoint: Seq(1),
+        paths: Vec::new(),
+    }));
+    let replay = session.replay();
+    assert_eq!(replay.operations.undos[&op].outcome, None);
+}
