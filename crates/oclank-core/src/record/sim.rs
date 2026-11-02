@@ -39,7 +39,7 @@ struct State {
     durable_names: BTreeMap<PathBuf, Inode>,
     live_dirs: BTreeSet<PathBuf>,
     durable_dirs: BTreeSet<PathBuf>,
-    locks: BTreeMap<PathBuf, String>,
+    locks: BTreeSet<PathBuf>,
     steps: usize,
     fault: Option<(usize, Fault)>,
     stopped: bool,
@@ -125,9 +125,15 @@ impl SimFs {
     /// plus `keep_unsynced` more bytes of each file's unsynced tail.
     pub(crate) fn crash(&self, keep_unsynced: usize) -> Self {
         let state = self.state();
+        let dirs: BTreeSet<PathBuf> = state
+            .durable_dirs
+            .iter()
+            .filter(|dir| !state.under_lost_dir(dir))
+            .cloned()
+            .collect();
         let mut next = State {
-            live_dirs: state.durable_dirs.clone(),
-            durable_dirs: state.durable_dirs.clone(),
+            live_dirs: dirs.clone(),
+            durable_dirs: dirs,
             ..State::default()
         };
         for (path, inode) in &state.durable_names {
@@ -342,12 +348,19 @@ impl Effects for SimFs {
     fn try_lock(&self, path: &Path, owner: &str) -> io::Result<LockAttempt> {
         let mut state = self.state();
         state.step()?;
-        if let Some(holder) = state.locks.get(path) {
+        if state.locks.contains(path) {
+            let holder = &state.inodes[state.inode(path)?].live;
             return Ok(LockAttempt::Busy {
-                owner: holder.clone(),
+                owner: String::from_utf8_lossy(holder).into_owned(),
             });
         }
-        state.locks.insert(path.to_path_buf(), owner.to_owned());
+        state.locks.insert(path.to_path_buf());
+        let inode = state.live_names.get(path).copied().unwrap_or_else(|| {
+            state.inodes.push(Contents::default());
+            state.inodes.len() - 1
+        });
+        state.live_names.insert(path.to_path_buf(), inode);
+        state.inodes[inode].live = owner.as_bytes().to_vec();
         drop(state);
         Ok(LockAttempt::Held(Box::new(SimLock {
             fs: self.clone(),
@@ -535,4 +548,35 @@ fn a_stopped_process_can_neither_read_nor_take_a_lock() {
     assert!(fs.read(path).is_err());
     assert!(fs.list(Path::new("/d")).is_err());
     assert!(fs.try_lock(Path::new("/d/lock"), "pid 1").is_err());
+}
+
+#[test]
+fn a_directory_under_a_lost_directory_is_lost_with_it() {
+    let fs = SimFs::new();
+    let root = Path::new("/data");
+    let parent = root.join("a");
+    let child = parent.join("b");
+    fs.put_dir(root);
+    fs.create_dir_all(&child).unwrap();
+    fs.sync_dir(&parent).unwrap();
+    assert_eq!(fs.list(&parent).unwrap().len(), 1);
+    assert!(
+        fs.crash(0).list(&parent).unwrap().is_empty(),
+        "the parent's own name was never synced"
+    );
+
+    fs.sync_dir(root).unwrap();
+    assert_eq!(fs.crash(0).list(&parent).unwrap().len(), 1);
+}
+
+#[test]
+fn a_lock_file_shows_its_owner_while_held_and_afterwards() {
+    let fs = SimFs::new();
+    let path = Path::new("/d/lock");
+    let guard = fs.try_lock(path, "pid 1").unwrap();
+    assert_eq!(fs.read(path).unwrap(), b"pid 1");
+    drop(guard);
+    assert_eq!(fs.read(path).unwrap(), b"pid 1", "stale contents stay");
+    let _guard = fs.try_lock(path, "pid 2").unwrap();
+    assert_eq!(fs.read(path).unwrap(), b"pid 2");
 }
