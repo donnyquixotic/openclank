@@ -7,10 +7,14 @@
 
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod compaction;
+mod effects;
+mod layout;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod session;
+#[cfg(test)]
+pub(crate) mod sim;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod tool;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
@@ -19,6 +23,8 @@ mod types;
 mod undo;
 
 pub use compaction::*;
+pub use effects::*;
+pub use layout::Layout;
 pub use request::*;
 pub use session::*;
 pub use tool::*;
