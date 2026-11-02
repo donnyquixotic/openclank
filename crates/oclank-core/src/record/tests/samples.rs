@@ -115,6 +115,7 @@ fn session_bodies() -> Vec<RecordBody> {
                 session: session(),
                 seq: Seq(4),
             }),
+            declined: None,
         }),
         RecordBody::Bindings(Bindings {
             planner: binding(),

@@ -409,6 +409,7 @@ fn the_latest_policy_and_bindings_win() {
         no_sandbox_flag: false,
         source: ConfigSource::Command,
         from_answer: None,
+        declined: None,
     };
     let bindings = |style: &str| {
         let binding = Binding {

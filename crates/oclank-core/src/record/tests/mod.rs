@@ -270,3 +270,17 @@ fn a_sandbox_recorded_without_signal_scoping_reads_as_unscoped() {
         serde_json::from_value(json!({"applied": "landlock", "network": false})).unwrap();
     assert!(!applied.signals_scoped);
 }
+
+#[test]
+fn a_declined_closure_names_its_reason_and_an_older_policy_reads_without_one() {
+    let mut policy: Policy = from_json(json!({
+        "mode": "ask", "rules": [], "deny_rules": [], "protected_paths": [],
+        "sandbox": {"available": true, "kind": "landlock", "reason": null},
+        "no_sandbox_flag": false, "source": "always_answer",
+        "from_answer": {"session": "019a6d0e-7c00-7000-8000-000000000001", "seq": 4}
+    }));
+    assert_eq!(policy.declined, None);
+    policy.declined = Some(GrantDecline::NoRoom);
+    let line = serde_json::to_string(&policy).unwrap();
+    assert!(line.contains(r#""declined":"no_room""#), "{line}");
+}

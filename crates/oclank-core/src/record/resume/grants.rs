@@ -1,0 +1,140 @@
+//! Step 3: storing the `always` rules a crash left without their closure.
+//!
+//! Resume stores each such rule in the rules file, or learns why it cannot
+//! be stored, and hands back what the session-start path closes with a
+//! `policy {from_answer}`. Storing is idempotent, so a resume cut before
+//! that closure stores the same rules again and closes nothing twice.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+
+use crate::record::{
+    Answer, GrantDecline, Op, Record, RecordBody, Rule, Seq, SessionId, SessionSeq,
+};
+
+/// The repository rules file, where an `always` rule is kept.
+///
+/// The real implementation takes the rules lock, validates the rule as a new
+/// rule is validated, merges it, and syncs the file and its directory. A
+/// rule already present is synced too before it counts as stored, since a
+/// crash after the rename and before the directory sync leaves it visible
+/// but not durable.
+pub trait Grants {
+    /// Stores `rule` durably, or says why it is declined.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure that kept the rule from being shown durable; the
+    /// answer then stays pending and nothing is closed for it.
+    fn store(&self, rule: &Rule) -> io::Result<Stored>;
+}
+
+/// What became of a rule handed to [`Grants::store`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    /// The rule is in the rules file and durable.
+    Stored,
+    /// The rule was not stored, and the file is unchanged.
+    Declined(GrantDecline),
+}
+
+/// An `always` answer whose rule resume stored or declined, which the
+/// session-start path closes with `policy {from_answer}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GrantClosure {
+    /// The `approval_answered` record, in the root session.
+    pub answer: SessionSeq,
+    /// Set when the rule was not stored.
+    pub declined: Option<GrantDecline>,
+}
+
+/// An `always` answer whose rule could not be shown durable; the user is
+/// told which grant waits.
+#[derive(Debug)]
+pub struct PendingGrant {
+    /// The `approval_answered` record.
+    pub answer: Seq,
+    /// Why the rule could not be shown durable.
+    pub error: io::Error,
+}
+
+/// What step 3 found.
+#[derive(Debug, Default)]
+pub(super) struct StoredGrants {
+    pub(super) closures: Vec<GrantClosure>,
+    pub(super) pending: Vec<PendingGrant>,
+    /// Calls approved by an answer whose rule was declined, which say so
+    /// when resume writes their outcome.
+    pub(super) declined_calls: BTreeMap<Op, GrantDecline>,
+}
+
+/// Stores the rule of every `always` answer in this session that no root
+/// `policy {from_answer}` closes yet.
+pub(super) fn store_unclosed(
+    records: &[Record],
+    id: SessionId,
+    grants: &dyn Grants,
+) -> StoredGrants {
+    let closed: BTreeSet<Seq> = records
+        .iter()
+        .filter_map(|record| match &record.body {
+            RecordBody::Policy(policy) => policy.from_answer,
+            _ => None,
+        })
+        .filter(|answer| answer.session == id)
+        .map(|answer| answer.seq)
+        .collect();
+    let mut found = StoredGrants::default();
+    for record in records {
+        let RecordBody::ApprovalAnswered(answered) = &record.body else {
+            continue;
+        };
+        if answered.answer != Answer::Always || closed.contains(&record.seq) {
+            continue;
+        }
+        // An answer recorded without its rule has nothing to store.
+        let stored = answered
+            .rule
+            .as_ref()
+            .map_or(Ok(Stored::Declined(GrantDecline::Invalid)), |rule| {
+                grants.store(rule)
+            });
+        let declined = match stored {
+            Ok(Stored::Stored) => None,
+            Ok(Stored::Declined(reason)) => Some(reason),
+            Err(error) => {
+                found.pending.push(PendingGrant {
+                    answer: record.seq,
+                    error,
+                });
+                continue;
+            }
+        };
+        if let Some(reason) = declined {
+            found.declined_calls.insert(answered.op, reason);
+        }
+        found.closures.push(GrantClosure {
+            answer: SessionSeq {
+                session: id,
+                seq: record.seq,
+            },
+            declined,
+        });
+    }
+    found
+}
+
+/// What a model is told about a call whose `always` rule was not stored.
+pub(super) const fn declined_text(reason: GrantDecline) -> &'static str {
+    match reason {
+        GrantDecline::Credential => {
+            "Not run after a crash; its always rule was not saved, because it now carries a credential."
+        }
+        GrantDecline::Invalid => {
+            "Not run after a crash; its always rule was not saved, because this build does not accept it."
+        }
+        GrantDecline::NoRoom => {
+            "Not run after a crash; its always rule was not saved, because the rules file has no room for it."
+        }
+    }
+}

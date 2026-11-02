@@ -1,5 +1,6 @@
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::json;
 
@@ -8,6 +9,7 @@ use crate::record::sim::{Fault, SimFs};
 use crate::record::*;
 use crate::redact::Redactor;
 
+mod grants;
 mod sizes;
 mod sweeps;
 mod table;
@@ -48,6 +50,32 @@ struct Found;
 impl Inspector for Found {
     fn inspect(&self, intent: &ToolIntent) -> String {
         format!("checked {}", intent.tool)
+    }
+}
+
+/// A rules file in memory that stores, declines or fails as a test sets.
+#[derive(Default)]
+struct Rules {
+    stored: Mutex<Vec<Rule>>,
+    calls: Mutex<usize>,
+    decline: Option<GrantDecline>,
+    fail: bool,
+}
+
+impl Grants for Rules {
+    fn store(&self, rule: &Rule) -> io::Result<Stored> {
+        *self.calls.lock().unwrap() += 1;
+        if self.fail {
+            return Err(io::Error::other("the rules directory did not sync"));
+        }
+        if let Some(reason) = self.decline {
+            return Ok(Stored::Declined(reason));
+        }
+        let mut stored = self.stored.lock().unwrap();
+        if !stored.contains(rule) {
+            stored.push(rule.clone());
+        }
+        Ok(Stored::Stored)
     }
 }
 
@@ -93,6 +121,7 @@ impl Builder {
             no_sandbox_flag: true,
             source: ConfigSource::Initial,
             from_answer: None,
+            declined: None,
         }));
         builder
     }
@@ -224,13 +253,17 @@ impl Builder {
         }));
     }
 
-    fn answer(&mut self, op: Seq, answer: Answer) {
+    fn answer(&mut self, op: Seq, answer: Answer) -> Seq {
+        self.answer_with(op, answer, None)
+    }
+
+    fn answer_with(&mut self, op: Seq, answer: Answer, rule: Option<Rule>) -> Seq {
         self.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
             op,
             intent_hash: hash(),
             answer,
-            rule: None,
-        }));
+            rule,
+        }))
     }
 
     fn intent(&mut self, op: Seq, tool: &str, sandbox: AppliedSandbox) {
@@ -351,7 +384,14 @@ fn try_resume(fs: &SimFs) -> Result<ResumedSession, ResumeError> {
 
 fn try_resume_with(fs: &SimFs, inspector: &dyn Inspector) -> Result<ResumedSession, ResumeError> {
     let effects: Arc<dyn Effects> = Arc::new(fs.clone());
-    resume(&effects, Arc::new(Redactor::new()), &layout(), inspector)
+    let rules = Rules::default();
+    resume(
+        &effects,
+        Arc::new(Redactor::new()),
+        &layout(),
+        inspector,
+        &rules,
+    )
 }
 
 fn resume_fs(fs: &SimFs) -> ResumedSession {

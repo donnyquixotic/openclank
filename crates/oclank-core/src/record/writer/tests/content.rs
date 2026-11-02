@@ -246,6 +246,7 @@ fn every_diagnostic_string_is_redacted_and_flagged() {
             no_sandbox_flag: false,
             source: ConfigSource::Initial,
             from_answer: None,
+            declined: None,
         }),
         RecordBody::UndoOutcome(UndoOutcome {
             op: Seq(2),
@@ -320,6 +321,7 @@ fn a_credential_in_executable_text_is_refused_and_nothing_changes() {
             no_sandbox_flag: false,
             source: ConfigSource::Initial,
             from_answer: None,
+            declined: None,
         }),
         model_output(vec![call(json!({"command": credential}))]),
         model_output(vec![call(json!({"api_key": "qwertyuiopasdfgh1234"}))]),
