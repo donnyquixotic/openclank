@@ -9,6 +9,7 @@
 //! nothing twice.
 
 mod grants;
+mod probe;
 mod settle;
 
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use super::{
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
+pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, Unbound, probe};
 
 /// The most JSON each list in `resumed` may hold: three of them stay inside
 /// the line bound with room for the rest of the record.
