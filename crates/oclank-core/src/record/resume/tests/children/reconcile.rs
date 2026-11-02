@@ -308,3 +308,50 @@ fn a_failed_write_then_a_crash_in_the_retry_of_a_child_settlement_settles_once()
         }
     }
 }
+
+#[test]
+fn headless_reconciliation_reaches_the_entries_of_a_child_and_an_unreadable_child() {
+    let (fs, op) = child_with_entries(true);
+    let mut resumed = resume_fs(&fs);
+    resumed.reconcile_all(Verdict::Failed).unwrap();
+    assert_eq!(resumed.reconcile, []);
+    assert_eq!(
+        resumed.replay.operations.tools[&op].state(),
+        ToolState::Settled
+    );
+
+    let (root, op) = delegating();
+    let fs = root.crash();
+    let mut resumed = resume_fs(&fs);
+    resumed.reconcile_all(Verdict::Done).unwrap();
+    let outcome = resumed.replay.operations.tools[&op]
+        .outcome
+        .clone()
+        .unwrap();
+    assert_eq!(
+        outcome.result,
+        Spill::Inline(
+            "The child's records could not be read; the user acknowledged it: --reconcile done"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn the_running_supervisor_of_a_child_is_probed_through_the_child() {
+    let (root, op) = delegating();
+    let mut child = root.child(op);
+    let request = child.reserve(Purpose::Turn, "0.1");
+    child.settle_request(request, 1, "0.01");
+    let output = child.tool_uses(request, &["r"]);
+    let call = child.call(output, 0, "r", "shell");
+    child.decide(call, Decision::Allow, None);
+    child.intent(call, "shell", unsandboxed());
+    child.process(call);
+    let fs = crash_both(root, child);
+    let resumed = resume_fs(&fs);
+    let [entry] = resumed.reconcile.clone().try_into().unwrap();
+    assert_eq!(entry.session, child_id());
+    let found = resumed.probe(&entry, &super::super::reconcile::Supervisor::default());
+    assert!(matches!(found, Some(Probe::Running(_))));
+}

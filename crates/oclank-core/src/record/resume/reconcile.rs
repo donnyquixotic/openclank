@@ -3,7 +3,7 @@
 //! a crash at any point leaves a prefix that the next resume completes
 //! without asking again, and the same action repeated writes nothing.
 
-use super::{ResumedSession, Session, settle};
+use super::{Probe, Processes, ResumedSession, Session, probe, settle};
 use crate::record::{
     LedgerOverflow, Money, Op, OwnershipSettled, ReconcileEntry, ReconcileKind, Reconciled,
     RecordBody, Replay, SessionId, StopObserved, ToolOperation, ToolState, UndoOutcome, UndoStatus,
@@ -98,6 +98,57 @@ impl ResumedSession {
         }
         self.reconcile.retain(|listed| listed != entry);
         self.refold()?;
+        Ok(())
+    }
+
+    /// Probes the supervisor of an uncertain effect `entry` names, in the
+    /// root or a child, before the user chooses. `None` when the operation
+    /// started no process, or the entry is not an open uncertain effect, so
+    /// no stop is offered.
+    #[must_use]
+    pub fn probe(&self, entry: &ReconcileEntry, processes: &dyn Processes) -> Option<Probe> {
+        if entry.kind != ReconcileKind::UncertainEffect {
+            return None;
+        }
+        let replay = if entry.session == self.session.id {
+            &self.replay
+        } else {
+            &self.children.get(&entry.session)?.replay
+        };
+        let tool = replay.operations.tools.get(&entry.op?)?;
+        let started = tool.process.as_ref()?;
+        (tool.state() == ToolState::Uncertain).then(|| probe(processes, &started.supervisor))
+    }
+
+    /// Settles every listed entry in order as headless `--reconcile` does:
+    /// `verdict` on every uncertain effect, root or child, an acknowledgement
+    /// of every ownership entry and every unreadable child, and abandonment
+    /// of every open undo, each with the flag text as its note. It never
+    /// probes or signals.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`ReconcileError`]; the entries settled before it
+    /// stay settled, and the rest stay listed.
+    pub fn reconcile_all(&mut self, verdict: Verdict) -> Result<(), ReconcileError> {
+        let note = match verdict {
+            Verdict::Done => "--reconcile done",
+            Verdict::Failed => "--reconcile failed",
+        };
+        for entry in self.reconcile.clone() {
+            let action = match entry.kind {
+                ReconcileKind::UncertainEffect => Action::Verdict {
+                    verdict,
+                    note,
+                    stop: None,
+                },
+                ReconcileKind::Ownership | ReconcileKind::Unreadable => {
+                    Action::Acknowledge { note }
+                }
+                ReconcileKind::Undo => Action::Abandon,
+            };
+            self.reconcile(&entry, action)?;
+        }
         Ok(())
     }
 

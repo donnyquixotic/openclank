@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::*;
 
@@ -22,6 +23,12 @@ struct Table {
     /// Every process a signal reached.
     signalled: Vec<ProcessIdentity>,
     unreadable: bool,
+    /// The supervisor stays alive when asked to stop.
+    ignores_stop: bool,
+    /// Signalling fails, the supervisor still alive.
+    signal_fails: bool,
+    /// Every timeout a wait was given.
+    waits: Vec<Duration>,
     /// Applied to the recorded pid just before the next identity read.
     before_read: Option<Race>,
 }
@@ -100,8 +107,20 @@ impl ProcessHandle for Handle {
         if table.holders.get(&self.bound.pid) != Some(&self.bound) {
             return Err(io::ErrorKind::NotFound.into());
         }
+        if table.signal_fails {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         table.signalled.push(self.bound.clone());
+        if !table.ignores_stop {
+            table.holders.remove(&self.bound.pid);
+        }
         Ok(())
+    }
+
+    fn wait_exit(&self, timeout: Duration) -> io::Result<bool> {
+        let mut table = self.table.lock().unwrap();
+        table.waits.push(timeout);
+        Ok(table.holders.get(&self.bound.pid) != Some(&self.bound))
     }
 }
 
@@ -120,10 +139,32 @@ fn unknown(fake: &Fake) -> Unbound {
 }
 
 #[test]
-fn a_live_identical_supervisor_is_bound_and_can_be_stopped() {
+fn a_live_identical_supervisor_is_bound_stopped_and_seen_to_exit() {
     let fake = Fake::running(recorded());
-    bound(&fake).stop().unwrap();
+    assert_eq!(bound(&fake).stop(), StopObserved::Exited);
     assert_eq!(fake.signalled(), [recorded()]);
+    assert_eq!(fake.table.lock().unwrap().waits, [STOP_WAIT]);
+}
+
+#[test]
+fn a_supervisor_that_ignores_the_stop_is_reported_as_still_running() {
+    let fake = Fake::running(recorded());
+    fake.table.lock().unwrap().ignores_stop = true;
+    assert_eq!(bound(&fake).stop(), StopObserved::Running);
+    assert_eq!(fake.signalled(), [recorded()]);
+}
+
+#[test]
+fn a_signal_that_fails_while_the_supervisor_lives_is_not_signalled() {
+    let fake = Fake::running(recorded());
+    fake.table.lock().unwrap().signal_fails = true;
+    assert_eq!(bound(&fake).stop(), StopObserved::NotSignalled);
+    assert_eq!(fake.signalled(), []);
+    assert_eq!(
+        fake.table.lock().unwrap().waits,
+        [],
+        "no wait without a signal"
+    );
 }
 
 #[test]
@@ -140,8 +181,7 @@ fn a_pid_replaced_after_the_probe_is_not_signalled_through_the_handle() {
     let fake = Fake::running(recorded());
     let supervisor = bound(&fake);
     fake.replace(identity(40, 9, "boot"));
-    let error = supervisor.stop().unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert_eq!(supervisor.stop(), StopObserved::NotSignalled);
     assert_eq!(
         fake.signalled(),
         [],
