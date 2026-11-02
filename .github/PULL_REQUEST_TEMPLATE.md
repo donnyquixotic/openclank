@@ -1,12 +1,15 @@
-## Change
+## Summary
 
-What changed and why, and the requirement or issue it maps to.
+<!-- What changed and why. Name the requirement it maps to, or write "Closes #123". -->
 
 ## Validation
 
-How it was checked: commands run, platforms covered, anything not covered.
+<!-- How you checked it: commands run, platforms covered, anything not covered. -->
 
-## Polish
+- 
+- 
+
+## Checklist
 
 - [ ] Ownership and borrowing are idiomatic; no needless clones or allocations
 - [ ] Errors are typed and propagated; no `unwrap`, `expect` or `panic` outside tests
@@ -15,6 +18,10 @@ How it was checked: commands run, platforms covered, anything not covered.
 - [ ] Tests added or updated
 - [ ] No new `expect` attribute without a reason
 
-## Risk tier
+## Review
 
-A, B or C, as defined in CONTRIBUTING.md.
+<!-- Keep the one line that applies; CONTRIBUTING says what each requires. -->
+
+- Independent review: touches permissions, rules, the sandbox, secrets, shell or git execution, the session record, provider billing, or the release workflow
+- Self-review: a feature, the interface, a skill, an adapter's happy path, catalog data, or a dependency update off those paths
+- CI only: documentation or a chore
