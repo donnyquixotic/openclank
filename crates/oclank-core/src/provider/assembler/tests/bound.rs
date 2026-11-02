@@ -1,0 +1,107 @@
+//! Both sides of the bound of the credential claim: what one decoding of
+//! each held form catches, and what lies outside it and is not claimed.
+
+use super::*;
+
+const SECRET: &str = "hunter2-hunter2";
+
+fn knowing() -> Redactor {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value(SECRET).unwrap();
+    redactor
+}
+
+fn disposition_of(redactor: &Redactor, raw: &str) -> Disposition {
+    let mut events = vec![started(), call(0, "a"), args(0, raw), end(0)];
+    events.extend(tail(StopReason::ToolUse));
+    calls(&done(run(redactor, events).1))[0].1
+}
+
+#[test]
+fn encodings_outside_the_bound_are_not_claimed() {
+    let redactor = knowing();
+    let outside = [
+        concat!("{\"x\":\"aHVudGVyMi1odW50ZXI", "y\"}"),
+        "{\"x\":\"%68unter2-hunter2\"}",
+        "{\"x\":\"68756e746572322d68756e74657232\"}",
+        "{\"x\":\"\\\\\\\\u0068unter2-hunter2\"}",
+    ];
+    for raw in outside {
+        assert_eq!(
+            disposition_of(&redactor, raw),
+            Disposition::Executable,
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn prose_is_redacted_as_it_reads_and_never_decoded() {
+    let redactor = knowing();
+    let escaped = "\\u0068unter2-hunter2";
+    let mut events = vec![started(), text(escaped)];
+    events.extend(tail(StopReason::End));
+    let completion = done(run(&redactor, events).1);
+    assert_eq!(
+        completion.content,
+        [ContentBlock::Text {
+            text: escaped.to_owned()
+        }]
+    );
+}
+
+#[test]
+fn backslashes_that_spell_no_escape_are_not_credentials() {
+    let redactor = knowing();
+    for raw in [
+        "{\"path\":\"C:\\\\users\\\\me\"}",
+        "{\"pattern\":\"\\\\d+\\\\s\"}",
+        "{\"x\":\"a\\\\u12\"}",
+    ] {
+        assert_eq!(
+            disposition_of(&redactor, raw),
+            Disposition::Executable,
+            "{raw}"
+        );
+    }
+}
+
+#[test]
+fn a_known_value_written_as_a_json_number_is_caught_in_the_raw_text() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value("98765432109876").unwrap();
+    assert_eq!(
+        disposition_of(&redactor, "{\"x\":98765432109876}"),
+        Disposition::NotExecutable(RejectReason::Credential)
+    );
+}
+
+#[test]
+fn a_long_rejected_display_is_cut_and_one_carrying_a_credential_is_the_marker() {
+    let redactor = knowing();
+    let long = format!("{{\"x\":\"{}\"", "y".repeat(5 * 1024));
+    let withheld = format!("{{\"x\":\"{}{SECRET}\"", "y".repeat(5 * 1024));
+    let mut events = vec![
+        started(),
+        call(0, "a"),
+        args(0, &long),
+        end(0),
+        call(1, "b"),
+        args(1, &withheld),
+        end(1),
+    ];
+    events.extend(tail(StopReason::ToolUse));
+    let completion = done(run(&redactor, events).1);
+    let displays: Vec<&str> = completion
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { display, .. } => display.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(displays.len(), 2);
+    assert_eq!(displays[0].len(), 4 * 1024);
+    assert!(long.starts_with(displays[0]));
+    assert_eq!(displays[1], "[withheld: it carried a credential]");
+}
