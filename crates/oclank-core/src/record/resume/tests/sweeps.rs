@@ -93,27 +93,55 @@ fn settlements(records: &[Record]) -> BTreeMap<String, usize> {
 }
 
 /// Resumes what a crash left, then checks it against a resume that was
-/// never cut.
-fn assert_equivalent(fs: &SimFs, expected: &Summary) {
-    let resumed = resume_fs(fs);
+/// never cut, and checks that what resume returns is what the disk holds.
+fn assert_equivalent(fs: &SimFs, expected: &Summary, inspector: &dyn Inspector) {
+    let resumed = try_resume_with(fs, inspector).unwrap();
     assert_eq!(&summary(&resumed.replay), expected);
     drop(resumed);
-    let counts = settlements(&records_of(fs));
+    let records = records_of(fs);
+    let layout = layout();
+    let on_disk = Replay::fold(&records, &Payloads::new(fs, &layout)).unwrap();
+    assert_eq!(
+        &summary(&on_disk),
+        expected,
+        "the disk holds what was returned"
+    );
+    let counts = settlements(&records);
     let twice: Vec<_> = counts.iter().filter(|(_, n)| **n > 1).collect();
     assert!(twice.is_empty(), "settled more than once: {twice:?}");
 }
 
-fn reference() -> Summary {
+fn reference(inspector: &dyn Inspector) -> Summary {
     let fs = cut_session();
-    let resumed = resume_fs(&fs);
+    let resumed = try_resume_with(&fs, inspector).unwrap();
     let reference = summary(&resumed.replay);
     assert_eq!(resumed.reconcile.len(), 1, "only the unconfined command");
     reference
 }
 
+/// Stops resume at each of its steps, at both extremes of what survives
+/// unsynced, and checks each crash resumes to the reference.
+fn sweep_crashes(inspector: &dyn Inspector) {
+    let expected = reference(inspector);
+    for at in 0.. {
+        let fs = cut_session();
+        fs.plan(at, Fault::Stop);
+        let outcome = try_resume_with(&fs, inspector);
+        let stopped = fs.is_stopped();
+        drop(outcome);
+        for keep in [0, usize::MAX] {
+            assert_equivalent(&fs.crash(keep), &expected, inspector);
+        }
+        if !stopped {
+            assert!(at > 0, "resume ran no effects");
+            return;
+        }
+    }
+}
+
 #[test]
 fn the_reference_resume_settles_every_automatic_row() {
-    let expected = reference();
+    let expected = reference(&Found);
     let open: Vec<_> = expected
         .tools
         .iter()
@@ -140,26 +168,17 @@ fn the_reference_resume_settles_every_automatic_row() {
 
 #[test]
 fn a_crash_at_any_step_of_resume_resumes_to_the_same_state() {
-    let expected = reference();
-    for at in 0.. {
-        let fs = cut_session();
-        fs.plan(at, Fault::Stop);
-        let outcome = try_resume(&fs);
-        let stopped = fs.is_stopped();
-        drop(outcome);
-        for keep in [0, usize::MAX] {
-            assert_equivalent(&fs.crash(keep), &expected);
-        }
-        if !stopped {
-            assert!(at > 0, "resume ran no effects");
-            return;
-        }
-    }
+    sweep_crashes(&Found);
+}
+
+#[test]
+fn a_crash_at_any_step_of_a_resume_that_spills_a_finding_resumes_to_the_same_state() {
+    sweep_crashes(&FoundAtLength);
 }
 
 #[test]
 fn a_failed_step_then_a_crash_at_any_step_of_the_retry_resumes_to_the_same_state() {
-    let expected = reference();
+    let expected = reference(&Found);
     for fail_at in 0.. {
         let fs = cut_session();
         fs.plan(fail_at, Fault::Fail);
@@ -174,7 +193,7 @@ fn a_failed_step_then_a_crash_at_any_step_of_the_retry_resumes_to_the_same_state
             drop(try_resume(&fs));
             fs.plan(stop_at, Fault::Stop);
             drop(try_resume(&fs));
-            assert_equivalent(&fs.crash(0), &expected);
+            assert_equivalent(&fs.crash(0), &expected, &Found);
             if !fs.is_stopped() {
                 break;
             }

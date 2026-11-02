@@ -28,8 +28,8 @@ const LIST_BUDGET: usize = MAX_LINE_BYTES / 4;
 
 /// Looks at what a confined operation left behind when a crash cut it.
 ///
-/// The edit tools compare the file with the intended result and the git tool
-/// checks for the commit or ref; neither changes anything.
+/// An edit or a write compares the file with its intended result; nothing
+/// is changed.
 pub trait Inspector {
     /// What was found, in words the model reads; empty when there is nothing
     /// to check.

@@ -51,6 +51,15 @@ impl Inspector for Found {
     }
 }
 
+/// Finds more than a record holds inline, so its settlement spills.
+struct FoundAtLength;
+
+impl Inspector for FoundAtLength {
+    fn inspect(&self, intent: &ToolIntent) -> String {
+        format!("checked {}: {}", intent.tool, "y".repeat(MAX_INLINE_BYTES))
+    }
+}
+
 /// A session a crash cut, written through the real writer.
 struct Builder {
     fs: SimFs,
@@ -337,8 +346,12 @@ fn unsandboxed() -> AppliedSandbox {
 }
 
 fn try_resume(fs: &SimFs) -> Result<ResumedSession, ResumeError> {
+    try_resume_with(fs, &Found)
+}
+
+fn try_resume_with(fs: &SimFs, inspector: &dyn Inspector) -> Result<ResumedSession, ResumeError> {
     let effects: Arc<dyn Effects> = Arc::new(fs.clone());
-    resume(&effects, Arc::new(Redactor::new()), &layout(), &Found)
+    resume(&effects, Arc::new(Redactor::new()), &layout(), inspector)
 }
 
 fn resume_fs(fs: &SimFs) -> ResumedSession {
