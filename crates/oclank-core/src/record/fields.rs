@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    AttachmentBody, Binding, Bindings, JsonObject, PayloadRef, Policy, RecordBody, Rule, Spill,
+    AttachmentBody, Binding, Bindings, JsonObject, PayloadRef, Policy, RecordBody, Spill,
     StoredBlock, ToolOutcome,
 };
 
@@ -369,14 +369,9 @@ fn object_text(object: &JsonObject, visit: &mut dyn FnMut(&str)) {
     object_strings(object, visit);
 }
 
-/// The text of one rule, as the writer checks it for credentials.
-pub(super) fn rule_text(rule: &Rule, visit: &mut dyn FnMut(&str)) {
-    object_text(&rule.0, visit);
-}
-
 fn policy_text(policy: &Policy, visit: &mut dyn FnMut(&str)) {
     for rule in policy.rules.iter().chain(&policy.deny_rules) {
-        rule_text(rule, visit);
+        object_text(&rule.0, visit);
     }
     policy.protected_paths.iter().for_each(|path| visit(path));
 }

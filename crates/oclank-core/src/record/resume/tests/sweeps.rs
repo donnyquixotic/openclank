@@ -108,7 +108,6 @@ fn reference() -> Summary {
     let resumed = resume_fs(&fs);
     let reference = summary(&resumed.replay);
     assert_eq!(resumed.reconcile.len(), 1, "only the unconfined command");
-    assert!(!resumed.lowered_to_ask);
     reference
 }
 
@@ -145,7 +144,7 @@ fn a_crash_at_any_step_of_resume_resumes_to_the_same_state() {
     for at in 0.. {
         let fs = cut_session();
         fs.plan(at, Fault::Stop);
-        let outcome = try_resume_with(&fs, &invocation());
+        let outcome = try_resume(&fs);
         let stopped = fs.is_stopped();
         drop(outcome);
         for keep in [0, usize::MAX] {
@@ -164,7 +163,7 @@ fn a_failed_step_then_a_crash_at_any_step_of_the_retry_resumes_to_the_same_state
     for fail_at in 0.. {
         let fs = cut_session();
         fs.plan(fail_at, Fault::Fail);
-        drop(try_resume_with(&fs, &invocation()));
+        drop(try_resume(&fs));
         if fs.steps() <= fail_at {
             assert!(fail_at > 0, "resume ran no effects");
             return;
@@ -172,9 +171,9 @@ fn a_failed_step_then_a_crash_at_any_step_of_the_retry_resumes_to_the_same_state
         for stop_at in 0.. {
             let fs = cut_session();
             fs.plan(fail_at, Fault::Fail);
-            drop(try_resume_with(&fs, &invocation()));
+            drop(try_resume(&fs));
             fs.plan(stop_at, Fault::Stop);
-            drop(try_resume_with(&fs, &invocation()));
+            drop(try_resume(&fs));
             assert_equivalent(&fs.crash(0), &expected);
             if !fs.is_stopped() {
                 break;

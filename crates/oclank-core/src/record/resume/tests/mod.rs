@@ -8,7 +8,6 @@ use crate::record::sim::{Fault, SimFs};
 use crate::record::*;
 use crate::redact::Redactor;
 
-mod authority;
 mod sizes;
 mod sweeps;
 mod table;
@@ -40,13 +39,6 @@ fn sandbox(available: bool) -> SandboxState {
             SandboxKind::None
         },
         reason: (!available).then(|| "no landlock".to_owned()),
-    }
-}
-
-fn invocation() -> Invocation {
-    Invocation {
-        sandbox: sandbox(true),
-        no_sandbox: false,
     }
 }
 
@@ -334,19 +326,13 @@ fn unsandboxed() -> AppliedSandbox {
     }
 }
 
-fn try_resume_with(fs: &SimFs, invocation: &Invocation) -> Result<ResumedSession, ResumeError> {
+fn try_resume(fs: &SimFs) -> Result<ResumedSession, ResumeError> {
     let effects: Arc<dyn Effects> = Arc::new(fs.clone());
-    resume(
-        &effects,
-        Arc::new(Redactor::new()),
-        &layout(),
-        invocation,
-        &Found,
-    )
+    resume(&effects, Arc::new(Redactor::new()), &layout(), &Found)
 }
 
 fn resume_fs(fs: &SimFs) -> ResumedSession {
-    try_resume_with(fs, &invocation()).unwrap()
+    try_resume(fs).unwrap()
 }
 
 /// Every record on disk, read by a fresh opener.

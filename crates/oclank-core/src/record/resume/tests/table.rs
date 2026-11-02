@@ -1,5 +1,4 @@
-//! Each row of the transition table, the authority resume runs under, and
-//! the record that closes it.
+//! Each row of the transition table, and the record that closes a resume.
 
 use super::*;
 
@@ -23,7 +22,7 @@ fn settle(build: impl FnOnce(&mut Builder, Seq)) -> (Vec<RecordBody>, Vec<Reconc
     drop(resumed);
     let settled = written_after(&fs, from)
         .into_iter()
-        .filter(|body| !matches!(body, RecordBody::Policy(_) | RecordBody::Resumed(_)))
+        .filter(|body| !matches!(body, RecordBody::Resumed(_)))
         .collect();
     (settled, reconcile)
 }
@@ -377,11 +376,8 @@ fn resuming_again_settles_nothing_twice() {
     drop(resume_fs(&fs));
     let written = written_after(&fs, from);
     assert!(
-        matches!(
-            &written[..],
-            [RecordBody::Policy(_), RecordBody::Resumed(_)]
-        ),
-        "only the records of the invocation, got {written:?}"
+        matches!(&written[..], [RecordBody::Resumed(_)]),
+        "only the closing record, got {written:?}"
     );
 }
 

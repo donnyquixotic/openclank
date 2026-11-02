@@ -1,13 +1,13 @@
 //! Resuming a session: settling what a crash left open, without redoing it.
 //!
-//! Resume executes nothing, sends nothing and spends nothing. It takes its
-//! authority from the current invocation, never from a record, writes each
-//! automatic transition of the record contract exactly once, and returns
-//! what only the user can settle. Because every settlement is decided from
-//! the records alone, running resume again after a crash at any point
-//! settles nothing twice.
+//! Resume executes nothing, sends nothing and spends nothing. It writes each
+//! automatic transition of the record contract exactly once and returns what
+//! only the user can settle. It writes no policy: the authority a resumed
+//! session runs under comes from the configuration sources, as at session
+//! start, never from a record. Because every settlement is decided from the
+//! records alone, running resume again after a crash at any point settles
+//! nothing twice.
 
-mod authority;
 mod settle;
 
 use std::sync::Arc;
@@ -16,8 +16,8 @@ use serde::Serialize;
 
 use super::{
     Cost, Effects, Layout, LedgerOverflow, MAX_LINE_BYTES, Omitted, OpenError, Opened, Purpose,
-    ReconcileEntry, Record, RecordBody, Replay, Resumed, RuleRef, SandboxState, Seq, SessionId,
-    ToolIntent, TurnEnd, TurnFinished, Usage, WriteError, Writer, open,
+    ReconcileEntry, Record, RecordBody, Replay, Resumed, Seq, SessionId, ToolIntent, TurnEnd,
+    TurnFinished, Usage, WriteError, Writer, open,
 };
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
@@ -25,16 +25,6 @@ use crate::redact::Redactor;
 /// The most JSON each list in `resumed` may hold: three of them stay inside
 /// the line bound with room for the rest of the record.
 const LIST_BUDGET: usize = MAX_LINE_BYTES / 4;
-
-/// What the current invocation says about confinement, which is the only
-/// source of a sandbox exemption.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Invocation {
-    /// What the sandbox probe found just now.
-    pub sandbox: SandboxState,
-    /// Whether this invocation carries `--no-sandbox`.
-    pub no_sandbox: bool,
-}
 
 /// Looks at what a confined operation left behind when a crash cut it.
 ///
@@ -56,13 +46,6 @@ pub struct ResumedSession {
     pub reconcile: Vec<ReconcileEntry>,
     /// Whether a torn tail was removed on open.
     pub repaired: bool,
-    /// Whether full-auto was lowered to ask because the sandbox is
-    /// unavailable, which the user has to be told.
-    pub lowered_to_ask: bool,
-    /// Allow and ask rules left out of the policy because they now carry a
-    /// known credential, which the user has to be told; named by where they
-    /// were recorded, never by their text.
-    pub dropped_rules: Vec<RuleRef>,
 }
 
 /// Why a session could not be resumed.
@@ -77,10 +60,6 @@ pub enum ResumeError {
     /// The recorded spending passes the range of money.
     #[error(transparent)]
     Ledger(#[from] LedgerOverflow),
-    /// A deny rule or protected path now carries a known credential, so it
-    /// cannot be recorded again, and leaving it out would widen what may run.
-    #[error("a deny rule or protected path carries a known credential; resume refused")]
-    CredentialInDenial,
 }
 
 /// The open session and the records written so far, kept together so that
@@ -89,7 +68,6 @@ struct Session {
     writer: Writer,
     records: Vec<Record>,
     id: SessionId,
-    redactor: Arc<Redactor>,
 }
 
 impl Session {
@@ -110,14 +88,13 @@ pub fn resume(
     effects: &Arc<dyn Effects>,
     redactor: Arc<Redactor>,
     layout: &Layout,
-    invocation: &Invocation,
     inspector: &dyn Inspector,
 ) -> Result<ResumedSession, ResumeError> {
     let Opened {
         records,
         repaired,
         writer,
-    } = open(Arc::clone(effects), Arc::clone(&redactor), layout.clone())?;
+    } = open(Arc::clone(effects), redactor, layout.clone())?;
     let payloads = Payloads::new(effects.as_ref(), layout);
     let found = Replay::fold(&records, &payloads)?;
     let from_seq = records.last().map_or(Seq(0), |record| record.seq);
@@ -132,9 +109,7 @@ pub fn resume(
         writer,
         records,
         id,
-        redactor,
     };
-    let authority = authority::reestablish(&mut session, &found, invocation)?;
     let reconcile = settle::operations(&mut session, &found.operations, inspector)?;
     finish_open_turn(&mut session, &found)?;
     session.append(RecordBody::Resumed(resumed_record(
@@ -146,8 +121,6 @@ pub fn resume(
         replay,
         reconcile,
         repaired,
-        lowered_to_ask: authority.lowered_to_ask,
-        dropped_rules: authority.dropped_rules,
     })
 }
 
