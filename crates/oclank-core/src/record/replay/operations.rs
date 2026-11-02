@@ -5,8 +5,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
-
 use super::super::{
     Answer, CompactionStarted, ContentHash, Decision, Op, Origin, Ownership, PermissionDecided,
     ProcessStarted, Reconciled, RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq,
@@ -307,7 +305,8 @@ impl Operations {
             {
                 let display = match (display, args) {
                     (Some(display), _) => display.clone(),
-                    (None, Spill::Inline(args)) => Value::Object(args.clone()).to_string(),
+                    // A map with string keys always serializes.
+                    (None, Spill::Inline(args)) => serde_json::to_string(args).unwrap_or_default(),
                     (None, Spill::Spilled(_)) => String::new(),
                 };
                 self.uncalled.push(UncalledToolUse {

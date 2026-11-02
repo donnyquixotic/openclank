@@ -448,3 +448,83 @@ fn a_repaired_tail_is_reported_in_the_resumed_record() {
     };
     assert!(record.repaired);
 }
+
+/// An input whose attachments all name payloads that are gone.
+fn input_with_missing_attachments(builder: &mut Builder, count: usize) -> Seq {
+    let seq = builder.writer.next_seq();
+    let attachments = (0..count)
+        .map(|n| Attachment {
+            path: format!("f{n}"),
+            kind: AttachmentKind::File,
+            body: AttachmentBody::Payload(PayloadRef {
+                payload: PayloadKey::of_field(seq, &format!("attachment-{n}")).unwrap(),
+                bytes: 1,
+                hash: hash(),
+            }),
+            hash: hash(),
+        })
+        .collect();
+    builder.append(RecordBody::UserInput(UserInput {
+        text: "look".to_owned(),
+        attachments,
+        images: Vec::new(),
+        source: InputSource::Tui,
+        state: InputState::Immediate,
+    }))
+}
+
+#[test]
+fn lists_too_long_for_one_record_are_cut_and_counted_and_resume_still_succeeds() {
+    let mut builder = Builder::new(PermissionMode::Ask);
+    let inputs: Vec<Seq> = (0..20)
+        .map(|_| input_with_missing_attachments(&mut builder, 1000))
+        .collect();
+    builder.append(RecordBody::TurnStarted(TurnStarted {
+        turn: 1,
+        inputs,
+        policy: Seq(2),
+        bindings: Seq(2),
+        depth: 0,
+        context: ContextSummary {
+            prefix_hash: hash(),
+            estimated_tokens: 0,
+        },
+    }));
+    let queued = 15_000;
+    for _ in 0..queued {
+        builder.input("later", InputState::Queued);
+    }
+    let fs = builder.crash();
+    for _ in 0..2 {
+        let resumed = resume_fs(&fs);
+        assert_eq!(resumed.replay.payloads_missing.len(), 20_000);
+        assert_eq!(resumed.replay.queued_inputs.len(), queued);
+        drop(resumed);
+        let records = records_of(&fs);
+        let Some(RecordBody::Resumed(record)) = records.last().map(|r| &r.body) else {
+            panic!("resume ends with its record");
+        };
+        let omitted = record.omitted.expect("the lists were cut");
+        assert_eq!(
+            record.payloads_missing.len() as u64 + omitted.payloads_missing,
+            20_000
+        );
+        assert_eq!(
+            record.queued_inputs.len() as u64 + omitted.queued_inputs,
+            queued as u64
+        );
+        assert_eq!(omitted.reconcile, 0);
+        assert!(omitted.payloads_missing > 0 && omitted.queued_inputs > 0);
+        assert_eq!(record.queued_inputs[0], resumed_first_queued(&records));
+    }
+}
+
+fn resumed_first_queued(records: &[Record]) -> Seq {
+    records
+        .iter()
+        .find(|record| {
+            matches!(&record.body, RecordBody::UserInput(input) if input.state == InputState::Queued)
+        })
+        .unwrap()
+        .seq
+}

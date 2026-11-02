@@ -87,6 +87,10 @@ fn session_bodies() -> Vec<RecordBody> {
             }],
             queued_inputs: vec![Seq(6)],
             payloads_missing: vec!["5-args".to_owned()],
+            omitted: Some(Omitted {
+                payloads_missing: 2,
+                ..Omitted::default()
+            }),
         }),
         RecordBody::Shutdown(Shutdown {
             reason: ShutdownReason::ExecDone,

@@ -11,13 +11,20 @@ mod settle;
 
 use std::sync::Arc;
 
+use serde::Serialize;
+
 use super::{
-    ConfigSource, Cost, Effects, Layout, LedgerOverflow, OpenError, Opened, PermissionMode, Policy,
-    Purpose, ReconcileEntry, Record, RecordBody, Replay, Resumed, SandboxState, Seq, SessionId,
-    ToolIntent, TurnEnd, TurnFinished, Usage, WriteError, Writer, open,
+    ConfigSource, Cost, Effects, Layout, LedgerOverflow, MAX_LINE_BYTES, Omitted, OpenError,
+    Opened, PermissionMode, Policy, Purpose, ReconcileEntry, Record, RecordBody, Replay, Resumed,
+    SandboxState, Seq, SessionId, ToolIntent, TurnEnd, TurnFinished, Usage, WriteError, Writer,
+    open,
 };
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
+
+/// The most JSON each list in `resumed` may hold: three of them stay inside
+/// the line bound with room for the rest of the record.
+const LIST_BUDGET: usize = MAX_LINE_BYTES / 4;
 
 /// What the current invocation says about confinement, which is the only
 /// source of a sandbox exemption.
@@ -120,13 +127,12 @@ pub fn resume(
     let lowered_to_ask = reestablish_authority(&mut session, &found, invocation)?;
     let reconcile = settle::operations(&mut session, &found.operations, inspector)?;
     finish_open_turn(&mut session, &found)?;
-    session.append(RecordBody::Resumed(Resumed {
+    session.append(RecordBody::Resumed(resumed_record(
         from_seq,
         repaired,
-        reconcile: reconcile.clone(),
-        queued_inputs: found.queued_inputs,
-        payloads_missing: found.payloads_missing,
-    }))?;
+        reconcile.clone(),
+        found,
+    )))?;
     let replay = Replay::fold(&session.records, &payloads)?;
     Ok(ResumedSession {
         writer: session.writer,
@@ -135,6 +141,49 @@ pub fn resume(
         repaired,
         lowered_to_ask,
     })
+}
+
+/// The record that closes a resume, its lists cut to their bound.
+fn resumed_record(
+    from_seq: Seq,
+    repaired: bool,
+    reconcile: Vec<ReconcileEntry>,
+    found: Replay,
+) -> Resumed {
+    let (reconcile, reconcile_omitted) = bounded(reconcile);
+    let (queued_inputs, queued_omitted) = bounded(found.queued_inputs);
+    let (payloads_missing, missing_omitted) = bounded(found.payloads_missing);
+    let omitted = Omitted {
+        reconcile: reconcile_omitted,
+        queued_inputs: queued_omitted,
+        payloads_missing: missing_omitted,
+    };
+    Resumed {
+        from_seq,
+        repaired,
+        reconcile,
+        queued_inputs,
+        payloads_missing,
+        omitted: (omitted != Omitted::default()).then_some(omitted),
+    }
+}
+
+/// Keeps the leading items whose JSON fits [`LIST_BUDGET`], and counts the
+/// rest.
+fn bounded<T: Serialize>(mut items: Vec<T>) -> (Vec<T>, u64) {
+    let mut used = 0_usize;
+    let fits = items
+        .iter()
+        .take_while(|item| {
+            // An item that cannot be measured is counted as left out.
+            let len = serde_json::to_vec(item).map_or(usize::MAX, |json| json.len() + 1);
+            used = used.saturating_add(len);
+            used <= LIST_BUDGET
+        })
+        .count();
+    let omitted = (items.len() - fits) as u64;
+    items.truncate(fits);
+    (items, omitted)
 }
 
 /// Writes the policy this invocation runs under: the latest snapshot with a

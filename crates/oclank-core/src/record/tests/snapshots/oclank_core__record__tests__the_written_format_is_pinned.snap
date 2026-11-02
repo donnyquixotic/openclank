@@ -5,7 +5,7 @@ expression: lines
 {"seq":1,"at":"2026-11-03T09:00:00.000Z","type":"header","schema":1,"session":"019a6d0e-7c00-7000-8000-000000000001","segment":1,"previous":null,"first_seq":1,"created_at":"2026-11-03T09:00:00.000Z","oclank":"0.1.0","repository":"/work/proj","worktree":"/work/proj","branch":null,"parent":null,"title":null}
 {"seq":2,"at":"2026-11-03T09:00:01.000Z","type":"segment_closed","next":"records-000002.jsonl","next_header":{"seq":9,"at":"2026-11-03T09:00:00.000Z","type":"header","schema":1,"session":"019a6d0e-7c00-7000-8000-000000000001","segment":2,"previous":"records-000001.jsonl","first_seq":9,"created_at":"2026-11-03T09:00:00.000Z","oclank":"0.1.0","repository":"/work/proj","worktree":"/work/proj","branch":null,"parent":null,"title":null}}
 {"seq":3,"at":"2026-11-03T09:00:01.000Z","type":"repair","dropped_bytes":12,"dropped_prefix":"{\"seq\":7"}
-{"seq":4,"at":"2026-11-03T09:00:01.000Z","type":"resumed","from_seq":8,"repaired":true,"reconcile":[{"session":"019a6d0e-7c00-7000-8000-000000000001","op":5,"kind":"uncertain_effect"}],"queued_inputs":[6],"payloads_missing":["5-args"]}
+{"seq":4,"at":"2026-11-03T09:00:01.000Z","type":"resumed","from_seq":8,"repaired":true,"reconcile":[{"session":"019a6d0e-7c00-7000-8000-000000000001","op":5,"kind":"uncertain_effect"}],"queued_inputs":[6],"payloads_missing":["5-args"],"omitted":{"reconcile":0,"queued_inputs":0,"payloads_missing":2}}
 {"seq":5,"at":"2026-11-03T09:00:01.000Z","type":"shutdown","reason":"exec_done"}
 {"seq":6,"at":"2026-11-03T09:00:01.000Z","type":"error","class":"provider","message":"the endpoint refused","op":null}
 {"seq":7,"at":"2026-11-03T09:00:01.000Z","type":"title","text":"Fix the parser"}
