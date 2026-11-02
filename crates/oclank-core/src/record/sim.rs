@@ -30,8 +30,6 @@ pub(crate) enum Fault {
     Stop,
     /// A write persists this many bytes, then the process dies.
     TornWrite(usize),
-    /// A write keeps this many bytes and still reports success.
-    ShortWrite(usize),
 }
 
 #[derive(Debug, Default)]
@@ -45,13 +43,16 @@ struct State {
     steps: usize,
     fault: Option<(usize, Fault)>,
     stopped: bool,
+    short_write: Option<usize>,
+    /// Writes to let pass before `short_write` applies.
+    writes_before_short: usize,
+    synced_dirs: BTreeSet<PathBuf>,
     clock: u64,
 }
 
 enum Step {
     Run,
     Tear(usize),
-    Short(usize),
 }
 
 impl State {
@@ -61,7 +62,7 @@ impl State {
     fn step(&mut self) -> io::Result<()> {
         match self.write_step()? {
             Step::Run => Ok(()),
-            Step::Tear(_) | Step::Short(_) => panic!("a write fault planned on another effect"),
+            Step::Tear(_) => panic!("a write fault planned on another effect"),
         }
     }
 
@@ -79,7 +80,6 @@ impl State {
                 Err(stopped())
             }
             Some((at, Fault::TornWrite(keep))) if at == step => Ok(Step::Tear(keep)),
-            Some((at, Fault::ShortWrite(keep))) if at == step => Ok(Step::Short(keep)),
             _ => Ok(Step::Run),
         }
     }
@@ -124,6 +124,23 @@ impl SimFs {
     /// How many effects have run, which bounds a crash-at-every-step loop.
     pub(crate) fn steps(&self) -> usize {
         self.state().steps
+    }
+
+    /// Makes the next write keep `keep` bytes and still report success.
+    pub(crate) fn shorten_next_write(&self, keep: usize) {
+        self.state().short_write = Some(keep);
+    }
+
+    /// Shortens the write after the next `passing` writes to one byte.
+    pub(crate) fn shorten_write_after(&self, passing: usize) {
+        let mut state = self.state();
+        state.writes_before_short = passing;
+        state.short_write = Some(1);
+    }
+
+    /// Every directory synced so far.
+    pub(crate) fn synced_dirs(&self) -> BTreeSet<PathBuf> {
+        self.state().synced_dirs.clone()
     }
 
     /// Plans `fault` for the step numbered `at`, counted from zero.
@@ -219,11 +236,13 @@ impl StoreFile for SimFile {
         let inode = self.inode;
         match state.write_step()? {
             Step::Run => {
-                state.inodes[inode].live.extend_from_slice(bytes);
-                Ok(())
-            }
-            Step::Short(keep) => {
-                let kept = &bytes[..keep.min(bytes.len())];
+                let kept = if state.writes_before_short > 0 {
+                    state.writes_before_short -= 1;
+                    bytes.len()
+                } else {
+                    state.short_write.take().unwrap_or(bytes.len())
+                };
+                let kept = &bytes[..kept.min(bytes.len())];
                 state.inodes[inode].live.extend_from_slice(kept);
                 Ok(())
             }
@@ -288,12 +307,19 @@ impl Effects for SimFs {
         Ok(names.into_iter().collect())
     }
 
-    fn create_dir_all(&self, dir: &Path) -> io::Result<()> {
+    fn create_dir(&self, dir: &Path) -> io::Result<()> {
         let mut state = self.state();
         state.step()?;
-        for dir in dir.ancestors() {
-            state.live_dirs.insert(dir.to_path_buf());
+        let Some(parent) = dir.parent() else {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        };
+        if state.live_dirs.contains(dir) {
+            return Err(io::ErrorKind::AlreadyExists.into());
         }
+        if parent.parent().is_some() && !state.live_dirs.contains(parent) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        state.live_dirs.insert(dir.to_path_buf());
         Ok(())
     }
 
@@ -347,6 +373,7 @@ impl Effects for SimFs {
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         let mut state = self.state();
         state.step()?;
+        state.synced_dirs.insert(dir.to_path_buf());
         let in_dir = |path: &PathBuf| path.parent() == Some(dir);
         state.durable_names.retain(|path, _| !in_dir(path));
         let live: Vec<_> = state

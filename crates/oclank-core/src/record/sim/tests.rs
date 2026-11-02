@@ -128,7 +128,7 @@ fn a_new_directory_loses_its_files_until_its_own_name_is_synced() {
     let dir = parent.join("sessions");
     let path = dir.join("f");
     fs.put_dir(parent);
-    fs.create_dir_all(&dir).unwrap();
+    fs.create_dir(&dir).unwrap();
     let mut file = fs.create(&path).unwrap();
     file.write_all(b"x").unwrap();
     file.sync_data().unwrap();
@@ -179,7 +179,8 @@ fn a_directory_under_a_lost_directory_is_lost_with_it() {
     let parent = root.join("a");
     let child = parent.join("b");
     fs.put_dir(root);
-    fs.create_dir_all(&child).unwrap();
+    fs.create_dir(&parent).unwrap();
+    fs.create_dir(&child).unwrap();
     fs.sync_dir(&parent).unwrap();
     assert_eq!(fs.list(&parent).unwrap().len(), 1);
     assert!(
@@ -208,7 +209,7 @@ fn a_root_directory_is_never_lost() {
     let fs = SimFs::new();
     let dir = Path::new("/d");
     let path = dir.join("f");
-    fs.create_dir_all(dir).unwrap();
+    fs.create_dir(dir).unwrap();
     let mut file = fs.create(&path).unwrap();
     file.write_all(b"x").unwrap();
     file.sync_data().unwrap();
@@ -223,4 +224,35 @@ fn a_torn_write_planned_on_another_effect_is_refused() {
     let fs = SimFs::new();
     fs.plan(0, Fault::TornWrite(1));
     let _ = fs.sync_dir(Path::new("/d"));
+}
+
+#[test]
+fn creating_a_directory_reports_what_the_real_call_reports() {
+    let fs = SimFs::new();
+    let kind = |result: io::Result<()>| result.unwrap_err().kind();
+    assert_eq!(
+        kind(fs.create_dir(Path::new("/a/b"))),
+        io::ErrorKind::NotFound
+    );
+    fs.create_dir(Path::new("/a")).unwrap();
+    fs.create_dir(Path::new("/a/b")).unwrap();
+    assert_eq!(
+        kind(fs.create_dir(Path::new("/a/b"))),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        kind(fs.create_dir(Path::new("/"))),
+        io::ErrorKind::AlreadyExists
+    );
+}
+
+#[test]
+fn a_shortened_write_keeps_a_prefix_and_reports_success() {
+    let fs = SimFs::new();
+    let path = Path::new("/d/f");
+    let mut file = fs.create(path).unwrap();
+    fs.shorten_next_write(2);
+    file.write_all(b"abcdef").unwrap();
+    file.write_all(b"gh").unwrap();
+    assert_eq!(fs.snapshot()[path], b"abgh");
 }

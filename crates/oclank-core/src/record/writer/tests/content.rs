@@ -183,6 +183,26 @@ fn publishing_a_key_twice_never_changes_the_payload() {
 }
 
 #[test]
+fn a_payload_that_came_up_short_is_never_referenced() {
+    let fs = new_fs();
+    let mut writer = create(&fs);
+    let bytes = file(&fs, 1);
+    fs.shorten_next_write(3);
+    let error = writer
+        .append(model_output(vec![text_block(MAX_INLINE_BYTES + 1)]))
+        .unwrap_err();
+    assert!(matches!(error, WriteError::Damaged(_)));
+    assert_eq!(file(&fs, 1), bytes, "no record names the short payload");
+
+    let fs = new_fs();
+    let mut writer = create(&fs);
+    let key = PayloadKey::of_field(Seq(5), "image-0").unwrap();
+    fs.shorten_next_write(3);
+    assert!(writer.publish_payload(key, b"bytes").is_err());
+    assert!(writer.damage().is_some());
+}
+
+#[test]
 fn a_payload_key_cannot_be_built_from_a_field_that_leaves_the_directory() {
     assert!(PayloadKey::of_field(Seq(5), "block-3").is_ok());
     for field in ["", "../x", "a/b", "BLOCK", "block.tmp"] {

@@ -222,6 +222,45 @@ fn creation_may_retry_over_a_first_segment_that_never_appeared() {
 }
 
 #[test]
+fn a_session_under_new_parents_survives_a_crash() {
+    let fs = SimFs::new();
+    fs.put_dir(Path::new("/data"));
+    let mut writer = create(&fs);
+    writer.append(input("hello")).unwrap();
+    assert_eq!(durable_records(&fs, 1).len(), 2);
+}
+
+#[test]
+fn only_directories_it_created_are_synced() {
+    let fs = new_fs();
+    fs.plan(usize::MAX, Fault::Fail);
+    create(&fs);
+    let synced = fs.synced_dirs();
+    assert!(synced.contains(&PathBuf::from("/data/sessions")));
+    assert!(
+        !synced.contains(&PathBuf::from("/data")),
+        "an existing parent is left alone"
+    );
+}
+
+#[test]
+fn creation_refuses_a_header_that_came_up_short() {
+    let fs = new_fs();
+    fs.shorten_next_write(3);
+    assert!(matches!(try_create(&fs), Err(WriteError::Create(_))));
+    assert!(!fs.snapshot().contains_key(&layout().segment(1)));
+}
+
+#[test]
+fn rotation_refuses_a_header_that_came_up_short() {
+    let fs = new_fs();
+    let mut writer = create(&fs);
+    fs.shorten_write_after(1);
+    assert!(matches!(writer.rotate(), Err(WriteError::Damaged(_))));
+    assert!(!fs.snapshot().contains_key(&layout().segment(2)));
+}
+
+#[test]
 fn a_synced_record_is_durable_when_append_returns() {
     let fs = new_fs();
     let mut writer = create(&fs);
@@ -318,7 +357,7 @@ fn a_failure_at_any_step_of_an_append_damages_the_writer() {
 fn a_write_that_comes_up_short_damages_the_writer() {
     let fs = new_fs();
     let mut writer = create(&fs);
-    fs.plan(0, Fault::ShortWrite(3));
+    fs.shorten_next_write(3);
     let error = writer.append(input("hello")).unwrap_err();
     assert!(matches!(error, WriteError::Damaged(reason) if reason.contains("expected")));
 }

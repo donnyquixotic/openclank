@@ -100,9 +100,7 @@ impl Writer {
         session: NewSession,
     ) -> Result<Self, WriteError> {
         let created_at = effects.now();
-        effects
-            .create_dir_all(&layout.payloads())
-            .map_err(WriteError::Create)?;
+        create_dir_durably(effects.as_ref(), &layout.payloads()).map_err(WriteError::Create)?;
         let lock = take_lock(effects.as_ref(), &layout, &created_at)?;
         refuse_existing(effects.as_ref(), &layout)?;
         let header = Header {
@@ -127,9 +125,6 @@ impl Writer {
         })
         .map_err(|error| WriteError::Create(error.into()))?;
         publish_segment(effects.as_ref(), &layout, 1, &line).map_err(WriteError::Create)?;
-        if let Some(sessions) = layout.dir().parent() {
-            effects.sync_dir(sessions).map_err(WriteError::Create)?;
-        }
         let file = effects
             .open_append(&layout.segment(1))
             .map_err(WriteError::Create)?;
@@ -196,6 +191,10 @@ impl Writer {
     }
 
     /// Publishes bytes as a payload before the record referencing them.
+    ///
+    /// The bytes are stored as given, unredacted and unchecked, so this is
+    /// for image bytes and for captured output that already passed the
+    /// redactor. Text that needs either belongs in a record field.
     ///
     /// # Errors
     ///
@@ -405,6 +404,31 @@ fn take_lock(effects: &dyn Effects, layout: &Layout, at: &str) -> Result<LockGua
     }
 }
 
+fn try_create_dir(effects: &dyn Effects, dir: &Path) -> io::Result<bool> {
+    match effects.create_dir(dir) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Creates `dir` and any missing parents, syncing the parent of each new name.
+/// A synced record is worth nothing if a crash can lose its directory, and
+/// only new names are synced because an existing parent may not be readable.
+fn create_dir_durably(effects: &dyn Effects, dir: &Path) -> io::Result<()> {
+    let created = match (try_create_dir(effects, dir), dir.parent()) {
+        (Err(error), Some(parent)) if error.kind() == io::ErrorKind::NotFound => {
+            create_dir_durably(effects, parent)?;
+            try_create_dir(effects, dir)?
+        }
+        (result, _) => result?,
+    };
+    match dir.parent() {
+        Some(parent) if created => effects.sync_dir(parent),
+        _ => Ok(()),
+    }
+}
+
 fn refuse_existing(effects: &dyn Effects, layout: &Layout) -> Result<(), WriteError> {
     let names = effects.list(layout.dir()).map_err(WriteError::Create)?;
     let is_segment = |name: &std::ffi::OsString| {
@@ -428,10 +452,7 @@ pub(super) fn publish_segment(
     line: &str,
 ) -> io::Result<()> {
     let tmp = layout.segment_tmp(segment);
-    let mut file = effects.create(&tmp)?;
-    file.write_all(line.as_bytes())?;
-    file.sync_data()?;
-    drop(file);
+    write_durably(effects, &tmp, line.as_bytes())?;
     effects.rename(&tmp, &layout.segment(segment))?;
     effects.sync_dir(layout.dir())
 }
@@ -464,9 +485,16 @@ fn publish(
     })
 }
 
-fn write_durably(effects: &dyn Effects, path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes a new file whole: a length that came up short here would otherwise
+/// be published under a name that promises the full content.
+pub(super) fn write_durably(effects: &dyn Effects, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = effects.create(path)?;
     file.write_all(bytes)?;
+    let size = file.size()?;
+    if size != bytes.len() as u64 {
+        let message = format!("wrote {size} of {} bytes", bytes.len());
+        return Err(io::Error::new(io::ErrorKind::WriteZero, message));
+    }
     file.sync_data()
 }
 

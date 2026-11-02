@@ -63,8 +63,9 @@ pub trait Effects: Send + Sync {
     /// Lists the names in a directory.
     fn list(&self, dir: &Path) -> io::Result<Vec<OsString>>;
 
-    /// Creates a directory and its parents.
-    fn create_dir_all(&self, dir: &Path) -> io::Result<()>;
+    /// Creates one directory: `AlreadyExists` when it is there, and
+    /// `NotFound` when its parent is not.
+    fn create_dir(&self, dir: &Path) -> io::Result<()>;
 
     /// Creates a file, or empties an existing one, and opens it for append.
     fn create(&self, path: &Path) -> io::Result<Box<dyn StoreFile>>;
