@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::grants::{self, StoredGrants};
+use super::reconcile::ReconcileError;
 use super::{Grants, Inspector, ResumeError, Session, bound, finish_open_turn, settle};
 use crate::provider::{ContentBlock, Message, MessageRole};
 use crate::record::replay::Payloads;
@@ -45,12 +46,65 @@ pub(super) struct Recovery<'a> {
 }
 
 /// What step 4 found across every open delegate.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct Children {
     /// By the delegate's op.
     pub(super) delegates: BTreeMap<Op, Child>,
     /// The children's answers that step 3 stored, declined or left pending.
     pub(super) grants: StoredGrants,
+    /// The children whose delegates stay open, held under their locks so
+    /// the user's settlements are written in them.
+    pub(super) open: BTreeMap<SessionId, OpenChild>,
+}
+
+/// A child whose delegate is still open, with its writer and its fold.
+pub(super) struct OpenChild {
+    pub(super) session: Session,
+    pub(super) replay: Replay,
+    layout: Layout,
+    /// The delegate's op in the root.
+    delegate: Op,
+}
+
+/// What recovering one readable child found.
+struct Recovered {
+    child: Child,
+    grants: StoredGrants,
+    open: Option<OpenChild>,
+}
+
+impl OpenChild {
+    /// Copies any root closure the child lacks, folds the child again and,
+    /// once it is clean, settles its delegate in `root`. Clean means that
+    /// `listed`, whether the user still has an entry of this child, is
+    /// false and every `always` answer in the child is closed and copied.
+    /// Returns whether the delegate was settled.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure of a write; the delegate then stays open, and
+    /// the next resume settles it from what was written.
+    pub(super) fn settle_if_clean(
+        &mut self,
+        root: &mut Session,
+        listed: bool,
+        effects: &dyn Effects,
+    ) -> Result<bool, ReconcileError> {
+        copy_closures(&mut self.session, &root.records)?;
+        self.replay = Replay::fold(&self.session.records, &Payloads::new(effects, &self.layout))?;
+        if listed || grants::has_unclosed(&self.session.records, self.session.id, &root.records) {
+            return Ok(false);
+        }
+        // Once the outcome exists the child is never read again, so every
+        // record in it must be durable first.
+        self.session.writer.sync_pending()?;
+        let envelope = envelope(self.session.id, &self.replay);
+        root.append(RecordBody::ToolOutcome(settle::delegated(
+            self.delegate,
+            envelope,
+        )))?;
+        Ok(true)
+    }
 }
 
 /// Recovers the child of every delegate in `operations` whose effect is
@@ -83,9 +137,12 @@ pub(super) fn recover(
             None => None,
         };
         let child = match recovered {
-            Some((child, grants)) => {
-                children.grants.extend(grants);
-                child
+            Some(recovered) => {
+                children.grants.extend(recovered.grants);
+                if let Some(open) = recovered.open {
+                    children.open.insert(id, open);
+                }
+                recovered.child
             }
             None => Child::Unreadable(id),
         };
@@ -104,7 +161,7 @@ fn recover_child(
     id: SessionId,
     spawned: ParentRef,
     recovery: &Recovery<'_>,
-) -> Result<Option<(Child, StoredGrants)>, ResumeError> {
+) -> Result<Option<Recovered>, ResumeError> {
     let opened = open(
         Arc::clone(recovery.effects),
         Arc::clone(recovery.redactor),
@@ -138,13 +195,29 @@ fn recover_child(
         BTreeMap::new(),
     )?;
     finish_open_turn(&mut child, &found)?;
-    if !entries.is_empty() || !stored.is_empty() {
-        return Ok(Some((Child::Waiting(entries), stored)));
-    }
     let Ok(settled) = Replay::fold(&child.records, &payloads) else {
         return Ok(None);
     };
-    Ok(Some((Child::Settled(envelope(id, &settled)), stored)))
+    if entries.is_empty() && stored.is_empty() {
+        // The delegate's outcome ends every reading of the child, so what
+        // this step wrote in it must be durable first.
+        child.writer.sync_pending()?;
+        return Ok(Some(Recovered {
+            child: Child::Settled(envelope(id, &settled)),
+            grants: stored,
+            open: None,
+        }));
+    }
+    Ok(Some(Recovered {
+        child: Child::Waiting(entries),
+        grants: stored,
+        open: Some(OpenChild {
+            session: child,
+            replay: settled,
+            layout: layout.clone(),
+            delegate: spawned.op,
+        }),
+    }))
 }
 
 /// Whether the child's first header names `session` and `spawned` as its

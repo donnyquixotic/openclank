@@ -8,10 +8,10 @@ use super::grants::declined_text;
 use super::{Inspector, Session};
 use crate::record::{
     Accounting, Answer, ApprovalAnswered, Attempt, CompactionFailed, CompactionFailure, Cost,
-    DenyReason, Envelope, GrantDecline, Money, Op, Operations, Origin, Ownership, ProcessOutcome,
-    ReconcileEntry, ReconcileKind, Reconciled, RecordBody, RequestOutcome, RequestReserved,
-    RequestStatus, Seq, Spill, StopObserved, ToolCall, ToolOperation, ToolOutcome, ToolState,
-    ToolStatus, UncalledToolUse, Usage, Verdict, WriteError,
+    DenyReason, Envelope, EnvelopeStatus, GrantDecline, Money, Op, Operations, Origin, Ownership,
+    ProcessOutcome, ReconcileEntry, ReconcileKind, Reconciled, RecordBody, RequestOutcome,
+    RequestReserved, RequestStatus, Seq, SessionId, Spill, StopObserved, ToolCall, ToolOperation,
+    ToolOutcome, ToolState, ToolStatus, UncalledToolUse, Usage, Verdict, WriteError,
 };
 
 /// What a model is told about an operation a crash cut.
@@ -125,7 +125,7 @@ fn settle_delegate(
 
 /// The outcome of a delegate whose child a crash cut and resume settled: the
 /// child's findings so far as the result, and its totals in the envelope.
-fn delegated(op: Op, envelope: Envelope) -> ToolOutcome {
+pub(super) fn delegated(op: Op, envelope: Envelope) -> ToolOutcome {
     let result = match &envelope.findings {
         Spill::Inline(findings) if !findings.is_empty() => {
             format!("{DELEGATE_INTERRUPTED}\n{findings}")
@@ -273,6 +273,40 @@ fn denied(op: Op, reason: Option<DenyReason>) -> ToolOutcome {
     ToolOutcome {
         status: ToolStatus::Denied,
         reason,
+        ..not_executed(op, DenyReason::Resumed)
+    }
+}
+
+/// What a model is told about a delegate whose child could not be read and
+/// the user acknowledged, before any note.
+const UNREADABLE_ACKNOWLEDGED: &str =
+    "The child's records could not be read; the user acknowledged it";
+
+/// The outcome that settles a delegate whose child could not be read: an
+/// `unreadable` envelope with no usage and the whole cap uncertain, so later
+/// replay keeps the cap on the books from the envelope alone.
+pub(super) fn unreadable(op: Op, child: SessionId, cap: Money, note: &str) -> ToolOutcome {
+    let result = if note.is_empty() {
+        format!("{UNREADABLE_ACKNOWLEDGED}.")
+    } else {
+        format!("{UNREADABLE_ACKNOWLEDGED}: {note}")
+    };
+    ToolOutcome {
+        status: ToolStatus::Reconciled,
+        reason: None,
+        result: Spill::Inline(result),
+        envelope: Some(Envelope {
+            status: EnvelopeStatus::Unreadable,
+            findings: Spill::Inline(String::new()),
+            paths: Vec::new(),
+            paths_omitted: 0,
+            transcript: child,
+            usage: Usage::default(),
+            cost_usd: Cost {
+                charged: Money::ZERO,
+                uncertain: cap,
+            },
+        }),
         ..not_executed(op, DenyReason::Resumed)
     }
 }
