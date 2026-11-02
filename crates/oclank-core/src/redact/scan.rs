@@ -75,8 +75,10 @@ const SECRET_NAMES: &[&[u8]] = &[
     b"access_key",
 ];
 
-/// Lowercase words that mark an assigned value as a template.
+/// Lowercase words that mark an assigned value as a template, or as an
+/// address rather than a secret.
 const PLACEHOLDERS: &[&[u8]] = &[
+    b"://",
     b"example",
     b"placeholder",
     b"your-",
@@ -273,10 +275,10 @@ impl Scan<'_> {
         self.mark_partial(name);
     }
 
-    /// Walks `name [quote] [spaces] (= or :) [spaces] [quote] value`, where
-    /// the name must end at `after`. The whole walk stays inside the rule
-    /// span from the name, so a name followed by endless blanks is released
-    /// instead of held.
+    /// Walks `name [quote] [spaces] (= or :) [spaces] value`, where the name
+    /// must end at `after`. The whole walk stays inside the rule span from
+    /// the name, so a name followed by endless blanks is released instead of
+    /// held.
     fn assignment(&mut self, name_start: usize, after: usize) {
         let limit = name_start + MAX_RULE_SPAN;
         let text = &self.text[..limit.min(self.text.len())];
@@ -287,37 +289,65 @@ impl Scan<'_> {
                 .take_while(|b| matches!(b, b' ' | b'\t'));
             from + blanks.count()
         };
-        let skip_quote = |at: usize| at + usize::from(matches!(text.get(at), Some(b'"' | b'\'')));
         if text
             .get(after)
             .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
         {
             return;
         }
-        let operator = skip_spaces(skip_quote(after));
+        let quoted_name = usize::from(matches!(text.get(after), Some(b'"' | b'\'')));
+        let operator = skip_spaces(after + quoted_name);
         match text.get(operator) {
             None if can_grow => self.mark_unfinished(name_start),
             Some(b'=' | b':') => {
-                let start = skip_quote(skip_spaces(operator + 1));
-                let end = start
-                    + text[start..]
-                        .iter()
-                        .take_while(|b| is_key_char(**b))
-                        .count();
-                if end == text.len() && can_grow {
-                    self.mark_unfinished(name_start);
-                }
-                self.assigned_value(name_start, start, end);
+                let value = Assigned {
+                    name_start,
+                    text,
+                    can_grow,
+                };
+                self.assigned_value(&value, skip_spaces(operator + 1));
             }
             None | Some(_) => {}
         }
     }
 
-    fn assigned_value(&mut self, name_start: usize, start: usize, end: usize) {
-        let value = &self.text[start..end];
-        if value.len() >= MIN_ASSIGNED_VALUE && !is_placeholder(value) {
+    fn assigned_value(&mut self, value: &Assigned<'_>, start: usize) {
+        let Some(quote @ (b'"' | b'\'')) = value.text.get(start).copied() else {
+            self.bare_value(value, start);
+            return;
+        };
+        let inside = start + 1;
+        match close_of(value.text, inside, quote) {
+            Close::At(end) => {
+                let text = &value.text[inside..end];
+                if !text.iter().any(u8::is_ascii_whitespace) {
+                    self.push_assigned(value, inside, end);
+                }
+            }
+            Close::EndOfLine => self.bare_value(value, inside),
+            Close::EndOfText => {
+                if value.can_grow {
+                    self.mark_unfinished(value.name_start);
+                }
+                self.bare_value(value, inside);
+            }
+        }
+    }
+
+    fn bare_value(&mut self, value: &Assigned<'_>, start: usize) {
+        let run = value.text[start..].iter().take_while(|b| is_key_char(**b));
+        let end = start + run.count();
+        if end == value.text.len() && value.can_grow {
+            self.mark_unfinished(value.name_start);
+        }
+        self.push_assigned(value, start, end);
+    }
+
+    fn push_assigned(&mut self, value: &Assigned<'_>, start: usize, end: usize) {
+        let text = &value.text[start..end];
+        if text.len() >= MIN_ASSIGNED_VALUE && !is_placeholder(text) {
             self.spans.push(Span {
-                anchor: name_start,
+                anchor: value.name_start,
                 start,
                 end,
                 kind: RedactionKind::Assignment,
@@ -326,7 +356,41 @@ impl Scan<'_> {
     }
 }
 
+/// A value being read after a secret-looking name.
+struct Assigned<'a> {
+    name_start: usize,
+    /// The text up to the rule span's limit.
+    text: &'a [u8],
+    /// Whether more input could still extend the walk.
+    can_grow: bool,
+}
+
+/// Where a quoted value stops.
+enum Close {
+    At(usize),
+    EndOfLine,
+    EndOfText,
+}
+
+/// A quoted value is bounded by its line: a stray quote must not swallow the
+/// text after it.
+fn close_of(text: &[u8], from: usize, quote: u8) -> Close {
+    let mut at = from;
+    while let Some(&byte) = text.get(at) {
+        match byte {
+            b'\\' if text.get(at + 1) != Some(&b'\n') => at += 2,
+            b'\\' | b'\n' => return Close::EndOfLine,
+            _ if byte == quote => return Close::At(at),
+            _ => at += 1,
+        }
+    }
+    Close::EndOfText
+}
+
 fn is_placeholder(value: &[u8]) -> bool {
+    if matches!(value.first(), Some(b'$' | b'<' | b'{' | b'%')) {
+        return true;
+    }
     let lower = value.to_ascii_lowercase();
     PLACEHOLDERS
         .iter()
