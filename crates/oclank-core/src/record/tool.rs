@@ -68,6 +68,28 @@ pub enum DenyReason {
     Disposition,
 }
 
+/// Why the policy denied a call: the subset of [`DenyReason`] a decision
+/// can give, which resume copies into an outcome a crash cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyDenial {
+    Rule,
+    ProtectedPath,
+    SecretExclusion,
+    CredentialInArguments,
+}
+
+impl From<PolicyDenial> for DenyReason {
+    fn from(denial: PolicyDenial) -> Self {
+        match denial {
+            PolicyDenial::Rule => Self::Rule,
+            PolicyDenial::ProtectedPath => Self::ProtectedPath,
+            PolicyDenial::SecretExclusion => Self::SecretExclusion,
+            PolicyDenial::CredentialInArguments => Self::CredentialInArguments,
+        }
+    }
+}
+
 /// The engine evaluated a call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionDecided {
@@ -75,6 +97,9 @@ pub struct PermissionDecided {
     pub decision: Decision,
     pub rule: Option<RuleRef>,
     pub reason: String,
+    /// Set on every deny; optional, so older records still read.
+    #[serde(default)]
+    pub deny_reason: Option<PolicyDenial>,
     /// The turn's snapshot, consulted for allow and ask.
     pub policy: Seq,
     /// Consulted for denies, which always win.

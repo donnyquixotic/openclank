@@ -15,6 +15,7 @@ mod repair;
 mod replay;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
+mod resume;
 mod segments;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod session;
@@ -37,6 +38,7 @@ pub use replay::{
     ToolOperation, ToolState, UncalledToolUse, UndoOperation,
 };
 pub use request::*;
+pub use resume::{Inspector, Invocation, ResumeError, ResumedSession, resume};
 pub use session::*;
 pub use tool::*;
 pub use types::*;

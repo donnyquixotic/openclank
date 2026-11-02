@@ -346,6 +346,7 @@ fn tool_bodies() -> Vec<RecordBody> {
                 index: 0,
             }),
             reason: "shell text".to_owned(),
+            deny_reason: None,
             policy: Seq(3),
             live_policy: SessionSeq {
                 session: session(),
