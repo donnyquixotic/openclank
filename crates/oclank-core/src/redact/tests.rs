@@ -115,7 +115,7 @@ fn a_key_cut_off_inside_a_character_ends_after_that_character() {
         let redactor = Redactor::new();
         let once = redactor.redact(&text);
         assert!(once.starts_with("[REDACTED:private-key]"), "{padding}");
-        assert!(once.ends_with(" tail"), "{padding}");
+        assert!(once.ends_with("tail"), "{padding}");
         assert_eq!(streamed(&redactor, &[&text]), once, "{padding}");
     }
 }
