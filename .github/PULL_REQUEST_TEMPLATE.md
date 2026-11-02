@@ -14,7 +14,7 @@
 - [ ] Ownership and borrowing are idiomatic; no needless clones or allocations
 - [ ] Errors are typed and propagated; no `unwrap`, `expect` or `panic` outside tests
 - [ ] Functions are cohesive and within the size limits
-- [ ] Public items are documented
+- [ ] Public items are documented; every comment says something the name and type do not
 - [ ] Tests added or updated
 - [ ] No new `expect` attribute without a reason
 

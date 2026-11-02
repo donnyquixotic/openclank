@@ -16,8 +16,15 @@ publish = false
 clap = { version = "4.6.7", features = ["derive"] }
 # Substring search whose cost does not grow with the needle.
 memchr = "2.8.3"
+# Exact decimal money, as the provider contract requires.
+rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
+# The durable record is JSON lines.
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 # Typed errors in library crates.
 thiserror = "2.0.21"
+# Session identifiers, time-ordered so directory names sort by creation.
+uuid = { version = "1.20.0", default-features = false, features = ["std", "v7", "serde"] }
 
 # Test-only.
 insta = "1.49.0"

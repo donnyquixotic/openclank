@@ -6,6 +6,8 @@
 //! provider contract. Nothing in this crate draws a terminal or speaks a
 //! provider's wire protocol.
 
+pub mod provider;
+pub mod record;
 pub mod redact;
 
 /// The engine version, which is the workspace version.
