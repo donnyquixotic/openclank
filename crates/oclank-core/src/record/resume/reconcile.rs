@@ -112,7 +112,7 @@ impl ResumedSession {
             .tools
             .get(&op)
             .ok_or(ReconcileError::NotFound)?;
-        let reconciled = match tool.state() {
+        let outcome = match tool.state() {
             ToolState::Uncertain => {
                 let written = self.push(RecordBody::Reconciled(Reconciled {
                     op,
@@ -124,13 +124,13 @@ impl ResumedSession {
                 // The outcome is composed from the note as recorded, after
                 // redaction, as a resume after a cut here would compose it.
                 match &written.body {
-                    RecordBody::Reconciled(reconciled) => reconciled.clone(),
+                    RecordBody::Reconciled(reconciled) => settle::settled(reconciled),
                     _ => return Err(ReconcileError::NotFound),
                 }
             }
             // A cut after the verdict: its outcome is all that is left.
             ToolState::ReconciledWithoutOutcome => match &tool.reconciled {
-                Some(reconciled) => reconciled.clone(),
+                Some(reconciled) => settle::settled(reconciled),
                 None => return Err(ReconcileError::NotFound),
             },
             ToolState::Settled => return Ok(()),
@@ -145,7 +145,7 @@ impl ResumedSession {
                 return Err(ReconcileError::WrongAction(ReconcileKind::UncertainEffect));
             }
         };
-        self.push(RecordBody::ToolOutcome(settle::settled(&reconciled)))?;
+        self.push(RecordBody::ToolOutcome(outcome))?;
         Ok(())
     }
 

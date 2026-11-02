@@ -81,8 +81,11 @@ impl ResumedSession {
     ///
     /// # Errors
     ///
-    /// Returns [`ResumeError::Write`] with nothing written, or
-    /// [`ResumeError::Ledger`] when the fold passes the range of money.
+    /// Returns [`ResumeError::Write`]: a refused credential in executable
+    /// text writes nothing, while a damaged writer may have written part of
+    /// the record, appends nothing further, and the session must be resumed
+    /// again. Returns [`ResumeError::Ledger`] when the fold passes the range
+    /// of money.
     pub fn append(&mut self, body: RecordBody) -> Result<Seq, ResumeError> {
         let seq = self.push(body)?.seq;
         self.refold()?;
