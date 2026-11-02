@@ -200,7 +200,10 @@ fn only_what_the_record_can_prove_stayed_inside_is_confined() {
     assert!(confinement("user_shell", sandboxed(false)));
     assert!(confinement("edit", unsandboxed()));
     assert!(confinement("write", unsandboxed()));
-    assert!(confinement("web_fetch", unsandboxed()));
+    assert!(
+        !confinement("web_fetch", unsandboxed()),
+        "a request may have reached its server"
+    );
     assert!(
         !confinement("shell", sandboxed(true)),
         "the network was open"

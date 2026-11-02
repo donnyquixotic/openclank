@@ -13,6 +13,9 @@ use crate::record::{
 /// What a model is told about an operation a crash cut.
 const INTERRUPTED: &str = "Interrupted by a crash and not run again.";
 
+/// What a model is told about a denial whose reason was not recorded.
+const DENIED_UNRECORDED: &str = "Denied by the policy; the reason was not recorded.";
+
 /// Added when the operation ran a command, which a crash does not stop.
 const MAY_STILL_RUN: &str = " The command may still be running.";
 
@@ -119,10 +122,14 @@ fn settle_tool(
         ToolState::NotEvaluated | ToolState::NotPrompted | ToolState::NotStarted => {
             not_executed(op, DenyReason::Resumed)
         }
-        ToolState::Denied => {
-            let reason = tool.decision.as_ref().and_then(|d| d.deny_reason);
-            denied(op, reason.map(DenyReason::from))
-        }
+        ToolState::Denied => match tool.decision.as_ref().and_then(|d| d.deny_reason) {
+            Some(reason) => denied(op, Some(reason.into())),
+            // A decision recorded without its reason is not given a guessed one.
+            None => ToolOutcome {
+                result: Spill::Inline(DENIED_UNRECORDED.to_owned()),
+                ..denied(op, None)
+            },
+        },
         ToolState::AwaitingApproval => {
             if let Some(intent_hash) = &tool.prompted {
                 session.append(RecordBody::ApprovalAnswered(ApprovalAnswered {

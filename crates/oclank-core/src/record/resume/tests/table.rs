@@ -397,3 +397,25 @@ fn a_repaired_tail_is_reported_in_the_resumed_record() {
     };
     assert!(record.repaired);
 }
+
+#[test]
+fn an_interrupted_fetch_may_have_reached_its_server_and_is_left_to_the_user() {
+    let mut op = Seq(0);
+    let (settled, reconcile) = settle(|b, call| {
+        op = call;
+        b.intent(call, "web_fetch", unsandboxed());
+    });
+    assert_eq!(settled, [], "nothing is sent again");
+    assert_eq!(reconcile, [entry(op, ReconcileKind::UncertainEffect)]);
+}
+
+#[test]
+fn a_deny_recorded_without_its_reason_is_not_given_a_guessed_one() {
+    let (settled, _) = settle(|b, op| b.decide(op, Decision::Deny, None));
+    let outcome = only_outcome(&settled);
+    assert_eq!((outcome.status, outcome.reason), (ToolStatus::Denied, None));
+    assert_eq!(
+        outcome.result,
+        Spill::Inline("Denied by the policy; the reason was not recorded.".to_owned())
+    );
+}

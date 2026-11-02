@@ -13,7 +13,7 @@ use super::super::{
 
 /// The tools whose effects stay inside the worktree and the session's own
 /// directories however they run.
-const CONFINED_TOOLS: [&str; 3] = ["edit", "write", "web_fetch"];
+const CONFINED_TOOLS: [&str; 2] = ["edit", "write"];
 
 /// The tools that run a command, which can outlive the engine.
 const COMMAND_TOOLS: [&str; 2] = ["shell", "user_shell"];
