@@ -20,19 +20,17 @@ pub use stream::StreamRedactor;
 /// ordinary text.
 pub const MIN_KNOWN_VALUE_BYTES: usize = 8;
 
-/// The longest known value a redactor holds.
+/// The longest known value, which bounds what a stream must hold back.
 pub const MAX_KNOWN_VALUE_BYTES: usize = 4096;
 
 /// The class of a redacted span, named in the replacement text.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RedactionKind {
     /// A credential the tool holds.
     KnownValue,
-    /// A private key block.
     PrivateKey,
-    /// A cloud access key id.
     CloudAccessKey,
-    /// A vendor API key.
     ApiKey,
     /// A value assigned to a secret-looking name.
     Assignment,
@@ -127,7 +125,6 @@ impl Redactor {
     }
 }
 
-/// Copies `text` with each span replaced by its marker.
 fn replace(text: &str, spans: &[Span]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;

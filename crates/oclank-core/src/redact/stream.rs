@@ -73,7 +73,8 @@ impl<'a> StreamRedactor<'a> {
         out
     }
 
-    /// Whether any released text was changed.
+    /// Whether any released text differs from its input, which a record
+    /// has to say.
     #[must_use]
     pub const fn changed(&self) -> bool {
         self.changed
