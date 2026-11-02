@@ -229,7 +229,8 @@ fn a_segment_under_a_noncanonical_name_is_refused() {
 #[test]
 fn a_newer_schema_is_named_before_a_noncanonical_file() {
     let fs = session(1);
-    fs.put(&layout().dir().join("records-1.jsonl"), b"");
+    // Sorts ahead of the canonical name, so an early refusal would win.
+    fs.put(&layout().dir().join("records-0000001.jsonl"), b"");
     let newer =
         String::from_utf8(file(&fs, 1))
             .unwrap()
