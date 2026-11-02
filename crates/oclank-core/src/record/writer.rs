@@ -68,6 +68,17 @@ pub struct Appended {
     pub line: String,
 }
 
+/// What the reader hands over once a session is safe to append to.
+pub(super) struct ResumedWriter {
+    pub(super) effects: Arc<dyn Effects>,
+    pub(super) redactor: Arc<Redactor>,
+    pub(super) layout: Layout,
+    pub(super) lock: LockGuard,
+    pub(super) header: Header,
+    pub(super) next_seq: Seq,
+    pub(super) segment_bytes: u64,
+}
+
 /// The session's writer, owning the lock and the open segment.
 pub struct Writer {
     effects: Arc<dyn Effects>,
@@ -133,7 +144,7 @@ impl Writer {
             return Err(WriteError::Create(error));
         }
         publish_segment(effects.as_ref(), &layout, 1, &line).map_err(WriteError::Create)?;
-        if let Some(sessions) = layout.dir().parent() {
+        if let Some(sessions) = containing_dir(layout.dir()) {
             effects.sync_dir(sessions).map_err(WriteError::Create)?;
         }
         let file = effects
@@ -150,6 +161,25 @@ impl Writer {
             unsynced: false,
             damage: None,
             _lock: lock,
+        })
+    }
+
+    /// Continues a session the reader has validated and repaired.
+    pub(super) fn resume(parts: ResumedWriter) -> io::Result<Self> {
+        let file = parts
+            .effects
+            .open_append(&parts.layout.segment(parts.header.segment))?;
+        Ok(Self {
+            effects: parts.effects,
+            redactor: parts.redactor,
+            layout: parts.layout,
+            file,
+            header: parts.header,
+            next_seq: parts.next_seq,
+            segment_bytes: parts.segment_bytes,
+            unsynced: false,
+            damage: None,
+            _lock: parts.lock,
         })
     }
 
@@ -398,18 +428,34 @@ fn inline_len(slot: &Slot<'_>) -> Result<Option<usize>, String> {
     Ok(field_bytes(slot)?.map(|bytes| bytes.len()))
 }
 
-fn encode_line(record: &Record) -> Result<String, serde_json::Error> {
+pub(super) fn encode_line(record: &Record) -> Result<String, serde_json::Error> {
     let mut line = serde_json::to_string(record)?;
     line.push('\n');
     Ok(line)
 }
 
-fn take_lock(effects: &dyn Effects, layout: &Layout, at: &str) -> Result<LockGuard, WriteError> {
+pub(super) fn take_lock(
+    effects: &dyn Effects,
+    layout: &Layout,
+    at: &str,
+) -> Result<LockGuard, WriteError> {
     let owner = format!("pid {} since {at}", std::process::id());
     match effects.try_lock(&layout.lock(), &owner) {
         Ok(LockAttempt::Held(guard)) => Ok(guard),
         Ok(LockAttempt::Busy { owner }) => Err(WriteError::InUse { owner }),
         Err(error) => Err(WriteError::Create(error)),
+    }
+}
+
+/// The directory holding `path`. A relative path's last parent is empty,
+/// which no system call accepts, and the walk upward ends at the working
+/// directory.
+fn containing_dir(path: &Path) -> Option<&Path> {
+    let working_dir = Path::new(".");
+    match path.parent() {
+        _ if path == working_dir => None,
+        Some(parent) if parent.as_os_str().is_empty() => Some(working_dir),
+        parent => parent,
     }
 }
 
@@ -427,8 +473,8 @@ fn try_create_dir(effects: &dyn Effects, dir: &Path) -> io::Result<bool> {
 /// an earlier attempt may have failed that very sync. Only denied permission
 /// excuses that, on the ground that a parent we may not read is not one we
 /// made.
-fn create_dir_durably(effects: &dyn Effects, dir: &Path) -> io::Result<()> {
-    let Some(parent) = dir.parent() else {
+pub(super) fn create_dir_durably(effects: &dyn Effects, dir: &Path) -> io::Result<()> {
+    let Some(parent) = containing_dir(dir) else {
         return Ok(());
     };
     create_dir_durably(effects, parent)?;

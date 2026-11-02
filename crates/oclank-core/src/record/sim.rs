@@ -47,6 +47,7 @@ struct State {
     /// Writes to let pass before `short_write` applies.
     writes_before_short: usize,
     unsyncable_dirs: BTreeMap<PathBuf, io::ErrorKind>,
+    removed_dirs: BTreeSet<PathBuf>,
     clock: u64,
 }
 
@@ -215,6 +216,21 @@ impl SimFs {
         state.durable_names.insert(path.to_path_buf(), inode);
     }
 
+    /// Deletes a directory from durable state, for arranging a test.
+    pub(crate) fn remove_dir_for_test(&self, dir: &Path) {
+        let mut state = self.state();
+        state.live_dirs.remove(dir);
+        state.durable_dirs.remove(dir);
+        state.removed_dirs.insert(dir.to_path_buf());
+    }
+
+    /// Deletes a file from durable state, for arranging a test.
+    pub(crate) fn remove_for_test(&self, path: &Path) {
+        let mut state = self.state();
+        state.live_names.remove(path);
+        state.durable_names.remove(path);
+    }
+
     pub(crate) fn snapshot(&self) -> BTreeMap<PathBuf, Vec<u8>> {
         let state = self.state();
         state
@@ -310,7 +326,7 @@ impl Effects for SimFs {
     fn create_dir(&self, dir: &Path) -> io::Result<()> {
         let mut state = self.state();
         state.step()?;
-        let Some(parent) = dir.parent() else {
+        let Some(parent) = dir.parent().filter(|_| dir != Path::new(".")) else {
             return Err(io::ErrorKind::AlreadyExists.into());
         };
         if state.live_dirs.contains(dir) {
@@ -320,12 +336,19 @@ impl Effects for SimFs {
             return Err(io::ErrorKind::NotFound.into());
         }
         state.live_dirs.insert(dir.to_path_buf());
+        state.removed_dirs.remove(dir);
         Ok(())
     }
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn StoreFile>> {
         let mut state = self.state();
         state.step()?;
+        if path
+            .parent()
+            .is_some_and(|dir| state.removed_dirs.contains(dir))
+        {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let inode = if let Some(inode) = state.live_names.get(path).copied() {
             state.inodes[inode].live.clear();
             inode
@@ -376,6 +399,14 @@ impl Effects for SimFs {
         if let Some(kind) = state.unsyncable_dirs.get(dir) {
             return Err((*kind).into());
         }
+        if dir.as_os_str().is_empty() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let dir = if dir == Path::new(".") {
+            Path::new("")
+        } else {
+            dir
+        };
         let in_dir = |path: &PathBuf| path.parent() == Some(dir);
         state.durable_names.retain(|path, _| !in_dir(path));
         let live: Vec<_> = state
