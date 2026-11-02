@@ -1,8 +1,9 @@
 //! An in-memory file system with the worst legal crash behavior.
 //!
 //! Bytes survive a crash only once their file was synced, and names only
-//! once their directory was. A test counts the store's steps, stops or fails
-//! it at any one of them, and reopens what `SimFs::crash` leaves.
+//! once their directory was, a new directory's own name included. A test
+//! counts the store's steps, stops or fails it at any one of them, and
+//! reopens what `SimFs::crash` leaves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -36,6 +37,8 @@ struct State {
     inodes: Vec<Contents>,
     live_names: BTreeMap<PathBuf, Inode>,
     durable_names: BTreeMap<PathBuf, Inode>,
+    live_dirs: BTreeSet<PathBuf>,
+    durable_dirs: BTreeSet<PathBuf>,
     locks: BTreeMap<PathBuf, String>,
     steps: usize,
     fault: Option<(usize, Fault)>,
@@ -65,6 +68,14 @@ impl State {
             Some((at, Fault::TornWrite(keep))) if at == step => Ok(Step::Tear(keep)),
             _ => Ok(Step::Run),
         }
+    }
+
+    /// Whether `path` sits under a directory whose name a crash would lose.
+    /// A directory no test created is taken to have always existed.
+    fn under_lost_dir(&self, path: &Path) -> bool {
+        path.ancestors()
+            .skip(1)
+            .any(|dir| self.live_dirs.contains(dir) && !self.durable_dirs.contains(dir))
     }
 
     fn inode(&self, path: &Path) -> io::Result<Inode> {
@@ -114,8 +125,15 @@ impl SimFs {
     /// plus `keep_unsynced` more bytes of each file's unsynced tail.
     pub(crate) fn crash(&self, keep_unsynced: usize) -> Self {
         let state = self.state();
-        let mut next = State::default();
+        let mut next = State {
+            live_dirs: state.durable_dirs.clone(),
+            durable_dirs: state.durable_dirs.clone(),
+            ..State::default()
+        };
         for (path, inode) in &state.durable_names {
+            if state.under_lost_dir(path) {
+                continue;
+            }
             let Contents { live, durable } = &state.inodes[*inode];
             let extra = live.len().saturating_sub(durable.len()).min(keep_unsynced);
             let keep = if live.starts_with(durable) {
@@ -134,6 +152,15 @@ impl SimFs {
         next.clock = state.clock;
         Self {
             state: Arc::new(Mutex::new(next)),
+        }
+    }
+
+    /// Makes a directory and its parents durable, for arranging a test.
+    pub(crate) fn put_dir(&self, dir: &Path) {
+        let mut state = self.state();
+        for dir in dir.ancestors() {
+            state.live_dirs.insert(dir.to_path_buf());
+            state.durable_dirs.insert(dir.to_path_buf());
         }
     }
 
@@ -216,37 +243,45 @@ impl Effects for SimFs {
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        let state = self.state();
-        if state.stopped {
-            return Err(stopped());
-        }
+        let mut state = self.state();
+        state.step()?;
         Ok(state.inodes[state.inode(path)?].live.clone())
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {
-        let state = self.state();
-        if state.stopped {
-            return Err(stopped());
-        }
+        let mut state = self.state();
+        state.step()?;
         let names: BTreeSet<OsString> = state
             .live_names
             .keys()
+            .chain(&state.live_dirs)
             .filter(|path| path.parent() == Some(dir))
             .filter_map(|path| path.file_name().map(ToOwned::to_owned))
             .collect();
         Ok(names.into_iter().collect())
     }
 
-    fn create_dir_all(&self, _dir: &Path) -> io::Result<()> {
-        self.state().step().map(|_| ())
+    fn create_dir_all(&self, dir: &Path) -> io::Result<()> {
+        let mut state = self.state();
+        state.step()?;
+        for dir in dir.ancestors() {
+            state.live_dirs.insert(dir.to_path_buf());
+        }
+        Ok(())
     }
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn StoreFile>> {
         let mut state = self.state();
         state.step()?;
-        state.inodes.push(Contents::default());
-        let inode = state.inodes.len() - 1;
-        state.live_names.insert(path.to_path_buf(), inode);
+        let inode = if let Some(inode) = state.live_names.get(path).copied() {
+            state.inodes[inode].live.clear();
+            inode
+        } else {
+            state.inodes.push(Contents::default());
+            let inode = state.inodes.len() - 1;
+            state.live_names.insert(path.to_path_buf(), inode);
+            inode
+        };
         drop(state);
         Ok(Box::new(SimFile {
             fs: self.clone(),
@@ -294,11 +329,19 @@ impl Effects for SimFs {
             .map(|(path, inode)| (path.clone(), *inode))
             .collect();
         state.durable_names.extend(live);
+        let dirs: Vec<_> = state
+            .live_dirs
+            .iter()
+            .filter(|d| in_dir(d))
+            .cloned()
+            .collect();
+        state.durable_dirs.extend(dirs);
         Ok(())
     }
 
     fn try_lock(&self, path: &Path, owner: &str) -> io::Result<LockAttempt> {
         let mut state = self.state();
+        state.step()?;
         if let Some(holder) = state.locks.get(path) {
             return Ok(LockAttempt::Busy {
                 owner: holder.clone(),
@@ -410,4 +453,86 @@ fn a_lock_excludes_until_its_guard_drops_and_never_survives_a_crash() {
         fs.try_lock(path, "pid 2").unwrap(),
         LockAttempt::Held(_)
     ));
+}
+
+#[test]
+fn creating_over_a_durable_file_keeps_its_name_and_loses_it_only_when_synced() {
+    let fs = SimFs::new();
+    let path = Path::new("/d/f");
+    fs.put(path, b"old");
+    let mut file = fs.create(path).unwrap();
+    assert_eq!(fs.snapshot()[path], b"");
+    assert_eq!(
+        fs.crash(0).snapshot()[path],
+        b"old",
+        "emptying was not synced"
+    );
+    file.write_all(b"new").unwrap();
+    file.sync_data().unwrap();
+    assert_eq!(
+        fs.crash(0).snapshot()[path],
+        b"new",
+        "no directory sync is needed"
+    );
+}
+
+#[test]
+fn a_handle_sees_the_file_another_create_emptied() {
+    let fs = SimFs::new();
+    let path = Path::new("/d/f");
+    let mut first = fs.create(path).unwrap();
+    first.write_all(b"old").unwrap();
+    fs.create(path).unwrap();
+    assert_eq!(first.size().unwrap(), 0);
+}
+
+#[test]
+fn a_new_directory_loses_its_files_until_its_own_name_is_synced() {
+    let fs = SimFs::new();
+    let parent = Path::new("/data");
+    let dir = parent.join("sessions");
+    let path = dir.join("f");
+    fs.put_dir(parent);
+    fs.create_dir_all(&dir).unwrap();
+    let mut file = fs.create(&path).unwrap();
+    file.write_all(b"x").unwrap();
+    file.sync_data().unwrap();
+    fs.sync_dir(&dir).unwrap();
+    assert!(
+        fs.crash(0).snapshot().is_empty(),
+        "the parent was never synced"
+    );
+
+    fs.sync_dir(parent).unwrap();
+    assert_eq!(fs.crash(0).snapshot()[&path], b"x");
+}
+
+#[test]
+fn reads_listings_and_locks_take_faults_like_any_other_effect() {
+    let path = Path::new("/d/f");
+    let lock = Path::new("/d/lock");
+    for at in 0..3 {
+        let fs = SimFs::new();
+        fs.put(path, b"x");
+        fs.plan(at, Fault::Fail);
+        let outcomes = [
+            fs.read(path).is_err(),
+            fs.list(Path::new("/d")).is_err(),
+            fs.try_lock(lock, "pid 1").is_err(),
+        ];
+        let failed = outcomes.iter().filter(|failed| **failed).count();
+        assert_eq!(failed, 1, "step {at}");
+        assert!(outcomes[at], "step {at}");
+    }
+}
+
+#[test]
+fn a_stopped_process_can_neither_read_nor_take_a_lock() {
+    let fs = SimFs::new();
+    let path = Path::new("/d/f");
+    fs.put(path, b"x");
+    fs.plan(0, Fault::Stop);
+    assert!(fs.read(path).is_err());
+    assert!(fs.list(Path::new("/d")).is_err());
+    assert!(fs.try_lock(Path::new("/d/lock"), "pid 1").is_err());
 }
