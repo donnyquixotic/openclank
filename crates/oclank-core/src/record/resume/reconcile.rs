@@ -114,15 +114,19 @@ impl ResumedSession {
             .ok_or(ReconcileError::NotFound)?;
         let reconciled = match tool.state() {
             ToolState::Uncertain => {
-                let reconciled = Reconciled {
+                let written = self.push(RecordBody::Reconciled(Reconciled {
                     op,
                     verdict: Some(verdict),
                     note: note.to_owned(),
                     ownership: OwnershipSettled::Resolved,
                     stop,
-                };
-                self.append(RecordBody::Reconciled(reconciled.clone()))?;
-                reconciled
+                }))?;
+                // The outcome is composed from the note as recorded, after
+                // redaction, as a resume after a cut here would compose it.
+                match &written.body {
+                    RecordBody::Reconciled(reconciled) => reconciled.clone(),
+                    _ => return Err(ReconcileError::NotFound),
+                }
             }
             // A cut after the verdict: its outcome is all that is left.
             ToolState::ReconciledWithoutOutcome => match &tool.reconciled {
@@ -130,9 +134,18 @@ impl ResumedSession {
                 None => return Err(ReconcileError::NotFound),
             },
             ToolState::Settled => return Ok(()),
-            _ => return Err(ReconcileError::WrongAction(ReconcileKind::UncertainEffect)),
+            ToolState::NotEvaluated
+            | ToolState::Denied
+            | ToolState::NotPrompted
+            | ToolState::AwaitingApproval
+            | ToolState::Refused
+            | ToolState::Expired
+            | ToolState::NotStarted
+            | ToolState::OwnershipUnknown => {
+                return Err(ReconcileError::WrongAction(ReconcileKind::UncertainEffect));
+            }
         };
-        self.append(RecordBody::ToolOutcome(settle::settled(&reconciled)))?;
+        self.push(RecordBody::ToolOutcome(settle::settled(&reconciled)))?;
         Ok(())
     }
 
@@ -145,7 +158,7 @@ impl ResumedSession {
             .ok_or(ReconcileError::NotFound)?;
         match tool.state() {
             ToolState::OwnershipUnknown => {
-                self.append(RecordBody::Reconciled(Reconciled {
+                self.push(RecordBody::Reconciled(Reconciled {
                     op,
                     verdict: None,
                     note: note.to_owned(),
@@ -155,7 +168,17 @@ impl ResumedSession {
                 Ok(())
             }
             ToolState::Settled => Ok(()),
-            _ => Err(ReconcileError::WrongAction(ReconcileKind::Ownership)),
+            ToolState::NotEvaluated
+            | ToolState::Denied
+            | ToolState::NotPrompted
+            | ToolState::AwaitingApproval
+            | ToolState::Refused
+            | ToolState::Expired
+            | ToolState::NotStarted
+            | ToolState::Uncertain
+            | ToolState::ReconciledWithoutOutcome => {
+                Err(ReconcileError::WrongAction(ReconcileKind::Ownership))
+            }
         }
     }
 
@@ -169,7 +192,7 @@ impl ResumedSession {
             .get(&op)
             .ok_or(ReconcileError::NotFound)?;
         if undo.outcome.is_none() {
-            self.append(RecordBody::UndoOutcome(UndoOutcome {
+            self.push(RecordBody::UndoOutcome(UndoOutcome {
                 op,
                 status: UndoStatus::Abandoned,
                 restored: Vec::new(),
@@ -177,12 +200,6 @@ impl ResumedSession {
                 refused: Vec::new(),
             }))?;
         }
-        Ok(())
-    }
-
-    fn append(&mut self, body: RecordBody) -> Result<(), WriteError> {
-        let appended = self.writer.append(body)?;
-        self.records.push(appended.record);
         Ok(())
     }
 }

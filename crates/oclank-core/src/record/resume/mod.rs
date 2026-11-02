@@ -47,8 +47,9 @@ pub trait Inspector {
 
 /// A session resumed and ready for the user.
 pub struct ResumedSession {
-    /// Positioned after the `resumed` record.
-    pub writer: Writer,
+    /// Positioned after the `resumed` record. Every append goes through
+    /// [`ResumedSession::append`], so `replay` folds every record written.
+    writer: Writer,
     /// The state after settlement, which is what a model is sent.
     pub replay: Replay,
     /// What the user must settle before anything continues.
@@ -66,6 +67,55 @@ pub struct ResumedSession {
     id: SessionId,
     effects: Arc<dyn Effects>,
     layout: Layout,
+}
+
+impl ResumedSession {
+    /// The writer, for what it reports: its position and any damage.
+    #[must_use]
+    pub const fn writer(&self) -> &Writer {
+        &self.writer
+    }
+
+    /// Appends a record and folds the records again, so `replay` and every
+    /// later reconcile action see it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ResumeError::Write`] with nothing written, or
+    /// [`ResumeError::Ledger`] when the fold passes the range of money.
+    pub fn append(&mut self, body: RecordBody) -> Result<Seq, ResumeError> {
+        let seq = self.push(body)?.seq;
+        self.refold()?;
+        Ok(seq)
+    }
+
+    /// Makes every record written so far durable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError::Damaged`] when the sync fails.
+    pub fn sync_pending(&mut self) -> Result<(), WriteError> {
+        self.writer.sync_pending()
+    }
+
+    /// Hands the writer to the engine, which continues the session.
+    #[must_use]
+    pub fn into_writer(self) -> Writer {
+        self.writer
+    }
+
+    /// Appends a record and tracks it, without folding again.
+    fn push(&mut self, body: RecordBody) -> Result<&Record, WriteError> {
+        let appended = self.writer.append(body)?;
+        self.records.push(appended.record);
+        Ok(&self.records[self.records.len() - 1])
+    }
+
+    fn refold(&mut self) -> Result<(), LedgerOverflow> {
+        let payloads = Payloads::new(self.effects.as_ref(), &self.layout);
+        self.replay = Replay::fold(&self.records, &payloads)?;
+        Ok(())
+    }
 }
 
 /// Why a session could not be resumed.

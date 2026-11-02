@@ -64,7 +64,7 @@ fn a_verdict_settles_an_uncertain_effect_with_its_note_as_the_result() {
     let fs = three_entries();
     let mut resumed = resume_fs(&fs);
     let entry = kind(&resumed, ReconcileKind::UncertainEffect);
-    let from = Seq(resumed.writer.next_seq().0 - 1);
+    let from = Seq(resumed.writer().next_seq().0 - 1);
     resumed.reconcile(&entry, DONE).unwrap();
     assert!(!resumed.reconcile.contains(&entry));
     every_tool_use_is_answered(&resumed.replay);
@@ -73,7 +73,7 @@ fn a_verdict_settles_an_uncertain_effect_with_its_note_as_the_result() {
         resumed.replay.operations.tools[&op].state(),
         ToolState::Settled
     );
-    resumed.writer.sync_pending().unwrap();
+    resumed.sync_pending().unwrap();
     drop(resumed);
     let written = written_after(&fs, from);
     let [
@@ -138,7 +138,7 @@ fn an_acknowledgement_writes_a_reconciled_without_a_verdict_and_nothing_after_it
     let fs = three_entries();
     let mut resumed = resume_fs(&fs);
     let entry = kind(&resumed, ReconcileKind::Ownership);
-    let from = Seq(resumed.writer.next_seq().0 - 1);
+    let from = Seq(resumed.writer().next_seq().0 - 1);
     resumed
         .reconcile(&entry, Action::Acknowledge { note: "killed it" })
         .unwrap();
@@ -160,7 +160,7 @@ fn abandoning_an_undo_writes_an_empty_abandoned_outcome() {
     let fs = three_entries();
     let mut resumed = resume_fs(&fs);
     let entry = kind(&resumed, ReconcileKind::Undo);
-    let from = Seq(resumed.writer.next_seq().0 - 1);
+    let from = Seq(resumed.writer().next_seq().0 - 1);
     resumed.reconcile(&entry, Action::Abandon).unwrap();
     drop(resumed);
     let written = written_after(&fs, from);
@@ -181,7 +181,7 @@ fn a_refused_action_writes_nothing() {
     let fs = three_entries();
     let mut resumed = resume_fs(&fs);
     let entry = kind(&resumed, ReconcileKind::UncertainEffect);
-    let from = resumed.writer.next_seq();
+    let from = resumed.writer().next_seq();
     let long = "n".repeat(MAX_NOTE_BYTES + 1);
     let refusals = [
         resumed.reconcile(&entry, Action::Abandon),
@@ -206,7 +206,7 @@ fn a_refused_action_writes_nothing() {
             Err(ReconcileError::ChildEntry),
         ]
     ));
-    assert_eq!(resumed.writer.next_seq(), from);
+    assert_eq!(resumed.writer().next_seq(), from);
     assert!(resumed.reconcile.contains(&entry));
     let longest = "n".repeat(MAX_NOTE_BYTES);
     let verdict = Action::Verdict {
@@ -226,11 +226,11 @@ fn the_same_action_repeated_writes_nothing() {
         resumed.reconcile(entry, action_for(entry.kind)).unwrap();
     }
     assert_eq!(resumed.reconcile, []);
-    let from = resumed.writer.next_seq();
+    let from = resumed.writer().next_seq();
     for entry in &entries {
         resumed.reconcile(entry, action_for(entry.kind)).unwrap();
     }
-    assert_eq!(resumed.writer.next_seq(), from);
+    assert_eq!(resumed.writer().next_seq(), from);
 }
 
 /// Settles whatever a resume of `fs` lists, then checks that nothing is
@@ -241,7 +241,7 @@ fn settle_all_then_check(fs: &SimFs) {
     for entry in &entries {
         resumed.reconcile(entry, action_for(entry.kind)).unwrap();
     }
-    resumed.writer.sync_pending().unwrap();
+    resumed.sync_pending().unwrap();
     drop(resumed);
     let again = try_resume(fs).unwrap();
     assert_eq!(again.reconcile, []);
@@ -273,7 +273,7 @@ fn act_on_all(fs: &SimFs) {
             return;
         }
     }
-    drop(resumed.writer.sync_pending());
+    drop(resumed.sync_pending());
 }
 
 /// Every step counts from the resume that lists the entries, so the cuts
@@ -349,4 +349,92 @@ fn a_foreign_acknowledgement_of_an_open_effect_never_suppresses_the_verdict() {
     assert_eq!(verdicts, [None, Some(Verdict::Done)]);
     let outcomes = outcomes(&written_after(&fs, Seq(0))).len();
     assert_eq!(outcomes, 1);
+}
+
+/// A note whose redaction runs to the end of the text it is in.
+const KEY_NOTE: &str = concat!("-----BEGIN ", "PRIVATE KEY-----\nabc");
+
+#[test]
+fn a_redacted_note_composes_the_same_result_whether_or_not_a_crash_cut_the_action() {
+    let stop = Some(StopObserved::Running);
+    let fs = three_entries();
+    let mut resumed = resume_fs(&fs);
+    let entry = kind(&resumed, ReconcileKind::UncertainEffect);
+    let op = entry.op.unwrap();
+    let action = Action::Verdict {
+        verdict: Verdict::Failed,
+        note: KEY_NOTE,
+        stop,
+    };
+    resumed.reconcile(&entry, action).unwrap();
+    let uninterrupted = resumed.replay.operations.tools[&op]
+        .outcome
+        .clone()
+        .unwrap();
+
+    let mut b = Builder::new(PermissionMode::Ask);
+    let request = b.reserve(Purpose::Turn, "0.1");
+    b.settle_request(request, 1, "0.01");
+    let output = b.tool_uses(request, &["u"]);
+    let cut = b.call(output, 0, "u", "shell");
+    b.decide(cut, Decision::Allow, None);
+    b.intent(cut, "shell", unsandboxed());
+    b.append(RecordBody::Reconciled(Reconciled {
+        op: cut,
+        verdict: Some(Verdict::Failed),
+        note: KEY_NOTE.to_owned(),
+        ownership: OwnershipSettled::Resolved,
+        stop,
+    }));
+    let recovered = resume_fs(&b.crash()).replay.operations.tools[&cut]
+        .outcome
+        .clone()
+        .unwrap();
+    assert_eq!(uninterrupted.result, recovered.result);
+    let Spill::Inline(result) = &uninterrupted.result else {
+        panic!("a short result stays inline");
+    };
+    assert!(!result.contains("abc"), "{result}");
+    assert!(
+        result.ends_with("still running ten seconds later."),
+        "{result}"
+    );
+}
+
+#[test]
+fn a_record_appended_between_actions_is_in_the_replay_and_seen_by_the_next_action() {
+    let fs = three_entries();
+    let mut resumed = resume_fs(&fs);
+    let entry = kind(&resumed, ReconcileKind::UncertainEffect);
+    let input = resumed
+        .append(RecordBody::UserInput(UserInput {
+            text: "later".to_owned(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            source: InputSource::Tui,
+            state: InputState::Queued,
+        }))
+        .unwrap();
+    assert_eq!(resumed.replay.queued_inputs.last(), Some(&input));
+    let op = entry.op.unwrap();
+    resumed
+        .append(RecordBody::ToolOutcome(ToolOutcome {
+            op,
+            status: ToolStatus::Reconciled,
+            reason: None,
+            error: None,
+            exit: None,
+            duration_ms: 0,
+            result: Spill::Inline("settled elsewhere".to_owned()),
+            capture: None,
+            touched: None,
+            process: None,
+            edit: None,
+            envelope: None,
+        }))
+        .unwrap();
+    let from = resumed.writer().next_seq();
+    resumed.reconcile(&entry, DONE).unwrap();
+    assert_eq!(resumed.writer().next_seq(), from, "already settled");
+    assert_eq!(resumed.replay.queued_inputs.last(), Some(&input));
 }
