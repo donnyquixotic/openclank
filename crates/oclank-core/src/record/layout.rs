@@ -29,6 +29,19 @@ impl Layout {
         format!("records-{segment:06}.jsonl")
     }
 
+    /// A file name's segment number, and whether it is the temporary name.
+    #[must_use]
+    pub fn parse_segment_name(name: &str) -> Option<(u32, bool)> {
+        let stem = name.strip_suffix(".tmp");
+        let number = stem
+            .unwrap_or(name)
+            .strip_prefix("records-")?
+            .strip_suffix(".jsonl")?
+            .parse()
+            .ok()?;
+        Some((number, stem.is_some()))
+    }
+
     /// The path of the segment numbered `segment`.
     #[must_use]
     pub fn segment(&self, segment: u32) -> PathBuf {

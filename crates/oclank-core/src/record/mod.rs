@@ -8,6 +8,7 @@
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod compaction;
 mod effects;
+mod fields;
 mod layout;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
@@ -21,6 +22,7 @@ mod tool;
 mod types;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod undo;
+mod writer;
 
 pub use compaction::*;
 pub use effects::*;
@@ -30,6 +32,7 @@ pub use session::*;
 pub use tool::*;
 pub use types::*;
 pub use undo::*;
+pub use writer::{Appended, NewSession, WriteError, Writer};
 
 use serde::{Deserialize, Serialize};
 
