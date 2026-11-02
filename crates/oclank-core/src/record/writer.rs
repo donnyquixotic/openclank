@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use super::fields::{self, Slot};
 use super::{
-    ContentHash, Effects, Header, Layout, LockAttempt, LockGuard, MAX_INLINE_BYTES, MAX_LINE_BYTES,
-    ParentRef, PayloadKey, PayloadRef, Record, RecordBody, SCHEMA, SegmentClosed, Seq, SessionId,
-    StoreFile,
+    ConfigSource, ContentHash, Effects, Header, Layout, LockAttempt, LockGuard, MAX_INLINE_BYTES,
+    MAX_LINE_BYTES, ParentRef, PayloadKey, PayloadRef, Policy, Record, RecordBody, SCHEMA,
+    SegmentClosed, Seq, SessionId, StoreFile,
 };
 use crate::redact::Redactor;
 
@@ -210,7 +210,7 @@ impl Writer {
     ///
     /// Returns [`WriteError::CredentialInExecutable`] with nothing written
     /// and the writer intact, and [`WriteError::Damaged`] when it is damaged.
-    pub fn append(&mut self, mut body: RecordBody) -> Result<Appended, WriteError> {
+    pub fn append(&mut self, body: RecordBody) -> Result<Appended, WriteError> {
         self.check_usable()?;
         let mut found = false;
         fields::executable(&body, &mut |text| {
@@ -219,6 +219,35 @@ impl Writer {
         if found {
             return Err(WriteError::CredentialInExecutable);
         }
+        self.write_body(body)
+    }
+
+    /// Appends a copy of `recorded`, a policy already in the session tree,
+    /// verbatim apart from `source`.
+    ///
+    /// Its executable text was checked where it entered the tree, so it is
+    /// not checked again: a value that became a known credential since must
+    /// not make a copy fail on every resume, and the copy adds nothing the
+    /// records do not already hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError::Damaged`] when the writer is damaged.
+    pub(crate) fn append_policy_copy(
+        &mut self,
+        recorded: &Policy,
+        source: ConfigSource,
+    ) -> Result<Appended, WriteError> {
+        self.check_usable()?;
+        self.write_body(RecordBody::Policy(Policy {
+            source,
+            ..recorded.clone()
+        }))
+    }
+
+    /// Redacts, encodes and writes a record whose executable text was
+    /// checked, or repeats recorded text verbatim.
+    fn write_body(&mut self, mut body: RecordBody) -> Result<Appended, WriteError> {
         let redacted = self.redact(&mut body);
         let synced = body.syncs_immediately();
         let seq = self.next_seq;

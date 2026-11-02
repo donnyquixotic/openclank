@@ -181,7 +181,9 @@ fn resumed_record(
 
 /// How many leading items fit [`LIST_BUDGET`] as JSON.
 fn fitting<T: Serialize>(items: &[T]) -> usize {
-    let mut used = 0_usize;
+    // Each item counts its own bytes and the comma or bracket after it; this
+    // one is the opening bracket.
+    let mut used = 1_usize;
     items
         .iter()
         .take_while(|item| {

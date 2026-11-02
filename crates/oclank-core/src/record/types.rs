@@ -320,7 +320,7 @@ pub struct Envelope {
     /// The paths the child reports as affected: the leading ones, up to
     /// 64 KiB of JSON.
     pub paths: Vec<PathRef>,
-    /// How many affected paths `paths` leaves out.
+    /// How many affected paths `paths` leaves out; absent when none.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub paths_omitted: u64,
     pub transcript: SessionId,

@@ -471,4 +471,62 @@ fn a_child_at_its_maxima_settles_with_its_paths_cut_and_its_findings_spilled() {
     assert_eq!(envelope.paths[0], names[0][0], "the leading paths are kept");
 }
 
+#[test]
+fn paths_whose_json_is_exactly_at_the_bound_all_fit_and_one_byte_more_does_not() {
+    // Sixteen paths whose array is 1 + 16 × (length + 2 quotes + 1 comma or
+    // bracket) bytes: 65,536 with these lengths, 65,537 with the last one
+    // byte longer.
+    for (last, kept) in [(4092, 16), (4093, 15)] {
+        let (root, op) = delegating();
+        let mut child = root.child(op);
+        let names: Vec<String> = (0..16)
+            .map(|n| {
+                let len = if n == 15 { last } else { 4093 };
+                format!("{n:0>len$}")
+            })
+            .collect();
+        let list: Vec<&str> = names.iter().map(String::as_str).collect();
+        child_turn(&mut child, "done", &[&list]);
+        let fs = crash_both(root, child);
+        drop(resume_fs(&fs));
+        let [outcome] = delegate_outcomes(&fs, op).try_into().unwrap();
+        let envelope = outcome.envelope.unwrap();
+        assert_eq!(
+            (envelope.paths.len(), envelope.paths_omitted),
+            (kept, 16 - kept as u64)
+        );
+        assert!(serde_json::to_vec(&envelope.paths).unwrap().len() <= 64 * 1024);
+    }
+}
+
+#[test]
+fn a_closure_whose_text_became_a_known_credential_is_still_copied_verbatim() {
+    let secret = "abcdefgh-later-known";
+    let (mut root, op) = delegating();
+    let mut child = root.child(op);
+    let answer = always_in_child(&mut child);
+    let RecordBody::Policy(mut policy) = closure(answer, None, vec![rule()]) else {
+        unreachable!("a closure is a policy");
+    };
+    policy.protected_paths.push(secret.to_owned());
+    root.append(RecordBody::Policy(policy.clone()));
+    let fs = crash_both(root, child);
+    let mut knowing = Redactor::new();
+    knowing.add_known_value(secret).unwrap();
+    let effects: Arc<dyn Effects> = Arc::new(fs.clone());
+    let knowing = Arc::new(knowing);
+    for _ in 0..2 {
+        drop(resume(&effects, &knowing, &layout(), &Found, &Rules::default()).unwrap());
+    }
+    let [copy] = child_copies(&child_records_of(&fs)).try_into().unwrap();
+    assert_eq!(
+        copy,
+        Policy {
+            source: ConfigSource::ParentUpdate,
+            ..policy
+        }
+    );
+    assert_eq!(delegate_outcomes(&fs, op).len(), 1);
+}
+
 mod sweeps;

@@ -18,8 +18,8 @@ use crate::provider::{ContentBlock, Message, MessageRole};
 use crate::record::replay::Payloads;
 use crate::record::{
     ConfigSource, Cost, Effects, Envelope, EnvelopeStatus, Layout, Op, Opened, Operations,
-    ParentRef, PathRef, Policy, ReconcileEntry, Record, RecordBody, Replay, SessionId, Spill,
-    ToolState, Usage, WriteError, open,
+    ParentRef, PathRef, ReconcileEntry, Record, RecordBody, Replay, SessionId, Spill, ToolState,
+    Usage, WriteError, open,
 };
 use crate::redact::Redactor;
 
@@ -185,10 +185,10 @@ fn copy_closures(child: &mut Session, root: &[Record]) -> Result<(), WriteError>
         if answer.session != child.id || !copied.insert(answer.seq) {
             continue;
         }
-        child.append(RecordBody::Policy(Policy {
-            source: ConfigSource::ParentUpdate,
-            ..closure.clone()
-        }))?;
+        let copy = child
+            .writer
+            .append_policy_copy(closure, ConfigSource::ParentUpdate)?;
+        child.records.push(copy.record);
     }
     Ok(())
 }
