@@ -121,3 +121,28 @@ fn a_missing_image_becomes_text() {
     let replay = session.replay();
     assert_eq!(texts(&replay), [format!("look|[image missing: {key}]")]);
 }
+
+#[test]
+fn a_payload_missing_twice_is_marked_twice_and_listed_once() {
+    let mut session = Session::new();
+    let op = session.reserve(Purpose::Turn);
+    let seq = session.output(op, vec![text_block(&"x".repeat(OVER_INLINE))]);
+    let key = format!("{}-block-0", seq.0);
+    let reference = PayloadRef {
+        payload: PayloadKey::try_from(key.clone()).unwrap(),
+        bytes: 1,
+        hash: hash(),
+    };
+    let op = session.reserve(Purpose::Turn);
+    session.output(
+        op,
+        vec![StoredBlock::Text {
+            text: Spill::Spilled(reference),
+        }],
+    );
+    remove_payload(&session, &key);
+    let replay = session.replay();
+    let marker = format!("[payload missing: {key}]");
+    assert_eq!(texts(&replay), [marker.clone(), marker]);
+    assert_eq!(replay.payloads_missing, [key]);
+}

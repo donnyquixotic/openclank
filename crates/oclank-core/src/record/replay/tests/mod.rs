@@ -408,13 +408,36 @@ fn the_latest_policy_and_bindings_win() {
         source: ConfigSource::Command,
         from_answer: None,
     };
+    let bindings = |style: &str| {
+        let binding = Binding {
+            endpoint: "local".to_owned(),
+            model: "m".to_owned(),
+            effort: None,
+        };
+        Bindings {
+            planner: binding.clone(),
+            implementer: binding.clone(),
+            reviewer: binding.clone(),
+            session_model: binding,
+            budgets: Budgets {
+                session_usd: None,
+                task_usd: None,
+            },
+            style: style.to_owned(),
+            source: ConfigSource::Command,
+        }
+    };
     let mut session = Session::new();
     session.append(RecordBody::Policy(policy(PermissionMode::Ask)));
-    let latest = session.append(RecordBody::Policy(policy(PermissionMode::AutoEdit)));
+    session.append(RecordBody::Bindings(bindings("normal")));
+    let latest_policy = session.append(RecordBody::Policy(policy(PermissionMode::AutoEdit)));
+    let latest_bindings = session.append(RecordBody::Bindings(bindings("minimal")));
     let replay = session.replay();
+    let expected_policy = Some((latest_policy, policy(PermissionMode::AutoEdit)));
+    assert_eq!(replay.policy, expected_policy);
     assert_eq!(
-        replay.policy,
-        Some((latest, policy(PermissionMode::AutoEdit)))
+        replay.bindings,
+        Some((latest_bindings, bindings("minimal")))
     );
 }
 
