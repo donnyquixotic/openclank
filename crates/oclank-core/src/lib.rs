@@ -1,0 +1,27 @@
+//! The OpenClank engine.
+//!
+//! The engine owns the session: it turns commands into events, records every
+//! intended effect before the effect happens, assembles model context, runs
+//! tools under the permission policy, and talks to models through the
+//! provider contract. Nothing in this crate draws a terminal or speaks a
+//! provider's wire protocol.
+
+/// The engine version, which is the workspace version.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod tests {
+    use super::VERSION;
+
+    #[test]
+    fn version_has_three_numeric_components() {
+        let components: Vec<&str> = VERSION.split('.').collect();
+        assert_eq!(components.len(), 3, "{VERSION} is not major.minor.patch");
+        for component in components {
+            assert!(
+                component.parse::<u32>().is_ok(),
+                "{component} is not a number"
+            );
+        }
+    }
+}

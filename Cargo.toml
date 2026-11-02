@@ -1,0 +1,67 @@
+[workspace]
+resolver = "3"
+members = ["crates/oclank", "crates/oclank-core", "crates/oclank-providers", "crates/oclank-tui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0"
+repository = "https://github.com/donnyquixotic/openclank"
+homepage = "https://openclank.ai"
+publish = false
+
+[workspace.dependencies]
+# Typed command-line parsing.
+clap = { version = "4.6.7", features = ["derive"] }
+
+# Test-only.
+insta = "1.49.0"
+
+# The lint table is the code-quality rule: the groups and the listed lints are
+# errors, `expect` with a reason is the only exception mechanism, and
+# `clippy.toml` holds the size thresholds.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unreachable_pub = "deny"
+unused_qualifications = "deny"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+missing_crate_level_docs = "deny"
+unescaped_backticks = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+# Nursery lints that pay for themselves.
+cognitive_complexity = "deny"
+derive_partial_eq_without_eq = "deny"
+equatable_if_let = "deny"
+iter_on_single_items = "deny"
+missing_const_for_fn = "deny"
+needless_pass_by_ref_mut = "deny"
+or_fun_call = "deny"
+redundant_clone = "deny"
+string_lit_as_bytes = "deny"
+trait_duplication_in_bounds = "deny"
+type_repetition_in_bounds = "deny"
+unused_peekable = "deny"
+use_self = "deny"
+# Restriction lints that state the policy.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+exit = "deny"
+expect_used = "deny"
+panic = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+str_to_string = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+# Pedantic lints that cost more than they return.
+module_name_repetitions = "allow"

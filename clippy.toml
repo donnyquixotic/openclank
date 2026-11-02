@@ -1,0 +1,13 @@
+# The size rule: a function above these limits is split, or it carries an
+# `expect` attribute with a reason that earns the exception.
+too-many-lines-threshold = 100
+cognitive-complexity-threshold = 20
+
+# Tests may unwrap, expect, panic and print; production code may not.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+
+# Product and provider names that documentation may use without backticks.
+doc-valid-idents = ["OpenClank", "OpenRouter", "OpenAI", ".."]

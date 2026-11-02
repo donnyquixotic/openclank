@@ -1,0 +1,4 @@
+# The pinned toolchain. Update it together with `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
