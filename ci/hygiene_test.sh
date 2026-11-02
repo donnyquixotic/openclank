@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Fixture tests for ci/hygiene.sh. Every case builds a throwaway repository,
+# runs the gate against it and checks the exit status it reports.
+set -u
+GATE=$(cd "$(dirname "$0")" && pwd)/hygiene.sh
+ROOT=$(mktemp -d)
+trap 'rm -rf "$ROOT"' EXIT
+count=0
+failed=0
+
+# repo <name>: a repository with one clean commit; prints its path.
+repo() {
+    local dir="$ROOT/$1"
+    git init -q -b main "$dir"
+    git -C "$dir" config user.name fixture
+    git -C "$dir" config user.email fixture@example.com
+    git -C "$dir" config commit.gpgsign false
+    printf '* text=auto eol=lf\n*.raw -text\n' > "$dir/.gitattributes"
+    printf '# Fixture\n' > "$dir/README.md"
+    git -C "$dir" add -A
+    git -C "$dir" commit -q -m 'chore: fixture'
+    printf '%s' "$dir"
+}
+
+# commit_file <repo> <name> <content>: adds one file in a new commit.
+commit_file() {
+    printf '%s' "$3" > "$1/$2"
+    git -C "$1" add -A
+    git -C "$1" commit -q -m "chore: add $2"
+}
+
+# expect <status> <name> <repo> [gate arguments]
+expect() {
+    local want=$1 name=$2 dir=$3 got
+    shift 3
+    (cd "$dir" && "$GATE" "$@") > /dev/null 2>&1
+    got=$?
+    count=$((count + 1))
+    if [ "$got" -ne "$want" ]; then
+        printf 'FAIL %s: expected status %s, got %s\n' "$name" "$want" "$got" >&2
+        failed=$((failed + 1))
+    fi
+}
+
+clean=$(repo clean)
+expect 0 "clean repository" "$clean"
+
+d=$(repo file-path)
+commit_file "$d" notes.md 'see /home/someone/project/file'
+expect 1 "private path in a file" "$d"
+
+d=$(repo file-credential)
+commit_file "$d" config.toml 'token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"'
+expect 1 "credential in a file" "$d"
+
+d=$(repo file-trailer)
+commit_file "$d" doc.md $'Text\nCo-Authored-By: Someone <someone@example.com>\n'
+expect 1 "attribution trailer in a file" "$d"
+
+d=$(repo file-private)
+commit_file "$d" doc.md 'the plan lives in openclank-notes'
+expect 1 "reference to private material in a file" "$d"
+
+d=$(repo file-endings)
+commit_file "$d" data.raw $'one\r\ntwo\r\n'
+expect 1 "CRLF endings in a tracked file" "$d"
+
+d=$(repo message-trailer)
+git -C "$d" commit -q --allow-empty -m 'feat: change' -m 'Generated-by: a tool'
+expect 1 "trailer in a commit message" "$d" HEAD~1 HEAD
+expect 0 "empty range" "$d" HEAD~1 HEAD~1
+
+d=$(repo message-path)
+git -C "$d" commit -q --allow-empty -m 'feat: change' -m 'built at /Users/someone/src'
+expect 1 "private path in a commit message" "$d" HEAD~1 HEAD
+
+d=$(repo message-clean)
+git -C "$d" commit -q --allow-empty -m 'feat: change' -m 'Adds the thing the issue asked for.'
+expect 0 "clean commit message" "$d" HEAD~1 HEAD
+
+expect 2 "unknown revision" "$clean" nonexistent HEAD
+expect 2 "wrong argument count" "$clean" HEAD
+
+PR_BODY='Reviewed-by: someone' expect 1 "trailer in the pull request body" "$clean"
+PR_BODY='token sk-or-v1-0123456789abcdef0123' expect 1 "credential in the pull request body" "$clean"
+PR_BODY=$'## Change\n\nAdds the thing.\n' expect 0 "clean pull request body" "$clean"
+PR_TITLE='feat: add the thing 🤖' expect 1 "attribution in the pull request title" "$clean"
+PR_TITLE='feat: add the thing' expect 0 "clean pull request title" "$clean"
+
+printf '%s of %s hygiene cases passed\n' "$((count - failed))" "$count"
+exit "$((failed > 0))"

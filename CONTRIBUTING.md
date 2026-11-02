@@ -28,10 +28,11 @@ cargo deny check
 cargo machete
 typos
 taplo fmt --check
+ci/hygiene_test.sh
 ci/hygiene.sh
 ```
 
-CI runs the format, lint, test and documentation gates on Linux, macOS and Windows, the dependency, spelling and TOML gates on Linux, and the hygiene gate on the tracked files, the commit messages and the pull request body.
+CI runs the format, lint, test and documentation gates on Linux, macOS and Windows, the dependency, spelling and TOML gates on Linux, and the hygiene gate on the tracked files, the commit messages, and the pull request title and body, again whenever the title or body is edited.
 
 ## Comments and polish
 
@@ -71,4 +72,4 @@ Releases are tags on `main`, cut after the checks below.
 4. Create the GitHub release from the tag with the changelog section as its notes.
 5. Install the release on each supported platform and run `oclank --version` and `oclank doctor`.
 
-Binary packaging, checksums and build provenance are produced by the release workflow and are verified as part of step 5.
+No release workflow exists yet: a release is the tag and its notes, and step 5 installs from source with `cargo install --locked --path crates/oclank`. Binary packaging with checksums and build provenance arrives with that workflow, and this list is updated when it does.

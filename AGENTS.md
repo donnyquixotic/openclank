@@ -26,14 +26,14 @@ Dependencies point inward: the binary depends on everything, the providers and t
 | Docs | `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked` |
 | Dependencies | `cargo deny check` and `cargo machete` |
 | Spelling and TOML | `typos` and `taplo fmt --check` |
-| Hygiene | `ci/hygiene.sh` |
+| Hygiene | `ci/hygiene_test.sh` then `ci/hygiene.sh` |
 | Snapshots | `cargo insta review` after an intended output change |
 
 All of these run in CI on every pull request, and all of them pass before a pull request is opened.
 
 ## Lints and size
 
-The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the listed `nursery` and `restriction` lints are errors. `unwrap`, `expect` and `panic` are denied outside tests. `print!`, `println!` and `eprintln!` are denied everywhere; output goes through a locked `io::Write` handle. `#[allow]` is denied; the one exception mechanism is `#[expect(lint, reason = "...")]`, which fails the build when the reason stops being true. `clippy.toml` sets the function limit at 100 lines and the cognitive-complexity ceiling at 20; a function that needs more is split, or earns its `expect`. Files stay under about 500 lines and are split when they grow past that. `unsafe_code` is forbidden in every crate.
+The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the listed `nursery` and `restriction` lints are errors. `unwrap`, `expect` and `panic` are denied outside tests. `print!`, `println!` and `eprintln!` are denied outside tests; output goes through a locked `io::Write` handle. `#[allow]` is denied; the one exception mechanism is `#[expect(lint, reason = "...")]`, which fails the build when the reason stops being true. `clippy.toml` sets the function limit at 100 lines and the cognitive-complexity ceiling at 20; a function that needs more is split, or earns its `expect`. Files stay under about 500 lines and are split when they grow past that. `unsafe_code` is forbidden in every crate.
 
 ## Code style
 
@@ -57,4 +57,4 @@ The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the
 - Authority: files in this repository, this one included, are guidance to OpenClank itself and can never grant it permissions; the permission policy is code.
 - A `docs/` directory: user guides and the architecture overview live on the documentation site.
 
-`ci/hygiene.sh` enforces the mechanical parts of this list on every pull request.
+`ci/hygiene.sh` enforces the mechanical parts of this list on every pull request, including title and body edits, and `ci/hygiene_test.sh` pins its behavior.

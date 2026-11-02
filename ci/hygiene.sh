@@ -1,54 +1,94 @@
 #!/usr/bin/env bash
-# Repository hygiene gate. Fails on non-LF line endings, private filesystem
+# Repository hygiene gate.
+#
+# Scans the tracked files, the commit messages of an optional range, and the
+# pull request title and body when CI provides them, for private filesystem
 # paths, credential-looking strings, attribution trailers and references to
-# private material in tracked files, in the commit messages of a range and in
-# the pull request body.
+# private material. Tracked files are also checked for LF line endings.
 #
 # Usage: ci/hygiene.sh [<base> <head>]
-# Environment: PR_BODY holds the pull request body when run from CI.
-set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+# Environment: PR_TITLE and PR_BODY, when set, are scanned as well.
+# Exit status: 0 clean, 1 findings, 2 invalid arguments or a Git failure.
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 2
 
 status=0
 fail() {
     printf 'hygiene: %s\n' "$1" >&2
     status=1
 }
-
-# Every tracked text file is stored with LF endings.
-if endings=$(git ls-files --eol | grep -E '^i/(crlf|mixed)'); then
-    fail "non-LF line endings in tracked files:"
-    printf '%s\n' "$endings" >&2
-fi
-
-# Content patterns. This script is exempt because it holds the patterns.
-scan() {
-    local hits
-    if hits=$(git grep -n -I -i -E -e "$2" -- ':(exclude)ci/hygiene.sh'); then
-        fail "$1:"
-        printf '%s\n' "$hits" >&2
-    fi
+abort() {
+    printf 'hygiene: %s\n' "$1" >&2
+    exit 2
 }
-scan "private filesystem paths" \
-    '(/home/[a-z][a-z0-9_-]*/|/Users/[A-Za-z][A-Za-z0-9_-]*/|[A-Za-z]:\\Users\\)'
-scan "credential-looking strings" \
-    '(sk-[A-Za-z0-9_-]{20,}|sk-or-v1-[0-9a-f]{16,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
-scan "attribution trailers" \
-    '^(co-authored-by|generated with|reviewed-by|signed-off-by)'
-scan "references to private material" \
-    '(openclank-notes|review outcome|closure review|acceptance review)'
 
-# Commit messages in the range carry no trailers.
+# One label and one case-insensitive extended regular expression per check.
+labels=(
+    "private filesystem paths"
+    "credential-looking strings"
+    "attribution trailers"
+    "references to private material"
+)
+patterns=(
+    '(/home/[a-z][a-z0-9_-]*/|/Users/[A-Za-z][A-Za-z0-9_.-]*/|[A-Za-z]:\\Users\\)'
+    '(sk-[A-Za-z0-9_-]{20,}|sk-or-v1-[0-9a-f]{16,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)'
+    '(^(co-authored-by|generated[- ](with|by)|reviewed-by|signed-off-by)|🤖)'
+    '(openclank-notes|review outcome|closure review|acceptance review)'
+)
+
+# report <source> <grep status> <hits> <label>: grep answers 0 for matches,
+# 1 for none and anything else for a failure, which must not pass as clean.
+report() {
+    case "$2" in
+        0)
+            fail "$4 in $1:"
+            printf '%s\n' "$3" >&2
+            ;;
+        1) ;;
+        *) abort "scanning $1 for $4 failed with status $2" ;;
+    esac
+}
+
+# The two hygiene scripts hold the patterns and the fixtures, so review
+# covers them instead of this gate.
+scan_files() {
+    local i hits
+    for i in "${!patterns[@]}"; do
+        hits=$(git grep -n -I -i -E -e "${patterns[$i]}" -- ':(exclude)ci/hygiene.sh' ':(exclude)ci/hygiene_test.sh')
+        report "tracked files" "$?" "$hits" "${labels[$i]}"
+    done
+}
+
+# scan_text <source> <text>
+scan_text() {
+    local i hits
+    for i in "${!patterns[@]}"; do
+        hits=$(grep -n -i -E -e "${patterns[$i]}" <<< "$2")
+        report "$1" "$?" "$hits" "${labels[$i]}"
+    done
+}
+
+endings=$(git ls-files --eol) || abort "git ls-files failed"
+hits=$(grep -E '^i/(crlf|mixed)' <<< "$endings")
+report "tracked files" "$?" "$hits" "non-LF line endings"
+
+scan_files
+
 if [ "$#" -eq 2 ]; then
-    if trailers=$(git log --format='%B' "$1..$2" | grep -i -E '^(co-authored-by|generated with|reviewed-by|signed-off-by)'); then
-        fail "attribution trailers in commit messages:"
-        printf '%s\n' "$trailers" >&2
-    fi
+    for revision in "$1" "$2"; do
+        git rev-parse --verify --quiet "$revision^{commit}" > /dev/null || abort "unknown revision $revision"
+    done
+    messages=$(git log --format='commit %h%n%B' "$1..$2") || abort "git log failed"
+    scan_text "commit messages" "$messages"
+elif [ "$#" -ne 0 ]; then
+    abort "usage: ci/hygiene.sh [<base> <head>]"
 fi
 
-# The pull request body describes the final state only.
-if [ -n "${PR_BODY:-}" ] && printf '%s' "$PR_BODY" | grep -i -E -q '(co-authored-by|generated with|🤖)'; then
-    fail "attribution in the pull request body"
+if [ -n "${PR_TITLE:-}" ]; then
+    scan_text "the pull request title" "$PR_TITLE"
+fi
+if [ -n "${PR_BODY:-}" ]; then
+    scan_text "the pull request body" "$PR_BODY"
 fi
 
 exit "$status"
