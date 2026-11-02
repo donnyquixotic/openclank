@@ -1,0 +1,73 @@
+//! Where a session's files live, so the format is named in one place.
+
+use std::path::{Path, PathBuf};
+
+use super::types::PayloadKey;
+
+/// The files of one session directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    dir: PathBuf,
+}
+
+impl Layout {
+    /// The layout rooted at the session directory `dir`.
+    #[must_use]
+    pub const fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// The session directory, whose sync makes a segment's name durable.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The file name of the segment numbered `segment`.
+    #[must_use]
+    pub fn segment_name(segment: u32) -> String {
+        format!("records-{segment:06}.jsonl")
+    }
+
+    /// The path of the segment numbered `segment`.
+    #[must_use]
+    pub fn segment(&self, segment: u32) -> PathBuf {
+        self.dir.join(Self::segment_name(segment))
+    }
+
+    /// Where the segment numbered `segment` is prepared before its rename.
+    #[must_use]
+    pub fn segment_tmp(&self, segment: u32) -> PathBuf {
+        self.dir.join(Self::segment_name(segment) + ".tmp")
+    }
+
+    /// The advisory lock, held for the life of the writing process.
+    #[must_use]
+    pub fn lock(&self) -> PathBuf {
+        self.dir.join("lock")
+    }
+
+    /// The directory holding one file per spilled field.
+    #[must_use]
+    pub fn payloads(&self) -> PathBuf {
+        self.dir.join("payloads")
+    }
+
+    /// The file named by `key`.
+    #[must_use]
+    pub fn payload(&self, key: &PayloadKey) -> PathBuf {
+        self.payloads().join(key.as_str())
+    }
+
+    /// The marker that survives a crash during a tail repair.
+    #[must_use]
+    pub fn repair_marker(&self) -> PathBuf {
+        self.dir.join("repair.pending")
+    }
+
+    /// Where the repair marker is prepared before its rename.
+    #[must_use]
+    pub fn repair_marker_tmp(&self) -> PathBuf {
+        self.dir.join("repair.pending.tmp")
+    }
+}
