@@ -66,10 +66,14 @@ fn unsandboxed() -> AppliedSandbox {
 }
 
 fn reconciled(session: &mut Session, op: Seq) {
+    reconciled_as(session, op, Verdict::Done, "checked");
+}
+
+fn reconciled_as(session: &mut Session, op: Seq, verdict: Verdict, note: &str) {
     session.append(RecordBody::Reconciled(Reconciled {
         op,
-        verdict: Verdict::Done,
-        note: "checked".to_owned(),
+        verdict,
+        note: note.to_owned(),
         ownership: OwnershipSettled::Resolved,
     }));
 }
@@ -266,4 +270,41 @@ fn an_undo_without_its_outcome_is_open() {
     }));
     let replay = session.replay();
     assert_eq!(replay.operations.undos[&op].outcome, None);
+}
+
+#[test]
+fn a_reconciliation_keeps_its_verdict_and_note_until_the_outcome() {
+    for (verdict, note) in [
+        (Verdict::Done, "it ran"),
+        (Verdict::Failed, "it never started"),
+    ] {
+        let mut session = Session::new();
+        let op = shell_call(&mut session);
+        intent(&mut session, op, "user_shell", unsandboxed());
+        reconciled_as(&mut session, op, verdict, note);
+        let tool = &session.replay().operations.tools[&op];
+        assert_eq!(tool.state(), ToolState::ReconciledWithoutOutcome);
+        let kept = tool.reconciled.as_ref().unwrap();
+        assert_eq!((kept.verdict, kept.note.as_str()), (verdict, note));
+    }
+}
+
+#[test]
+fn a_started_process_keeps_its_supervisor_and_its_group_apart() {
+    let mut session = Session::new();
+    let op = shell_call(&mut session);
+    intent(&mut session, op, "user_shell", unsandboxed());
+    let supervisor = ProcessIdentity {
+        pid: 41,
+        start_time: 7,
+        boot_id: "boot".to_owned(),
+    };
+    session.append(RecordBody::ProcessStarted(ProcessStarted {
+        op,
+        supervisor: supervisor.clone(),
+        pgid: 42,
+    }));
+    let tool = &session.replay().operations.tools[&op];
+    let started = tool.process.as_ref().unwrap();
+    assert_eq!((started.supervisor.clone(), started.pgid), (supervisor, 42));
 }

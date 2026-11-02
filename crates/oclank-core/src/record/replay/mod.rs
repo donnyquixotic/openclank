@@ -6,6 +6,7 @@
 
 mod blocks;
 mod ledger;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod operations;
 
 use std::collections::{BTreeMap, BTreeSet};

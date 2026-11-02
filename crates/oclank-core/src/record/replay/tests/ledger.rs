@@ -8,9 +8,13 @@ fn money(text: &str) -> Money {
 
 fn reserve_for(session: &mut Session, amount: &str) -> Seq {
     let op = session.writer.next_seq();
+    reserve_attempt(session, op, 1, amount)
+}
+
+fn reserve_attempt(session: &mut Session, op: Seq, attempt: u32, amount: &str) -> Seq {
     session.append(RecordBody::RequestReserved(RequestReserved {
         op,
-        attempt: 1,
+        attempt,
         purpose: Purpose::Turn,
         role: Role::Implementer,
         endpoint: "local".to_owned(),
@@ -23,9 +27,19 @@ fn reserve_for(session: &mut Session, amount: &str) -> Seq {
 }
 
 fn settle(session: &mut Session, op: Seq, accounting: Accounting, cost: Cost) {
+    settle_attempt(session, op, 1, accounting, cost);
+}
+
+fn settle_attempt(
+    session: &mut Session,
+    op: Seq,
+    attempt: u32,
+    accounting: Accounting,
+    cost: Cost,
+) {
     session.append(RecordBody::RequestOutcome(RequestOutcome {
         op,
-        attempt: 1,
+        attempt,
         status: RequestStatus::Completed,
         error: None,
         usage: Usage::default(),
@@ -133,4 +147,35 @@ fn a_child_budget_counts_until_its_envelope_settles_it() {
         (ledger.charged, ledger.uncertain),
         (money("1.5"), money("0.25"))
     );
+}
+
+#[test]
+fn each_attempt_of_one_request_has_its_own_line() {
+    let mut session = Session::new();
+    let op = reserve_for(&mut session, "1");
+    settle_attempt(&mut session, op, 1, Accounting::Uncertain, cost("0", "1"));
+    reserve_attempt(&mut session, op, 2, "1");
+    settle_attempt(&mut session, op, 2, Accounting::Settled, cost("0.25", "0"));
+    reserve_attempt(&mut session, op, 3, "0.5");
+    let replay = session.replay();
+    assert_eq!(replay.operations.requests[&op].len(), 3);
+    let ledger = replay.ledger;
+    assert_eq!(
+        (ledger.charged, ledger.uncertain),
+        (money("0.25"), money("1.5"))
+    );
+}
+
+#[test]
+fn spending_past_the_range_of_money_is_an_error() {
+    let mut session = Session::new();
+    reserve_for(&mut session, "999999999999999999");
+    reserve_for(&mut session, "999999999999999999");
+    let Session { fs, mut writer } = session;
+    writer.sync_pending().unwrap();
+    drop(writer);
+    let opened = open(Arc::new(fs.clone()), Arc::new(Redactor::new()), layout()).unwrap();
+    let layout = layout();
+    let folded = Replay::fold(&opened.records, &Payloads::new(&fs, &layout));
+    assert_eq!(folded, Err(LedgerOverflow));
 }

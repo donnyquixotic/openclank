@@ -6,9 +6,9 @@
 use std::collections::BTreeMap;
 
 use super::super::{
-    Answer, CompactionStarted, Decision, Op, Origin, Ownership, PermissionDecided, ProcessIdentity,
-    RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq, SessionId, StoredBlock,
-    ToolCall, ToolIntent, ToolOutcome, UndoIntent, UndoOutcome,
+    Answer, CompactionStarted, Decision, Op, Origin, Ownership, PermissionDecided, ProcessStarted,
+    Reconciled, RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq, SessionId,
+    StoredBlock, ToolCall, ToolIntent, ToolOutcome, UndoIntent, UndoOutcome,
 };
 
 /// The tools whose effects stay inside the worktree and the session's own
@@ -16,7 +16,6 @@ use super::super::{
 const CONFINED_TOOLS: [&str; 3] = ["edit", "write", "web_fetch"];
 
 /// What the records hold for one tool operation.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolOperation {
     pub call: ToolCall,
@@ -24,8 +23,8 @@ pub struct ToolOperation {
     pub prompted: bool,
     pub answer: Option<Answer>,
     pub intent: Option<ToolIntent>,
-    pub process: Option<ProcessIdentity>,
-    pub reconciled: bool,
+    pub process: Option<ProcessStarted>,
+    pub reconciled: Option<Reconciled>,
     pub outcome: Option<ToolOutcome>,
 }
 
@@ -68,7 +67,7 @@ impl ToolOperation {
             answer: None,
             intent: None,
             process: None,
-            reconciled: false,
+            reconciled: None,
             outcome: None,
         }
     }
@@ -80,14 +79,14 @@ impl ToolOperation {
             let unknown = outcome
                 .process
                 .is_some_and(|process| process.ownership == Ownership::Unknown);
-            return if unknown && !self.reconciled {
+            return if unknown && self.reconciled.is_none() {
                 ToolState::OwnershipUnknown
             } else {
                 ToolState::Settled
             };
         }
         if self.intent.is_some() {
-            return if self.reconciled {
+            return if self.reconciled.is_some() {
                 ToolState::ReconciledWithoutOutcome
             } else {
                 ToolState::Uncertain
@@ -135,7 +134,6 @@ impl ToolOperation {
 }
 
 /// One attempt of a model request.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attempt {
     pub reserved: RequestReserved,
@@ -143,7 +141,6 @@ pub struct Attempt {
 }
 
 /// An undo and, once it ended, how.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UndoOperation {
     pub intent: UndoIntent,
@@ -151,7 +148,6 @@ pub struct UndoOperation {
 }
 
 /// A compaction attempt and whether it ended.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompactionOperation {
     pub started: CompactionStarted,
@@ -160,7 +156,6 @@ pub struct CompactionOperation {
 }
 
 /// A tool use in a model output that no `tool_call` record took up.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UncalledToolUse {
     pub output: Seq,
@@ -170,7 +165,6 @@ pub struct UncalledToolUse {
 }
 
 /// Every operation in a session, keyed by its op.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Operations {
     pub tools: BTreeMap<Op, ToolOperation>,
@@ -215,12 +209,12 @@ impl Operations {
             }
             RecordBody::ProcessStarted(started) => {
                 if let Some(tool) = self.tool(started.op) {
-                    tool.process = Some(started.supervisor.clone());
+                    tool.process = Some(started.clone());
                 }
             }
             RecordBody::Reconciled(reconciled) => {
                 if let Some(tool) = self.tool(reconciled.op) {
-                    tool.reconciled = true;
+                    tool.reconciled = Some(reconciled.clone());
                 }
             }
             RecordBody::ToolOutcome(outcome) => {
