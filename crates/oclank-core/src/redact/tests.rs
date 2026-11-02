@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 
-use super::scan::MAX_RULE_SPAN;
+use super::scan::{MAX_RULE_SPAN, MIN_ASSIGNED_VALUE};
 use super::*;
 
 const KNOWN: &str = "canary-9f8e7d6c5b4a";
@@ -170,6 +170,43 @@ fn every_secret_name_marks_an_assignment() {
         assert!(redactor.finds_credential(&assigned), "{assigned}");
         let longer_name = format!("{name}_id = abcdefghijklmnop1234");
         assert!(!redactor.finds_credential(&longer_name), "{longer_name}");
+    }
+}
+
+#[test]
+fn a_secret_name_holds_text_only_as_far_as_the_rule_span() {
+    let redactor = Redactor::new();
+    let mut stream = redactor.stream();
+    let mut released = stream.push("password");
+    for _ in 0..=MAX_RULE_SPAN / 1024 {
+        released.push_str(&stream.push(&" ".repeat(1024)));
+    }
+    assert!(released.starts_with("password "), "the name is still held");
+}
+
+#[test]
+fn an_assignment_matches_only_inside_the_rule_span() {
+    let redactor = Redactor::new();
+    let value = "abcdefghijklmnop1234";
+    let shortest_value_fits = MAX_RULE_SPAN - "password".len() - "= ".len() - MIN_ASSIGNED_VALUE;
+    let assigned = |spaces: usize| format!("password{}= {value};", " ".repeat(spaces));
+    assert!(redactor.finds_credential(&assigned(shortest_value_fits)));
+    assert!(!redactor.finds_credential(&assigned(shortest_value_fits + 1)));
+    assert!(!redactor.finds_credential(&assigned(MAX_RULE_SPAN)));
+}
+
+#[test]
+fn the_stream_agrees_with_one_pass_around_the_assignment_limit() {
+    let redactor = Redactor::new();
+    let value = "abcdefghijklmnop1234";
+    let fits = MAX_RULE_SPAN - "password".len() - "= ".len() - value.len();
+    for spaces in fits - 2..=fits + value.len() {
+        let text = format!("password{}= {value};", " ".repeat(spaces));
+        for split in [8, 8 + spaces, 8 + spaces + 2, 8 + spaces + 10] {
+            let once = redactor.redact(&text);
+            let chunks = [&text[..split], &text[split..]];
+            assert_eq!(streamed(&redactor, &chunks), once, "{spaces} at {split}");
+        }
     }
 }
 

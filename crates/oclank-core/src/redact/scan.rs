@@ -20,7 +20,7 @@ const END_KEY: &[u8] = b"-----END ";
 const MAX_KEY_HEADER: usize = 80;
 
 /// The shortest value that counts as assigned to a secret-looking name.
-const MIN_ASSIGNED_VALUE: usize = 16;
+pub(super) const MIN_ASSIGNED_VALUE: usize = 16;
 
 /// A token prefix and how long a tail makes it a credential.
 struct Prefixed {
@@ -274,14 +274,18 @@ impl Scan<'_> {
     }
 
     /// Walks `name [quote] [spaces] (= or :) [spaces] [quote] value`, where
-    /// the name must end at `after`.
+    /// the name must end at `after`. The whole walk stays inside the rule
+    /// span from the name, so a name followed by endless blanks is released
+    /// instead of held.
     fn assignment(&mut self, name_start: usize, after: usize) {
-        let text = self.text;
+        let limit = name_start + MAX_RULE_SPAN;
+        let text = &self.text[..limit.min(self.text.len())];
+        let can_grow = text.len() < limit;
         let skip_spaces = |from: usize| {
-            from + text[from..]
+            let blanks = text[from..]
                 .iter()
-                .take_while(|b| matches!(b, b' ' | b'\t'))
-                .count()
+                .take_while(|b| matches!(b, b' ' | b'\t'));
+            from + blanks.count()
         };
         let skip_quote = |at: usize| at + usize::from(matches!(text.get(at), Some(b'"' | b'\'')));
         if text
@@ -292,25 +296,24 @@ impl Scan<'_> {
         }
         let operator = skip_spaces(skip_quote(after));
         match text.get(operator) {
-            None => self.mark_unfinished(name_start),
+            None if can_grow => self.mark_unfinished(name_start),
             Some(b'=' | b':') => {
-                let value = skip_quote(skip_spaces(operator + 1));
-                self.assigned_value(name_start, value);
+                let start = skip_quote(skip_spaces(operator + 1));
+                let end = start
+                    + text[start..]
+                        .iter()
+                        .take_while(|b| is_key_char(**b))
+                        .count();
+                if end == text.len() && can_grow {
+                    self.mark_unfinished(name_start);
+                }
+                self.assigned_value(name_start, start, end);
             }
-            Some(_) => {}
+            None | Some(_) => {}
         }
     }
 
-    fn assigned_value(&mut self, name_start: usize, start: usize) {
-        let limit = (start + MAX_RULE_SPAN).min(self.text.len());
-        let Some(run) = self.text.get(start..limit) else {
-            self.mark_unfinished(name_start);
-            return;
-        };
-        let end = start + run.iter().take_while(|b| is_key_char(**b)).count();
-        if end == self.text.len() {
-            self.mark_unfinished(name_start);
-        }
+    fn assigned_value(&mut self, name_start: usize, start: usize, end: usize) {
         let value = &self.text[start..end];
         if value.len() >= MIN_ASSIGNED_VALUE && !is_placeholder(value) {
             self.spans.push(Span {
