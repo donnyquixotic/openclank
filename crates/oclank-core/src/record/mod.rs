@@ -1,0 +1,135 @@
+//! The durable session record.
+//!
+//! One append-only stream of JSON lines per session is the source of truth
+//! for everything the engine did: the screen and headless output are views of
+//! it, and resume rebuilds the engine from it alone. This module holds the
+//! vocabulary of that stream, and field names here are stable identifiers.
+
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod compaction;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod request;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod session;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod tool;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod types;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod undo;
+
+pub use compaction::*;
+pub use request::*;
+pub use session::*;
+pub use tool::*;
+pub use types::*;
+pub use undo::*;
+
+use serde::{Deserialize, Serialize};
+
+/// The schema this build writes.
+pub const SCHEMA: u32 = 1;
+
+/// The longest line a segment may hold, in bytes.
+pub const MAX_LINE_BYTES: usize = 256 * 1024;
+
+/// The longest string field a record may hold inline, in bytes.
+pub const MAX_INLINE_BYTES: usize = 64 * 1024;
+
+/// One line of a session segment.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    /// The only ordering authority.
+    pub seq: Seq,
+    /// RFC 3339 UTC with milliseconds; informational, and may move backwards.
+    pub at: String,
+    #[serde(flatten)]
+    pub body: RecordBody,
+    /// Whether the redactor changed presentation text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redacted: bool,
+}
+
+/// A record's type and fields.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RecordBody {
+    Header(Header),
+    SegmentClosed(SegmentClosed),
+    Repair(Repair),
+    Resumed(Resumed),
+    Shutdown(Shutdown),
+    Error(EngineError),
+    Title(Title),
+    Policy(Policy),
+    Bindings(Bindings),
+    TurnStarted(TurnStarted),
+    TurnFinished(TurnFinished),
+    UserInput(UserInput),
+    Command(Command),
+    RequestReserved(RequestReserved),
+    RequestOutcome(RequestOutcome),
+    ModelOutput(ModelOutput),
+    ToolCall(ToolCall),
+    PermissionDecided(PermissionDecided),
+    ApprovalRequested(ApprovalRequested),
+    ApprovalAnswered(ApprovalAnswered),
+    ToolIntent(ToolIntent),
+    ProcessStarted(ProcessStarted),
+    ToolOutcome(ToolOutcome),
+    Reconciled(Reconciled),
+    Checkpoint(Checkpoint),
+    UndoIntent(UndoIntent),
+    UndoOutcome(UndoOutcome),
+    CompactionStarted(CompactionStarted),
+    Compaction(Compaction),
+    CompactionFailed(CompactionFailed),
+}
+
+impl RecordBody {
+    /// Whether this record is synced as soon as it is written.
+    ///
+    /// Every other record becomes durable no later than the next synced
+    /// record, because a sync covers everything before it in the file. The
+    /// match is exhaustive so that a new record type has to choose.
+    #[must_use]
+    pub const fn syncs_immediately(&self) -> bool {
+        match self {
+            Self::Header(_)
+            | Self::SegmentClosed(_)
+            | Self::Repair(_)
+            | Self::UserInput(_)
+            | Self::Policy(_)
+            | Self::Bindings(_)
+            | Self::ApprovalAnswered(_)
+            | Self::ToolIntent(_)
+            | Self::ProcessStarted(_)
+            | Self::RequestReserved(_)
+            | Self::Checkpoint(_)
+            | Self::UndoIntent(_)
+            | Self::UndoOutcome(_)
+            | Self::CompactionStarted(_)
+            | Self::Compaction(_)
+            | Self::Reconciled(_)
+            | Self::Resumed(_)
+            | Self::TurnStarted(_)
+            | Self::TurnFinished(_)
+            | Self::Shutdown(_) => true,
+            Self::Error(_)
+            | Self::Title(_)
+            | Self::Command(_)
+            | Self::RequestOutcome(_)
+            | Self::ModelOutput(_)
+            | Self::ToolCall(_)
+            | Self::PermissionDecided(_)
+            | Self::ApprovalRequested(_)
+            | Self::ToolOutcome(_)
+            | Self::CompactionFailed(_) => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
