@@ -419,15 +419,36 @@ fn a_copy_of_a_closure_at_the_load_bound_fits_a_child_with_longer_seqs() {
         child.input("later", InputState::Queued);
     }
     let answer = always_in_child(&mut child);
-    // Rules whose JSON sums to the 192 KiB the policy bound allows.
+    // Lists whose JSON sums to exactly the 192 KiB the policy bound allows:
+    // rules up to just short of it, then the last one padded to the byte.
+    let bound = 192 * 1024;
+    let lists = |rules: &[Rule]| {
+        let RecordBody::Policy(policy) = closure(answer, None, rules.to_vec()) else {
+            unreachable!("a closure is a policy");
+        };
+        [
+            serde_json::to_vec(&policy.rules).unwrap().len(),
+            serde_json::to_vec(&policy.deny_rules).unwrap().len(),
+            serde_json::to_vec(&policy.protected_paths).unwrap().len(),
+        ]
+        .iter()
+        .sum::<usize>()
+    };
+    let named = |n: usize, pad: usize| {
+        let name = format!("/usr/bin/tool-{n:0>width$}", width = 40 + pad);
+        Rule(serde_json::from_value(json!({"executable": name})).unwrap())
+    };
     let mut rules = Vec::new();
-    let mut size = 2_usize;
-    while size < 192 * 1024 - 64 {
-        let name = format!("/usr/bin/tool-{:0>40}", rules.len());
-        let rule = Rule(serde_json::from_value(json!({"executable": name})).unwrap());
+    let mut size = lists(&rules);
+    while size < bound - 128 {
+        let rule = named(rules.len(), 0);
         size += serde_json::to_vec(&rule).unwrap().len() + 1;
         rules.push(rule);
     }
+    let last = rules.len() - 1;
+    let short = bound - lists(&rules);
+    rules[last] = named(last, short);
+    assert_eq!(lists(&rules), bound);
     root.append(closure(answer, None, rules));
     let fs = crash_both(root, child);
     drop(resume_fs(&fs));
