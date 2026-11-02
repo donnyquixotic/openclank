@@ -20,6 +20,10 @@ use super::{
 };
 use crate::redact::Redactor;
 
+/// The longest header line, leaving room for the closing record that
+/// carries it whole.
+const MAX_HEADER_BYTES: usize = MAX_LINE_BYTES / 2;
+
 /// Why a record was not written.
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
@@ -124,7 +128,14 @@ impl Writer {
             redacted: false,
         })
         .map_err(|error| WriteError::Create(error.into()))?;
+        if line.len() > MAX_HEADER_BYTES {
+            let error = io::Error::new(io::ErrorKind::InvalidInput, "the header is too large");
+            return Err(WriteError::Create(error));
+        }
         publish_segment(effects.as_ref(), &layout, 1, &line).map_err(WriteError::Create)?;
+        if let Some(sessions) = layout.dir().parent() {
+            effects.sync_dir(sessions).map_err(WriteError::Create)?;
+        }
         let file = effects
             .open_append(&layout.segment(1))
             .map_err(WriteError::Create)?;
@@ -412,21 +423,19 @@ fn try_create_dir(effects: &dyn Effects, dir: &Path) -> io::Result<bool> {
     }
 }
 
-/// Creates `dir` and any missing parents, syncing the parent of each new name.
-/// A synced record is worth nothing if a crash can lose its directory, and
-/// only new names are synced because an existing parent may not be readable.
+/// Creates `dir` and any missing parents, each with its name synced into its
+/// parent, since a synced record is worth nothing if a crash can lose its
+/// directory. An existing name is synced too, because an earlier attempt may
+/// have failed that very sync, but only as far as it can be: an existing
+/// parent may not be ours to read.
 fn create_dir_durably(effects: &dyn Effects, dir: &Path) -> io::Result<()> {
-    let created = match (try_create_dir(effects, dir), dir.parent()) {
-        (Err(error), Some(parent)) if error.kind() == io::ErrorKind::NotFound => {
-            create_dir_durably(effects, parent)?;
-            try_create_dir(effects, dir)?
-        }
-        (result, _) => result?,
+    let Some(parent) = dir.parent() else {
+        return Ok(());
     };
-    match dir.parent() {
-        Some(parent) if created => effects.sync_dir(parent),
-        _ => Ok(()),
-    }
+    create_dir_durably(effects, parent)?;
+    let created = try_create_dir(effects, dir)?;
+    let synced = effects.sync_dir(parent);
+    if created { synced } else { Ok(()) }
 }
 
 fn refuse_existing(effects: &dyn Effects, layout: &Layout) -> Result<(), WriteError> {

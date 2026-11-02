@@ -231,16 +231,72 @@ fn a_session_under_new_parents_survives_a_crash() {
 }
 
 #[test]
-fn only_directories_it_created_are_synced() {
+fn a_retry_after_any_failed_step_of_creation_leaves_records_durable() {
+    for parents in ["/data", "/data/sessions"] {
+        for at in 0.. {
+            let fs = SimFs::new();
+            fs.put_dir(Path::new(parents));
+            fs.plan(at, Fault::Fail);
+            let first = try_create(&fs);
+            if fs.steps() <= at {
+                break;
+            }
+            let writer = first.or_else(|_| try_create(&fs));
+            // A failure after the header took its name leaves a session,
+            // which creation must not touch and an opener can continue.
+            if let Ok(mut writer) = writer {
+                writer.append(input("hello")).unwrap();
+                let survived = durable_records(&fs, 1).len();
+                assert_eq!(survived, 2, "under {parents}, step {at} failed");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_existing_parent_that_cannot_be_synced_does_not_stop_creation() {
+    for parent in ["/", "/data"] {
+        let fs = new_fs();
+        fs.fail_syncs_of(Path::new(parent));
+        assert!(try_create(&fs).is_ok(), "{parent}");
+    }
+}
+
+#[test]
+fn a_session_directory_that_cannot_be_made_durable_is_never_accepted() {
     let fs = new_fs();
-    fs.plan(usize::MAX, Fault::Fail);
-    create(&fs);
-    let synced = fs.synced_dirs();
-    assert!(synced.contains(&PathBuf::from("/data/sessions")));
+    fs.fail_syncs_of(Path::new("/data/sessions"));
+    assert!(matches!(try_create(&fs), Err(WriteError::Create(_))));
     assert!(
-        !synced.contains(&PathBuf::from("/data")),
-        "an existing parent is left alone"
+        matches!(try_create(&fs), Err(WriteError::Create(_))),
+        "a retry finds the directory, and must still not claim it is durable"
     );
+}
+
+#[test]
+fn a_header_too_large_to_rotate_is_refused_before_it_is_published() {
+    let session = |repository: String| {
+        let mut session = new_session();
+        session.repository = repository;
+        session
+    };
+    let attempt = |fs: &SimFs, repository: String| {
+        Writer::create(
+            Arc::new(fs.clone()),
+            Arc::new(Redactor::new()),
+            layout(),
+            session(repository),
+        )
+    };
+
+    let fs = new_fs();
+    let refused = attempt(&fs, "x".repeat(MAX_LINE_BYTES));
+    assert!(matches!(refused, Err(WriteError::Create(_))));
+    assert!(!fs.snapshot().contains_key(&layout().segment(1)));
+
+    let fs = new_fs();
+    let mut writer = attempt(&fs, "x".repeat(MAX_LINE_BYTES / 2 - 1024)).unwrap();
+    writer.rotate().unwrap();
 }
 
 #[test]
