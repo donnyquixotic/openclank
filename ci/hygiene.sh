@@ -4,7 +4,8 @@
 # Scans the tracked files, the commit messages of an optional range, and the
 # pull request title and body when CI provides them, for private filesystem
 # paths, credential-looking strings, attribution trailers and references to
-# private material. Tracked files are also checked for LF line endings.
+# private material. Tracked files are also checked for LF line endings, and
+# a docs/ directory is refused.
 #
 # Usage: ci/hygiene.sh [<base> <head>]
 # Environment: PR_TITLE and PR_BODY, when set, are scanned as well.
@@ -71,6 +72,13 @@ scan_text() {
 endings=$(git ls-files --eol) || abort "git ls-files failed"
 hits=$(grep -E '^i/(crlf|mixed)' <<< "$endings")
 report "tracked files" "$?" "$hits" "non-LF line endings"
+
+# Guides and the architecture overview live on the documentation site.
+tracked_docs=$(git ls-files -- 'docs/*') || abort "git ls-files failed"
+if [ -n "$tracked_docs" ]; then
+    fail "tracked files under docs/:"
+    printf '%s\n' "$tracked_docs" >&2
+fi
 
 scan_files
 

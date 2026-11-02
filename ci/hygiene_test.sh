@@ -8,12 +8,18 @@ trap 'rm -rf "$ROOT"' EXIT
 count=0
 failed=0
 
+# The fixtures never read the developer's configuration, hooks or templates.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.com
+export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.com
+TEMPLATE="$ROOT/template"
+mkdir -p "$TEMPLATE"
+
 # repo <name>: a repository with one clean commit; prints its path.
 repo() {
     local dir="$ROOT/$1"
-    git init -q -b main "$dir"
-    git -C "$dir" config user.name fixture
-    git -C "$dir" config user.email fixture@example.com
+    git init -q -b main --template="$TEMPLATE" "$dir"
+    git -C "$dir" config core.hooksPath "$TEMPLATE"
     git -C "$dir" config commit.gpgsign false
     printf '* text=auto eol=lf\n*.raw -text\n' > "$dir/.gitattributes"
     printf '# Fixture\n' > "$dir/README.md"
@@ -24,6 +30,7 @@ repo() {
 
 # commit_file <repo> <name> <content>: adds one file in a new commit.
 commit_file() {
+    mkdir -p "$(dirname "$1/$2")"
     printf '%s' "$3" > "$1/$2"
     git -C "$1" add -A
     git -C "$1" commit -q -m "chore: add $2"
@@ -61,6 +68,10 @@ d=$(repo file-private)
 commit_file "$d" doc.md 'the plan lives in openclank-notes'
 expect 1 "reference to private material in a file" "$d"
 
+d=$(repo docs-directory)
+commit_file "$d" docs/guide.md 'a guide'
+expect 1 "tracked file under docs/" "$d"
+
 d=$(repo file-endings)
 commit_file "$d" data.raw $'one\r\ntwo\r\n'
 expect 1 "CRLF endings in a tracked file" "$d"
@@ -79,6 +90,7 @@ git -C "$d" commit -q --allow-empty -m 'feat: change' -m 'Adds the thing the iss
 expect 0 "clean commit message" "$d" HEAD~1 HEAD
 
 expect 2 "unknown revision" "$clean" nonexistent HEAD
+expect 2 "all-zero base is not a revision" "$clean" 0000000000000000000000000000000000000000 HEAD
 expect 2 "wrong argument count" "$clean" HEAD
 
 PR_BODY='Reviewed-by: someone' expect 1 "trailer in the pull request body" "$clean"
