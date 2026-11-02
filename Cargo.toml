@@ -22,7 +22,10 @@ insta = "1.49.0"
 # errors, `expect` with a reason is the only exception mechanism, and
 # `clippy.toml` holds the size thresholds.
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# Denied rather than forbidden so that the sandbox supervisor module can carry
+# one audited `expect` per platform for process creation and the sandbox
+# syscalls; nothing else in the workspace may.
+unsafe_code = "deny"
 missing_docs = "deny"
 unreachable_pub = "deny"
 unused_qualifications = "deny"
