@@ -300,6 +300,7 @@ fn interrupted_outcome() -> RecordBody {
             status: EnvelopeStatus::Unreadable,
             findings: Spill::Inline("nothing".to_owned()),
             paths: vec!["src/lib.rs".to_owned()],
+            paths_omitted: 0,
             transcript: session(),
             usage: Usage::default(),
             cost_usd: Cost::default(),

@@ -42,7 +42,7 @@ pub enum Stored {
 /// session-start path closes with `policy {from_answer}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrantClosure {
-    /// The `approval_answered` record, in the root session.
+    /// The `approval_answered` record, in the root or a child.
     pub answer: SessionSeq,
     /// Set when the rule was not stored.
     pub declined: Option<GrantDecline>,
@@ -52,8 +52,8 @@ pub struct GrantClosure {
 /// told which grant waits.
 #[derive(Debug)]
 pub struct PendingGrant {
-    /// The `approval_answered` record.
-    pub answer: Seq,
+    /// The `approval_answered` record, in the root or a child.
+    pub answer: SessionSeq,
     /// Why the rule could not be shown durable.
     pub error: io::Error,
 }
@@ -68,22 +68,16 @@ pub(super) struct StoredGrants {
     pub(super) declined_calls: BTreeMap<Op, GrantDecline>,
 }
 
-/// Stores the rule of every `always` answer in this session that no root
-/// `policy {from_answer}` closes yet.
+/// Stores the rule of every `always` answer in `records`, the records of
+/// `session`, that no `policy {from_answer}` in `root` closes yet. For the
+/// root session itself, `root` is `records`.
 pub(super) fn store_unclosed(
     records: &[Record],
-    id: SessionId,
+    session: SessionId,
+    root: &[Record],
     grants: &dyn Grants,
 ) -> StoredGrants {
-    let closed: BTreeSet<Seq> = records
-        .iter()
-        .filter_map(|record| match &record.body {
-            RecordBody::Policy(policy) => policy.from_answer,
-            _ => None,
-        })
-        .filter(|answer| answer.session == id)
-        .map(|answer| answer.seq)
-        .collect();
+    let closed = closed_answers(root, session);
     let mut found = StoredGrants::default();
     for record in records {
         let RecordBody::ApprovalAnswered(answered) = &record.body else {
@@ -92,6 +86,10 @@ pub(super) fn store_unclosed(
         if answered.answer != Answer::Always || closed.contains(&record.seq) {
             continue;
         }
+        let answer = SessionSeq {
+            session,
+            seq: record.seq,
+        };
         // An answer recorded without its rule has nothing to store.
         let stored = answered
             .rule
@@ -103,25 +101,41 @@ pub(super) fn store_unclosed(
             Ok(Stored::Stored) => None,
             Ok(Stored::Declined(reason)) => Some(reason),
             Err(error) => {
-                found.pending.push(PendingGrant {
-                    answer: record.seq,
-                    error,
-                });
+                found.pending.push(PendingGrant { answer, error });
                 continue;
             }
         };
         if let Some(reason) = declined {
             found.declined_calls.insert(answered.op, reason);
         }
-        found.closures.push(GrantClosure {
-            answer: SessionSeq {
-                session: id,
-                seq: record.seq,
-            },
-            declined,
-        });
+        found.closures.push(GrantClosure { answer, declined });
     }
     found
+}
+
+/// The answers of `session` that a `policy {from_answer}` in `root` closes.
+fn closed_answers(root: &[Record], session: SessionId) -> BTreeSet<Seq> {
+    root.iter()
+        .filter_map(|record| match &record.body {
+            RecordBody::Policy(policy) => policy.from_answer,
+            _ => None,
+        })
+        .filter(|answer| answer.session == session)
+        .map(|answer| answer.seq)
+        .collect()
+}
+
+impl StoredGrants {
+    /// Whether every answer step 3 looked at was already closed.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.closures.is_empty() && self.pending.is_empty()
+    }
+
+    /// Adds what step 3 found in a child.
+    pub(super) fn extend(&mut self, child: Self) {
+        self.closures.extend(child.closures);
+        self.pending.extend(child.pending);
+    }
 }
 
 /// What a model is told about a call whose `always` rule was not stored.

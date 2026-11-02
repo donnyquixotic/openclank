@@ -23,7 +23,7 @@ fn resume_granting(fs: &SimFs, rules: &Rules) -> ResumedSession {
     let effects: Arc<dyn Effects> = Arc::new(fs.clone());
     resume(
         &effects,
-        Arc::new(Redactor::new()),
+        &Arc::new(Redactor::new()),
         &layout(),
         &Found,
         rules,
@@ -159,7 +159,11 @@ fn a_rule_that_cannot_be_shown_durable_stays_pending_and_closes_nothing() {
     };
     let resumed = resume_granting(&fs, &rules);
     assert_eq!(resumed.grants, []);
-    let pending: Vec<Seq> = resumed.pending_grants.iter().map(|p| p.answer).collect();
+    let pending: Vec<Seq> = resumed
+        .pending_grants
+        .iter()
+        .map(|p| p.answer.seq)
+        .collect();
     assert_eq!(pending, [answer]);
     drop(resumed);
     let outcome = outcome_of(&fs, op);
@@ -220,7 +224,7 @@ fn a_crash_at_any_step_of_resume_still_hands_on_the_closure() {
         let effects: Arc<dyn Effects> = Arc::new(fs.clone());
         let outcome = resume(
             &effects,
-            Arc::new(Redactor::new()),
+            &Arc::new(Redactor::new()),
             &layout(),
             &Found,
             &rules,

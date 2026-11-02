@@ -8,6 +8,7 @@
 //! records alone, running resume again after a crash at any point settles
 //! nothing twice.
 
+mod children;
 mod grants;
 mod settle;
 
@@ -20,6 +21,8 @@ use super::{
     ReconcileEntry, Record, RecordBody, Replay, Resumed, Seq, SessionId, ToolIntent, TurnEnd,
     TurnFinished, Usage, WriteError, Writer, open,
 };
+use children::Recovery;
+
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
@@ -94,7 +97,7 @@ impl Session {
 /// valid, and resuming again finishes the rest.
 pub fn resume(
     effects: &Arc<dyn Effects>,
-    redactor: Arc<Redactor>,
+    redactor: &Arc<Redactor>,
     layout: &Layout,
     inspector: &dyn Inspector,
     grants: &dyn Grants,
@@ -103,7 +106,7 @@ pub fn resume(
         records,
         repaired,
         writer,
-    } = open(Arc::clone(effects), redactor, layout.clone())?;
+    } = open(Arc::clone(effects), Arc::clone(redactor), layout.clone())?;
     let payloads = Payloads::new(effects.as_ref(), layout);
     let found = Replay::fold(&records, &payloads)?;
     let from_seq = records.last().map_or(Seq(0), |record| record.seq);
@@ -119,13 +122,22 @@ pub fn resume(
         records,
         id,
     };
-    let stored = grants::store_unclosed(&session.records, id, grants);
+    let mut stored = grants::store_unclosed(&session.records, id, &session.records, grants);
+    let recovery = Recovery {
+        effects,
+        redactor,
+        inspector,
+        grants,
+    };
+    let children = children::recover(&session, layout, &found.operations, &recovery)?;
     let reconcile = settle::operations(
         &mut session,
         &found.operations,
         inspector,
         &stored.declined_calls,
+        children.delegates,
     )?;
+    stored.extend(children.grants);
     finish_open_turn(&mut session, &found)?;
     session.append(RecordBody::Resumed(resumed_record(
         from_seq, repaired, &reconcile, found,
@@ -238,6 +250,7 @@ fn finish_open_turn(session: &mut Session, found: &Replay) -> Result<(), ResumeE
     Ok(())
 }
 
+/// The sum of two usages, each count saturating.
 const fn add_usage(total: Usage, more: Usage) -> Usage {
     Usage {
         input: total.input.saturating_add(more.input),
