@@ -211,6 +211,91 @@ fn the_stream_agrees_with_one_pass_around_the_assignment_limit() {
 }
 
 #[test]
+fn a_quoted_value_runs_to_its_closing_quote() {
+    let redactor = Redactor::new();
+    for (text, expected) in [
+        (
+            r#"password = "correct!horse!battery!staple";"#,
+            r#"password = "[REDACTED:secret-assignment]";"#,
+        ),
+        (
+            "secret: 'p@ss#word$with%symbols&99'\n",
+            "secret: '[REDACTED:secret-assignment]'\n",
+        ),
+        (
+            r#"token = "abc\"def!ghi\"jkl!mno" tail"#,
+            r#"token = "[REDACTED:secret-assignment]" tail"#,
+        ),
+        (
+            "password = \"sécret!sécret!sécret!\"",
+            "password = \"[REDACTED:secret-assignment]\"",
+        ),
+    ] {
+        assert!(redactor.finds_credential(text), "{text}");
+        assert_eq!(redactor.redact(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_quoted_value_that_reads_as_text_is_left_alone() {
+    let redactor = Redactor::new();
+    for text in [
+        r#"password = "Enter your password here!""#,
+        r#"token: "tab	separated-but-still-text""#,
+        r#"token = "https://api.vendor.test/v1/session""#,
+        r#"secret = "${{ secrets.DEPLOY_KEY_FOR_PRODUCTION }}""#,
+        r#"secret = "${DEPLOY_KEY_FOR_PRODUCTION}""#,
+        r#"password = "<the password of the admin user>""#,
+        r#"password = "<PASSWORD_OF_THE_ADMIN_USER>""#,
+        r#"api_key = "{{API_KEY_FROM_THE_ENVIRONMENT}}""#,
+        r#"token = "%DEPLOY_KEY_FOR_PRODUCTION%""#,
+        r#"password = "short!""#,
+    ] {
+        assert!(!redactor.finds_credential(text), "{text}");
+    }
+}
+
+#[test]
+fn a_quote_that_never_closes_falls_back_to_the_bare_value() {
+    let redactor = Redactor::new();
+    assert_eq!(
+        redactor.redact("password = \"abcdefghijklmnop1234!more\nnext"),
+        "password = \"[REDACTED:secret-assignment]!more\nnext"
+    );
+    assert_eq!(
+        redactor.redact("password = \"abcdefghijklmnop1234"),
+        "password = \"[REDACTED:secret-assignment]"
+    );
+}
+
+#[test]
+fn a_quoted_value_split_across_chunks_never_escapes() {
+    let redactor = Redactor::new();
+    let text = r#"a password = "correct!horse!battery!staple" b"#;
+    for split in 0..=text.len() {
+        let out = streamed(&redactor, &[&text[..split], &text[split..]]);
+        assert_eq!(
+            out, r#"a password = "[REDACTED:secret-assignment]" b"#,
+            "split at {split}"
+        );
+    }
+}
+
+#[test]
+fn an_open_quote_holds_text_only_as_far_as_the_rule_span() {
+    let redactor = Redactor::new();
+    let mut stream = redactor.stream();
+    let mut released = stream.push("password = \"");
+    for _ in 0..=MAX_RULE_SPAN / 1024 {
+        released.push_str(&stream.push(&"!".repeat(1024)));
+    }
+    assert!(
+        released.starts_with("password = \"!"),
+        "the name is still held"
+    );
+}
+
+#[test]
 fn held_text_never_appears_in_debug_output() {
     let redactor = redactor();
     let mut stream = redactor.stream();
@@ -325,6 +410,9 @@ fn fragment() -> impl Strategy<Value = String> {
         Just(CLOUD_KEY.to_owned()),
         Just("password = ".to_owned()),
         Just("Token: \"".to_owned()),
+        Just("correct!horse!battery!".to_owned()),
+        Just("\"".to_owned()),
+        Just("\\\"".to_owned()),
         Just("abcdefghijklmnop1234".to_owned()),
         Just(format!("{RSA_BEGIN}\n")),
         Just(format!("{RSA_END}\n")),
