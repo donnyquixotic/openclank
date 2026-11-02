@@ -4,14 +4,24 @@
 use super::{Inspector, Session};
 use crate::record::{
     Accounting, Answer, ApprovalAnswered, Attempt, CompactionFailed, CompactionFailure, Cost,
-    DenyReason, Money, Op, Operations, Origin, Ownership, ProcessOutcome, ReconcileEntry,
-    ReconcileKind, RecordBody, RequestOutcome, RequestReserved, RequestStatus, Seq, Spill,
-    ToolCall, ToolOperation, ToolOutcome, ToolState, ToolStatus, UncalledToolUse, Usage, Verdict,
-    WriteError,
+    DenyReason, MAX_LINE_BYTES, Money, Op, Operations, Origin, Ownership, ProcessOutcome,
+    ReconcileEntry, ReconcileKind, RecordBody, RequestOutcome, RequestReserved, RequestStatus, Seq,
+    Spill, ToolCall, ToolOperation, ToolOutcome, ToolState, ToolStatus, UncalledToolUse, Usage,
+    Verdict, WriteError,
 };
 
 /// What a model is told about an operation a crash cut.
 const INTERRUPTED: &str = "Interrupted by a crash and not run again.";
+
+/// The most a written call's display may take, in bytes of escaped JSON.
+const DISPLAY_LIMIT: usize = 1024;
+
+/// What a call's line holds beyond its fields: `seq`, `at`, `type`, the
+/// redacted flag and the newline.
+const LINE_SLACK: usize = 256;
+
+/// Ends a display that was cut.
+const CUT_MARKER: &str = " [cut]";
 
 /// Added when the operation ran a command, which a crash does not stop.
 const MAY_STILL_RUN: &str = " The command may still be running.";
@@ -166,19 +176,61 @@ fn settle_tool(
 /// as never evaluated, so every tool use ends with an outcome.
 fn settle_uncalled(session: &mut Session, tool_use: &UncalledToolUse) -> Result<(), WriteError> {
     let op = session.writer.next_seq();
-    session.append(RecordBody::ToolCall(ToolCall {
+    session.append(RecordBody::ToolCall(uncalled_call(op, tool_use)))?;
+    let outcome = not_executed(op, DenyReason::Resumed);
+    session.append(RecordBody::ToolOutcome(outcome))?;
+    Ok(())
+}
+
+/// The call resume writes for a tool use. Nothing in a `tool_call` spills,
+/// so the display gets only the room its line has left: a model output near
+/// the bound would otherwise yield a call that can never be written.
+fn uncalled_call(op: Op, tool_use: &UncalledToolUse) -> ToolCall {
+    let mut call = ToolCall {
         op,
         call_id: tool_use.id.clone(),
         tool: tool_use.name.clone(),
-        args_display: tool_use.display.clone(),
+        args_display: String::new(),
         origin: Origin::Model {
             output: tool_use.output,
             index: tool_use.index,
         },
-    }))?;
-    let outcome = not_executed(op, DenyReason::Resumed);
-    session.append(RecordBody::ToolOutcome(outcome))?;
-    Ok(())
+    };
+    // A call that cannot be measured gets no display at all.
+    let used = serde_json::to_vec(&call).map_or(MAX_LINE_BYTES, |json| json.len());
+    // Redaction may lengthen presentation text, so the display takes half.
+    let room = MAX_LINE_BYTES.saturating_sub(used + LINE_SLACK) / 2;
+    call.args_display = clipped(&tool_use.display, room.min(DISPLAY_LIMIT));
+    call
+}
+
+/// `text` cut to at most `room` bytes of escaped JSON, marked when cut.
+fn clipped(text: &str, room: usize) -> String {
+    if text.chars().map(escaped_len).sum::<usize>() <= room {
+        return text.to_owned();
+    }
+    let Some(mut left) = room.checked_sub(CUT_MARKER.len()) else {
+        return String::new();
+    };
+    let mut kept: String = text
+        .chars()
+        .take_while(|c| {
+            let fits = escaped_len(*c) <= left;
+            left = left.saturating_sub(escaped_len(*c));
+            fits
+        })
+        .collect();
+    kept.push_str(CUT_MARKER);
+    kept
+}
+
+/// The bytes a character takes inside a JSON string.
+const fn escaped_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => c.len_utf8(),
+    }
 }
 
 const fn not_executed(op: Op, reason: DenyReason) -> ToolOutcome {

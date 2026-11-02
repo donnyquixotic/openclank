@@ -128,10 +128,7 @@ pub fn resume(
     let reconcile = settle::operations(&mut session, &found.operations, inspector)?;
     finish_open_turn(&mut session, &found)?;
     session.append(RecordBody::Resumed(resumed_record(
-        from_seq,
-        repaired,
-        reconcile.clone(),
-        found,
+        from_seq, repaired, &reconcile, found,
     )))?;
     let replay = Replay::fold(&session.records, &payloads)?;
     Ok(ResumedSession {
@@ -147,12 +144,13 @@ pub fn resume(
 fn resumed_record(
     from_seq: Seq,
     repaired: bool,
-    reconcile: Vec<ReconcileEntry>,
-    found: Replay,
+    reconcile: &[ReconcileEntry],
+    mut found: Replay,
 ) -> Resumed {
-    let (reconcile, reconcile_omitted) = bounded(reconcile);
-    let (queued_inputs, queued_omitted) = bounded(found.queued_inputs);
-    let (payloads_missing, missing_omitted) = bounded(found.payloads_missing);
+    let kept = fitting(reconcile);
+    let reconcile_omitted = (reconcile.len() - kept) as u64;
+    let queued_omitted = bound(&mut found.queued_inputs);
+    let missing_omitted = bound(&mut found.payloads_missing);
     let omitted = Omitted {
         reconcile: reconcile_omitted,
         queued_inputs: queued_omitted,
@@ -161,18 +159,17 @@ fn resumed_record(
     Resumed {
         from_seq,
         repaired,
-        reconcile,
-        queued_inputs,
-        payloads_missing,
+        reconcile: reconcile[..kept].to_vec(),
+        queued_inputs: found.queued_inputs,
+        payloads_missing: found.payloads_missing,
         omitted: (omitted != Omitted::default()).then_some(omitted),
     }
 }
 
-/// Keeps the leading items whose JSON fits [`LIST_BUDGET`], and counts the
-/// rest.
-fn bounded<T: Serialize>(mut items: Vec<T>) -> (Vec<T>, u64) {
+/// How many leading items fit [`LIST_BUDGET`] as JSON.
+fn fitting<T: Serialize>(items: &[T]) -> usize {
     let mut used = 0_usize;
-    let fits = items
+    items
         .iter()
         .take_while(|item| {
             // An item that cannot be measured is counted as left out.
@@ -180,10 +177,15 @@ fn bounded<T: Serialize>(mut items: Vec<T>) -> (Vec<T>, u64) {
             used = used.saturating_add(len);
             used <= LIST_BUDGET
         })
-        .count();
+        .count()
+}
+
+/// Cuts `items` to what fits and returns how many were left out.
+fn bound<T: Serialize>(items: &mut Vec<T>) -> u64 {
+    let fits = fitting(items);
     let omitted = (items.len() - fits) as u64;
     items.truncate(fits);
-    (items, omitted)
+    omitted
 }
 
 /// Writes the policy this invocation runs under: the latest snapshot with a

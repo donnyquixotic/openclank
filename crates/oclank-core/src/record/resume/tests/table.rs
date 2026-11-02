@@ -528,3 +528,78 @@ fn resumed_first_queued(records: &[Record]) -> Seq {
         .unwrap()
         .seq
 }
+
+#[test]
+fn a_call_written_for_a_tool_use_near_the_line_bound_still_fits() {
+    let mut builder = Builder::new(PermissionMode::Ask);
+    let request = builder.reserve(Purpose::Turn, "0.1");
+    let id = "i".repeat(210_000);
+    let args = json!({"x": "\"".repeat(25_000)});
+    let output = builder.append(RecordBody::ModelOutput(ModelOutput {
+        op: request,
+        attempt: 1,
+        content: vec![StoredBlock::ToolUse {
+            id: id.clone(),
+            name: "shell".to_owned(),
+            disposition: Disposition::Executable,
+            args: Spill::Inline(serde_json::from_value(args).unwrap()),
+            display: None,
+        }],
+        partial: false,
+        truncated_output: false,
+    }));
+    let fs = builder.crash();
+    let from = last_seq(&fs);
+    for _ in 0..2 {
+        let resumed = resume_fs(&fs);
+        every_tool_use_is_answered(&resumed.replay);
+    }
+    let written = written_after(&fs, from);
+    let calls: Vec<_> = written
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .collect();
+    let [call] = &calls[..] else {
+        panic!("one call, written once, got {}", calls.len());
+    };
+    assert_eq!(call.call_id, id);
+    assert_eq!(call.origin, Origin::Model { output, index: 0 });
+    assert!(call.args_display.starts_with(r#"{"x":"\"\""#));
+    assert!(call.args_display.ends_with(" [cut]"));
+    let escaped = serde_json::to_string(&call.args_display).unwrap();
+    assert!(escaped.len() <= 1024 + 2, "{} bytes", escaped.len());
+}
+
+#[test]
+fn a_call_whose_id_leaves_no_room_gets_no_display() {
+    let mut builder = Builder::new(PermissionMode::Ask);
+    let request = builder.reserve(Purpose::Turn, "0.1");
+    let output = builder.append(RecordBody::ModelOutput(ModelOutput {
+        op: request,
+        attempt: 1,
+        content: vec![StoredBlock::ToolUse {
+            id: "i".repeat(MAX_LINE_BYTES - 300),
+            name: "shell".to_owned(),
+            disposition: Disposition::Executable,
+            args: Spill::Inline(serde_json::from_value(json!({"cmd": "ls"})).unwrap()),
+            display: None,
+        }],
+        partial: false,
+        truncated_output: false,
+    }));
+    let fs = builder.crash();
+    let from = last_seq(&fs);
+    drop(resume_fs(&fs));
+    let call = written_after(&fs, from)
+        .into_iter()
+        .find_map(|body| match body {
+            RecordBody::ToolCall(call) => Some(call),
+            _ => None,
+        })
+        .expect("the call is written");
+    assert_eq!(call.origin, Origin::Model { output, index: 0 });
+    assert_eq!(call.args_display, "");
+}
