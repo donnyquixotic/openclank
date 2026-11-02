@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -254,23 +255,57 @@ fn a_retry_after_any_failed_step_of_creation_leaves_records_durable() {
 }
 
 #[test]
-fn an_existing_parent_that_cannot_be_synced_does_not_stop_creation() {
+fn an_existing_parent_we_may_not_read_does_not_stop_creation() {
     for parent in ["/", "/data"] {
         let fs = new_fs();
-        fs.fail_syncs_of(Path::new(parent));
+        fs.fail_syncs_of(Path::new(parent), ErrorKind::PermissionDenied);
         assert!(try_create(&fs).is_ok(), "{parent}");
     }
 }
 
 #[test]
-fn a_session_directory_that_cannot_be_made_durable_is_never_accepted() {
-    let fs = new_fs();
-    fs.fail_syncs_of(Path::new("/data/sessions"));
+fn any_other_sync_failure_of_an_existing_parent_stops_creation() {
+    for parent in ["/", "/data"] {
+        let fs = new_fs();
+        fs.fail_syncs_of(Path::new(parent), ErrorKind::Other);
+        assert!(
+            matches!(try_create(&fs), Err(WriteError::Create(_))),
+            "{parent}"
+        );
+    }
+}
+
+#[test]
+fn a_retry_is_refused_while_a_new_ancestor_cannot_be_made_durable() {
+    let fs = SimFs::new();
+    fs.put_dir(Path::new("/data"));
+    fs.fail_syncs_of(Path::new("/data"), ErrorKind::Other);
     assert!(matches!(try_create(&fs), Err(WriteError::Create(_))));
     assert!(
         matches!(try_create(&fs), Err(WriteError::Create(_))),
-        "a retry finds the directory, and must still not claim it is durable"
+        "the name exists, which says nothing about whether it is durable"
     );
+}
+
+#[test]
+fn a_new_name_must_be_synced_even_when_permission_is_denied() {
+    let fs = SimFs::new();
+    fs.put_dir(Path::new("/data"));
+    fs.fail_syncs_of(Path::new("/data"), ErrorKind::PermissionDenied);
+    assert!(matches!(try_create(&fs), Err(WriteError::Create(_))));
+}
+
+#[test]
+fn a_session_directory_that_cannot_be_made_durable_is_never_accepted() {
+    for kind in [ErrorKind::Other, ErrorKind::PermissionDenied] {
+        let fs = new_fs();
+        fs.fail_syncs_of(Path::new("/data/sessions"), kind);
+        assert!(matches!(try_create(&fs), Err(WriteError::Create(_))));
+        assert!(
+            matches!(try_create(&fs), Err(WriteError::Create(_))),
+            "a retry finds the directory, and must still not claim it is durable"
+        );
+    }
 }
 
 #[test]

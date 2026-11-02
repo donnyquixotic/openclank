@@ -190,15 +190,13 @@ impl Writer {
         let redacted = self.redact(&mut body);
         let synced = body.syncs_immediately();
         let seq = self.next_seq;
-        let line = self
+        let mut line = self
             .encode(seq, body, redacted)
             .map_err(|reason| self.damaged(reason))?;
         self.write_line(&line, synced)?;
         self.next_seq = Seq(seq.0 + 1);
-        Ok(Appended {
-            seq,
-            line: line.trim_end_matches('\n').to_owned(),
-        })
+        line.pop();
+        Ok(Appended { seq, line })
     }
 
     /// Publishes bytes as a payload before the record referencing them.
@@ -425,17 +423,20 @@ fn try_create_dir(effects: &dyn Effects, dir: &Path) -> io::Result<bool> {
 
 /// Creates `dir` and any missing parents, each with its name synced into its
 /// parent, since a synced record is worth nothing if a crash can lose its
-/// directory. An existing name is synced too, because an earlier attempt may
-/// have failed that very sync, but only as far as it can be: an existing
-/// parent may not be ours to read.
+/// directory. An existing name is synced too, because existing proves nothing:
+/// an earlier attempt may have failed that very sync. Only denied permission
+/// excuses that, on the ground that a parent we may not read is not one we
+/// made.
 fn create_dir_durably(effects: &dyn Effects, dir: &Path) -> io::Result<()> {
     let Some(parent) = dir.parent() else {
         return Ok(());
     };
     create_dir_durably(effects, parent)?;
     let created = try_create_dir(effects, dir)?;
-    let synced = effects.sync_dir(parent);
-    if created { synced } else { Ok(()) }
+    match effects.sync_dir(parent) {
+        Err(error) if !created && error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+        synced => synced,
+    }
 }
 
 fn refuse_existing(effects: &dyn Effects, layout: &Layout) -> Result<(), WriteError> {

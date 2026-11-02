@@ -46,7 +46,7 @@ struct State {
     short_write: Option<usize>,
     /// Writes to let pass before `short_write` applies.
     writes_before_short: usize,
-    unsyncable_dirs: BTreeSet<PathBuf>,
+    unsyncable_dirs: BTreeMap<PathBuf, io::ErrorKind>,
     clock: u64,
 }
 
@@ -138,9 +138,9 @@ impl SimFs {
         state.short_write = Some(1);
     }
 
-    /// Makes every sync of `dir` fail from now on.
-    pub(crate) fn fail_syncs_of(&self, dir: &Path) {
-        self.state().unsyncable_dirs.insert(dir.to_path_buf());
+    /// Makes every sync of `dir` fail from now on, with `kind`.
+    pub(crate) fn fail_syncs_of(&self, dir: &Path, kind: io::ErrorKind) {
+        self.state().unsyncable_dirs.insert(dir.to_path_buf(), kind);
     }
 
     /// Plans `fault` for the step numbered `at`, counted from zero.
@@ -373,8 +373,8 @@ impl Effects for SimFs {
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         let mut state = self.state();
         state.step()?;
-        if state.unsyncable_dirs.contains(dir) {
-            return Err(io::Error::other("this directory cannot be synced"));
+        if let Some(kind) = state.unsyncable_dirs.get(dir) {
+            return Err((*kind).into());
         }
         let in_dir = |path: &PathBuf| path.parent() == Some(dir);
         state.durable_names.retain(|path, _| !in_dir(path));
