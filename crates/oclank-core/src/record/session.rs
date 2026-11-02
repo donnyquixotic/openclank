@@ -80,6 +80,9 @@ pub enum ReconcileKind {
 }
 
 /// Resume finished its automatic writes.
+///
+/// Each list holds its leading entries up to a size bound; replay recomputes
+/// the full lists, so the record cuts them rather than outgrow its line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resumed {
     /// The last record before this resume began.
@@ -88,6 +91,17 @@ pub struct Resumed {
     pub reconcile: Vec<ReconcileEntry>,
     pub queued_inputs: Vec<Seq>,
     pub payloads_missing: Vec<String>,
+    /// Set only when a list was cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omitted: Option<Omitted>,
+}
+
+/// How many entries of each list in [`Resumed`] did not fit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Omitted {
+    pub reconcile: u64,
+    pub queued_inputs: u64,
+    pub payloads_missing: u64,
 }
 
 /// Why a session ended cleanly.

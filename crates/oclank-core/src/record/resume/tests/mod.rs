@@ -1,0 +1,411 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::json;
+
+use crate::provider::{ContentBlock, Disposition, MessageRole};
+use crate::record::sim::{Fault, SimFs};
+use crate::record::*;
+use crate::redact::Redactor;
+
+mod sizes;
+mod sweeps;
+mod table;
+
+const SESSION: &str = "019a6d0e-7c00-7000-8000-000000000001";
+
+fn layout() -> Layout {
+    Layout::new(PathBuf::from("/data/sessions/s"))
+}
+
+fn session_id() -> SessionId {
+    serde_json::from_value(json!(SESSION)).unwrap()
+}
+
+fn hash() -> ContentHash {
+    ContentHash::of(b"x")
+}
+
+fn money(text: &str) -> Money {
+    text.parse().unwrap()
+}
+
+fn sandbox(available: bool) -> SandboxState {
+    SandboxState {
+        available,
+        kind: if available {
+            SandboxKind::Landlock
+        } else {
+            SandboxKind::None
+        },
+        reason: (!available).then(|| "no landlock".to_owned()),
+    }
+}
+
+/// Reports what it finds the same way every time.
+struct Found;
+
+impl Inspector for Found {
+    fn inspect(&self, intent: &ToolIntent) -> String {
+        format!("checked {}", intent.tool)
+    }
+}
+
+/// Finds more than a record holds inline, so its settlement spills.
+struct FoundAtLength;
+
+impl Inspector for FoundAtLength {
+    fn inspect(&self, intent: &ToolIntent) -> String {
+        format!("checked {}: {}", intent.tool, "y".repeat(MAX_INLINE_BYTES))
+    }
+}
+
+/// A session a crash cut, written through the real writer.
+struct Builder {
+    fs: SimFs,
+    writer: Writer,
+}
+
+impl Builder {
+    fn new(mode: PermissionMode) -> Self {
+        let fs = SimFs::new();
+        fs.put_dir(Path::new("/data/sessions"));
+        let writer = Writer::create(
+            Arc::new(fs.clone()),
+            Arc::new(Redactor::new()),
+            layout(),
+            NewSession {
+                id: session_id(),
+                repository: "/work/proj".to_owned(),
+                worktree: "/work/proj".to_owned(),
+                branch: None,
+                parent: None,
+            },
+        )
+        .unwrap();
+        let mut builder = Self { fs, writer };
+        builder.append(RecordBody::Policy(Policy {
+            mode,
+            rules: Vec::new(),
+            deny_rules: Vec::new(),
+            protected_paths: vec![".env".to_owned()],
+            sandbox: sandbox(true),
+            no_sandbox_flag: true,
+            source: ConfigSource::Initial,
+            from_answer: None,
+        }));
+        builder
+    }
+
+    fn append(&mut self, body: RecordBody) -> Seq {
+        self.writer.append(body).unwrap().seq
+    }
+
+    fn turn(&mut self, number: u32) -> Seq {
+        let input = self.input("go", InputState::Immediate);
+        self.append(RecordBody::TurnStarted(TurnStarted {
+            turn: number,
+            inputs: vec![input],
+            policy: Seq(2),
+            bindings: Seq(2),
+            depth: 0,
+            context: ContextSummary {
+                prefix_hash: hash(),
+                estimated_tokens: 0,
+            },
+        }))
+    }
+
+    fn input(&mut self, text: &str, state: InputState) -> Seq {
+        self.append(RecordBody::UserInput(UserInput {
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            images: Vec::new(),
+            source: InputSource::Tui,
+            state,
+        }))
+    }
+
+    fn reserve(&mut self, purpose: Purpose, reservation: &str) -> Seq {
+        let op = self.writer.next_seq();
+        self.reserve_attempt(op, 1, purpose, reservation);
+        op
+    }
+
+    fn reserve_attempt(&mut self, op: Seq, attempt: u32, purpose: Purpose, reservation: &str) {
+        self.append(RecordBody::RequestReserved(RequestReserved {
+            op,
+            attempt,
+            purpose,
+            role: Role::Implementer,
+            endpoint: "local".to_owned(),
+            model: "m".to_owned(),
+            reservation_usd: money(reservation),
+            budget_remaining_usd: None,
+            prefix_hash: hash(),
+            output_limit: 10,
+        }));
+    }
+
+    fn settle_request(&mut self, op: Seq, attempt: u32, charged: &str) {
+        self.append(RecordBody::RequestOutcome(RequestOutcome {
+            op,
+            attempt,
+            status: RequestStatus::Completed,
+            error: None,
+            usage: Usage {
+                input: 5,
+                output: 2,
+                cache_read: 0,
+                cache_write: 0,
+                reported: true,
+            },
+            accounting: Accounting::Settled,
+            cost_usd: Cost {
+                charged: money(charged),
+                uncertain: Money::ZERO,
+            },
+            stop_reason: Some(StopReason::ToolUse),
+        }));
+    }
+
+    /// A model output with one executable tool use per id.
+    fn tool_uses(&mut self, op: Seq, ids: &[&str]) -> Seq {
+        let content = ids
+            .iter()
+            .map(|id| StoredBlock::ToolUse {
+                id: (*id).to_owned(),
+                name: "shell".to_owned(),
+                disposition: Disposition::Executable,
+                args: Spill::Inline(serde_json::from_value(json!({"cmd": id})).unwrap()),
+                display: None,
+            })
+            .collect();
+        self.append(RecordBody::ModelOutput(ModelOutput {
+            op,
+            attempt: 1,
+            content,
+            partial: false,
+            truncated_output: false,
+        }))
+    }
+
+    fn call(&mut self, output: Seq, index: u32, id: &str, tool: &str) -> Seq {
+        let op = self.writer.next_seq();
+        self.append(RecordBody::ToolCall(ToolCall {
+            op,
+            call_id: id.to_owned(),
+            tool: tool.to_owned(),
+            args_display: id.to_owned(),
+            origin: Origin::Model { output, index },
+        }))
+    }
+
+    fn decide(&mut self, op: Seq, decision: Decision, deny_reason: Option<PolicyDenial>) {
+        self.append(RecordBody::PermissionDecided(PermissionDecided {
+            op,
+            decision,
+            rule: None,
+            reason: "because".to_owned(),
+            deny_reason,
+            policy: Seq(2),
+            live_policy: SessionSeq {
+                session: session_id(),
+                seq: Seq(2),
+            },
+        }));
+    }
+
+    fn prompt(&mut self, op: Seq) {
+        self.append(RecordBody::ApprovalRequested(ApprovalRequested {
+            op,
+            intent_hash: hash(),
+            display: "run?".to_owned(),
+        }));
+    }
+
+    fn answer(&mut self, op: Seq, answer: Answer) {
+        self.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
+            op,
+            intent_hash: hash(),
+            answer,
+            rule: None,
+        }));
+    }
+
+    fn intent(&mut self, op: Seq, tool: &str, sandbox: AppliedSandbox) {
+        self.append(RecordBody::ToolIntent(ToolIntent {
+            op,
+            tool: tool.to_owned(),
+            args: Spill::Inline(JsonObject::new()),
+            intent_hash: hash(),
+            cwd: "/work/proj".to_owned(),
+            preimage: None,
+            observed_absent: Vec::new(),
+            sandbox,
+            env_policy: hash(),
+            timeout_ms: 10,
+            policy: Seq(2),
+            child: None,
+            child_budget_usd: None,
+        }));
+    }
+
+    fn process(&mut self, op: Seq) {
+        self.append(RecordBody::ProcessStarted(ProcessStarted {
+            op,
+            supervisor: ProcessIdentity {
+                pid: 40,
+                start_time: 7,
+                boot_id: "boot".to_owned(),
+            },
+            pgid: 41,
+        }));
+    }
+
+    fn reconcile(&mut self, op: Seq, note: &str) {
+        self.append(RecordBody::Reconciled(Reconciled {
+            op,
+            verdict: Verdict::Failed,
+            note: note.to_owned(),
+            ownership: OwnershipSettled::Resolved,
+        }));
+    }
+
+    fn outcome(&mut self, op: Seq, ownership: Option<Ownership>) {
+        self.append(RecordBody::ToolOutcome(ToolOutcome {
+            op,
+            status: ToolStatus::Ok,
+            reason: None,
+            error: None,
+            exit: Some(Exit::Code(0)),
+            duration_ms: 3,
+            result: Spill::Inline("ok".to_owned()),
+            capture: None,
+            touched: None,
+            process: ownership.map(|ownership| ProcessOutcome {
+                pgid: Some(41),
+                reaped: true,
+                ownership,
+            }),
+            edit: None,
+            envelope: None,
+        }));
+    }
+
+    fn undo(&mut self) -> Seq {
+        let op = self.writer.next_seq();
+        self.append(RecordBody::UndoIntent(UndoIntent {
+            op,
+            checkpoint: Seq(2),
+            paths: Vec::new(),
+        }))
+    }
+
+    fn compaction(&mut self) -> Seq {
+        let op = self.writer.next_seq();
+        self.append(RecordBody::CompactionStarted(CompactionStarted {
+            op,
+            turn: 1,
+            trigger: CompactionTrigger::Threshold,
+            episode: op,
+            attempt: 1,
+            request_op: Seq(op.0 + 1),
+        }))
+    }
+
+    /// What a crash leaves: every record written so far.
+    fn crash(mut self) -> SimFs {
+        self.writer.sync_pending().unwrap();
+        self.fs
+    }
+}
+
+fn sandboxed(network: bool) -> AppliedSandbox {
+    AppliedSandbox {
+        applied: SandboxKind::Landlock,
+        network,
+        signals_scoped: true,
+    }
+}
+
+/// Landlock below ABI 6, which cannot keep signals inside the command tree.
+fn unscoped() -> AppliedSandbox {
+    AppliedSandbox {
+        signals_scoped: false,
+        ..sandboxed(false)
+    }
+}
+
+fn unsandboxed() -> AppliedSandbox {
+    AppliedSandbox {
+        applied: SandboxKind::None,
+        network: false,
+        signals_scoped: false,
+    }
+}
+
+fn try_resume(fs: &SimFs) -> Result<ResumedSession, ResumeError> {
+    try_resume_with(fs, &Found)
+}
+
+fn try_resume_with(fs: &SimFs, inspector: &dyn Inspector) -> Result<ResumedSession, ResumeError> {
+    let effects: Arc<dyn Effects> = Arc::new(fs.clone());
+    resume(&effects, Arc::new(Redactor::new()), &layout(), inspector)
+}
+
+fn resume_fs(fs: &SimFs) -> ResumedSession {
+    try_resume(fs).unwrap()
+}
+
+/// Every record on disk, read by a fresh opener.
+fn records_of(fs: &SimFs) -> Vec<Record> {
+    open(Arc::new(fs.clone()), Arc::new(Redactor::new()), layout())
+        .unwrap()
+        .records
+}
+
+/// What one resume wrote: every record after `from`.
+fn written_after(fs: &SimFs, from: Seq) -> Vec<RecordBody> {
+    records_of(fs)
+        .into_iter()
+        .filter(|record| record.seq > from)
+        .map(|record| record.body)
+        .collect()
+}
+
+fn last_seq(fs: &SimFs) -> Seq {
+    records_of(fs).last().unwrap().seq
+}
+
+fn outcomes(bodies: &[RecordBody]) -> Vec<&ToolOutcome> {
+    bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::ToolOutcome(outcome) => Some(outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Every tool use in the conversation has exactly one result after it.
+fn every_tool_use_is_answered(replay: &Replay) {
+    let mut uses = Vec::new();
+    let mut results = Vec::new();
+    for message in &replay.conversation {
+        for block in &message.content {
+            match block {
+                ContentBlock::ToolUse { id, .. } => uses.push(id.clone()),
+                ContentBlock::ToolResult { tool_use_id, .. } => {
+                    assert!(uses.contains(tool_use_id), "a result before its use");
+                    assert_eq!(message.role, MessageRole::Tool);
+                    results.push(tool_use_id.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    uses.sort();
+    results.sort();
+    assert_eq!(uses, results);
+}

@@ -87,6 +87,10 @@ fn session_bodies() -> Vec<RecordBody> {
             }],
             queued_inputs: vec![Seq(6)],
             payloads_missing: vec!["5-args".to_owned()],
+            omitted: Some(Omitted {
+                payloads_missing: 2,
+                ..Omitted::default()
+            }),
         }),
         RecordBody::Shutdown(Shutdown {
             reason: ShutdownReason::ExecDone,
@@ -346,6 +350,7 @@ fn tool_bodies() -> Vec<RecordBody> {
                 index: 0,
             }),
             reason: "shell text".to_owned(),
+            deny_reason: None,
             policy: Seq(3),
             live_policy: SessionSeq {
                 session: session(),
@@ -377,6 +382,7 @@ fn tool_bodies() -> Vec<RecordBody> {
             sandbox: AppliedSandbox {
                 applied: SandboxKind::Landlock,
                 network: false,
+                signals_scoped: true,
             },
             env_policy: hash('e'),
             timeout_ms: 120_000,

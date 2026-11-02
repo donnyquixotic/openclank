@@ -8,6 +8,7 @@ fn decided(session: &mut Session, op: Seq, decision: Decision) {
         decision,
         rule: None,
         reason: "because".to_owned(),
+        deny_reason: (decision == Decision::Deny).then_some(PolicyDenial::Rule),
         policy: Seq(1),
         live_policy: SessionSeq {
             session: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
@@ -55,6 +56,15 @@ fn sandboxed(network: bool) -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::Landlock,
         network,
+        signals_scoped: true,
+    }
+}
+
+/// Landlock below ABI 6, which cannot keep signals inside the command tree.
+fn unscoped() -> AppliedSandbox {
+    AppliedSandbox {
+        signals_scoped: false,
+        ..sandboxed(false)
     }
 }
 
@@ -62,6 +72,7 @@ fn unsandboxed() -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::None,
         network: false,
+        signals_scoped: false,
     }
 }
 
@@ -189,12 +200,19 @@ fn only_what_the_record_can_prove_stayed_inside_is_confined() {
     assert!(confinement("user_shell", sandboxed(false)));
     assert!(confinement("edit", unsandboxed()));
     assert!(confinement("write", unsandboxed()));
-    assert!(confinement("web_fetch", unsandboxed()));
+    assert!(
+        !confinement("web_fetch", unsandboxed()),
+        "a request may have reached its server"
+    );
     assert!(
         !confinement("shell", sandboxed(true)),
         "the network was open"
     );
     assert!(!confinement("shell", unsandboxed()));
+    assert!(
+        !confinement("shell", unscoped()),
+        "signals could reach outside the tree"
+    );
     assert!(
         !confinement("git", sandboxed(false)),
         "a remote is not provable"

@@ -6,21 +6,25 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{
-    Answer, CompactionStarted, Decision, Op, Origin, Ownership, PermissionDecided, ProcessStarted,
-    Reconciled, RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq, SessionId,
-    StoredBlock, ToolCall, ToolIntent, ToolOutcome, UndoIntent, UndoOutcome,
+    Answer, CompactionStarted, ContentHash, Decision, Op, Origin, Ownership, PermissionDecided,
+    ProcessStarted, Reconciled, RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq,
+    SessionId, StoredBlock, ToolCall, ToolIntent, ToolOutcome, UndoIntent, UndoOutcome,
 };
 
 /// The tools whose effects stay inside the worktree and the session's own
 /// directories however they run.
-const CONFINED_TOOLS: [&str; 3] = ["edit", "write", "web_fetch"];
+const CONFINED_TOOLS: [&str; 2] = ["edit", "write"];
+
+/// The tools that run a command, which can outlive the engine.
+const COMMAND_TOOLS: [&str; 2] = ["shell", "user_shell"];
 
 /// What the records hold for one tool operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolOperation {
     pub call: ToolCall,
     pub decision: Option<PermissionDecided>,
-    pub prompted: bool,
+    /// The intent hash the approval prompt showed, once one was shown.
+    pub prompted: Option<ContentHash>,
     pub answer: Option<Answer>,
     pub intent: Option<ToolIntent>,
     pub process: Option<ProcessStarted>,
@@ -63,7 +67,7 @@ impl ToolOperation {
         Self {
             call,
             decision: None,
-            prompted: false,
+            prompted: None,
             answer: None,
             intent: None,
             process: None,
@@ -94,7 +98,7 @@ impl ToolOperation {
         }
         match (
             self.answer,
-            self.prompted,
+            self.prompted.is_some(),
             self.decision.as_ref().map(|d| d.decision),
         ) {
             (Some(Answer::No), ..) => ToolState::Refused,
@@ -119,11 +123,22 @@ impl ToolOperation {
         };
         match intent.tool.as_str() {
             tool if CONFINED_TOOLS.contains(&tool) => true,
-            "shell" | "user_shell" => {
-                intent.sandbox.applied != SandboxKind::None && !intent.sandbox.network
+            tool if COMMAND_TOOLS.contains(&tool) => {
+                let sandbox = intent.sandbox;
+                sandbox.applied != SandboxKind::None && !sandbox.network && sandbox.signals_scoped
             }
             _ => false,
         }
+    }
+
+    /// Whether the operation ran, or was about to run, a command.
+    #[must_use]
+    pub fn runs_command(&self) -> bool {
+        self.process.is_some()
+            || self
+                .intent
+                .as_ref()
+                .is_some_and(|intent| COMMAND_TOOLS.contains(&intent.tool.as_str()))
     }
 
     /// The child session a `delegate` intent spawned.
@@ -194,7 +209,7 @@ impl Operations {
             }
             RecordBody::ApprovalRequested(requested) => {
                 if let Some(tool) = self.tool(requested.op) {
-                    tool.prompted = true;
+                    tool.prompted = Some(requested.intent_hash.clone());
                 }
             }
             RecordBody::ApprovalAnswered(answered) => {

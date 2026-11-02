@@ -66,6 +66,8 @@ pub struct Appended {
     pub seq: Seq,
     /// As written, so headless output is byte-identical; without its newline.
     pub line: String,
+    /// The line as a reader will parse it, with spilled fields as references.
+    pub record: Record,
 }
 
 /// What the reader hands over once a session is safe to append to.
@@ -220,13 +222,13 @@ impl Writer {
         let redacted = self.redact(&mut body);
         let synced = body.syncs_immediately();
         let seq = self.next_seq;
-        let mut line = self
+        let (mut line, record) = self
             .encode(seq, body, redacted)
             .map_err(|reason| self.damaged(reason))?;
         self.write_line(&line, synced)?;
         self.next_seq = Seq(seq.0 + 1);
         line.pop();
-        Ok(Appended { seq, line })
+        Ok(Appended { seq, line, record })
     }
 
     /// Publishes bytes as a payload before the record referencing them.
@@ -333,7 +335,12 @@ impl Writer {
     /// A line that cannot be parsed back is handled like an oversized one:
     /// JSON nested past the parser's depth limit would otherwise refuse the
     /// whole session on the next open, and it reads fine from its own payload.
-    fn encode(&self, seq: Seq, mut body: RecordBody, redacted: bool) -> Result<String, String> {
+    fn encode(
+        &self,
+        seq: Seq,
+        mut body: RecordBody,
+        redacted: bool,
+    ) -> Result<(String, Record), String> {
         self.spill_oversized(seq, &mut body)?;
         let mut record = Record {
             seq,
@@ -343,8 +350,10 @@ impl Writer {
         };
         loop {
             let line = encode_line(&record).map_err(|e| format!("serializing: {e}"))?;
-            if line.len() <= MAX_LINE_BYTES && serde_json::from_str::<Record>(&line).is_ok() {
-                return Ok(line);
+            if line.len() <= MAX_LINE_BYTES
+                && let Ok(parsed) = serde_json::from_str::<Record>(&line)
+            {
+                return Ok((line, parsed));
             }
             if !self.spill_largest(seq, &mut record.body)? {
                 return Err(format!("record {} cannot be written in bounds", seq.0));

@@ -111,6 +111,7 @@ fn intent(args: Value, cwd: &str) -> RecordBody {
         sandbox: AppliedSandbox {
             applied: SandboxKind::None,
             network: false,
+            signals_scoped: false,
         },
         env_policy: hash,
         timeout_ms: 1000,
@@ -411,6 +412,8 @@ fn seq_is_continuous_and_the_returned_line_is_the_file_line() {
         assert_eq!(appended.seq, Seq(seq));
         let text = String::from_utf8(file(&fs, 1)).unwrap();
         assert_eq!(text.lines().last(), Some(appended.line.as_str()));
+        let read: Record = serde_json::from_str(&appended.line).unwrap();
+        assert_eq!(appended.record, read);
     }
 }
 

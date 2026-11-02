@@ -77,6 +77,25 @@ fn a_required_field_cannot_be_missing() {
 }
 
 #[test]
+fn a_decision_without_a_deny_reason_still_reads() {
+    let line = r#"{"seq":2,"at":"t","type":"permission_decided","op":2,"decision":"deny",
+        "rule":null,"reason":"r","policy":1,"live_policy":{"session":
+        "019a6d0e-7c00-7000-8000-000000000001","seq":1}}"#;
+    let RecordBody::PermissionDecided(decided) = parse(line).unwrap().body else {
+        panic!("not a decision");
+    };
+    assert_eq!(decided.deny_reason, None);
+    let with_reason = line.replace(
+        r#""rule":null"#,
+        r#""rule":null,"deny_reason":"protected_path""#,
+    );
+    let RecordBody::PermissionDecided(decided) = parse(&with_reason).unwrap().body else {
+        panic!("not a decision");
+    };
+    assert_eq!(decided.deny_reason, Some(PolicyDenial::ProtectedPath));
+}
+
+#[test]
 fn a_string_field_reads_as_inline_text_or_as_a_reference() {
     let reference = json!({"payload": "9-result", "bytes": 3, "hash": "c".repeat(64)});
     assert!(matches!(
@@ -243,4 +262,11 @@ fn every_record_type_has_its_durability_class() {
         SYNCED.len() + DEFERRED.len(),
         "a type has no sample"
     );
+}
+
+#[test]
+fn a_sandbox_recorded_without_signal_scoping_reads_as_unscoped() {
+    let applied: AppliedSandbox =
+        serde_json::from_value(json!({"applied": "landlock", "network": false})).unwrap();
+    assert!(!applied.signals_scoped);
 }
