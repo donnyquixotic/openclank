@@ -35,6 +35,9 @@ pub enum WriteError {
         /// What the holder recorded about itself.
         owner: String,
     },
+    /// The directory already holds a session, which creation must not touch.
+    #[error("the session already exists")]
+    Exists,
     /// The session could not be created.
     #[error("creating the session: {0}")]
     Create(#[source] io::Error),
@@ -87,7 +90,8 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// Returns [`WriteError::InUse`] when the lock is held and
+    /// Returns [`WriteError::InUse`] when the lock is held,
+    /// [`WriteError::Exists`] when a segment is already there, and
     /// [`WriteError::Create`] for a failed system call.
     pub fn create(
         effects: Arc<dyn Effects>,
@@ -100,6 +104,7 @@ impl Writer {
             .create_dir_all(&layout.payloads())
             .map_err(WriteError::Create)?;
         let lock = take_lock(effects.as_ref(), &layout, &created_at)?;
+        refuse_existing(effects.as_ref(), &layout)?;
         let header = Header {
             schema: SCHEMA,
             session: session.id,
@@ -337,7 +342,8 @@ impl Writer {
     }
 
     fn spill(&self, seq: Seq, slot: &mut Slot<'_>) -> Result<(), String> {
-        let key = PayloadKey::of_field(seq, &slot.field);
+        let key = PayloadKey::of_field(seq, &slot.field)
+            .map_err(|error| format!("field {}: {error}", slot.field))?;
         let reference = match field_bytes(slot)? {
             Some(bytes) => publish(self.effects.as_ref(), &self.layout, key, &bytes)
                 .map_err(|error| io_damage("publishing a payload", &error))?,
@@ -399,6 +405,20 @@ fn take_lock(effects: &dyn Effects, layout: &Layout, at: &str) -> Result<LockGua
     }
 }
 
+fn refuse_existing(effects: &dyn Effects, layout: &Layout) -> Result<(), WriteError> {
+    let names = effects.list(layout.dir()).map_err(WriteError::Create)?;
+    let is_segment = |name: &std::ffi::OsString| {
+        name.to_str()
+            .and_then(Layout::parse_segment_name)
+            .is_some_and(|(_, temporary)| !temporary)
+    };
+    if names.iter().any(is_segment) {
+        Err(WriteError::Exists)
+    } else {
+        Ok(())
+    }
+}
+
 /// Writes a complete segment header under a temporary name and renames it
 /// into place, so that a segment name always means a whole header.
 pub(super) fn publish_segment(
@@ -416,6 +436,8 @@ pub(super) fn publish_segment(
     effects.sync_dir(layout.dir())
 }
 
+/// A payload is immutable once published: a durable record may already
+/// reference it by hash, so an existing file is never replaced.
 fn publish(
     effects: &dyn Effects,
     layout: &Layout,
@@ -423,8 +445,18 @@ fn publish(
     bytes: &[u8],
 ) -> io::Result<PayloadRef> {
     let path = layout.payload(&key);
-    write_durably(effects, &path, bytes)?;
-    effects.sync_dir(&layout.payloads())?;
+    match effects.read(&path) {
+        Ok(existing) if existing == bytes => {}
+        Ok(_) => {
+            let message = format!("payload {} already holds other bytes", key.as_str());
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            write_durably(effects, &path, bytes)?;
+            effects.sync_dir(&layout.payloads())?;
+        }
+        Err(error) => return Err(error),
+    }
     Ok(PayloadRef {
         payload: key,
         bytes: bytes.len() as u64,

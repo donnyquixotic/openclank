@@ -201,9 +201,14 @@ impl PayloadKey {
 
 impl PayloadKey {
     /// The key of a field of the record `seq`, such as `12-block-3`.
-    #[must_use]
-    pub fn of_field(seq: Seq, field: &str) -> Self {
-        Self(format!("{}-{field}", seq.0))
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidValue::PayloadKey`] for a field that does not have
+    /// the shape of a key, which is also what a key read from a file must
+    /// have.
+    pub fn of_field(seq: Seq, field: &str) -> Result<Self, InvalidValue> {
+        Self::try_from(format!("{}-{field}", seq.0))
     }
 }
 

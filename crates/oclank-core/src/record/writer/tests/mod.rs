@@ -198,10 +198,26 @@ fn a_crash_during_creation_leaves_no_segment_or_a_whole_one() {
 #[test]
 fn a_second_writer_is_refused_while_the_first_lives() {
     let fs = new_fs();
-    let writer = create(&fs);
+    let _writer = create(&fs);
     let refused = try_create(&fs).err().unwrap();
     assert!(matches!(&refused, WriteError::InUse { owner } if owner.contains("pid")));
+}
+
+#[test]
+fn creating_over_an_existing_session_is_refused_and_keeps_its_records() {
+    let fs = new_fs();
+    let mut writer = create(&fs);
+    writer.append(input("kept")).unwrap();
     drop(writer);
+    let before = file(&fs, 1);
+    assert!(matches!(try_create(&fs), Err(WriteError::Exists)));
+    assert_eq!(file(&fs, 1), before);
+}
+
+#[test]
+fn creation_may_retry_over_a_first_segment_that_never_appeared() {
+    let fs = new_fs();
+    fs.put(&layout().segment_tmp(1), b"{\"seq\":1");
     assert!(try_create(&fs).is_ok());
 }
 

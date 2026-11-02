@@ -210,8 +210,13 @@ fn outcome_presentation(outcome: &mut ToolOutcome, visit: &mut dyn FnMut(&mut St
 pub(super) fn presentation(body: &mut RecordBody, visit: &mut dyn FnMut(&mut String)) {
     match body {
         RecordBody::Header(header) => header.title.iter_mut().for_each(visit),
-        RecordBody::Error(error) => visit(&mut error.message),
+        RecordBody::Repair(repair) => visit(&mut repair.dropped_prefix),
+        RecordBody::Error(error) => {
+            visit(&mut error.class);
+            visit(&mut error.message);
+        }
         RecordBody::Title(title) => visit(&mut title.text),
+        RecordBody::Policy(policy) => policy.sandbox.reason.iter_mut().for_each(visit),
         RecordBody::UserInput(input) => {
             visit(&mut input.text);
             for attachment in &mut input.attachments {
@@ -236,12 +241,15 @@ pub(super) fn presentation(body: &mut RecordBody, visit: &mut dyn FnMut(&mut Str
         RecordBody::ApprovalRequested(requested) => visit(&mut requested.display),
         RecordBody::ToolOutcome(outcome) => outcome_presentation(outcome, visit),
         RecordBody::Reconciled(reconciled) => visit(&mut reconciled.note),
+        RecordBody::UndoOutcome(outcome) => {
+            for refused in &mut outcome.refused {
+                visit(&mut refused.reason);
+            }
+        }
         RecordBody::Compaction(compaction) => each_inline(&mut compaction.summary, visit),
         RecordBody::SegmentClosed(_)
-        | RecordBody::Repair(_)
         | RecordBody::Resumed(_)
         | RecordBody::Shutdown(_)
-        | RecordBody::Policy(_)
         | RecordBody::Bindings(_)
         | RecordBody::TurnStarted(_)
         | RecordBody::TurnFinished(_)
@@ -251,26 +259,39 @@ pub(super) fn presentation(body: &mut RecordBody, visit: &mut dyn FnMut(&mut Str
         | RecordBody::ProcessStarted(_)
         | RecordBody::Checkpoint(_)
         | RecordBody::UndoIntent(_)
-        | RecordBody::UndoOutcome(_)
         | RecordBody::CompactionStarted(_)
         | RecordBody::CompactionFailed(_) => {}
     }
 }
 
-fn json_text(value: &Value, visit: &mut dyn FnMut(&str)) {
+fn json_strings(value: &Value, visit: &mut dyn FnMut(&str)) {
     match value {
         Value::String(text) => visit(text),
-        Value::Array(items) => items.iter().for_each(|item| json_text(item, visit)),
-        Value::Object(object) => object_text(object, visit),
+        Value::Array(items) => items.iter().for_each(|item| json_strings(item, visit)),
+        Value::Object(object) => object_strings(object, visit),
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
 }
 
-fn object_text(object: &JsonObject, visit: &mut dyn FnMut(&str)) {
+fn object_strings(object: &JsonObject, visit: &mut dyn FnMut(&str)) {
     for (key, value) in object {
         visit(key);
-        json_text(value, visit);
+        json_strings(value, visit);
     }
+}
+
+fn json_text(value: &Value, visit: &mut dyn FnMut(&str)) {
+    visit(&value.to_string());
+    json_strings(value, visit);
+}
+
+/// Decoded strings find what escaping would hide; the serialized text keeps
+/// each key beside its value, which is what an assignment pattern needs.
+fn object_text(object: &JsonObject, visit: &mut dyn FnMut(&str)) {
+    if let Ok(text) = serde_json::to_string(object) {
+        visit(&text);
+    }
+    object_strings(object, visit);
 }
 
 fn policy_text(policy: &Policy, visit: &mut dyn FnMut(&str)) {

@@ -158,11 +158,36 @@ fn a_payload_is_durable_before_its_record_at_every_stop() {
 fn a_published_payload_is_durable_before_the_call_returns() {
     let fs = new_fs();
     let mut writer = create(&fs);
-    let key = PayloadKey::of_field(writer.next_seq(), "image-0");
+    let key = PayloadKey::of_field(writer.next_seq(), "image-0").unwrap();
     let reference = writer.publish_payload(key, b"bytes").unwrap();
     assert_eq!(reference.bytes, 5);
     let files = fs.crash(0).snapshot();
     assert_eq!(files[&layout().payload(&reference.payload)], b"bytes");
+}
+
+#[test]
+fn publishing_a_key_twice_never_changes_the_payload() {
+    let fs = new_fs();
+    let mut writer = create(&fs);
+    let key = PayloadKey::of_field(Seq(5), "image-0").unwrap();
+    let first = writer.publish_payload(key.clone(), b"bytes").unwrap();
+    let again = writer.publish_payload(key.clone(), b"bytes").unwrap();
+    assert_eq!(first, again, "the same bytes are already published");
+    assert!(writer.damage().is_none());
+
+    assert!(matches!(
+        writer.publish_payload(key.clone(), b"other"),
+        Err(WriteError::Damaged(_))
+    ));
+    assert_eq!(fs.snapshot()[&layout().payload(&key)], b"bytes");
+}
+
+#[test]
+fn a_payload_key_cannot_be_built_from_a_field_that_leaves_the_directory() {
+    assert!(PayloadKey::of_field(Seq(5), "block-3").is_ok());
+    for field in ["", "../x", "a/b", "BLOCK", "block.tmp"] {
+        assert!(PayloadKey::of_field(Seq(5), field).is_err(), "{field}");
+    }
 }
 
 #[test]
@@ -185,6 +210,53 @@ fn a_known_value_reaches_no_file_in_a_field_or_a_payload() {
 }
 
 #[test]
+fn every_diagnostic_string_is_redacted_and_flagged() {
+    let canary = format!("failed near {KNOWN}");
+    let bodies = [
+        RecordBody::Policy(Policy {
+            mode: PermissionMode::Ask,
+            rules: Vec::new(),
+            deny_rules: Vec::new(),
+            protected_paths: Vec::new(),
+            sandbox: SandboxState {
+                available: false,
+                kind: SandboxKind::None,
+                reason: Some(canary.clone()),
+            },
+            no_sandbox_flag: false,
+            source: ConfigSource::Initial,
+            from_answer: None,
+        }),
+        RecordBody::UndoOutcome(UndoOutcome {
+            op: Seq(2),
+            status: UndoStatus::Partial,
+            restored: Vec::new(),
+            deleted: Vec::new(),
+            refused: vec![RefusedPath {
+                path: "src/lib.rs".to_owned(),
+                reason: canary.clone(),
+            }],
+        }),
+        RecordBody::Repair(Repair {
+            dropped_bytes: 1,
+            dropped_prefix: canary.clone(),
+        }),
+        RecordBody::Error(EngineError {
+            class: canary.clone(),
+            message: canary,
+            op: None,
+        }),
+    ];
+    for body in bodies {
+        let fs = new_fs();
+        let mut writer = create(&fs);
+        let line = writer.append(body).unwrap().line;
+        assert!(!line.contains(KNOWN), "{line}");
+        assert!(last_record(&fs, 1).redacted, "{line}");
+    }
+}
+
+#[test]
 fn clean_text_is_written_as_given_without_the_flag() {
     let fs = new_fs();
     let mut writer = create(&fs);
@@ -201,6 +273,19 @@ fn a_credential_in_executable_text_is_refused_and_nothing_changes() {
         intent(json!({"command": credential}), "/work/proj"),
         intent(json!({"nested": [{"deep": credential}]}), "/work/proj"),
         intent(json!({credential.clone(): 1}), "/work/proj"),
+        intent(json!({"password": "qwertyuiopasdfgh1234"}), "/work/proj"),
+        intent(
+            json!({"nested": {"token": "qwertyuiopasdfgh1234"}}),
+            "/work/proj",
+        ),
+        intent(
+            json!({"line": "password = 'qwertyuiopasdfgh1234'"}),
+            "/work/proj",
+        ),
+        intent(
+            json!({"line": "password = \"qwertyuiopasdfgh1234\""}),
+            "/work/proj",
+        ),
         intent(json!({}), &credential),
         RecordBody::Policy(Policy {
             mode: PermissionMode::Ask,
@@ -217,6 +302,7 @@ fn a_credential_in_executable_text_is_refused_and_nothing_changes() {
             from_answer: None,
         }),
         model_output(vec![call(json!({"command": credential}))]),
+        model_output(vec![call(json!({"api_key": "qwertyuiopasdfgh1234"}))]),
         model_output(vec![StoredBlock::Opaque {
             protocol: Protocol::AnthropicMessages,
             payload: Spill::Inline(json!({"state": credential})),
