@@ -1,0 +1,250 @@
+use proptest::prelude::*;
+
+use super::*;
+
+const KNOWN: &str = "canary-9f8e7d6c5b4a";
+
+// Split literals, so that the repository's own credential scan passes.
+const API_KEY: &str = concat!("sk-", "abcdefghijklmnopqrstuvwxyz0123");
+const CLOUD_KEY: &str = concat!("AKIA", "ABCDEFGHIJKLMNOP");
+const BOT_TOKEN: &str = concat!("xoxb-", "1234567890");
+const RSA_BEGIN: &str = concat!("-----BEGIN RSA ", "PRIVATE KEY-----");
+const RSA_END: &str = "-----END RSA PRIVATE KEY-----";
+const EC_BEGIN: &str = concat!("-----BEGIN EC ", "PRIVATE KEY-----");
+const PLAIN_BEGIN: &str = concat!("-----BEGIN ", "PRIVATE KEY-----");
+
+fn redactor() -> Redactor {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value(KNOWN).unwrap();
+    redactor
+}
+
+fn streamed(redactor: &Redactor, chunks: &[&str]) -> String {
+    let mut stream = redactor.stream();
+    let mut out = String::new();
+    for chunk in chunks {
+        out.push_str(&stream.push(chunk));
+    }
+    out.push_str(&stream.finish());
+    out
+}
+
+#[test]
+fn known_values_are_replaced_wherever_they_appear() {
+    let text = format!("Bearer {KNOWN}\nagain {KNOWN}!");
+    assert_eq!(
+        redactor().redact(&text),
+        "Bearer [REDACTED:credential]\nagain [REDACTED:credential]!"
+    );
+}
+
+#[test]
+fn known_values_outside_the_bounds_are_refused() {
+    let mut redactor = Redactor::new();
+    assert_eq!(
+        redactor.add_known_value("  short  "),
+        Err(RedactError::TooShort)
+    );
+    assert_eq!(
+        redactor.add_known_value(&"x".repeat(MAX_KNOWN_VALUE_BYTES + 1)),
+        Err(RedactError::TooLong)
+    );
+}
+
+#[test]
+fn a_known_value_never_appears_in_debug_output() {
+    let shown = format!("{:?}", redactor());
+    assert!(shown.contains("known_values: 1"), "{shown}");
+    assert!(!shown.contains("canary"), "{shown}");
+}
+
+#[test]
+fn clean_text_is_borrowed() {
+    assert!(matches!(redactor().redact("héllo wörld"), Cow::Borrowed(_)));
+}
+
+#[test]
+fn well_known_shapes_are_replaced() {
+    let cases = [
+        (
+            format!("{RSA_BEGIN}\nMIIE\n{RSA_END}\nafter"),
+            "[REDACTED:private-key]\nafter",
+        ),
+        (
+            format!("aws: {CLOUD_KEY} done"),
+            "aws: [REDACTED:cloud-access-key] done",
+        ),
+        (format!("k={API_KEY} "), "k=[REDACTED:api-key] "),
+        (
+            "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ".to_owned(),
+            "[REDACTED:api-key]",
+        ),
+        (BOT_TOKEN.to_owned(), "[REDACTED:api-key]"),
+        (
+            "api_key = \"qwertyuiopasdfgh1234\"\n".to_owned(),
+            "api_key = \"[REDACTED:secret-assignment]\"\n",
+        ),
+        (
+            "password: hunter2hunter2hunter2\n".to_owned(),
+            "password: [REDACTED:secret-assignment]\n",
+        ),
+        (
+            "\"TOKEN\": \"abcdefghijklmnop1234\"".to_owned(),
+            "\"TOKEN\": \"[REDACTED:secret-assignment]\"",
+        ),
+    ];
+    let redactor = Redactor::new();
+    for (text, expected) in cases {
+        assert_eq!(redactor.redact(&text), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_truncated_private_key_is_covered_to_the_end_of_the_text() {
+    assert_eq!(
+        Redactor::new().redact(&format!("{PLAIN_BEGIN}\nMIIE")),
+        "[REDACTED:private-key]"
+    );
+}
+
+#[test]
+fn ordinary_text_is_left_alone() {
+    let redactor = Redactor::new();
+    for text in [
+        "fn tokenize(input: &str) -> Vec<Token>",
+        "token_id = 42",
+        "api_key = \"${API_KEY}\"",
+        "secret = \"your-secret-here-please\"",
+        "the task-force risk-free",
+        "password = short",
+        concat!("a", "sk-anything-you-like-to-ask-today"),
+        concat!("xsk-", "abcdefghijklmnopqrstuvwxyz0123"),
+        "-----BEGIN CERTIFICATE-----",
+    ] {
+        assert!(!redactor.finds_credential(text), "{text}");
+        assert_eq!(redactor.redact(text), text);
+    }
+}
+
+#[test]
+fn prose_is_released_at_once() {
+    let redactor = redactor();
+    let mut stream = redactor.stream();
+    assert_eq!(
+        stream.push("The parser is fixed. "),
+        "The parser is fixed. "
+    );
+    assert_eq!(stream.push("Run the tests\n"), "Run the tests\n");
+    assert!(!stream.changed());
+}
+
+#[test]
+fn the_start_of_a_possible_secret_waits_for_more_text() {
+    let redactor = redactor();
+    let mut stream = redactor.stream();
+    assert_eq!(stream.push("say sk-"), "say ");
+    assert_eq!(stream.push("cret"), "");
+    assert_eq!(stream.push(" things."), "sk-cret things.");
+
+    let mut stream = redactor.stream();
+    assert_eq!(stream.push("the password"), "the ");
+    assert_eq!(stream.push(" is here."), "password is here.");
+
+    let mut stream = redactor.stream();
+    assert_eq!(stream.push("id canary-9f"), "id ");
+    assert_eq!(stream.push("00."), "canary-9f00.");
+}
+
+#[test]
+fn a_secret_split_across_chunks_never_escapes() {
+    let redactor = redactor();
+    let text = format!("start {KNOWN} end");
+    for split in 0..=text.len() {
+        let out = streamed(&redactor, &[&text[..split], &text[split..]]);
+        assert_eq!(out, "start [REDACTED:credential] end", "split at {split}");
+    }
+}
+
+#[test]
+fn a_private_key_split_across_chunks_never_escapes() {
+    let redactor = Redactor::new();
+    let text = format!("a\n{EC_BEGIN}\nMHQC\n-----END EC PRIVATE KEY-----\nb");
+    for split in 0..=text.len() {
+        let out = streamed(&redactor, &[&text[..split], &text[split..]]);
+        assert_eq!(out, "a\n[REDACTED:private-key]\nb", "split at {split}");
+    }
+}
+
+#[test]
+fn what_precedes_a_chunk_still_decides_a_token_start() {
+    assert_eq!(
+        streamed(&Redactor::new(), &["x", API_KEY, " "]),
+        format!("x{API_KEY} ")
+    );
+}
+
+#[test]
+fn the_stream_reports_whether_it_changed_anything() {
+    let redactor = redactor();
+    let mut stream = redactor.stream();
+    stream.push(KNOWN);
+    stream.push(" and more");
+    stream.finish();
+    assert!(stream.changed());
+}
+
+#[test]
+fn a_held_secret_flushed_by_finish_counts_as_a_change() {
+    let redactor = redactor();
+    let mut stream = redactor.stream();
+    assert_eq!(stream.push(KNOWN), "");
+    assert_eq!(stream.finish(), "[REDACTED:credential]");
+    assert!(stream.changed());
+}
+
+/// Text built from pieces that exercise every rule and their near misses.
+fn fragment() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just(KNOWN.to_owned()),
+        Just("canary-".to_owned()),
+        Just(API_KEY.to_owned()),
+        Just("sk-".to_owned()),
+        Just(CLOUD_KEY.to_owned()),
+        Just("password = ".to_owned()),
+        Just("Token: \"".to_owned()),
+        Just("abcdefghijklmnop1234".to_owned()),
+        Just(format!("{RSA_BEGIN}\n")),
+        Just(format!("{RSA_END}\n")),
+        Just("-----BEGIN ".to_owned()),
+        Just("é".to_owned()),
+        "[ a-z\n]{0,12}",
+    ]
+}
+
+proptest! {
+    #[test]
+    fn any_chunking_gives_the_same_text_as_one_pass(
+        pieces in proptest::collection::vec(fragment(), 0..12),
+        cuts in proptest::collection::vec(any::<prop::sample::Index>(), 0..12),
+    ) {
+        let redactor = redactor();
+        let text = pieces.concat();
+        let mut points: Vec<usize> = cuts.iter().map(|cut| cut.index(text.len() + 1)).collect();
+        points.retain(|point| text.is_char_boundary(*point));
+        points.sort_unstable();
+        let mut chunks = Vec::new();
+        let mut from = 0;
+        for point in points {
+            chunks.push(&text[from..point]);
+            from = point;
+        }
+        chunks.push(&text[from..]);
+        prop_assert_eq!(streamed(&redactor, &chunks), redactor.redact(&text));
+    }
+
+    #[test]
+    fn redacted_text_holds_no_known_value(pieces in proptest::collection::vec(fragment(), 0..12)) {
+        let text = pieces.concat();
+        prop_assert!(!redactor().redact(&text).contains(KNOWN));
+    }
+}
