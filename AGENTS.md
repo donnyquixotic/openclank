@@ -39,9 +39,30 @@ The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the
 
 - Rust 2024 edition and `rustfmt` with the settings in `rustfmt.toml`.
 - Library crates expose typed errors; `anyhow` appears only in the binary.
-- Every public item carries rustdoc: one sentence saying what it is, plus `# Errors`, `# Panics` or `# Safety` sections only when they apply. Module docs are one paragraph on purpose and boundary. Doc examples are doctests.
-- Inline comments explain why, never what: an invariant, a non-obvious trade-off, a workaround with a link. If a comment is needed to explain what the code does, rename or split instead. No chronology, no authorship, no commented-out code, no `TODO` without an issue link.
 - Tests sit beside the code they pin, with integration tests under each crate's `tests/`. No test touches the network, the real home directory or the real keychain.
+
+## Idiomatic Rust
+
+Rust's own conventions come first: the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the standard library's style and what Clippy teaches outrank general clean-code advice. Write the simplest code an experienced Rust reviewer would call obvious.
+
+- Make invalid states unrepresentable: newtypes and enums instead of bare strings, integers and flag pairs, validated at the boundary so the rest of the code can trust the type.
+- Borrow by default and own where ownership transfers. A `clone` that only quiets the borrow checker means the shape is wrong.
+- Errors are typed and propagated with `?`, and carry what the caller needs. Nothing is swallowed.
+- Prefer iterators and combinators where they read better than a loop, and a plain loop or `match` where they do not. Clever is not elegant.
+- Match exhaustively where a new variant has to make a decision; no wildcard arm there.
+- A trait or generic exists for a real second implementation or a test double, not for a possible one. Prefer the standard library, then a dependency with a stated reason.
+- Functions do one thing, and names say what they mean.
+
+## Comments and documentation
+
+Rust convention first, then one test: a comment tells the reader something the name and type do not. Delete it in your head; if nothing is lost, delete it.
+
+- Rustdoc is how a public API describes itself, so saying what an item is and does is correct, not noise. Modules, types, traits, functions and constants carry `///`, led by one sentence that adds to the name. Module docs are one paragraph on purpose and boundary. `# Errors`, `# Panics` and `# Safety` appear when they apply and say what the caller must know. Doc examples are doctests.
+- Fields and enum variants carry a doc only when it adds something: a unit, a bound, what null means, an ordering, an invariant, who writes it. `/// The payload.` on `payload` and `/// The attempt.` on `attempt` are deleted; `/// From 1.` and `/// At most 4 KiB.` earn their lines.
+- `missing_docs` is denied and cannot tell a field from a type, so a module of plain data whose names are the documentation carries `#[expect(missing_docs, reason = "...")]` on its `mod` line, or on one enum. Its types and functions stay documented, by review. Everywhere else the lint stands.
+- Inline `//` comments explain why, never what: an invariant, a non-obvious trade-off, a workaround with a link. If a comment is needed to explain what the code does, rename or split instead.
+- Comments are brief and plain. One that needs a paragraph usually marks code that should be simpler.
+- No chronology, no authorship, no commented-out code, no `TODO` without an issue link.
 
 ## Branches, commits and pull requests
 

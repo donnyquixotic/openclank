@@ -34,15 +34,14 @@ ci/hygiene.sh
 
 CI runs the format, lint, test and documentation gates on Linux, macOS and Windows, the dependency, spelling and TOML gates on Linux, and the hygiene gate on the tracked files, the commit messages, and the pull request title and body, again whenever the title or body is edited.
 
-## Comments and polish
+## Polish
 
-Code is reviewed for the following, in addition to passing the gates:
+[AGENTS.md](AGENTS.md) defines idiomatic Rust and what a comment is for here. Code is reviewed against it in addition to passing the gates, and in particular for the following:
 
 - Ownership and borrowing are idiomatic: borrow where a borrow does, own where ownership is transferred, no clones or allocations the type system did not ask for.
 - Errors are typed in library crates, propagated with `?`, and carry what the caller needs; nothing is swallowed, and `unwrap`, `expect` and `panic` stay in tests.
 - Functions are cohesive and within the size limits; a function that does two things becomes two functions.
-- Names say what they mean; a comment that explains what the code does is a missing name or a missing split.
-- Public items carry rustdoc; inline comments explain why, never what, and never narrate history.
+- Every comment tells the reader something the name and type do not. Public items are documented; a field or variant is documented only when that adds something; inline comments explain why and never narrate history.
 - Tests pin the behavior the change introduces and would fail if the change were wrong.
 - No new `expect` attribute without a reason that is true.
 
