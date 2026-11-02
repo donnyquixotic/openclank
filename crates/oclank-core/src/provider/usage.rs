@@ -54,7 +54,6 @@ impl UsageSeen {
 
 /// A model's prices in US dollars per million tokens; a missing cache price
 /// charges those tokens at the input price.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Prices {
     pub input: Money,

@@ -106,7 +106,7 @@ impl Money {
     /// The amount of `nanos` billionths of a dollar, or `None` beyond the
     /// range.
     pub(crate) fn from_nanos(nanos: u128) -> Option<Self> {
-        let amount = Decimal::from_i128_with_scale(i128::try_from(nanos).ok()?, 9);
+        let amount = Decimal::try_from_i128_with_scale(i128::try_from(nanos).ok()?, 9).ok()?;
         Self::in_range(amount).then_some(Self(amount.normalize()))
     }
 

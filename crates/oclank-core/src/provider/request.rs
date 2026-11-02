@@ -21,7 +21,6 @@ pub struct EndpointId(pub String);
 pub struct ModelId(pub String);
 
 /// The key of every catalog entry and every role binding.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ModelRef {
     pub endpoint: EndpointId,
@@ -29,7 +28,6 @@ pub struct ModelRef {
 }
 
 /// One request to a model.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelRequest {
     pub model: ModelRef,
@@ -44,7 +42,6 @@ pub struct ModelRequest {
 }
 
 /// A block of the system prompt.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemBlock {
     pub text: String,
@@ -54,7 +51,6 @@ pub struct SystemBlock {
 }
 
 /// A tool the model may call.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolSpec {
     pub name: String,
@@ -88,7 +84,6 @@ pub struct Limits {
 }
 
 /// The D3 operation a request is an attempt of.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tags {
     pub session: SessionId,

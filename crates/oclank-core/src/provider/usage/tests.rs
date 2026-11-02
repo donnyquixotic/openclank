@@ -205,3 +205,21 @@ fn a_negative_price_costs_nothing_computable() {
     };
     assert_eq!(negative.cost(&usage), None);
 }
+
+#[test]
+fn a_sum_too_large_for_money_is_none_from_cost_and_reservation_alike() {
+    // 10^9 tokens at 10^17 dollars per million is 10^20 dollars: the exact
+    // sum fits the integer arithmetic but no amount of money.
+    let prices = Prices {
+        input: money("100000000000000000"),
+        output: Money::ZERO,
+        cache_read: None,
+        cache_write: None,
+    };
+    let usage = Usage {
+        input: 1_000_000_000,
+        ..Usage::default()
+    };
+    assert_eq!(prices.cost(&usage), None);
+    assert_eq!(prices.reservation(1_000_000_000, 0, false), None);
+}

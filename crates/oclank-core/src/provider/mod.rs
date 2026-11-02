@@ -4,8 +4,11 @@
 //! translate them to exactly one wire protocol each. The content blocks here
 //! are the ones requests, completions and the session record all carry.
 
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod stream;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod usage;
 
 use serde::{Deserialize, Serialize};
