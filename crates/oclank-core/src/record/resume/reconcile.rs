@@ -3,10 +3,11 @@
 //! a crash at any point leaves a prefix that the next resume completes
 //! without asking again, and the same action repeated writes nothing.
 
-use super::{ResumedSession, settle};
+use super::{ResumedSession, Session, settle};
 use crate::record::{
-    LedgerOverflow, Op, OwnershipSettled, Payloads, ReconcileEntry, ReconcileKind, Reconciled,
-    RecordBody, Replay, StopObserved, ToolState, UndoOutcome, UndoStatus, Verdict, WriteError,
+    LedgerOverflow, Money, Op, OwnershipSettled, ReconcileEntry, ReconcileKind, Reconciled,
+    RecordBody, Replay, SessionId, StopObserved, ToolOperation, ToolState, UndoOutcome, UndoStatus,
+    Verdict, WriteError,
 };
 
 /// The longest note a verdict or acknowledgement may carry, in bytes.
@@ -42,9 +43,6 @@ pub enum ReconcileError {
     /// The entry names no operation open in this session.
     #[error("no such open operation")]
     NotFound,
-    /// The entry belongs to a child session.
-    #[error("the entries of a child session are settled through its delegate")]
-    ChildEntry,
     /// A write failed; what was written stays, and the entry stays listed.
     #[error(transparent)]
     Write(#[from] WriteError),
@@ -55,7 +53,9 @@ pub enum ReconcileError {
 
 impl ResumedSession {
     /// Settles `entry` by `action`, then folds the records again and drops
-    /// the entry from [`ResumedSession::reconcile`].
+    /// the entry from [`ResumedSession::reconcile`]. An entry of a child is
+    /// written in the child, and the child's delegate is settled in the root
+    /// once nothing of the child is left.
     ///
     /// # Errors
     ///
@@ -72,134 +72,194 @@ impl ResumedSession {
         {
             return Err(ReconcileError::NoteTooLong);
         }
-        if entry.session != self.id {
-            return Err(ReconcileError::ChildEntry);
-        }
-        let op = entry.op.ok_or(ReconcileError::NotFound)?;
-        match (entry.kind, action) {
-            (
-                ReconcileKind::UncertainEffect,
-                Action::Verdict {
-                    verdict,
-                    note,
-                    stop,
-                },
-            ) => self.give_verdict(op, verdict, note, stop)?,
-            (ReconcileKind::Ownership, Action::Acknowledge { note }) => {
-                self.acknowledge(op, note)?;
+        if entry.session == self.session.id {
+            act(&mut self.session, &self.replay, entry, action)?;
+        } else if entry.kind == ReconcileKind::Unreadable {
+            let Action::Acknowledge { note } = action else {
+                return Err(ReconcileError::WrongAction(entry.kind));
+            };
+            self.acknowledge_unreadable(entry.session, note)?;
+        } else if let Some(child) = self.children.get_mut(&entry.session) {
+            act(&mut child.session, &child.replay, entry, action)?;
+            self.reconcile.retain(|listed| listed != entry);
+            let listed = self.reconcile.iter().any(|e| e.session == entry.session);
+            if child.settle_if_clean(&mut self.session, listed, self.effects.as_ref())? {
+                self.children.remove(&entry.session);
             }
-            (ReconcileKind::Undo, Action::Abandon) => self.abandon(op)?,
-            (kind, _) => return Err(ReconcileError::WrongAction(kind)),
+        } else if self
+            .delegate_of(entry.session)
+            .is_none_or(|tool| tool.outcome.is_none())
+        {
+            return Err(ReconcileError::NotFound);
         }
-        self.replay = Replay::fold(
-            &self.records,
-            &Payloads::new(self.effects.as_ref(), &self.layout),
-        )?;
         self.reconcile.retain(|listed| listed != entry);
+        self.refold()?;
         Ok(())
     }
 
-    fn give_verdict(
+    /// The delegate in the root that spawned `child`.
+    fn delegate_of(&self, child: SessionId) -> Option<&ToolOperation> {
+        self.replay
+            .operations
+            .tools
+            .values()
+            .find(|tool| tool.child() == Some(child))
+    }
+
+    /// Settles the delegate of a child whose records cannot be read with an
+    /// `unreadable` envelope that keeps its whole cap uncertain; nothing is
+    /// written in the child, and it is never read again.
+    fn acknowledge_unreadable(
         &mut self,
-        op: Op,
-        verdict: Verdict,
+        child: SessionId,
         note: &str,
-        stop: Option<StopObserved>,
     ) -> Result<(), ReconcileError> {
-        let tool = self
-            .replay
-            .operations
-            .tools
-            .get(&op)
-            .ok_or(ReconcileError::NotFound)?;
-        let outcome = match tool.state() {
-            ToolState::Uncertain => {
-                let written = self.push(RecordBody::Reconciled(Reconciled {
-                    op,
-                    verdict: Some(verdict),
-                    note: note.to_owned(),
-                    ownership: OwnershipSettled::Resolved,
-                    stop,
-                }))?;
-                // The outcome is composed from the note as recorded, after
-                // redaction, as a resume after a cut here would compose it.
-                match &written.body {
-                    RecordBody::Reconciled(reconciled) => settle::settled(reconciled),
-                    _ => return Err(ReconcileError::NotFound),
-                }
-            }
-            // A cut after the verdict: its outcome is all that is left.
-            ToolState::ReconciledWithoutOutcome => match &tool.reconciled {
-                Some(reconciled) => settle::settled(reconciled),
-                None => return Err(ReconcileError::NotFound),
+        let tool = self.delegate_of(child).ok_or(ReconcileError::NotFound)?;
+        if tool.outcome.is_some() {
+            return Ok(());
+        }
+        let op = tool.call.op;
+        let cap = tool
+            .intent
+            .as_ref()
+            .and_then(|intent| intent.child_budget_usd)
+            .unwrap_or(Money::ZERO);
+        self.session
+            .push(RecordBody::ToolOutcome(settle::unreadable(
+                op, child, cap, note,
+            )))?;
+        Ok(())
+    }
+}
+
+/// Applies `action` to an entry of `session`, whose fold is `replay`.
+fn act(
+    session: &mut Session,
+    replay: &Replay,
+    entry: &ReconcileEntry,
+    action: Action<'_>,
+) -> Result<(), ReconcileError> {
+    let op = entry.op.ok_or(ReconcileError::NotFound)?;
+    match (entry.kind, action) {
+        (
+            ReconcileKind::UncertainEffect,
+            Action::Verdict {
+                verdict,
+                note,
+                stop,
             },
-            ToolState::Settled => return Ok(()),
-            ToolState::NotEvaluated
-            | ToolState::Denied
-            | ToolState::NotPrompted
-            | ToolState::AwaitingApproval
-            | ToolState::Refused
-            | ToolState::Expired
-            | ToolState::NotStarted
-            | ToolState::OwnershipUnknown => {
-                return Err(ReconcileError::WrongAction(ReconcileKind::UncertainEffect));
-            }
-        };
-        self.push(RecordBody::ToolOutcome(outcome))?;
-        Ok(())
-    }
-
-    fn acknowledge(&mut self, op: Op, note: &str) -> Result<(), ReconcileError> {
-        let tool = self
-            .replay
-            .operations
-            .tools
-            .get(&op)
-            .ok_or(ReconcileError::NotFound)?;
-        match tool.state() {
-            ToolState::OwnershipUnknown => {
-                self.push(RecordBody::Reconciled(Reconciled {
-                    op,
-                    verdict: None,
-                    note: note.to_owned(),
-                    ownership: OwnershipSettled::Resolved,
-                    stop: None,
-                }))?;
-                Ok(())
-            }
-            ToolState::Settled => Ok(()),
-            ToolState::NotEvaluated
-            | ToolState::Denied
-            | ToolState::NotPrompted
-            | ToolState::AwaitingApproval
-            | ToolState::Refused
-            | ToolState::Expired
-            | ToolState::NotStarted
-            | ToolState::Uncertain
-            | ToolState::ReconciledWithoutOutcome => {
-                Err(ReconcileError::WrongAction(ReconcileKind::Ownership))
-            }
+        ) => give_verdict(session, replay, op, verdict, note, stop),
+        (ReconcileKind::Ownership, Action::Acknowledge { note }) => {
+            acknowledge(session, replay, op, note)
         }
+        (ReconcileKind::Undo, Action::Abandon) => abandon(session, replay, op),
+        (kind, _) => Err(ReconcileError::WrongAction(kind)),
     }
+}
 
-    /// Writes `undo_outcome {abandoned}` with empty lists: the worktree stays
-    /// as the crash left it, and the intent lists the paths to inspect.
-    fn abandon(&mut self, op: Op) -> Result<(), ReconcileError> {
-        let undo = self
-            .replay
-            .operations
-            .undos
-            .get(&op)
-            .ok_or(ReconcileError::NotFound)?;
-        if undo.outcome.is_none() {
-            self.push(RecordBody::UndoOutcome(UndoOutcome {
+fn give_verdict(
+    session: &mut Session,
+    replay: &Replay,
+    op: Op,
+    verdict: Verdict,
+    note: &str,
+    stop: Option<StopObserved>,
+) -> Result<(), ReconcileError> {
+    let tool = replay
+        .operations
+        .tools
+        .get(&op)
+        .ok_or(ReconcileError::NotFound)?;
+    let outcome = match tool.state() {
+        ToolState::Uncertain => {
+            let written = session.push(RecordBody::Reconciled(Reconciled {
                 op,
-                status: UndoStatus::Abandoned,
-                restored: Vec::new(),
-                deleted: Vec::new(),
-                refused: Vec::new(),
+                verdict: Some(verdict),
+                note: note.to_owned(),
+                ownership: OwnershipSettled::Resolved,
+                stop,
             }))?;
+            // The outcome is composed from the note as recorded, after
+            // redaction, as a resume after a cut here would compose it.
+            match &written.body {
+                RecordBody::Reconciled(reconciled) => settle::settled(reconciled),
+                _ => return Err(ReconcileError::NotFound),
+            }
         }
-        Ok(())
+        // A cut after the verdict: its outcome is all that is left.
+        ToolState::ReconciledWithoutOutcome => match &tool.reconciled {
+            Some(reconciled) => settle::settled(reconciled),
+            None => return Err(ReconcileError::NotFound),
+        },
+        ToolState::Settled => return Ok(()),
+        ToolState::NotEvaluated
+        | ToolState::Denied
+        | ToolState::NotPrompted
+        | ToolState::AwaitingApproval
+        | ToolState::Refused
+        | ToolState::Expired
+        | ToolState::NotStarted
+        | ToolState::OwnershipUnknown => {
+            return Err(ReconcileError::WrongAction(ReconcileKind::UncertainEffect));
+        }
+    };
+    session.push(RecordBody::ToolOutcome(outcome))?;
+    Ok(())
+}
+
+fn acknowledge(
+    session: &mut Session,
+    replay: &Replay,
+    op: Op,
+    note: &str,
+) -> Result<(), ReconcileError> {
+    let tool = replay
+        .operations
+        .tools
+        .get(&op)
+        .ok_or(ReconcileError::NotFound)?;
+    match tool.state() {
+        ToolState::OwnershipUnknown => {
+            session.push(RecordBody::Reconciled(Reconciled {
+                op,
+                verdict: None,
+                note: note.to_owned(),
+                ownership: OwnershipSettled::Resolved,
+                stop: None,
+            }))?;
+            Ok(())
+        }
+        ToolState::Settled => Ok(()),
+        ToolState::NotEvaluated
+        | ToolState::Denied
+        | ToolState::NotPrompted
+        | ToolState::AwaitingApproval
+        | ToolState::Refused
+        | ToolState::Expired
+        | ToolState::NotStarted
+        | ToolState::Uncertain
+        | ToolState::ReconciledWithoutOutcome => {
+            Err(ReconcileError::WrongAction(ReconcileKind::Ownership))
+        }
     }
+}
+
+/// Writes `undo_outcome {abandoned}` with empty lists: the worktree stays
+/// as the crash left it, and the intent lists the paths to inspect.
+fn abandon(session: &mut Session, replay: &Replay, op: Op) -> Result<(), ReconcileError> {
+    let undo = replay
+        .operations
+        .undos
+        .get(&op)
+        .ok_or(ReconcileError::NotFound)?;
+    if undo.outcome.is_none() {
+        session.push(RecordBody::UndoOutcome(UndoOutcome {
+            op,
+            status: UndoStatus::Abandoned,
+            restored: Vec::new(),
+            deleted: Vec::new(),
+            refused: Vec::new(),
+        }))?;
+    }
+    Ok(())
 }

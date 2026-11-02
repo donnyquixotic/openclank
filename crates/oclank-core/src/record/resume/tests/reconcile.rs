@@ -42,16 +42,16 @@ fn reconciled_of(fs: &SimFs) -> Vec<Reconciled> {
         .collect()
 }
 
-const DONE: Action<'static> = Action::Verdict {
+pub(super) const DONE: Action<'static> = Action::Verdict {
     verdict: Verdict::Done,
     note: "it ran",
     stop: None,
 };
 
-const SEEN: Action<'static> = Action::Acknowledge { note: "" };
+pub(super) const SEEN: Action<'static> = Action::Acknowledge { note: "" };
 
 /// The action that settles an entry of `kind`.
-const fn action_for(kind: ReconcileKind) -> Action<'static> {
+pub(super) const fn action_for(kind: ReconcileKind) -> Action<'static> {
     match kind {
         ReconcileKind::UncertainEffect => DONE,
         ReconcileKind::Ownership | ReconcileKind::Unreadable => SEEN,
@@ -203,7 +203,7 @@ fn a_refused_action_writes_nothing() {
             Err(ReconcileError::WrongAction(ReconcileKind::UncertainEffect)),
             Err(ReconcileError::WrongAction(ReconcileKind::Undo)),
             Err(ReconcileError::NoteTooLong),
-            Err(ReconcileError::ChildEntry),
+            Err(ReconcileError::NotFound),
         ]
     ));
     assert_eq!(resumed.writer().next_seq(), from);

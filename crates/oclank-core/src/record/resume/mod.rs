@@ -14,6 +14,7 @@ mod probe;
 mod reconcile;
 mod settle;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -23,7 +24,7 @@ use super::{
     ReconcileEntry, Record, RecordBody, Replay, Resumed, Seq, SessionId, ToolIntent, TurnEnd,
     TurnFinished, Usage, WriteError, Writer, open,
 };
-use children::Recovery;
+use children::{OpenChild, Recovery};
 
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
@@ -47,9 +48,10 @@ pub trait Inspector {
 
 /// A session resumed and ready for the user.
 pub struct ResumedSession {
-    /// Positioned after the `resumed` record. Every append goes through
-    /// [`ResumedSession::append`], so `replay` folds every record written.
-    writer: Writer,
+    /// The root session, its writer positioned after the `resumed` record.
+    /// Every append goes through [`ResumedSession::append`], so `replay`
+    /// folds every record written.
+    session: Session,
     /// The state after settlement, which is what a model is sent.
     pub replay: Replay,
     /// What the user must settle before anything continues.
@@ -62,9 +64,9 @@ pub struct ResumedSession {
     /// The `always` answers whose rules could not be shown durable, which
     /// stay open and are named to the user.
     pub pending_grants: Vec<PendingGrant>,
-    /// Every record on disk, `writer`'s included, which `replay` folds.
-    records: Vec<Record>,
-    id: SessionId,
+    /// The children of open delegates, held under their locks until each
+    /// delegate's outcome exists.
+    children: BTreeMap<SessionId, OpenChild>,
     effects: Arc<dyn Effects>,
     layout: Layout,
 }
@@ -73,7 +75,7 @@ impl ResumedSession {
     /// The writer, for what it reports: its position and any damage.
     #[must_use]
     pub const fn writer(&self) -> &Writer {
-        &self.writer
+        &self.session.writer
     }
 
     /// Appends a record and folds the records again, so `replay` and every
@@ -87,7 +89,7 @@ impl ResumedSession {
     /// again. Returns [`ResumeError::Ledger`] when the fold passes the range
     /// of money.
     pub fn append(&mut self, body: RecordBody) -> Result<Seq, ResumeError> {
-        let seq = self.push(body)?.seq;
+        let seq = self.session.append(body)?;
         self.refold()?;
         Ok(seq)
     }
@@ -98,25 +100,19 @@ impl ResumedSession {
     ///
     /// Returns [`WriteError::Damaged`] when the sync fails.
     pub fn sync_pending(&mut self) -> Result<(), WriteError> {
-        self.writer.sync_pending()
+        self.session.writer.sync_pending()
     }
 
-    /// Hands the writer to the engine, which continues the session.
+    /// Hands the writer to the engine, which continues the session. The
+    /// children of open delegates are released.
     #[must_use]
     pub fn into_writer(self) -> Writer {
-        self.writer
-    }
-
-    /// Appends a record and tracks it, without folding again.
-    fn push(&mut self, body: RecordBody) -> Result<&Record, WriteError> {
-        let appended = self.writer.append(body)?;
-        self.records.push(appended.record);
-        Ok(&self.records[self.records.len() - 1])
+        self.session.writer
     }
 
     fn refold(&mut self) -> Result<(), LedgerOverflow> {
         let payloads = Payloads::new(self.effects.as_ref(), &self.layout);
-        self.replay = Replay::fold(&self.records, &payloads)?;
+        self.replay = Replay::fold(&self.session.records, &payloads)?;
         Ok(())
     }
 }
@@ -145,9 +141,14 @@ struct Session {
 
 impl Session {
     fn append(&mut self, body: RecordBody) -> Result<Seq, WriteError> {
+        Ok(self.push(body)?.seq)
+    }
+
+    /// Appends a record and returns it as written, redacted.
+    fn push(&mut self, body: RecordBody) -> Result<&Record, WriteError> {
         let appended = self.writer.append(body)?;
         self.records.push(appended.record);
-        Ok(appended.seq)
+        Ok(&self.records[self.records.len() - 1])
     }
 }
 
@@ -206,14 +207,13 @@ pub fn resume(
     )))?;
     let replay = Replay::fold(&session.records, &payloads)?;
     Ok(ResumedSession {
-        writer: session.writer,
+        session,
         replay,
         reconcile,
         repaired,
         grants: stored.closures,
         pending_grants: stored.pending,
-        records: session.records,
-        id,
+        children: children.open,
         effects: Arc::clone(effects),
         layout: layout.clone(),
     })

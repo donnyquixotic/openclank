@@ -550,4 +550,5 @@ fn a_closure_whose_text_became_a_known_credential_is_still_copied_verbatim() {
     assert_eq!(delegate_outcomes(&fs, op).len(), 1);
 }
 
+mod reconcile;
 mod sweeps;
