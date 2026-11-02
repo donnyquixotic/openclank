@@ -236,12 +236,9 @@ fn duplicates_by_index_and_by_id_reject_every_call_involved() {
         call(0, "a"),
         args(0, "{}"),
         end(0),
-        // The same index again, after it closed, with a new id: it still
-        // receives fragments and still ends, rejected.
         call(0, "b"),
         args(0, "{\"x\":1}"),
         end(0),
-        // A known id on another index.
         call(1, "c"),
         call(2, "c"),
         args(2, "{}"),

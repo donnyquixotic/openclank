@@ -150,13 +150,14 @@ pub(super) fn serialized_within<T: Serialize>(value: &T, cap: usize) -> Option<S
 
 /// An adapter's error with its text screened and the usage replaced by
 /// `usage`, the assembler's own, which alone follows the finality rule. Text
-/// that carries a credential in any form is withheld, not redacted.
+/// that carries a credential in any form is withheld whole: redacting first
+/// could cut a match short and hide what the rest still shows.
 pub(super) fn screened_error(
     redactor: &Redactor,
     error: ProviderError,
     usage: UsageSeen,
 ) -> ProviderError {
-    let screen = |text: String| presentable(redactor, &redactor.redact(&text));
+    let screen = |text: String| presentable(redactor, &text);
     match error {
         ProviderError::Refused { reason } => ProviderError::Refused { reason },
         ProviderError::Unsupported { capability } => ProviderError::Unsupported {

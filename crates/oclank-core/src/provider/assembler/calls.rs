@@ -69,7 +69,7 @@ impl Calls {
         if self.started.len() == MAX_CALLS {
             return Err(InvalidReason::Oversized);
         }
-        let screened = if redactor.finds_credential(&id) || redactor.finds_credential(&name) {
+        let screened = if hides_credential(redactor, &id) || hides_credential(redactor, &name) {
             Some(RejectReason::Credential)
         } else if id.len() > MAX_IDENTITY_BYTES || name.len() > MAX_IDENTITY_BYTES {
             Some(RejectReason::Unparsed)

@@ -335,20 +335,20 @@ impl<'r> Assembler<'r> {
         shown
     }
 
-    /// A named stop reason redacted and cut to its bound, so no provider
-    /// string reaches a record unscreened.
+    /// A named stop reason screened in both its forms and cut to its bound,
+    /// so no provider string reaches a record unscreened.
     fn screened(&self, reason: StopReason) -> StopReason {
         match reason {
             StopReason::Other(named) => {
-                let redacted = self.redactor.redact(&named);
-                StopReason::Other(bounded(&redacted, MAX_LABEL_BYTES).to_owned())
+                let shown = screen::presentable(self.redactor, &named);
+                StopReason::Other(bounded(&shown, MAX_LABEL_BYTES).to_owned())
             }
             known => known,
         }
     }
 
     fn acceptable_label(&self, label: &str) -> bool {
-        label.len() <= MAX_LABEL_BYTES && !self.redactor.finds_credential(label)
+        label.len() <= MAX_LABEL_BYTES && !screen::hides_credential(self.redactor, label)
     }
 
     fn invalid(&mut self, reason: InvalidReason) -> Vec<Shown> {

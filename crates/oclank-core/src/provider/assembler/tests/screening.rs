@@ -279,3 +279,64 @@ fn a_capped_serialization_stops_as_soon_as_it_passes_its_cap() {
         counted.0.get()
     );
 }
+
+#[test]
+fn an_error_excerpt_is_withheld_whole_rather_than_redacted_short() {
+    let redactor = knowing("abcdefgh");
+    let mut assembler = Assembler::new(&redactor);
+    drop(assembler.push(Ok(started())));
+    drop(assembler.push(Err(ProviderError::Status {
+        code: 400,
+        retry_after: None,
+        body_excerpt: "{\"api\\u005fkey\":\"abcdefghijklmnop\"}".to_owned(),
+        usage: UsageSeen::default(),
+    })));
+    let (_, error) = failed(assembler.finish());
+    let ProviderError::Status { body_excerpt, .. } = error else {
+        panic!("the status error");
+    };
+    assert_eq!(body_excerpt, "[withheld: it carried a credential]");
+}
+
+#[test]
+fn escaped_credentials_in_provider_metadata_are_screened() {
+    let redactor = knowing(SECRET);
+    let escaped = "\\u0068unter2-hunter2";
+    let mut events = vec![
+        StreamEvent::Started {
+            response_id: Some(escaped.to_owned()),
+        },
+        named(0, escaped, "shell"),
+        args(0, "{}"),
+        end(0),
+        named(1, "b", escaped),
+        args(1, "{}"),
+        end(1),
+    ];
+    events.extend(tail(StopReason::Other(format!("stop {escaped}"))));
+    let completion = done(run(&redactor, events).1);
+    assert_eq!(completion.response_id, None);
+    let found: Vec<(String, Disposition)> =
+        calls(&completion).into_iter().map(|c| (c.0, c.1)).collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "rejected-0".to_owned(),
+                Disposition::NotExecutable(RejectReason::Credential)
+            ),
+            (
+                "rejected-1".to_owned(),
+                Disposition::NotExecutable(RejectReason::Credential)
+            ),
+        ]
+    );
+    let line = serde_json::to_string(&completion.content).unwrap();
+    assert!(!line.contains("2-hunter2"), "{line}");
+    assert_eq!(
+        completion.stop,
+        Some(StopReason::Other(
+            "[withheld: it carried a credential]".to_owned()
+        ))
+    );
+}
