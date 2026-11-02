@@ -130,3 +130,79 @@ fn a_retry_after_is_honored_up_to_thirty_seconds_and_otherwise_final() {
     assert_eq!(asked(30).retry_delay(2, 0.0), Some(Duration::from_secs(30)));
     assert_eq!(asked(31).retry_delay(2, 0.0), None);
 }
+
+/// One failure of every variant, every refused reason included.
+fn every_failure() -> Vec<ProviderError> {
+    let usage = UsageSeen::default();
+    let mut failures: Vec<ProviderError> = [
+        RefusedReason::ConnectionRefused,
+        RefusedReason::Resolution,
+        RefusedReason::Destination,
+        RefusedReason::RequestTooLarge,
+        RefusedReason::CredentialInRequest,
+    ]
+    .into_iter()
+    .map(|reason| ProviderError::Refused { reason })
+    .collect();
+    failures.push(ProviderError::Unsupported {
+        capability: "images".to_owned(),
+    });
+    failures
+        .extend([408, 429, 500, 502, 503, 504, 529, 400, 401, 404].map(|code| status(code, None)));
+    failures.push(ProviderError::Transport {
+        reason: "reset".to_owned(),
+        usage,
+    });
+    failures.extend(
+        [
+            InvalidReason::Protocol,
+            InvalidReason::Oversized,
+            InvalidReason::OversizedStream,
+            InvalidReason::OversizedFrame,
+            InvalidReason::EofBeforeDone,
+            InvalidReason::DataAfterDone,
+        ]
+        .map(|reason| ProviderError::InvalidDelivery { reason, usage }),
+    );
+    failures.push(ProviderError::Cancelled { usage });
+    failures
+}
+
+/// Whether D5's table allows another attempt.
+fn table_allows(error: &ProviderError, accepted: bool) -> bool {
+    match error {
+        ProviderError::Refused { reason } => matches!(
+            reason,
+            RefusedReason::ConnectionRefused | RefusedReason::Resolution
+        ),
+        ProviderError::Status { code, .. } => {
+            !accepted && [408, 429, 500, 502, 503, 504, 529].contains(code)
+        }
+        ProviderError::Transport { .. } => !accepted,
+        ProviderError::Unsupported { .. }
+        | ProviderError::InvalidDelivery { .. }
+        | ProviderError::Cancelled { .. } => false,
+    }
+}
+
+#[test]
+fn the_whole_retry_table_over_every_failure_acceptance_and_attempt() {
+    for error in every_failure() {
+        for accepted in [false, true] {
+            let allowed = table_allows(&error, accepted);
+            assert_eq!(
+                error.retryable(accepted),
+                allowed,
+                "{error:?} accepted {accepted}"
+            );
+            for next in 0..=5 {
+                let retried = error.retryable(accepted) && error.retry_delay(next, 0.0).is_some();
+                let expected = allowed && (2..=MAX_ATTEMPTS).contains(&next);
+                assert_eq!(
+                    retried, expected,
+                    "{error:?} accepted {accepted} attempt {next}"
+                );
+            }
+        }
+    }
+}

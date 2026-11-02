@@ -73,7 +73,6 @@ pub enum Reasoning {
 /// How a prompt prefix is cached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cache {
-    /// Not at all.
     None,
     /// By the endpoint, with nothing in the request.
     Automatic,
