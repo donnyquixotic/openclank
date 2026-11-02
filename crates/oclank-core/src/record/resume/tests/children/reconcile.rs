@@ -151,6 +151,48 @@ fn an_unreadable_child_is_acknowledged_by_its_delegate_outcome_alone() {
     );
 }
 
+#[test]
+fn a_child_settlement_that_fails_at_any_step_leaves_its_entry_listed() {
+    for at in 0.. {
+        let (fs, op) = child_with_entries(false);
+        let mut resumed = resume_fs(&fs);
+        let [entry] = resumed.reconcile.clone().try_into().unwrap();
+        fs.plan(at, Fault::Fail);
+        if resumed.reconcile(&entry, DONE).is_ok() {
+            assert!(at > 0, "the action ran no effects");
+            return;
+        }
+        assert_eq!(resumed.reconcile, [entry], "failed at step {at}");
+        assert_ne!(
+            resumed.replay.operations.tools[&op].state(),
+            ToolState::Settled
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_acknowledgement_never_settles_a_readable_child() {
+    let (fs, op) = child_with_entries(true);
+    let mut resumed = resume_fs(&fs);
+    let listed = resumed.reconcile.clone();
+    let from = resumed.writer().next_seq();
+    let forged = ReconcileEntry {
+        session: child_id(),
+        op: None,
+        kind: ReconcileKind::Unreadable,
+    };
+    assert!(matches!(
+        resumed.reconcile(&forged, SEEN),
+        Err(ReconcileError::NotFound)
+    ));
+    assert_eq!(resumed.writer().next_seq(), from, "nothing written");
+    assert_eq!(resumed.reconcile, listed);
+    assert_eq!(
+        resumed.replay.operations.tools[&op].state(),
+        ToolState::Uncertain
+    );
+}
+
 /// Settles whatever a resume lists, then checks that nothing is listed
 /// again and that the child and its delegate were each settled once.
 fn settle_all_then_check(fs: &SimFs, op: Seq) {

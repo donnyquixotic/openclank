@@ -78,11 +78,15 @@ impl ResumedSession {
             let Action::Acknowledge { note } = action else {
                 return Err(ReconcileError::WrongAction(entry.kind));
             };
-            self.acknowledge_unreadable(entry.session, note)?;
+            self.acknowledge_unreadable(entry, note)?;
         } else if let Some(child) = self.children.get_mut(&entry.session) {
             act(&mut child.session, &child.replay, entry, action)?;
-            self.reconcile.retain(|listed| listed != entry);
-            let listed = self.reconcile.iter().any(|e| e.session == entry.session);
+            // The entry stays listed until the delegate check succeeds too,
+            // so a failed write leaves it for the user.
+            let listed = self
+                .reconcile
+                .iter()
+                .any(|other| other != entry && other.session == entry.session);
             if child.settle_if_clean(&mut self.session, listed, self.effects.as_ref())? {
                 self.children.remove(&entry.session);
             }
@@ -108,15 +112,21 @@ impl ResumedSession {
 
     /// Settles the delegate of a child whose records cannot be read with an
     /// `unreadable` envelope that keeps its whole cap uncertain; nothing is
-    /// written in the child, and it is never read again.
+    /// written in the child, and it is never read again. Only an entry resume
+    /// listed may do this, so a readable child is never settled this way.
     fn acknowledge_unreadable(
         &mut self,
-        child: SessionId,
+        entry: &ReconcileEntry,
         note: &str,
     ) -> Result<(), ReconcileError> {
-        let tool = self.delegate_of(child).ok_or(ReconcileError::NotFound)?;
+        let tool = self
+            .delegate_of(entry.session)
+            .ok_or(ReconcileError::NotFound)?;
         if tool.outcome.is_some() {
             return Ok(());
+        }
+        if !self.reconcile.contains(entry) {
+            return Err(ReconcileError::NotFound);
         }
         let op = tool.call.op;
         let cap = tool
@@ -124,10 +134,8 @@ impl ResumedSession {
             .as_ref()
             .and_then(|intent| intent.child_budget_usd)
             .unwrap_or(Money::ZERO);
-        self.session
-            .push(RecordBody::ToolOutcome(settle::unreadable(
-                op, child, cap, note,
-            )))?;
+        let outcome = settle::unreadable(op, entry.session, cap, note);
+        self.session.push(RecordBody::ToolOutcome(outcome))?;
         Ok(())
     }
 }
