@@ -12,6 +12,7 @@ mod fields;
 mod layout;
 mod reader;
 mod repair;
+mod replay;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
 mod segments;
@@ -31,6 +32,7 @@ pub use compaction::*;
 pub use effects::*;
 pub use layout::Layout;
 pub use reader::{OpenError, Opened, open};
+pub use replay::{Payloads, Replay};
 pub use request::*;
 pub use session::*;
 pub use tool::*;

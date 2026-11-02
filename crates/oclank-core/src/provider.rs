@@ -83,3 +83,21 @@ pub enum ContentBlock {
         payload: Value,
     },
 }
+
+/// Who a message is from.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageRole {
+    User,
+    Assistant,
+    Tool,
+}
+
+/// One message of a conversation.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: MessageRole,
+    pub content: Vec<ContentBlock>,
+}
