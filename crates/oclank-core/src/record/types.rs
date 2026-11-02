@@ -63,6 +63,12 @@ impl TryFrom<String> for ContentHash {
 }
 
 impl ContentHash {
+    /// The hash of `bytes`.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        Self(blake3::hash(bytes).to_hex().to_string())
+    }
+
     /// The hexadecimal text of the hash.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -190,6 +196,14 @@ impl PayloadKey {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl PayloadKey {
+    /// The key of a field of the record `seq`, such as `12-block-3`.
+    #[must_use]
+    pub fn of_field(seq: Seq, field: &str) -> Self {
+        Self(format!("{}-{field}", seq.0))
     }
 }
 

@@ -1,0 +1,442 @@
+//! The one writer of a session's records.
+//!
+//! Every record goes through [`Writer::append`], which redacts presentation
+//! text, refuses a credential in executable text, moves large fields to
+//! payload files, and returns once the record is as durable as its class
+//! requires. Any failure while writing damages the writer for good, because
+//! the tail may be torn: it appends nothing further, and the next opener
+//! repairs the file.
+
+use std::borrow::Cow;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use super::fields::{self, Slot};
+use super::{
+    ContentHash, Effects, Header, Layout, LockAttempt, LockGuard, MAX_INLINE_BYTES, MAX_LINE_BYTES,
+    ParentRef, PayloadKey, PayloadRef, Record, RecordBody, SCHEMA, SegmentClosed, Seq, SessionId,
+    StoreFile,
+};
+use crate::redact::Redactor;
+
+/// Why a record was not written.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    /// The writer failed earlier, or just now, and appends nothing further.
+    #[error("session record damaged: {0}")]
+    Damaged(String),
+    /// Executable text carried a credential; nothing was written.
+    #[error("a credential in executable text refused this record")]
+    CredentialInExecutable,
+    /// Another process holds the session.
+    #[error("session in use by {owner}")]
+    InUse {
+        /// What the holder recorded about itself.
+        owner: String,
+    },
+    /// The session could not be created.
+    #[error("creating the session: {0}")]
+    Create(#[source] io::Error),
+}
+
+/// What creating a session needs to know.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+#[derive(Clone, Debug)]
+pub struct NewSession {
+    pub id: SessionId,
+    pub repository: String,
+    pub worktree: String,
+    pub branch: Option<String>,
+    /// Set for a child session.
+    pub parent: Option<ParentRef>,
+}
+
+/// A record that was written.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Appended {
+    pub seq: Seq,
+    /// As written, so headless output is byte-identical; without its newline.
+    pub line: String,
+}
+
+/// The session's writer, owning the lock and the open segment.
+pub struct Writer {
+    effects: Arc<dyn Effects>,
+    redactor: Arc<Redactor>,
+    layout: Layout,
+    file: Box<dyn StoreFile>,
+    header: Header,
+    next_seq: Seq,
+    segment_bytes: u64,
+    unsynced: bool,
+    damage: Option<String>,
+    _lock: LockGuard,
+}
+
+fn io_damage(what: &str, error: &io::Error) -> String {
+    format!("{what}: {error}")
+}
+
+impl Writer {
+    /// Creates the session directory and its first segment.
+    ///
+    /// The first segment appears under its name only with a complete, synced
+    /// header, so a crash here leaves no session rather than a broken one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError::InUse`] when the lock is held and
+    /// [`WriteError::Create`] for a failed system call.
+    pub fn create(
+        effects: Arc<dyn Effects>,
+        redactor: Arc<Redactor>,
+        layout: Layout,
+        session: NewSession,
+    ) -> Result<Self, WriteError> {
+        let created_at = effects.now();
+        effects
+            .create_dir_all(&layout.payloads())
+            .map_err(WriteError::Create)?;
+        let lock = take_lock(effects.as_ref(), &layout, &created_at)?;
+        let header = Header {
+            schema: SCHEMA,
+            session: session.id,
+            segment: 1,
+            previous: None,
+            first_seq: Seq(1),
+            created_at: created_at.clone(),
+            oclank: crate::VERSION.to_owned(),
+            repository: session.repository,
+            worktree: session.worktree,
+            branch: session.branch,
+            parent: session.parent,
+            title: None,
+        };
+        let line = encode_line(&Record {
+            seq: header.first_seq,
+            at: created_at,
+            body: RecordBody::Header(header.clone()),
+            redacted: false,
+        })
+        .map_err(|error| WriteError::Create(error.into()))?;
+        publish_segment(effects.as_ref(), &layout, 1, &line).map_err(WriteError::Create)?;
+        if let Some(sessions) = layout.dir().parent() {
+            effects.sync_dir(sessions).map_err(WriteError::Create)?;
+        }
+        let file = effects
+            .open_append(&layout.segment(1))
+            .map_err(WriteError::Create)?;
+        Ok(Self {
+            effects,
+            redactor,
+            layout,
+            file,
+            header,
+            next_seq: Seq(2),
+            segment_bytes: line.len() as u64,
+            unsynced: false,
+            damage: None,
+            _lock: lock,
+        })
+    }
+
+    /// The position the next record will take, which keys its payloads.
+    #[must_use]
+    pub const fn next_seq(&self) -> Seq {
+        self.next_seq
+    }
+
+    /// What ended this writer, if anything did.
+    #[must_use]
+    pub fn damage(&self) -> Option<&str> {
+        self.damage.as_deref()
+    }
+
+    /// The size of the open segment, which the engine compares with its
+    /// rotation limit.
+    #[must_use]
+    pub const fn segment_bytes(&self) -> u64 {
+        self.segment_bytes
+    }
+
+    /// Appends a record, and syncs it when its class requires.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError::CredentialInExecutable`] with nothing written
+    /// and the writer intact, and [`WriteError::Damaged`] when it is damaged.
+    pub fn append(&mut self, mut body: RecordBody) -> Result<Appended, WriteError> {
+        self.check_usable()?;
+        let mut found = false;
+        fields::executable(&body, &mut |text| {
+            found = found || self.redactor.finds_credential(text);
+        });
+        if found {
+            return Err(WriteError::CredentialInExecutable);
+        }
+        let redacted = self.redact(&mut body);
+        let synced = body.syncs_immediately();
+        let seq = self.next_seq;
+        let line = self
+            .encode(seq, body, redacted)
+            .map_err(|reason| self.damaged(reason))?;
+        self.write_line(&line, synced)?;
+        self.next_seq = Seq(seq.0 + 1);
+        Ok(Appended {
+            seq,
+            line: line.trim_end_matches('\n').to_owned(),
+        })
+    }
+
+    /// Publishes bytes as a payload before the record referencing them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError::Damaged`] when the file cannot be published.
+    pub fn publish_payload(
+        &mut self,
+        key: PayloadKey,
+        bytes: &[u8],
+    ) -> Result<PayloadRef, WriteError> {
+        self.check_usable()?;
+        publish(self.effects.as_ref(), &self.layout, key, bytes)
+            .map_err(|error| self.damaged(io_damage("publishing a payload", &error)))
+    }
+
+    /// Makes every record written so far durable.
+    ///
+    /// The engine calls this at least once a second while records are
+    /// pending, which bounds the delay of the deferred class.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError::Damaged`] when the sync fails.
+    pub fn sync_pending(&mut self) -> Result<(), WriteError> {
+        self.check_usable()?;
+        if self.unsynced {
+            self.sync()?;
+        }
+        Ok(())
+    }
+
+    /// Closes the open segment and continues in a new one.
+    ///
+    /// The engine calls this only between operations. The closing record
+    /// carries the successor's header, so a crash at any step is completed
+    /// from evidence by the next opener.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError::Damaged`] when any step fails.
+    pub fn rotate(&mut self) -> Result<(), WriteError> {
+        self.check_usable()?;
+        let segment = self.header.segment + 1;
+        let first_seq = Seq(self.next_seq.0 + 1);
+        let mut header = self.header.clone();
+        header.schema = SCHEMA;
+        header.segment = segment;
+        header.previous = Some(Layout::segment_name(self.header.segment));
+        header.first_seq = first_seq;
+        let next_header = Record {
+            seq: first_seq,
+            at: self.effects.now(),
+            body: RecordBody::Header(header.clone()),
+            redacted: false,
+        };
+        let line = encode_line(&next_header)
+            .map_err(|error| self.damaged(format!("serializing: {error}")))?;
+        self.append(RecordBody::SegmentClosed(SegmentClosed {
+            next: Layout::segment_name(segment),
+            next_header: Box::new(next_header),
+        }))?;
+        let file = publish_segment(self.effects.as_ref(), &self.layout, segment, &line)
+            .and_then(|()| self.effects.open_append(&self.layout.segment(segment)))
+            .map_err(|error| self.damaged(io_damage("rotating", &error)))?;
+        self.file = file;
+        self.header = header;
+        self.next_seq = Seq(first_seq.0 + 1);
+        self.segment_bytes = line.len() as u64;
+        self.unsynced = false;
+        Ok(())
+    }
+
+    fn check_usable(&self) -> Result<(), WriteError> {
+        match &self.damage {
+            Some(reason) => Err(WriteError::Damaged(reason.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn damaged(&mut self, reason: String) -> WriteError {
+        self.damage = Some(reason.clone());
+        WriteError::Damaged(reason)
+    }
+
+    fn redact(&self, body: &mut RecordBody) -> bool {
+        let mut changed = false;
+        fields::presentation(body, &mut |text| {
+            if let Cow::Owned(clean) = self.redactor.redact(text) {
+                *text = clean;
+                changed = true;
+            }
+        });
+        changed
+    }
+
+    /// Serializes a record, spilling what the bounds require.
+    ///
+    /// A line that cannot be parsed back is handled like an oversized one:
+    /// JSON nested past the parser's depth limit would otherwise refuse the
+    /// whole session on the next open, and it reads fine from its own payload.
+    fn encode(&self, seq: Seq, mut body: RecordBody, redacted: bool) -> Result<String, String> {
+        self.spill_oversized(seq, &mut body)?;
+        let mut record = Record {
+            seq,
+            at: self.effects.now(),
+            body,
+            redacted,
+        };
+        loop {
+            let line = encode_line(&record).map_err(|e| format!("serializing: {e}"))?;
+            if line.len() <= MAX_LINE_BYTES && serde_json::from_str::<Record>(&line).is_ok() {
+                return Ok(line);
+            }
+            if !self.spill_largest(seq, &mut record.body)? {
+                return Err(format!("record {} cannot be written in bounds", seq.0));
+            }
+        }
+    }
+
+    fn spill_oversized(&self, seq: Seq, body: &mut RecordBody) -> Result<(), String> {
+        for mut slot in fields::spillable(body) {
+            let oversized = inline_len(&slot)?.is_some_and(|len| len > MAX_INLINE_BYTES);
+            if oversized || slot.value.reads_as_reference() {
+                self.spill(seq, &mut slot)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Spills the largest field still inline, and says whether there was one.
+    fn spill_largest(&self, seq: Seq, body: &mut RecordBody) -> Result<bool, String> {
+        let mut largest = None;
+        for slot in fields::spillable(body) {
+            let Some(len) = inline_len(&slot)? else {
+                continue;
+            };
+            if largest.as_ref().is_none_or(|(most, _)| len > *most) {
+                largest = Some((len, slot));
+            }
+        }
+        match largest {
+            Some((_, mut slot)) => self.spill(seq, &mut slot).map(|()| true),
+            None => Ok(false),
+        }
+    }
+
+    fn spill(&self, seq: Seq, slot: &mut Slot<'_>) -> Result<(), String> {
+        let key = PayloadKey::of_field(seq, &slot.field);
+        let reference = match field_bytes(slot)? {
+            Some(bytes) => publish(self.effects.as_ref(), &self.layout, key, &bytes)
+                .map_err(|error| io_damage("publishing a payload", &error))?,
+            None => return Ok(()),
+        };
+        slot.value.spill(reference);
+        Ok(())
+    }
+
+    fn write_line(&mut self, line: &str, synced: bool) -> Result<(), WriteError> {
+        let expected = self.segment_bytes + line.len() as u64;
+        let written = self
+            .file
+            .write_all(line.as_bytes())
+            .and_then(|()| self.file.size());
+        match written {
+            Ok(size) if size == expected => {}
+            Ok(size) => {
+                return Err(self.damaged(format!("segment is {size} bytes, expected {expected}")));
+            }
+            Err(error) => return Err(self.damaged(io_damage("appending a record", &error))),
+        }
+        self.segment_bytes = expected;
+        self.unsynced = true;
+        if synced { self.sync() } else { Ok(()) }
+    }
+
+    fn sync(&mut self) -> Result<(), WriteError> {
+        self.file
+            .sync_data()
+            .map_err(|error| self.damaged(io_damage("syncing a record", &error)))?;
+        self.unsynced = false;
+        Ok(())
+    }
+}
+
+fn field_bytes<'a>(slot: &'a Slot<'_>) -> Result<Option<Cow<'a, [u8]>>, String> {
+    slot.value
+        .inline_bytes()
+        .map_err(|error| format!("serializing a field: {error}"))
+}
+
+fn inline_len(slot: &Slot<'_>) -> Result<Option<usize>, String> {
+    Ok(field_bytes(slot)?.map(|bytes| bytes.len()))
+}
+
+fn encode_line(record: &Record) -> Result<String, serde_json::Error> {
+    let mut line = serde_json::to_string(record)?;
+    line.push('\n');
+    Ok(line)
+}
+
+fn take_lock(effects: &dyn Effects, layout: &Layout, at: &str) -> Result<LockGuard, WriteError> {
+    let owner = format!("pid {} since {at}", std::process::id());
+    match effects.try_lock(&layout.lock(), &owner) {
+        Ok(LockAttempt::Held(guard)) => Ok(guard),
+        Ok(LockAttempt::Busy { owner }) => Err(WriteError::InUse { owner }),
+        Err(error) => Err(WriteError::Create(error)),
+    }
+}
+
+/// Writes a complete segment header under a temporary name and renames it
+/// into place, so that a segment name always means a whole header.
+pub(super) fn publish_segment(
+    effects: &dyn Effects,
+    layout: &Layout,
+    segment: u32,
+    line: &str,
+) -> io::Result<()> {
+    let tmp = layout.segment_tmp(segment);
+    let mut file = effects.create(&tmp)?;
+    file.write_all(line.as_bytes())?;
+    file.sync_data()?;
+    drop(file);
+    effects.rename(&tmp, &layout.segment(segment))?;
+    effects.sync_dir(layout.dir())
+}
+
+fn publish(
+    effects: &dyn Effects,
+    layout: &Layout,
+    key: PayloadKey,
+    bytes: &[u8],
+) -> io::Result<PayloadRef> {
+    let path = layout.payload(&key);
+    write_durably(effects, &path, bytes)?;
+    effects.sync_dir(&layout.payloads())?;
+    Ok(PayloadRef {
+        payload: key,
+        bytes: bytes.len() as u64,
+        hash: ContentHash::of(bytes),
+    })
+}
+
+fn write_durably(effects: &dyn Effects, path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = effects.create(path)?;
+    file.write_all(bytes)?;
+    file.sync_data()
+}
+
+#[cfg(test)]
+mod tests;
