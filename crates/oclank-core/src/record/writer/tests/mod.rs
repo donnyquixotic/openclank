@@ -335,6 +335,21 @@ fn a_header_too_large_to_rotate_is_refused_before_it_is_published() {
 }
 
 #[test]
+fn a_relative_session_directory_is_created_and_survives_a_crash() {
+    let relative = Layout::new(PathBuf::from("data/sessions/s"));
+    let fs = SimFs::new();
+    let mut writer = Writer::create(
+        Arc::new(fs.clone()),
+        Arc::new(Redactor::new()),
+        relative.clone(),
+        new_session(),
+    )
+    .unwrap();
+    writer.append(input("hello")).unwrap();
+    assert!(fs.crash(0).snapshot().contains_key(&relative.segment(1)));
+}
+
+#[test]
 fn creation_refuses_a_header_that_came_up_short() {
     let fs = new_fs();
     fs.shorten_next_write(3);

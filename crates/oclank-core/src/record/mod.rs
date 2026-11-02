@@ -10,6 +10,8 @@ mod compaction;
 mod effects;
 mod fields;
 mod layout;
+mod reader;
+mod repair;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
@@ -27,6 +29,7 @@ mod writer;
 pub use compaction::*;
 pub use effects::*;
 pub use layout::Layout;
+pub use reader::{OpenError, Opened, open};
 pub use request::*;
 pub use session::*;
 pub use tool::*;

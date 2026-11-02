@@ -180,6 +180,81 @@ pub(super) fn spillable(body: &mut RecordBody) -> Vec<Slot<'_>> {
     }
 }
 
+const fn spilled<T>(field: &Spill<T>) -> Option<&PayloadRef> {
+    match field {
+        Spill::Spilled(reference) => Some(reference),
+        Spill::Inline(_) => None,
+    }
+}
+
+const fn block_reference(block: &StoredBlock) -> Option<&PayloadRef> {
+    match block {
+        StoredBlock::Text { text }
+        | StoredBlock::ReasoningSummary { text }
+        | StoredBlock::ToolResult { text, .. } => spilled(text),
+        StoredBlock::Image { payload, .. } => Some(payload),
+        StoredBlock::ToolUse { args, .. } => spilled(args),
+        StoredBlock::Opaque { payload, .. } => spilled(payload),
+    }
+}
+
+/// Every payload `body` references, which is what keeps a payload file from
+/// being collected as garbage.
+pub(super) fn payload_references(body: &RecordBody) -> Vec<&PayloadRef> {
+    match body {
+        RecordBody::UserInput(input) => {
+            let attachments =
+                input
+                    .attachments
+                    .iter()
+                    .filter_map(|attachment| match &attachment.body {
+                        AttachmentBody::Payload(reference) => Some(reference),
+                        AttachmentBody::Content(_) => None,
+                    });
+            attachments
+                .chain(input.images.iter().map(|image| &image.payload))
+                .collect()
+        }
+        RecordBody::ModelOutput(output) => {
+            output.content.iter().filter_map(block_reference).collect()
+        }
+        RecordBody::ToolIntent(intent) => spilled(&intent.args).into_iter().collect(),
+        RecordBody::ToolOutcome(outcome) => {
+            let findings = outcome.envelope.as_ref();
+            spilled(&outcome.result)
+                .into_iter()
+                .chain(findings.and_then(|envelope| spilled(&envelope.findings)))
+                .collect()
+        }
+        RecordBody::Compaction(compaction) => spilled(&compaction.summary).into_iter().collect(),
+        RecordBody::Header(_)
+        | RecordBody::SegmentClosed(_)
+        | RecordBody::Repair(_)
+        | RecordBody::Resumed(_)
+        | RecordBody::Shutdown(_)
+        | RecordBody::Error(_)
+        | RecordBody::Title(_)
+        | RecordBody::Policy(_)
+        | RecordBody::Bindings(_)
+        | RecordBody::TurnStarted(_)
+        | RecordBody::TurnFinished(_)
+        | RecordBody::Command(_)
+        | RecordBody::RequestReserved(_)
+        | RecordBody::RequestOutcome(_)
+        | RecordBody::ToolCall(_)
+        | RecordBody::PermissionDecided(_)
+        | RecordBody::ApprovalRequested(_)
+        | RecordBody::ApprovalAnswered(_)
+        | RecordBody::ProcessStarted(_)
+        | RecordBody::Reconciled(_)
+        | RecordBody::Checkpoint(_)
+        | RecordBody::UndoIntent(_)
+        | RecordBody::UndoOutcome(_)
+        | RecordBody::CompactionStarted(_)
+        | RecordBody::CompactionFailed(_) => Vec::new(),
+    }
+}
+
 fn each_inline(text: &mut Spill<String>, visit: &mut dyn FnMut(&mut String)) {
     if let Spill::Inline(text) = text {
         visit(text);
