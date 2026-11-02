@@ -9,7 +9,8 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use super::reader::OpenError;
+use super::reader::{OpenError, sync_segment};
+use super::segments::Segment;
 use super::writer::{encode_line, write_durably};
 use super::{Effects, Layout, Record, RecordBody, Repair, Seq};
 use crate::redact::Redactor;
@@ -18,12 +19,21 @@ use crate::redact::Redactor;
 const DROPPED_PREFIX_CHARS: usize = 200;
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Marker {
+pub(super) struct Marker {
     segment: u32,
-    offset: u64,
+    pub(super) offset: u64,
     dropped_bytes: u64,
     dropped_prefix: String,
-    expected_seq: Seq,
+    pub(super) expected_seq: Seq,
+}
+
+/// What a marker left by a crash asks of the session.
+pub(super) enum PendingRepair {
+    None,
+    /// The `repair` record is in the file; only the marker remains.
+    Finished(Marker),
+    /// The file still has to be cut at the marker's offset.
+    Unfinished(Marker),
 }
 
 impl Marker {
@@ -39,7 +49,11 @@ impl Marker {
 
     /// Cuts the file and records the cut; every step before the `repair`
     /// record is synced is safe to repeat.
-    fn apply(&self, effects: &dyn Effects, layout: &Layout) -> Result<Repaired, OpenError> {
+    pub(super) fn apply(
+        &self,
+        effects: &dyn Effects,
+        layout: &Layout,
+    ) -> Result<Repaired, OpenError> {
         let record = Record {
             seq: self.expected_seq,
             at: effects.now(),
@@ -87,46 +101,58 @@ fn is_missing(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
 }
 
-/// Finishes a repair a crash interrupted, and says whether there was one.
-pub(super) fn replay_marker(effects: &dyn Effects, layout: &Layout) -> Result<bool, OpenError> {
-    if let Err(error) = effects.remove(&layout.repair_marker_tmp())
-        && !is_missing(&error)
-    {
-        return Err(error.into());
-    }
+/// Reads what a marker asks for, changing nothing, because the session it
+/// belongs to has not been validated yet.
+pub(super) fn inspect_marker(
+    effects: &dyn Effects,
+    layout: &Layout,
+    last: Option<&Segment>,
+) -> Result<PendingRepair, OpenError> {
     let bytes = match effects.read(&layout.repair_marker()) {
         Ok(bytes) => bytes,
-        Err(error) if is_missing(&error) => return Ok(false),
+        Err(error) if is_missing(&error) => return Ok(PendingRepair::None),
         Err(error) => return Err(error.into()),
     };
     let marker: Marker =
         serde_json::from_slice(&bytes).map_err(|error| corrupt(error.to_string()))?;
-    let segment = effects
-        .read(&layout.segment(marker.segment))
-        .map_err(|error| {
-            if is_missing(&error) {
-                corrupt("the segment it names does not exist")
-            } else {
-                error.into()
-            }
-        })?;
+    let segment = last
+        .filter(|segment| segment.number == marker.segment)
+        .ok_or_else(|| corrupt("the segment it names is not the last one"))?;
     let tail = usize::try_from(marker.offset)
         .ok()
-        .and_then(|offset| segment.get(offset..))
+        .and_then(|offset| segment.bytes.get(offset..))
         .ok_or_else(|| corrupt("its offset is beyond the end of the segment"))?;
     match tail.strip_suffix(b"\n") {
         Some(line) if serde_json::from_slice(line).is_ok_and(|r| marker.matches(&r)) => {
-            effects.remove(&layout.repair_marker())?;
-            effects.sync_dir(layout.dir())?;
+            Ok(PendingRepair::Finished(marker))
         }
         // A marker only ever precedes a torn tail or a torn `repair`, and
         // cutting a complete line would destroy a record.
-        _ if tail.contains(&b'\n') => return Err(corrupt("a complete line follows its offset")),
-        _ => {
-            marker.apply(effects, layout)?;
-        }
+        _ if tail.contains(&b'\n') => Err(corrupt("a complete line follows its offset")),
+        _ => Ok(PendingRepair::Unfinished(marker)),
     }
-    Ok(true)
+}
+
+/// Deletes the marker of a repair whose record is already in the file. The
+/// record may be there only in the page cache, and the marker is the only
+/// evidence of the repair until the record is durable.
+pub(super) fn finish_marker(
+    effects: &dyn Effects,
+    layout: &Layout,
+    marker: &Marker,
+) -> Result<(), OpenError> {
+    sync_segment(effects, layout, marker.segment)?;
+    effects.remove(&layout.repair_marker())?;
+    effects.sync_dir(layout.dir())?;
+    Ok(())
+}
+
+/// Deletes a marker that was never published.
+pub(super) fn remove_marker_tmp(effects: &dyn Effects, layout: &Layout) -> Result<(), OpenError> {
+    match effects.remove(&layout.repair_marker_tmp()) {
+        Err(error) if !is_missing(&error) => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 /// Removes the torn tail of `segment` from `offset` on.

@@ -14,6 +14,7 @@ mod reader;
 mod repair;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
+mod segments;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod session;
 #[cfg(test)]

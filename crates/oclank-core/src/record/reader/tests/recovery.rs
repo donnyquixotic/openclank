@@ -2,13 +2,13 @@
 
 use super::*;
 
-fn final_line_len(fs: &SimFs, segment: u32) -> usize {
+pub(super) fn final_line_len(fs: &SimFs, segment: u32) -> usize {
     let bytes = file(fs, segment);
     let text = String::from_utf8(bytes).unwrap();
     text.lines().last().unwrap().len() + 1
 }
 
-fn torn_session(cut: usize) -> SimFs {
+pub(super) fn torn_session(cut: usize) -> SimFs {
     let fs = session(2);
     let mut bytes = file(&fs, 1);
     bytes.truncate(bytes.len() - cut);
@@ -30,53 +30,6 @@ fn at_every_stop(arrange: impl Fn() -> SimFs, step: impl Fn(&SimFs), check: impl
             return;
         }
     }
-}
-
-/// A closing record whose successor never appeared.
-fn interrupted_rotation() -> SimFs {
-    let fs = rotated_session();
-    let text = String::from_utf8(file(&fs, 1)).unwrap();
-    fs.remove_for_test(&layout().segment(2));
-    fs.put(&layout().segment(1), text.as_bytes());
-    fs
-}
-
-/// Fails each step of an open in turn, retries without a crash, appends, and
-/// checks that a crash keeps what the retry reported as durable.
-fn at_every_failure(arrange: impl Fn() -> SimFs) {
-    for at in 0.. {
-        let fs = arrange();
-        fs.plan(at, Fault::Fail);
-        let first = try_open(&fs);
-        if fs.steps() <= at {
-            return;
-        }
-        if let Ok(mut opened) = first.or_else(|_| try_open(&fs)) {
-            let appended = opened.writer.append(input("after")).unwrap();
-            drop(opened);
-            let crashed = fs.crash(0);
-            let records = reopen(&crashed).records;
-            assert!(
-                records.iter().any(|record| record.seq == appended.seq),
-                "step {at} failed, and a synced record was lost"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_retry_after_any_failed_step_of_an_open_leaves_records_durable() {
-    at_every_failure(|| session(2));
-    at_every_failure(|| torn_session(5));
-    at_every_failure(interrupted_rotation);
-}
-
-#[test]
-fn a_session_directory_that_cannot_be_synced_refuses_an_interrupted_rotation() {
-    let fs = interrupted_rotation();
-    fs.fail_syncs_of(layout().dir(), std::io::ErrorKind::Other);
-    assert!(try_open(&fs).is_err());
-    assert!(try_open(&fs).is_err(), "existing proves nothing on a retry");
 }
 
 #[test]
