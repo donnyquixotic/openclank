@@ -105,3 +105,15 @@ fn a_long_rejected_display_is_cut_and_one_carrying_a_credential_is_the_marker() 
     assert!(long.starts_with(displays[0]));
     assert_eq!(displays[1], "[withheld: it carried a credential]");
 }
+
+#[test]
+fn a_json_round_trip_keeps_a_literal_escape_so_the_screening_decoding_is_the_engines_own() {
+    let literal = "\\u0068unter2-hunter2";
+    let serialized = serde_json::to_string(literal).unwrap();
+    assert_eq!(serialized, "\"\\\\u0068unter2-hunter2\"");
+    assert_eq!(
+        serde_json::from_str::<String>(&serialized).unwrap(),
+        literal
+    );
+    assert!(screen::hides_credential(&knowing(), literal));
+}
