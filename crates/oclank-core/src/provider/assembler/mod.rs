@@ -6,6 +6,7 @@
 //! alone. It never retries or reserves; that is the engine's.
 
 mod calls;
+mod screen;
 
 use super::stream::{Completion, StopReason, StreamEvent};
 use super::usage::UsageSeen;
@@ -50,6 +51,8 @@ pub enum Outcome {
     Failed {
         partial: Option<Completion>,
         error: ProviderError,
+        /// As for `Done`: the turn ends whatever else failed.
+        opaque_refused: bool,
     },
 }
 
@@ -121,7 +124,10 @@ impl<'r> Assembler<'r> {
                 self.after_done = Some(InvalidReason::DataAfterDone);
                 Vec::new()
             }
-            (Err(error), _) => self.fail(error),
+            (Err(error), _) => {
+                let error = screen::screened_error(self.redactor, error, self.usage);
+                self.fail(error)
+            }
             (Ok(event), _) => self.event(event),
         }
     }
@@ -160,8 +166,13 @@ impl<'r> Assembler<'r> {
                 }
             }
             Phase::Failed(error) => {
+                let opaque_refused = self.opaque_refused;
                 let partial = (!self.parts.is_empty()).then(|| self.into_completion(true));
-                Outcome::Failed { partial, error }
+                Outcome::Failed {
+                    partial,
+                    error,
+                    opaque_refused,
+                }
             }
             // `end` leaves only those two.
             Phase::Idle | Phase::Streaming | Phase::Stopped | Phase::Finalizing => {
@@ -171,6 +182,7 @@ impl<'r> Assembler<'r> {
                         reason: InvalidReason::EofBeforeDone,
                         usage: self.usage,
                     },
+                    opaque_refused: self.opaque_refused,
                 }
             }
         }
@@ -305,14 +317,17 @@ impl<'r> Assembler<'r> {
         if !matches!(block, ContentBlock::Opaque { .. }) {
             return self.invalid(InvalidReason::Protocol);
         }
-        let Ok(serialized) = serde_json::to_string(&block) else {
-            return self.invalid(InvalidReason::Protocol);
-        };
-        if serialized.len() > MAX_OPAQUE_BYTES {
+        let Some(serialized) = screen::serialized_within(&block, MAX_OPAQUE_BYTES) else {
             return self.invalid(InvalidReason::Oversized);
-        }
+        };
         let shown = self.close_run();
-        if self.redactor.finds_credential(&serialized) {
+        let hidden = match &block {
+            ContentBlock::Opaque { payload, .. } => {
+                screen::carries_credential(self.redactor, payload)
+            }
+            _ => false,
+        };
+        if hidden || self.redactor.finds_credential(&serialized) {
             self.opaque_refused = true;
         } else {
             self.parts.push(Part::Block(block));

@@ -1,0 +1,187 @@
+//! What screening must catch: identities hidden by their replacement,
+//! credentials behind escapes, adapter errors, and an opaque refusal that a
+//! later failure must not lose.
+
+use super::*;
+
+const SECRET: &str = "hunter2-hunter2";
+
+fn knowing(value: &str) -> Redactor {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value(value).unwrap();
+    redactor
+}
+
+fn named(index: u32, id: &str, name: &str) -> StreamEvent {
+    StreamEvent::ToolCallStart {
+        index,
+        id: id.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+#[test]
+fn a_screened_call_sharing_an_id_still_rejects_the_other_in_either_order() {
+    let redactor = Redactor::new();
+    let long = "n".repeat(300);
+    let orders = [
+        [named(0, "a", "shell"), named(1, "a", &long)],
+        [named(0, "a", &long), named(1, "a", "shell")],
+    ];
+    for order in orders {
+        let [first, second] = order;
+        let mut events = vec![
+            started(),
+            first,
+            args(0, "{}"),
+            end(0),
+            second,
+            args(1, "{}"),
+            end(1),
+        ];
+        events.extend(tail(StopReason::ToolUse));
+        let completion = done(run(&redactor, events).1);
+        let found: Vec<Disposition> = calls(&completion).into_iter().map(|c| c.1).collect();
+        assert_eq!(
+            found
+                .iter()
+                .filter(|d| **d == Disposition::Executable)
+                .count(),
+            0,
+            "{found:?}"
+        );
+        assert!(found.contains(&Disposition::NotExecutable(RejectReason::Duplicate)));
+    }
+}
+
+#[test]
+fn a_credential_behind_a_json_escape_is_found_in_arguments_and_kept_from_displays() {
+    let redactor = knowing(SECRET);
+    let escaped = "\\u0068unter2-hunter2";
+    let mut events = vec![
+        started(),
+        call(0, "a"),
+        args(0, &format!("{{\"x\":\"{escaped}\"}}")),
+        end(0),
+        call(1, "b"),
+        args(1, &format!("{{\"x\":\"{escaped}\"")),
+        end(1),
+    ];
+    events.extend(tail(StopReason::ToolUse));
+    let completion = done(run(&redactor, events).1);
+    let found: Vec<Disposition> = calls(&completion).into_iter().map(|c| c.1).collect();
+    assert_eq!(
+        found,
+        [
+            Disposition::NotExecutable(RejectReason::Credential),
+            Disposition::NotExecutable(RejectReason::Credential),
+        ]
+    );
+    let line = serde_json::to_string(&completion.content).unwrap();
+    assert!(!line.contains("unter2-hunter2"), "{line}");
+}
+
+#[test]
+fn an_opaque_credential_hidden_by_serialization_is_found() {
+    let secret = "quote\"d-secret-value";
+    let redactor = knowing(secret);
+    let mut events = vec![
+        started(),
+        StreamEvent::Opaque(ContentBlock::Opaque {
+            protocol: Protocol::AnthropicMessages,
+            payload: json!({"signature": secret}),
+        }),
+    ];
+    events.extend(tail(StopReason::End));
+    let Outcome::Done {
+        completion,
+        opaque_refused,
+        ..
+    } = run(&redactor, events).1
+    else {
+        panic!("done");
+    };
+    assert!(opaque_refused);
+    assert_eq!(completion.content, []);
+}
+
+#[test]
+fn an_opaque_refusal_survives_a_later_failure() {
+    let redactor = knowing(SECRET);
+    let mut assembler = Assembler::new(&redactor);
+    drop(assembler.push(Ok(started())));
+    drop(assembler.push(Ok(StreamEvent::Opaque(ContentBlock::Opaque {
+        protocol: Protocol::AnthropicMessages,
+        payload: json!({"signature": SECRET}),
+    }))));
+    drop(assembler.push(Err(ProviderError::Transport {
+        reason: "reset".to_owned(),
+        usage: UsageSeen::default(),
+    })));
+    let Outcome::Failed {
+        partial,
+        opaque_refused,
+        ..
+    } = assembler.finish()
+    else {
+        panic!("failed");
+    };
+    assert!(opaque_refused, "the turn still ends for it");
+    assert!(partial.is_none());
+}
+
+#[test]
+fn an_adapter_error_takes_the_assemblers_usage_and_loses_its_secrets() {
+    let redactor = knowing(SECRET);
+    let claimed = UsageSeen {
+        final_usage: Some(usage(99, 99)),
+        progress: None,
+    };
+    let mut assembler = Assembler::new(&redactor);
+    drop(assembler.push(Ok(started())));
+    drop(assembler.push(Err(ProviderError::Transport {
+        reason: format!("reset by {SECRET}"),
+        usage: claimed,
+    })));
+    let (_, error) = failed(assembler.finish());
+    assert!(
+        !error.usage().settled().reported,
+        "no final usage was accepted"
+    );
+    let shown = format!("{error} {error:?}");
+    assert!(!shown.contains(SECRET), "{shown}");
+
+    let mut assembler = Assembler::new(&redactor);
+    let mut events = vec![started(), text("t")];
+    events.extend(tail(StopReason::End).into_iter().take(2));
+    for event in events {
+        drop(assembler.push(Ok(event)));
+    }
+    drop(assembler.push(Err(ProviderError::Status {
+        code: 500,
+        retry_after: None,
+        body_excerpt: SECRET.to_owned(),
+        usage: UsageSeen::default(),
+    })));
+    let (_, error) = failed(assembler.finish());
+    assert_eq!(
+        error.usage().settled().input,
+        10,
+        "the accepted final usage counts"
+    );
+    assert!(!format!("{error:?}").contains(SECRET));
+}
+
+#[test]
+fn a_capped_serialization_stops_at_its_cap() {
+    let block = ContentBlock::Opaque {
+        protocol: Protocol::AnthropicMessages,
+        payload: json!("p".repeat(1000)),
+    };
+    let full = serde_json::to_string(&block).unwrap();
+    assert_eq!(
+        screen::serialized_within(&block, full.len()),
+        Some(full.clone())
+    );
+    assert_eq!(screen::serialized_within(&block, full.len() - 1), None);
+}

@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{ContentBlock, Disposition, InvalidReason, RejectReason};
+use serde_json::Value;
+
 use super::bounded;
+use super::screen::{carries_credential, decoded};
 use crate::record::JsonObject;
 use crate::redact::Redactor;
 
@@ -23,6 +26,9 @@ const MAX_DISPLAY_BYTES: usize = 4 * 1024;
 /// One occurrence of a call.
 struct Call {
     index: u32,
+    /// The id as the provider sent it, compared for duplicates and never
+    /// kept past the stream.
+    raw_id: String,
     id: String,
     name: String,
     /// What arrived, raw; parsed at the call's end.
@@ -70,9 +76,12 @@ impl Calls {
         } else {
             None
         };
+        let duplicate =
+            self.newest.contains_key(&index) || self.started.iter().any(|other| other.raw_id == id);
         let mut call = match screened {
             Some(reason) => Call {
                 index,
+                raw_id: id,
                 id: format!("rejected-{index}"),
                 name: "rejected".to_owned(),
                 args: String::new(),
@@ -81,6 +90,7 @@ impl Calls {
             },
             None => Call {
                 index,
+                raw_id: id.clone(),
                 id,
                 name,
                 args: String::new(),
@@ -88,11 +98,9 @@ impl Calls {
                 disposition: Disposition::Executable,
             },
         };
-        let duplicate = self.newest.contains_key(&index)
-            || self.started.iter().any(|other| other.id == call.id);
         if duplicate {
             for other in &mut self.started {
-                if other.index == index || other.id == call.id {
+                if other.index == index || other.raw_id == call.raw_id {
                     other.reject(RejectReason::Duplicate);
                 }
             }
@@ -120,12 +128,20 @@ impl Calls {
     pub(super) fn end(&mut self, index: u32, redactor: &Redactor) -> Result<(), InvalidReason> {
         let call = self.newest_open(index)?;
         if call.disposition == Disposition::Executable {
-            if redactor.finds_credential(&call.args) {
-                call.reject(RejectReason::Credential);
-            } else {
-                match serde_json::from_str::<JsonObject>(&call.args) {
-                    Ok(args) => call.parsed = Some(args),
-                    Err(_) => call.reject(RejectReason::Unparsed),
+            match serde_json::from_str::<JsonObject>(&call.args) {
+                Err(_) if redactor.finds_credential(&decoded(&call.args)) => {
+                    call.reject(RejectReason::Credential);
+                }
+                Err(_) => call.reject(RejectReason::Unparsed),
+                Ok(args) => {
+                    let object = Value::Object(args);
+                    if redactor.finds_credential(&call.args)
+                        || carries_credential(redactor, &object)
+                    {
+                        call.reject(RejectReason::Credential);
+                    } else if let Value::Object(args) = object {
+                        call.parsed = Some(args);
+                    }
                 }
             }
         }
@@ -166,7 +182,10 @@ impl Calls {
                             }
                             rejected @ Disposition::NotExecutable(_) => rejected,
                         };
-                        let shown = redactor.redact(&call.args);
+                        // Decoded first, so an escape cannot carry a
+                        // credential past the redactor.
+                        let arrived = decoded(&call.args);
+                        let shown = redactor.redact(&arrived);
                         let display = bounded(&shown, MAX_DISPLAY_BYTES).to_owned();
                         (disposition, JsonObject::new(), Some(display))
                     }

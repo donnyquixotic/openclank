@@ -5,6 +5,7 @@ use crate::provider::{Disposition, PendingUsage, Protocol, RejectReason};
 use crate::record::JsonObject;
 
 mod limits;
+mod screening;
 
 const KEY: &str = concat!("-----BEGIN ", "PRIVATE KEY-----\nabc");
 
@@ -79,7 +80,7 @@ fn done(outcome: Outcome) -> Completion {
 
 fn failed(outcome: Outcome) -> (Option<Completion>, ProviderError) {
     match outcome {
-        Outcome::Failed { partial, error } => (partial, error),
+        Outcome::Failed { partial, error, .. } => (partial, error),
         Outcome::Done { completion, .. } => panic!("done: {completion:?}"),
     }
 }
@@ -347,13 +348,12 @@ fn out_of_order_events_fail_and_keep_what_was_accepted() {
 }
 
 #[test]
-fn only_a_final_usage_after_the_stop_settles() {
+fn a_stop_then_done_without_final_usage_leaves_usage_unreported() {
     let redactor = Redactor::new();
     let progress = StreamEvent::Usage {
         usage: usage(10, 2),
         is_final: false,
     };
-    // Stop, then Done without final usage: usage unreported.
     let no_final = [
         started(),
         text("t"),
@@ -365,7 +365,11 @@ fn only_a_final_usage_after_the_stop_settles() {
     assert_eq!(invalid(&error), InvalidReason::Protocol);
     assert!(!error.usage().settled().reported);
     assert!(!partial.unwrap().usage.reported, "progress settles nothing");
-    // A repeated final usage: the first one counts as final.
+}
+
+#[test]
+fn a_repeated_final_usage_fails_and_the_first_counts() {
+    let redactor = Redactor::new();
     let mut events = vec![started(), text("t")];
     events.extend(tail(StopReason::End).into_iter().take(2));
     events.push(StreamEvent::Usage {
@@ -375,7 +379,11 @@ fn only_a_final_usage_after_the_stop_settles() {
     let (_, error) = failed(run(&redactor, events).1);
     assert_eq!(invalid(&error), InvalidReason::Protocol);
     assert_eq!(error.usage().settled().input, 10);
-    // A final usage before the stop is out of order.
+}
+
+#[test]
+fn a_final_usage_before_the_stop_is_out_of_order() {
+    let redactor = Redactor::new();
     let early = StreamEvent::Usage {
         usage: usage(1, 1),
         is_final: true,
