@@ -2,6 +2,7 @@
 //! that cannot be read.
 
 use super::super::reconcile::{DONE, SEEN, action_for};
+use super::super::stop::Supervisor;
 use super::super::sweeps::settlements;
 use super::*;
 
@@ -305,6 +306,97 @@ fn a_failed_write_then_a_crash_in_the_retry_of_a_child_settlement_settles_once()
             if !fs.is_stopped() {
                 break;
             }
+        }
+    }
+}
+
+#[test]
+fn headless_reconciliation_reaches_the_entries_of_a_child_and_an_unreadable_child() {
+    for (verdict, note) in [
+        (Verdict::Done, "--reconcile done"),
+        (Verdict::Failed, "--reconcile failed"),
+    ] {
+        let (fs, op) = child_with_entries(true);
+        let mut resumed = resume_fs(&fs);
+        resumed.reconcile_all(verdict).unwrap();
+        assert_eq!(resumed.reconcile, []);
+        assert_eq!(
+            resumed.replay.operations.tools[&op].state(),
+            ToolState::Settled
+        );
+        drop(resumed);
+        let in_child: Vec<(Option<Verdict>, String)> = child_records_of(&fs)
+            .into_iter()
+            .filter_map(|record| match record.body {
+                RecordBody::Reconciled(r) => Some((r.verdict, r.note)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            in_child,
+            [(None, note.to_owned()), (Some(verdict), note.to_owned())],
+            "the acknowledgement, then the verdict, both in the child"
+        );
+    }
+
+    let (root, op) = delegating();
+    let fs = root.crash();
+    let mut resumed = resume_fs(&fs);
+    resumed.reconcile_all(Verdict::Done).unwrap();
+    let outcome = resumed.replay.operations.tools[&op]
+        .outcome
+        .clone()
+        .unwrap();
+    assert_eq!(
+        outcome.result,
+        Spill::Inline(
+            "The child's records could not be read; the user acknowledged it: --reconcile done"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn the_running_supervisor_of_a_child_is_probed_through_the_child() {
+    let (root, op) = delegating();
+    let mut child = root.child(op);
+    let request = child.reserve(Purpose::Turn, "0.1");
+    child.settle_request(request, 1, "0.01");
+    let output = child.tool_uses(request, &["r"]);
+    let call = child.call(output, 0, "r", "shell");
+    child.decide(call, Decision::Allow, None);
+    child.intent(call, "shell", unsandboxed());
+    child.process(call);
+    let fs = crash_both(root, child);
+    let resumed = resume_fs(&fs);
+    let [entry] = resumed.reconcile.clone().try_into().unwrap();
+    assert_eq!(entry.session, child_id());
+    let found = resumed.probe(&entry, &Supervisor::default());
+    assert!(matches!(found, Some(Probe::Running(_))));
+}
+
+#[test]
+fn a_headless_run_over_a_child_cut_part_way_is_finished_by_the_next() {
+    for at in 0.. {
+        let (fs, op) = child_with_entries(true);
+        let mut resumed = resume_fs(&fs);
+        fs.plan(at, Fault::Stop);
+        let finished = resumed.reconcile_all(Verdict::Done).is_ok();
+        drop(resumed);
+        let fs = fs.crash(0);
+        assert_child_durable_first(&fs, op);
+        let mut again = resume_fs(&fs);
+        again.reconcile_all(Verdict::Done).unwrap();
+        again.sync_pending().unwrap();
+        drop(again);
+        assert_eq!(resume_fs(&fs).reconcile, [], "cut at {at}");
+        assert_eq!(delegate_outcomes(&fs, op).len(), 1);
+        for records in [records_of(&fs), child_records_of(&fs)] {
+            let counts = settlements(&records);
+            assert!(counts.values().all(|n| *n == 1), "cut at {at}: {counts:?}");
+        }
+        if finished {
+            return;
         }
     }
 }

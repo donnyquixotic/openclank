@@ -40,8 +40,8 @@ pub use replay::{
 pub use request::*;
 pub use resume::{
     Action, BoundSupervisor, GrantClosure, Grants, Inspector, MAX_NOTE_BYTES, PendingGrant, Probe,
-    ProcessHandle, Processes, ReconcileError, ResumeError, ResumedSession, Stored, Unbound, probe,
-    resume,
+    ProcessHandle, Processes, ReconcileError, ResumeError, ResumedSession, STOP_WAIT, Stored,
+    Unbound, probe, resume,
 };
 pub use session::*;
 pub use tool::*;

@@ -6,7 +6,7 @@ use super::*;
 /// A session a crash left with one entry of each root kind: an unsandboxed
 /// command with no outcome, one whose outcome left ownership unknown, and
 /// an undo cut part way.
-fn three_entries() -> SimFs {
+pub(super) fn three_entries() -> SimFs {
     let mut b = Builder::new(PermissionMode::Ask);
     b.turn(1);
     let request = b.reserve(Purpose::Turn, "0.1");
@@ -23,7 +23,7 @@ fn three_entries() -> SimFs {
     b.crash()
 }
 
-fn kind(resumed: &ResumedSession, kind: ReconcileKind) -> ReconcileEntry {
+pub(super) fn kind(resumed: &ResumedSession, kind: ReconcileKind) -> ReconcileEntry {
     resumed
         .reconcile
         .iter()
@@ -32,7 +32,7 @@ fn kind(resumed: &ResumedSession, kind: ReconcileKind) -> ReconcileEntry {
         .expect("the entry is listed")
 }
 
-fn reconciled_of(fs: &SimFs) -> Vec<Reconciled> {
+pub(super) fn reconciled_of(fs: &SimFs) -> Vec<Reconciled> {
     records_of(fs)
         .into_iter()
         .filter_map(|record| match record.body {
@@ -107,7 +107,7 @@ fn a_stop_observation_and_an_empty_note_compose_the_result() {
         ),
         (
             StopObserved::Running,
-            " The supervisor was asked to stop at resume and was still running ten seconds later.",
+            " The supervisor was asked to stop at resume, and its exit was not confirmed, so it may still be running.",
         ),
         (
             StopObserved::NotSignalled,
@@ -395,10 +395,7 @@ fn a_redacted_note_composes_the_same_result_whether_or_not_a_crash_cut_the_actio
         panic!("a short result stays inline");
     };
     assert!(!result.contains("abc"), "{result}");
-    assert!(
-        result.ends_with("still running ten seconds later."),
-        "{result}"
-    );
+    assert!(result.ends_with("so it may still be running."), "{result}");
 }
 
 #[test]

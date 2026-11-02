@@ -341,7 +341,7 @@ fn settled_text(reconciled: &Reconciled) -> String {
         None => "",
         Some(StopObserved::Exited) => " The supervisor was asked to stop at resume and exited.",
         Some(StopObserved::Running) => {
-            " The supervisor was asked to stop at resume and was still running ten seconds later."
+            " The supervisor was asked to stop at resume, and its exit was not confirmed, so it may still be running."
         }
         Some(StopObserved::NotSignalled) => {
             " No stop signal was sent, so whether the supervisor exited was not confirmed."

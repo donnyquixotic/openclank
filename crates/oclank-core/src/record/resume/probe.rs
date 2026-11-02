@@ -9,8 +9,14 @@
 //! signalled.
 
 use std::io;
+use std::time::Duration;
 
-use crate::record::ProcessIdentity;
+use crate::record::{ProcessIdentity, StopObserved};
+
+/// How long a stop waits for the supervisor to exit: longer than the
+/// supervisor's own five seconds to `SIGKILL` plus its two-second reap
+/// budget.
+pub const STOP_WAIT: Duration = Duration::from_secs(10);
 
 /// Processes as the operating system shows them, through handles that stay
 /// bound to one process even after its pid is reused.
@@ -38,12 +44,22 @@ pub trait ProcessHandle {
     fn identity(&self) -> io::Result<ProcessIdentity>;
 
     /// Asks the process the handle refers to, and nothing else, to stop.
+    /// On Linux this sends `SIGTERM` through the `pidfd`, which the
+    /// supervisor handles as a cancel.
     ///
     /// # Errors
     ///
     /// Returns [`io::ErrorKind::NotFound`] when that process has exited, in
     /// which case nothing was signalled, and any other failure to signal.
     fn stop(&self) -> io::Result<()>;
+
+    /// Waits at most `timeout` for the process the handle refers to to exit,
+    /// and says whether it did.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to wait.
+    fn wait_exit(&self, timeout: Duration) -> io::Result<bool>;
 }
 
 /// What the probe found for a recorded supervisor.
@@ -81,16 +97,22 @@ impl std::fmt::Debug for BoundSupervisor {
 }
 
 impl BoundSupervisor {
-    /// Asks the supervisor to stop, through the handle that was verified.
-    /// The supervisor kills and reaps its group.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`io::ErrorKind::NotFound`] when the supervisor exited after
-    /// the probe, in which case nothing was signalled, and any other failure
-    /// to signal.
-    pub fn stop(self) -> io::Result<()> {
-        self.handle.stop()
+    /// Asks the supervisor to stop through the handle that was verified,
+    /// then waits up to [`STOP_WAIT`] for it to exit, and returns what was
+    /// seen. The supervisor kills its group and runs its containment before
+    /// it exits, but a resumed engine cannot read its report, so an exit
+    /// never makes ownership known; the user's verdict resolves it.
+    #[must_use]
+    pub fn stop(self) -> StopObserved {
+        if self.handle.stop().is_err() {
+            return StopObserved::NotSignalled;
+        }
+        match self.handle.wait_exit(STOP_WAIT) {
+            Ok(true) => StopObserved::Exited,
+            // An exit not confirmed, a failed wait included, is reported as
+            // running, so the user is told the command tree may be alive.
+            Ok(false) | Err(_) => StopObserved::Running,
+        }
     }
 }
 
