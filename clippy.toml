@@ -3,11 +3,11 @@
 too-many-lines-threshold = 100
 cognitive-complexity-threshold = 20
 
-# Tests may unwrap, expect, panic and print; production code may not.
+# Tests may unwrap, expect and panic; production code may not. Printing is
+# denied everywhere: assertions carry their own messages.
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
-allow-print-in-tests = true
 
 # Product and provider names that documentation may use without backticks.
 doc-valid-idents = ["OpenClank", "OpenRouter", "OpenAI", ".."]
