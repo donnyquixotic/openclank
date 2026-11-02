@@ -262,8 +262,8 @@ fn a_child_with_an_uncertain_effect_blocks_the_parent_through_its_list() {
             }]
         );
         assert_eq!(resumed.replay.ledger.uncertain, money("1"), "the cap");
-        let entries = resumed.reconcile;
-        drop(resumed.writer);
+        let entries = resumed.reconcile.clone();
+        drop(resumed);
         let Some(RecordBody::Resumed(record)) = records_of(&fs).pop().map(|r| r.body) else {
             panic!("resume ends with its record");
         };

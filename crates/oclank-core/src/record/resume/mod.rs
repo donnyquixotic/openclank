@@ -11,6 +11,7 @@
 mod children;
 mod grants;
 mod probe;
+mod reconcile;
 mod settle;
 
 use std::sync::Arc;
@@ -28,6 +29,7 @@ use crate::record::replay::Payloads;
 use crate::redact::Redactor;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
 pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, Unbound, probe};
+pub use reconcile::{Action, MAX_NOTE_BYTES, ReconcileError};
 
 /// The most JSON each list in `resumed` may hold: three of them stay inside
 /// the line bound with room for the rest of the record.
@@ -45,8 +47,9 @@ pub trait Inspector {
 
 /// A session resumed and ready for the user.
 pub struct ResumedSession {
-    /// Positioned after the `resumed` record.
-    pub writer: Writer,
+    /// Positioned after the `resumed` record. Every append goes through
+    /// [`ResumedSession::append`], so `replay` folds every record written.
+    writer: Writer,
     /// The state after settlement, which is what a model is sent.
     pub replay: Replay,
     /// What the user must settle before anything continues.
@@ -59,6 +62,63 @@ pub struct ResumedSession {
     /// The `always` answers whose rules could not be shown durable, which
     /// stay open and are named to the user.
     pub pending_grants: Vec<PendingGrant>,
+    /// Every record on disk, `writer`'s included, which `replay` folds.
+    records: Vec<Record>,
+    id: SessionId,
+    effects: Arc<dyn Effects>,
+    layout: Layout,
+}
+
+impl ResumedSession {
+    /// The writer, for what it reports: its position and any damage.
+    #[must_use]
+    pub const fn writer(&self) -> &Writer {
+        &self.writer
+    }
+
+    /// Appends a record and folds the records again, so `replay` and every
+    /// later reconcile action see it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ResumeError::Write`]: a refused credential in executable
+    /// text writes nothing, while a damaged writer may have written part of
+    /// the record, appends nothing further, and the session must be resumed
+    /// again. Returns [`ResumeError::Ledger`] when the fold passes the range
+    /// of money.
+    pub fn append(&mut self, body: RecordBody) -> Result<Seq, ResumeError> {
+        let seq = self.push(body)?.seq;
+        self.refold()?;
+        Ok(seq)
+    }
+
+    /// Makes every record written so far durable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError::Damaged`] when the sync fails.
+    pub fn sync_pending(&mut self) -> Result<(), WriteError> {
+        self.writer.sync_pending()
+    }
+
+    /// Hands the writer to the engine, which continues the session.
+    #[must_use]
+    pub fn into_writer(self) -> Writer {
+        self.writer
+    }
+
+    /// Appends a record and tracks it, without folding again.
+    fn push(&mut self, body: RecordBody) -> Result<&Record, WriteError> {
+        let appended = self.writer.append(body)?;
+        self.records.push(appended.record);
+        Ok(&self.records[self.records.len() - 1])
+    }
+
+    fn refold(&mut self) -> Result<(), LedgerOverflow> {
+        let payloads = Payloads::new(self.effects.as_ref(), &self.layout);
+        self.replay = Replay::fold(&self.records, &payloads)?;
+        Ok(())
+    }
 }
 
 /// Why a session could not be resumed.
@@ -152,6 +212,10 @@ pub fn resume(
         repaired,
         grants: stored.closures,
         pending_grants: stored.pending,
+        records: session.records,
+        id,
+        effects: Arc::clone(effects),
+        layout: layout.clone(),
     })
 }
 

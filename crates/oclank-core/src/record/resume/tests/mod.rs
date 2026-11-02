@@ -11,6 +11,7 @@ use crate::redact::Redactor;
 
 mod children;
 mod grants;
+mod reconcile;
 mod sizes;
 mod sweeps;
 mod table;
@@ -341,9 +342,10 @@ impl Builder {
     fn reconcile(&mut self, op: Seq, note: &str) {
         self.append(RecordBody::Reconciled(Reconciled {
             op,
-            verdict: Verdict::Failed,
+            verdict: Some(Verdict::Failed),
             note: note.to_owned(),
             ownership: OwnershipSettled::Resolved,
+            stop: None,
         }));
     }
 
