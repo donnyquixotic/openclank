@@ -56,6 +56,15 @@ fn sandboxed(network: bool) -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::Landlock,
         network,
+        signals_scoped: true,
+    }
+}
+
+/// Landlock below ABI 6, which cannot keep signals inside the command tree.
+fn unscoped() -> AppliedSandbox {
+    AppliedSandbox {
+        signals_scoped: false,
+        ..sandboxed(false)
     }
 }
 
@@ -63,6 +72,7 @@ fn unsandboxed() -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::None,
         network: false,
+        signals_scoped: false,
     }
 }
 
@@ -196,6 +206,10 @@ fn only_what_the_record_can_prove_stayed_inside_is_confined() {
         "the network was open"
     );
     assert!(!confinement("shell", unsandboxed()));
+    assert!(
+        !confinement("shell", unscoped()),
+        "signals could reach outside the tree"
+    );
     assert!(
         !confinement("git", sandboxed(false)),
         "a remote is not provable"

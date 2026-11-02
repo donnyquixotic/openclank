@@ -111,6 +111,7 @@ fn intent(args: Value, cwd: &str) -> RecordBody {
         sandbox: AppliedSandbox {
             applied: SandboxKind::None,
             network: false,
+            signals_scoped: false,
         },
         env_policy: hash,
         timeout_ms: 1000,

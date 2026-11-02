@@ -316,6 +316,15 @@ fn sandboxed(network: bool) -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::Landlock,
         network,
+        signals_scoped: true,
+    }
+}
+
+/// Landlock below ABI 6, which cannot keep signals inside the command tree.
+fn unscoped() -> AppliedSandbox {
+    AppliedSandbox {
+        signals_scoped: false,
+        ..sandboxed(false)
     }
 }
 
@@ -323,6 +332,7 @@ fn unsandboxed() -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::None,
         network: false,
+        signals_scoped: false,
     }
 }
 

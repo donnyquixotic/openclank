@@ -382,6 +382,7 @@ fn tool_bodies() -> Vec<RecordBody> {
             sandbox: AppliedSandbox {
                 applied: SandboxKind::Landlock,
                 network: false,
+                signals_scoped: true,
             },
             env_policy: hash('e'),
             timeout_ms: 120_000,

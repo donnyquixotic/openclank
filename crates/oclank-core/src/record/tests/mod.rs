@@ -263,3 +263,10 @@ fn every_record_type_has_its_durability_class() {
         "a type has no sample"
     );
 }
+
+#[test]
+fn a_sandbox_recorded_without_signal_scoping_reads_as_unscoped() {
+    let applied: AppliedSandbox =
+        serde_json::from_value(json!({"applied": "landlock", "network": false})).unwrap();
+    assert!(!applied.signals_scoped);
+}

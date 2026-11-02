@@ -157,7 +157,7 @@ fn an_interrupted_edit_is_settled_from_what_the_inspector_found() {
 
 #[test]
 fn an_unconfined_effect_is_left_to_the_user_with_nothing_written() {
-    for sandbox in [sandboxed(true), unsandboxed()] {
+    for sandbox in [sandboxed(true), unscoped(), unsandboxed()] {
         let mut op = Seq(0);
         let (settled, reconcile) = settle(|b, call| {
             op = call;

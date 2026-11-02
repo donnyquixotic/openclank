@@ -124,7 +124,8 @@ impl ToolOperation {
         match intent.tool.as_str() {
             tool if CONFINED_TOOLS.contains(&tool) => true,
             tool if COMMAND_TOOLS.contains(&tool) => {
-                intent.sandbox.applied != SandboxKind::None && !intent.sandbox.network
+                let sandbox = intent.sandbox;
+                sandbox.applied != SandboxKind::None && !sandbox.network && sandbox.signals_scoped
             }
             _ => false,
         }

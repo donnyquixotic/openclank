@@ -148,6 +148,11 @@ pub struct Preimage {
 pub struct AppliedSandbox {
     pub applied: SandboxKind,
     pub network: bool,
+    /// Whether the command could signal only its own tree: Landlock ABI 6
+    /// scoping or Seatbelt. Absent reads as false, which counts as
+    /// unconfined.
+    #[serde(default)]
+    pub signals_scoped: bool,
 }
 
 /// What is about to happen, durable before it does.
