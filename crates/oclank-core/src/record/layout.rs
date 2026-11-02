@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::types::PayloadKey;
+use super::types::{PayloadKey, SessionId};
 
 /// The files of one session directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +21,14 @@ impl Layout {
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The directory of `session` beside this one, where a child this
+    /// session spawned keeps its records; `None` for a directory at the root.
+    #[must_use]
+    pub fn sibling(&self, session: SessionId) -> Option<Self> {
+        let sessions = self.dir.parent()?;
+        Some(Self::new(sessions.join(session.to_string())))
     }
 
     /// The file name of the segment numbered `segment`.

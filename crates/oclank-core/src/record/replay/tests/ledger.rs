@@ -137,6 +137,7 @@ fn a_child_budget_counts_until_its_envelope_settles_it() {
             status: EnvelopeStatus::Completed,
             findings: Spill::Inline("fine".to_owned()),
             paths: Vec::new(),
+            paths_omitted: 0,
             transcript: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000002"))
                 .unwrap(),
             usage: Usage::default(),

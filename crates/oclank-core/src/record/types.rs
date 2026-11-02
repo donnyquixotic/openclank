@@ -317,12 +317,24 @@ pub struct Envelope {
     pub status: EnvelopeStatus,
     /// At most 64 KiB inline.
     pub findings: Spill<String>,
-    /// The paths the child reports as affected.
+    /// The paths the child reports as affected: the leading ones, up to
+    /// 64 KiB of JSON.
     pub paths: Vec<PathRef>,
+    /// How many affected paths `paths` leaves out; absent when none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub paths_omitted: u64,
     pub transcript: SessionId,
     /// The child's totals, which settle its reservation in the parent.
     pub usage: Usage,
     pub cost_usd: Cost,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes the field by reference"
+)]
+const fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 /// What happened to an attempt's reservation.

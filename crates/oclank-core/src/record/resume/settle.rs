@@ -3,11 +3,12 @@
 
 use std::collections::BTreeMap;
 
+use super::children::Child;
 use super::grants::declined_text;
 use super::{Inspector, Session};
 use crate::record::{
     Accounting, Answer, ApprovalAnswered, Attempt, CompactionFailed, CompactionFailure, Cost,
-    DenyReason, GrantDecline, Money, Op, Operations, Origin, Ownership, ProcessOutcome,
+    DenyReason, Envelope, GrantDecline, Money, Op, Operations, Origin, Ownership, ProcessOutcome,
     ReconcileEntry, ReconcileKind, RecordBody, RequestOutcome, RequestReserved, RequestStatus, Seq,
     Spill, ToolCall, ToolOperation, ToolOutcome, ToolState, ToolStatus, UncalledToolUse, Usage,
     Verdict, WriteError,
@@ -18,6 +19,11 @@ const INTERRUPTED: &str = "Interrupted by a crash and not run again.";
 
 /// What a model is told about a denial whose reason was not recorded.
 const DENIED_UNRECORDED: &str = "Denied by the policy; the reason was not recorded.";
+
+/// What a model is told about a delegate whose child a crash cut, before
+/// what the child had found.
+const DELEGATE_INTERRUPTED: &str =
+    "The delegated session was interrupted by a crash and not run again.";
 
 /// Added when the operation ran a command, which a crash does not stop.
 const MAY_STILL_RUN: &str = " The command may still be running.";
@@ -67,14 +73,24 @@ fn open_operations(operations: &Operations) -> Vec<Open<'_>> {
 }
 
 /// Writes every automatic transition and returns what is left to the user.
+///
+/// `children` holds what step 4 found for each open delegate, which settles
+/// the delegate instead of the table's uncertain row.
 pub(super) fn operations(
     session: &mut Session,
     operations: &Operations,
     inspector: &dyn Inspector,
     declined: &BTreeMap<Op, GrantDecline>,
+    mut children: BTreeMap<Op, Child>,
 ) -> Result<Vec<ReconcileEntry>, WriteError> {
     let mut reconcile = Vec::new();
     for operation in open_operations(operations) {
+        if let Open::Tool(tool) = operation
+            && let Some(child) = children.remove(&tool.call.op)
+        {
+            reconcile.extend(settle_delegate(session, tool.call.op, child)?);
+            continue;
+        }
         if let Some((op, kind)) = settle(session, operation, inspector, declined)? {
             reconcile.push(ReconcileEntry {
                 session: session.id,
@@ -84,6 +100,45 @@ pub(super) fn operations(
         }
     }
     Ok(reconcile)
+}
+
+/// Settles a delegate once its child is settled, or names what the user has
+/// to settle first.
+fn settle_delegate(
+    session: &mut Session,
+    op: Op,
+    child: Child,
+) -> Result<Vec<ReconcileEntry>, WriteError> {
+    match child {
+        Child::Unreadable(id) => Ok(vec![ReconcileEntry {
+            session: id,
+            op: None,
+            kind: ReconcileKind::Unreadable,
+        }]),
+        Child::Waiting(entries) => Ok(entries),
+        Child::Settled(envelope) => {
+            session.append(RecordBody::ToolOutcome(delegated(op, envelope)))?;
+            Ok(Vec::new())
+        }
+    }
+}
+
+/// The outcome of a delegate whose child a crash cut and resume settled: the
+/// child's findings so far as the result, and its totals in the envelope.
+fn delegated(op: Op, envelope: Envelope) -> ToolOutcome {
+    let result = match &envelope.findings {
+        Spill::Inline(findings) if !findings.is_empty() => {
+            format!("{DELEGATE_INTERRUPTED}\n{findings}")
+        }
+        _ => DELEGATE_INTERRUPTED.to_owned(),
+    };
+    ToolOutcome {
+        status: ToolStatus::Reconciled,
+        reason: None,
+        result: Spill::Inline(result),
+        envelope: Some(envelope),
+        ..not_executed(op, DenyReason::Resumed)
+    }
 }
 
 /// Settles one operation, or names what the user has to settle about it.

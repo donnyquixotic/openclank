@@ -9,6 +9,7 @@ use crate::record::sim::{Fault, SimFs};
 use crate::record::*;
 use crate::redact::Redactor;
 
+mod children;
 mod grants;
 mod sizes;
 mod sweeps;
@@ -22,6 +23,16 @@ fn layout() -> Layout {
 
 fn session_id() -> SessionId {
     serde_json::from_value(json!(SESSION)).unwrap()
+}
+
+const CHILD: &str = "019a6d0e-7c00-7000-8000-000000000002";
+
+fn child_layout() -> Layout {
+    Layout::new(PathBuf::from(format!("/data/sessions/{CHILD}")))
+}
+
+fn child_id() -> SessionId {
+    serde_json::from_value(json!(CHILD)).unwrap()
 }
 
 fn hash() -> ContentHash {
@@ -98,16 +109,47 @@ impl Builder {
     fn new(mode: PermissionMode) -> Self {
         let fs = SimFs::new();
         fs.put_dir(Path::new("/data/sessions"));
+        Self::create(fs, layout(), session_id(), None, mode)
+    }
+
+    /// The child the delegate `op` of this session spawned.
+    fn child(&self, op: Seq) -> Self {
+        let parent = ParentRef {
+            session: session_id(),
+            op,
+        };
+        let mode = PermissionMode::Ask;
+        Self::create(
+            self.fs.clone(),
+            child_layout(),
+            child_id(),
+            Some(parent),
+            mode,
+        )
+    }
+
+    fn create(
+        fs: SimFs,
+        layout: Layout,
+        id: SessionId,
+        parent: Option<ParentRef>,
+        mode: PermissionMode,
+    ) -> Self {
+        let source = if parent.is_some() {
+            ConfigSource::Parent
+        } else {
+            ConfigSource::Initial
+        };
         let writer = Writer::create(
             Arc::new(fs.clone()),
             Arc::new(Redactor::new()),
-            layout(),
+            layout,
             NewSession {
-                id: session_id(),
+                id,
                 repository: "/work/proj".to_owned(),
                 worktree: "/work/proj".to_owned(),
                 branch: None,
-                parent: None,
+                parent,
             },
         )
         .unwrap();
@@ -119,7 +161,7 @@ impl Builder {
             protected_paths: vec![".env".to_owned()],
             sandbox: sandbox(true),
             no_sandbox_flag: true,
-            source: ConfigSource::Initial,
+            source,
             from_answer: None,
             declined: None,
         }));
@@ -387,7 +429,7 @@ fn try_resume_with(fs: &SimFs, inspector: &dyn Inspector) -> Result<ResumedSessi
     let rules = Rules::default();
     resume(
         &effects,
-        Arc::new(Redactor::new()),
+        &Arc::new(Redactor::new()),
         &layout(),
         inspector,
         &rules,

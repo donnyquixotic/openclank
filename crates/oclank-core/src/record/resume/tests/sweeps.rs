@@ -72,7 +72,7 @@ fn summary(replay: &Replay) -> Summary {
 }
 
 /// How many times each settlement was written, keyed by what it settles.
-fn settlements(records: &[Record]) -> BTreeMap<String, usize> {
+pub(super) fn settlements(records: &[Record]) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for record in records {
         let key = match &record.body {
