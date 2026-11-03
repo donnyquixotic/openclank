@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use oclank_core::provider::{
-    InvalidReason, MAX_ARGS_BYTES, PendingUsage, StopReason, StreamEvent, UsageSeen,
+    InvalidReason, MAX_ARGS_BYTES, MAX_CALLS, PendingUsage, StopReason, StreamEvent, UsageSeen,
 };
 use serde::Deserialize;
 
@@ -253,9 +253,12 @@ impl Decoder {
             ReasoningField::ReasoningContent => delta.reasoning_content,
             ReasoningField::None => None,
         };
-        let carries = [&delta.content, &delta.refusal, &reasoning]
+        // Any refusal counts, an empty one included, since one makes the
+        // stop a refusal.
+        let carries = [&delta.content, &reasoning]
             .iter()
             .any(|text| text.as_deref().is_some_and(|text| !text.is_empty()))
+            || delta.refusal.is_some()
             || !delta.tool_calls.is_empty();
         if self.stop.is_some() && carries {
             return Err(InvalidReason::Protocol);
@@ -291,6 +294,10 @@ impl Decoder {
         events: &mut Vec<StreamEvent>,
     ) -> Result<(), InvalidReason> {
         let index = delta.index;
+        // Calls that never name themselves never reach the assembler's count.
+        if self.calls.len() >= MAX_CALLS && !self.calls.contains_key(&index) {
+            return Err(InvalidReason::Oversized);
+        }
         let call = self.calls.entry(index).or_default();
         let changed = (delta.id.is_some() && delta.id != call.id)
             || (delta.function.name.is_some() && delta.function.name != call.name);

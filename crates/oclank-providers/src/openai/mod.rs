@@ -14,14 +14,15 @@ pub use request::{MAX_REQUEST_BYTES, RequestError, body};
 /// setup presets fill it from data, and the code reads only these flags.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Dialect {
-    /// How the request asks for reasoning effort.
+    /// With `None`, an effort the request asks for is not sent.
     pub reasoning_param: ReasoningParam,
     /// Ask for usage in the final chunk with `stream_options.include_usage`.
     pub usage_include: bool,
     /// Send the output limit as `max_completion_tokens` instead of
     /// `max_tokens`.
     pub max_completion_tokens: bool,
-    /// The delta field that carries reasoning text.
+    /// Where reasoning text arrives, which endpoints name independently of
+    /// how they are asked for it; with `None` it is not read.
     pub reasoning_delta_field: ReasoningField,
 }
 

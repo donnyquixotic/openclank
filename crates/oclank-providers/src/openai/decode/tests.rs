@@ -457,3 +457,31 @@ fn each_usage_count_is_replaced_only_by_a_later_report_of_it() {
         }
     );
 }
+
+#[test]
+fn an_empty_refusal_after_the_finish_breaks_the_protocol() {
+    assert_eq!(
+        decode(vec![
+            finish("stop"),
+            delta(&json!({"refusal": ""})),
+            Frame::Done
+        ]),
+        Err(InvalidReason::Protocol)
+    );
+}
+
+#[test]
+fn a_response_holds_at_most_as_many_call_indices_as_calls() {
+    let unnamed = |index: usize| calls(&json!([{"index": index, "function": {"arguments": "{"}}]));
+    let mut frames: Vec<Frame> = (0..MAX_CALLS).map(unnamed).collect();
+    let mut decoder = Decoder::new(ReasoningField::None);
+    for frame in frames.drain(..) {
+        decoder.frame(frame).unwrap();
+    }
+    assert_eq!(
+        decoder.frame(unnamed(MAX_CALLS)),
+        Err(InvalidReason::Oversized)
+    );
+    // An index already held may keep sending.
+    assert!(decoder.frame(unnamed(0)).is_ok());
+}
