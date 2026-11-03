@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::{Session, SessionError};
+use super::{Session, SessionError, recorded_len};
 use crate::provider::{EndpointId, ModelId, ModelRef, Prices, Provider};
 use crate::record::{Binding, Bindings, ConfigSource, Effort, MAX_INLINE_BYTES, RecordBody};
 
@@ -34,11 +34,20 @@ pub struct Opened {
     pub prices: Prices,
 }
 
-/// The model the next turn starts on.
-pub(super) struct Next {
-    model: ModelRef,
-    effort: Option<Effort>,
-    opened: Opened,
+/// The model a turn runs on, with its adapter and what it costs.
+pub(super) struct Active {
+    pub(super) model: ModelRef,
+    pub(super) effort: Option<Effort>,
+    pub(super) provider: Arc<dyn Provider>,
+    pub(super) prices: Prices,
+}
+
+/// The model `binding` names.
+pub(super) fn model_ref(binding: &Binding) -> ModelRef {
+    ModelRef {
+        endpoint: EndpointId(binding.endpoint.clone()),
+        model: ModelId(binding.model.clone()),
+    }
 }
 
 impl Session {
@@ -71,15 +80,10 @@ impl Session {
         };
         // A `bindings` record cannot spill; a switch past the inline bound
         // is refused before the name reaches anything that would quote it.
-        if serde_json::to_string(&switched).map_or(usize::MAX, |json| json.len()) > MAX_INLINE_BYTES
-        {
+        if recorded_len(&switched) > MAX_INLINE_BYTES {
             return self.refuse("model", "the model's name is too long to record");
         }
-        let binding = &switched.session_model;
-        let model = ModelRef {
-            endpoint: EndpointId(binding.endpoint.clone()),
-            model: ModelId(binding.model.clone()),
-        };
+        let model = model_ref(&switched.session_model);
         let opened = match self.models.open(&model) {
             Ok(opened) => opened,
             Err(error) => return self.refuse("model", &error.to_string()),
@@ -92,28 +96,21 @@ impl Session {
             };
             return self.refuse("model", &wrong.to_string());
         }
-        let effort = binding.effort;
+        let effort = switched.session_model.effort;
         self.bindings = self.append(RecordBody::Bindings(switched))?;
-        self.next = Some(Next {
+        self.next = Some(Active {
             model,
             effort,
-            opened,
+            provider: opened.provider,
+            prices: opened.prices,
         });
         Ok(())
     }
 
     /// Moves to the model the last switch named, if one is waiting.
     pub(super) fn take_next_model(&mut self) {
-        if let Some(Next {
-            model,
-            effort,
-            opened,
-        }) = self.next.take()
-        {
-            self.model = model;
-            self.effort = effort;
-            self.provider = opened.provider;
-            self.prices = opened.prices;
+        if let Some(next) = self.next.take() {
+            self.active = next;
         }
     }
 }
