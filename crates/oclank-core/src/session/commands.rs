@@ -3,7 +3,7 @@
 //! and delivered by the next turn, which starts as soon as the running one
 //! ends, so a backlog drains turn by turn, oldest first.
 
-use std::future::poll_fn;
+use std::convert::Infallible;
 use std::pin::pin;
 use std::task::Poll;
 
@@ -11,6 +11,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio_util::sync::CancellationToken;
 
+use super::inbox::{Inbound, Woke};
 use super::{Session, SessionError, error_message};
 use crate::frontend::{Command, Submission};
 use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
@@ -75,22 +76,16 @@ impl Session {
         Ok(last)
     }
 
-    /// The next command, `Some(None)` once the front-end dropped its
-    /// sender, or `None` when `quit` fires first.
-    async fn next_command(&mut self, quit: &CancellationToken) -> Option<Option<Command>> {
-        let inbox = self.inbox.as_mut()?;
-        let mut quitting = pin!(quit.cancelled());
-        let command = poll_fn(|cx| {
-            if quitting.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(None);
-            }
-            inbox.poll_recv(cx).map(Some)
-        })
-        .await?;
-        if command.is_none() {
-            self.inbox = None;
+    /// The next command or the end of the channel, or `None` when `quit`
+    /// fires first or the channel already ended.
+    async fn next_command(&mut self, quit: &CancellationToken) -> Option<Inbound> {
+        self.inbox.as_ref()?;
+        let cancelled = pin!(quit.cancelled());
+        match self.woken(cancelled, |_| Poll::<Infallible>::Pending).await {
+            Woke::Cancelled => None,
+            Woke::Inbound(inbound) => Some(inbound),
+            Woke::Other(never) => match never {},
         }
-        Some(command)
     }
 
     /// Handles the commands already waiting, at most [`DRAIN_LIMIT`] of
@@ -105,30 +100,35 @@ impl Session {
             let Some(inbox) = self.inbox.as_mut() else {
                 break;
             };
-            let command = match inbox.try_recv() {
-                Ok(command) => Some(command),
+            let inbound = match inbox.try_recv() {
+                Ok(command) => Inbound::Command(command),
                 Err(TryRecvError::Empty) => return Ok(()),
                 Err(TryRecvError::Disconnected) => {
                     self.inbox = None;
-                    None
+                    Inbound::Closed
                 }
             };
-            self.handle(command, turn)?;
+            self.handle(inbound, turn)?;
         }
         Ok(())
     }
 
-    /// Acts on one command, `None` meaning the channel closed, which is a
-    /// quit or the end of the input as the session's [`Ending`] says. While
-    /// a turn runs, input is queued, and a cancel or a quit ends the turn
-    /// through its token.
+    /// Acts on one command, or on the end of the channel, which is a quit or
+    /// the end of the input as the session's [`Ending`] says. While a turn
+    /// runs, input is queued, and a cancel or a quit ends the turn through
+    /// its token.
     pub(super) fn handle(
         &mut self,
-        command: Option<Command>,
+        inbound: Inbound,
         turn: Option<&CancellationToken>,
     ) -> Result<(), SessionError> {
+        let command = match inbound {
+            Inbound::Command(command) => command,
+            Inbound::Closed if self.ending == Ending::Exec => return Ok(()),
+            Inbound::Closed => Command::Quit,
+        };
         match command {
-            Some(Command::Submit(submission)) => {
+            Command::Submit(submission) => {
                 let headless_later = self.ending == Ending::Exec && self.received_input;
                 let state = if turn.is_some() || headless_later {
                     InputState::Queued
@@ -137,24 +137,23 @@ impl Session {
                 };
                 self.accept(submission, state)
             }
-            Some(Command::Cancel) => {
+            Command::Cancel => {
                 if let Some(turn) = turn {
                     turn.cancel();
                 }
                 Ok(())
             }
-            None if self.ending == Ending::Exec => Ok(()),
-            Some(Command::Quit) | None => {
+            Command::Quit => {
                 self.quitting = true;
                 if let Some(turn) = turn {
                     turn.cancel();
                 }
                 Ok(())
             }
-            Some(Command::Answer { .. }) => self.not_available("approvals are"),
-            Some(Command::SetModel(binding)) => self.set_model(binding),
-            Some(Command::SetMode(_)) => self.not_available("switching the permission mode is"),
-            Some(Command::Compact) => self.not_available("compaction is"),
+            Command::Answer { .. } => self.not_available("approvals are"),
+            Command::SetModel(binding) => self.set_model(binding),
+            Command::SetMode(_) => self.not_available("switching the permission mode is"),
+            Command::Compact => self.not_available("compaction is"),
         }
     }
 
