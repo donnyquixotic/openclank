@@ -457,10 +457,7 @@ fn try_model(
         },
         &mut cx.redactor,
     )?;
-    cx.say(&format!(
-        "Trying {} with a short request...",
-        connect::name(model)
-    ))?;
+    cx.say(&format!("Trying {model} with a short request..."))?;
     match (cx.probe)(model, &connection) {
         Ok(()) => Ok(cx.say("It answered.")?),
         Err(failure) => {

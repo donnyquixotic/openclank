@@ -123,7 +123,7 @@ fn edit(path: &Path, text: &str, change: &Change<'_>) -> Result<String, ConfigEr
 
 fn apply(document: &mut DocumentMut, change: &Change<'_>) -> Result<(), &'static str> {
     let model = change.model;
-    document["model"] = value(format!("{}/{}", model.endpoint.0, model.model.0));
+    document["model"] = value(model.to_string());
     let endpoints = document
         .entry("endpoints")
         .or_insert_with(|| {

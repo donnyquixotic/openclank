@@ -1,6 +1,7 @@
 //! What a submitted line asks for. A line that starts with `/model` is the
 //! interface's own command; every other line goes to the model as written.
 
+use oclank_core::provider::ModelRef;
 use oclank_core::record::Binding;
 
 /// What a submitted line asks for.
@@ -32,18 +33,12 @@ pub(crate) fn parse(text: String) -> Typed {
     if argument.is_empty() {
         return Typed::ListModels;
     }
-    match argument.split_once('/') {
-        Some((endpoint, model))
-            if !endpoint.is_empty()
-                && !model.is_empty()
-                && !argument.contains(char::is_whitespace) =>
-        {
-            Typed::SwitchModel(Binding {
-                endpoint: endpoint.to_owned(),
-                model: model.to_owned(),
-                effort: None,
-            })
-        }
+    match argument.parse::<ModelRef>() {
+        Ok(model) if !argument.contains(char::is_whitespace) => Typed::SwitchModel(Binding {
+            endpoint: model.endpoint.0,
+            model: model.model.0,
+            effort: None,
+        }),
         _ => Typed::ModelUsage,
     }
 }

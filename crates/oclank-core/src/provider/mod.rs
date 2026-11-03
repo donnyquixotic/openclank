@@ -26,7 +26,8 @@ pub use contract::{
     Reasoning, RefusedReason, TokenEstimate,
 };
 pub use request::{
-    EndpointId, Limits, ModelId, ModelRef, ModelRequest, SystemBlock, Tags, ToolChoice, ToolSpec,
+    EndpointId, Limits, ModelId, ModelRef, ModelRequest, NotModelRef, SystemBlock, Tags,
+    ToolChoice, ToolSpec,
 };
 pub use stream::{Completion, StopReason, StreamEvent};
 pub use usage::{PendingUsage, Prices, UsageSeen};

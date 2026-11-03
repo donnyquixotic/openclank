@@ -134,7 +134,7 @@ fn run_scripted(
     let tried = RefCell::new(Vec::new());
     let probe_fn = |model: &ModelRef, connection: &Connection| {
         let withheld = connection.redactor.redact(KEY) != KEY;
-        tried.borrow_mut().push((connect::name(model), withheld));
+        tried.borrow_mut().push((model.to_string(), withheld));
         during(&dir)
     };
     let mut context = Context {
@@ -172,10 +172,7 @@ fn a_pasted_key_goes_to_the_keychain_and_the_recommended_model_is_the_default() 
     run.result.as_ref().unwrap();
     let config = run.config();
     let model = config.model.clone().unwrap();
-    assert_eq!(
-        connect::name(&model),
-        "openrouter/anthropic/claude-sonnet-5.5"
-    );
+    assert_eq!(model.to_string(), "openrouter/anthropic/claude-sonnet-5.5");
     let endpoint = &config.endpoints[&id("openrouter")];
     assert_eq!(endpoint.key, Some(KeySource::Keychain));
     assert_eq!(endpoint.base_url, "https://openrouter.ai/api/v1");
@@ -207,7 +204,7 @@ fn a_variable_is_named_and_its_key_read_but_not_stored() {
         Some(KeySource::Env("MY_KEY".to_owned()))
     );
     assert_eq!(
-        connect::name(&config.model.unwrap()),
+        config.model.unwrap().to_string(),
         "openrouter/anthropic/claude-opus-5.5"
     );
     assert_eq!(keychain.held("openrouter"), None);
@@ -279,7 +276,7 @@ fn a_local_server_takes_a_model_by_name_unmetered_and_no_key() {
     assert_eq!(endpoint.key, None);
     assert_eq!(endpoint.base_url, "http://127.0.0.1:8080/v1");
     let entry = &config.models[0];
-    assert_eq!(connect::name(&entry.model), "local/qwen3-coder");
+    assert_eq!(entry.model.to_string(), "local/qwen3-coder");
     assert!(entry.unmetered);
     assert_eq!(
         (entry.context, entry.max_output),
@@ -295,7 +292,7 @@ fn a_model_name_past_the_bound_is_asked_for_again() {
     let run = run_with(&["3", "", "", "", &long, "qwen3-coder"], &keychain);
     run.result.as_ref().unwrap();
     assert_eq!(
-        connect::name(&run.config().models[0].model),
+        run.config().models[0].model.to_string(),
         "local/qwen3-coder"
     );
     let said = run.script.said.join("\n");
@@ -352,10 +349,7 @@ fn numbers_out_of_range_are_asked_again() {
     let said = run.script.said.join("\n");
     assert_eq!(said.matches("Answer with a number from 1 to 4.").count(), 3);
     assert_eq!(said.matches("Answer with a number from 1 to 3.").count(), 1);
-    assert_eq!(
-        connect::name(&run.config().model.unwrap()),
-        "openai/gpt-6-luna"
-    );
+    assert_eq!(run.config().model.unwrap().to_string(), "openai/gpt-6-luna");
 }
 
 #[test]
@@ -424,7 +418,7 @@ fn a_rerun_keeps_what_else_the_file_holds() {
     );
     let config = run.config();
     assert_eq!(config.endpoints.len(), 2);
-    assert_eq!(connect::name(&config.model.unwrap()), "openai/gpt-6.1-sol");
+    assert_eq!(config.model.unwrap().to_string(), "openai/gpt-6.1-sol");
 }
 
 #[test]

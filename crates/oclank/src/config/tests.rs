@@ -1,6 +1,7 @@
 use std::env;
 use std::fs;
 
+use oclank_core::provider::ModelId;
 use oclank_core::record::SessionId;
 use oclank_providers::openai::{ReasoningField, ReasoningParam};
 
@@ -135,13 +136,11 @@ fn model_names_split_at_the_first_slash() {
         Ok(model("openrouter", "z-ai/glm-5.3"))
     );
     for shape in ["", "openrouter", "openrouter/", "/model"] {
-        let error = parse_model_ref(shape).unwrap_err();
-        let expected = if shape == "/model" {
-            ModelRefError::EndpointId(String::new())
-        } else {
-            ModelRefError::Shape(shape.to_owned())
-        };
-        assert_eq!(error, expected, "{shape}");
+        assert_eq!(
+            parse_model_ref(shape),
+            Err(ModelRefError::Shape(shape.to_owned())),
+            "{shape}"
+        );
     }
     assert_eq!(
         parse_model_ref("Open/model"),
