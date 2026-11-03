@@ -17,19 +17,21 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Serialize;
 use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
-use crate::provider::{Limits, ModelRef, Prices, Provider, SystemBlock, bounded, screened_cut};
+use crate::provider::{Limits, Prices, Provider, SystemBlock, bounded, screened_cut};
 use crate::record::{
-    Bindings, ContentHash, ContextSummary, Cost, Effort, InputSource, InputState, LedgerOverflow,
+    Bindings, ContentHash, ContextSummary, Cost, InputSource, InputState, LedgerOverflow,
     MAX_INLINE_BYTES, Money, Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished,
     TurnStarted, Usage, UserInput, WriteError, Writer, fitting,
 };
 use crate::redact::Redactor;
 pub use calls::Registry;
 pub use commands::Ending;
+use model::{Active, model_ref};
 pub use model::{ModelUnavailable, Models, Opened};
 
 /// The longest error message a record holds, in bytes, before it is
@@ -43,6 +45,12 @@ const MAX_ERROR_BYTES: usize = 4 * 1024;
 fn error_message(redactor: &Redactor, message: &str) -> String {
     let redacted = redactor.redact(message);
     screened_cut(redactor, &redacted, bounded(&redacted, MAX_ERROR_BYTES))
+}
+
+/// The bytes `value` takes as a record's JSON, before any spill; `usize::MAX`
+/// for one that cannot be serialized, which no bound admits.
+fn recorded_len(value: &(impl Serialize + ?Sized)) -> usize {
+    serde_json::to_string(value).map_or(usize::MAX, |json| json.len())
 }
 
 /// Receives every event the session emits, in order.
@@ -135,13 +143,11 @@ pub struct Session {
     records: Vec<Record>,
     events: EventSink,
     redactor: Arc<Redactor>,
-    provider: Arc<dyn Provider>,
-    model: ModelRef,
-    effort: Option<Effort>,
-    prices: Prices,
+    /// The model every step of the running turn uses.
+    active: Active,
     models: Arc<dyn Models>,
     /// Set by a switch, and taken by the next turn.
-    next: Option<model::Next>,
+    next: Option<Active>,
     budget: Option<Money>,
     system: Vec<SystemBlock>,
     limits: Limits,
@@ -226,14 +232,13 @@ impl Session {
             writer,
             records: Vec::new(),
             events,
-            model: ModelRef {
-                endpoint: served.clone(),
-                model: crate::provider::ModelId(model.model.clone()),
+            active: Active {
+                model: model_ref(model),
+                effort: model.effort,
+                provider: setup.provider,
+                prices: setup.prices,
             },
-            effort: model.effort,
             budget: setup.bindings.budgets.session_usd,
-            provider: setup.provider,
-            prices: setup.prices,
             models: setup.models,
             next: None,
             system: setup.system,
@@ -273,8 +278,7 @@ impl Session {
     ) -> Result<Seq, SessionError> {
         // A `user_input` text never spills, so the bound is checked on what
         // the line will carry: redacted, then escaped.
-        let bytes = serde_json::to_string(self.redactor.redact(&text).as_ref())
-            .map_or(usize::MAX, |json| json.len());
+        let bytes = recorded_len(self.redactor.redact(&text).as_ref());
         if bytes > MAX_INLINE_BYTES {
             return Err(SessionError::InputTooLarge { bytes });
         }
@@ -357,7 +361,8 @@ impl Session {
         let replay = self.fold();
         self.records.pop();
         let request = self.request(replay?.conversation, &self.capabilities(), Seq(0));
-        started.context.estimated_tokens = self.provider.estimate_input_tokens(&request).tokens;
+        started.context.estimated_tokens =
+            self.active.provider.estimate_input_tokens(&request).tokens;
         self.append(RecordBody::TurnStarted(started))?;
         Ok(())
     }
