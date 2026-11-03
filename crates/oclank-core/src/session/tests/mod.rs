@@ -413,3 +413,18 @@ fn an_answer_cut_by_the_output_limit_is_recorded_as_truncated_and_ends_the_turn(
     let output = output.unwrap();
     assert!(output.truncated_output && !output.partial);
 }
+
+#[test]
+fn a_session_starts_only_on_a_new_writer() {
+    let fs = SimFs::new();
+    let mut used = writer(&fs);
+    used.append(RecordBody::Title(crate::record::Title {
+        text: "earlier".to_owned(),
+    }))
+    .unwrap();
+    let provider = Arc::new(FakeProvider::new(Vec::new()));
+    let Err(error) = Session::start(used, setup(provider, &PLAIN), Box::new(|_| {})) else {
+        panic!("a session started on a used writer");
+    };
+    assert!(matches!(error, SessionError::NotFresh));
+}

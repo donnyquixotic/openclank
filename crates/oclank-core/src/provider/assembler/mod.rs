@@ -122,7 +122,9 @@ impl<'r> Assembler<'r> {
     }
 
     /// Whether the stream reached its one outcome, so that nothing it yields
-    /// later can change what [`Assembler::finish`] returns.
+    /// later can change the completion, the error or the usage
+    /// [`Assembler::finish`] returns; it can only be reported as arriving
+    /// after `Done`.
     #[must_use]
     pub const fn is_settled(&self) -> bool {
         matches!(self.phase, Phase::Done | Phase::Failed(_))

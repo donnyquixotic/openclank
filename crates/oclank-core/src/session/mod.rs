@@ -70,6 +70,10 @@ pub enum SessionError {
     /// A turn is still open, because an earlier one ended in an error.
     #[error("turn {0} is still open")]
     TurnOpen(u32),
+    /// The writer already holds records past its header: a session starts
+    /// only on a new one.
+    #[error("the session already holds records")]
+    NotFresh,
     /// The provider serves a different endpoint than the bindings name.
     #[error("the provider serves {served}, and the session model is on {bound}")]
     WrongEndpoint {
@@ -152,10 +156,16 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::WrongEndpoint`] with nothing written when the
-    /// provider is not the session model's, and [`SessionError::Write`] when
-    /// a record cannot be written.
+    /// Returns [`SessionError::NotFresh`] for a writer that holds records past
+    /// its header and [`SessionError::WrongEndpoint`] when the provider is not
+    /// the session model's, each with nothing written, and
+    /// [`SessionError::Write`] when a record cannot be written.
     pub fn start(writer: Writer, setup: Setup, events: EventSink) -> Result<Self, SessionError> {
+        // Every decision folds the records this process wrote, so a session
+        // with earlier ones would lose its conversation and its spending.
+        if writer.next_seq() != Seq(2) {
+            return Err(SessionError::NotFresh);
+        }
         let model = &setup.bindings.session_model;
         let served = setup.provider.endpoint();
         if served.0 != model.endpoint {
