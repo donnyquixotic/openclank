@@ -6,9 +6,10 @@ mod doctor;
 mod exec;
 mod keys;
 mod paths;
+mod setup;
 mod store;
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -28,12 +29,17 @@ enum Commands {
     Exec(exec::Args),
     /// Checks the configuration and what a session needs.
     Doctor,
+    /// Picks an endpoint and a model and stores the endpoint's key.
+    Setup,
 }
 
 fn main() -> ExitCode {
     match Cli::parse().command {
         Some(Commands::Exec(args)) => exec::main(&args),
         Some(Commands::Doctor) => doctor::main(),
+        Some(Commands::Setup) => setup::main(),
+        // A first run at a terminal starts setup.
+        None if io::stdin().is_terminal() && !configured() => setup::main(),
         None => {
             // There is no interactive session yet, and a silent exit would
             // read as success; the message is best effort because stderr may
@@ -45,4 +51,9 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether a configuration file exists where one is looked for.
+fn configured() -> bool {
+    paths::config_dir().is_some_and(|dir| dir.join(config::FILE).exists())
 }

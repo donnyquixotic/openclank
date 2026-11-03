@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::File;
 use std::io::{self, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use oclank_core::provider::{EndpointId, ModelId, ModelRef, Protocol};
@@ -37,7 +38,7 @@ pub(crate) struct Config {
 }
 
 /// An endpoint as the configuration describes it.
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EndpointConfig {
     pub(crate) protocol: Protocol,
@@ -52,7 +53,7 @@ pub(crate) struct EndpointConfig {
 
 /// Where an endpoint's key is kept: `"keychain"`, `"file"`, or
 /// `{ env = "NAME" }`.
-#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum KeySource {
     /// The OS keychain's entry for the endpoint.
@@ -82,6 +83,10 @@ pub(crate) enum ConfigError {
     ModelVariable(ModelRefError),
     #[error("OCLANK_MODEL is not text")]
     ModelVariableNotText,
+    #[error("{}: setup cannot change it: {reason}", path.display())]
+    Edit { path: PathBuf, reason: &'static str },
+    #[error("writing {}: {source}", path.display())]
+    Write { path: PathBuf, source: io::Error },
 }
 
 /// What is wrong with a configuration that parses.
@@ -159,12 +164,19 @@ pub(crate) fn load(dir: &Path, chosen: Option<ModelRef>) -> Result<Option<Config
     let Some(text) = read(&path)? else {
         return Ok(None);
     };
-    let raw: RawConfig =
-        toml::from_str(&text).map_err(|error| parse_error(&path, &text, &error))?;
-    let mut config = check(raw).map_err(|problem| ConfigError::Invalid {
-        path: path.clone(),
+    parse(&path, &text, chosen).map(Some)
+}
+
+/// The configuration `text`, the file at `path`, holds, with `chosen` in
+/// place of its model.
+fn parse(path: &Path, text: &str, chosen: Option<ModelRef>) -> Result<Config, ConfigError> {
+    let raw: RawConfig = toml::from_str(text)
+        .map_err(|error| parse_error(path, text, error.message(), error.span()))?;
+    let invalid = |problem| ConfigError::Invalid {
+        path: path.to_owned(),
         problem,
-    })?;
+    };
+    let mut config = check(raw).map_err(invalid)?;
     if chosen.is_some() {
         config.model = chosen;
     }
@@ -172,10 +184,9 @@ pub(crate) fn load(dir: &Path, chosen: Option<ModelRef>) -> Result<Option<Config
         && model.endpoint.0 != BUILT_IN
         && !config.endpoints.contains_key(&model.endpoint)
     {
-        let problem = Problem::ModelEndpoint(model.endpoint.0.clone());
-        return Err(ConfigError::Invalid { path, problem });
+        return Err(invalid(Problem::ModelEndpoint(model.endpoint.0.clone())));
     }
-    Ok(Some(config))
+    Ok(config)
 }
 
 /// The file's text, or `None` when it does not exist.
@@ -204,15 +215,15 @@ fn read(path: &Path) -> Result<Option<String>, ConfigError> {
 /// The parse failure without the parser's quotation of the file, and with
 /// its message screened, because a key pasted where a key source belongs
 /// would otherwise be printed back.
-fn parse_error(path: &Path, text: &str, error: &toml::de::Error) -> ConfigError {
-    let line = error.span().map_or(1, |span| {
+fn parse_error(path: &Path, text: &str, message: &str, span: Option<Range<usize>>) -> ConfigError {
+    let line = span.map_or(1, |span| {
         text.get(..span.start)
             .map_or(1, |before| before.matches('\n').count() + 1)
     });
     ConfigError::Parse {
         path: path.to_owned(),
         line,
-        message: Redactor::new().redact(error.message()).into_owned(),
+        message: Redactor::new().redact(message).into_owned(),
     }
 }
 
@@ -276,6 +287,10 @@ pub(crate) fn parse_model_ref(text: &str) -> Result<ModelRef, ModelRefError> {
         model: ModelId(model.to_owned()),
     })
 }
+
+mod edit;
+
+pub(crate) use edit::{Change, NewEntry, edited, write};
 
 #[cfg(test)]
 mod tests;

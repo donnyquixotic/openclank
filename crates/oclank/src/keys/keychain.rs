@@ -20,6 +20,14 @@ pub(crate) trait Keychain {
     /// read.
     fn read(&self, account: &str) -> Result<Option<String>, KeychainError>;
 
+    /// Files `key` under `account`, replacing any key there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainError`] when the keychain cannot be reached or
+    /// written.
+    fn write(&self, account: &str, key: &str) -> Result<(), KeychainError>;
+
     /// Why the keychain cannot be used here; `None` when it can.
     fn unavailable(&self) -> Option<KeychainError> {
         self.read(PROBE).err()
@@ -33,6 +41,8 @@ pub(crate) enum KeychainError {
     Unavailable(String),
     #[error("the stored key is not text")]
     NotText,
+    #[error("the key read back differs from the key written")]
+    Lost,
     #[error("{0}")]
     Failed(String),
 }
@@ -61,6 +71,10 @@ impl Keychain for Off {
     fn read(&self, _account: &str) -> Result<Option<String>, KeychainError> {
         Err(KeychainError::Unavailable(format!("{OFF} is set")))
     }
+
+    fn write(&self, account: &str, _key: &str) -> Result<(), KeychainError> {
+        self.read(account).map(drop)
+    }
 }
 
 /// The platform's keychain.
@@ -79,6 +93,12 @@ impl Keychain for OsKeychain {
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(classify(&error)),
         }
+    }
+
+    fn write(&self, account: &str, key: &str) -> Result<(), KeychainError> {
+        Self::entry(account)?
+            .set_password(key)
+            .map_err(|error| classify(&error))
     }
 }
 

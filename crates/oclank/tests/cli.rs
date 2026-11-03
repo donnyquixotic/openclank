@@ -668,3 +668,46 @@ fn exec_does_not_recreate_a_refused_spelling_with_its_line_ending() {
     assert!(!stderr.contains("8 bytes\n"), "{stderr:?}");
     assert!(stderr.ends_with('\n'), "{stderr:?}");
 }
+
+#[test]
+fn setup_tries_a_local_server_then_writes_the_configuration() {
+    let (port, server) = serve_once(concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    ));
+    let data = data_dir("setup-local");
+    let config = data.join("config");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .arg("setup")
+        .env("OCLANK_CONFIG_DIR", &config)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let answers = format!("3\nhttp://127.0.0.1:{port}/v1\n\nsmall-coder\n");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(answers.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains("It answered."), "{stdout}");
+    let request = server.join().unwrap();
+    assert!(request.contains("\"model\":\"small-coder\""), "{request}");
+    assert!(
+        !request.to_ascii_lowercase().contains("authorization:"),
+        "{request}"
+    );
+    let written = std::fs::read_to_string(config.join("config.toml")).unwrap();
+    assert!(
+        written.contains("model = \"local/small-coder\""),
+        "{written}"
+    );
+    assert!(written.contains("allow_local = true"), "{written}");
+    assert!(written.contains("unmetered = true"), "{written}");
+}

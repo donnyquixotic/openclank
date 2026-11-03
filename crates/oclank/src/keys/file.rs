@@ -1,17 +1,20 @@
 //! The private key files: one per endpoint in the configuration's `keys`
 //! directory, a regular file readable by its owner alone where the platform
-//! says so with a mode. A file is opened once, by a call that neither
+//! says so with a mode, written whole through a rename. A file is read
+//! through one open, by a call that neither
 //! follows a link nor waits on a FIFO, and every check is made on that open
 //! handle, so nothing can be swapped in between a check and the read.
 
-use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, Read};
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::Path;
+
+use crate::store;
 
 /// The largest key file read, in bytes: a key and a line ending.
 const MAX_FILE_BYTES: u64 = 8 * 1024;
 
-/// Why a key file cannot be read. No variant carries its contents.
+/// Why a key file cannot be read or written. No variant carries its contents.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FileError {
     #[error(transparent)]
@@ -105,6 +108,28 @@ const fn open_error(error: io::Error) -> FileError {
     FileError::Io(error)
 }
 
+/// Writes `key` as the key file at `path`, readable by its owner alone,
+/// replacing any file there whole.
+pub(super) fn write(path: &Path, key: &str) -> Result<(), FileError> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("the key file has no directory"))?;
+    create_private_dir(dir)?;
+    // An endpoint identifier has no `.`, so no endpoint's file is named so.
+    let staged = path.with_extension("new");
+    match fs::remove_file(&staged) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let mut file = create_private(&staged)?;
+    file.write_all(key.as_bytes())?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    fs::rename(&staged, path)?;
+    store::sync_dir(dir)?;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn private(metadata: &Metadata) -> Result<(), FileError> {
     use std::os::unix::fs::PermissionsExt;
@@ -124,4 +149,33 @@ fn private(metadata: &Metadata) -> Result<(), FileError> {
 )]
 const fn private(_metadata: &Metadata) -> Result<(), FileError> {
     Ok(())
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+#[cfg(windows)]
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)
+}
+
+#[cfg(unix)]
+fn create_private(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+}
+
+#[cfg(windows)]
+fn create_private(path: &Path) -> io::Result<File> {
+    OpenOptions::new().write(true).create_new(true).open(path)
 }

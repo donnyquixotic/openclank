@@ -1,8 +1,9 @@
 //! Endpoint keys: read from the OS keychain, from a private file beside the
-//! configuration, or from an environment variable the configuration names.
-//! Every key is checked when it is read, so that the redactor can hold it
-//! and a header can carry it, and no message or `Debug` output ever
-//! contains it.
+//! configuration, or from an environment variable the configuration names,
+//! and saved to the keychain or, where it cannot take them, to the private
+//! file. Every key is checked when it is read or made, so that the redactor
+//! can hold it and a header can carry it, and no message or `Debug` output
+//! ever contains it.
 
 #[cfg(test)]
 pub(crate) mod fake;
@@ -27,6 +28,7 @@ pub(crate) use keychain::{Keychain, KeychainError, os_keychain};
 const KEYS_DIR: &str = "keys";
 
 /// An endpoint's key, checked, and never shown.
+#[derive(Clone)]
 pub(crate) struct Key(String);
 
 impl fmt::Debug for Key {
@@ -200,6 +202,14 @@ pub(crate) enum KeyError {
     },
 }
 
+/// Where a saved key went.
+#[derive(Debug)]
+pub(crate) struct Saved {
+    pub(crate) source: KeySource,
+    /// Why the keychain was passed over for the private file.
+    pub(crate) keychain_error: Option<KeychainError>,
+}
+
 /// The keychain, the private key files, and the environment.
 pub(crate) struct KeyStore<'a> {
     keychain: &'a dyn Keychain,
@@ -282,6 +292,39 @@ impl<'a> KeyStore<'a> {
             place: place.clone(),
         })?;
         Key::new(text).map_err(|refused| unusable(refused.problem, Some(refused.value)))
+    }
+
+    /// Saves `key` for `endpoint` in the keychain, read back to be sure, or
+    /// in the private file when the keychain cannot take it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeyError::File`] when the keychain failed and the private
+    /// file could not be written either.
+    pub(crate) fn save(&self, endpoint: &EndpointId, key: &Key) -> Result<Saved, KeyError> {
+        let keychain_error = match self.keychain.write(&endpoint.0, &key.0) {
+            Ok(()) => match self.keychain.read(&endpoint.0) {
+                Ok(Some(back)) if back == key.0 => {
+                    return Ok(Saved {
+                        source: KeySource::Keychain,
+                        keychain_error: None,
+                    });
+                }
+                Ok(_) => KeychainError::Lost,
+                Err(error) => error,
+            },
+            Err(error) => error,
+        };
+        let path = self.file(endpoint);
+        file::write(&path, &key.0).map_err(|source| KeyError::File {
+            endpoint: endpoint.clone(),
+            path,
+            source,
+        })?;
+        Ok(Saved {
+            source: KeySource::File,
+            keychain_error: Some(keychain_error),
+        })
     }
 }
 

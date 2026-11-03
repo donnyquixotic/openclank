@@ -10,6 +10,8 @@ use super::{Keychain, KeychainError};
 pub(crate) struct FakeKeychain {
     keys: RefCell<BTreeMap<String, String>>,
     broken: bool,
+    /// Writes are accepted and forgotten, as a store that loses them would.
+    forgetful: bool,
 }
 
 impl FakeKeychain {
@@ -20,6 +22,19 @@ impl FakeKeychain {
             .borrow_mut()
             .insert(account.to_owned(), key.to_owned());
         keychain
+    }
+
+    /// A keychain that accepts a key and then does not have it.
+    pub(crate) fn forgetful() -> Self {
+        Self {
+            forgetful: true,
+            ..Self::default()
+        }
+    }
+
+    /// The key filed under `account`.
+    pub(crate) fn held(&self, account: &str) -> Option<String> {
+        self.keys.borrow().get(account).cloned()
     }
 
     /// A keychain that cannot be reached.
@@ -37,5 +52,17 @@ impl Keychain for FakeKeychain {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
         }
         Ok(self.keys.borrow().get(account).cloned())
+    }
+
+    fn write(&self, account: &str, key: &str) -> Result<(), KeychainError> {
+        if self.broken {
+            return Err(KeychainError::Unavailable("no session bus".to_owned()));
+        }
+        if !self.forgetful {
+            self.keys
+                .borrow_mut()
+                .insert(account.to_owned(), key.to_owned());
+        }
+        Ok(())
     }
 }

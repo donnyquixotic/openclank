@@ -12,7 +12,7 @@ use oclank_providers::Echo;
 use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use oclank_providers::openai::{Endpoint, EndpointError, OpenAiCompatible};
 
-use crate::config::Config;
+use crate::config::{Config, EndpointConfig};
 use crate::keys::{Key, KeyError, KeyStore};
 
 /// The most output a request asks for, whatever more the model allows.
@@ -76,23 +76,46 @@ pub(crate) fn connect(
     keys: &KeyStore<'_>,
     redactor: &mut Redactor,
 ) -> Result<Connection, ConnectError> {
+    connect_with(
+        model,
+        config,
+        |endpoint| {
+            endpoint
+                .key
+                .as_ref()
+                .map(|source| keys.read(&model.endpoint, source))
+                .transpose()
+        },
+        redactor,
+    )
+}
+
+/// The connection to `model`, configured by `config`, with the key `key`
+/// gives for its endpoint, asked before anything else can fail; otherwise
+/// as [`connect`].
+///
+/// # Errors
+///
+/// As [`connect`], with `key`'s error for the key.
+pub(crate) fn connect_with(
+    model: &ModelRef,
+    config: Config,
+    key: impl FnOnce(&EndpointConfig) -> Result<Option<Key>, KeyError>,
+    redactor: &mut Redactor,
+) -> Result<Connection, ConnectError> {
     let Config {
         endpoints, models, ..
     } = config;
     let endpoint = endpoints
         .get(&model.endpoint)
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.0.clone()))?;
-    let key = match endpoint
-        .key
-        .as_ref()
-        .map(|source| keys.read(&model.endpoint, source))
-    {
-        Some(Err(KeyError::Unusable {
+    let key = match key(endpoint) {
+        Err(KeyError::Unusable {
             value: Some(value),
             endpoint,
             place,
             problem,
-        })) => {
+        }) => {
             value.withhold(redactor)?;
             return Err(ConnectError::Key(KeyError::Unusable {
                 endpoint,
@@ -101,7 +124,7 @@ pub(crate) fn connect(
                 value: Some(value),
             }));
         }
-        read => read.transpose()?,
+        read => read?,
     };
     if let Some(key) = &key {
         key.register(redactor)?;

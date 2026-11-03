@@ -120,14 +120,14 @@ impl Effects for FileSystem {
 }
 
 #[cfg(unix)]
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
 /// A directory opens on Windows only with backup semantics, and its entries
 /// are flushed like a file's contents.
 #[cfg(windows)]
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     // `FILE_FLAG_BACKUP_SEMANTICS` from the Windows API.
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
