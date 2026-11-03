@@ -147,7 +147,9 @@ fn failing_with(reason: String) -> Harness {
         reason,
         usage: crate::provider::UsageSeen::default(),
     };
-    let mut h = harness(vec![fake::failing(error)]);
+    // A transport failure is retried, so each attempt fails alike.
+    let failures = (0..3).map(|_| fake::failing(error.clone())).collect();
+    let mut h = harness(failures);
     assert_eq!(h.say("Go.").reason, TurnEnd::Error);
     assert_every_line_fits(&h);
     h

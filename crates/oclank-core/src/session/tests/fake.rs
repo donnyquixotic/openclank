@@ -200,3 +200,25 @@ pub(super) fn block_on<F: Future>(future: F) -> F::Output {
         thread::park();
     }
 }
+
+/// Waits no time, or forever, and keeps what each wait asked for.
+#[derive(Default)]
+pub(super) struct Waits {
+    pub(super) asked: Mutex<Vec<std::time::Duration>>,
+    pub(super) forever: bool,
+}
+
+impl crate::session::Pause for Waits {
+    fn sleep(&self, duration: std::time::Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        self.asked.lock().unwrap().push(duration);
+        if self.forever {
+            Box::pin(std::future::pending())
+        } else {
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    fn jitter(&self) -> f64 {
+        0.0
+    }
+}

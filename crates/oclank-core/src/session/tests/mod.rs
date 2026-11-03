@@ -13,11 +13,12 @@ use crate::record::{
     Binding, Budgets, ConfigSource, Layout, MAX_LINE_BYTES, NewSession, PermissionMode,
     SandboxKind, SandboxState,
 };
-use fake::{FakeProvider, Scripted, block_on, calls, reply};
+use fake::{FakeProvider, Scripted, Waits, block_on, calls, reply};
 
 mod bound;
 mod commands;
 mod fake;
+mod retry;
 mod spend;
 mod tools;
 
@@ -77,6 +78,7 @@ struct Harness {
     fs: SimFs,
     provider: Arc<FakeProvider>,
     events: Arc<Mutex<Vec<Event>>>,
+    waits: Arc<Waits>,
     session: Session,
 }
 
@@ -109,6 +111,10 @@ fn writer(fs: &SimFs) -> Writer {
 }
 
 fn setup(provider: Arc<FakeProvider>, options: &Options) -> Setup {
+    setup_with(provider, options, Arc::default())
+}
+
+fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>) -> Setup {
     Setup {
         policy: policy(),
         bindings: bindings("fake", options.budget),
@@ -125,6 +131,7 @@ fn setup(provider: Arc<FakeProvider>, options: &Options) -> Setup {
         },
         max_steps: options.max_steps,
         tools: Registry::new(options.registered.iter().map(|&name| name.to_owned())),
+        pause: waits,
     }
 }
 
@@ -133,9 +140,10 @@ fn harness_with(responses: Vec<Vec<Scripted>>, options: &Options) -> Harness {
     let provider = Arc::new(FakeProvider::new(responses));
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
+    let waits = Arc::new(Waits::default());
     let session = Session::start(
         writer(&fs),
-        setup(Arc::clone(&provider), options),
+        setup_with(Arc::clone(&provider), options, Arc::clone(&waits)),
         Box::new(move |event| sink.lock().unwrap().push(event)),
     )
     .unwrap();
@@ -143,6 +151,7 @@ fn harness_with(responses: Vec<Vec<Scripted>>, options: &Options) -> Harness {
         fs,
         provider,
         events,
+        waits,
         session,
     }
 }

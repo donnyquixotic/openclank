@@ -6,6 +6,7 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
@@ -58,10 +59,14 @@ struct Settled {
     completion: Option<Completion>,
     /// Set when the turn ends whatever the model asked for.
     end: Option<TurnEnd>,
+    /// How long to wait before another attempt, when D5's policy allows one.
+    retry: Option<Duration>,
 }
 
 impl Settled {
-    fn of(outcome: Outcome, redactor: &Redactor) -> Self {
+    /// How `outcome` settles, `next` being the attempt a retry would make
+    /// and `jitter` the uniform value in −1 to 1 its backoff moves by.
+    fn of(outcome: Outcome, redactor: &Redactor, next: u32, jitter: f64) -> Self {
         let (mut settled, opaque_refused) = match outcome {
             Outcome::Done {
                 completion,
@@ -72,7 +77,10 @@ impl Settled {
                 partial,
                 error,
                 opaque_refused,
-            } => (Self::failed(partial, &error, redactor), opaque_refused),
+            } => (
+                Self::failed(partial, &error, redactor, next, jitter),
+                opaque_refused,
+            ),
         };
         if opaque_refused {
             // However the stream ended, the refusal is what the turn ends
@@ -83,6 +91,7 @@ impl Settled {
                 message: OPAQUE_REFUSED.to_owned(),
             });
             settled.end = Some(TurnEnd::Error);
+            settled.retry = None;
         }
         settled
     }
@@ -99,12 +108,25 @@ impl Settled {
             },
             stop: completion.stop.clone(),
             end: None,
+            retry: None,
             completion: Some(completion),
         }
     }
 
-    fn failed(partial: Option<Completion>, error: &ProviderError, redactor: &Redactor) -> Self {
+    fn failed(
+        partial: Option<Completion>,
+        error: &ProviderError,
+        redactor: &Redactor,
+        next: u32,
+        jitter: f64,
+    ) -> Self {
         let cancelled = matches!(error, ProviderError::Cancelled { .. });
+        // Only an attempt that accepted nothing is worth another, and only
+        // within the attempts and the wait the policy allows.
+        let retry = error
+            .retryable(partial.is_some())
+            .then(|| error.retry_delay(next, jitter))
+            .flatten();
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
             _ if error.retryable(partial.is_some()) => ErrorClass::Retryable,
@@ -132,6 +154,7 @@ impl Settled {
             } else {
                 TurnEnd::Error
             }),
+            retry,
         }
     }
 }
@@ -142,7 +165,7 @@ impl Session {
         self.provider.capabilities(&self.model.model)
     }
 
-    /// The request for attempt 1 of `op`, carrying `messages`.
+    /// The request for the first attempt of `op`, carrying `messages`.
     pub(super) fn request(
         &self,
         messages: Vec<Message>,
@@ -169,7 +192,8 @@ impl Session {
         }
     }
 
-    /// Sends the turn's next request and records what came of it.
+    /// Sends the turn's next request, retrying it as D5's policy allows, and
+    /// records what came of each attempt.
     pub(super) async fn step(
         &mut self,
         cancel: &CancellationToken,
@@ -180,10 +204,9 @@ impl Session {
         if cancel.is_cancelled() {
             return Ok(Next::End(TurnEnd::Cancelled));
         }
-        let replay = self.fold()?;
         let caps = self.capabilities();
         let op = self.writer.next_seq();
-        let request = self.request(replay.conversation, &caps, op);
+        let mut request = self.request(self.fold()?.conversation, &caps, op);
         let output_limit = self.provider.output_limit(&request);
         if output_limit > caps.max_output {
             self.append(RecordBody::Error(EngineError {
@@ -197,16 +220,47 @@ impl Session {
             return Ok(Next::End(TurnEnd::Error));
         }
         let estimate = self.provider.estimate_input_tokens(&request).tokens;
-        let breakpoints = caps.cache == Cache::Breakpoints;
         let reservation = self
             .prices
-            .reservation(estimate, output_limit, breakpoints)
+            .reservation(estimate, output_limit, caps.cache == Cache::Breakpoints)
             .ok_or(SessionError::Money)?;
-        let spent = Cost {
-            charged: replay.ledger.charged,
-            uncertain: replay.ledger.uncertain,
-        };
-        let committed = replay.ledger.committed().ok_or(SessionError::Money)?;
+        // The policy's delay is `None` past the last attempt, which bounds
+        // this loop.
+        let mut attempt = 1;
+        loop {
+            let Some(spent) = self.reserve(op, attempt, reservation, output_limit)? else {
+                return Ok(Next::End(TurnEnd::Budget));
+            };
+            if attempt == 1 {
+                totals.steps += 1;
+            }
+            request.tags.attempt = attempt;
+            let outcome = self.stream(request.clone(), cancel).await?;
+            let settled = Settled::of(outcome, &self.redactor, attempt + 1, self.pause.jitter());
+            let retry = settled.retry;
+            let next = self.record_outcome(op, attempt, settled, reservation, totals, spent)?;
+            let Some(delay) = retry else {
+                return Ok(next);
+            };
+            if !self.wait(delay, cancel).await? {
+                return Ok(Next::End(TurnEnd::Cancelled));
+            }
+            attempt += 1;
+        }
+    }
+
+    /// Writes the reservation of one attempt and returns what the session
+    /// had spent before it, or `None` when the budget cannot cover it,
+    /// counting charged and uncertain spending as recorded so far.
+    fn reserve(
+        &mut self,
+        op: Op,
+        attempt: u32,
+        reservation: Money,
+        output_limit: u32,
+    ) -> Result<Option<Cost>, SessionError> {
+        let ledger = self.fold()?.ledger;
+        let committed = ledger.committed().ok_or(SessionError::Money)?;
         let remaining = match self.budget {
             Some(limit) => Some(
                 limit
@@ -217,11 +271,11 @@ impl Session {
             None => None,
         };
         if remaining.is_some_and(|left| reservation > left) {
-            return Ok(Next::End(TurnEnd::Budget));
+            return Ok(None);
         }
         self.append(RecordBody::RequestReserved(RequestReserved {
             op,
-            attempt: 1,
+            attempt,
             purpose: Purpose::Turn,
             role: Role::Implementer,
             endpoint: self.model.endpoint.0.clone(),
@@ -231,10 +285,46 @@ impl Session {
             prefix_hash: self.prefix_hash(),
             output_limit,
         }))?;
-        totals.steps += 1;
-        let outcome = self.stream(request, cancel).await?;
-        let settled = Settled::of(outcome, &self.redactor);
-        self.record_outcome(op, settled, reservation, totals, spent)
+        Ok(Some(Cost {
+            charged: ledger.charged,
+            uncertain: ledger.uncertain,
+        }))
+    }
+
+    /// Waits `delay` before a retry, acting on commands meanwhile; says
+    /// whether the wait ran its course rather than being cancelled.
+    async fn wait(
+        &mut self,
+        delay: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<bool, SessionError> {
+        let pause = Arc::clone(&self.pause);
+        let mut slept = pause.sleep(delay);
+        let mut cancelled = pin!(cancel.cancelled());
+        loop {
+            let polled = poll_fn(|cx| {
+                if cancelled.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                if let Some(inbox) = self.inbox.as_mut()
+                    && let Poll::Ready(command) = inbox.poll_recv(cx)
+                {
+                    return Poll::Ready(Some(Some(command)));
+                }
+                slept.as_mut().poll(cx).map(|()| Some(None))
+            })
+            .await;
+            match polled {
+                None => return Ok(false),
+                Some(None) => return Ok(true),
+                Some(Some(command)) => {
+                    if command.is_none() {
+                        self.inbox = None;
+                    }
+                    self.handle(command, Some(cancel))?;
+                }
+            }
+        }
     }
 
     /// Streams `request` through the assembler, showing redacted text as it
@@ -300,6 +390,7 @@ impl Session {
     fn record_outcome(
         &mut self,
         op: Op,
+        attempt: u32,
         settled: Settled,
         reservation: Money,
         totals: &mut Totals,
@@ -309,13 +400,13 @@ impl Session {
         let (uses, output) = match settled.completion {
             Some(completion) if !completion.content.is_empty() => {
                 let uses = tool_uses(&completion.content);
-                (uses, Some(self.write_output(op, completion)?))
+                (uses, Some(self.write_output(op, attempt, completion)?))
             }
             _ => (Vec::new(), None),
         };
         self.append(RecordBody::RequestOutcome(RequestOutcome {
             op,
-            attempt: 1,
+            attempt,
             status: settled.status,
             error: settled.error,
             usage: settled.usage,
@@ -358,10 +449,15 @@ impl Session {
         })
     }
 
-    fn write_output(&mut self, op: Op, completion: Completion) -> Result<Seq, SessionError> {
+    fn write_output(
+        &mut self,
+        op: Op,
+        attempt: u32,
+        completion: Completion,
+    ) -> Result<Seq, SessionError> {
         self.append(RecordBody::ModelOutput(ModelOutput {
             op,
-            attempt: 1,
+            attempt,
             truncated_output: completion.stop == Some(WireStop::MaxTokens),
             partial: completion.partial,
             content: completion.content.into_iter().map(Into::into).collect(),
