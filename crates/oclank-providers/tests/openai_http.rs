@@ -270,6 +270,9 @@ fn an_excerpt_is_cut_only_from_a_body_read_whole_and_checked() {
         whole(format!("{pad}{} is not valid", escaped(KEY))),
         WITHHELD
     );
+    // Escaped inside a JSON string, so only the parsed string decodes to it.
+    let nested = serde_json::json!({ "message": format!("{}{}", ".".repeat(4032), escaped(KEY)) });
+    assert_eq!(whole(nested.to_string()), WITHHELD);
     assert_eq!(
         whole(format!("{} then more", ".".repeat(5000))),
         ".".repeat(4096)

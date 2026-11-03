@@ -16,7 +16,7 @@ use std::time::Duration;
 use oclank_core::provider::{
     BoxStream, Capabilities, ContentBlock, EndpointId, InvalidReason, ModelId, ModelRequest,
     Protocol, Provider, ProviderError, RefusedReason, StreamEvent, TokenEstimate, UsageSeen,
-    hides_credential,
+    presentation_withheld,
 };
 use oclank_core::redact::{Redactor, WITHHELD};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER};
@@ -361,8 +361,8 @@ const fn refused(reason: RefusedReason) -> ProviderError {
 }
 
 /// The excerpt of an error body read whole: its first
-/// [`MAX_EXCERPT_BYTES`], or [`WITHHELD`] when a body longer than that
-/// carries a credential in either checked form; and [`NOT_READ_WHOLE`] for
+/// [`MAX_EXCERPT_BYTES`], or [`WITHHELD`] when a body longer than that is
+/// one the engine's presentation screen would withhold; and [`NOT_READ_WHOLE`] for
 /// a body that broke off, went silent or ran past [`MAX_ERROR_BODY_BYTES`]
 /// (`None`). A cut is made only in text checked whole, since a cut through a
 /// known value, or a body that stops inside one, leaves a part of it that no
@@ -371,7 +371,8 @@ fn excerpt(redactor: &Redactor, body: Option<&[u8]>) -> String {
     let Some(body) = body else {
         return NOT_READ_WHOLE.to_owned();
     };
-    if body.len() > MAX_EXCERPT_BYTES && hides_credential(redactor, &String::from_utf8_lossy(body))
+    if body.len() > MAX_EXCERPT_BYTES
+        && presentation_withheld(redactor, &String::from_utf8_lossy(body))
     {
         return WITHHELD.to_owned();
     }
