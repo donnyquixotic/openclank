@@ -63,8 +63,6 @@ rpassword = "7.5.4"
 ratatui = { version = "0.30.2", default-features = false, features = ["std", "crossterm"] }
 # Markdown in replies, parsed into the styled lines the interface draws.
 pulldown-cmark = { version = "0.13.6", default-features = false }
-# Display widths for wrapping the input to the terminal.
-unicode-width = "0.2.2"
 # Graphemes, the units the interface wraps and ratatui draws.
 unicode-segmentation = "1.13.3"
 # Typed errors in library crates.

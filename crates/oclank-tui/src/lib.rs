@@ -8,12 +8,13 @@ mod app;
 mod input;
 mod markdown;
 mod row;
+mod screen;
 mod status;
 mod terminal;
 mod transcript;
 
 pub use app::App;
-pub use terminal::run;
+pub use terminal::{restore, run};
 
 #[cfg(test)]
 mod testing;

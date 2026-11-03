@@ -4,11 +4,9 @@
 //! the terminal's scrollback. The viewport grows when its contents need more
 //! rows and shrinks only between turns, since each change of height asks the
 //! terminal where its cursor is. Raw mode and paste are undone on every way
-//! out, a panic included, and the panic hook installed for that stays: undoing
-//! them again on a later panic does nothing.
+//! out; on a panic, by [`restore`], which the program's panic hook calls.
 
 use std::io::{self, Stdout, Write};
-use std::panic;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -42,11 +40,6 @@ pub fn run(
     terminal::enable_raw_mode()?;
     let _restore = Restore;
     execute!(io::stdout(), EnableBracketedPaste)?;
-    let previous = panic::take_hook();
-    panic::set_hook(Box::new(move |info| {
-        restore();
-        previous(info);
-    }));
     let mut screen = Screen::new(app)?;
     let result = drive(app, &mut screen, events, send);
     let leave = screen.leave();
@@ -110,6 +103,10 @@ impl<B: Backend> Screen<B> {
         self.terminal.autoresize()?;
         let width = self.terminal.get_frame().area().width;
         let rows = self.terminal.size()?.height;
+        // With no cell to draw in, finished rows wait for one.
+        if width == 0 {
+            return Ok(fitted(app.height(width), rows));
+        }
         let finished = app.take_finished(width);
         for chunk in finished.chunks(usize::from(u16::MAX)) {
             let count = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
@@ -194,8 +191,10 @@ impl Drop for Restore {
 }
 
 /// Leaves raw mode and paste and shows the cursor, best effort: this runs on
-/// the way out, where nothing is left to report a failure to.
-fn restore() {
+/// the way out, a panic's included, where nothing is left to report a
+/// failure to. Restoring a terminal that was never set up does nothing
+/// visible.
+pub fn restore() {
     let _ = terminal::disable_raw_mode();
     let mut stdout = io::stdout();
     let _ = execute!(stdout, DisableBracketedPaste, cursor::Show);

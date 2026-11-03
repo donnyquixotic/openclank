@@ -36,7 +36,7 @@ fn money(text: &str) -> Money {
 }
 
 fn shown(status: &Status, redactor: &Redactor) -> String {
-    status.line(redactor).to_string()
+    status.line(redactor, 120).to_string()
 }
 
 #[test]
@@ -86,7 +86,22 @@ fn screens_the_line_as_ratatui_draws_it() {
     let mut status = Status::default();
     status.apply(&record(bindings("abcdefgh\u{1}-1234")));
     let mut buffer = Buffer::empty(Rect::new(0, 0, 60, 1));
-    Paragraph::new(status.line(&redactor)).render(buffer.area, &mut buffer);
+    Paragraph::new(status.line(&redactor, 60)).render(buffer.area, &mut buffer);
     let drawn: String = buffer.content.iter().map(Cell::symbol).collect();
     assert!(!drawn.contains("abcdefgh-1234"), "{drawn:?}");
+}
+
+#[test]
+fn fits_the_line_without_skipping_a_grapheme_too_wide_for_it() {
+    let mut redactor = Redactor::new();
+    assert_eq!(redactor.add_known_value("abcdefgh"), Ok(()));
+    let mut status = Status::default();
+    let model = format!("abcd\u{754C}{}efgh", "\u{FF9E}".repeat(24));
+    status.apply(&record(bindings(&model)));
+    let line = status.line(&redactor, 20);
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 1));
+    Paragraph::new(line.clone()).render(buffer.area, &mut buffer);
+    let drawn: String = buffer.content.iter().map(Cell::symbol).collect();
+    assert!(!drawn.contains("abcdefgh"), "{drawn:?}");
+    assert_eq!(line.to_string(), "openrouter/abcd");
 }

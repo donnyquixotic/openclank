@@ -146,20 +146,32 @@ fn modified_letters_are_not_typed() {
 #[test]
 fn wraps_by_character_and_places_the_cursor() {
     let mut input = typed("abcdefg");
-    assert_eq!(input.layout(6, &Redactor::new()).1, Position::new(5, 1));
+    assert_eq!(
+        input.layout(6, &Redactor::new()).1,
+        Some(Position::new(5, 1))
+    );
     assert_eq!(lines(&input, 6), ["› abcd", "  efg"]);
     input.key(key(KeyCode::Home));
-    assert_eq!(input.layout(6, &Redactor::new()).1, Position::new(2, 0));
+    assert_eq!(
+        input.layout(6, &Redactor::new()).1,
+        Some(Position::new(2, 0))
+    );
     input.key(key(KeyCode::End));
     input.key(key(KeyCode::Char('h')));
-    assert_eq!(input.layout(6, &Redactor::new()).1, Position::new(2, 2));
+    assert_eq!(
+        input.layout(6, &Redactor::new()).1,
+        Some(Position::new(2, 2))
+    );
 }
 
 #[test]
 fn wide_characters_wrap_whole() {
     let input = typed("日本語");
     assert_eq!(lines(&input, 6), ["› 日本", "  語"]);
-    assert_eq!(input.layout(6, &Redactor::new()).1, Position::new(4, 1));
+    assert_eq!(
+        input.layout(6, &Redactor::new()).1,
+        Some(Position::new(4, 1))
+    );
 }
 
 #[test]
@@ -199,7 +211,7 @@ fn masks_a_known_value_however_it_got_into_the_input() {
         shown(&pasted, &redactor),
         ["› •••••••••••••••••", "  ••••••"]
     );
-    assert_eq!(pasted.layout(40, &redactor).1, Position::new(8, 1));
+    assert_eq!(pasted.layout(40, &redactor).1, Some(Position::new(8, 1)));
     let mut typed = typed(&KEY[..KEY.len() - 1]);
     assert_eq!(shown(&typed, &redactor), ["› abcdefgh-123"]);
     typed.key(key(KeyCode::Char('4')));
@@ -218,4 +230,50 @@ fn screens_the_input_as_drawn_without_masking_what_is_harmless() {
     let mut accented = Input::default();
     accented.paste("cafe\u{301} abcdefgh");
     assert_eq!(shown(&accented, &redactor), ["› cafe\u{301} abcdefgh"]);
+}
+
+#[test]
+fn lays_out_graphemes_by_the_cells_ratatui_gives_them() {
+    let none = Redactor::new();
+    let mut marks = Input::default();
+    marks.paste("\u{FF8A}\u{FF9E}\u{FF8A}\u{FF9E}");
+    assert_eq!(
+        lines(&marks, 7),
+        ["› \u{FF8A}\u{FF9E}", "  \u{FF8A}\u{FF9E}"]
+    );
+    assert_eq!(marks.layout(7, &none).1, Some(Position::new(5, 1)));
+    let mut accent = Input::default();
+    accent.paste("e\u{301}x");
+    accent.key(key(KeyCode::Home));
+    accent.key(key(KeyCode::Right));
+    assert_eq!(accent.layout(20, &none).1, Some(Position::new(2, 0)));
+    let mut hidden = Input::default();
+    hidden.paste("a\u{200B}b");
+    assert_eq!(lines(&hidden, 20), ["› ab"]);
+    hidden.key(key(KeyCode::Left));
+    assert_eq!(hidden.layout(20, &none).1, Some(Position::new(3, 0)));
+}
+
+#[test]
+fn a_narrow_input_cuts_its_prompt_and_stands_in_for_what_cannot_fit() {
+    let none = Redactor::new();
+    let input = typed("\u{754C}a");
+    // The last line is the cursor's, after a full one.
+    assert_eq!(lines(&input, 2), ["›\u{FFFD}", " a", " "]);
+    assert_eq!(lines(&input, 1), ["\u{FFFD}", "a", ""]);
+    assert_eq!(input.layout(0, &none), (Vec::new(), None));
+}
+
+#[test]
+fn masks_a_known_value_a_soft_wrap_splits() {
+    let redactor = screened();
+    let mut input = Input::default();
+    input.paste(KEY);
+    let shown: Vec<String> = input
+        .layout(8, &redactor)
+        .0
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(shown, ["› ••••••", "  ••••••", "  •"]);
 }

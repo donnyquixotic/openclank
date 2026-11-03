@@ -15,9 +15,8 @@ use ratatui::layout::Position;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthChar;
 
-use crate::row;
+use crate::{row, screen};
 
 /// The text being written, the cursor in it, and what was submitted before.
 #[derive(Debug, Default)]
@@ -219,78 +218,165 @@ impl Input {
         self.cursor = self.text.len();
     }
 
-    /// The input drawn at `width` columns, wrapped by character, and where
-    /// the cursor sits among those lines. The text is shown as
-    /// [`Input::shown`] says.
+    /// The input drawn at `width` columns, wrapped by grapheme, and where
+    /// the cursor sits among those lines, if anywhere. It is shown as typed,
+    /// with what a terminal would act on stood in for, unless the screen of
+    /// `redactor` would change it, read whole or as drawn: then every
+    /// character but a line feed is shown as `•`. What is submitted is the
+    /// text as typed.
     #[must_use]
-    pub(crate) fn layout(&self, width: u16, redactor: &Redactor) -> (Vec<Line<'static>>, Position) {
-        let width = usize::from(width);
-        let room = width.saturating_sub(PROMPT.chars().count()).max(1);
-        let shown = self.shown(redactor);
-        // Shown and typed text have a character for each character, so the
-        // cursor is found by its count.
-        let at_cursor = self.text[..self.cursor].chars().count();
-        let ends = shown.chars().count();
-        let mut lines = Vec::new();
-        let mut cursor = Position::default();
-        let mut row = String::new();
+    pub(crate) fn layout(
+        &self,
+        width: u16,
+        redactor: &Redactor,
+    ) -> (Vec<Line<'static>>, Option<Position>) {
+        if width == 0 {
+            return (Vec::new(), None);
+        }
+        // A prompt leaves at least one cell, so every line advances.
+        let prompt = screen::fitting_prefix(PROMPT, width - 1);
+        let hang = screen::fitting_prefix(HANG, width - 1);
+        let cursor = self.text[..self.cursor].chars().count();
+        let shown: String = self.text.chars().map(row::shown).collect();
+        let visible = Laid::out(&shown, cursor, width, prompt, hang);
+        if visible.passes(redactor) {
+            return visible.into_parts();
+        }
+        let masked: String = shown
+            .chars()
+            .map(|c| if c == '\n' { c } else { MASK })
+            .collect();
+        let masked = Laid::out(&masked, cursor, width, prompt, hang);
+        if masked.passes(redactor) {
+            masked.into_parts()
+        } else {
+            (screen::withheld(width), None)
+        }
+    }
+}
+
+/// The input laid out as drawn: one span per grapheme, so ratatui draws each
+/// as it was measured; the graphemes that take no cell left out, as ratatui
+/// leaves them out; and one too wide for any line drawn as U+FFFD.
+struct Laid {
+    /// Each line's graphemes, after its prompt or hang.
+    lines: Vec<Vec<String>>,
+    /// The text as drawn with only its own line feeds, for the screen to
+    /// read whole.
+    whole: String,
+    prompt: &'static str,
+    hang: &'static str,
+    cursor: Option<Position>,
+}
+
+impl Laid {
+    /// `text` wrapped after `prompt` in `width` cells, with the cursor at the
+    /// grapheme that holds its `cursor`th character.
+    fn out(
+        text: &str,
+        cursor: usize,
+        width: u16,
+        prompt: &'static str,
+        hang: &'static str,
+    ) -> Self {
+        let room = usize::from(width) - usize::from(prompt.cell_width());
+        let mut laid = Self {
+            lines: vec![Vec::new()],
+            whole: String::new(),
+            prompt,
+            hang,
+            cursor: None,
+        };
         let mut used = 0;
-        for (at, c) in shown.chars().enumerate().chain([(ends, '\n')]) {
-            let wide = c.width().unwrap_or(0);
-            // A cursor after a full line sits at the start of the next.
-            let full = c == '\n' && at == at_cursor && used >= room;
-            if full || (c != '\n' && used + wide > room) {
-                lines.push(mem::take(&mut row));
+        let mut at = 0;
+        for (index, logical) in text.split('\n').enumerate() {
+            if index > 0 {
+                laid.lines.push(Vec::new());
+                laid.whole.push('\n');
                 used = 0;
+                at += 1;
             }
-            if at == at_cursor {
-                cursor = Position::new(
-                    u16::try_from(PROMPT.chars().count() + used).unwrap_or(u16::MAX),
-                    u16::try_from(lines.len()).unwrap_or(u16::MAX),
-                );
+            for grapheme in logical.graphemes(true) {
+                let wide = usize::from(grapheme.cell_width());
+                let (drawn, wide) = if wide > room {
+                    (row::UNFITTABLE, 1)
+                } else {
+                    (grapheme, wide)
+                };
+                if wide > 0 && used + wide > room {
+                    laid.lines.push(Vec::new());
+                    used = 0;
+                }
+                let count = grapheme.chars().count();
+                if (at..at + count).contains(&cursor) {
+                    laid.place(used);
+                }
+                if wide > 0 {
+                    laid.whole.push_str(drawn);
+                    if let Some(line) = laid.lines.last_mut() {
+                        line.push(drawn.to_owned());
+                    }
+                    used += wide;
+                }
+                at += count;
             }
-            if c == '\n' {
-                lines.push(mem::take(&mut row));
-                used = 0;
-            } else {
-                row.push(c);
-                used += wide;
+            if at == cursor {
+                // A cursor after a full line sits at the start of the next.
+                if used >= room {
+                    laid.lines.push(Vec::new());
+                    used = 0;
+                }
+                laid.place(used);
             }
         }
-        let prompt = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
-        let lines = lines
-            .into_iter()
-            .enumerate()
-            .map(|(index, text)| {
-                let lead = if index == 0 { PROMPT } else { HANG };
-                Line::from(vec![Span::styled(lead, prompt), Span::raw(text)])
-            })
-            .collect();
-        (lines, cursor)
+        laid
     }
 
-    /// The text as the input may show it, a character for each character
-    /// typed: as typed, with what a terminal would act on stood in for; or,
-    /// while the input as ratatui draws it, read with its prompt, holds
-    /// anything the screen of `redactor` would change, all of it masked.
-    /// What is submitted is the text as typed.
-    fn shown(&self, redactor: &Redactor) -> String {
-        let shown: String = self.text.chars().map(row::shown).collect();
-        // ratatui draws no grapheme that takes no cell, which can join the
-        // text around it, so the screen reads what will be drawn.
-        let drawn: String = shown
-            .graphemes(true)
-            .filter(|grapheme| *grapheme == "\n" || grapheme.cell_width() > 0)
+    fn place(&mut self, used: usize) {
+        let row = self.lines.len() - 1;
+        let lead = if row == 0 { self.prompt } else { self.hang };
+        self.cursor = Some(Position::new(
+            u16::try_from(usize::from(lead.cell_width()) + used).unwrap_or(u16::MAX),
+            u16::try_from(row).unwrap_or(u16::MAX),
+        ));
+    }
+
+    /// Whether the screen leaves the input unchanged, read whole with its
+    /// prompts, and read as drawn.
+    fn passes(&self, redactor: &Redactor) -> bool {
+        let whole = format!(
+            "{}{}",
+            self.prompt,
+            self.whole.replace('\n', &format!("\n{}", self.hang))
+        );
+        let drawn = self
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(row, graphemes)| {
+                let lead = if row == 0 { self.prompt } else { self.hang };
+                format!("{lead}{}", graphemes.concat())
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        redactor.screen(&whole) == whole && redactor.screen(&drawn) == drawn
+    }
+
+    fn into_parts(self) -> (Vec<Line<'static>>, Option<Position>) {
+        let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+        let (prompt, hang) = (self.prompt, self.hang);
+        let lines = self
+            .lines
+            .into_iter()
+            .enumerate()
+            .map(|(row, graphemes)| {
+                let lead = if row == 0 { prompt } else { hang };
+                let mut spans = vec![Span::styled(lead, style)];
+                spans.extend(graphemes.into_iter().map(Span::raw));
+                Line::from(spans)
+            })
             .collect();
-        let unit = format!("{PROMPT}{}", drawn.replace('\n', &format!("\n{HANG}")));
-        if redactor.screen(&unit) == unit {
-            shown
-        } else {
-            shown
-                .chars()
-                .map(|c| if c == '\n' { c } else { MASK })
-                .collect()
-        }
+        (lines, self.cursor)
     }
 }
 

@@ -8,7 +8,7 @@ use oclank_core::redact::Redactor;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::row;
+use crate::{row, screen};
 
 /// What the status line shows.
 #[derive(Debug, Default)]
@@ -45,9 +45,11 @@ impl Status {
         self.working
     }
 
-    /// The line, screened by `redactor` as one unit.
+    /// The line at `width`: screened by `redactor` as one unit, then cut to
+    /// the start of it that fits, which is withheld when the screen would
+    /// change it.
     #[must_use]
-    pub(crate) fn line(&self, redactor: &Redactor) -> Line<'static> {
+    pub(crate) fn line(&self, redactor: &Redactor, width: u16) -> Line<'static> {
         let mut parts = Vec::new();
         if let Some(model) = &self.model {
             parts.push(model.clone());
@@ -59,11 +61,16 @@ impl Status {
         if self.working {
             parts.push("working, Esc to stop".to_owned());
         }
-        // Screened as ratatui will draw it, which drops what it cannot show.
+        // Screened as ratatui will draw it, which drops what it cannot show
+        // and would skip a grapheme wider than the line.
         let text = row::sanitize(&parts.join(" · ")).into_owned();
-        let shown = redactor.screen(&text).into_owned();
+        let screened = redactor.screen(&text);
+        let fitting = screen::fitting_prefix(&screened, width);
+        if redactor.screen(fitting) != fitting {
+            return screen::withheld(width).pop().unwrap_or_default();
+        }
         Line::from(Span::styled(
-            shown,
+            fitting.to_owned(),
             Style::new().add_modifier(Modifier::DIM),
         ))
     }

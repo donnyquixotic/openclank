@@ -168,3 +168,18 @@ fn the_drawn_input_never_joins_a_known_value() {
     let sent = app.key(key(KeyCode::Enter));
     assert!(matches!(sent, Some(Command::Submit(Submission { ref text, .. })) if text == pasted));
 }
+
+#[test]
+fn the_cursor_stays_inside_the_viewport_at_any_size() {
+    let mut app = app();
+    app.paste("\u{754C}one\ntwo three four");
+    for width in 1..8 {
+        for height in 1..6 {
+            let (_, cursor) = drawn(&app, width, height);
+            assert!(
+                cursor.x < width && cursor.y < height,
+                "{width}x{height}: {cursor:?}"
+            );
+        }
+    }
+}

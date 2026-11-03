@@ -12,6 +12,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::screen;
+
 /// One line before wrapping: a lead such as a bullet or a quote bar, the
 /// text, and the prefix that continues the lead on every wrapped line after
 /// the first.
@@ -67,66 +69,38 @@ impl Row {
     /// wider than the terminal.
     #[must_use]
     pub(crate) fn wrap(&self, width: u16) -> Vec<Line<'static>> {
-        let first = usize::from(width).saturating_sub(spans_width(&self.lead));
-        let rest = usize::from(width).saturating_sub(spans_width(&self.hang));
+        if width == 0 {
+            return Vec::new();
+        }
+        // A prefix leaves at least one cell, so every row advances.
+        let lead = cut(&self.lead, width - 1);
+        let hang = cut(&self.hang, width - 1);
+        let mut breaker = Breaker {
+            first: usize::from(width) - spans_width(&lead),
+            rest: usize::from(width) - spans_width(&hang),
+            lines: Vec::new(),
+            line: Vec::new(),
+            used: 0,
+            space: None,
+        };
         // Each grapheme keeps the index of its span, so that a wrapped line
         // joins only graphemes that were together, which ratatui measures
         // and draws as they were measured here.
-        let graphemes: Vec<(&str, usize)> = self
-            .body
-            .iter()
-            .enumerate()
-            .flat_map(|(index, span)| span.content.graphemes(true).map(move |g| (g, index)))
-            .collect();
-        let room =
-            |lines: &[Vec<(&str, usize)>]| if lines.is_empty() { first } else { rest }.max(1);
-        let mut lines = Vec::new();
-        let mut line: Vec<(&str, usize)> = Vec::new();
-        let mut used = 0;
-        // The index in `line` of its last space, where it can break.
-        let mut space = None;
-        for (grapheme, span) in graphemes {
-            let wide = usize::from(grapheme.cell_width());
-            if grapheme == " " && !line.is_empty() && used + wide > room(&lines) {
-                // The space that does not fit is the break itself.
-                lines.push(mem::take(&mut line));
-                used = 0;
-                space = None;
-                continue;
+        for (index, span) in self.body.iter().enumerate() {
+            for grapheme in span.content.graphemes(true) {
+                breaker.push(grapheme, index);
             }
-            // Break at the last space, and then before the grapheme, until
-            // it fits: the word carried down may not leave it room.
-            while !line.is_empty() && used + wide > room(&lines) {
-                let carried = match space.take() {
-                    Some(at) => {
-                        let carried = line.split_off(at + 1);
-                        line.pop();
-                        carried
-                    }
-                    None => Vec::new(),
-                };
-                let broken = mem::replace(&mut line, carried);
-                if !broken.is_empty() {
-                    lines.push(broken);
-                }
-                used = line
-                    .iter()
-                    .map(|(grapheme, _)| usize::from(grapheme.cell_width()))
-                    .sum();
-            }
-            if grapheme == " " {
-                space = Some(line.len());
-            }
-            line.push((grapheme, span));
-            used += wide;
         }
-        lines.push(line);
-        lines
+        breaker
+            .finish()
             .into_iter()
             .enumerate()
             .map(|(index, graphemes)| {
-                let prefix = if index == 0 { &self.lead } else { &self.hang };
-                let mut spans = prefix.clone();
+                let mut spans = if index == 0 {
+                    lead.clone()
+                } else {
+                    hang.clone()
+                };
                 spans.extend(self.merge(graphemes));
                 Line::from(spans)
             })
@@ -147,6 +121,95 @@ impl Row {
             .map(|(text, span)| Span::styled(text, self.body[span].style))
             .collect()
     }
+}
+
+/// Breaks a row's graphemes into lines: at the last space that fits, or
+/// before a grapheme for as long as it does not fit; a grapheme no line can
+/// hold is drawn as one U+FFFD, and the record keeps what it was.
+struct Breaker<'a> {
+    first: usize,
+    rest: usize,
+    lines: Vec<Vec<(&'a str, usize)>>,
+    line: Vec<(&'a str, usize)>,
+    used: usize,
+    /// The index in `line` of its last space, where it can break.
+    space: Option<usize>,
+}
+
+/// What a grapheme too wide for any line is drawn as.
+pub(crate) const UNFITTABLE: &str = "\u{FFFD}";
+
+impl<'a> Breaker<'a> {
+    const fn room(&self) -> usize {
+        if self.lines.is_empty() {
+            self.first
+        } else {
+            self.rest
+        }
+    }
+
+    fn push(&mut self, grapheme: &'a str, span: usize) {
+        let wide = usize::from(grapheme.cell_width());
+        if grapheme == " " && !self.line.is_empty() && self.used + wide > self.room() {
+            // The space that does not fit is the break itself.
+            self.lines.push(mem::take(&mut self.line));
+            self.used = 0;
+            self.space = None;
+            return;
+        }
+        // The word carried down may not leave the grapheme room either.
+        while !self.line.is_empty() && self.used + wide > self.room() {
+            let carried = match self.space.take() {
+                Some(at) => {
+                    let carried = self.line.split_off(at + 1);
+                    self.line.pop();
+                    carried
+                }
+                None => Vec::new(),
+            };
+            let broken = mem::replace(&mut self.line, carried);
+            if !broken.is_empty() {
+                self.lines.push(broken);
+            }
+            self.used = self
+                .line
+                .iter()
+                .map(|(grapheme, _)| usize::from(grapheme.cell_width()))
+                .sum();
+        }
+        let (grapheme, wide) = if wide > self.room() {
+            (UNFITTABLE, 1)
+        } else {
+            (grapheme, wide)
+        };
+        if grapheme == " " {
+            self.space = Some(self.line.len());
+        }
+        self.line.push((grapheme, span));
+        self.used += wide;
+    }
+
+    fn finish(mut self) -> Vec<Vec<(&'a str, usize)>> {
+        self.lines.push(self.line);
+        self.lines
+    }
+}
+
+/// The start of `spans` that fits in `cells`, cut at a grapheme.
+fn cut(spans: &[Span<'static>], cells: u16) -> Vec<Span<'static>> {
+    let mut left = cells;
+    let mut kept = Vec::new();
+    for span in spans {
+        let text = screen::fitting_prefix(&span.content, left);
+        left -= text.cell_width();
+        if !text.is_empty() {
+            kept.push(Span::styled(text.to_owned(), span.style));
+        }
+        if text.len() < span.content.len() {
+            break;
+        }
+    }
+    kept
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
@@ -239,7 +302,7 @@ mod tests {
             "  lead  and   gaps \u{1F468}\u{200D}\u{1F469} end",
         ];
         for text in samples {
-            for width in 1..=12 {
+            for width in 0..=12 {
                 let mut row = Row::new(vec![Span::raw("• ")], vec![Span::raw("  ")]);
                 row.push(text, Style::new());
                 for line in row.wrap(width) {
@@ -248,9 +311,8 @@ mod tests {
                         .graphemes(true)
                         .map(|grapheme| usize::from(grapheme.cell_width()))
                         .sum();
-                    let alone = shown.graphemes(true).skip(2).count() <= 1;
                     assert!(
-                        cells <= usize::from(width) || alone,
+                        cells <= usize::from(width),
                         "{text:?} at {width}: {shown:?} takes {cells}"
                     );
                 }
@@ -294,10 +356,10 @@ mod tests {
     }
 
     #[test]
-    fn a_line_narrower_than_the_lead_still_advances() {
+    fn a_lead_wider_than_the_line_is_cut_to_leave_a_cell() {
         let mut row = Row::new(vec![Span::raw("1234. ")], vec![Span::raw("      ")]);
         row.push("ab", Style::new());
-        assert_eq!(texts(&row.wrap(3)), ["1234. a", "      b"]);
+        assert_eq!(texts(&row.wrap(3)), ["12a", "  b"]);
     }
 
     #[test]

@@ -41,11 +41,11 @@ fn transcript() -> Transcript {
 }
 
 fn finished(transcript: &mut Transcript) -> Vec<String> {
-    texts(&transcript.take_finished(), 80)
+    texts(&transcript.take_finished().concat(), 80)
 }
 
 fn live(transcript: &Transcript) -> Vec<String> {
-    texts(&transcript.live(), 80)
+    texts(&transcript.live().concat(), 80)
 }
 
 /// The finished rows of `source` streamed in `deltas` and then ended.
@@ -226,10 +226,16 @@ fn draws_no_known_value_that_ratatui_would_join() {
         let mut transcript = transcript();
         transcript.apply(&delta(1, source));
         transcript.apply(&output(1));
-        let drawn = draw(&transcript.take_finished(), 80);
+        let drawn = draw(&transcript.take_finished().concat(), 80);
         let text: String = drawn.content.iter().map(Cell::symbol).collect();
         assert!(!text.contains(KEY), "{source:?} drew {text:?}");
     }
+}
+
+#[test]
+fn a_grapheme_wider_than_any_terminal_stands_in_and_the_transcript_goes_on() {
+    let wide = format!("- a{}\n\nafter", "\u{FF9E}".repeat(65_534));
+    assert_eq!(streamed([wide.as_str()]), ["• \u{FFFD}", "", "after"]);
 }
 
 #[test]

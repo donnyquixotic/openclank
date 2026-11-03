@@ -1,0 +1,80 @@
+//! What may be drawn: a unit fitted to its width as ratatui will draw it,
+//! and checked once more in that form, since fitting can bring text together
+//! that the unit's screen saw apart. A unit whose drawn form the screen
+//! would change is withheld whole.
+
+use ratatui::buffer::CellWidth;
+use ratatui::text::Line;
+use unicode_segmentation::UnicodeSegmentation;
+
+use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
+
+use crate::row::Row;
+
+/// `unit`'s rows wrapped to `width`, or one withheld line when the screen
+/// would change the lines as drawn, read with a line feed between them.
+pub(crate) fn fit_unit(unit: &[Row], width: u16, redactor: &Redactor) -> Vec<Line<'static>> {
+    let lines: Vec<Line<'static>> = unit.iter().flat_map(|row| row.wrap(width)).collect();
+    let drawn = lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if redactor.screen(&drawn) == drawn {
+        lines
+    } else {
+        withheld(width)
+    }
+}
+
+/// The whole of a withheld unit at `width`: `[!]`, or `!` where that does
+/// not fit, or nothing in no width at all.
+pub(crate) fn withheld(width: u16) -> Vec<Line<'static>> {
+    match width {
+        0 => Vec::new(),
+        1 | 2 => vec![Line::raw("!")],
+        _ => vec![Line::raw(WITHHELD_MESSAGE)],
+    }
+}
+
+/// The longest start of `text` that fits in `cells`, ending before the first
+/// grapheme that does not fit, however narrow the ones after it.
+pub(crate) fn fitting_prefix(text: &str, cells: u16) -> &str {
+    let mut used = 0;
+    for (at, grapheme) in text.grapheme_indices(true) {
+        used += usize::from(grapheme.cell_width());
+        if used > usize::from(cells) {
+            return &text[..at];
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use oclank_core::redact::Redactor;
+
+    use super::{fit_unit, fitting_prefix, withheld};
+    use crate::row::Row;
+
+    #[test]
+    fn a_prefix_stops_before_the_first_grapheme_that_does_not_fit() {
+        assert_eq!(fitting_prefix("abc", 2), "ab");
+        assert_eq!(fitting_prefix("a\u{754C}b", 2), "a");
+        assert_eq!(fitting_prefix("abc", 9), "abc");
+    }
+
+    #[test]
+    fn a_unit_whose_wrapped_form_spells_a_value_is_withheld() {
+        let mut redactor = Redactor::new();
+        assert_eq!(redactor.add_known_value("abcdefgh"), Ok(()));
+        let unit = [Row::plain("ab cdefgh")];
+        assert_eq!(fit_unit(&unit, 20, &redactor).len(), 1);
+        assert_eq!(fit_unit(&unit, 20, &redactor)[0].to_string(), "ab cdefgh");
+        let mut known = Redactor::new();
+        assert_eq!(known.add_known_value("ab\ncdefgh"), Ok(()));
+        assert_eq!(fit_unit(&unit, 6, &known), withheld(6));
+        assert_eq!(withheld(2)[0].to_string(), "!");
+        assert_eq!(withheld(0).len(), 0);
+    }
+}

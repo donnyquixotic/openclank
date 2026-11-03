@@ -15,6 +15,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 use crate::input::{Edit, Input};
+use crate::screen;
 use crate::status::Status;
 use crate::transcript::Transcript;
 
@@ -31,7 +32,8 @@ pub struct App {
 struct View {
     live: Vec<Line<'static>>,
     input: Vec<Line<'static>>,
-    cursor: Position,
+    /// Where the cursor sits among the input's lines, if anywhere.
+    cursor: Option<Position>,
     status: Line<'static>,
 }
 
@@ -104,7 +106,7 @@ impl App {
         self.transcript
             .take_finished()
             .iter()
-            .flat_map(|row| row.wrap(width))
+            .flat_map(|unit| screen::fit_unit(unit, width, &self.redactor))
             .collect()
     }
 
@@ -122,11 +124,11 @@ impl App {
                 .transcript
                 .live()
                 .iter()
-                .flat_map(|row| row.wrap(width))
+                .flat_map(|unit| screen::fit_unit(unit, width, &self.redactor))
                 .collect(),
             input,
             cursor,
-            status: self.status.line(&self.redactor),
+            status: self.status.line(&self.redactor, width),
         }
     }
 
@@ -138,7 +140,8 @@ impl App {
         let view = self.view(area.width);
         let height = usize::from(area.height);
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
-        let skip = usize::from(view.cursor.y).saturating_sub(input_room - 1);
+        let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));
+        let skip = cursor_row.saturating_sub(input_room - 1);
         let input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
         let live_room = height.saturating_sub(FIXED_ROWS + input.len());
         let older = view.live.len().saturating_sub(live_room);
@@ -154,11 +157,14 @@ impl App {
         );
         frame.render_widget(Paragraph::new(input), input_area);
         frame.render_widget(Paragraph::new(view.status), status_area);
-        let row = u16::try_from(usize::from(view.cursor.y) - skip).unwrap_or(0);
-        frame.set_cursor_position(Position::new(
-            input_area.x + view.cursor.x,
-            input_area.y + row,
-        ));
+        // A cursor with no cell of the input to sit in stays hidden.
+        if let Some(cursor) = view.cursor
+            && let Ok(row) = u16::try_from(usize::from(cursor.y) - skip)
+            && row < input_area.height
+            && cursor.x < input_area.width
+        {
+            frame.set_cursor_position(Position::new(input_area.x + cursor.x, input_area.y + row));
+        }
     }
 }
 
