@@ -82,7 +82,7 @@ impl Layout {
 
     /// The file name of the marker that survives a crash during a tail
     /// repair.
-    pub const REPAIR_MARKER: &str = "repair.pending";
+    pub(super) const REPAIR_MARKER: &str = "repair.pending";
 
     /// The marker that survives a crash during a tail repair.
     #[must_use]
