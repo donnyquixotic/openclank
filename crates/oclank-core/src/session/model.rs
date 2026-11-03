@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::{Session, SessionError};
 use crate::provider::{EndpointId, ModelId, ModelRef, Prices, Provider};
-use crate::record::{Binding, Bindings, ConfigSource, Effort, RecordBody};
+use crate::record::{Binding, Bindings, ConfigSource, Effort, MAX_INLINE_BYTES, RecordBody};
 
 /// Makes a model usable: the binary opens one from its catalog and
 /// configuration, and a test from its doubles.
@@ -60,6 +60,18 @@ impl Session {
                 "the model's name holds a key or a credential's shape",
             );
         }
+        let switched = Bindings {
+            session_model: binding,
+            source: ConfigSource::Command,
+            ..current
+        };
+        // A `bindings` record cannot spill; a switch past the inline bound
+        // is refused before the name reaches anything that would quote it.
+        if serde_json::to_string(&switched).map_or(usize::MAX, |json| json.len()) > MAX_INLINE_BYTES
+        {
+            return self.refuse("model", "the model's name is too long to record");
+        }
+        let binding = &switched.session_model;
         let model = ModelRef {
             endpoint: EndpointId(binding.endpoint.clone()),
             model: ModelId(binding.model.clone()),
@@ -77,11 +89,7 @@ impl Session {
             return self.refuse("model", &wrong.to_string());
         }
         let effort = binding.effort;
-        self.bindings = self.append(RecordBody::Bindings(Bindings {
-            session_model: binding,
-            source: ConfigSource::Command,
-            ..current
-        }))?;
+        self.bindings = self.append(RecordBody::Bindings(switched))?;
         self.next = Some(Next {
             model,
             effort,

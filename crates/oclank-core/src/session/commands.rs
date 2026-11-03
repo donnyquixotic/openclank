@@ -11,8 +11,9 @@ use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio_util::sync::CancellationToken;
 
-use super::{Session, SessionError};
+use super::{MAX_ERROR_BYTES, Session, SessionError};
 use crate::frontend::{Command, Submission};
+use crate::provider::{bounded, screened_cut};
 use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
 
 /// What a closed command channel means to a running session.
@@ -187,10 +188,13 @@ impl Session {
     }
 
     /// Tells the user, through an `error` record, why a command did nothing.
+    /// The message is cut to [`MAX_ERROR_BYTES`], since an `error` record
+    /// cannot spill, and withheld when the cut leaves a credential's shape.
     pub(super) fn refuse(&mut self, class: &str, message: &str) -> Result<(), SessionError> {
+        let message = screened_cut(&self.redactor, message, bounded(message, MAX_ERROR_BYTES));
         self.append(RecordBody::Error(EngineError {
             class: class.to_owned(),
-            message: message.to_owned(),
+            message,
             op: None,
         }))?;
         Ok(())

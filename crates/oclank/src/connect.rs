@@ -210,7 +210,8 @@ impl Switchable {
     }
 
     /// The usable models a switch can name, as `endpoint/model`: the
-    /// session's endpoint first, then the other endpoints that take no key.
+    /// session's endpoint first, then the other endpoints that take no key
+    /// and that this build speaks, then the built-in echo.
     pub(crate) fn names(&self) -> Vec<String> {
         let Some(catalog) = &self.catalog else {
             return Vec::new();
@@ -229,6 +230,7 @@ impl Switchable {
             .flat_map(|endpoint| catalog.shortlist(endpoint))
             .filter(|entry| prices(entry).is_some())
             .map(|entry| name(&entry.model))
+            .chain(iter::once(format!("{}/{}", Echo::ENDPOINT, Echo::MODEL)))
             .collect()
     }
 }

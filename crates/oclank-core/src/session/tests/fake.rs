@@ -22,7 +22,7 @@ use crate::session::{Models, Opened};
 /// The input tokens every request is estimated at.
 pub(super) const ESTIMATE: u64 = 1000;
 
-/// The most output the fake model produces.
+/// The most output the fake model produces unless it is given another.
 pub(super) const MAX_OUTPUT: u32 = 4096;
 
 /// One step of a scripted response.
@@ -36,6 +36,7 @@ pub(super) enum Scripted {
 
 pub(super) struct FakeProvider {
     endpoint: EndpointId,
+    max_output: u32,
     responses: Mutex<VecDeque<Vec<Scripted>>>,
     pub(super) requests: Mutex<Vec<ModelRequest>>,
 }
@@ -44,8 +45,17 @@ impl FakeProvider {
     pub(super) fn new(responses: Vec<Vec<Scripted>>) -> Self {
         Self {
             endpoint: EndpointId("fake".to_owned()),
+            max_output: MAX_OUTPUT,
             responses: Mutex::new(responses.into()),
             requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A provider whose model produces at most `max_output` tokens.
+    pub(super) fn with_max_output(responses: Vec<Vec<Scripted>>, max_output: u32) -> Self {
+        Self {
+            max_output,
+            ..Self::new(responses)
         }
     }
 
@@ -70,7 +80,7 @@ impl Provider for FakeProvider {
             reasoning: Reasoning::None,
             cache: Cache::Automatic,
             max_context: 128_000,
-            max_output: MAX_OUTPUT,
+            max_output: self.max_output,
         }
     }
 

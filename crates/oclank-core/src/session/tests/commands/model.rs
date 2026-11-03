@@ -1,9 +1,10 @@
 //! Switching the session model: recorded at once, used from the next turn,
 //! and refused with the session going on when the model cannot be used.
 
+use super::fake::MAX_OUTPUT;
 use super::*;
 use crate::provider::ModelId;
-use crate::record::RequestReserved;
+use crate::record::{Money, RequestReserved};
 
 /// A dollar a million input tokens and five a million output, so a request
 /// reserves 1000 × 1 + 4096 × 5 millionths: $0.02148.
@@ -24,7 +25,8 @@ fn switch_to(endpoint: &str, model: &str) -> Command {
     })
 }
 
-/// Drives a session that can switch to `vendor/other`, served by `other`.
+/// Drives a session that can switch to `vendor/other`, served by `other`,
+/// whose requests the session caps at 8192 output tokens.
 fn drive_switching(
     first: Vec<Vec<Scripted>>,
     other: &Arc<FakeProvider>,
@@ -117,7 +119,6 @@ fn a_switch_between_turns_is_recorded_and_the_next_turn_runs_on_the_new_model() 
     assert_eq!(ran.provider.requests().len(), 1);
     let sent = other.requests();
     assert_eq!(sent[0].model.model, ModelId("vendor/other".to_owned()));
-    // The conversation carries on across the switch.
     assert_eq!(
         sent[0].messages,
         [
@@ -204,4 +205,77 @@ fn a_model_that_cannot_be_used_is_refused_and_the_session_goes_on() {
     assert_eq!(ran.provider.requests().len(), 1);
     assert_eq!(other.requests().len(), 0);
     assert_eq!(ran.turns()[0].1, TurnEnd::Completed);
+}
+
+/// The output limit and reservation of each request the session made.
+fn limits(ran: &Ran) -> Vec<(u32, Money)> {
+    ran.reservations()
+        .into_iter()
+        .map(|reserved| (reserved.output_limit, reserved.reservation_usd))
+        .collect()
+}
+
+#[test]
+fn the_next_turn_asks_for_what_the_new_model_can_produce() {
+    for (cap, limit, reservation) in [(2048, 2048, "0.01124"), (100_000, 8192, "0.04196")] {
+        let other = Arc::new(FakeProvider::with_max_output(
+            vec![reply("From the other.")],
+            cap,
+        ));
+        let ran = drive_switching(
+            vec![reply("First.")],
+            &other,
+            vec![say("One.")],
+            Some(on_first_text(
+                vec![switch_to("fake", "vendor/other"), say("Two.")],
+                2,
+            )),
+        );
+        assert_eq!(
+            limits(&ran),
+            [
+                (MAX_OUTPUT, "0.06444".parse().unwrap()),
+                (limit, reservation.parse().unwrap()),
+            ],
+            "a model that produces {cap}"
+        );
+        assert_eq!(other.requests()[0].limits.max_output_tokens, limit);
+    }
+}
+
+#[test]
+fn an_oversized_switch_is_refused_and_every_turn_completes() {
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let huge = format!("vendor/{}", "m".repeat(256 * 1024));
+    // Under the record's bound, so the opener's refusal, which quotes it, is
+    // what has to be cut.
+    let long = format!("vendor/{}", "m".repeat(60 * 1024));
+    let ran = drive_switching(
+        vec![reply("First."), reply("Second.")],
+        &other,
+        vec![say("One.")],
+        Some(on_first_text(
+            vec![
+                switch_to("fake", &huge),
+                switch_to("fake", &long),
+                say("Two."),
+            ],
+            2,
+        )),
+    );
+    let errors = ran.errors();
+    assert_eq!(
+        errors[0],
+        (
+            "model".to_owned(),
+            "the model's name is too long to record".to_owned()
+        )
+    );
+    assert_eq!(errors[1].0, "model");
+    assert_eq!(errors[1].1.len(), 4 * 1024);
+    assert!(errors[1].1.starts_with("`vendor/mmm"));
+    assert_eq!(ran.bindings().len(), 1);
+    let ends: Vec<TurnEnd> = ran.turns().into_iter().map(|(_, end)| end).collect();
+    assert_eq!(ends, [TurnEnd::Completed, TurnEnd::Completed]);
+    assert!(ran.ends_with_shutdown());
 }

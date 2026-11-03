@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::calls::tool_uses;
-use super::{Session, SessionError, Totals, add_cost};
+use super::{MAX_ERROR_BYTES, Session, SessionError, Totals, add_cost};
 use crate::frontend::{Command, EventKind};
 use crate::provider::{
     Assembler, Cache, Capabilities, Completion, Limits, Message, ModelRequest, Outcome,
@@ -26,9 +26,6 @@ use crate::record::{
     Usage,
 };
 use crate::redact::Redactor;
-
-/// The longest error message a request outcome holds, in bytes.
-const MAX_ERROR_BYTES: usize = 4 * 1024;
 
 /// The error an attempt records when the assembler dropped provider state
 /// that carried a credential.

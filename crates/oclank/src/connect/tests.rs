@@ -288,14 +288,14 @@ fn the_models_a_switch_can_name_start_on_the_sessions_endpoint() {
     let names = connection.models.names();
     assert_eq!(names[0], "openrouter/anthropic/claude-sonnet-5.5");
     assert!(names.contains(&"openrouter/anthropic/claude-haiku-5.5".to_owned()));
-    // The other endpoints that take no key and that this build speaks, with
-    // the models that can be used there.
+    // An endpoint's address is checked when a switch opens it, so one that
+    // cannot be reached is listed and then refused.
     let elsewhere: Vec<&str> = names
         .iter()
         .map(String::as_str)
         .filter(|name| !name.starts_with("openrouter/"))
         .collect();
-    assert_eq!(elsewhere, ["broken/m", "local/free"]);
+    assert_eq!(elsewhere, ["broken/m", "local/free", "echo/echo"]);
 }
 
 #[test]
