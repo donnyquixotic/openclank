@@ -113,12 +113,39 @@ fn data(dir: Option<&Path>) -> Check {
     match fs::metadata(dir) {
         Ok(metadata) if metadata.is_dir() => Check::new(Status::Ok, "data", shown.to_string()),
         Ok(_) => Check::new(Status::Fail, "data", format!("{shown} is not a directory")),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Check::new(
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            creatable(dir)
+        }
+        Err(error) => Check::new(Status::Fail, "data", format!("{shown}: {error}")),
+    }
+}
+
+/// Whether the first session can create `dir`: its nearest existing
+/// ancestor is a directory. Windows reports a path below a file as missing
+/// rather than as below a file, so the ancestors are looked at whichever
+/// was reported.
+fn creatable(dir: &Path) -> Check {
+    let blocker = dir
+        .ancestors()
+        .skip(1)
+        .find_map(|ancestor| fs::metadata(ancestor).ok().map(|found| (ancestor, found)))
+        .filter(|(_, found)| !found.is_dir());
+    match blocker {
+        Some((ancestor, _)) => Check::new(
+            Status::Fail,
+            "data",
+            format!("{} is not a directory", ancestor.display()),
+        ),
+        None => Check::new(
             Status::Ok,
             "data",
-            format!("{shown}, created by the first session"),
+            format!("{}, created by the first session", dir.display()),
         ),
-        Err(error) => Check::new(Status::Fail, "data", format!("{shown}: {error}")),
     }
 }
 

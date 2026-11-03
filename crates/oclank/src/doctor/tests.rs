@@ -166,8 +166,14 @@ fn the_data_directory_must_be_a_directory_or_nothing_yet() {
     let blocked = data(Some(&file));
     assert_eq!(blocked.status, Status::Fail);
     assert!(blocked.detail.ends_with(" is not a directory"));
-    let below_a_file = data(Some(&file.join("sessions")));
-    assert_eq!(below_a_file.status, Status::Fail);
+    for below in [file.join("sessions"), file.join("sessions").join("deeper")] {
+        let below_a_file = data(Some(&below));
+        assert_eq!(below_a_file.status, Status::Fail, "{below_a_file:?}");
+        assert_eq!(
+            below_a_file.detail,
+            format!("{} is not a directory", file.display())
+        );
+    }
 }
 
 #[test]
