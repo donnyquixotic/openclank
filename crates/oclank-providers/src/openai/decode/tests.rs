@@ -287,6 +287,27 @@ fn a_different_finish_reason_or_content_after_one_breaks_the_protocol() {
 }
 
 #[test]
+fn the_same_finish_reason_carrying_anything_breaks_the_protocol() {
+    for payload in [
+        json!({"content": "more"}),
+        json!({"refusal": ""}),
+        json!({"reasoning": "more"}),
+        json!({"tool_calls": [{"index": 1, "id": "b", "function": {"name": "read", "arguments": "{}"}}]}),
+    ] {
+        let repeated =
+            chunk(&json!({"choices": [{"index": 0, "delta": payload, "finish_reason": "stop"}]}));
+        assert_eq!(
+            decode_with(
+                ReasoningField::Reasoning,
+                vec![finish("stop"), repeated, Frame::Done]
+            ),
+            Err(InvalidReason::Protocol),
+            "{payload}"
+        );
+    }
+}
+
+#[test]
 fn the_same_finish_reason_again_changes_nothing() {
     // As OpenRouter ends a stream: the finish reason, then the usage chunk
     // carrying it again with an empty delta.

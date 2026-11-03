@@ -294,7 +294,7 @@ impl Decoder {
             // same reason again, with nothing else, changes nothing.
             Some(reason) if self.finish_reason.as_ref() == Some(&reason) => Ok(()),
             Some(_) if self.stop.is_some() => Err(InvalidReason::Protocol),
-            Some(reason) => self.finish(&reason, events),
+            Some(reason) => self.finish(reason, events),
             None => Ok(()),
         }
     }
@@ -356,12 +356,15 @@ impl Decoder {
     }
 
     /// Records the stop and closes every call, in index order.
-    fn finish(&mut self, reason: &str, events: &mut Vec<StreamEvent>) -> Result<(), InvalidReason> {
-        self.finish_reason = Some(reason.to_owned());
+    fn finish(
+        &mut self,
+        reason: String,
+        events: &mut Vec<StreamEvent>,
+    ) -> Result<(), InvalidReason> {
         self.stop = Some(if self.refusal {
             StopReason::Refusal
         } else {
-            match reason {
+            match reason.as_str() {
                 "stop" => StopReason::End,
                 "tool_calls" => StopReason::ToolUse,
                 "length" => StopReason::MaxTokens,
@@ -369,6 +372,7 @@ impl Decoder {
                 other => StopReason::Other(other.to_owned()),
             }
         });
+        self.finish_reason = Some(reason);
         self.close_calls(events)
     }
 
