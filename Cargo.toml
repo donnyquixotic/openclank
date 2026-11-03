@@ -16,6 +16,8 @@ publish = false
 oclank-core = { path = "crates/oclank-core" }
 # The model provider adapters.
 oclank-providers = { path = "crates/oclank-providers" }
+# The terminal interface.
+oclank-tui = { path = "crates/oclank-tui" }
 # The `Stream` trait a provider's response is, without the rest of `futures`.
 futures-core = "0.3.34"
 # The cancellation token every await and every provider stream honors.
@@ -56,8 +58,9 @@ toml = { version = "1.1.8", default-features = false, features = ["std", "serde"
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
 # A key typed at setup without showing it.
 rpassword = "7.5.4"
-# The terminal interface: layout, styled text and the inline viewport.
-ratatui = { version = "0.30.2", default-features = false, features = ["std"] }
+# The terminal interface: layout, styled text, the inline viewport and its
+# crossterm backend.
+ratatui = { version = "0.30.2", default-features = false, features = ["std", "crossterm"] }
 # Markdown in replies, parsed into the styled lines the interface draws.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 # Display widths for wrapping text to the terminal.

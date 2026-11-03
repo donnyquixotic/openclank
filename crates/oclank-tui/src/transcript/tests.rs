@@ -1,49 +1,17 @@
 use std::sync::Arc;
 
-use oclank_core::frontend::{Event, EventKind};
+use oclank_core::frontend::Event;
 use oclank_core::record::{
-    Accounting, Appended, Cost, EngineError, ErrorClass, ErrorInfo, InputSource, InputState,
-    ModelOutput, Record, RecordBody, RequestOutcome, RequestStatus, Seq, SessionId, TurnEnd,
-    TurnFinished, Usage, UserInput,
+    Accounting, Cost, EngineError, ErrorClass, ErrorInfo, InputSource, InputState, ModelOutput,
+    RecordBody, RequestOutcome, RequestStatus, TurnEnd, Usage, UserInput,
 };
 use oclank_core::redact::Redactor;
 
 use super::Transcript;
-use crate::testing::texts;
+use crate::testing::{OP, delta, record, texts, turn_finished};
 
-const OP: Seq = Seq(7);
 const KEY: &str = "abcdefgh-1234";
 const NONE: [&str; 0] = [];
-
-fn event(kind: EventKind) -> Event {
-    Event {
-        session: SessionId::generate(),
-        depth: 0,
-        kind,
-    }
-}
-
-fn record(body: RecordBody) -> Event {
-    let record = Record {
-        seq: Seq(1),
-        at: String::new(),
-        body,
-        redacted: false,
-    };
-    event(EventKind::Record(Box::new(Appended {
-        seq: record.seq,
-        line: String::new(),
-        record,
-    })))
-}
-
-fn delta(attempt: u32, text: &str) -> Event {
-    event(EventKind::TextDelta {
-        op: OP,
-        attempt,
-        text: text.to_owned(),
-    })
-}
 
 fn output(attempt: u32) -> Event {
     record(RecordBody::ModelOutput(ModelOutput {
@@ -62,16 +30,6 @@ fn input(text: &str, state: InputState) -> Event {
         images: Vec::new(),
         source: InputSource::Tui,
         state,
-    }))
-}
-
-fn turn_finished(reason: TurnEnd) -> Event {
-    record(RecordBody::TurnFinished(TurnFinished {
-        turn: 1,
-        reason,
-        steps: 1,
-        usage: Usage::default(),
-        cost_usd: Cost::default(),
     }))
 }
 

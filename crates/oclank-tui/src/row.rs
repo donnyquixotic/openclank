@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthChar;
 /// text, and the prefix that continues the lead on every wrapped line after
 /// the first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Row {
+pub(crate) struct Row {
     lead: Vec<Span<'static>>,
     hang: Vec<Span<'static>>,
     body: Vec<Span<'static>>,
@@ -63,7 +63,7 @@ impl Row {
     /// fits, or inside a word longer than the line, never inside a
     /// character.
     #[must_use]
-    pub fn wrap(&self, width: u16) -> Vec<Line<'static>> {
+    pub(crate) fn wrap(&self, width: u16) -> Vec<Line<'static>> {
         let first = usize::from(width).saturating_sub(spans_width(&self.lead));
         let rest = usize::from(width).saturating_sub(spans_width(&self.hang));
         let chars: Vec<(char, Style)> = self
@@ -154,6 +154,17 @@ fn sanitize(text: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(shown)
+}
+
+/// How the input line shows `c`: one character for one, so the cursor
+/// stays where it was typed; a line feed is kept for the caller to break on.
+pub(crate) const fn shown(c: char) -> char {
+    match c {
+        '\n' => '\n',
+        '\t' => ' ',
+        c if is_hidden(c) => char::REPLACEMENT_CHARACTER,
+        c => c,
+    }
 }
 
 /// Control characters, and the formatting characters that reorder text on

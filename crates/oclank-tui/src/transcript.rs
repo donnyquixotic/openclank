@@ -26,7 +26,7 @@ use crate::markdown;
 use crate::row::Row;
 
 /// The transcript of one session, fed its events in order.
-pub struct Transcript {
+pub(crate) struct Transcript {
     redactor: Arc<Redactor>,
     /// Rows ready for the scrollback, oldest first.
     finished: Vec<Row>,
@@ -52,7 +52,7 @@ impl Transcript {
     /// An empty transcript whose rows are screened by `redactor`, the
     /// session's.
     #[must_use]
-    pub const fn new(redactor: Arc<Redactor>) -> Self {
+    pub(crate) const fn new(redactor: Arc<Redactor>) -> Self {
         Self {
             redactor,
             finished: Vec::new(),
@@ -63,7 +63,7 @@ impl Transcript {
     }
 
     /// Takes in one event.
-    pub fn apply(&mut self, event: &Event) {
+    pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
             EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
             EventKind::Record(appended) => self.record(&appended.record.body),
@@ -72,14 +72,14 @@ impl Transcript {
     }
 
     /// The rows finished since the last call, for the scrollback.
-    pub fn take_finished(&mut self) -> Vec<Row> {
+    pub(crate) fn take_finished(&mut self) -> Vec<Row> {
         mem::take(&mut self.finished)
     }
 
     /// The rows still changing: the unfinished end of the reply, then the
     /// input queued behind it.
     #[must_use]
-    pub fn live(&self) -> Vec<Row> {
+    pub(crate) fn live(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut started = self.started;
         let tail = self

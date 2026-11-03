@@ -1,0 +1,88 @@
+//! The status line under the input: the session model, the permission mode,
+//! what the session has spent, and whether a turn is running, each taken
+//! from the records and the meter as they arrive.
+
+use oclank_core::frontend::{Event, EventKind};
+use oclank_core::record::{Cost, Money, PermissionMode, RecordBody};
+use oclank_core::redact::Redactor;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+
+/// What the status line shows.
+#[derive(Debug, Default)]
+pub(crate) struct Status {
+    /// As `endpoint/model`, from the latest `bindings` record.
+    model: Option<String>,
+    mode: Option<PermissionMode>,
+    spent: Cost,
+    working: bool,
+}
+
+impl Status {
+    /// Takes in one event.
+    pub(crate) fn apply(&mut self, event: &Event) {
+        match &event.kind {
+            EventKind::Meter(cost) => self.spent = *cost,
+            EventKind::Record(appended) => match &appended.record.body {
+                RecordBody::Bindings(bindings) => {
+                    let model = &bindings.session_model;
+                    self.model = Some(format!("{}/{}", model.endpoint, model.model));
+                }
+                RecordBody::Policy(policy) => self.mode = Some(policy.mode),
+                RecordBody::TurnStarted(_) => self.working = true,
+                RecordBody::TurnFinished(_) | RecordBody::Shutdown(_) => self.working = false,
+                _ => {}
+            },
+            EventKind::TextDelta { .. } | EventKind::ReasoningDelta { .. } => {}
+        }
+    }
+
+    /// Whether a turn is running.
+    #[must_use]
+    pub(crate) const fn working(&self) -> bool {
+        self.working
+    }
+
+    /// The line, screened by `redactor` as one unit.
+    #[must_use]
+    pub(crate) fn line(&self, redactor: &Redactor) -> Line<'static> {
+        let mut parts = Vec::new();
+        if let Some(model) = &self.model {
+            parts.push(model.clone());
+        }
+        if let Some(mode) = self.mode {
+            parts.push(mode_name(mode).to_owned());
+        }
+        parts.push(spent(self.spent));
+        if self.working {
+            parts.push("working, Esc to stop".to_owned());
+        }
+        let text = parts.join(" · ");
+        let shown = redactor.screen(&text).into_owned();
+        Line::from(Span::styled(
+            shown,
+            Style::new().add_modifier(Modifier::DIM),
+        ))
+    }
+}
+
+const fn mode_name(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::ReadOnly => "read-only",
+        PermissionMode::Ask => "ask",
+        PermissionMode::AutoEdit => "auto-edit",
+        PermissionMode::FullAuto => "full-auto",
+    }
+}
+
+/// The amount spent, with what is still uncertain beside it.
+fn spent(cost: Cost) -> String {
+    if cost.uncertain == Money::ZERO {
+        format!("${}", cost.charged)
+    } else {
+        format!("${} (+${} uncertain)", cost.charged, cost.uncertain)
+    }
+}
+
+#[cfg(test)]
+mod tests;

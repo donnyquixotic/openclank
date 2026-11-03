@@ -1,6 +1,5 @@
 ---
 source: crates/oclank-tui/src/markdown/tests.rs
-assertion_line: 18
 expression: "drawn(source, 32)"
 ---
 Buffer {
@@ -28,27 +27,27 @@ Buffer {
         "end                             ",
     ],
     styles: [
-        x: 0, y: 0, fg: Reset, bg: Reset, modifier: BOLD | UNDERLINED,
-        x: 5, y: 0, fg: Reset, bg: Reset, modifier: NONE,
-        x: 5, y: 2, fg: Reset, bg: Reset, modifier: ITALIC,
-        x: 7, y: 2, fg: Reset, bg: Reset, modifier: NONE,
-        x: 9, y: 2, fg: Reset, bg: Reset, modifier: BOLD,
-        x: 15, y: 2, fg: Reset, bg: Reset, modifier: NONE,
-        x: 17, y: 2, fg: Cyan, bg: Reset, modifier: NONE,
-        x: 21, y: 2, fg: Reset, bg: Reset, modifier: NONE,
-        x: 26, y: 2, fg: Reset, bg: Reset, modifier: CROSSED_OUT,
-        x: 30, y: 2, fg: Reset, bg: Reset, modifier: NONE,
-        x: 0, y: 4, fg: Reset, bg: Reset, modifier: BOLD,
-        x: 5, y: 4, fg: Reset, bg: Reset, modifier: NONE,
-        x: 0, y: 10, fg: Reset, bg: Reset, modifier: DIM,
-        x: 2, y: 10, fg: Reset, bg: Reset, modifier: NONE,
-        x: 0, y: 11, fg: Reset, bg: Reset, modifier: DIM,
-        x: 2, y: 11, fg: Reset, bg: Reset, modifier: NONE,
-        x: 2, y: 13, fg: Cyan, bg: Reset, modifier: NONE,
-        x: 13, y: 13, fg: Reset, bg: Reset, modifier: NONE,
-        x: 2, y: 15, fg: Cyan, bg: Reset, modifier: NONE,
-        x: 3, y: 15, fg: Reset, bg: Reset, modifier: NONE,
-        x: 0, y: 17, fg: Reset, bg: Reset, modifier: DIM,
-        x: 3, y: 17, fg: Reset, bg: Reset, modifier: NONE,
+        x: 0, y: 0, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD | UNDERLINED,
+        x: 5, y: 0, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 5, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: ITALIC,
+        x: 7, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 9, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 15, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 17, y: 2, fg: Cyan, bg: Reset, underline: Reset, modifier: NONE,
+        x: 21, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 26, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: CROSSED_OUT,
+        x: 30, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 0, y: 4, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 5, y: 4, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 0, y: 10, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
+        x: 2, y: 10, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 0, y: 11, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
+        x: 2, y: 11, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 2, y: 13, fg: Cyan, bg: Reset, underline: Reset, modifier: NONE,
+        x: 13, y: 13, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 2, y: 15, fg: Cyan, bg: Reset, underline: Reset, modifier: NONE,
+        x: 3, y: 15, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 0, y: 17, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
+        x: 3, y: 17, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
     ]
 }
