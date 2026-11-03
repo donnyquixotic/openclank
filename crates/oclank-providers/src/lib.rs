@@ -8,6 +8,7 @@
 pub mod catalog;
 pub mod destination;
 mod echo;
+pub mod http;
 pub mod openai;
 pub mod sse;
 
