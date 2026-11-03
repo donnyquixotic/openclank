@@ -10,9 +10,14 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
-use super::repair::{PendingRepair, finish_marker, inspect_marker, remove_marker_tmp, repair_tail};
+use super::durable::{
+    create_dir_durably, encode_line, publish_segment, remove_if_present, take_lock,
+};
+use super::repair::{
+    PendingRepair, finish_marker, inspect_marker, marker_corrupt, remove_marker_tmp, repair_tail,
+};
 use super::segments::{Completion, Segment, Torn, Validated, load_segments, validate};
-use super::writer::{ResumedWriter, create_dir_durably, encode_line, publish_segment, take_lock};
+use super::writer::ResumedWriter;
 use super::{
     Effects, Header, Layout, Record, RecordBody, SCHEMA, ToolOutcome, WriteError, Writer, fields,
 };
@@ -102,10 +107,7 @@ fn remove_stale_segment_tmp(
     layout: &Layout,
     last: u32,
 ) -> Result<(), OpenError> {
-    match effects.remove(&layout.segment_tmp(last + 1)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
-        _ => Ok(()),
-    }
+    Ok(remove_if_present(effects, &layout.segment_tmp(last + 1))?)
 }
 
 /// Makes a segment's bytes durable. Whatever a reader saw may be only in the
@@ -117,14 +119,6 @@ pub(super) fn sync_segment(
 ) -> Result<(), OpenError> {
     effects.open_append(&layout.segment(number))?.sync_data()?;
     Ok(())
-}
-
-fn marker_corrupt(reason: &str) -> OpenError {
-    OpenError::Corrupt {
-        file: "repair.pending".to_owned(),
-        line: None,
-        reason: reason.to_owned(),
-    }
 }
 
 /// Removes what a pending repair will cut, so that validation judges the
