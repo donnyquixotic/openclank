@@ -205,8 +205,11 @@ pub struct Operations {
 }
 
 impl Operations {
-    fn tool(&mut self, op: Op) -> Option<&mut ToolOperation> {
-        self.tools.get_mut(&op)
+    /// Applies `update` to the tool operation `op`, if a call opened one.
+    fn with_tool(&mut self, op: Op, update: impl FnOnce(&mut ToolOperation)) {
+        if let Some(tool) = self.tools.get_mut(&op) {
+            update(tool);
+        }
     }
 
     /// Takes in one record.
@@ -216,46 +219,26 @@ impl Operations {
                 self.tools.insert(call.op, ToolOperation::new(call.clone()));
             }
             RecordBody::PermissionDecided(decided) => {
-                if let Some(tool) = self.tool(decided.op) {
-                    tool.decision = Some(decided.clone());
-                }
+                self.with_tool(decided.op, |tool| tool.decision = Some(decided.clone()));
             }
-            RecordBody::ApprovalRequested(requested) => {
-                if let Some(tool) = self.tool(requested.op) {
-                    tool.prompted = Some(requested.intent_hash.clone());
-                }
-            }
+            RecordBody::ApprovalRequested(requested) => self.with_tool(requested.op, |tool| {
+                tool.prompted = Some(requested.intent_hash.clone());
+            }),
             RecordBody::ApprovalAnswered(answered) => {
-                if let Some(tool) = self.tool(answered.op) {
-                    tool.answer = Some(answered.answer);
-                }
+                self.with_tool(answered.op, |tool| tool.answer = Some(answered.answer));
             }
             RecordBody::ToolIntent(intent) => {
-                if let Some(tool) = self.tool(intent.op) {
-                    tool.intent = Some(intent.clone());
-                }
+                self.with_tool(intent.op, |tool| tool.intent = Some(intent.clone()));
             }
             RecordBody::ProcessStarted(started) => {
-                if let Some(tool) = self.tool(started.op) {
-                    tool.process = Some(started.clone());
-                }
+                self.with_tool(started.op, |tool| tool.process = Some(started.clone()));
             }
             RecordBody::Reconciled(reconciled) => {
-                if let Some(tool) = self.tool(reconciled.op) {
-                    tool.reconcile(reconciled);
-                }
+                self.with_tool(reconciled.op, |tool| tool.reconcile(reconciled));
             }
             RecordBody::ToolOutcome(outcome) => {
-                if let Some(tool) = self.tool(outcome.op) {
-                    tool.outcome = Some(outcome.clone());
-                }
+                self.with_tool(outcome.op, |tool| tool.outcome = Some(outcome.clone()));
             }
-            _ => self.other(body),
-        }
-    }
-
-    fn other(&mut self, body: &RecordBody) {
-        match body {
             RecordBody::RequestReserved(reserved) => {
                 let attempt = Attempt {
                     reserved: reserved.clone(),
@@ -294,7 +277,23 @@ impl Operations {
             }
             RecordBody::Compaction(compaction) => self.end_compaction(compaction.op),
             RecordBody::CompactionFailed(failed) => self.end_compaction(failed.op),
-            _ => {}
+            // A model output's tool uses are taken in by `tool_uses`; the rest
+            // open or advance no operation.
+            RecordBody::Header(_)
+            | RecordBody::SegmentClosed(_)
+            | RecordBody::Repair(_)
+            | RecordBody::Resumed(_)
+            | RecordBody::Shutdown(_)
+            | RecordBody::Error(_)
+            | RecordBody::Title(_)
+            | RecordBody::Policy(_)
+            | RecordBody::Bindings(_)
+            | RecordBody::TurnStarted(_)
+            | RecordBody::TurnFinished(_)
+            | RecordBody::UserInput(_)
+            | RecordBody::Command(_)
+            | RecordBody::ModelOutput(_)
+            | RecordBody::Checkpoint(_) => {}
         }
     }
 
