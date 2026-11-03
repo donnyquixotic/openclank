@@ -155,21 +155,51 @@ impl Destination {
     }
 }
 
+/// What an endpoint's requests may reach, and how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Global addresses only, over `https`.
+    Public,
+    /// Any address, over `https`: the endpoint has `allow_local`.
+    Local,
+    /// Addresses that are not global only, over plaintext `http`: the
+    /// endpoint has `allow_local`.
+    LocalPlaintext,
+}
+
+impl Reach {
+    /// Whether requests go over TLS.
+    #[must_use]
+    pub const fn https(self) -> bool {
+        match self {
+            Self::Public | Self::Local => true,
+            Self::LocalPlaintext => false,
+        }
+    }
+
+    /// Whether an address that is not global is admitted.
+    const fn local(self) -> bool {
+        match self {
+            Self::Local | Self::LocalPlaintext => true,
+            Self::Public => false,
+        }
+    }
+}
+
 /// Admits `addresses`, what `host` resolved to, for an endpoint on `port`
-/// that is `https` or not and has `allow_local` or not.
+/// whose requests may go as far as `reach`.
 ///
 /// # Errors
 ///
 /// Returns [`Refusal::Unresolved`] for no address, [`Refusal::NotGlobal`]
-/// when any address needs `allow_local` the endpoint lacks, and
-/// [`Refusal::Plaintext`] when the endpoint is plaintext and any address is
-/// global.
+/// when any address is not global and `reach` is [`Reach::Public`], and
+/// [`Refusal::Plaintext`] when any address is global and `reach` is
+/// [`Reach::LocalPlaintext`].
 pub fn admit(
     host: &str,
     port: u16,
     addresses: &[IpAddr],
-    https: bool,
-    allow_local: bool,
+    reach: Reach,
 ) -> Result<Destination, Refusal> {
     if addresses.is_empty() {
         return Err(Refusal::Unresolved {
@@ -178,14 +208,14 @@ pub fn admit(
     }
     for &address in addresses {
         match classify(address) {
-            AddressClass::Global if !https => {
+            AddressClass::Global if !reach.https() => {
                 return Err(Refusal::Plaintext {
                     host: host.to_owned(),
                     address,
                 });
             }
             AddressClass::Global => {}
-            class if !allow_local => {
+            class if !reach.local() => {
                 return Err(Refusal::NotGlobal {
                     host: host.to_owned(),
                     address,
@@ -219,12 +249,7 @@ pub fn admit(
 ///
 /// Resolving a host name hands the lookup to Tokio's blocking pool, so it
 /// panics outside a Tokio runtime; an address literal needs no runtime.
-pub async fn resolve(
-    host: &str,
-    port: u16,
-    https: bool,
-    allow_local: bool,
-) -> Result<Destination, Refusal> {
+pub async fn resolve(host: &str, port: u16, reach: Reach) -> Result<Destination, Refusal> {
     let literal = host.trim_start_matches('[').trim_end_matches(']');
     let addresses: Vec<IpAddr> = match literal.parse::<IpAddr>() {
         Ok(address) => vec![address],
@@ -236,7 +261,7 @@ pub async fn resolve(
             .map(|address| address.ip())
             .collect(),
     };
-    admit(host, port, &addresses, https, allow_local)
+    admit(host, port, &addresses, reach)
 }
 
 #[cfg(test)]
