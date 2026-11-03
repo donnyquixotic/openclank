@@ -1,8 +1,10 @@
 //! The `oclank` command.
 
 mod config;
+mod connect;
 mod doctor;
 mod exec;
+mod keys;
 mod paths;
 mod store;
 

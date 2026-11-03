@@ -11,12 +11,17 @@ use std::path::{Path, PathBuf};
 
 use oclank_core::provider::{EndpointId, ModelId, ModelRef, Protocol};
 use oclank_core::redact::Redactor;
+use oclank_providers::Echo;
 use oclank_providers::catalog::{CatalogEntry, CatalogError, is_endpoint_id};
 use oclank_providers::openai::Dialect;
 use serde::Deserialize;
 
 /// The file's name in the configuration directory.
 pub(crate) const FILE: &str = "config.toml";
+
+/// The endpoint that is built in and cannot be configured: the offline
+/// echo, which needs no network and no key.
+pub(crate) const BUILT_IN: &str = Echo::ENDPOINT;
 
 /// The largest configuration read, in bytes.
 const MAX_BYTES: u64 = 256 * 1024;
@@ -86,6 +91,8 @@ pub(crate) enum Problem {
         "`{0}` is not an endpoint identifier: use lowercase letters, digits and hyphens, starting with a letter"
     )]
     EndpointId(String),
+    #[error("`{BUILT_IN}` is built in and cannot be configured")]
+    BuiltIn,
     #[error("`model`: {0}")]
     Model(ModelRefError),
     #[error("`model` names endpoint `{0}`, which is not configured")]
@@ -161,6 +168,7 @@ pub(crate) fn load(
         config.model = Some(parse_model_ref(text).map_err(ConfigError::ModelVariable)?);
     }
     if let Some(model) = &config.model
+        && model.endpoint.0 != BUILT_IN
         && !config.endpoints.contains_key(&model.endpoint)
     {
         let problem = Problem::ModelEndpoint(model.endpoint.0.clone());
@@ -212,6 +220,9 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
     for (name, endpoint) in raw.endpoints {
         if !is_endpoint_id(&name) {
             return Err(Problem::EndpointId(name));
+        }
+        if name == BUILT_IN {
+            return Err(Problem::BuiltIn);
         }
         if let Some(KeySource::Env(variable)) = &endpoint.key
             && !is_variable_name(variable)

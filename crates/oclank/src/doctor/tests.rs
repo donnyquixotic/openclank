@@ -5,6 +5,14 @@ use std::path::PathBuf;
 use oclank_core::record::SessionId;
 
 use super::*;
+use crate::keys::fake::FakeKeychain;
+
+/// A key the redactor knows as a value; it matches no credential pattern.
+const KEY: &str = "fixture-key-0123456789";
+
+fn no_variables(_: &str) -> Option<OsString> {
+    None
+}
 
 const ENDPOINTS: &str = r#"
 [endpoints.openrouter]
@@ -47,6 +55,8 @@ fn report(text: Option<&str>, model_variable: Option<&str>) -> Vec<Check> {
         Some(&dir),
         Some(&data),
         Ok(model_variable.map(str::to_owned)),
+        &FakeKeychain::with("openrouter", KEY),
+        &no_variables,
     )
 }
 
@@ -77,8 +87,13 @@ fn a_priced_model_on_usable_endpoints_passes() {
     );
     assert_eq!(
         line(&checks, "endpoint local").detail,
-        "http://127.0.0.1:8080/v1"
+        "http://127.0.0.1:8080/v1, no key"
     );
+    assert_eq!(
+        line(&checks, "endpoint openrouter").detail,
+        "https://openrouter.ai/api/v1, key in the keychain"
+    );
+    assert_eq!(line(&checks, "keychain").detail, "available");
     assert!(line(&checks, "data").detail.ends_with("data"));
     assert_eq!(line(&checks, "sandbox").status, Status::Note);
 }
@@ -118,7 +133,13 @@ fn missing_or_broken_configuration_fails() {
     assert_eq!(line(&broken, "configuration").status, Status::Fail);
     let unchosen = report(Some(ENDPOINTS), None);
     assert_eq!(line(&unchosen, "model").status, Status::Fail);
-    let nowhere = checks(None, None, Ok(None));
+    let nowhere = checks(
+        None,
+        None,
+        Ok(None),
+        &FakeKeychain::default(),
+        &no_variables,
+    );
     assert_eq!(line(&nowhere, "configuration").status, Status::Fail);
     assert_eq!(line(&nowhere, "data").status, Status::Fail);
 }
@@ -146,7 +167,13 @@ base_url = "https://api.anthropic.com"
 #[test]
 fn a_variable_that_is_not_text_fails_the_configuration() {
     let dir = config_dir(Some(ENDPOINTS));
-    let checks = checks(Some(&dir), None, Err(ConfigError::ModelVariableNotText));
+    let checks = checks(
+        Some(&dir),
+        None,
+        Err(ConfigError::ModelVariableNotText),
+        &FakeKeychain::default(),
+        &no_variables,
+    );
     let configuration = line(&checks, "configuration");
     assert_eq!(configuration.status, Status::Fail);
     assert_eq!(configuration.detail, "OCLANK_MODEL is not text");
@@ -189,6 +216,85 @@ fn printed_lines_are_screened() {
         assert!(!shown.contains(key), "{shown}");
         assert!(shown.contains("[REDACTED:api-key]"), "{shown}");
     }
+}
+
+fn keyed(keychain: &FakeKeychain, variable: &dyn Fn(&str) -> Option<OsString>) -> Vec<Check> {
+    let text = r#"
+model = "openrouter/anthropic/claude-sonnet-5.5"
+
+[endpoints.openrouter]
+protocol = "openai_compatible"
+base_url = "https://openrouter.ai/api/v1"
+key = "keychain"
+
+[endpoints.ci]
+protocol = "openai_compatible"
+base_url = "https://ci.example/v1"
+key = { env = "CI_KEY" }
+
+[endpoints.work]
+protocol = "openai_compatible"
+base_url = "https://work.example/v1"
+key = "file"
+"#;
+    let dir = config_dir(Some(text));
+    checks(Some(&dir), None, Ok(None), keychain, variable)
+}
+
+#[test]
+fn each_endpoint_reports_where_its_key_is_or_why_it_is_not() {
+    let variable = |name: &str| (name == "CI_KEY").then(|| OsString::from(KEY));
+    let checks = keyed(&FakeKeychain::with("openrouter", KEY), &variable);
+    assert_eq!(line(&checks, "endpoint openrouter").status, Status::Ok);
+    assert_eq!(
+        line(&checks, "endpoint ci").detail,
+        "https://ci.example/v1, key in $CI_KEY"
+    );
+    let work = line(&checks, "endpoint work");
+    assert_eq!(work.status, Status::Fail);
+    assert!(
+        work.detail.starts_with("endpoint `work` has no key in "),
+        "{work:?}"
+    );
+    let missing = keyed(&FakeKeychain::default(), &no_variables);
+    let openrouter = line(&missing, "endpoint openrouter");
+    assert_eq!(openrouter.status, Status::Fail);
+    assert_eq!(
+        openrouter.detail,
+        "endpoint `openrouter` has no key in the keychain"
+    );
+    assert_eq!(line(&missing, "endpoint ci").status, Status::Fail);
+    for check in &missing {
+        assert!(!check.detail.contains(KEY), "{check:?}");
+    }
+}
+
+#[test]
+fn an_unreachable_keychain_is_a_note_and_fails_the_endpoints_that_use_it() {
+    let checks = keyed(&FakeKeychain::unreachable(), &no_variables);
+    let keychain = line(&checks, "keychain");
+    assert_eq!(keychain.status, Status::Note);
+    assert_eq!(
+        keychain.detail,
+        "no keychain can be reached: no session bus"
+    );
+    let openrouter = line(&checks, "endpoint openrouter");
+    assert_eq!(openrouter.status, Status::Fail);
+    assert!(
+        openrouter.detail.contains("no keychain can be reached"),
+        "{openrouter:?}"
+    );
+}
+
+#[test]
+fn the_built_in_echo_needs_no_endpoint() {
+    let checks = report(Some(ENDPOINTS), Some("echo/echo"));
+    assert_eq!(
+        line(&checks, "model").detail,
+        "echo/echo, built in, offline and free"
+    );
+    let other = report(Some(ENDPOINTS), Some("echo/other"));
+    assert_eq!(line(&other, "model").status, Status::Fail);
 }
 
 #[test]

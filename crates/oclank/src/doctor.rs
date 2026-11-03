@@ -1,6 +1,8 @@
 //! `oclank doctor`: checks what a session needs, one line per check, and
 //! says what is wrong. The exit code is 1 when any check fails.
 
+use std::env;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Write};
@@ -13,6 +15,8 @@ use oclank_providers::catalog::Catalog;
 use oclank_providers::openai::Endpoint;
 
 use crate::config::{self, Config, ConfigError, EndpointConfig};
+use crate::connect::{self, ConnectError};
+use crate::keys::{self, KeyStore, Keychain};
 use crate::paths;
 
 /// How a check came out.
@@ -55,10 +59,14 @@ impl fmt::Display for Check {
 
 /// Runs the checks, prints them, and returns the exit code.
 pub(crate) fn main() -> ExitCode {
+    let variable = |name: &str| env::var_os(name);
+    let keychain = keys::os_keychain();
     let checks = checks(
         paths::config_dir().as_deref(),
         paths::data_dir().as_deref(),
         config::model_variable(),
+        keychain.as_ref(),
+        &variable,
     );
     let failed = checks.iter().any(|check| check.status == Status::Fail);
     if print(&mut io::stdout().lock(), &checks).is_err() || failed {
@@ -79,17 +87,25 @@ fn print(out: &mut impl Write, checks: &[Check]) -> io::Result<()> {
     Ok(())
 }
 
-/// Every check, given where the configuration and the data live and the
-/// value of `OCLANK_MODEL`.
+/// Every check, given where the configuration and the data live, the value
+/// of `OCLANK_MODEL`, the keychain, and how variables are looked up.
 fn checks(
     config_dir: Option<&Path>,
     data_dir: Option<&Path>,
     model_variable: Result<Option<String>, ConfigError>,
+    keychain: &dyn Keychain,
+    variable: &dyn Fn(&str) -> Option<OsString>,
 ) -> Vec<Check> {
     let mut checks = match model_variable {
-        Ok(model_variable) => configuration(config_dir, model_variable.as_deref()),
+        Ok(model_variable) => {
+            configuration(config_dir, model_variable.as_deref(), keychain, variable)
+        }
         Err(error) => vec![Check::new(Status::Fail, "configuration", error.to_string())],
     };
+    checks.push(match keychain.unavailable() {
+        None => Check::new(Status::Note, "keychain", "available"),
+        Some(error) => Check::new(Status::Note, "keychain", error.to_string()),
+    });
     checks.push(data(data_dir));
     checks.push(Check::new(
         Status::Note,
@@ -149,7 +165,12 @@ fn creatable(dir: &Path) -> Check {
     }
 }
 
-fn configuration(dir: Option<&Path>, model_variable: Option<&str>) -> Vec<Check> {
+fn configuration(
+    dir: Option<&Path>,
+    model_variable: Option<&str>,
+    keychain: &dyn Keychain,
+    variable: &dyn Fn(&str) -> Option<OsString>,
+) -> Vec<Check> {
     let Some(dir) = dir else {
         return vec![Check::new(
             Status::Fail,
@@ -166,10 +187,11 @@ fn configuration(dir: Option<&Path>, model_variable: Option<&str>) -> Vec<Check>
         }
         Err(error) => return vec![Check::new(Status::Fail, "configuration", error.to_string())],
     };
+    let keys = KeyStore::new(keychain, dir, variable);
     let endpoints: Vec<Check> = config
         .endpoints
         .iter()
-        .map(|(id, endpoint)| self::endpoint(id, endpoint))
+        .map(|(id, endpoint)| self::endpoint(id, endpoint, &keys))
         .collect();
     let mut checks = vec![
         Check::new(Status::Ok, "configuration", path.display().to_string()),
@@ -186,18 +208,26 @@ fn model(config: Config) -> Check {
     let Some(model) = config.model else {
         return fail("none chosen: set `model` in the configuration".to_owned());
     };
-    let name = format!("{}/{}", model.endpoint.0, model.model.0);
+    let name = connect::name(&model);
+    if connect::is_echo(&model) {
+        return match connect::echo(&model) {
+            Ok(_) => Check::new(
+                Status::Ok,
+                "model",
+                format!("{name}, built in, offline and free"),
+            ),
+            Err(error) => fail(error.to_string()),
+        };
+    }
     let catalog = match Catalog::seed() {
         Ok(catalog) => catalog.with_entries(config.models),
         Err(error) => return fail(error.to_string()),
     };
     let Some(entry) = catalog.entry(&model) else {
-        return fail(format!(
-            "`{name}` is not in the catalog: add a [[models]] entry for it"
-        ));
+        return fail(ConnectError::NotInCatalog(name).to_string());
     };
-    match entry.prices {
-        Some(prices) => Check::new(
+    match (connect::prices(entry), entry.prices) {
+        (Some(prices), Some(_)) => Check::new(
             Status::Ok,
             "model",
             format!(
@@ -205,19 +235,18 @@ fn model(config: Config) -> Check {
                 prices.input, prices.output
             ),
         ),
-        None if entry.unmetered => Check::new(
+        (Some(_), None) => Check::new(
             Status::Ok,
             "model",
             format!("{name}, unmetered: its spending is not counted"),
         ),
-        None => fail(format!(
-            "`{name}` has no price: set `unmetered = true` on its entry to use it unmetered"
-        )),
+        (None, _) => fail(ConnectError::Unpriced(name).to_string()),
     }
 }
 
-/// Whether an endpoint's description is usable by its adapter.
-fn endpoint(id: &EndpointId, endpoint: &EndpointConfig) -> Check {
+/// Whether an endpoint's description is usable by its adapter, and its key
+/// can be read and used.
+fn endpoint(id: &EndpointId, endpoint: &EndpointConfig, keys: &KeyStore<'_>) -> Check {
     let subject = format!("endpoint {}", id.0);
     if endpoint.protocol == Protocol::AnthropicMessages {
         return Check::new(
@@ -233,8 +262,25 @@ fn endpoint(id: &EndpointId, endpoint: &EndpointConfig) -> Check {
         allow_local: endpoint.allow_local,
         dialect: endpoint.dialect,
     };
-    match described.check() {
-        Ok(()) => Check::new(Status::Ok, subject, endpoint.base_url.clone()),
+    if let Err(error) = described.check() {
+        return Check::new(Status::Fail, subject, error.to_string());
+    }
+    let Some(source) = &endpoint.key else {
+        return Check::new(
+            Status::Ok,
+            subject,
+            format!("{}, no key", endpoint.base_url),
+        );
+    };
+    match keys.read(id, source) {
+        Ok(_) => {
+            let place = keys.place(id, source);
+            Check::new(
+                Status::Ok,
+                subject,
+                format!("{}, key in {place}", endpoint.base_url),
+            )
+        }
         Err(error) => Check::new(Status::Fail, subject, error.to_string()),
     }
 }

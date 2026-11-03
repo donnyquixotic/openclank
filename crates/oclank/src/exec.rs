@@ -7,6 +7,7 @@
 
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -18,15 +19,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::{Limits, SystemBlock};
 use oclank_core::record::{
-    Binding, Bindings, Budgets, ConfigSource, InputSource, Layout, NewSession, PermissionMode,
-    Policy, RecordBody, SandboxKind, SandboxState, SessionId, TurnEnd, WriteError, Writer,
+    Bindings, Budgets, ConfigSource, InputSource, Layout, NewSession, PermissionMode, Policy,
+    RecordBody, SandboxKind, SandboxState, SessionId, TurnEnd, WriteError, Writer,
 };
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, Pause, Registry, Session, SessionError, Setup};
-use oclank_providers::Echo;
 use tokio::sync::mpsc::{self, Sender};
 use tokio_util::sync::CancellationToken;
 
+use crate::config::{self, ConfigError, ModelRefError};
+use crate::connect::{self, ConnectError, Connection};
+use crate::keys::{self, KeyStore};
 use crate::paths;
 use crate::store::FileSystem;
 
@@ -47,6 +50,10 @@ pub(crate) struct Args {
     /// With --json, also print text, reasoning and spending as they stream.
     #[arg(long, requires = "json")]
     stream: bool,
+    /// The model, as endpoint/model; it wins over the model variable and the
+    /// configured model.
+    #[arg(long, value_name = "ENDPOINT/MODEL")]
+    model: Option<String>,
 }
 
 /// Why `exec` could not run its session.
@@ -54,6 +61,18 @@ pub(crate) struct Args {
 enum ExecError {
     #[error("no data directory: set OCLANK_DATA_DIR")]
     NoDataDir,
+    #[error("no configuration directory: set OCLANK_CONFIG_DIR")]
+    NoConfigDir,
+    #[error("no configuration at {}", .0.display())]
+    NotConfigured(PathBuf),
+    #[error("no model chosen: set `model` in {}, or pass --model", .0.display())]
+    NoModel(PathBuf),
+    #[error("--model: {0}")]
+    ModelArg(ModelRefError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Connect(#[from] ConnectError),
     #[error("no prompt: give one, or pipe it on standard input")]
     NoPrompt,
     #[error("the working directory: {0}")]
@@ -77,8 +96,15 @@ pub(crate) fn main(args: &Args) -> ExitCode {
     match run(args) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            // Best effort: stderr may be closed, and the code says it anyway.
-            let _ = writeln!(io::stderr().lock(), "oclank: {error}");
+            // A message can quote the configuration, so it is screened; and
+            // it is best effort, since stderr may be closed and the code
+            // says it anyway.
+            let message = error.to_string();
+            let _ = writeln!(
+                io::stderr().lock(),
+                "oclank: {}",
+                Redactor::new().redact(&message)
+            );
             ExitCode::from(ERROR)
         }
     }
@@ -89,8 +115,9 @@ fn run(args: &Args) -> Result<u8, ExecError> {
     if args.prompt.is_none() && !piped {
         return Err(ExecError::NoPrompt);
     }
+    let connection = connection(args.model.as_deref())?;
     let output = Output::default();
-    let session = start(printer(args.json, args.stream, output.clone()))?;
+    let session = start(connection, printer(args.json, args.stream, output.clone()))?;
     // The interrupt listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C from being seen.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -190,9 +217,35 @@ const fn submission(text: String, source: InputSource) -> Command {
     })
 }
 
-/// A new session in the data directory, on the echo endpoint until the
-/// first real adapter arrives.
-fn start(events: EventSink) -> Result<Session, ExecError> {
+/// The connection to the model `flag` names, or else `OCLANK_MODEL`, or
+/// else the configuration. The built-in echo is chosen without reading the
+/// configuration at all.
+fn connection(flag: Option<&str>) -> Result<Connection, ExecError> {
+    let chosen = match flag {
+        Some(text) => Some(config::parse_model_ref(text).map_err(ExecError::ModelArg)?),
+        None => config::model_variable()?
+            .map(|text| config::parse_model_ref(&text).map_err(ConfigError::ModelVariable))
+            .transpose()?,
+    };
+    if let Some(model) = chosen.as_ref().filter(|model| connect::is_echo(model)) {
+        return Ok(connect::echo(model)?);
+    }
+    let dir = paths::config_dir().ok_or(ExecError::NoConfigDir)?;
+    let file = dir.join(config::FILE);
+    let mut config =
+        config::load(&dir, None)?.ok_or_else(|| ExecError::NotConfigured(file.clone()))?;
+    let model = match chosen {
+        Some(model) => model,
+        None => config.model.take().ok_or(ExecError::NoModel(file))?,
+    };
+    let variable = |name: &str| env::var_os(name);
+    let keychain = keys::os_keychain();
+    let keys = KeyStore::new(keychain.as_ref(), &dir, &variable);
+    Ok(connect::connect(&model, config, &keys)?)
+}
+
+/// A new session in the data directory, on `connection`'s model.
+fn start(connection: Connection, events: EventSink) -> Result<Session, ExecError> {
     let data = paths::data_dir().ok_or(ExecError::NoDataDir)?;
     let worktree = env::current_dir()
         .map_err(ExecError::WorkingDir)?
@@ -207,16 +260,13 @@ fn start(events: EventSink) -> Result<Session, ExecError> {
         branch: None,
         parent: None,
     };
-    let writer = Writer::create(Arc::new(FileSystem), Arc::new(Redactor::new()), layout, new)?;
-    Ok(Session::start(writer, setup(), events)?)
+    let redactor = Arc::clone(&connection.redactor);
+    let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
+    Ok(Session::start(writer, setup(connection), events)?)
 }
 
-fn setup() -> Setup {
-    let echo = Binding {
-        endpoint: Echo::ENDPOINT.to_owned(),
-        model: Echo::MODEL.to_owned(),
-        effort: None,
-    };
+fn setup(connection: Connection) -> Setup {
+    let model = connection.binding;
     Setup {
         policy: Policy {
             mode: PermissionMode::Ask,
@@ -234,10 +284,10 @@ fn setup() -> Setup {
             declined: None,
         },
         bindings: Bindings {
-            planner: echo.clone(),
-            implementer: echo.clone(),
-            reviewer: echo.clone(),
-            session_model: echo,
+            planner: model.clone(),
+            implementer: model.clone(),
+            reviewer: model.clone(),
+            session_model: model,
             budgets: Budgets {
                 session_usd: None,
                 task_usd: None,
@@ -245,11 +295,11 @@ fn setup() -> Setup {
             style: "default".to_owned(),
             source: ConfigSource::Initial,
         },
-        provider: Arc::new(Echo::new()),
-        prices: Echo::prices(),
+        provider: connection.provider,
+        prices: connection.prices,
         system: Vec::<SystemBlock>::new(),
         limits: Limits {
-            max_output_tokens: 4096,
+            max_output_tokens: connection.max_output,
             idle_timeout: Duration::from_secs(120),
             total_timeout: Duration::from_secs(600),
         },

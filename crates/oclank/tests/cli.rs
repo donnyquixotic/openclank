@@ -63,6 +63,8 @@ fn exec_bytes(data: &Path, args: &[&str], stdin: &[u8]) -> Output {
         .arg("exec")
         .args(args)
         .env("OCLANK_DATA_DIR", data)
+        .env("OCLANK_CONFIG_DIR", data.join("no-config"))
+        .env("OCLANK_MODEL", "echo/echo")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -229,6 +231,8 @@ fn exec_reports_output_it_could_not_write_after_recording_the_session() {
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
         .args(["exec", "Hello."])
         .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", data.join("no-config"))
+        .env("OCLANK_MODEL", "echo/echo")
         .stdin(Stdio::null())
         .stdout(full)
         .output()
@@ -250,6 +254,8 @@ fn doctor(config: &Path, data: &Path) -> Output {
         .arg("doctor")
         .env("OCLANK_CONFIG_DIR", config)
         .env("OCLANK_DATA_DIR", data)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .env("OCLANK_TEST_DOCTOR_KEY", "fixture-key-0123456789")
         .env_remove("OCLANK_MODEL")
         .output()
         .unwrap()
@@ -269,12 +275,17 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        "model = \"openrouter/anthropic/claude-sonnet-5.5\"\n\n[endpoints.openrouter]\nprotocol = \"openai_compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nkey = \"keychain\"\n",
+        "model = \"openrouter/anthropic/claude-sonnet-5.5\"\n\n[endpoints.openrouter]\nprotocol = \"openai_compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nkey = { env = \"OCLANK_TEST_DOCTOR_KEY\" }\n",
     )
     .unwrap();
     let configured = doctor(&config, &data);
     let stdout = String::from_utf8(configured.stdout).unwrap();
     assert!(configured.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("key in $OCLANK_TEST_DOCTOR_KEY"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("OCLANK_NO_KEYCHAIN is set"), "{stdout}");
     let subjects: Vec<_> = stdout
         .lines()
         .map(|line| {
@@ -290,8 +301,182 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
             "ok configuration",
             "ok model",
             "ok endpoint",
+            "note keychain",
             "ok data",
             "note sandbox"
         ]
+    );
+}
+
+/// A key the redactor knows as a value; it matches no credential pattern.
+const KEY: &str = "fixture-key-0123456789";
+
+/// Serves one chat completion on a loopback port and hands back the request
+/// it was sent, headers and body.
+fn serve_once(stream: &'static str) -> (u16, std::thread::JoinHandle<String>) {
+    use std::io::{BufRead, BufReader, Read};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (connection, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(connection);
+        let mut request = String::new();
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().unwrap();
+            }
+            request.push_str(&line);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        request.push_str(&String::from_utf8(body).unwrap());
+        let mut connection = reader.into_inner();
+        write!(
+            connection,
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{stream}"
+        )
+        .unwrap();
+        request
+    });
+    (port, server)
+}
+
+#[test]
+fn exec_talks_to_the_configured_endpoint_with_its_key_in_one_header() {
+    let (port, server) = serve_once(concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi there.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n",
+        "data: [DONE]\n\n",
+    ));
+    let data = data_dir("exec-configured");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            r#"model = "fixture/small"
+
+[endpoints.fixture]
+protocol = "openai_compatible"
+base_url = "http://127.0.0.1:{port}/v1"
+allow_local = true
+key = {{ env = "OCLANK_TEST_KEY" }}
+dialect = {{ usage_include = true }}
+
+[[models]]
+endpoint = "fixture"
+model = "small"
+name = "Small"
+context = 8192
+max_output = 1024
+prices = {{ input = "1", output = "2" }}
+images = false
+tools = true
+reasoning = "none"
+"#
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", &format!("Say hi; the key is {KEY}.")])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", &config)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .env("OCLANK_TEST_KEY", KEY)
+        .env_remove("OCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hi there.\n");
+    let request = server.join().unwrap();
+    assert!(
+        request.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
+        "{request}"
+    );
+    let headers = request.to_ascii_lowercase();
+    assert!(
+        headers.contains(&format!(
+            "\r\nauthorization: bearer {}\r\n",
+            KEY.to_ascii_lowercase()
+        )),
+        "{request}"
+    );
+    assert_eq!(request.matches(KEY).count(), 1, "{request}");
+    assert!(request.contains("\"model\":\"small\""), "{request}");
+    let lines = session_lines(&data);
+    assert!(lines.iter().all(|line| !line.contains(KEY)));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("[REDACTED:credential]"))
+    );
+}
+
+#[test]
+fn exec_without_a_configuration_says_where_it_looked() {
+    let data = data_dir("exec-unconfigured");
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", data.join("config"))
+        .env_remove("OCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let expected = format!(
+        "oclank: no configuration at {}",
+        data.join("config").join("config.toml").display()
+    );
+    assert_eq!(stderr.trim_end(), expected);
+    assert!(!data.join("sessions").exists());
+}
+
+#[test]
+fn the_model_flag_wins_over_the_variable() {
+    let data = data_dir("exec-flag");
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "--model", "echo/echo", "Hello."])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", data.join("config"))
+        .env("OCLANK_MODEL", "nowhere/at-all")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hello.\n");
+    let malformed = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "--model", "echo", "Hello."])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", data.join("config"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(malformed.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(malformed.stderr).unwrap().trim_end(),
+        "oclank: --model: `echo` is not `endpoint/model`"
+    );
+    let variable = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", data.join("config"))
+        .env("OCLANK_MODEL", "echo")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(variable.stderr).unwrap().trim_end(),
+        "oclank: OCLANK_MODEL: `echo` is not `endpoint/model`"
     );
 }

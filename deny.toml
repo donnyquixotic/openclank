@@ -6,7 +6,14 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+# Unmaintained, not vulnerable: these crates were folded into zbus 6, and the
+# Secret Service store behind the keychain is still on zbus 5. Removed when
+# that store moves to zbus 6.
+ignore = [
+  { id = "RUSTSEC-2026-0370", reason = "zvariant: merged into zbus 6; the keychain's Secret Service store is on zbus 5" },
+  { id = "RUSTSEC-2026-0371", reason = "zbus_names: merged into zbus 6; the keychain's Secret Service store is on zbus 5" },
+  { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: merged into zbus 6; the keychain's Secret Service store is on zbus 5" },
+]
 
 [licenses]
 version = 2

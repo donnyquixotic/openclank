@@ -1,0 +1,97 @@
+//! The OS keychain behind a small trait, so that tests never touch the real
+//! one: Keychain Services on macOS, the Credential Manager on Windows, and
+//! the Secret Service elsewhere.
+
+/// The service every OpenClank entry is filed under; the account is the
+/// endpoint's identifier.
+const SERVICE: &str = "oclank";
+
+/// The account a probe reads, which no endpoint identifier can be, since an
+/// identifier has no `.`.
+const PROBE: &str = "oclank.probe";
+
+/// A store of keys by account.
+pub(crate) trait Keychain {
+    /// The key filed under `account`, or `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainError`] when the keychain cannot be reached or
+    /// read.
+    fn read(&self, account: &str) -> Result<Option<String>, KeychainError>;
+
+    /// Why the keychain cannot be used here; `None` when it can.
+    fn unavailable(&self) -> Option<KeychainError> {
+        self.read(PROBE).err()
+    }
+}
+
+/// Why the keychain failed. No variant carries a key.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum KeychainError {
+    #[error("no keychain can be reached: {0}")]
+    Unavailable(String),
+    #[error("the stored key is not text")]
+    NotText,
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// The variable that turns the keychain off, for a machine where it cannot
+/// answer or should not be asked.
+const OFF: &str = "OCLANK_NO_KEYCHAIN";
+
+/// The platform's keychain, or none when [`OFF`] is set.
+pub(crate) fn os_keychain() -> Box<dyn Keychain> {
+    if std::env::var_os(OFF).is_some_and(|value| !value.is_empty()) {
+        Box::new(Off)
+    } else {
+        Box::new(OsKeychain)
+    }
+}
+
+/// The keychain when the user turned it off.
+struct Off;
+
+impl Keychain for Off {
+    fn read(&self, _account: &str) -> Result<Option<String>, KeychainError> {
+        Err(KeychainError::Unavailable(format!("{OFF} is set")))
+    }
+}
+
+/// The platform's keychain.
+struct OsKeychain;
+
+impl OsKeychain {
+    fn entry(account: &str) -> Result<keyring::Entry, KeychainError> {
+        keyring::Entry::new(SERVICE, account).map_err(|error| classify(&error))
+    }
+}
+
+impl Keychain for OsKeychain {
+    fn read(&self, account: &str) -> Result<Option<String>, KeychainError> {
+        match Self::entry(account)?.get_password() {
+            Ok(key) => Ok(Some(key)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(classify(&error)),
+        }
+    }
+}
+
+/// The keychain's error as ours. Only messages are kept: the variants that
+/// hold data hold the stored bytes, which are a key.
+fn classify(error: &keyring::Error) -> KeychainError {
+    match error {
+        keyring::Error::NoDefaultStore => KeychainError::Unavailable(
+            keyring::Entry::store_status()
+                .as_ref()
+                .err()
+                .map_or_else(|| error.to_string(), ToString::to_string),
+        ),
+        keyring::Error::NoStorageAccess(_) => KeychainError::Unavailable(error.to_string()),
+        keyring::Error::BadEncoding(_) | keyring::Error::BadDataFormat(..) => {
+            KeychainError::NotText
+        }
+        _ => KeychainError::Failed(error.to_string()),
+    }
+}
