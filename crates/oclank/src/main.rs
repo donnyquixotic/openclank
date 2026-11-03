@@ -39,22 +39,89 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         Some(Commands::Exec(args)) => exec::main(&args),
         Some(Commands::Doctor) => doctor::main(),
-        Some(Commands::Setup) => setup::main(),
-        None if io::stdin().is_terminal() && !configured() => setup::main(),
-        None if io::stdin().is_terminal() && io::stdout().is_terminal() => interactive::main(),
-        None => {
-            // A silent exit would read as success; the message is best
-            // effort because stderr may be closed.
-            let _ = writeln!(
-                io::stderr().lock(),
-                "oclank: the interactive session needs a terminal; use `oclank exec`"
-            );
-            ExitCode::FAILURE
+        Some(Commands::Setup) => setup::main(setup::Then::Exit),
+        None => match bare(Streams::now(), configured()) {
+            Bare::Setup => first_run(),
+            Bare::Session => interactive::main(),
+            Bare::NeedsTerminal => {
+                // A silent exit would read as success; the message is best
+                // effort because stderr may be closed.
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "oclank: the interactive session needs a terminal; use `oclank exec`"
+                );
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+/// Whether standard input and output are terminals.
+#[derive(Clone, Copy)]
+struct Streams {
+    input: bool,
+    output: bool,
+}
+
+impl Streams {
+    fn now() -> Self {
+        Self {
+            input: io::stdin().is_terminal(),
+            output: io::stdout().is_terminal(),
         }
+    }
+}
+
+/// What `oclank` with no subcommand does.
+#[derive(Debug, PartialEq, Eq)]
+enum Bare {
+    /// Set up first, at a terminal that has no configuration yet.
+    Setup,
+    Session,
+    NeedsTerminal,
+}
+
+const fn bare(streams: Streams, configured: bool) -> Bare {
+    match (streams.input, configured) {
+        (true, false) => Bare::Setup,
+        (true, true) if streams.output => Bare::Session,
+        _ => Bare::NeedsTerminal,
+    }
+}
+
+/// The first `oclank` at a terminal: setup, then the session it set up in
+/// this directory, as other coding assistants open one after their first
+/// sign-in.
+fn first_run() -> ExitCode {
+    let code = setup::main(setup::Then::OpenSession);
+    if code == ExitCode::SUCCESS && bare(Streams::now(), configured()) == Bare::Session {
+        interactive::main()
+    } else {
+        code
     }
 }
 
 /// Whether a configuration file exists where one is looked for.
 fn configured() -> bool {
     paths::config_dir().is_some_and(|dir| dir.join(config::FILE).exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bare, Streams, bare};
+
+    const fn streams(input: bool, output: bool) -> Streams {
+        Streams { input, output }
+    }
+
+    #[test]
+    fn a_bare_oclank_sets_up_first_then_opens_the_session_at_a_terminal() {
+        assert_eq!(bare(streams(true, true), false), Bare::Setup);
+        // Setup asks on standard input, so it runs even when output is piped.
+        assert_eq!(bare(streams(true, false), false), Bare::Setup);
+        assert_eq!(bare(streams(true, true), true), Bare::Session);
+        assert_eq!(bare(streams(true, false), true), Bare::NeedsTerminal);
+        assert_eq!(bare(streams(false, true), true), Bare::NeedsTerminal);
+        assert_eq!(bare(streams(false, true), false), Bare::NeedsTerminal);
+    }
 }

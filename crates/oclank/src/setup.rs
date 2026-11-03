@@ -121,7 +121,7 @@ enum KeyAnswer {
 }
 
 /// Runs setup on the terminal and returns its exit code.
-pub(crate) fn main() -> ExitCode {
+pub(crate) fn main(then: Then) -> ExitCode {
     let keychain = keys::os_keychain();
     let variable = |name: &str| env::var_os(name);
     let catalog = match Catalog::seed() {
@@ -140,10 +140,25 @@ pub(crate) fn main() -> ExitCode {
         probe: &probe::probe,
         redactor: Redactor::new(),
     };
-    match run(&mut context) {
+    let done = run(&mut context).and_then(|()| match then {
+        Then::Exit => Ok(context.say(
+            "`oclank` in a repository opens a session there; `oclank doctor` checks the setup.",
+        )?),
+        Then::OpenSession => Ok(()),
+    });
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => failed(&error, &context.redactor),
     }
+}
+
+/// What follows setup once it has saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Then {
+    /// `oclank setup`: it ends, and says how to go on.
+    Exit,
+    /// The first `oclank`: the session it set up opens next.
+    OpenSession,
 }
 
 /// Reports `error`, screened by `redactor`, and returns the exit code. It
@@ -209,10 +224,7 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
             ),
         })?;
     }
-    cx.say(&format!(
-        "Saved {}. `oclank doctor` checks it, and `oclank exec \"...\"` runs a prompt.",
-        committed.path.display()
-    ))?;
+    cx.say(&format!("Saved {}.", committed.path.display()))?;
     Ok(())
 }
 
