@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::calls::tool_uses;
 use super::{Session, SessionError, Totals, add_cost};
-use crate::frontend::EventKind;
+use crate::frontend::{Command, EventKind};
 use crate::provider::{
     Assembler, Cache, Capabilities, Completion, Limits, Message, ModelRequest, Outcome,
     ProviderError, Reasoning, Shown, StopReason as WireStop, StreamEvent, Tags, ToolChoice,
@@ -38,11 +38,13 @@ pub(super) enum Next {
     End(TurnEnd),
 }
 
-/// What the stream yielded next, or that the user cancelled first.
+/// What the stream yielded next, or what came first: the user's cancel, or
+/// a command from the front-end, `None` once it dropped its sender.
 enum Polled {
     Item(Result<StreamEvent, ProviderError>),
     Ended,
     Cancelled,
+    Command(Option<Command>),
 }
 
 /// How an attempt ended, as its `request_outcome` records it.
@@ -173,6 +175,8 @@ impl Session {
         cancel: &CancellationToken,
         totals: &mut Totals,
     ) -> Result<Next, SessionError> {
+        // A cancel already sent ends the turn before anything is reserved.
+        self.drain_inbox(Some(cancel))?;
         if cancel.is_cancelled() {
             return Ok(Next::End(TurnEnd::Cancelled));
         }
@@ -228,14 +232,20 @@ impl Session {
             output_limit,
         }))?;
         totals.steps += 1;
-        let outcome = self.stream(request, cancel).await;
+        let outcome = self.stream(request, cancel).await?;
         let settled = Settled::of(outcome, &self.redactor);
         self.record_outcome(op, settled, reservation, totals, spent)
     }
 
     /// Streams `request` through the assembler, showing redacted text as it
-    /// arrives, until the stream settles, ends or `cancel` fires.
-    async fn stream(&mut self, request: ModelRequest, cancel: &CancellationToken) -> Outcome {
+    /// arrives and acting on commands, until the stream settles, ends or
+    /// `cancel` fires. A command whose record cannot be written stops the
+    /// session with the request open, for resume to settle.
+    async fn stream(
+        &mut self,
+        request: ModelRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Outcome, SessionError> {
         let Tags { op, attempt, .. } = request.tags;
         let redactor = Arc::clone(&self.redactor);
         let provider = Arc::clone(&self.provider);
@@ -247,6 +257,11 @@ impl Session {
                 if cancelled.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(Polled::Cancelled);
                 }
+                if let Some(inbox) = self.inbox.as_mut()
+                    && let Poll::Ready(command) = inbox.poll_recv(cx)
+                {
+                    return Poll::Ready(Polled::Command(command));
+                }
                 stream
                     .as_mut()
                     .poll_next(cx)
@@ -257,6 +272,13 @@ impl Session {
                 Polled::Item(item) => (assembler.push(item), false),
                 Polled::Ended => (assembler.end(), true),
                 Polled::Cancelled => (assembler.cancel(), true),
+                Polled::Command(command) => {
+                    if command.is_none() {
+                        self.inbox = None;
+                    }
+                    self.handle(command, Some(cancel))?;
+                    continue;
+                }
             };
             for shown in shown {
                 self.emit(match shown {
@@ -267,7 +289,7 @@ impl Session {
             // An adapter may keep a settled stream open; nothing it yields
             // could change the outcome, so the turn does not wait for it.
             if ended || assembler.is_settled() {
-                return assembler.finish();
+                return Ok(assembler.finish());
             }
         }
     }

@@ -16,6 +16,9 @@ publish = false
 futures-core = "0.3.34"
 # The cancellation token every await and every provider stream honors.
 tokio-util = { version = "0.7.20", default-features = false }
+# The channel a front-end sends commands on, runtime-agnostic, without the rest
+# of the runtime.
+tokio = { version = "1.54.1", default-features = false, features = ["sync"] }
 # Typed command-line parsing.
 clap = { version = "4.6.7", features = ["derive"] }
 # The content hash of the session record.
