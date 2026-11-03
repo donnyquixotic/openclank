@@ -16,8 +16,9 @@ use std::time::Duration;
 use oclank_core::provider::{
     BoxStream, Capabilities, ContentBlock, EndpointId, InvalidReason, ModelId, ModelRequest,
     Protocol, Provider, ProviderError, RefusedReason, StreamEvent, TokenEstimate, UsageSeen,
+    presentation_withheld,
 };
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{Redactor, WITHHELD};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
@@ -29,6 +30,14 @@ use crate::sse::{Framer, MAX_CHUNK_BYTES};
 
 /// The most of an error response's body kept as its excerpt, in bytes.
 const MAX_EXCERPT_BYTES: usize = 4 * 1024;
+
+/// The most of an error response's body read to check it whole before an
+/// excerpt is cut from it: room for the longest known value with every
+/// character spelled as a six-byte JSON escape, and to spare.
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// The excerpt of an error body that was not read to its end.
+const NOT_READ_WHOLE: &str = "[excerpt withheld: the body was not read whole]";
 
 /// Text bytes a token stands for in the estimate, as a ratio of 2.5, with a
 /// 20 percent margin on top: twelve tokens per twenty-five bytes.
@@ -351,6 +360,25 @@ const fn refused(reason: RefusedReason) -> ProviderError {
     ProviderError::Refused { reason }
 }
 
+/// The excerpt of an error body read whole: its first
+/// [`MAX_EXCERPT_BYTES`], or [`WITHHELD`] when a body longer than that is
+/// one the engine's presentation screen would withhold; and [`NOT_READ_WHOLE`] for
+/// a body that broke off, went silent or ran past [`MAX_ERROR_BODY_BYTES`]
+/// (`None`). A cut is made only in text checked whole, since a cut through a
+/// known value, or a body that stops inside one, leaves a part of it that no
+/// redaction recognizes.
+fn excerpt(redactor: &Redactor, body: Option<&[u8]>) -> String {
+    let Some(body) = body else {
+        return NOT_READ_WHOLE.to_owned();
+    };
+    if body.len() > MAX_EXCERPT_BYTES
+        && presentation_withheld(redactor, &String::from_utf8_lossy(body))
+    {
+        return WITHHELD.to_owned();
+    }
+    String::from_utf8_lossy(&body[..body.len().min(MAX_EXCERPT_BYTES)]).into_owned()
+}
+
 impl Exchange<'_> {
     async fn next(mut self) -> Option<(Result<StreamEvent, ProviderError>, Self)> {
         loop {
@@ -460,23 +488,25 @@ impl Exchange<'_> {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok())
             .map(Duration::from_secs);
-        let mut excerpt = Vec::new();
-        while excerpt.len() < MAX_EXCERPT_BYTES {
+        let mut body = Vec::new();
+        let whole = loop {
             match race(response.chunk(), &self.cancel, idle, deadline).await {
-                Raced::Done(Ok(Some(bytes))) => {
-                    let room = MAX_EXCERPT_BYTES - excerpt.len();
-                    excerpt.extend_from_slice(&bytes[..bytes.len().min(room)]);
+                Raced::Done(Ok(Some(bytes)))
+                    if body.len() + bytes.len() <= MAX_ERROR_BODY_BYTES =>
+                {
+                    body.extend_from_slice(&bytes);
                 }
+                Raced::Done(Ok(None)) => break true,
                 Raced::Cancelled => return cancelled(UsageSeen::default()),
-                // The status stands; the excerpt is what arrived before the
-                // body ended, broke off or went silent.
-                Raced::Done(Ok(None) | Err(_)) | Raced::TimedOut => break,
+                // The status stands; a body that ran long, broke off or went
+                // silent gives no excerpt.
+                Raced::Done(Ok(Some(_)) | Err(_)) | Raced::TimedOut => break false,
             }
-        }
+        };
         ProviderError::Status {
             code,
             retry_after,
-            body_excerpt: String::from_utf8_lossy(&excerpt).into_owned(),
+            body_excerpt: excerpt(&self.adapter.redactor, whole.then_some(body.as_slice())),
             usage: UsageSeen::default(),
         }
     }
