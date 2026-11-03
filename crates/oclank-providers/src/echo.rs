@@ -92,11 +92,7 @@ fn within_limit(mut text: String, max_tokens: u32) -> (String, StopReason) {
     if text.len() <= max_bytes {
         return (text, StopReason::End);
     }
-    let cut = (0..=max_bytes)
-        .rev()
-        .find(|&at| text.is_char_boundary(at))
-        .unwrap_or(0);
-    text.truncate(cut);
+    text.truncate(text.floor_char_boundary(max_bytes));
     (text, StopReason::MaxTokens)
 }
 
