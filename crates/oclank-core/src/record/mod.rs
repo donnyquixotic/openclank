@@ -7,6 +7,7 @@
 
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod compaction;
+mod durable;
 mod effects;
 mod fields;
 mod layout;

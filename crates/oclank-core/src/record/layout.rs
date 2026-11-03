@@ -80,15 +80,19 @@ impl Layout {
         self.payloads().join(key.as_str())
     }
 
+    /// The file name of the marker that survives a crash during a tail
+    /// repair.
+    pub(super) const REPAIR_MARKER: &str = "repair.pending";
+
     /// The marker that survives a crash during a tail repair.
     #[must_use]
     pub fn repair_marker(&self) -> PathBuf {
-        self.dir.join("repair.pending")
+        self.dir.join(Self::REPAIR_MARKER)
     }
 
     /// Where the repair marker is prepared before its rename.
     #[must_use]
     pub fn repair_marker_tmp(&self) -> PathBuf {
-        self.dir.join("repair.pending.tmp")
+        self.dir.join(format!("{}.tmp", Self::REPAIR_MARKER))
     }
 }
