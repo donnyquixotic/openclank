@@ -17,7 +17,7 @@ use ratatui::crossterm::event::{
     KeyEventKind,
 };
 use ratatui::crossterm::{cursor, execute, terminal};
-use ratatui::layout::Position;
+use ratatui::layout::{Position, Rect, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::app::App;
@@ -92,6 +92,9 @@ fn drive(
 struct Screen<B: Backend> {
     terminal: Terminal<B>,
     height: u16,
+    /// The terminal's size as last given to ratatui, so that wrapping,
+    /// insertion and the hold on an empty area all read one size.
+    size: Size,
 }
 
 impl<B: Backend> Screen<B> {
@@ -100,15 +103,19 @@ impl<B: Backend> Screen<B> {
     /// brought up to date first, since the rows it inserts are as wide as
     /// it last knew the terminal to be.
     fn write_finished(&mut self, app: &mut App) -> Result<u16, B::Error> {
-        // With no cell to draw in, finished rows wait for one, and ratatui
-        // is not asked to lay out an empty area.
+        // The size is read once and given to ratatui, so that a resize
+        // after this read cannot make it insert at a size not checked here.
+        // With no cell to draw in, finished rows wait for one.
         let size = self.terminal.size()?;
         if size.width == 0 || size.height == 0 {
             return Ok(self.height);
         }
-        self.terminal.autoresize()?;
-        let width = self.terminal.get_frame().area().width;
-        let rows = size.height;
+        if size != self.size {
+            self.terminal
+                .resize(Rect::new(0, 0, size.width, size.height))?;
+            self.size = size;
+        }
+        let (width, rows) = (size.width, size.height);
         let finished = app.take_finished(width);
         for chunk in finished.chunks(usize::from(u16::MAX)) {
             let count = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
@@ -138,6 +145,7 @@ impl Screen<CrosstermBackend<Stdout>> {
         Ok(Self {
             terminal: inline(height)?,
             height,
+            size: Size::ZERO,
         })
     }
 
@@ -157,6 +165,8 @@ impl Screen<CrosstermBackend<Stdout>> {
         self.clear()?;
         self.terminal = inline(height)?;
         self.height = height;
+        // A new viewport is given the size again on the next write.
+        self.size = Size::ZERO;
         Ok(())
     }
 
