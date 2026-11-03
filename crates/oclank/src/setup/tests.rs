@@ -289,6 +289,23 @@ fn a_local_server_takes_a_model_by_name_unmetered_and_no_key() {
 }
 
 #[test]
+fn a_model_name_past_the_bound_is_asked_for_again() {
+    let keychain = FakeKeychain::default();
+    let long = "m".repeat(MAX_MODEL_ID_BYTES + 1);
+    let run = run_with(&["3", "", "", "", &long, "qwen3-coder"], &keychain);
+    run.result.as_ref().unwrap();
+    assert_eq!(
+        connect::name(&run.config().models[0].model),
+        "local/qwen3-coder"
+    );
+    let said = run.script.said.join("\n");
+    assert!(
+        said.contains("That name is 257 bytes; a model name is at most 256."),
+        "{said}"
+    );
+}
+
+#[test]
 fn another_endpoint_is_named_and_its_url_checked() {
     let keychain = FakeKeychain::default();
     let run = run_with(

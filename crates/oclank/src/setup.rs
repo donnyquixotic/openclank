@@ -18,7 +18,8 @@ use std::process::ExitCode;
 use oclank_core::provider::{EndpointId, ModelId, ModelRef};
 use oclank_core::redact::{RedactError, Redactor, WITHHELD_MESSAGE};
 use oclank_providers::catalog::{
-    Catalog, CatalogEntry, CatalogError, KeyNeed, Preset, is_endpoint_id,
+    Catalog, CatalogEntry, CatalogError, KeyNeed, MAX_MODEL_ID_BYTES, Preset, is_endpoint_id,
+    is_model_id,
 };
 use oclank_providers::openai::Endpoint;
 
@@ -373,8 +374,14 @@ fn choose_model(
     if shortlist.is_empty() {
         let name = loop {
             let answer = ask(cx, "Model, as the endpoint names it: ")?;
-            if !answer.is_empty() {
+            if is_model_id(&answer) {
                 break answer;
+            }
+            if !answer.is_empty() {
+                cx.say(&format!(
+                    "That name is {} bytes; a model name is at most {MAX_MODEL_ID_BYTES}.",
+                    answer.len()
+                ))?;
             }
         };
         cx.say(&format!(
