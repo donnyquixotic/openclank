@@ -251,7 +251,7 @@ fn model(config: Config) -> Check {
     let Some(model) = config.model else {
         return fail("none chosen: set `model` in the configuration".to_owned());
     };
-    let name = connect::name(&model);
+    let name = model.to_string();
     if connect::is_echo(&model) {
         return match connect::echo(&model) {
             Ok(_) => Check::new(

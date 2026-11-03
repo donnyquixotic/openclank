@@ -10,7 +10,7 @@ use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use oclank_core::provider::{EndpointId, ModelId, ModelRef, Protocol};
+use oclank_core::provider::{EndpointId, ModelRef, NotModelRef, Protocol};
 use oclank_core::redact::Redactor;
 use oclank_providers::Echo;
 use oclank_providers::catalog::{CatalogEntry, CatalogError, is_endpoint_id};
@@ -319,18 +319,13 @@ fn is_variable_name(name: &str) -> bool {
 /// The model `text` names as `endpoint/model`; the model part may itself
 /// hold slashes, as gateway model names do.
 pub(crate) fn parse_model_ref(text: &str) -> Result<ModelRef, ModelRefError> {
-    let shape = || ModelRefError::Shape(text.to_owned());
-    let (endpoint, model) = text.split_once('/').ok_or_else(shape)?;
-    if model.is_empty() {
-        return Err(shape());
+    let model: ModelRef = text
+        .parse()
+        .map_err(|NotModelRef(text)| ModelRefError::Shape(text))?;
+    if !is_endpoint_id(&model.endpoint.0) {
+        return Err(ModelRefError::EndpointId(model.endpoint.0));
     }
-    if !is_endpoint_id(endpoint) {
-        return Err(ModelRefError::EndpointId(endpoint.to_owned()));
-    }
-    Ok(ModelRef {
-        endpoint: EndpointId(endpoint.to_owned()),
-        model: ModelId(model.to_owned()),
-    })
+    Ok(model)
 }
 
 mod edit;
