@@ -4,3 +4,5 @@ extend-exclude = ["Cargo.lock", "*.snap"]
 [default.extend-words]
 # Project vocabulary.
 oclank = "oclank"
+# The terminal interface library.
+ratatui = "ratatui"

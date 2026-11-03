@@ -55,25 +55,34 @@ pub fn run(
 
 fn drive(
     app: &mut App,
-    screen: &mut Screen,
+    screen: &mut Screen<CrosstermBackend<Stdout>>,
     events: &Receiver<Event>,
     send: &mut dyn FnMut(Command),
 ) -> io::Result<()> {
+    // Drawing renders the live rows again, so an idle tick draws nothing.
+    let mut changed = true;
     loop {
         let ended = loop {
             match events.try_recv() {
-                Ok(event) => app.apply(&event),
+                Ok(event) => {
+                    app.apply(&event);
+                    changed = true;
+                }
                 Err(TryRecvError::Empty) => break false,
                 Err(TryRecvError::Disconnected) => break true,
             }
         };
-        screen.draw(app)?;
+        if changed || ended {
+            screen.draw(app)?;
+            changed = false;
+        }
         if ended {
             return Ok(());
         }
         if !terminal_event::poll(TICK)? {
             continue;
         }
+        changed = true;
         match terminal_event::read()? {
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
                 if let Some(command) = app.key(key) {
@@ -87,12 +96,43 @@ fn drive(
 }
 
 /// The inline viewport and its height.
-struct Screen {
-    terminal: Terminal<CrosstermBackend<Stdout>>,
+struct Screen<B: Backend> {
+    terminal: Terminal<B>,
     height: u16,
 }
 
-impl Screen {
+impl<B: Backend> Screen<B> {
+    /// Writes the finished lines above the viewport and returns the height
+    /// the viewport now wants. The lines are wrapped at ratatui's own width,
+    /// brought up to date first, since the rows it inserts are as wide as
+    /// it last knew the terminal to be.
+    fn write_finished(&mut self, app: &mut App) -> Result<u16, B::Error> {
+        self.terminal.autoresize()?;
+        let width = self.terminal.get_frame().area().width;
+        let rows = self.terminal.size()?.height;
+        let finished = app.take_finished(width);
+        for chunk in finished.chunks(usize::from(u16::MAX)) {
+            let count = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
+            self.terminal.insert_before(count, |buffer| {
+                for (y, line) in (0..count).zip(chunk) {
+                    buffer.set_line(0, y, line, width);
+                }
+            })?;
+        }
+        Ok(fitted(app.height(width), rows))
+    }
+
+    /// Clears the viewport, leaving the cursor where it began.
+    fn clear(&mut self) -> Result<(), B::Error> {
+        let top = self.terminal.get_frame().area().y;
+        let backend = self.terminal.backend_mut();
+        backend.set_cursor_position(Position::new(0, top))?;
+        backend.clear_region(ClearType::AfterCursor)?;
+        backend.flush()
+    }
+}
+
+impl Screen<CrosstermBackend<Stdout>> {
     fn new(app: &App) -> io::Result<Self> {
         let (width, rows) = terminal::size()?;
         let height = fitted(app.height(width), rows);
@@ -105,17 +145,7 @@ impl Screen {
     /// Writes the finished lines above the viewport, fits its height, and
     /// draws it.
     fn draw(&mut self, app: &mut App) -> io::Result<()> {
-        let (width, rows) = terminal::size()?;
-        let finished = app.take_finished(width);
-        for chunk in finished.chunks(usize::from(u16::MAX)) {
-            let count = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
-            self.terminal.insert_before(count, |buffer| {
-                for (y, line) in (0..count).zip(chunk) {
-                    buffer.set_line(0, y, line, width);
-                }
-            })?;
-        }
-        let wanted = fitted(app.height(width), rows);
+        let wanted = self.write_finished(app)?;
         if wanted > self.height || (wanted < self.height && !app.working()) {
             self.reopen(wanted)?;
         }
@@ -131,19 +161,10 @@ impl Screen {
         Ok(())
     }
 
-    /// Clears the viewport, leaving the cursor where it began, so what stays
-    /// on the screen is the transcript.
+    /// Clears the viewport, so what stays on the screen is the transcript.
     fn leave(&mut self) -> io::Result<()> {
         self.clear()?;
         self.terminal.show_cursor()
-    }
-
-    fn clear(&mut self) -> io::Result<()> {
-        let top = self.terminal.get_frame().area().y;
-        let backend = self.terminal.backend_mut();
-        backend.set_cursor_position(Position::new(0, top))?;
-        backend.clear_region(ClearType::AfterCursor)?;
-        Backend::flush(backend)
     }
 }
 
@@ -180,3 +201,6 @@ fn restore() {
     let _ = execute!(stdout, DisableBracketedPaste, cursor::Show);
     let _ = stdout.flush();
 }
+
+#[cfg(test)]
+mod tests;

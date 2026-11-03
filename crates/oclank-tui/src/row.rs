@@ -1,14 +1,16 @@
 //! A logical line of the transcript and how it wraps to the terminal's
 //! width. Every piece of text enters a row through [`Row::push`], which
 //! replaces what a terminal would act on instead of showing, so a reply
-//! cannot move the cursor, change colors or reorder what is drawn.
+//! cannot move the cursor, change colors or reorder what is drawn, and what
+//! ratatui would drop, so the text a row is screened as is the text drawn.
 
 use std::borrow::Cow;
 use std::mem;
 
+use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// One line before wrapping: a lead such as a bullet or a quote bar, the
 /// text, and the prefix that continues the lead on every wrapped line after
@@ -41,8 +43,8 @@ impl Row {
         row
     }
 
-    /// Appends `text` in `style`, with control and bidirectional formatting
-    /// characters shown as U+FFFD and tabs as spaces.
+    /// Appends `text` in `style`, sanitized: tabs as spaces, and control,
+    /// reordering and zero-width graphemes as U+FFFD.
     pub(crate) fn push(&mut self, text: &str, style: Style) {
         if !text.is_empty() {
             self.body
@@ -61,26 +63,27 @@ impl Row {
 
     /// The row wrapped to `width` columns: broken at the last space that
     /// fits, or inside a word longer than the line, never inside a
-    /// character.
+    /// grapheme, each measured as ratatui draws it so no line it is given is
+    /// wider than the terminal.
     #[must_use]
     pub(crate) fn wrap(&self, width: u16) -> Vec<Line<'static>> {
         let first = usize::from(width).saturating_sub(spans_width(&self.lead));
         let rest = usize::from(width).saturating_sub(spans_width(&self.hang));
-        let chars: Vec<(char, Style)> = self
+        let graphemes: Vec<(&str, Style)> = self
             .body
             .iter()
-            .flat_map(|span| span.content.chars().map(move |c| (c, span.style)))
+            .flat_map(|span| span.content.graphemes(true).map(move |g| (g, span.style)))
             .collect();
         let mut lines = Vec::new();
-        let mut line: Vec<(char, Style)> = Vec::new();
+        let mut line: Vec<(&str, Style)> = Vec::new();
         let mut used = 0;
         // The index in `line` of its last space, where it can break.
         let mut space = None;
-        for (c, style) in chars {
-            let wide = c.width().unwrap_or(0);
+        for (grapheme, style) in graphemes {
+            let wide = usize::from(grapheme.cell_width());
             let room = if lines.is_empty() { first } else { rest }.max(1);
             if used + wide > room && !line.is_empty() {
-                if c == ' ' {
+                if grapheme == " " {
                     // The space that does not fit is the break itself.
                     lines.push(mem::take(&mut line));
                     used = 0;
@@ -96,23 +99,26 @@ impl Row {
                     None => Vec::new(),
                 };
                 lines.push(line);
-                used = carried.iter().map(|(c, _)| c.width().unwrap_or(0)).sum();
+                used = carried
+                    .iter()
+                    .map(|(grapheme, _)| usize::from(grapheme.cell_width()))
+                    .sum();
                 line = carried;
             }
-            if c == ' ' {
+            if grapheme == " " {
                 space = Some(line.len());
             }
-            line.push((c, style));
+            line.push((grapheme, style));
             used += wide;
         }
         lines.push(line);
         lines
             .into_iter()
             .enumerate()
-            .map(|(index, chars)| {
+            .map(|(index, graphemes)| {
                 let prefix = if index == 0 { &self.lead } else { &self.hang };
                 let mut spans = prefix.clone();
-                spans.extend(merge(chars));
+                spans.extend(merge(graphemes));
                 Line::from(spans)
             })
             .collect()
@@ -123,13 +129,13 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(Span::width).sum()
 }
 
-/// Consecutive characters of one style as one span.
-fn merge(chars: Vec<(char, Style)>) -> Vec<Span<'static>> {
+/// Consecutive graphemes of one style as one span.
+fn merge(graphemes: Vec<(&str, Style)>) -> Vec<Span<'static>> {
     let mut spans: Vec<(String, Style)> = Vec::new();
-    for (c, style) in chars {
+    for (grapheme, style) in graphemes {
         match spans.last_mut() {
-            Some((text, last)) if *last == style => text.push(c),
-            _ => spans.push((c.to_string(), style)),
+            Some((text, last)) if *last == style => text.push_str(grapheme),
+            _ => spans.push((grapheme.to_owned(), style)),
         }
     }
     spans
@@ -138,22 +144,32 @@ fn merge(chars: Vec<(char, Style)>) -> Vec<Span<'static>> {
         .collect()
 }
 
-/// `text` with every character a terminal would act on replaced by one it
-/// shows: a stand-in rather than a deletion, so no two pieces of text are
-/// joined that were apart.
-fn sanitize(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(|c| c == '\t' || is_hidden(c)) {
+/// `text` as ratatui will draw it, grapheme for grapheme: tabs as spaces,
+/// and every other grapheme it would not draw as it is replaced by U+FFFD.
+/// A stand-in rather than a deletion, so that what is drawn is what was
+/// screened, and no two pieces of text are joined that were apart.
+pub(crate) fn sanitize(text: &str) -> Cow<'_, str> {
+    if text.graphemes(true).all(is_drawn) {
         return Cow::Borrowed(text);
     }
     let mut shown = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '\t' => shown.push_str(TAB),
-            c if is_hidden(c) => shown.push(char::REPLACEMENT_CHARACTER),
-            c => shown.push(c),
+    for grapheme in text.graphemes(true) {
+        if grapheme == "\t" {
+            shown.push_str(TAB);
+        } else if is_drawn(grapheme) {
+            shown.push_str(grapheme);
+        } else {
+            shown.push(char::REPLACEMENT_CHARACTER);
         }
     }
     Cow::Owned(shown)
+}
+
+/// Whether ratatui draws `grapheme` as it is: it holds no character a
+/// terminal would act on, which ratatui would drop or the terminal obey,
+/// and it takes a cell, since one that takes none is dropped too.
+fn is_drawn(grapheme: &str) -> bool {
+    !grapheme.chars().any(is_hidden) && grapheme.cell_width() > 0
 }
 
 /// How the input line shows `c`: one character for one, so the cursor
@@ -231,6 +247,24 @@ mod tests {
         let mut row = Row::new(vec![Span::raw("1234. ")], vec![Span::raw("      ")]);
         row.push("ab", Style::new());
         assert_eq!(texts(&row.wrap(3)), ["1234. a", "      b"]);
+    }
+
+    #[test]
+    fn stands_in_for_what_ratatui_would_drop() {
+        let mut row = Row::plain("ab\u{200B}cd e\u{301}");
+        row.push("\u{301}f", Style::new().bold());
+        assert_eq!(row.text(), "ab\u{FFFD}cd e\u{301}\u{FFFD}f");
+    }
+
+    #[test]
+    fn measures_graphemes_as_ratatui_draws_them() {
+        // ratatui gives a halfwidth sound mark a cell of its own, which
+        // Unicode does not: three cells for each of these, not two.
+        let row = Row::plain("\u{FF8A}\u{FF9E}\u{FF8A}\u{FF9E}");
+        assert_eq!(
+            texts(&row.wrap(5)),
+            ["\u{FF8A}\u{FF9E}", "\u{FF8A}\u{FF9E}"]
+        );
     }
 
     #[test]

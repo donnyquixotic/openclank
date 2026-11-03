@@ -4,6 +4,10 @@ use oclank_core::record::{
 };
 use oclank_core::redact::Redactor;
 
+use ratatui::buffer::{Buffer, Cell};
+use ratatui::layout::Rect;
+use ratatui::widgets::{Paragraph, Widget};
+
 use super::Status;
 use crate::testing::{event, record, turn_finished, turn_started};
 
@@ -73,4 +77,16 @@ fn screens_the_line_as_one_unit() {
         shown(&status, &redactor),
         "openrouter/[REDACTED:credential] · $0"
     );
+}
+
+#[test]
+fn screens_the_line_as_ratatui_draws_it() {
+    let mut redactor = Redactor::new();
+    assert_eq!(redactor.add_known_value("abcdefgh-1234"), Ok(()));
+    let mut status = Status::default();
+    status.apply(&record(bindings("abcdefgh\u{1}-1234")));
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 60, 1));
+    Paragraph::new(status.line(&redactor)).render(buffer.area, &mut buffer);
+    let drawn: String = buffer.content.iter().map(Cell::symbol).collect();
+    assert!(!drawn.contains("abcdefgh-1234"), "{drawn:?}");
 }

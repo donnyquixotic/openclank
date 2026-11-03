@@ -1624,6 +1624,7 @@ dependencies = [
  "oclank-core",
  "pulldown-cmark",
  "ratatui",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

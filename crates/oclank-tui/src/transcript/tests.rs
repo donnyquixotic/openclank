@@ -6,9 +6,10 @@ use oclank_core::record::{
     RecordBody, RequestOutcome, RequestStatus, TurnEnd, Usage, UserInput,
 };
 use oclank_core::redact::Redactor;
+use ratatui::buffer::Cell;
 
 use super::Transcript;
-use crate::testing::{OP, delta, record, texts, turn_finished};
+use crate::testing::{OP, delta, draw, record, texts, turn_finished};
 
 const KEY: &str = "abcdefgh-1234";
 const NONE: [&str; 0] = [];
@@ -216,6 +217,18 @@ fn shows_the_source_when_rendering_would_spell_a_known_value() {
         let rows = streamed([source]);
         assert_eq!(rows, [source], "{source}");
         assert!(rows.iter().all(|row| !row.contains(KEY)));
+    }
+}
+
+#[test]
+fn draws_no_known_value_that_ratatui_would_join() {
+    for source in ["abcdefgh\u{200B}-1234 here", "abcdefgh*\u{301}-1234* here"] {
+        let mut transcript = transcript();
+        transcript.apply(&delta(1, source));
+        transcript.apply(&output(1));
+        let drawn = draw(&transcript.take_finished(), 80);
+        let text: String = drawn.content.iter().map(Cell::symbol).collect();
+        assert!(!text.contains(KEY), "{source:?} drew {text:?}");
     }
 }
 

@@ -8,6 +8,8 @@ use oclank_core::redact::Redactor;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::row;
+
 /// What the status line shows.
 #[derive(Debug, Default)]
 pub(crate) struct Status {
@@ -57,7 +59,8 @@ impl Status {
         if self.working {
             parts.push("working, Esc to stop".to_owned());
         }
-        let text = parts.join(" · ");
+        // Screened as ratatui will draw it, which drops what it cannot show.
+        let text = row::sanitize(&parts.join(" · ")).into_owned();
         let shown = redactor.screen(&text).into_owned();
         Line::from(Span::styled(
             shown,
