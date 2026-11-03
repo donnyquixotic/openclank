@@ -98,3 +98,35 @@ fn the_estimate_counts_text_and_tool_definitions() {
         240
     );
 }
+
+#[test]
+fn the_estimate_counts_each_image_and_each_tool_uses_name_and_arguments() {
+    let adapter = adapter();
+    let mut args = oclank_core::record::JsonObject::new();
+    // `{"k":"…"}` with 232 bytes of value is 240 bytes, and the name 10 more.
+    args.insert("k".to_owned(), serde_json::Value::String("v".repeat(232)));
+    let mut with_blocks = request(Vec::new());
+    with_blocks.messages.push(Message {
+        role: oclank_core::provider::MessageRole::Assistant,
+        content: vec![
+            ContentBlock::ToolUse {
+                id: "c1".to_owned(),
+                name: "n".repeat(10),
+                disposition: oclank_core::provider::Disposition::Executable,
+                args,
+                display: None,
+            },
+            ContentBlock::Image {
+                media_type: "image/png".to_owned(),
+                payload: serde_json::from_value(
+                    serde_json::json!({"payload": "5-image-0", "bytes": 1, "hash": "a".repeat(64)}),
+                )
+                .unwrap(),
+                hash: serde_json::from_value(serde_json::json!("a".repeat(64))).unwrap(),
+                bytes: 1,
+            },
+        ],
+    });
+    // The text's 120, the tool use's 120, and one image's 1600.
+    assert_eq!(adapter.estimate_input_tokens(&with_blocks).tokens, 1840);
+}
