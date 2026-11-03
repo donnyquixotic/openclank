@@ -171,12 +171,18 @@ impl Reach {
     /// Whether requests go over TLS.
     #[must_use]
     pub const fn https(self) -> bool {
-        !matches!(self, Self::LocalPlaintext)
+        match self {
+            Self::Public | Self::Local => true,
+            Self::LocalPlaintext => false,
+        }
     }
 
     /// Whether an address that is not global is admitted.
     const fn local(self) -> bool {
-        !matches!(self, Self::Public)
+        match self {
+            Self::Local | Self::LocalPlaintext => true,
+            Self::Public => false,
+        }
     }
 }
 
