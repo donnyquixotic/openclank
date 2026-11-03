@@ -1,4 +1,4 @@
-//! Step 3: storing the `always` rules a crash left without their closure.
+//! Storing the `always` rules a crash left without their closure.
 //!
 //! Resume stores each such rule in the rules file, or learns why it cannot
 //! be stored, and hands back what the session-start path closes with a
@@ -58,7 +58,7 @@ pub struct PendingGrant {
     pub error: io::Error,
 }
 
-/// What step 3 found.
+/// The unclosed `always` answers found, and what became of each.
 #[derive(Debug, Default)]
 pub(super) struct StoredGrants {
     pub(super) closures: Vec<GrantClosure>,
@@ -136,12 +136,12 @@ fn closed_answers(root: &[Record], session: SessionId) -> BTreeSet<Seq> {
 }
 
 impl StoredGrants {
-    /// Whether every answer step 3 looked at was already closed.
+    /// Whether every answer looked at was already closed.
     pub(super) const fn is_empty(&self) -> bool {
         self.closures.is_empty() && self.pending.is_empty()
     }
 
-    /// Adds what step 3 found in a child.
+    /// Adds what was found in a child.
     pub(super) fn extend(&mut self, child: Self) {
         self.closures.extend(child.closures);
         self.pending.extend(child.pending);

@@ -1,5 +1,5 @@
 //! A request that fails before anything of it is accepted is retried as
-//! D5's policy allows, each attempt reserved and recorded under one op.
+//! the retry policy allows, each attempt reserved and recorded under one op.
 
 use std::time::Duration;
 

@@ -5,7 +5,7 @@
 //! trips, or the user cancels. Every record goes through the session's one
 //! writer and out as an event, and the conversation each request carries is
 //! the replay fold of those records, so a live model sees exactly what a
-//! resumed one would. No turn offers a tool yet: every call a model makes is
+//! resumed one would. A turn offers no tool: every call a model makes is
 //! answered as not offered, and nothing runs.
 
 mod calls;

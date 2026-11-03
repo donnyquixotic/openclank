@@ -102,7 +102,8 @@ impl WireUsage {
         }
     }
 
-    /// The counts in D5's categories. Input and output are left unknown when
+    /// The counts as fresh input, output, cache reads and cache writes.
+    /// Input and output are left unknown when
     /// a reported total disagrees with them, or the cached part exceeds the
     /// prompt, so such usage settles nothing.
     fn pending(self) -> PendingUsage {
