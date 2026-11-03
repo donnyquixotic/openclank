@@ -214,6 +214,11 @@ pub fn admit(
 ///
 /// Returns [`Refusal::Unresolved`] when resolution fails, and otherwise what
 /// [`admit`] returns.
+///
+/// # Panics
+///
+/// Resolving a host name hands the lookup to Tokio's blocking pool, so it
+/// panics outside a Tokio runtime; an address literal needs no runtime.
 pub async fn resolve(
     host: &str,
     port: u16,
