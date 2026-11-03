@@ -2,6 +2,7 @@
 //! input and the status line, and the viewport they are drawn in, from top
 //! to bottom the live rows, a rule, the input and the status line.
 
+use std::iter;
 use std::sync::Arc;
 
 use oclank_core::frontend::{Command, Event, Submission};
@@ -14,6 +15,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
+use crate::command::{self, MODEL_USAGE, Typed};
 use crate::input::{Edit, Input};
 use crate::screen;
 use crate::status::Status;
@@ -25,6 +27,8 @@ pub struct App {
     transcript: Transcript,
     input: Input,
     status: Status,
+    /// What `/model` lists, as `endpoint/model`.
+    models: Vec<String>,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -50,7 +54,16 @@ impl App {
             redactor,
             input: Input::default(),
             status: Status::default(),
+            models: Vec::new(),
         }
+    }
+
+    /// The interface with `models`, as `endpoint/model`, listed as what
+    /// `/model` can switch to.
+    #[must_use]
+    pub fn with_models(mut self, models: Vec<String>) -> Self {
+        self.models = models;
+        self
     }
 
     /// Takes in one event from the engine.
@@ -67,7 +80,9 @@ impl App {
 
     /// Applies one key, and returns the command it sends, if any. Esc stops
     /// the running turn; Ctrl+C stops it, or else clears the input, or else
-    /// quits; Ctrl+D quits when the input is empty.
+    /// quits; Ctrl+D quits when the input is empty. A submitted line is
+    /// input for the model, unless it is `/model`, which lists the models or
+    /// switches to one.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -84,14 +99,36 @@ impl App {
             }
             KeyCode::Char('d') if ctrl && self.input.is_empty() => Some(Command::Quit),
             _ => match self.input.key(key) {
-                Edit::Submitted(text) => Some(Command::Submit(Submission {
-                    text,
-                    attachments: Vec::new(),
-                    images: Vec::new(),
-                    source: InputSource::Tui,
-                })),
+                Edit::Submitted(text) => self.submitted(text),
                 Edit::Edited | Edit::Ignored => None,
             },
+        }
+    }
+
+    fn submitted(&mut self, text: String) -> Option<Command> {
+        match command::parse(text) {
+            Typed::Input(text) => Some(Command::Submit(Submission {
+                text,
+                attachments: Vec::new(),
+                images: Vec::new(),
+                source: InputSource::Tui,
+            })),
+            Typed::SwitchModel(binding) => Some(Command::SetModel(binding)),
+            Typed::ListModels => {
+                let mut lines = if self.models.is_empty() {
+                    vec!["no model to switch to is configured".to_owned()]
+                } else {
+                    let listed = self.models.iter().map(|model| format!("  {model}"));
+                    iter::once("models:".to_owned()).chain(listed).collect()
+                };
+                lines.push(MODEL_USAGE.to_owned());
+                self.transcript.notice(&lines);
+                None
+            }
+            Typed::ModelUsage => {
+                self.transcript.notice(&[MODEL_USAGE.to_owned()]);
+                None
+            }
         }
     }
 

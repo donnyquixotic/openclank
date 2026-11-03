@@ -152,7 +152,7 @@ impl Session {
                 Ok(())
             }
             Some(Command::Answer { .. }) => self.not_available("approvals are"),
-            Some(Command::SetModel(_)) => self.not_available("switching the model is"),
+            Some(Command::SetModel(binding)) => self.set_model(binding),
             Some(Command::SetMode(_)) => self.not_available("switching the permission mode is"),
             Some(Command::Compact) => self.not_available("compaction is"),
         }
@@ -187,7 +187,7 @@ impl Session {
     }
 
     /// Tells the user, through an `error` record, why a command did nothing.
-    fn refuse(&mut self, class: &str, message: &str) -> Result<(), SessionError> {
+    pub(super) fn refuse(&mut self, class: &str, message: &str) -> Result<(), SessionError> {
         self.append(RecordBody::Error(EngineError {
             class: class.to_owned(),
             message: message.to_owned(),

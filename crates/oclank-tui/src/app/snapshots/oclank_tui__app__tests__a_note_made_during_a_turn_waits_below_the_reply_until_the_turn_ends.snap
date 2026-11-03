@@ -1,0 +1,16 @@
+---
+source: crates/oclank-tui/src/app/tests.rs
+expression: backend
+---
+"Still going                                                 "
+"                                                            "
+"models:                                                     "
+"  local/qwen                                                "
+"switch with /model endpoint/model                           "
+"                                                            "
+"switched to openrouter/vendor/other, from the next turn     "
+"                                                            "
+"                                                            "
+"────────────────────────────────────────────────────────────"
+"›                                                           "
+"openrouter/vendor/other · $0 · working, Esc to stop         "

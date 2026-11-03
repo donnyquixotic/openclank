@@ -10,6 +10,7 @@
 
 mod calls;
 mod commands;
+mod model;
 mod step;
 
 use std::pin::Pin;
@@ -29,6 +30,7 @@ use crate::record::{
 use crate::redact::Redactor;
 pub use calls::Registry;
 pub use commands::Ending;
+pub use model::{Models, Opened};
 
 /// Receives every event the session emits, in order.
 pub type EventSink = Box<dyn FnMut(Event) + Send>;
@@ -55,6 +57,8 @@ pub struct Setup {
     pub provider: Arc<dyn Provider>,
     /// The session model's prices; a local model's are zero.
     pub prices: Prices,
+    /// Opens the models the session can switch to.
+    pub models: Arc<dyn Models>,
     /// The system prompt every request starts with.
     pub system: Vec<SystemBlock>,
     /// The bounds of every request; the output limit is lowered to what the
@@ -122,6 +126,9 @@ pub struct Session {
     model: ModelRef,
     effort: Option<Effort>,
     prices: Prices,
+    models: Arc<dyn Models>,
+    /// Set by a switch, and taken by the next turn.
+    next: Option<model::Next>,
     budget: Option<Money>,
     system: Vec<SystemBlock>,
     limits: Limits,
@@ -214,6 +221,8 @@ impl Session {
             budget: setup.bindings.budgets.session_usd,
             provider: setup.provider,
             prices: setup.prices,
+            models: setup.models,
+            next: None,
             system: setup.system,
             limits: setup.limits,
             max_steps: setup.max_steps,
@@ -287,6 +296,7 @@ impl Session {
         if inputs.is_empty() {
             return Err(SessionError::NoInput);
         }
+        self.take_next_model();
         let turn = replay.turn + 1;
         self.start_turn(turn, inputs)?;
         let mut totals = Totals::default();

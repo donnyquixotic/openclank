@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
-use oclank_core::record::{InputSource, InputState, RecordBody, TurnEnd, UserInput};
+use oclank_core::record::{
+    Binding, ConfigSource, InputSource, InputState, RecordBody, TurnEnd, UserInput,
+};
 use oclank_core::redact::Redactor;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -10,7 +12,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 
 use super::App;
-use crate::testing::{delta, record, turn_finished, turn_started};
+use crate::testing::{bindings, delta, record, turn_finished, turn_started};
 
 fn app() -> App {
     App::new(Arc::new(Redactor::new()))
@@ -182,4 +184,110 @@ fn the_cursor_stays_inside_the_viewport_at_any_size() {
             );
         }
     }
+}
+
+fn submit(app: &mut App, text: &str) -> Option<Command> {
+    app.paste(text);
+    app.key(key(KeyCode::Enter))
+}
+
+fn finished(app: &mut App) -> Vec<String> {
+    app.take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn model_switches_the_session_model_through_the_engine() {
+    let mut app = app();
+    assert_eq!(
+        submit(&mut app, "/model openrouter/vendor/other"),
+        Some(Command::SetModel(Binding {
+            endpoint: "openrouter".to_owned(),
+            model: "vendor/other".to_owned(),
+            effort: None,
+        }))
+    );
+    // The switch is shown once the engine records it, and the initial
+    // bindings are not a switch.
+    app.apply(&record(bindings(ConfigSource::Initial, "vendor/model")));
+    assert_eq!(finished(&mut app), Vec::<String>::new());
+    app.apply(&record(bindings(ConfigSource::Command, "vendor/other")));
+    assert_eq!(
+        finished(&mut app),
+        ["switched to openrouter/vendor/other, from the next turn"]
+    );
+}
+
+#[test]
+fn model_alone_lists_the_models_and_sends_nothing() {
+    let mut alone = app();
+    let mut app = app().with_models(vec![
+        "openrouter/vendor/model".to_owned(),
+        "local/qwen".to_owned(),
+    ]);
+    assert_eq!(submit(&mut app, "/model"), None);
+    assert_eq!(
+        finished(&mut app),
+        [
+            "models:",
+            "  openrouter/vendor/model",
+            "  local/qwen",
+            "switch with /model endpoint/model",
+        ]
+    );
+    assert_eq!(submit(&mut app, "/model qwen"), None);
+    assert_eq!(
+        finished(&mut app),
+        ["", "switch with /model endpoint/model"]
+    );
+    // A second listing comes after a blank row, as every later entry does.
+    assert_eq!(submit(&mut app, "/model"), None);
+    assert_eq!(finished(&mut app)[..2], ["", "models:"]);
+    assert_eq!(submit(&mut alone, "/model"), None);
+    assert_eq!(
+        finished(&mut alone),
+        [
+            "no model to switch to is configured",
+            "switch with /model endpoint/model",
+        ]
+    );
+}
+
+#[test]
+fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
+    let mut app = app().with_models(vec!["local/qwen".to_owned()]);
+    app.apply(&turn_started());
+    app.apply(&delta(1, "Still **going**"));
+    assert_eq!(submit(&mut app, "/model"), None);
+    app.apply(&record(bindings(ConfigSource::Command, "vendor/other")));
+    assert_eq!(app.take_finished(80).len(), 0);
+    let (backend, _) = drawn(&app, 60, 12);
+    assert_snapshot!(backend);
+    app.apply(&delta(1, ", done."));
+    app.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(
+        finished(&mut app),
+        [
+            "Still going, done.",
+            "",
+            "models:",
+            "  local/qwen",
+            "switch with /model endpoint/model",
+            "",
+            "switched to openrouter/vendor/other, from the next turn",
+        ]
+    );
+}
+
+#[test]
+fn a_listed_model_holding_a_known_value_is_screened() {
+    let value = "abcdefgh-1234";
+    let mut redactor = Redactor::new();
+    assert_eq!(redactor.add_known_value(value), Ok(()));
+    let mut app = App::new(Arc::new(redactor)).with_models(vec![format!("local/{value}")]);
+    assert_eq!(submit(&mut app, "/model"), None);
+    let shown = finished(&mut app).join("\n");
+    assert!(!shown.contains(value), "{shown}");
 }

@@ -1,7 +1,9 @@
 //! A provider that streams scripted responses and keeps every request it
-//! was sent, and a minimal executor to drive the session on one thread.
+//! was sent, models opened on such providers, and a minimal executor to
+//! drive the session on one thread.
 
 use std::collections::VecDeque;
+use std::error::Error;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
@@ -11,9 +13,11 @@ use futures_core::Stream;
 use tokio_util::sync::CancellationToken;
 
 use crate::provider::{
-    BoxStream, Cache, Capabilities, EndpointId, ModelId, ModelRequest, PendingUsage, Protocol,
-    Provider, ProviderError, Reasoning, StopReason, StreamEvent, TokenEstimate,
+    BoxStream, Cache, Capabilities, EndpointId, ModelId, ModelRef, ModelRequest, PendingUsage,
+    Prices, Protocol, Provider, ProviderError, Reasoning, StopReason, StreamEvent, TokenEstimate,
 };
+use crate::record::Money;
+use crate::session::{Models, Opened};
 
 /// The input tokens every request is estimated at.
 pub(super) const ESTIMATE: u64 = 1000;
@@ -220,5 +224,32 @@ impl crate::session::Pause for Waits {
 
     fn jitter(&self) -> f64 {
         0.0
+    }
+}
+
+/// Opens the models it holds, each on its own fake provider at `prices`,
+/// and refuses every other.
+#[derive(Default)]
+pub(super) struct FakeModels {
+    pub(super) models: Vec<(String, Arc<FakeProvider>)>,
+    pub(super) prices: Option<Prices>,
+}
+
+impl Models for FakeModels {
+    fn open(&self, model: &ModelRef) -> Result<Opened, Box<dyn Error + Send + Sync>> {
+        let (_, provider) = self
+            .models
+            .iter()
+            .find(|(name, _)| *name == model.model.0)
+            .ok_or_else(|| format!("`{}` is not in the catalog", model.model.0))?;
+        Ok(Opened {
+            provider: Arc::clone(provider) as Arc<dyn Provider>,
+            prices: self.prices.unwrap_or(Prices {
+                input: Money::ZERO,
+                output: Money::ZERO,
+                cache_read: None,
+                cache_write: None,
+            }),
+        })
     }
 }
