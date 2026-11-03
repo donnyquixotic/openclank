@@ -11,8 +11,10 @@ ignore = []
 [licenses]
 version = 2
 confidence-threshold = 0.9
-# Extended only when a dependency actually needs it.
-allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+# Extended only when a dependency actually needs it: TLS for the provider
+# adapters brings ISC (ring, rustls-webpki, untrusted), BSD-3-Clause (subtle)
+# and CDLA-Permissive-2.0 (webpki-root-certs, the root certificate data).
+allow = ["Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0"]
 
 [bans]
 multiple-versions = "warn"
