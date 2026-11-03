@@ -241,3 +241,45 @@ fn a_settled_stream_is_not_polled_again() {
     assert_eq!(h.say("One.").reason, TurnEnd::Completed);
     assert_eq!(h.say("Two.").reason, TurnEnd::Error);
 }
+
+#[test]
+fn an_output_limit_past_the_models_ends_the_turn_before_anything_is_reserved() {
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::with_limit_extra(Vec::new(), 1));
+    // Known here, so the writer's own pass, and only that pass, redacts it.
+    let mut session = Session::start(
+        writer_knowing(&fs, &["4097 tokens"]),
+        setup(Arc::clone(&provider), &PLAIN),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    session.submit("Go.".to_owned(), InputSource::Tui).unwrap();
+    let finished = block_on(session.run_turn(&CancellationToken::new())).unwrap();
+    assert_eq!(finished.reason, TurnEnd::Error);
+    let records: Vec<Record> = lines_of(&fs)
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let errors: Vec<&Record> = records
+        .iter()
+        .filter(|record| matches!(record.body, RecordBody::Error(_)))
+        .collect();
+    let [error] = &errors[..] else {
+        panic!("expected one error record, got {errors:?}");
+    };
+    let RecordBody::Error(body) = &error.body else {
+        unreachable!();
+    };
+    assert_eq!(body.class, "unsupported");
+    assert_eq!(
+        body.message,
+        "the output limit of [REDACTED:credential] passes the model's 4096"
+    );
+    assert!(error.redacted);
+    assert!(
+        records
+            .iter()
+            .all(|record| !matches!(record.body, RecordBody::RequestReserved(_)))
+    );
+    assert_eq!(provider.requests(), Vec::new());
+}

@@ -110,15 +110,7 @@ impl Redactor {
     ///
     /// Returns [`RedactError`] when the trimmed value is outside the bounds.
     pub fn add_known_value(&mut self, value: &str) -> Result<(), RedactError> {
-        let value = value.trim();
-        if value.len() < MIN_KNOWN_VALUE_BYTES {
-            return Err(RedactError::TooShort);
-        }
-        if value.len() > MAX_KNOWN_VALUE_BYTES {
-            return Err(RedactError::TooLong);
-        }
-        self.known.push(value.as_bytes().into());
-        Ok(())
+        self.add_known_spelling(value.trim())
     }
 
     /// Adds `value` exactly as given, without the trim of
