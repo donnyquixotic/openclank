@@ -2,8 +2,6 @@
 //! one: Keychain Services on macOS, the Credential Manager on Windows, and
 //! the Secret Service elsewhere.
 
-use std::ffi::OsString;
-
 /// The service every OpenClank entry is filed under; the account is the
 /// endpoint's identifier.
 const SERVICE: &str = "oclank";
@@ -45,11 +43,11 @@ const OFF: &str = "OCLANK_NO_KEYCHAIN";
 
 /// The platform's keychain, or none when [`OFF`] is set, to anything.
 pub(crate) fn os_keychain() -> Box<dyn Keychain> {
-    keychain_unless(std::env::var_os(OFF))
+    keychain_unless(std::env::var_os(OFF).is_some())
 }
 
-fn keychain_unless(off: Option<OsString>) -> Box<dyn Keychain> {
-    if off.is_some() {
+fn keychain_unless(off: bool) -> Box<dyn Keychain> {
+    if off {
         Box::new(Off)
     } else {
         Box::new(OsKeychain)
@@ -107,15 +105,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_variable_set_to_anything_turns_the_keychain_off() {
-        for value in ["", "1", "no"] {
-            let keychain = keychain_unless(Some(OsString::from(value)));
-            let reason = keychain.unavailable().map(|error| error.to_string());
-            assert_eq!(
-                reason.as_deref(),
-                Some("no keychain can be reached: OCLANK_NO_KEYCHAIN is set"),
-                "{value:?}"
-            );
-        }
+    fn a_keychain_turned_off_says_why_and_takes_nothing() {
+        let keychain = keychain_unless(true);
+        let reason = keychain.unavailable().map(|error| error.to_string());
+        assert_eq!(
+            reason.as_deref(),
+            Some("no keychain can be reached: OCLANK_NO_KEYCHAIN is set")
+        );
+        assert!(keychain.read("gw").is_err());
     }
 }
