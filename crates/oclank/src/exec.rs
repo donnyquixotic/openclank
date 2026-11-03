@@ -9,6 +9,7 @@ use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -59,6 +60,10 @@ enum ExecError {
     Runtime(io::Error),
     #[error("reading standard input: {0}")]
     Stdin(io::Error),
+    #[error("listening for Ctrl-C: {0}")]
+    Signal(io::Error),
+    #[error("writing the output: {0}")]
+    Output(io::Error),
     #[error(transparent)]
     Write(#[from] WriteError),
     #[error(transparent)]
@@ -82,8 +87,12 @@ fn run(args: &Args) -> Result<u8, ExecError> {
     if args.prompt.is_none() && !piped {
         return Err(ExecError::NoPrompt);
     }
-    let session = start(printer(args.json, args.stream))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let output = Output::default();
+    let session = start(printer(args.json, args.stream, output.clone()))?;
+    // The interrupt listener runs on the worker, so a session that never
+    // yields cannot keep Ctrl-C from being seen.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
         .enable_all()
         .build()
         .map_err(ExecError::Runtime)?;
@@ -103,16 +112,18 @@ fn run(args: &Args) -> Result<u8, ExecError> {
     };
     let quit = CancellationToken::new();
     let interrupted = Arc::new(AtomicBool::new(false));
-    let last = runtime.block_on(async {
-        let (signal, flag) = (quit.clone(), Arc::clone(&interrupted));
-        tokio::spawn(async move {
-            if tokio::signal::ctrl_c().await.is_ok() {
-                flag.store(true, Ordering::SeqCst);
-                signal.cancel();
-            }
-        });
-        session.run(commands, Ending::Exec, quit).await
-    })?;
+    let interrupt = {
+        let _context = runtime.enter();
+        interrupt().map_err(ExecError::Signal)?
+    };
+    let (signal, flag) = (quit.clone(), Arc::clone(&interrupted));
+    runtime.spawn(async move {
+        if interrupt.await {
+            flag.store(true, Ordering::SeqCst);
+            signal.cancel();
+        }
+    });
+    let last = runtime.block_on(session.run(commands, Ending::Exec, quit))?;
     if interrupted.load(Ordering::SeqCst) {
         // The reader may still wait on input nobody will send.
         return Ok(CANCELLED);
@@ -123,6 +134,9 @@ fn run(args: &Args) -> Result<u8, ExecError> {
             .map_err(|_| ExecError::Stdin(io::Error::other("the reader stopped")))?
             .map_err(ExecError::Stdin)?;
     }
+    if let Some(error) = output.first_failure() {
+        return Err(ExecError::Output(error));
+    }
     match last {
         Some(TurnEnd::Completed) => Ok(0),
         Some(TurnEnd::Budget) => Ok(BUDGET),
@@ -130,6 +144,23 @@ fn run(args: &Args) -> Result<u8, ExecError> {
         Some(TurnEnd::Error | TurnEnd::MaxSteps | TurnEnd::Interrupted) => Ok(ERROR),
         None => Err(ExecError::NoPrompt),
     }
+}
+
+/// Resolves to true on Ctrl-C. The handler is installed before this returns,
+/// so no interrupt between here and the first poll is lost.
+#[cfg(unix)]
+fn interrupt() -> io::Result<impl Future<Output = bool> + Send> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut interrupts = signal(SignalKind::interrupt())?;
+    Ok(async move { interrupts.recv().await.is_some() })
+}
+
+/// Resolves to true on Ctrl-C. The handler is installed before this returns,
+/// so no interrupt between here and the first poll is lost.
+#[cfg(windows)]
+fn interrupt() -> io::Result<impl Future<Output = bool> + Send> {
+    let mut interrupts = tokio::signal::windows::ctrl_c()?;
+    Ok(async move { interrupts.recv().await.is_some() })
 }
 
 /// Sends each non-empty line of standard input until it ends or the session
@@ -225,18 +256,40 @@ fn setup() -> Setup {
     }
 }
 
+/// The first failure to print, kept so `exec` can report it once the
+/// session has finished recording.
+#[derive(Clone, Default)]
+struct Output {
+    failure: Arc<Mutex<Option<io::Error>>>,
+}
+
+impl Output {
+    fn fail(&self, error: io::Error) {
+        if let Ok(mut failure) = self.failure.lock() {
+            failure.get_or_insert(error);
+        }
+    }
+
+    fn first_failure(&self) -> Option<io::Error> {
+        self.failure.lock().ok()?.take()
+    }
+}
+
 /// Prints what the session emits: every record, and the transient events
 /// with `stream`, as JSON lines; otherwise the answers as text and the
 /// errors on standard error.
-fn printer(json: bool, stream: bool) -> EventSink {
+fn printer(json: bool, stream: bool, output: Output) -> EventSink {
     Box::new(move |event: Event| {
-        // The screen is a view of the session file: a closed pipe loses the
-        // view, never a record, so a failed print stops nothing.
-        let _ = if json {
+        // The screen is a view of the session file: a failed print stops no
+        // record, and `exec` reports it once the session ends.
+        let printed = if json {
             print_json(&event, stream)
         } else {
             print_text(&event)
         };
+        if let Err(error) = printed {
+            output.fail(error);
+        }
     })
 }
 

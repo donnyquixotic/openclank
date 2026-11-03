@@ -27,6 +27,9 @@ pub enum Ending {
     Exec,
 }
 
+/// The most commands one drain handles: a full channel's worth.
+const DRAIN_LIMIT: usize = 64;
+
 impl Session {
     /// Runs the session on `commands` until a quit, sent on the channel or
     /// signalled through `quit`, or until the channel closes as `ending`
@@ -90,13 +93,18 @@ impl Session {
         Some(command)
     }
 
-    /// Handles every command already waiting; `turn` is the running turn's
-    /// token, if one runs.
+    /// Handles the commands already waiting, at most [`DRAIN_LIMIT`] of
+    /// them, so a flood of input cannot hold the session; the rest wait for
+    /// the next drain or await. `turn` is the running turn's token, if one
+    /// runs.
     pub(super) fn drain_inbox(
         &mut self,
         turn: Option<&CancellationToken>,
     ) -> Result<(), SessionError> {
-        while let Some(inbox) = self.inbox.as_mut() {
+        for _ in 0..DRAIN_LIMIT {
+            let Some(inbox) = self.inbox.as_mut() else {
+                break;
+            };
             let command = match inbox.try_recv() {
                 Ok(command) => Some(command),
                 Err(TryRecvError::Empty) => return Ok(()),

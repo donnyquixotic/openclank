@@ -217,3 +217,28 @@ fn exec_reports_a_line_of_standard_input_it_cannot_read() {
     assert!(stdout.contains(r#""text":"one""#));
     assert!(!stdout.contains(r#""text":"two""#));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn exec_reports_output_it_could_not_write_after_recording_the_session() {
+    let data = data_dir("exec-full");
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .env("OCLANK_DATA_DIR", &data)
+        .stdin(Stdio::null())
+        .stdout(full)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("oclank: writing the output: "),
+        "{stderr}"
+    );
+    let last: Value = serde_json::from_str(session_lines(&data).last().unwrap()).unwrap();
+    assert_eq!(last["reason"], "exec_done");
+}

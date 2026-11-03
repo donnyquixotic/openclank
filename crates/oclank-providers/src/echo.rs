@@ -83,6 +83,23 @@ fn last_user_text(request: &ModelRequest) -> String {
         .unwrap_or_default()
 }
 
+/// `text` within `max_tokens` of output, cut at a character boundary, and
+/// the stop that says whether it was cut.
+fn within_limit(mut text: String, max_tokens: u32) -> (String, StopReason) {
+    let max_bytes = usize::try_from(max_tokens)
+        .unwrap_or(usize::MAX)
+        .saturating_mul(BYTES_PER_TOKEN);
+    if text.len() <= max_bytes {
+        return (text, StopReason::End);
+    }
+    let cut = (0..=max_bytes)
+        .rev()
+        .find(|&at| text.is_char_boundary(at))
+        .unwrap_or(0);
+    text.truncate(cut);
+    (text, StopReason::MaxTokens)
+}
+
 impl Provider for Echo {
     fn endpoint(&self) -> &EndpointId {
         &self.endpoint
@@ -133,7 +150,7 @@ impl Provider for Echo {
         request: ModelRequest,
         cancel: CancellationToken,
     ) -> BoxStream<'_, Result<StreamEvent, ProviderError>> {
-        let text = last_user_text(&request);
+        let (text, stop) = within_limit(last_user_text(&request), request.limits.max_output_tokens);
         let usage = PendingUsage {
             input: Some(self.estimate_input_tokens(&request).tokens),
             output: Some(tokens(text.len())),
@@ -143,7 +160,7 @@ impl Provider for Echo {
         let events = VecDeque::from([
             StreamEvent::Started { response_id: None },
             StreamEvent::TextDelta(text),
-            StreamEvent::Stop(StopReason::End),
+            StreamEvent::Stop(stop),
             StreamEvent::Usage {
                 usage,
                 is_final: true,

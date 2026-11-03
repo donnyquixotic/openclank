@@ -8,6 +8,10 @@ use oclank_core::redact::Redactor;
 use super::*;
 
 fn request(messages: Vec<Message>) -> ModelRequest {
+    limited(messages, 1024)
+}
+
+fn limited(messages: Vec<Message>, max_output_tokens: u32) -> ModelRequest {
     ModelRequest {
         model: ModelRef {
             endpoint: EndpointId(Echo::ENDPOINT.to_owned()),
@@ -19,7 +23,7 @@ fn request(messages: Vec<Message>) -> ModelRequest {
         tool_choice: ToolChoice::None,
         effort: None,
         limits: Limits {
-            max_output_tokens: 1024,
+            max_output_tokens,
             idle_timeout: Duration::from_secs(1),
             total_timeout: Duration::from_secs(1),
         },
@@ -95,4 +99,25 @@ fn it_is_free() {
     let prices = Echo::prices();
     assert_eq!(prices.input, Money::ZERO);
     assert_eq!(prices.output, Money::ZERO);
+}
+
+#[test]
+fn it_stops_at_the_output_limit_at_a_character_boundary() {
+    // Two tokens are eight bytes, which would split the `é`.
+    let said_text = "abcdefgé!";
+    let outcome = assembled(
+        limited(vec![said(MessageRole::User, said_text)], 2),
+        CancellationToken::new(),
+    );
+    let Outcome::Done { completion, .. } = outcome else {
+        panic!("the echo failed");
+    };
+    assert_eq!(
+        completion.content,
+        [ContentBlock::Text {
+            text: "abcdefg".to_owned()
+        }]
+    );
+    assert_eq!(completion.stop, Some(StopReason::MaxTokens));
+    assert_eq!(completion.usage.output, 2);
 }
