@@ -11,11 +11,11 @@ mod screen;
 use super::stream::{Completion, StopReason, StreamEvent};
 use super::usage::UsageSeen;
 use super::{ContentBlock, InvalidReason, ProviderError};
-use crate::redact::{Redactor, StreamRedactor};
+use crate::redact::{
+    Redactor, StreamRedactor, WITHHELD, bounded, carries_credential, hides_credential, screened_cut,
+};
 use calls::Calls;
 pub use calls::{MAX_ARGS_BYTES, MAX_CALLS};
-pub(crate) use screen::screened_cut;
-pub use screen::{hides_credential, presentation_withheld};
 
 /// The most text and reasoning one completion may hold, in bytes as they
 /// arrived.
@@ -346,9 +346,7 @@ impl<'r> Assembler<'r> {
         };
         let shown = self.close_run();
         let hidden = match &block {
-            ContentBlock::Opaque { payload, .. } => {
-                screen::carries_credential(self.redactor, payload)
-            }
+            ContentBlock::Opaque { payload, .. } => carries_credential(self.redactor, payload),
             _ => false,
         };
         if hidden || hides_credential(self.redactor, &serialized) {
@@ -366,7 +364,7 @@ impl<'r> Assembler<'r> {
             // A label is checked as delivered and decoded once, and never
             // parsed: the bound for it stops there.
             StopReason::Other(named) if hides_credential(self.redactor, &named) => {
-                StopReason::Other(screen::WITHHELD.to_owned())
+                StopReason::Other(WITHHELD.to_owned())
             }
             StopReason::Other(named) => StopReason::Other(screened_cut(
                 self.redactor,
@@ -457,18 +455,6 @@ fn encoded_prefix(text: &str, max: usize) -> &str {
         }
     }
     text
-}
-
-/// `text` cut to at most `max` bytes at a character boundary.
-pub(crate) fn bounded(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let cut = (0..=max)
-        .rev()
-        .find(|&at| text.is_char_boundary(at))
-        .unwrap_or(0);
-    &text[..cut]
 }
 
 #[cfg(test)]

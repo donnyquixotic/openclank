@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::super::{ContentBlock, Disposition, InvalidReason, RejectReason};
 use serde_json::Value;
 
-use super::screen::{carries_credential, hides_credential, presentable, screened_cut};
 use super::{encoded_len, encoded_prefix};
 use crate::record::JsonObject;
 use crate::redact::Redactor;
+use crate::redact::{carries_credential, hides_credential, presentable, screened_cut};
 
 /// The most calls one completion may hold, every occurrence counted.
 pub const MAX_CALLS: usize = 32;
