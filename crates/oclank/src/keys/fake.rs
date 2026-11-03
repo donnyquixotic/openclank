@@ -1,6 +1,6 @@
 //! A keychain double for tests, which never touch the real one.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use super::{Keychain, KeychainError};
@@ -14,6 +14,8 @@ pub(crate) struct FakeKeychain {
     discards: bool,
     /// What the next write stores in place of the key it was given.
     tamper: RefCell<Option<String>>,
+    /// The next write stores its key and then reports a failure.
+    fail_after_write: Cell<bool>,
 }
 
 impl FakeKeychain {
@@ -49,6 +51,15 @@ impl FakeKeychain {
         self.keys.borrow().get(account).cloned()
     }
 
+    /// A keychain holding `previous` for `account`, whose next write takes
+    /// effect and then fails.
+    pub(crate) fn failing_after_write(account: &str, previous: Option<&str>) -> Self {
+        let keychain =
+            previous.map_or_else(Self::default, |previous| Self::with(account, previous));
+        keychain.fail_after_write.set(true);
+        keychain
+    }
+
     /// A keychain that cannot be reached.
     pub(crate) fn unreachable() -> Self {
         Self {
@@ -76,6 +87,11 @@ impl Keychain for FakeKeychain {
         if !self.discards {
             let kept = self.tamper.take().unwrap_or_else(|| key.to_owned());
             self.keys.borrow_mut().insert(account.to_owned(), kept);
+        }
+        if self.fail_after_write.replace(false) {
+            return Err(KeychainError::Failed(
+                "the write did not report back".to_owned(),
+            ));
         }
         Ok(())
     }

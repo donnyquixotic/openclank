@@ -389,10 +389,13 @@ impl<'a> KeyStore<'a> {
         if let Some(previous) = &previous {
             hold(previous, redactor)?;
         }
+        let undo = Undo::Keychain(previous);
         if let Err(error) = self.keychain.write(account, &key.0) {
+            // A write can take effect and still fail; what the keychain held
+            // goes back before the file is tried.
+            self.undo(endpoint, undo)?;
             return Ok(Err(error));
         }
-        let undo = Undo::Keychain(previous);
         let error = match self.keychain.read(account) {
             Ok(Some(back)) if back == key.0 => return Ok(Ok(undo)),
             Ok(Some(back)) => {

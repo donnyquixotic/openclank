@@ -555,3 +555,27 @@ fn a_key_file_whose_save_fails_after_its_rename_keeps_what_it_held() {
         }
     }
 }
+
+#[test]
+fn a_keychain_write_that_fails_after_taking_effect_is_put_back() {
+    let old = "old-key-0123456789";
+    for previous in [Some(old), None] {
+        let dir = scratch();
+        let keychain = FakeKeychain::failing_after_write("gw", previous);
+        let store = store_with(&keychain, &dir);
+        let key = Key::new(KEY.to_owned()).unwrap();
+        let saved = store
+            .save(&endpoint("gw"), &key, &mut Redactor::new())
+            .unwrap();
+        assert_eq!(saved.source, KeySource::File);
+        assert!(matches!(
+            saved.keychain_error,
+            Some(KeychainError::Failed(_))
+        ));
+        assert_eq!(keychain.held("gw").as_deref(), previous);
+        assert_eq!(
+            fs::read_to_string(dir.join(KEYS_DIR).join("gw")).unwrap(),
+            format!("{KEY}\n")
+        );
+    }
+}

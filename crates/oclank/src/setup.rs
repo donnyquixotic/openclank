@@ -307,13 +307,12 @@ fn key(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<KeyAnsw
         }
     };
     loop {
-        // A key is taken as typed, only its line ending gone; trimming
-        // decides only whether the answer is empty or names a variable.
+        // A key is taken as typed, only its line ending gone: an answer of
+        // whitespace is a value to refuse and withhold, not an empty one.
         let raw = cx.ask_secret(&prompt)?;
-        let answer = raw.trim();
-        let variable = if let Some(name) = answer.strip_prefix('$') {
-            name.to_owned()
-        } else if answer.is_empty() {
+        let variable = if let Some(name) = raw.strip_prefix('$') {
+            name.trim().to_owned()
+        } else if raw.is_empty() {
             match (preset.key, suggested) {
                 (KeyNeed::Optional, _) => return Ok(KeyAnswer::None),
                 (KeyNeed::Required, Some(name)) => name.to_owned(),
