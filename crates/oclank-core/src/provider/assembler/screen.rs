@@ -33,7 +33,8 @@ pub(super) const WITHHELD: &str = "[withheld: it carried a credential]";
 /// known credential value or a credential pattern. Each form can hide what
 /// the other shows: an escape can split a value or a key, and decoding can
 /// break a pattern the raw text matches.
-pub(super) fn hides_credential(redactor: &Redactor, raw: &str) -> bool {
+#[must_use]
+pub fn hides_credential(redactor: &Redactor, raw: &str) -> bool {
     redactor.finds_credential(raw) || redactor.finds_credential(&decoded(raw))
 }
 

@@ -14,6 +14,7 @@ use super::{ContentBlock, InvalidReason, ProviderError};
 use crate::redact::{Redactor, StreamRedactor};
 use calls::Calls;
 pub use calls::{MAX_ARGS_BYTES, MAX_CALLS};
+pub use screen::hides_credential;
 pub(crate) use screen::screened_cut;
 
 /// The most text and reasoning one completion may hold, in bytes as they
@@ -350,7 +351,7 @@ impl<'r> Assembler<'r> {
             }
             _ => false,
         };
-        if hidden || screen::hides_credential(self.redactor, &serialized) {
+        if hidden || hides_credential(self.redactor, &serialized) {
             self.opaque_refused = true;
         } else {
             self.parts.push(Part::Block(block));
@@ -364,7 +365,7 @@ impl<'r> Assembler<'r> {
         match reason {
             // A label is checked as delivered and decoded once, and never
             // parsed: D5's bound for it stops there.
-            StopReason::Other(named) if screen::hides_credential(self.redactor, &named) => {
+            StopReason::Other(named) if hides_credential(self.redactor, &named) => {
                 StopReason::Other(screen::WITHHELD.to_owned())
             }
             StopReason::Other(named) => StopReason::Other(screened_cut(
@@ -377,7 +378,7 @@ impl<'r> Assembler<'r> {
     }
 
     fn acceptable_label(&self, label: &str) -> bool {
-        label.len() <= MAX_LABEL_BYTES && !screen::hides_credential(self.redactor, label)
+        label.len() <= MAX_LABEL_BYTES && !hides_credential(self.redactor, label)
     }
 
     fn invalid(&mut self, reason: InvalidReason) -> Vec<Shown> {

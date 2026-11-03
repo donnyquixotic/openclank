@@ -1,0 +1,439 @@
+use oclank_core::provider::{
+    Assembler, ContentBlock, Disposition, Outcome, ProviderError, RejectReason,
+};
+use oclank_core::redact::Redactor;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::sse::Framer;
+
+fn chunk(value: &Value) -> Frame {
+    Frame::Data(value.to_string())
+}
+
+fn delta(delta: &Value) -> Frame {
+    chunk(&json!({"id": "resp-1", "choices": [{"index": 0, "delta": delta}]}))
+}
+
+fn finish(reason: &str) -> Frame {
+    chunk(&json!({"choices": [{"index": 0, "delta": {}, "finish_reason": reason}]}))
+}
+
+fn usage(usage: &Value) -> Frame {
+    chunk(&json!({"choices": [], "usage": usage}))
+}
+
+fn calls(calls: &Value) -> Frame {
+    delta(&json!({ "tool_calls": calls }))
+}
+
+fn decode_with(
+    field: ReasoningField,
+    frames: Vec<Frame>,
+) -> Result<Vec<StreamEvent>, InvalidReason> {
+    let mut decoder = Decoder::new(field);
+    let mut events = Vec::new();
+    for frame in frames {
+        events.extend(decoder.frame(frame)?);
+    }
+    decoder.end()?;
+    Ok(events)
+}
+
+fn decode(frames: Vec<Frame>) -> Result<Vec<StreamEvent>, InvalidReason> {
+    decode_with(ReasoningField::None, frames)
+}
+
+fn reported(input: u64, output: u64, cached: u64) -> PendingUsage {
+    PendingUsage {
+        input: Some(input),
+        output: Some(output),
+        cache_read: Some(cached),
+        cache_write: Some(0),
+    }
+}
+
+fn text(text: &str) -> StreamEvent {
+    StreamEvent::TextDelta(text.to_owned())
+}
+
+fn start(index: u32, id: &str, name: &str) -> StreamEvent {
+    StreamEvent::ToolCallStart {
+        index,
+        id: id.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+fn args(index: u32, text: &str) -> StreamEvent {
+    StreamEvent::ToolCallArgsDelta {
+        index,
+        text: text.to_owned(),
+    }
+}
+
+/// The terminal sequence with `usage` as the final counts.
+fn tail(stop: StopReason, usage: PendingUsage) -> [StreamEvent; 3] {
+    [
+        StreamEvent::Stop(stop),
+        StreamEvent::Usage {
+            usage,
+            is_final: true,
+        },
+        StreamEvent::Done,
+    ]
+}
+
+#[test]
+fn an_ordinary_stream_is_text_then_the_terminal_sequence() {
+    let usage_json = json!({"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13});
+    let events = decode(vec![
+        delta(&json!({"role": "assistant", "content": ""})),
+        delta(&json!({"content": "Good "})),
+        delta(&json!({"content": "day"})),
+        finish("stop"),
+        usage(&usage_json),
+        Frame::Done,
+    ])
+    .unwrap();
+    let mut expected = vec![
+        StreamEvent::Started {
+            response_id: Some("resp-1".to_owned()),
+        },
+        text("Good "),
+        text("day"),
+        StreamEvent::Usage {
+            usage: reported(10, 3, 0),
+            is_final: false,
+        },
+    ];
+    expected.extend(tail(StopReason::End, reported(10, 3, 0)));
+    assert_eq!(events, expected);
+}
+
+#[test]
+fn calls_interleave_by_index_and_end_in_index_order_at_the_finish() {
+    let events = decode(vec![
+        calls(
+            &json!([{"index": 0, "id": "a", "function": {"name": "read", "arguments": "{\"pa"}}]),
+        ),
+        calls(&json!([{"index": 1, "id": "b", "function": {"name": "list", "arguments": "{}"}}])),
+        calls(&json!([{"index": 0, "function": {"arguments": "th\":1}"}}])),
+        finish("tool_calls"),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(
+        events[1..8],
+        [
+            start(0, "a", "read"),
+            args(0, "{\"pa"),
+            start(1, "b", "list"),
+            args(1, "{}"),
+            args(0, "th\":1}"),
+            StreamEvent::ToolCallEnd { index: 0 },
+            StreamEvent::ToolCallEnd { index: 1 },
+        ]
+    );
+    assert_eq!(events[8], StreamEvent::Stop(StopReason::ToolUse));
+}
+
+#[test]
+fn a_call_starts_once_it_has_an_id_and_a_name_with_what_waited() {
+    let events = decode(vec![
+        calls(&json!([{"index": 0, "id": "a", "function": {"arguments": "{\"x\""}}])),
+        calls(&json!([{"index": 0, "function": {"name": "read", "arguments": ":1}"}}])),
+        calls(&json!([{"index": 0, "id": "a", "function": {"name": "read"}}])),
+        finish("tool_calls"),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(
+        events[1..5],
+        [
+            start(0, "a", "read"),
+            args(0, "{\"x\""),
+            args(0, ":1}"),
+            StreamEvent::ToolCallEnd { index: 0 },
+        ]
+    );
+}
+
+#[test]
+fn a_call_that_never_names_itself_breaks_the_protocol() {
+    let unnamed = calls(&json!([{"index": 0, "id": "a", "function": {"arguments": "{}"}}]));
+    assert_eq!(
+        decode(vec![unnamed, finish("tool_calls"), Frame::Done]),
+        Err(InvalidReason::Protocol)
+    );
+    let waiting = "x".repeat(MAX_ARGS_BYTES + 1);
+    let oversized = calls(&json!([{"index": 0, "function": {"arguments": waiting}}]));
+    assert_eq!(decode(vec![oversized]), Err(InvalidReason::Oversized));
+}
+
+/// Runs `frames` through the decoder and the engine's assembler.
+fn assembled(frames: Vec<Frame>) -> Outcome {
+    let redactor = Redactor::new();
+    let mut assembler = Assembler::new(&redactor);
+    let mut decoder = Decoder::new(ReasoningField::None);
+    for frame in frames {
+        match decoder.frame(frame) {
+            Ok(events) => events
+                .into_iter()
+                .for_each(|event| drop(assembler.push(Ok(event)))),
+            Err(reason) => {
+                let usage = decoder.usage_seen();
+                drop(assembler.push(Err(ProviderError::InvalidDelivery { reason, usage })));
+            }
+        }
+    }
+    assembler.finish()
+}
+
+fn dispositions(outcome: Outcome) -> Vec<Disposition> {
+    let Outcome::Done { completion, .. } = outcome else {
+        panic!("the stream failed");
+    };
+    completion
+        .content
+        .into_iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { disposition, .. } => Some(disposition),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_changed_identity_starts_the_index_again_and_the_assembler_rejects_both() {
+    let duplicate = Disposition::NotExecutable(RejectReason::Duplicate);
+    let outcome = assembled(vec![
+        calls(&json!([{"index": 0, "id": "a", "function": {"name": "read", "arguments": "{}"}}])),
+        calls(&json!([{"index": 0, "id": "b"}])),
+        finish("tool_calls"),
+        usage(&json!({"prompt_tokens": 1, "completion_tokens": 1})),
+        Frame::Done,
+    ]);
+    assert_eq!(dispositions(outcome), [duplicate, duplicate]);
+    // Repeating the same identity starts nothing new.
+    let outcome = assembled(vec![
+        calls(&json!([{"index": 0, "id": "a", "function": {"name": "read", "arguments": "{"}}])),
+        calls(&json!([{"index": 0, "id": "a", "function": {"name": "read", "arguments": "}"}}])),
+        finish("tool_calls"),
+        usage(&json!({"prompt_tokens": 1, "completion_tokens": 1})),
+        Frame::Done,
+    ]);
+    assert_eq!(dispositions(outcome), [Disposition::Executable]);
+}
+
+#[test]
+fn a_refusal_is_shown_as_text_and_stops_as_a_refusal() {
+    let events = decode(vec![
+        delta(&json!({"refusal": "I can"})),
+        delta(&json!({"refusal": "not help."})),
+        finish("stop"),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(events[1..3], [text("I can"), text("not help.")]);
+    assert_eq!(events[3], StreamEvent::Stop(StopReason::Refusal));
+    let events = decode(vec![
+        delta(&json!({"refusal": ""})),
+        finish("stop"),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(events[1], StreamEvent::Stop(StopReason::Refusal));
+}
+
+#[test]
+fn finish_reasons_map_and_an_empty_one_is_none() {
+    for (reason, stop) in [
+        ("stop", StopReason::End),
+        ("length", StopReason::MaxTokens),
+        ("content_filter", StopReason::ContentFilter),
+        ("tool_calls", StopReason::ToolUse),
+        (
+            "function_call",
+            StopReason::Other("function_call".to_owned()),
+        ),
+    ] {
+        let events = decode(vec![finish(reason), Frame::Done]).unwrap();
+        assert_eq!(events[1], StreamEvent::Stop(stop), "{reason}");
+    }
+    let events = decode(vec![finish(""), Frame::Done]).unwrap();
+    assert_eq!(
+        events[1],
+        StreamEvent::Stop(StopReason::Other("unspecified".to_owned()))
+    );
+}
+
+#[test]
+fn a_second_finish_reason_or_content_after_one_breaks_the_protocol() {
+    for second in [
+        finish("stop"),
+        finish("length"),
+        delta(&json!({"content": "more"})),
+    ] {
+        assert_eq!(
+            decode(vec![finish("stop"), second, Frame::Done]),
+            Err(InvalidReason::Protocol)
+        );
+    }
+    // The usage chunk after the finish reason is the protocol's own order.
+    let usage_json = json!({"prompt_tokens": 1, "completion_tokens": 1});
+    assert!(decode(vec![finish("stop"), usage(&usage_json), Frame::Done]).is_ok());
+}
+
+#[test]
+fn a_response_without_a_finish_reason_closes_its_calls_before_it_stops() {
+    let events = decode(vec![
+        calls(&json!([{"index": 0, "id": "a", "function": {"name": "read", "arguments": "{}"}}])),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(events[3], StreamEvent::ToolCallEnd { index: 0 });
+    assert_eq!(
+        events[4],
+        StreamEvent::Stop(StopReason::Other("unspecified".to_owned()))
+    );
+}
+
+#[test]
+fn malformed_chunks_errors_and_frames_after_done_break_the_stream() {
+    assert_eq!(
+        decode(vec![Frame::Data("{not json".to_owned())]),
+        Err(InvalidReason::Protocol)
+    );
+    let error = chunk(&json!({"error": {"message": "overloaded"}}));
+    assert_eq!(decode(vec![error]), Err(InvalidReason::Protocol));
+    assert_eq!(
+        decode(vec![
+            finish("stop"),
+            Frame::Done,
+            delta(&json!({"content": "x"}))
+        ]),
+        Err(InvalidReason::DataAfterDone)
+    );
+    assert_eq!(
+        decode(vec![finish("stop"), Frame::Done, Frame::Done]),
+        Err(InvalidReason::DataAfterDone)
+    );
+    assert_eq!(
+        decode(vec![finish("stop")]),
+        Err(InvalidReason::EofBeforeDone)
+    );
+}
+
+#[test]
+fn usage_settles_only_when_its_counts_agree() {
+    let last_usage = |usage_json: Value| {
+        let events = decode(vec![finish("stop"), usage(&usage_json), Frame::Done]).unwrap();
+        match &events[events.len() - 2] {
+            StreamEvent::Usage {
+                usage,
+                is_final: true,
+            } => *usage,
+            other => panic!("not the final usage: {other:?}"),
+        }
+    };
+    let cached = json!({"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105,
+        "prompt_tokens_details": {"cached_tokens": 60}});
+    assert_eq!(last_usage(cached), reported(40, 5, 60));
+    let disagreeing = json!({"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 99});
+    assert_eq!(last_usage(disagreeing).input, None);
+    let too_cached = json!({"prompt_tokens": 10, "completion_tokens": 5,
+        "prompt_tokens_details": {"cached_tokens": 11}});
+    assert_eq!(last_usage(too_cached).output, None);
+    let partial = json!({"prompt_tokens": 10});
+    assert_eq!(last_usage(partial).input, None);
+    // No usage at all: the final event carries nothing to settle.
+    let events = decode(vec![finish("stop"), Frame::Done]).unwrap();
+    assert_eq!(
+        events[2],
+        StreamEvent::Usage {
+            usage: PendingUsage::default(),
+            is_final: true
+        }
+    );
+}
+
+#[test]
+fn a_failure_carries_the_usage_seen_so_far_as_progress() {
+    let mut decoder = Decoder::new(ReasoningField::None);
+    decoder
+        .frame(usage(&json!({"prompt_tokens": 7, "completion_tokens": 2})))
+        .unwrap();
+    let seen = decoder.usage_seen();
+    assert_eq!(seen.final_usage, None);
+    assert_eq!(seen.progress, Some(reported(7, 2, 0)));
+}
+
+#[test]
+fn reasoning_is_read_from_the_dialects_field_only() {
+    let frames = || {
+        vec![
+            delta(&json!({"reasoning": "via reasoning", "reasoning_content": "via content"})),
+            finish("stop"),
+            Frame::Done,
+        ]
+    };
+    let reasoning = |events: Vec<StreamEvent>| {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                StreamEvent::ReasoningDelta(text) => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        reasoning(decode_with(ReasoningField::Reasoning, frames()).unwrap()),
+        ["via reasoning"]
+    );
+    assert_eq!(
+        reasoning(decode_with(ReasoningField::ReasoningContent, frames()).unwrap()),
+        ["via content"]
+    );
+    assert_eq!(reasoning(decode(frames()).unwrap()), Vec::<String>::new());
+}
+
+#[test]
+fn choices_past_the_first_are_ignored() {
+    let both = chunk(&json!({"choices": [
+        {"index": 1, "delta": {"content": "other"}},
+        {"index": 0, "delta": {"content": "mine"}}
+    ]}));
+    let events = decode(vec![both, finish("stop"), Frame::Done]).unwrap();
+    assert_eq!(events[1], text("mine"));
+    assert_eq!(events[2], StreamEvent::Stop(StopReason::End));
+}
+
+#[test]
+fn a_whole_stream_through_the_framer_and_the_assembler_settles() {
+    let stream = concat!(
+        ": keepalive\n\n",
+        "data: {\"id\":\"r\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"héllo \"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"wörld\"},\"finish_reason\":\"stop\"}],",
+        "\"unknown\":true}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    // Split inside a frame and inside a character.
+    let bytes = stream.as_bytes();
+    let split = stream.find('ö').unwrap() + 1;
+    let mut framer = Framer::new();
+    let mut read = framer.push(&bytes[..split]).unwrap();
+    read.extend(framer.push(&bytes[split..]).unwrap());
+    let Outcome::Done { completion, .. } = assembled(read) else {
+        panic!("the stream failed");
+    };
+    assert_eq!(
+        completion.content,
+        [ContentBlock::Text {
+            text: "héllo wörld".to_owned()
+        }]
+    );
+    assert!(completion.usage.reported);
+    assert_eq!((completion.usage.input, completion.usage.output), (4, 2));
+}

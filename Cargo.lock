@@ -461,7 +461,12 @@ name = "oclank-providers"
 version = "0.1.0"
 dependencies = [
  "futures-core",
+ "memchr",
  "oclank-core",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror",
  "tokio-util",
 ]
 
