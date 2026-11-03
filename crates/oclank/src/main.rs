@@ -4,7 +4,9 @@ mod config;
 mod connect;
 mod doctor;
 mod exec;
+mod interactive;
 mod keys;
+mod launch;
 mod paths;
 mod setup;
 mod store;
@@ -39,13 +41,13 @@ fn main() -> ExitCode {
         Some(Commands::Doctor) => doctor::main(),
         Some(Commands::Setup) => setup::main(),
         None if io::stdin().is_terminal() && !configured() => setup::main(),
+        None if io::stdin().is_terminal() && io::stdout().is_terminal() => interactive::main(),
         None => {
-            // There is no interactive session yet, and a silent exit would
-            // read as success; the message is best effort because stderr may
-            // be closed.
+            // A silent exit would read as success; the message is best
+            // effort because stderr may be closed.
             let _ = writeln!(
                 io::stderr().lock(),
-                "oclank: this build has no interactive session; use `oclank exec`"
+                "oclank: the interactive session needs a terminal; use `oclank exec`"
             );
             ExitCode::FAILURE
         }

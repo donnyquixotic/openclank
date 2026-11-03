@@ -42,7 +42,7 @@ fn no_arguments_fails_with_a_message() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(
         stderr.trim_end(),
-        "oclank: this build has no interactive session; use `oclank exec`"
+        "oclank: the interactive session needs a terminal; use `oclank exec`"
     );
 }
 

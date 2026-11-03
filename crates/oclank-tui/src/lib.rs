@@ -4,12 +4,17 @@
 //! and approvals, and decides no policy: every action it offers is a command
 //! the engine answers.
 
+mod app;
+mod input;
 mod markdown;
 mod row;
+mod screen;
+mod status;
+mod terminal;
 mod transcript;
 
-pub use row::Row;
-pub use transcript::Transcript;
+pub use app::App;
+pub use terminal::{restore, run};
 
 #[cfg(test)]
 mod testing;

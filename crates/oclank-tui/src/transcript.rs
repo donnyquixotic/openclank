@@ -26,10 +26,11 @@ use crate::markdown;
 use crate::row::Row;
 
 /// The transcript of one session, fed its events in order.
-pub struct Transcript {
+pub(crate) struct Transcript {
     redactor: Arc<Redactor>,
-    /// Rows ready for the scrollback, oldest first.
-    finished: Vec<Row>,
+    /// Units ready for the scrollback, oldest first: each entry, or each
+    /// piece of a reply, with the blank row before it.
+    finished: Vec<Vec<Row>>,
     /// Whether any row was finished, so the next entry starts after a blank
     /// row.
     started: bool,
@@ -52,7 +53,7 @@ impl Transcript {
     /// An empty transcript whose rows are screened by `redactor`, the
     /// session's.
     #[must_use]
-    pub const fn new(redactor: Arc<Redactor>) -> Self {
+    pub(crate) const fn new(redactor: Arc<Redactor>) -> Self {
         Self {
             redactor,
             finished: Vec::new(),
@@ -63,7 +64,7 @@ impl Transcript {
     }
 
     /// Takes in one event.
-    pub fn apply(&mut self, event: &Event) {
+    pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
             EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
             EventKind::Record(appended) => self.record(&appended.record.body),
@@ -71,16 +72,16 @@ impl Transcript {
         }
     }
 
-    /// The rows finished since the last call, for the scrollback.
-    pub fn take_finished(&mut self) -> Vec<Row> {
+    /// The units finished since the last call, for the scrollback.
+    pub(crate) fn take_finished(&mut self) -> Vec<Vec<Row>> {
         mem::take(&mut self.finished)
     }
 
-    /// The rows still changing: the unfinished end of the reply, then the
-    /// input queued behind it.
+    /// The units still changing: the unfinished end of the reply, then the
+    /// input queued behind it, each with the blank row before it.
     #[must_use]
-    pub fn live(&self) -> Vec<Row> {
-        let mut rows = Vec::new();
+    pub(crate) fn live(&self) -> Vec<Vec<Row>> {
+        let mut units = Vec::new();
         let mut started = self.started;
         let tail = self
             .reply
@@ -91,13 +92,15 @@ impl Transcript {
             if entry.is_empty() {
                 continue;
             }
+            let mut unit = Vec::with_capacity(entry.len() + 1);
             if started {
-                rows.push(Row::default());
+                unit.push(Row::default());
             }
-            rows.extend(entry.iter().cloned());
+            unit.extend(entry.iter().cloned());
+            units.push(unit);
             started = true;
         }
-        rows
+        units
     }
 
     fn record(&mut self, body: &RecordBody) {
@@ -229,16 +232,18 @@ impl Transcript {
         self.finish(rows);
     }
 
-    /// Adds one entry's rows to the finished ones, after a blank row when
-    /// an entry came before.
+    /// Adds one entry's rows to the finished ones as a unit, after a blank
+    /// row when an entry came before.
     fn finish(&mut self, rows: Vec<Row>) {
         if rows.is_empty() {
             return;
         }
+        let mut unit = Vec::with_capacity(rows.len() + 1);
         if self.started {
-            self.finished.push(Row::default());
+            unit.push(Row::default());
         }
-        self.finished.extend(rows);
+        unit.extend(rows);
+        self.finished.push(unit);
         self.started = true;
     }
 

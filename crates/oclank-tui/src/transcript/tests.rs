@@ -1,49 +1,18 @@
 use std::sync::Arc;
 
-use oclank_core::frontend::{Event, EventKind};
+use oclank_core::frontend::Event;
 use oclank_core::record::{
-    Accounting, Appended, Cost, EngineError, ErrorClass, ErrorInfo, InputSource, InputState,
-    ModelOutput, Record, RecordBody, RequestOutcome, RequestStatus, Seq, SessionId, TurnEnd,
-    TurnFinished, Usage, UserInput,
+    Accounting, Cost, EngineError, ErrorClass, ErrorInfo, InputSource, InputState, ModelOutput,
+    RecordBody, RequestOutcome, RequestStatus, TurnEnd, Usage, UserInput,
 };
 use oclank_core::redact::Redactor;
+use ratatui::buffer::Cell;
 
 use super::Transcript;
-use crate::testing::texts;
+use crate::testing::{OP, delta, draw, record, texts, turn_finished};
 
-const OP: Seq = Seq(7);
 const KEY: &str = "abcdefgh-1234";
 const NONE: [&str; 0] = [];
-
-fn event(kind: EventKind) -> Event {
-    Event {
-        session: SessionId::generate(),
-        depth: 0,
-        kind,
-    }
-}
-
-fn record(body: RecordBody) -> Event {
-    let record = Record {
-        seq: Seq(1),
-        at: String::new(),
-        body,
-        redacted: false,
-    };
-    event(EventKind::Record(Box::new(Appended {
-        seq: record.seq,
-        line: String::new(),
-        record,
-    })))
-}
-
-fn delta(attempt: u32, text: &str) -> Event {
-    event(EventKind::TextDelta {
-        op: OP,
-        attempt,
-        text: text.to_owned(),
-    })
-}
 
 fn output(attempt: u32) -> Event {
     record(RecordBody::ModelOutput(ModelOutput {
@@ -65,16 +34,6 @@ fn input(text: &str, state: InputState) -> Event {
     }))
 }
 
-fn turn_finished(reason: TurnEnd) -> Event {
-    record(RecordBody::TurnFinished(TurnFinished {
-        turn: 1,
-        reason,
-        steps: 1,
-        usage: Usage::default(),
-        cost_usd: Cost::default(),
-    }))
-}
-
 fn transcript() -> Transcript {
     let mut redactor = Redactor::new();
     assert_eq!(redactor.add_known_value(KEY), Ok(()));
@@ -82,11 +41,11 @@ fn transcript() -> Transcript {
 }
 
 fn finished(transcript: &mut Transcript) -> Vec<String> {
-    texts(&transcript.take_finished(), 80)
+    texts(&transcript.take_finished().concat(), 80)
 }
 
 fn live(transcript: &Transcript) -> Vec<String> {
-    texts(&transcript.live(), 80)
+    texts(&transcript.live().concat(), 80)
 }
 
 /// The finished rows of `source` streamed in `deltas` and then ended.
@@ -259,6 +218,24 @@ fn shows_the_source_when_rendering_would_spell_a_known_value() {
         assert_eq!(rows, [source], "{source}");
         assert!(rows.iter().all(|row| !row.contains(KEY)));
     }
+}
+
+#[test]
+fn draws_no_known_value_that_ratatui_would_join() {
+    for source in ["abcdefgh\u{200B}-1234 here", "abcdefgh*\u{301}-1234* here"] {
+        let mut transcript = transcript();
+        transcript.apply(&delta(1, source));
+        transcript.apply(&output(1));
+        let drawn = draw(&transcript.take_finished().concat(), 80);
+        let text: String = drawn.content.iter().map(Cell::symbol).collect();
+        assert!(!text.contains(KEY), "{source:?} drew {text:?}");
+    }
+}
+
+#[test]
+fn a_grapheme_wider_than_any_terminal_stands_in_and_the_transcript_goes_on() {
+    let wide = format!("- a{}\n\nafter", "\u{FF9E}".repeat(65_534));
+    assert_eq!(streamed([wide.as_str()]), ["• \u{FFFD}", "", "after"]);
 }
 
 #[test]

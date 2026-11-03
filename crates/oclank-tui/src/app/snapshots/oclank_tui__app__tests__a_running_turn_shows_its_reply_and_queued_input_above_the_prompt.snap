@@ -1,0 +1,10 @@
+---
+source: crates/oclank-tui/src/app/tests.rs
+expression: backend
+---
+"Working on it                 "
+"                              "
+"› and then this (queued)      "
+"──────────────────────────────"
+"› typing                      "
+"$0 · working, Esc to stop     "

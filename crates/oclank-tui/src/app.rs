@@ -1,0 +1,172 @@
+//! The interface's state and what a key does to it: the transcript, the
+//! input and the status line, and the viewport they are drawn in, from top
+//! to bottom the live rows, a rule, the input and the status line.
+
+use std::sync::Arc;
+
+use oclank_core::frontend::{Command, Event, Submission};
+use oclank_core::record::InputSource;
+use oclank_core::redact::Redactor;
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::layout::{Constraint, Layout, Position};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Line;
+use ratatui::widgets::Paragraph;
+
+use crate::input::{Edit, Input};
+use crate::screen;
+use crate::status::Status;
+use crate::transcript::Transcript;
+
+/// One session's interface.
+pub struct App {
+    redactor: Arc<Redactor>,
+    transcript: Transcript,
+    input: Input,
+    status: Status,
+}
+
+/// The viewport's contents at one width, before they are fitted to its
+/// height.
+struct View {
+    live: Vec<Line<'static>>,
+    input: Vec<Line<'static>>,
+    /// Where the cursor sits among the input's lines, if anywhere.
+    cursor: Option<Position>,
+    status: Line<'static>,
+}
+
+/// The rule and the status line.
+const FIXED_ROWS: usize = 2;
+
+impl App {
+    /// The interface of a session whose output is screened by `redactor`,
+    /// the session's.
+    #[must_use]
+    pub fn new(redactor: Arc<Redactor>) -> Self {
+        Self {
+            transcript: Transcript::new(Arc::clone(&redactor)),
+            redactor,
+            input: Input::default(),
+            status: Status::default(),
+        }
+    }
+
+    /// Takes in one event from the engine.
+    pub fn apply(&mut self, event: &Event) {
+        self.transcript.apply(event);
+        self.status.apply(event);
+    }
+
+    /// Whether a turn is running, which decides what Esc and Ctrl+C do.
+    #[must_use]
+    pub const fn working(&self) -> bool {
+        self.status.working()
+    }
+
+    /// Applies one key, and returns the command it sends, if any. Esc stops
+    /// the running turn; Ctrl+C stops it, or else clears the input, or else
+    /// quits; Ctrl+D quits when the input is empty.
+    pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc if self.working() => Some(Command::Cancel),
+            KeyCode::Char('c') if ctrl => {
+                if self.working() {
+                    Some(Command::Cancel)
+                } else if self.input.is_empty() {
+                    Some(Command::Quit)
+                } else {
+                    self.input.clear();
+                    None
+                }
+            }
+            KeyCode::Char('d') if ctrl && self.input.is_empty() => Some(Command::Quit),
+            _ => match self.input.key(key) {
+                Edit::Submitted(text) => Some(Command::Submit(Submission {
+                    text,
+                    attachments: Vec::new(),
+                    images: Vec::new(),
+                    source: InputSource::Tui,
+                })),
+                Edit::Edited | Edit::Ignored => None,
+            },
+        }
+    }
+
+    /// Inserts pasted text into the input.
+    pub fn paste(&mut self, text: &str) {
+        self.input.paste(text);
+    }
+
+    /// The transcript lines finished since the last call, wrapped to
+    /// `width`, for the scrollback.
+    pub fn take_finished(&mut self, width: u16) -> Vec<Line<'static>> {
+        self.transcript
+            .take_finished()
+            .iter()
+            .flat_map(|unit| screen::fit_unit(unit, width, &self.redactor))
+            .collect()
+    }
+
+    /// How many rows the viewport wants at `width`.
+    #[must_use]
+    pub fn height(&self, width: u16) -> usize {
+        let view = self.view(width);
+        view.live.len() + view.input.len() + FIXED_ROWS
+    }
+
+    fn view(&self, width: u16) -> View {
+        let (input, cursor) = self.input.layout(width, &self.redactor);
+        View {
+            live: self
+                .transcript
+                .live()
+                .iter()
+                .flat_map(|unit| screen::fit_unit(unit, width, &self.redactor))
+                .collect(),
+            input,
+            cursor,
+            status: self.status.line(&self.redactor, width),
+        }
+    }
+
+    /// Draws the viewport into `frame`: the rule and the status line
+    /// always, then as much of the input as fits around the cursor, and the
+    /// newest live rows in what is left.
+    pub fn draw(&self, frame: &mut Frame<'_>) {
+        let area = frame.area();
+        let view = self.view(area.width);
+        let height = usize::from(area.height);
+        let input_room = height.saturating_sub(FIXED_ROWS).max(1);
+        let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));
+        let skip = cursor_row.saturating_sub(input_room - 1);
+        let input: Vec<_> = view.input.into_iter().skip(skip).take(input_room).collect();
+        let live_room = height.saturating_sub(FIXED_ROWS + input.len());
+        let older = view.live.len().saturating_sub(live_room);
+        let live: Vec<_> = view.live.into_iter().skip(older).collect();
+        let rows = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
+        let [live_area, rule_area, input_area, status_area] =
+            Layout::vertical([rows(live_room), rows(1), rows(input.len()), rows(1)]).areas(area);
+        let rule = "─".repeat(usize::from(area.width));
+        frame.render_widget(Paragraph::new(live), live_area);
+        frame.render_widget(
+            Paragraph::new(rule).style(Style::new().add_modifier(Modifier::DIM)),
+            rule_area,
+        );
+        frame.render_widget(Paragraph::new(input), input_area);
+        frame.render_widget(Paragraph::new(view.status), status_area);
+        // A cursor with no cell of the input to sit in stays hidden.
+        if let Some(cursor) = view.cursor
+            && let Ok(row) = u16::try_from(usize::from(cursor.y) - skip)
+            && row < input_area.height
+            && cursor.x < input_area.width
+        {
+            frame.set_cursor_position(Position::new(input_area.x + cursor.x, input_area.y + row));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

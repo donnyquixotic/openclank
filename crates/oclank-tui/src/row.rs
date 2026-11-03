@@ -1,20 +1,24 @@
 //! A logical line of the transcript and how it wraps to the terminal's
 //! width. Every piece of text enters a row through [`Row::push`], which
 //! replaces what a terminal would act on instead of showing, so a reply
-//! cannot move the cursor, change colors or reorder what is drawn.
+//! cannot move the cursor, change colors or reorder what is drawn, and what
+//! ratatui would drop, so the text a row is screened as is the text drawn.
 
 use std::borrow::Cow;
 use std::mem;
 
+use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::screen;
 
 /// One line before wrapping: a lead such as a bullet or a quote bar, the
 /// text, and the prefix that continues the lead on every wrapped line after
 /// the first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Row {
+pub(crate) struct Row {
     lead: Vec<Span<'static>>,
     hang: Vec<Span<'static>>,
     body: Vec<Span<'static>>,
@@ -41,8 +45,8 @@ impl Row {
         row
     }
 
-    /// Appends `text` in `style`, with control and bidirectional formatting
-    /// characters shown as U+FFFD and tabs as spaces.
+    /// Appends `text` in `style`, sanitized: tabs as spaces, and control,
+    /// reordering and zero-width graphemes as U+FFFD.
     pub(crate) fn push(&mut self, text: &str, style: Style) {
         if !text.is_empty() {
             self.body
@@ -61,99 +65,194 @@ impl Row {
 
     /// The row wrapped to `width` columns: broken at the last space that
     /// fits, or inside a word longer than the line, never inside a
-    /// character.
+    /// grapheme, each measured as ratatui draws it so no line it is given is
+    /// wider than the terminal.
     #[must_use]
-    pub fn wrap(&self, width: u16) -> Vec<Line<'static>> {
-        let first = usize::from(width).saturating_sub(spans_width(&self.lead));
-        let rest = usize::from(width).saturating_sub(spans_width(&self.hang));
-        let chars: Vec<(char, Style)> = self
-            .body
-            .iter()
-            .flat_map(|span| span.content.chars().map(move |c| (c, span.style)))
-            .collect();
-        let mut lines = Vec::new();
-        let mut line: Vec<(char, Style)> = Vec::new();
-        let mut used = 0;
-        // The index in `line` of its last space, where it can break.
-        let mut space = None;
-        for (c, style) in chars {
-            let wide = c.width().unwrap_or(0);
-            let room = if lines.is_empty() { first } else { rest }.max(1);
-            if used + wide > room && !line.is_empty() {
-                if c == ' ' {
-                    // The space that does not fit is the break itself.
-                    lines.push(mem::take(&mut line));
-                    used = 0;
-                    space = None;
-                    continue;
-                }
-                let carried = match space.take() {
-                    Some(at) => {
-                        let carried = line.split_off(at + 1);
-                        line.pop();
-                        carried
-                    }
-                    None => Vec::new(),
-                };
-                lines.push(line);
-                used = carried.iter().map(|(c, _)| c.width().unwrap_or(0)).sum();
-                line = carried;
-            }
-            if c == ' ' {
-                space = Some(line.len());
-            }
-            line.push((c, style));
-            used += wide;
+    pub(crate) fn wrap(&self, width: u16) -> Vec<Line<'static>> {
+        if width == 0 {
+            return Vec::new();
         }
-        lines.push(line);
-        lines
+        // A prefix leaves at least one cell, so every row advances.
+        let lead = cut(&self.lead, width - 1);
+        let hang = cut(&self.hang, width - 1);
+        let mut breaker = Breaker {
+            first: usize::from(width) - spans_width(&lead),
+            rest: usize::from(width) - spans_width(&hang),
+            lines: Vec::new(),
+            line: Vec::new(),
+            used: 0,
+            space: None,
+        };
+        // Each grapheme keeps the index of its span, so that a wrapped line
+        // joins only graphemes that were together, which ratatui measures
+        // and draws as they were measured here.
+        for (index, span) in self.body.iter().enumerate() {
+            for grapheme in span.content.graphemes(true) {
+                breaker.push(grapheme, index);
+            }
+        }
+        breaker
+            .finish()
             .into_iter()
             .enumerate()
-            .map(|(index, chars)| {
-                let prefix = if index == 0 { &self.lead } else { &self.hang };
-                let mut spans = prefix.clone();
-                spans.extend(merge(chars));
+            .map(|(index, graphemes)| {
+                let mut spans = if index == 0 {
+                    lead.clone()
+                } else {
+                    hang.clone()
+                };
+                spans.extend(self.merge(graphemes));
                 Line::from(spans)
             })
             .collect()
     }
+
+    /// Consecutive graphemes of one span of the body as one span.
+    fn merge(&self, graphemes: Vec<(&str, usize)>) -> Vec<Span<'static>> {
+        let mut spans: Vec<(String, usize)> = Vec::new();
+        for (grapheme, span) in graphemes {
+            match spans.last_mut() {
+                Some((text, last)) if *last == span => text.push_str(grapheme),
+                _ => spans.push((grapheme.to_owned(), span)),
+            }
+        }
+        spans
+            .into_iter()
+            .map(|(text, span)| Span::styled(text, self.body[span].style))
+            .collect()
+    }
+}
+
+/// Breaks a row's graphemes into lines: at the last space that fits, or
+/// before a grapheme for as long as it does not fit; a grapheme no line can
+/// hold is drawn as one U+FFFD, and the record keeps what it was.
+struct Breaker<'a> {
+    first: usize,
+    rest: usize,
+    lines: Vec<Vec<(&'a str, usize)>>,
+    line: Vec<(&'a str, usize)>,
+    used: usize,
+    /// The index in `line` of its last space, where it can break.
+    space: Option<usize>,
+}
+
+/// What a grapheme too wide for any line is drawn as.
+pub(crate) const UNFITTABLE: &str = "\u{FFFD}";
+
+impl<'a> Breaker<'a> {
+    const fn room(&self) -> usize {
+        if self.lines.is_empty() {
+            self.first
+        } else {
+            self.rest
+        }
+    }
+
+    fn push(&mut self, grapheme: &'a str, span: usize) {
+        let wide = usize::from(grapheme.cell_width());
+        if grapheme == " " && !self.line.is_empty() && self.used + wide > self.room() {
+            // The space that does not fit is the break itself.
+            self.lines.push(mem::take(&mut self.line));
+            self.used = 0;
+            self.space = None;
+            return;
+        }
+        // The word carried down may not leave the grapheme room either.
+        while !self.line.is_empty() && self.used + wide > self.room() {
+            let carried = match self.space.take() {
+                Some(at) => {
+                    let carried = self.line.split_off(at + 1);
+                    self.line.pop();
+                    carried
+                }
+                None => Vec::new(),
+            };
+            let broken = mem::replace(&mut self.line, carried);
+            if !broken.is_empty() {
+                self.lines.push(broken);
+            }
+            self.used = self
+                .line
+                .iter()
+                .map(|(grapheme, _)| usize::from(grapheme.cell_width()))
+                .sum();
+        }
+        let (grapheme, wide) = if wide > self.room() {
+            (UNFITTABLE, 1)
+        } else {
+            (grapheme, wide)
+        };
+        if grapheme == " " {
+            self.space = Some(self.line.len());
+        }
+        self.line.push((grapheme, span));
+        self.used += wide;
+    }
+
+    fn finish(mut self) -> Vec<Vec<(&'a str, usize)>> {
+        self.lines.push(self.line);
+        self.lines
+    }
+}
+
+/// The start of `spans` that fits in `cells`, cut at a grapheme.
+fn cut(spans: &[Span<'static>], cells: u16) -> Vec<Span<'static>> {
+    let mut left = cells;
+    let mut kept = Vec::new();
+    for span in spans {
+        let text = screen::fitting_prefix(&span.content, left);
+        left -= text.cell_width();
+        if !text.is_empty() {
+            kept.push(Span::styled(text.to_owned(), span.style));
+        }
+        if text.len() < span.content.len() {
+            break;
+        }
+    }
+    kept
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(Span::width).sum()
 }
 
-/// Consecutive characters of one style as one span.
-fn merge(chars: Vec<(char, Style)>) -> Vec<Span<'static>> {
-    let mut spans: Vec<(String, Style)> = Vec::new();
-    for (c, style) in chars {
-        match spans.last_mut() {
-            Some((text, last)) if *last == style => text.push(c),
-            _ => spans.push((c.to_string(), style)),
-        }
-    }
-    spans
-        .into_iter()
-        .map(|(text, style)| Span::styled(text, style))
-        .collect()
-}
-
-/// `text` with every character a terminal would act on replaced by one it
-/// shows: a stand-in rather than a deletion, so no two pieces of text are
-/// joined that were apart.
-fn sanitize(text: &str) -> Cow<'_, str> {
-    if !text.chars().any(|c| c == '\t' || is_hidden(c)) {
+/// `text` as ratatui will draw it, grapheme for grapheme: tabs as spaces,
+/// and every other grapheme it would not draw as it is replaced by U+FFFD.
+/// A stand-in rather than a deletion, so that what is drawn is what was
+/// screened, and no two pieces of text are joined that were apart.
+pub(crate) fn sanitize(text: &str) -> Cow<'_, str> {
+    if text.graphemes(true).all(is_drawn) {
         return Cow::Borrowed(text);
     }
     let mut shown = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '\t' => shown.push_str(TAB),
-            c if is_hidden(c) => shown.push(char::REPLACEMENT_CHARACTER),
-            c => shown.push(c),
+    for grapheme in text.graphemes(true) {
+        if grapheme == "\t" {
+            shown.push_str(TAB);
+        } else if is_drawn(grapheme) {
+            shown.push_str(grapheme);
+        } else {
+            shown.push(char::REPLACEMENT_CHARACTER);
         }
     }
     Cow::Owned(shown)
+}
+
+/// Whether ratatui draws `grapheme` as it is: it holds no character a
+/// terminal would act on, which ratatui would drop or the terminal obey,
+/// and it takes a cell, since one that takes none is dropped too.
+fn is_drawn(grapheme: &str) -> bool {
+    !grapheme.chars().any(is_hidden) && grapheme.cell_width() > 0
+}
+
+/// How the input line shows `c`: one character for one, so the cursor
+/// stays where it was typed; a line feed is kept for the caller to break on.
+pub(crate) const fn shown(c: char) -> char {
+    match c {
+        '\n' => '\n',
+        '\t' => ' ',
+        c if is_hidden(c) => char::REPLACEMENT_CHARACTER,
+        c => c,
+    }
 }
 
 /// Control characters, and the formatting characters that reorder text on
@@ -178,6 +277,47 @@ mod tests {
     fn wraps_at_the_last_space_that_fits() {
         let row = Row::plain("the quick brown fox jumps");
         assert_eq!(texts(&row.wrap(10)), ["the quick", "brown fox", "jumps"]);
+    }
+
+    #[test]
+    fn a_word_carried_down_still_breaks_before_what_does_not_fit() {
+        let row = Row::plain(" abc\u{754C}");
+        assert_eq!(texts(&row.wrap(4)), ["abc", "\u{754C}"]);
+        let drawn = crate::testing::draw(&[row], 4);
+        assert!(drawn.content.iter().any(|cell| cell.symbol() == "\u{754C}"));
+        assert_eq!(
+            texts(&Row::plain("ab cd\u{754C}\u{754C}").wrap(4)),
+            ["ab", "cd\u{754C}", "\u{754C}"]
+        );
+    }
+
+    #[test]
+    fn no_wrapped_line_is_wider_than_the_terminal() {
+        use ratatui::buffer::CellWidth;
+        use unicode_segmentation::UnicodeSegmentation;
+        let samples = [
+            " abc\u{754C}",
+            "a \u{754C}\u{754C} b\u{754C} \u{FF8A}\u{FF9E}x  y",
+            "\u{754C} \u{754C}\u{754C}\u{754C} ab\u{754C}cd ef",
+            "  lead  and   gaps \u{1F468}\u{200D}\u{1F469} end",
+        ];
+        for text in samples {
+            for width in 0..=12 {
+                let mut row = Row::new(vec![Span::raw("• ")], vec![Span::raw("  ")]);
+                row.push(text, Style::new());
+                for line in row.wrap(width) {
+                    let shown = line.to_string();
+                    let cells: usize = shown
+                        .graphemes(true)
+                        .map(|grapheme| usize::from(grapheme.cell_width()))
+                        .sum();
+                    assert!(
+                        cells <= usize::from(width),
+                        "{text:?} at {width}: {shown:?} takes {cells}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -216,10 +356,43 @@ mod tests {
     }
 
     #[test]
-    fn a_line_narrower_than_the_lead_still_advances() {
+    fn a_lead_wider_than_the_line_is_cut_to_leave_a_cell() {
         let mut row = Row::new(vec![Span::raw("1234. ")], vec![Span::raw("      ")]);
         row.push("ab", Style::new());
-        assert_eq!(texts(&row.wrap(3)), ["1234. a", "      b"]);
+        assert_eq!(texts(&row.wrap(3)), ["12a", "  b"]);
+    }
+
+    #[test]
+    fn stands_in_for_what_ratatui_would_drop() {
+        let mut row = Row::plain("ab\u{200B}cd e\u{301}");
+        row.push("\u{301}f", Style::new().bold());
+        assert_eq!(row.text(), "ab\u{FFFD}cd e\u{301}\u{FFFD}f");
+    }
+
+    #[test]
+    fn measures_graphemes_as_ratatui_draws_them() {
+        // ratatui gives a halfwidth sound mark a cell of its own, which
+        // Unicode does not: three cells for each of these, not two.
+        let row = Row::plain("\u{FF8A}\u{FF9E}\u{FF8A}\u{FF9E}");
+        assert_eq!(
+            texts(&row.wrap(5)),
+            ["\u{FF8A}\u{FF9E}", "\u{FF8A}\u{FF9E}"]
+        );
+    }
+
+    #[test]
+    fn a_row_split_across_spans_is_drawn_without_a_cut() {
+        // Apart, ratatui gives these one cell and two; together, one
+        // grapheme of three. Measured as drawn, nothing is cut at width 2.
+        let mut row = Row::plain("\u{FF8A}");
+        row.push("\u{FF9E}", Style::new());
+        let drawn = crate::testing::draw(&[row], 2);
+        let shown: String = drawn
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert_eq!(shown.replace(' ', ""), "\u{FF8A}\u{FF9E}");
     }
 
     #[test]
