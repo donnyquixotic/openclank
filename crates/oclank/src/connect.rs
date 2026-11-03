@@ -13,7 +13,7 @@ use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use oclank_providers::openai::{Endpoint, EndpointError, OpenAiCompatible};
 
 use crate::config::Config;
-use crate::keys::{KeyError, KeyStore};
+use crate::keys::{Key, KeyError, KeyStore};
 
 /// The most output a request asks for, whatever more the model allows.
 const MAX_OUTPUT_TOKENS: u32 = 16_384;
@@ -50,7 +50,7 @@ pub(crate) enum ConnectError {
     #[error(transparent)]
     Key(#[from] KeyError),
     #[error(transparent)]
-    Endpoint(#[from] EndpointError),
+    Endpoint(EndpointError),
     #[error("the key cannot be withheld: {0}")]
     Redact(#[from] RedactError),
 }
@@ -78,32 +78,36 @@ pub(crate) fn connect(
     let endpoint = endpoints
         .get(&model.endpoint)
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.0.clone()))?;
+    // The key is read before anything else can fail, so that every error
+    // after it is screened by a redactor that knows it.
+    let mut redactor = Redactor::new();
+    let key = endpoint
+        .key
+        .as_ref()
+        .map(|source| keys.read(&model.endpoint, source))
+        .transpose()?;
+    if let Some(key) = &key {
+        key.register(&mut redactor)?;
+    }
+    let screen = |text: &str| redactor.redact(text).into_owned();
     if endpoint.protocol == Protocol::AnthropicMessages {
-        return Err(ConnectError::Protocol(model.endpoint.0.clone()));
+        return Err(ConnectError::Protocol(screen(&model.endpoint.0)));
     }
     let catalog = Catalog::seed()?.with_entries(models);
     let entry = catalog
         .entry(model)
-        .ok_or_else(|| ConnectError::NotInCatalog(name(model)))?;
-    let prices = prices(entry).ok_or_else(|| ConnectError::Unpriced(name(model)))?;
-    let mut redactor = Redactor::new();
-    let credential = match &endpoint.key {
-        Some(source) => {
-            let key = keys.read(&model.endpoint, source)?;
-            key.register(&mut redactor)?;
-            Some(key.into_credential())
-        }
-        None => None,
-    };
-    let redactor = Arc::new(redactor);
+        .ok_or_else(|| ConnectError::NotInCatalog(screen(&name(model))))?;
+    let prices = prices(entry).ok_or_else(|| ConnectError::Unpriced(screen(&name(model))))?;
     let described = Endpoint {
         id: model.endpoint.clone(),
         base_url: endpoint.base_url.clone(),
-        credential,
+        credential: key.map(Key::into_credential),
         allow_local: endpoint.allow_local,
         dialect: endpoint.dialect,
     };
-    let provider = OpenAiCompatible::new(described, entry.capabilities(), Arc::clone(&redactor))?;
+    let redactor = Arc::new(redactor);
+    let provider = OpenAiCompatible::new(described, entry.capabilities(), Arc::clone(&redactor))
+        .map_err(|error| ConnectError::Endpoint(screened(error, &redactor)))?;
     Ok(Connection {
         binding: binding(model),
         provider: Arc::new(provider),
@@ -111,6 +115,14 @@ pub(crate) fn connect(
         max_output: entry.max_output.min(MAX_OUTPUT_TOKENS),
         redactor,
     })
+}
+
+/// `error` with its text screened by `redactor`.
+fn screened(error: EndpointError, redactor: &Redactor) -> EndpointError {
+    match error {
+        EndpointError::Url(text) => EndpointError::Url(redactor.redact(&text).into_owned()),
+        EndpointError::Scheme(text) => EndpointError::Scheme(redactor.redact(&text).into_owned()),
+    }
 }
 
 /// What `entry` charges: its prices, nothing when the user made it

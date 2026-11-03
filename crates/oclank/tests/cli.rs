@@ -533,3 +533,28 @@ fn a_chosen_model_passes_over_a_stale_configured_one() {
         );
     }
 }
+
+#[test]
+fn exec_withholds_a_key_it_read_from_a_later_error() {
+    let text = format!(
+        "model = \"leaky/m\"\n\n[endpoints.leaky]\nprotocol = \"openai_compatible\"\nbase_url = \"{KEY}://host\"\nkey = {{ env = \"OCLANK_TEST_KEY\" }}\n\n[[models]]\nendpoint = \"leaky\"\nmodel = \"m\"\nname = \"M\"\ncontext = 10\nmax_output = 5\nprices = {{ input = \"1\", output = \"1\" }}\nimages = false\ntools = true\nreasoning = \"none\"\n"
+    );
+    let data = data_dir("exec-leaky");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", &config)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .env("OCLANK_TEST_KEY", KEY)
+        .env_remove("OCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains(KEY), "{stderr}");
+    assert!(stderr.contains("[REDACTED:credential]"), "{stderr}");
+}

@@ -27,6 +27,10 @@ allow_local = true
 [endpoints.native]
 protocol = "anthropic_messages"
 base_url = "https://api.anthropic.com"
+
+[endpoints.leaky]
+protocol = "openai_compatible"
+base_url = "fixture-key-0123456789://host"
 key = "keychain"
 
 [endpoints.broken]
@@ -56,6 +60,17 @@ reasoning = "none"
 
 [[models]]
 endpoint = "broken"
+model = "m"
+name = "M"
+context = 10
+max_output = 5
+prices = { input = "1", output = "1" }
+images = false
+tools = true
+reasoning = "none"
+
+[[models]]
+endpoint = "leaky"
 model = "m"
 name = "M"
 context = 10
@@ -185,4 +200,22 @@ fn the_echo_is_built_in() {
     ));
     assert!(is_echo(&model("echo", "other")));
     assert!(!is_echo(&model("openrouter", "echo")));
+}
+
+#[test]
+fn an_error_after_the_key_is_read_withholds_it() {
+    let keychain = FakeKeychain::with("leaky", KEY);
+    let errors = [
+        attempt(&keychain, "leaky", "m"),
+        attempt(&keychain, "leaky", "fixture-key-0123456789"),
+    ];
+    for result in errors {
+        let Err(error) = result else {
+            panic!("connected");
+        };
+        for shown in [error.to_string(), format!("{error:?}")] {
+            assert!(!shown.contains(KEY), "{shown}");
+            assert!(shown.contains("[REDACTED:credential]"), "{shown}");
+        }
+    }
 }

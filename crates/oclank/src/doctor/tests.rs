@@ -238,6 +238,27 @@ fn printed_lines_are_screened() {
 }
 
 #[test]
+fn a_key_is_read_before_a_check_that_could_quote_it() {
+    let text = format!(
+        "{ENDPOINTS}\n[endpoints.scheme]\nprotocol = \"openai_compatible\"\nbase_url = \"{KEY}://host\"\nkey = {{ env = \"SCHEME_KEY\" }}\n"
+    );
+    let dir = config_dir(Some(&text));
+    let variable = |name: &str| (name == "SCHEME_KEY").then(|| OsString::from(KEY));
+    let report = checks(
+        Some(&dir),
+        None,
+        Ok(None),
+        &FakeKeychain::default(),
+        &variable,
+    );
+    let scheme = line(&report.checks, "endpoint scheme");
+    assert_eq!(scheme.status, Status::Fail);
+    assert!(scheme.detail.contains(KEY), "{scheme:?}");
+    let shown = printed(&report);
+    assert!(!shown.contains(KEY), "{shown}");
+}
+
+#[test]
 fn a_key_read_is_withheld_from_every_printed_line() {
     // The key matches no pattern; only having read it can withhold it, on
     // its own endpoint's line and on any other.

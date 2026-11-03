@@ -263,8 +263,9 @@ fn model(config: Config) -> Check {
     }
 }
 
-/// Whether an endpoint's description is usable by its adapter, and its key
-/// can be read and used; a key read joins `redactor`.
+/// Whether an endpoint's key can be read and used, and its description by
+/// its adapter. The key is read first and joins `redactor`, so that it is
+/// withheld from whatever any line quotes.
 fn endpoint(
     id: &EndpointId,
     endpoint: &EndpointConfig,
@@ -272,6 +273,16 @@ fn endpoint(
     redactor: &mut Redactor,
 ) -> Check {
     let subject = format!("endpoint {}", id.0);
+    let key = match &endpoint.key {
+        Some(source) => {
+            let read = keys.read(id, source).map_err(|error| error.to_string());
+            match read.and_then(|key| key.register(redactor).map_err(|error| error.to_string())) {
+                Ok(()) => format!("key in {}", keys.place(id, source)),
+                Err(error) => return Check::new(Status::Fail, subject, error),
+            }
+        }
+        None => "no key".to_owned(),
+    };
     if endpoint.protocol == Protocol::AnthropicMessages {
         return Check::new(
             Status::Fail,
@@ -286,27 +297,9 @@ fn endpoint(
         allow_local: endpoint.allow_local,
         dialect: endpoint.dialect,
     };
-    if let Err(error) = described.check() {
-        return Check::new(Status::Fail, subject, error.to_string());
-    }
-    let Some(source) = &endpoint.key else {
-        return Check::new(
-            Status::Ok,
-            subject,
-            format!("{}, no key", endpoint.base_url),
-        );
-    };
-    let key = keys.read(id, source).map_err(|error| error.to_string());
-    match key.and_then(|key| key.register(redactor).map_err(|error| error.to_string())) {
-        Ok(()) => {
-            let place = keys.place(id, source);
-            Check::new(
-                Status::Ok,
-                subject,
-                format!("{}, key in {place}", endpoint.base_url),
-            )
-        }
-        Err(error) => Check::new(Status::Fail, subject, error),
+    match described.check() {
+        Ok(()) => Check::new(Status::Ok, subject, format!("{}, {key}", endpoint.base_url)),
+        Err(error) => Check::new(Status::Fail, subject, error.to_string()),
     }
 }
 
