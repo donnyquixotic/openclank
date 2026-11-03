@@ -1,6 +1,8 @@
-//! One model step: the request a turn sends, its reservation against the
-//! budget, the stream through the assembler, and the records of what came
-//! back. A step makes one attempt; a failed attempt ends the turn.
+//! One model step: the request a turn sends, each attempt's reservation
+//! against the budget, the stream through the assembler, and the records of
+//! what came back. A failed attempt that accepted nothing is retried as the
+//! provider contract's policy allows, up to three attempts under one op; any
+//! other failure ends the turn.
 
 use std::future::poll_fn;
 use std::pin::pin;

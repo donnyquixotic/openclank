@@ -70,6 +70,12 @@ fn a_transmitted_failure_is_retried_under_the_same_op_and_succeeds() {
     assert_eq!(waited(&h), [Duration::from_secs(1)]);
     assert_eq!(h.provider.requests().len(), 2);
     assert_eq!(h.provider.requests()[1].tags.attempt, 2);
+    let output = h.bodies().into_iter().find_map(|body| match body {
+        RecordBody::ModelOutput(output) => Some(output),
+        _ => None,
+    });
+    let output = output.unwrap();
+    assert_eq!((output.op, output.attempt), (first.op, 2));
 }
 
 #[test]
