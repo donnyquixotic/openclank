@@ -4,20 +4,19 @@
 //! provider contract's policy allows, up to three attempts under one op; any
 //! other failure ends the turn.
 
-use std::future::poll_fn;
 use std::pin::pin;
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
 use super::calls::tool_uses;
+use super::inbox::Woke;
 use super::{Session, SessionError, Totals, add_cost, error_message};
-use crate::frontend::{Command, EventKind};
+use crate::frontend::EventKind;
 use crate::provider::{
     Assembler, Cache, Capabilities, Completion, Limits, Message, ModelRequest, Outcome,
-    ProviderError, Reasoning, Shown, StopReason as WireStop, StreamEvent, Tags, ToolChoice,
+    ProviderError, Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
 };
 use crate::record::{
     Accounting, Cost, EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, Purpose,
@@ -35,15 +34,6 @@ pub(super) enum Next {
     /// The model's calls were answered, and it is asked again.
     Continue,
     End(TurnEnd),
-}
-
-/// What the stream yielded next, or what came first: the user's cancel, or
-/// a command from the front-end, `None` once it dropped its sender.
-enum Polled {
-    Item(Result<StreamEvent, ProviderError>),
-    Ended,
-    Cancelled,
-    Command(Option<Command>),
 }
 
 /// How an attempt ended, as its `request_outcome` records it.
@@ -304,27 +294,13 @@ impl Session {
         let mut slept = pause.sleep(delay);
         let mut cancelled = pin!(cancel.cancelled());
         loop {
-            let polled = poll_fn(|cx| {
-                if cancelled.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(None);
-                }
-                if let Some(inbox) = self.inbox.as_mut()
-                    && let Poll::Ready(command) = inbox.poll_recv(cx)
-                {
-                    return Poll::Ready(Some(Some(command)));
-                }
-                slept.as_mut().poll(cx).map(|()| Some(None))
-            })
-            .await;
-            match polled {
-                None => return Ok(false),
-                Some(None) => return Ok(true),
-                Some(Some(command)) => {
-                    if command.is_none() {
-                        self.inbox = None;
-                    }
-                    self.handle(command, Some(cancel))?;
-                }
+            match self
+                .woken(cancelled.as_mut(), |cx| slept.as_mut().poll(cx))
+                .await
+            {
+                Woke::Cancelled => return Ok(false),
+                Woke::Other(()) => return Ok(true),
+                Woke::Inbound(inbound) => self.handle(inbound, Some(cancel))?,
             }
         }
     }
@@ -345,30 +321,15 @@ impl Session {
         let mut stream = provider.stream(request, cancel.clone());
         let mut cancelled = pin!(cancel.cancelled());
         loop {
-            let polled = poll_fn(|cx| {
-                if cancelled.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Polled::Cancelled);
-                }
-                if let Some(inbox) = self.inbox.as_mut()
-                    && let Poll::Ready(command) = inbox.poll_recv(cx)
-                {
-                    return Poll::Ready(Polled::Command(command));
-                }
-                stream
-                    .as_mut()
-                    .poll_next(cx)
-                    .map(|item| item.map_or(Polled::Ended, Polled::Item))
-            })
-            .await;
-            let (shown, ended) = match polled {
-                Polled::Item(item) => (assembler.push(item), false),
-                Polled::Ended => (assembler.end(), true),
-                Polled::Cancelled => (assembler.cancel(), true),
-                Polled::Command(command) => {
-                    if command.is_none() {
-                        self.inbox = None;
-                    }
-                    self.handle(command, Some(cancel))?;
+            let woke = self
+                .woken(cancelled.as_mut(), |cx| stream.as_mut().poll_next(cx))
+                .await;
+            let (shown, ended) = match woke {
+                Woke::Other(Some(item)) => (assembler.push(item), false),
+                Woke::Other(None) => (assembler.end(), true),
+                Woke::Cancelled => (assembler.cancel(), true),
+                Woke::Inbound(inbound) => {
+                    self.handle(inbound, Some(cancel))?;
                     continue;
                 }
             };
