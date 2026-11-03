@@ -2,11 +2,13 @@
 //! submits; Alt+Enter, Ctrl+J or a trailing backslash starts a new line,
 //! since a terminal without the kitty keyboard protocol sends Shift+Enter as
 //! Enter. Up and Down move between lines, and past the first or the last
-//! one recall earlier submissions.
+//! one recall earlier submissions. The input is the program's own output in
+//! raw mode, so it is screened like every other line it draws.
 
 use std::mem;
 use std::ops::Range;
 
+use oclank_core::redact::Redactor;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 use ratatui::style::{Color, Modifier, Style};
@@ -40,6 +42,8 @@ pub(crate) enum Edit {
 
 const PROMPT: &str = "› ";
 const HANG: &str = "  ";
+/// What a character of a masked input is shown as.
+const MASK: char = '•';
 
 impl Input {
     /// Whether nothing is written.
@@ -214,25 +218,30 @@ impl Input {
     }
 
     /// The input drawn at `width` columns, wrapped by character, and where
-    /// the cursor sits among those lines.
+    /// the cursor sits among those lines. The text is shown as
+    /// [`Input::shown`] says.
     #[must_use]
-    pub(crate) fn layout(&self, width: u16) -> (Vec<Line<'static>>, Position) {
+    pub(crate) fn layout(&self, width: u16, redactor: &Redactor) -> (Vec<Line<'static>>, Position) {
         let width = usize::from(width);
         let room = width.saturating_sub(PROMPT.chars().count()).max(1);
+        let shown = self.shown(redactor);
+        // Shown and typed text have a character for each character, so the
+        // cursor is found by its count.
+        let at_cursor = self.text[..self.cursor].chars().count();
+        let ends = shown.chars().count();
         let mut lines = Vec::new();
         let mut cursor = Position::default();
         let mut row = String::new();
         let mut used = 0;
-        for (at, c) in self.text.char_indices().chain([(self.text.len(), '\n')]) {
-            let c = row::shown(c);
+        for (at, c) in shown.chars().enumerate().chain([(ends, '\n')]) {
             let wide = c.width().unwrap_or(0);
             // A cursor after a full line sits at the start of the next.
-            let full = c == '\n' && at == self.cursor && used >= room;
+            let full = c == '\n' && at == at_cursor && used >= room;
             if full || (c != '\n' && used + wide > room) {
                 lines.push(mem::take(&mut row));
                 used = 0;
             }
-            if at == self.cursor {
+            if at == at_cursor {
                 cursor = Position::new(
                     u16::try_from(PROMPT.chars().count() + used).unwrap_or(u16::MAX),
                     u16::try_from(lines.len()).unwrap_or(u16::MAX),
@@ -256,6 +265,24 @@ impl Input {
             })
             .collect();
         (lines, cursor)
+    }
+
+    /// The text as the input may show it, a character for each character
+    /// typed: as typed, with what a terminal would act on stood in for; or,
+    /// while the input read with its prompt holds anything the screen of
+    /// `redactor` would change, all of it masked. What is submitted is the
+    /// text as typed.
+    fn shown(&self, redactor: &Redactor) -> String {
+        let shown: String = self.text.chars().map(row::shown).collect();
+        let unit = format!("{PROMPT}{}", shown.replace('\n', &format!("\n{HANG}")));
+        if redactor.screen(&unit) == unit {
+            shown
+        } else {
+            shown
+                .chars()
+                .map(|c| if c == '\n' { c } else { MASK })
+                .collect()
+        }
     }
 }
 

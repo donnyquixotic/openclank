@@ -69,27 +69,34 @@ impl Row {
     pub(crate) fn wrap(&self, width: u16) -> Vec<Line<'static>> {
         let first = usize::from(width).saturating_sub(spans_width(&self.lead));
         let rest = usize::from(width).saturating_sub(spans_width(&self.hang));
-        let graphemes: Vec<(&str, Style)> = self
+        // Each grapheme keeps the index of its span, so that a wrapped line
+        // joins only graphemes that were together, which ratatui measures
+        // and draws as they were measured here.
+        let graphemes: Vec<(&str, usize)> = self
             .body
             .iter()
-            .flat_map(|span| span.content.graphemes(true).map(move |g| (g, span.style)))
+            .enumerate()
+            .flat_map(|(index, span)| span.content.graphemes(true).map(move |g| (g, index)))
             .collect();
+        let room =
+            |lines: &[Vec<(&str, usize)>]| if lines.is_empty() { first } else { rest }.max(1);
         let mut lines = Vec::new();
-        let mut line: Vec<(&str, Style)> = Vec::new();
+        let mut line: Vec<(&str, usize)> = Vec::new();
         let mut used = 0;
         // The index in `line` of its last space, where it can break.
         let mut space = None;
-        for (grapheme, style) in graphemes {
+        for (grapheme, span) in graphemes {
             let wide = usize::from(grapheme.cell_width());
-            let room = if lines.is_empty() { first } else { rest }.max(1);
-            if used + wide > room && !line.is_empty() {
-                if grapheme == " " {
-                    // The space that does not fit is the break itself.
-                    lines.push(mem::take(&mut line));
-                    used = 0;
-                    space = None;
-                    continue;
-                }
+            if grapheme == " " && !line.is_empty() && used + wide > room(&lines) {
+                // The space that does not fit is the break itself.
+                lines.push(mem::take(&mut line));
+                used = 0;
+                space = None;
+                continue;
+            }
+            // Break at the last space, and then before the grapheme, until
+            // it fits: the word carried down may not leave it room.
+            while !line.is_empty() && used + wide > room(&lines) {
                 let carried = match space.take() {
                     Some(at) => {
                         let carried = line.split_off(at + 1);
@@ -98,17 +105,19 @@ impl Row {
                     }
                     None => Vec::new(),
                 };
-                lines.push(line);
-                used = carried
+                let broken = mem::replace(&mut line, carried);
+                if !broken.is_empty() {
+                    lines.push(broken);
+                }
+                used = line
                     .iter()
                     .map(|(grapheme, _)| usize::from(grapheme.cell_width()))
                     .sum();
-                line = carried;
             }
             if grapheme == " " {
                 space = Some(line.len());
             }
-            line.push((grapheme, style));
+            line.push((grapheme, span));
             used += wide;
         }
         lines.push(line);
@@ -118,30 +127,30 @@ impl Row {
             .map(|(index, graphemes)| {
                 let prefix = if index == 0 { &self.lead } else { &self.hang };
                 let mut spans = prefix.clone();
-                spans.extend(merge(graphemes));
+                spans.extend(self.merge(graphemes));
                 Line::from(spans)
             })
+            .collect()
+    }
+
+    /// Consecutive graphemes of one span of the body as one span.
+    fn merge(&self, graphemes: Vec<(&str, usize)>) -> Vec<Span<'static>> {
+        let mut spans: Vec<(String, usize)> = Vec::new();
+        for (grapheme, span) in graphemes {
+            match spans.last_mut() {
+                Some((text, last)) if *last == span => text.push_str(grapheme),
+                _ => spans.push((grapheme.to_owned(), span)),
+            }
+        }
+        spans
+            .into_iter()
+            .map(|(text, span)| Span::styled(text, self.body[span].style))
             .collect()
     }
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(Span::width).sum()
-}
-
-/// Consecutive graphemes of one style as one span.
-fn merge(graphemes: Vec<(&str, Style)>) -> Vec<Span<'static>> {
-    let mut spans: Vec<(String, Style)> = Vec::new();
-    for (grapheme, style) in graphemes {
-        match spans.last_mut() {
-            Some((text, last)) if *last == style => text.push_str(grapheme),
-            _ => spans.push((grapheme.to_owned(), style)),
-        }
-    }
-    spans
-        .into_iter()
-        .map(|(text, style)| Span::styled(text, style))
-        .collect()
 }
 
 /// `text` as ratatui will draw it, grapheme for grapheme: tabs as spaces,
@@ -208,6 +217,48 @@ mod tests {
     }
 
     #[test]
+    fn a_word_carried_down_still_breaks_before_what_does_not_fit() {
+        let row = Row::plain(" abc\u{754C}");
+        assert_eq!(texts(&row.wrap(4)), ["abc", "\u{754C}"]);
+        let drawn = crate::testing::draw(&[row], 4);
+        assert!(drawn.content.iter().any(|cell| cell.symbol() == "\u{754C}"));
+        assert_eq!(
+            texts(&Row::plain("ab cd\u{754C}\u{754C}").wrap(4)),
+            ["ab", "cd\u{754C}", "\u{754C}"]
+        );
+    }
+
+    #[test]
+    fn no_wrapped_line_is_wider_than_the_terminal() {
+        use ratatui::buffer::CellWidth;
+        use unicode_segmentation::UnicodeSegmentation;
+        let samples = [
+            " abc\u{754C}",
+            "a \u{754C}\u{754C} b\u{754C} \u{FF8A}\u{FF9E}x  y",
+            "\u{754C} \u{754C}\u{754C}\u{754C} ab\u{754C}cd ef",
+            "  lead  and   gaps \u{1F468}\u{200D}\u{1F469} end",
+        ];
+        for text in samples {
+            for width in 1..=12 {
+                let mut row = Row::new(vec![Span::raw("• ")], vec![Span::raw("  ")]);
+                row.push(text, Style::new());
+                for line in row.wrap(width) {
+                    let shown = line.to_string();
+                    let cells: usize = shown
+                        .graphemes(true)
+                        .map(|grapheme| usize::from(grapheme.cell_width()))
+                        .sum();
+                    let alone = shown.graphemes(true).skip(2).count() <= 1;
+                    assert!(
+                        cells <= usize::from(width) || alone,
+                        "{text:?} at {width}: {shown:?} takes {cells}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn breaks_a_word_longer_than_the_line() {
         let row = Row::plain("abcdefghij kl");
         assert_eq!(texts(&row.wrap(4)), ["abcd", "efgh", "ij", "kl"]);
@@ -265,6 +316,21 @@ mod tests {
             texts(&row.wrap(5)),
             ["\u{FF8A}\u{FF9E}", "\u{FF8A}\u{FF9E}"]
         );
+    }
+
+    #[test]
+    fn a_row_split_across_spans_is_drawn_without_a_cut() {
+        // Apart, ratatui gives these one cell and two; together, one
+        // grapheme of three. Measured as drawn, nothing is cut at width 2.
+        let mut row = Row::plain("\u{FF8A}");
+        row.push("\u{FF9E}", Style::new());
+        let drawn = crate::testing::draw(&[row], 2);
+        let shown: String = drawn
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert_eq!(shown.replace(' ', ""), "\u{FF8A}\u{FF9E}");
     }
 
     #[test]

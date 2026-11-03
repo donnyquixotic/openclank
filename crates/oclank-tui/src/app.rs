@@ -116,7 +116,7 @@ impl App {
     }
 
     fn view(&self, width: u16) -> View {
-        let (input, cursor) = self.input.layout(width);
+        let (input, cursor) = self.input.layout(width, &self.redactor);
         View {
             live: self
                 .transcript

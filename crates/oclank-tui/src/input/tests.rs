@@ -1,3 +1,4 @@
+use oclank_core::redact::Redactor;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 
@@ -25,7 +26,7 @@ fn submit(input: &mut Input) -> Edit {
 
 fn lines(input: &Input, width: u16) -> Vec<String> {
     input
-        .layout(width)
+        .layout(width, &Redactor::new())
         .0
         .iter()
         .map(ToString::to_string)
@@ -145,20 +146,20 @@ fn modified_letters_are_not_typed() {
 #[test]
 fn wraps_by_character_and_places_the_cursor() {
     let mut input = typed("abcdefg");
-    assert_eq!(input.layout(6).1, Position::new(5, 1));
+    assert_eq!(input.layout(6, &Redactor::new()).1, Position::new(5, 1));
     assert_eq!(lines(&input, 6), ["› abcd", "  efg"]);
     input.key(key(KeyCode::Home));
-    assert_eq!(input.layout(6).1, Position::new(2, 0));
+    assert_eq!(input.layout(6, &Redactor::new()).1, Position::new(2, 0));
     input.key(key(KeyCode::End));
     input.key(key(KeyCode::Char('h')));
-    assert_eq!(input.layout(6).1, Position::new(2, 2));
+    assert_eq!(input.layout(6, &Redactor::new()).1, Position::new(2, 2));
 }
 
 #[test]
 fn wide_characters_wrap_whole() {
     let input = typed("日本語");
     assert_eq!(lines(&input, 6), ["› 日本", "  語"]);
-    assert_eq!(input.layout(6).1, Position::new(4, 1));
+    assert_eq!(input.layout(6, &Redactor::new()).1, Position::new(4, 1));
 }
 
 #[test]
@@ -170,4 +171,40 @@ fn shows_a_pasted_escape_without_sending_it() {
         submit(&mut input),
         Edit::Submitted("a\u{1b}[2J\tb".to_owned())
     );
+}
+
+const KEY: &str = "abcdefgh-1234";
+
+fn screened() -> Redactor {
+    let mut redactor = Redactor::new();
+    assert_eq!(redactor.add_known_value(KEY), Ok(()));
+    redactor
+}
+
+fn shown(input: &Input, redactor: &Redactor) -> Vec<String> {
+    input
+        .layout(40, redactor)
+        .0
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn masks_a_known_value_however_it_got_into_the_input() {
+    let redactor = screened();
+    let mut pasted = Input::default();
+    pasted.paste(&format!("use {KEY}\nplease"));
+    assert_eq!(
+        shown(&pasted, &redactor),
+        ["› •••••••••••••••••", "  ••••••"]
+    );
+    assert_eq!(pasted.layout(40, &redactor).1, Position::new(8, 1));
+    let mut typed = typed(&KEY[..KEY.len() - 1]);
+    assert_eq!(shown(&typed, &redactor), ["› abcdefgh-123"]);
+    typed.key(key(KeyCode::Char('4')));
+    assert_eq!(shown(&typed, &redactor), ["› •••••••••••••"]);
+    assert_eq!(submit(&mut typed), Edit::Submitted(KEY.to_owned()));
+    typed.key(key(KeyCode::Up));
+    assert_eq!(shown(&typed, &redactor), ["› •••••••••••••"]);
 }

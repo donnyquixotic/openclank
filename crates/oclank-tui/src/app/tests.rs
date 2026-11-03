@@ -125,3 +125,26 @@ fn ctrl_c_stops_a_turn_then_clears_the_input_then_quits() {
     assert_eq!(app.key(ctrl('c')), Some(Command::Quit));
     assert_eq!(app.key(ctrl('d')), Some(Command::Quit));
 }
+
+#[test]
+fn the_drawn_input_never_shows_a_known_value() {
+    let value = "abcdefgh-1234";
+    let mut redactor = Redactor::new();
+    assert_eq!(redactor.add_known_value(value), Ok(()));
+    let mut app = App::new(Arc::new(redactor));
+    let drawn_text = |app: &App| {
+        let (backend, _) = drawn(app, 30, 3);
+        backend
+            .buffer()
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect::<String>()
+    };
+    app.paste(value);
+    assert!(!drawn_text(&app).contains(value));
+    let sent = app.key(key(KeyCode::Enter));
+    assert!(matches!(sent, Some(Command::Submit(Submission { ref text, .. })) if text == value));
+    app.key(key(KeyCode::Up));
+    assert!(!drawn_text(&app).contains(value));
+}
