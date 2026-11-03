@@ -8,7 +8,6 @@ use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
 use ratatui::buffer::Cell as BufferCell;
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Size};
-use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::Screen;
 use crate::app::App;
@@ -31,24 +30,13 @@ fn rows(buffer: &Buffer) -> Vec<String> {
 
 #[test]
 fn a_line_finished_across_a_resize_is_written_whole_at_the_new_width() {
-    let terminal = Terminal::with_options(
-        TestBackend::new(40, 6),
-        TerminalOptions {
-            viewport: Viewport::Inline(3),
-        },
-    )
-    .unwrap();
-    let mut screen = Screen {
-        terminal,
-        height: 3,
-        size: Size::ZERO,
-    };
+    let mut screen = Screen::open(TestBackend::new(40, 6), 3).unwrap();
     let mut app = App::new(Arc::new(Redactor::new()));
     let line = "a line of sixty columns, which is wider than forty columns!";
     app.apply(&delta(1, &format!("{line}\n\nnext")));
-    screen.terminal.backend_mut().resize(80, 6);
+    screen.terminal.backend_mut().inner_mut().resize(80, 6);
     screen.write_finished(&mut app).unwrap();
-    let backend = screen.terminal.backend();
+    let backend = screen.terminal.backend().inner();
     let mut shown = rows(backend.scrollback());
     shown.extend(rows(backend.buffer()));
     assert!(shown.iter().any(|row| row == line), "{shown:#?}");
@@ -57,25 +45,18 @@ fn a_line_finished_across_a_resize_is_written_whole_at_the_new_width() {
 #[test]
 fn finished_lines_wait_while_the_terminal_has_no_cell() {
     for (width, height) in [(0, 6), (40, 0)] {
-        let terminal = Terminal::with_options(
-            TestBackend::new(40, 6),
-            TerminalOptions {
-                viewport: Viewport::Inline(3),
-            },
-        )
-        .unwrap();
-        let mut screen = Screen {
-            terminal,
-            height: 3,
-            size: Size::ZERO,
-        };
+        let mut screen = Screen::open(TestBackend::new(40, 6), 3).unwrap();
         let mut app = App::new(Arc::new(Redactor::new()));
         app.apply(&delta(1, "kept for later\n\nnext"));
-        screen.terminal.backend_mut().resize(width, height);
+        screen
+            .terminal
+            .backend_mut()
+            .inner_mut()
+            .resize(width, height);
         screen.write_finished(&mut app).unwrap();
-        screen.terminal.backend_mut().resize(40, 6);
+        screen.terminal.backend_mut().inner_mut().resize(40, 6);
         screen.write_finished(&mut app).unwrap();
-        let backend = screen.terminal.backend();
+        let backend = screen.terminal.backend().inner();
         let mut shown = rows(backend.scrollback());
         shown.extend(rows(backend.buffer()));
         assert_eq!(
@@ -92,6 +73,22 @@ struct Scripted {
     inner: TestBackend,
     /// The sizes the next reads report; the last one stays.
     sizes: RefCell<VecDeque<Size>>,
+    /// Whether showing the cursor fails.
+    cursor_fails: bool,
+}
+
+impl Scripted {
+    fn new(width: u16, height: u16) -> Self {
+        Self {
+            inner: TestBackend::new(width, height),
+            sizes: RefCell::new(VecDeque::from([Size::new(width, height)])),
+            cursor_fails: false,
+        }
+    }
+
+    fn report(screen: &Screen<Self>, sizes: &[Size]) {
+        *screen.terminal.backend().inner().sizes.borrow_mut() = sizes.iter().copied().collect();
+    }
 }
 
 impl Backend for Scripted {
@@ -113,6 +110,9 @@ impl Backend for Scripted {
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
+        if self.cursor_fails {
+            return Err(io::Error::other("Input/output"));
+        }
         self.inner.show_cursor().map_err(|never| match never {})
     }
 
@@ -167,29 +167,14 @@ fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
         vec![Size::new(0, 6), Size::new(40, 6)],
         vec![Size::new(40, 0), Size::new(40, 6)],
     ] {
-        let backend = Scripted {
-            inner: TestBackend::new(40, 6),
-            sizes: RefCell::new(VecDeque::from([Size::new(40, 6)])),
-        };
-        let terminal = Terminal::with_options(
-            backend,
-            TerminalOptions {
-                viewport: Viewport::Inline(3),
-            },
-        )
-        .unwrap();
-        let mut screen = Screen {
-            terminal,
-            height: 3,
-            size: Size::ZERO,
-        };
+        let mut screen = Screen::open(Scripted::new(40, 6), 3).unwrap();
         let mut app = App::new(Arc::new(Redactor::new()));
         app.apply(&delta(1, "kept\n\nnext"));
-        *screen.terminal.backend().sizes.borrow_mut() = script.clone().into();
+        Scripted::report(&screen, &script);
         screen.write_finished(&mut app).unwrap();
-        *screen.terminal.backend().sizes.borrow_mut() = VecDeque::from([Size::new(40, 6)]);
+        Scripted::report(&screen, &[Size::new(40, 6)]);
         screen.write_finished(&mut app).unwrap();
-        let inner = &screen.terminal.backend().inner;
+        let inner = &screen.terminal.backend().inner().inner;
         let mut shown = rows(inner.scrollback());
         shown.extend(rows(inner.buffer()));
         assert_eq!(
@@ -198,4 +183,31 @@ fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
             "{script:?}: {shown:#?}"
         );
     }
+}
+
+#[test]
+fn a_size_ratatui_read_while_drawing_is_the_one_held_for_the_next_lines() {
+    let mut screen = Screen::open(Scripted::new(80, 6), 3).unwrap();
+    let mut app = App::new(Arc::new(Redactor::new()));
+    screen.write_finished(&mut app).unwrap();
+    Scripted::report(&screen, &[Size::new(40, 6)]);
+    screen.paint(&app).unwrap();
+    Scripted::report(&screen, &[Size::new(80, 6)]);
+    let line = "a line of sixty columns, which is wider than forty columns!";
+    app.apply(&delta(1, &format!("{line}\n\nnext")));
+    screen.write_finished(&mut app).unwrap();
+    let inner = &screen.terminal.backend().inner().inner;
+    let mut shown = rows(inner.scrollback());
+    shown.extend(rows(inner.buffer()));
+    assert!(shown.iter().any(|row| row == line), "{shown:#?}");
+}
+
+#[test]
+fn a_cursor_that_will_not_show_is_reported_by_the_screen_not_by_ratatui() {
+    let mut backend = Scripted::new(40, 6);
+    backend.cursor_fails = true;
+    let mut screen = Screen::open(backend, 3).unwrap();
+    assert!(screen.terminal.show_cursor().is_ok());
+    let failure = screen.leave().unwrap_err();
+    assert_eq!(failure.to_string(), "Input/output");
 }
