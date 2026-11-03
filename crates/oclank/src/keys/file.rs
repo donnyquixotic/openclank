@@ -21,6 +21,8 @@ pub(crate) enum FileError {
     Io(#[from] io::Error),
     #[error("it is {0}, not a regular file")]
     NotRegular(&'static str),
+    #[error("the keys directory that holds it is a link or not a directory")]
+    DirNotDir,
     /// Only Unix says who may read a file with a mode.
     #[cfg(unix)]
     #[error("others can read or change it (mode {0:o}); make it yours alone with chmod 600")]
@@ -139,9 +141,7 @@ pub(super) fn remove(path: &Path) -> Result<(), FileError> {
 fn private_dir(metadata: &Metadata) -> Result<(), FileError> {
     use std::os::unix::fs::PermissionsExt;
     if !metadata.is_dir() {
-        return Err(FileError::NotRegular(
-            "not a directory where the keys directory belongs",
-        ));
+        return Err(FileError::DirNotDir);
     }
     let mode = metadata.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
@@ -157,9 +157,7 @@ fn private_dir(metadata: &Metadata) -> Result<(), FileError> {
     if metadata.is_dir() {
         Ok(())
     } else {
-        Err(FileError::NotRegular(
-            "not a directory where the keys directory belongs",
-        ))
+        Err(FileError::DirNotDir)
     }
 }
 
