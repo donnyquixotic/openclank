@@ -20,8 +20,9 @@ version = 2
 confidence-threshold = 0.9
 # Extended only when a dependency actually needs it: TLS for the provider
 # adapters brings ISC (ring, rustls-webpki, untrusted), BSD-3-Clause (subtle)
-# and CDLA-Permissive-2.0 (webpki-root-certs, the root certificate data).
-allow = ["Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0"]
+# and CDLA-Permissive-2.0 (webpki-root-certs, the root certificate data); the
+# interface's layout tables bring Zlib (foldhash, through hashbrown).
+allow = ["Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0", "Zlib"]
 
 [bans]
 multiple-versions = "warn"
