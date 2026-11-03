@@ -1,4 +1,4 @@
-//! Step 4: recovering the child sessions that open delegates spawned.
+//! Recovering the child sessions that open delegates spawned.
 //!
 //! A child runs only inside its parent's process and is never resumed on its
 //! own, so resume recovers it as part of the parent: the child's unclosed
@@ -24,7 +24,7 @@ use crate::record::{
 };
 use crate::redact::Redactor;
 
-/// What step 4 found for one open delegate.
+/// What recovery found for one open delegate.
 #[derive(Debug)]
 pub(super) enum Child {
     /// The child's records cannot be read, or do not name this delegate as
@@ -45,12 +45,13 @@ pub(super) struct Recovery<'a> {
     pub(super) grants: &'a dyn Grants,
 }
 
-/// What step 4 found across every open delegate.
+/// What recovery found across every open delegate.
 #[derive(Default)]
 pub(super) struct Children {
     /// By the delegate's op.
     pub(super) delegates: BTreeMap<Op, Child>,
-    /// The children's answers that step 3 stored, declined or left pending.
+    /// The children's unclosed `always` answers: stored, declined or left
+    /// pending.
     pub(super) grants: StoredGrants,
     /// The children whose delegates stay open, held under their locks so
     /// the user's settlements are written in them.
@@ -151,7 +152,8 @@ pub(super) fn recover(
     Ok(children)
 }
 
-/// Applies steps 2, 3, 5 and 6 to one child, or returns `None` when its
+/// Replays one child, stores its unclosed `always` rules, settles its open
+/// operations and closes its open turn, or returns `None` when its
 /// records cannot be read. A failure to read is the unreadable row, not an
 /// error: the delegate stays open, its cap stays uncertain, and the user
 /// acknowledges it.

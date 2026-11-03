@@ -147,7 +147,7 @@ impl From<RequestError> for ProviderError {
 /// # Errors
 ///
 /// Returns [`RequestError::Unsupported`] for an image, which this adapter
-/// does not send yet, and [`RequestError::Refused`] for a body past
+/// does not send, and [`RequestError::Refused`] for a body past
 /// [`MAX_REQUEST_BYTES`] or one that carries a known credential value or a
 /// credential pattern in either checked form.
 pub fn body(
@@ -244,8 +244,8 @@ fn choice(choice: &ToolChoice) -> WireChoice<'_> {
 
 /// The wire messages one conversation message becomes: tool results each a
 /// `tool` message of their own. Reasoning summaries are never sent back, and
-/// provider state from this protocol is not produced by this adapter yet, so
-/// opaque blocks are left out too.
+/// this adapter produces no provider state of its own, so opaque blocks are
+/// left out too.
 fn wire_messages<'a>(
     message: &'a Message,
     out: &mut Vec<WireMessage<'a>>,

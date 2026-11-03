@@ -364,7 +364,7 @@ impl<'r> Assembler<'r> {
     fn screened(&self, reason: StopReason) -> StopReason {
         match reason {
             // A label is checked as delivered and decoded once, and never
-            // parsed: D5's bound for it stops there.
+            // parsed: the bound for it stops there.
             StopReason::Other(named) if hides_credential(self.redactor, &named) => {
                 StopReason::Other(screen::WITHHELD.to_owned())
             }

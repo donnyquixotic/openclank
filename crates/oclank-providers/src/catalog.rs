@@ -276,7 +276,7 @@ impl CatalogEntry {
     #[must_use]
     pub fn capabilities(&self) -> Capabilities {
         // A cache-read price means the endpoint caches by itself; explicit
-        // breakpoints need a dialect flag no adapter sends yet.
+        // breakpoints need a dialect flag no adapter sends.
         let cached = self
             .prices
             .is_some_and(|prices| prices.cache_read.is_some());
