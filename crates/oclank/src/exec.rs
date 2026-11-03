@@ -7,6 +7,7 @@
 
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -18,15 +19,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::{Limits, SystemBlock};
 use oclank_core::record::{
-    Binding, Bindings, Budgets, ConfigSource, InputSource, Layout, NewSession, PermissionMode,
-    Policy, RecordBody, SandboxKind, SandboxState, SessionId, TurnEnd, WriteError, Writer,
+    Bindings, Budgets, ConfigSource, InputSource, Layout, NewSession, PermissionMode, Policy,
+    RecordBody, SandboxKind, SandboxState, SessionId, TurnEnd, WriteError, Writer,
 };
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
 use oclank_core::session::{Ending, EventSink, Pause, Registry, Session, SessionError, Setup};
-use oclank_providers::Echo;
 use tokio::sync::mpsc::{self, Sender};
 use tokio_util::sync::CancellationToken;
 
+use crate::config::{self, ConfigError, ModelRefError};
+use crate::connect::{self, ConnectError, Connection};
+use crate::keys::{self, KeyStore};
 use crate::paths;
 use crate::store::FileSystem;
 
@@ -47,6 +50,10 @@ pub(crate) struct Args {
     /// With --json, also print text, reasoning and spending as they stream.
     #[arg(long, requires = "json")]
     stream: bool,
+    /// The model, as endpoint/model; it wins over the model variable and the
+    /// configured model.
+    #[arg(long, value_name = "ENDPOINT/MODEL")]
+    model: Option<String>,
 }
 
 /// Why `exec` could not run its session.
@@ -54,6 +61,22 @@ pub(crate) struct Args {
 enum ExecError {
     #[error("no data directory: set OCLANK_DATA_DIR")]
     NoDataDir,
+    #[error("no configuration directory: set OCLANK_CONFIG_DIR")]
+    NoConfigDir,
+    #[error("no configuration at {}", .0.display())]
+    NotConfigured(PathBuf),
+    #[error("no model chosen: set `model` in {}, or pass --model", .0.display())]
+    NoModel(PathBuf),
+    #[error("--model: {0}")]
+    ModelArg(ModelRefError),
+    #[error(
+        "the working directory's path holds a key or a credential's shape, and a session records it as it is; run from another directory"
+    )]
+    KeyInPath,
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Connect(#[from] ConnectError),
     #[error("no prompt: give one, or pipe it on standard input")]
     NoPrompt,
     #[error("the working directory: {0}")]
@@ -74,23 +97,37 @@ enum ExecError {
 
 /// Runs `exec` and returns its exit code.
 pub(crate) fn main(args: &Args) -> ExitCode {
-    match run(args) {
+    // Every key read, and every value refused as one, joins this redactor,
+    // so a failure is screened with what was known when it happened.
+    let mut redactor = Redactor::new();
+    match run(args, &mut redactor) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            // Best effort: stderr may be closed, and the code says it anyway.
-            let _ = writeln!(io::stderr().lock(), "oclank: {error}");
+            // A value that could not be held stops the command with nothing
+            // that could quote it; and printing is best effort, since stderr
+            // may be closed and the code says it anyway.
+            let line = match error {
+                ExecError::Connect(ConnectError::Redact(_)) => format!("{WITHHELD_MESSAGE}\n"),
+                error => redactor.screen_line(&format!("oclank: {error}")),
+            };
+            let _ = io::stderr().lock().write_all(line.as_bytes());
             ExitCode::from(ERROR)
         }
     }
 }
 
-fn run(args: &Args) -> Result<u8, ExecError> {
+fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let piped = !io::stdin().is_terminal();
     if args.prompt.is_none() && !piped {
         return Err(ExecError::NoPrompt);
     }
+    let connection = connection(args.model.as_deref(), redactor)?;
     let output = Output::default();
-    let session = start(printer(args.json, args.stream, output.clone()))?;
+    let lines = Arc::clone(&connection.redactor);
+    let session = start(
+        connection,
+        printer(args.json, args.stream, output.clone(), lines),
+    )?;
     // The interrupt listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C from being seen.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -190,14 +227,43 @@ const fn submission(text: String, source: InputSource) -> Command {
     })
 }
 
-/// A new session in the data directory, on the echo endpoint until the
-/// first real adapter arrives.
-fn start(events: EventSink) -> Result<Session, ExecError> {
+/// The connection to the model `flag` names, or else `OCLANK_MODEL`, or
+/// else the configuration. The built-in echo is chosen without reading the
+/// configuration at all.
+fn connection(flag: Option<&str>, redactor: &mut Redactor) -> Result<Connection, ExecError> {
+    let chosen = match flag {
+        Some(text) => Some(config::parse_model_ref(text).map_err(ExecError::ModelArg)?),
+        None => config::model_variable()?,
+    };
+    if let Some(model) = chosen.as_ref().filter(|model| connect::is_echo(model)) {
+        return Ok(connect::echo(model)?);
+    }
+    let dir = paths::config_dir().ok_or(ExecError::NoConfigDir)?;
+    let file = dir.join(config::FILE);
+    let mut config =
+        config::load(&dir, chosen)?.ok_or_else(|| ExecError::NotConfigured(file.clone()))?;
+    let model = config.model.take().ok_or(ExecError::NoModel(file))?;
+    if connect::is_echo(&model) {
+        return Ok(connect::echo(&model)?);
+    }
+    let variable = |name: &str| env::var_os(name);
+    let keychain = keys::os_keychain();
+    let keys = KeyStore::new(keychain.as_ref(), &dir, &variable);
+    Ok(connect::connect(&model, config, &keys, redactor)?)
+}
+
+/// A new session in the data directory, on `connection`'s model.
+fn start(connection: Connection, events: EventSink) -> Result<Session, ExecError> {
     let data = paths::data_dir().ok_or(ExecError::NoDataDir)?;
     let worktree = env::current_dir()
         .map_err(ExecError::WorkingDir)?
         .to_string_lossy()
         .into_owned();
+    // The record's identity fields are written as they are, so a path that
+    // holds a key, or a credential's shape, starts no session.
+    if connection.redactor.finds_credential(&worktree) {
+        return Err(ExecError::KeyInPath);
+    }
     let id = SessionId::generate();
     let layout = Layout::new(data.join("sessions").join(id.to_string()));
     let new = NewSession {
@@ -207,16 +273,13 @@ fn start(events: EventSink) -> Result<Session, ExecError> {
         branch: None,
         parent: None,
     };
-    let writer = Writer::create(Arc::new(FileSystem), Arc::new(Redactor::new()), layout, new)?;
-    Ok(Session::start(writer, setup(), events)?)
+    let redactor = Arc::clone(&connection.redactor);
+    let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
+    Ok(Session::start(writer, setup(connection), events)?)
 }
 
-fn setup() -> Setup {
-    let echo = Binding {
-        endpoint: Echo::ENDPOINT.to_owned(),
-        model: Echo::MODEL.to_owned(),
-        effort: None,
-    };
+fn setup(connection: Connection) -> Setup {
+    let model = connection.binding;
     Setup {
         policy: Policy {
             mode: PermissionMode::Ask,
@@ -234,10 +297,10 @@ fn setup() -> Setup {
             declined: None,
         },
         bindings: Bindings {
-            planner: echo.clone(),
-            implementer: echo.clone(),
-            reviewer: echo.clone(),
-            session_model: echo,
+            planner: model.clone(),
+            implementer: model.clone(),
+            reviewer: model.clone(),
+            session_model: model,
             budgets: Budgets {
                 session_usd: None,
                 task_usd: None,
@@ -245,11 +308,11 @@ fn setup() -> Setup {
             style: "default".to_owned(),
             source: ConfigSource::Initial,
         },
-        provider: Arc::new(Echo::new()),
-        prices: Echo::prices(),
+        provider: connection.provider,
+        prices: connection.prices,
         system: Vec::<SystemBlock>::new(),
         limits: Limits {
-            max_output_tokens: 4096,
+            max_output_tokens: connection.max_output,
             idle_timeout: Duration::from_secs(120),
             total_timeout: Duration::from_secs(600),
         },
@@ -297,16 +360,17 @@ impl Output {
 }
 
 /// Prints what the session emits: every record, and the transient events
-/// with `stream`, as JSON lines; otherwise the answers as text and the
-/// errors on standard error.
-fn printer(json: bool, stream: bool, output: Output) -> EventSink {
+/// with `stream`, as JSON lines, exactly as the session file holds them;
+/// otherwise the answers as text and the errors on standard error, each
+/// error line screened whole by `redactor`, the session's.
+fn printer(json: bool, stream: bool, output: Output, redactor: Arc<Redactor>) -> EventSink {
     Box::new(move |event: Event| {
         // The screen is a view of the session file: a failed print stops no
         // record, and `exec` reports it once the session ends.
         let printed = if json {
             print_json(&event, stream)
         } else {
-            print_text(&event)
+            print_text(&event, &redactor)
         };
         if let Err(error) = printed {
             output.fail(error);
@@ -322,7 +386,11 @@ fn print_json(event: &Event, stream: bool) -> io::Result<()> {
     writeln!(io::stdout().lock(), "{line}")
 }
 
-fn print_text(event: &Event) -> io::Result<()> {
+fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
+    let error_line = |message: &str| {
+        let line = redactor.screen_line(&format!("oclank: {message}"));
+        io::stderr().lock().write_all(line.as_bytes())
+    };
     match &event.kind {
         EventKind::TextDelta { text, .. } => {
             let mut out = io::stdout().lock();
@@ -331,9 +399,9 @@ fn print_text(event: &Event) -> io::Result<()> {
         }
         EventKind::Record(appended) => match &appended.record.body {
             RecordBody::TurnFinished(_) => writeln!(io::stdout().lock()),
-            RecordBody::Error(error) => writeln!(io::stderr().lock(), "oclank: {}", error.message),
+            RecordBody::Error(error) => error_line(&error.message),
             RecordBody::RequestOutcome(outcome) => match &outcome.error {
-                Some(error) => writeln!(io::stderr().lock(), "oclank: {}", error.message),
+                Some(error) => error_line(&error.message),
                 None => Ok(()),
             },
             _ => Ok(()),

@@ -1,0 +1,127 @@
+//! The private key files: one per endpoint in the configuration's `keys`
+//! directory, a regular file readable by its owner alone where the platform
+//! says so with a mode. A file is opened once, by a call that neither
+//! follows a link nor waits on a FIFO, and every check is made on that open
+//! handle, so nothing can be swapped in between a check and the read.
+
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{self, Read};
+use std::path::Path;
+
+/// The largest key file read, in bytes: a key and a line ending.
+const MAX_FILE_BYTES: u64 = 8 * 1024;
+
+/// Why a key file cannot be read. No variant carries its contents.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FileError {
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("it is {0}, not a regular file")]
+    NotRegular(&'static str),
+    /// Only Unix says who may read a file with a mode.
+    #[cfg(unix)]
+    #[error("others can read or change it (mode {0:o}); make it yours alone with chmod 600")]
+    Shared(u32),
+    #[error("it is larger than {MAX_FILE_BYTES} bytes")]
+    TooLarge,
+}
+
+/// The bytes of the key file at `path`, or `None` when there is none.
+pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, FileError> {
+    let file = match open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(open_error(error)),
+    };
+    check(&file.metadata()?)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_FILE_BYTES) {
+        return Err(FileError::TooLarge);
+    }
+    Ok(Some(bytes))
+}
+
+fn check(metadata: &Metadata) -> Result<(), FileError> {
+    let kind = metadata.file_type();
+    if kind.is_symlink() {
+        return Err(FileError::NotRegular("a symbolic link"));
+    }
+    if kind.is_dir() {
+        return Err(FileError::NotRegular("a directory"));
+    }
+    if !kind.is_file() {
+        return Err(FileError::NotRegular("a special file"));
+    }
+    private(metadata)?;
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(FileError::TooLarge);
+    }
+    Ok(())
+}
+
+/// Opens `path` for reading without following a final link, and without
+/// waiting for a writer if it is a FIFO.
+#[cfg(unix)]
+fn open(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// Opens `path` for reading, a reparse point such as a link as itself
+/// rather than its target, and a directory as one, so that the handle check
+/// can refuse either. Windows has no FIFO a path can name.
+#[cfg(windows)]
+fn open(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // `FILE_FLAG_OPEN_REPARSE_POINT` and `FILE_FLAG_BACKUP_SEMANTICS` from
+    // the Windows API.
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
+        .open(path)
+}
+
+/// What a failed open means: a no-follow open that met a link fails with
+/// `ELOOP` on Unix.
+#[cfg(unix)]
+fn open_error(error: io::Error) -> FileError {
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        FileError::NotRegular("a symbolic link")
+    } else {
+        FileError::Io(error)
+    }
+}
+
+/// What a failed open means: Windows opens a link as itself, and the
+/// handle check refuses it.
+#[cfg(windows)]
+const fn open_error(error: io::Error) -> FileError {
+    FileError::Io(error)
+}
+
+#[cfg(unix)]
+fn private(metadata: &Metadata) -> Result<(), FileError> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(FileError::Shared(mode));
+    }
+    Ok(())
+}
+
+/// Windows keeps access in an ACL, not a mode, and the file inherits the
+/// configuration directory's, which is the user's own.
+#[cfg(windows)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the Unix check fails, and both share one signature"
+)]
+const fn private(_metadata: &Metadata) -> Result<(), FileError> {
+    Ok(())
+}

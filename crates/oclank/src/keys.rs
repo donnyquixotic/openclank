@@ -1,0 +1,289 @@
+//! Endpoint keys: read from the OS keychain, from a private file beside the
+//! configuration, or from an environment variable the configuration names.
+//! Every key is checked when it is read, so that the redactor can hold it
+//! and a header can carry it, and no message or `Debug` output ever
+//! contains it.
+
+#[cfg(test)]
+pub(crate) mod fake;
+mod file;
+mod keychain;
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use oclank_core::provider::EndpointId;
+use oclank_core::redact::{
+    MARKERS, MAX_KNOWN_VALUE_BYTES, MIN_KNOWN_VALUE_BYTES, RedactError, Redactor,
+};
+use oclank_providers::openai::Credential;
+
+use crate::config::KeySource;
+
+pub(crate) use keychain::{Keychain, KeychainError, os_keychain};
+
+/// The directory of private key files, in the configuration directory.
+const KEYS_DIR: &str = "keys";
+
+/// An endpoint's key, checked, and never shown.
+pub(crate) struct Key(String);
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Key([withheld])")
+    }
+}
+
+/// The whitespace a key's text may end with, as a line read from a file or
+/// a prompt does; nothing else is trimmed.
+const TRAILING: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// Whether `byte` may be part of a key: an ASCII letter or digit, or one of
+/// the punctuation that token, base64 and hex keys use.
+const fn is_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+}
+
+impl Key {
+    /// The key `raw` holds, without trailing whitespace or a line ending.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refused`] when what remains is empty, shorter or longer
+    /// than the redactor can hold, has a byte outside the key alphabet, or
+    /// is part of a redaction marker, which a replacement could recreate.
+    pub(crate) fn new(mut raw: String) -> Result<Self, Refused> {
+        let end = raw.trim_end_matches(TRAILING).len();
+        let candidate = &raw[..end];
+        let problem = if candidate.is_empty() {
+            KeyProblem::Empty
+        } else if candidate.len() < MIN_KNOWN_VALUE_BYTES {
+            KeyProblem::TooShort
+        } else if candidate.len() > MAX_KNOWN_VALUE_BYTES {
+            KeyProblem::TooLong
+        } else if !candidate.bytes().all(is_key_byte) {
+            KeyProblem::Alphabet
+        } else if MARKERS.iter().any(|marker| marker.contains(candidate)) {
+            KeyProblem::MarkerCollision
+        } else {
+            raw.truncate(end);
+            return Ok(Self(raw));
+        };
+        Err(Refused {
+            problem,
+            value: Rejected(raw),
+        })
+    }
+
+    /// Adds the key to `redactor`, which then withholds it wherever it
+    /// appears.
+    ///
+    /// # Errors
+    ///
+    /// None for a checked key; the redactor's bounds are the key's.
+    pub(crate) fn register(&self, redactor: &mut Redactor) -> Result<(), RedactError> {
+        redactor.add_known_spelling(&self.0)
+    }
+
+    /// The key as the adapter sends it, once it is registered.
+    pub(crate) fn into_credential(self) -> Credential {
+        Credential::new(self.0)
+    }
+}
+
+/// A value refused as a key, and why.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub(crate) problem: KeyProblem,
+    pub(crate) value: Rejected,
+}
+
+/// A value read where a key belongs and refused as one, kept only so that
+/// it can be withheld from what is shown afterwards, and never shown.
+pub(crate) struct Rejected(String);
+
+impl fmt::Debug for Rejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Rejected([withheld])")
+    }
+}
+
+impl Rejected {
+    /// Adds each spelling of the value to `redactor` exactly: as read,
+    /// without its trailing whitespace, and without whitespace at either
+    /// end. A spelling shorter or longer than the redactor can hold is left
+    /// out, since one so short would rewrite ordinary text; the others are
+    /// held all the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RedactError`] only if the redactor refuses a spelling
+    /// within its bounds.
+    pub(crate) fn withhold(&self, redactor: &mut Redactor) -> Result<(), RedactError> {
+        let raw = self.0.as_str();
+        let spellings = [
+            raw,
+            raw.trim_end_matches(TRAILING),
+            raw.trim_matches(TRAILING),
+        ];
+        for (index, spelling) in spellings.iter().enumerate() {
+            let eligible =
+                (MIN_KNOWN_VALUE_BYTES..=MAX_KNOWN_VALUE_BYTES).contains(&spelling.len());
+            if eligible && !spellings[..index].contains(spelling) {
+                redactor.add_known_spelling(spelling)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What is wrong with a key's text. No variant carries any of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum KeyProblem {
+    #[error("it is empty")]
+    Empty,
+    #[error("it is not text")]
+    NotText,
+    #[error("it is shorter than {MIN_KNOWN_VALUE_BYTES} bytes")]
+    TooShort,
+    #[error("it is longer than {MAX_KNOWN_VALUE_BYTES} bytes")]
+    TooLong,
+    #[error("it holds a character other than ASCII letters, digits and . _ ~ + / = -")]
+    Alphabet,
+    #[error("it is part of a redaction marker, so a redaction could recreate it")]
+    MarkerCollision,
+}
+
+/// Where a key is kept, for messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    Keychain,
+    File(PathBuf),
+    Variable(String),
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Keychain => f.write_str("the keychain"),
+            Self::File(path) => write!(f, "{}", path.display()),
+            Self::Variable(name) => write!(f, "${name}"),
+        }
+    }
+}
+
+/// Why a key cannot be read or saved. Every message names the endpoint and
+/// the place, never the key.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum KeyError {
+    #[error("endpoint `{}` has no key in {place}", endpoint.0)]
+    Missing { endpoint: EndpointId, place: Place },
+    #[error("endpoint `{}`: the key in {place} cannot be used: {problem}", endpoint.0)]
+    Unusable {
+        endpoint: EndpointId,
+        place: Place,
+        problem: KeyProblem,
+        /// `None` for a value that is not text.
+        value: Option<Rejected>,
+    },
+    #[error("endpoint `{}`: the keychain: {source}", endpoint.0)]
+    Keychain {
+        endpoint: EndpointId,
+        source: KeychainError,
+    },
+    #[error("endpoint `{}`: {}: {source}", endpoint.0, path.display())]
+    File {
+        endpoint: EndpointId,
+        path: PathBuf,
+        source: file::FileError,
+    },
+}
+
+/// The keychain, the private key files, and the environment.
+pub(crate) struct KeyStore<'a> {
+    keychain: &'a dyn Keychain,
+    /// The configuration directory, whose `keys` directory holds the files.
+    dir: PathBuf,
+    variable: &'a dyn Fn(&str) -> Option<OsString>,
+}
+
+impl<'a> KeyStore<'a> {
+    /// A store over `keychain`, with private files under `dir` and
+    /// variables looked up with `variable`.
+    pub(crate) fn new(
+        keychain: &'a dyn Keychain,
+        dir: &Path,
+        variable: &'a dyn Fn(&str) -> Option<OsString>,
+    ) -> Self {
+        Self {
+            keychain,
+            dir: dir.to_owned(),
+            variable,
+        }
+    }
+
+    /// The private file that holds `endpoint`'s key.
+    pub(crate) fn file(&self, endpoint: &EndpointId) -> PathBuf {
+        self.dir.join(KEYS_DIR).join(&endpoint.0)
+    }
+
+    /// Where `source` keeps `endpoint`'s key.
+    pub(crate) fn place(&self, endpoint: &EndpointId, source: &KeySource) -> Place {
+        match source {
+            KeySource::Keychain => Place::Keychain,
+            KeySource::File => Place::File(self.file(endpoint)),
+            KeySource::Env(name) => Place::Variable(name.clone()),
+        }
+    }
+
+    /// `endpoint`'s key, from where `source` says it is kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeyError`] when the key is missing, cannot be read, or
+    /// cannot be used.
+    pub(crate) fn read(&self, endpoint: &EndpointId, source: &KeySource) -> Result<Key, KeyError> {
+        let place = self.place(endpoint, source);
+        let unusable = |problem, value| KeyError::Unusable {
+            endpoint: endpoint.clone(),
+            place: place.clone(),
+            problem,
+            value,
+        };
+        let text = match source {
+            KeySource::Keychain => {
+                self.keychain
+                    .read(&endpoint.0)
+                    .map_err(|source| KeyError::Keychain {
+                        endpoint: endpoint.clone(),
+                        source,
+                    })?
+            }
+            KeySource::File => {
+                let path = self.file(endpoint);
+                file::read(&path)
+                    .map_err(|source| KeyError::File {
+                        endpoint: endpoint.clone(),
+                        path,
+                        source,
+                    })?
+                    .map(String::from_utf8)
+                    .transpose()
+                    .map_err(|_| unusable(KeyProblem::NotText, None))?
+            }
+            KeySource::Env(name) => (self.variable)(name)
+                .map(OsString::into_string)
+                .transpose()
+                .map_err(|_| unusable(KeyProblem::NotText, None))?,
+        };
+        let text = text.ok_or_else(|| KeyError::Missing {
+            endpoint: endpoint.clone(),
+            place: place.clone(),
+        })?;
+        Key::new(text).map_err(|refused| unusable(refused.problem, Some(refused.value)))
+    }
+}
+
+#[cfg(test)]
+mod tests;

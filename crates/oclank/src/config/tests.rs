@@ -53,8 +53,9 @@ fn config_dir(text: Option<&str>) -> PathBuf {
     dir
 }
 
-fn load_text(text: &str, model_variable: Option<&str>) -> Result<Option<Config>, ConfigError> {
-    load(&config_dir(Some(text)), model_variable)
+fn load_text(text: &str, chosen: Option<&str>) -> Result<Option<Config>, ConfigError> {
+    let chosen = chosen.map(|text| parse_model_ref(text).unwrap());
+    load(&config_dir(Some(text)), chosen)
 }
 
 fn problem(text: &str) -> Problem {
@@ -118,13 +119,9 @@ fn an_empty_file_has_no_model_yet() {
 }
 
 #[test]
-fn the_variable_overrides_the_model() {
+fn a_chosen_model_overrides_the_configured_one() {
     let config = load_text(FULL, Some("local/qwen3-coder")).unwrap().unwrap();
     assert_eq!(config.model, Some(model("local", "qwen3-coder")));
-    assert!(matches!(
-        load_text(FULL, Some("qwen3-coder")),
-        Err(ConfigError::ModelVariable(ModelRefError::Shape(text))) if text == "qwen3-coder"
-    ));
     assert!(matches!(
         load_text(FULL, Some("elsewhere/qwen3-coder")),
         Err(ConfigError::Invalid { problem: Problem::ModelEndpoint(name), .. }) if name == "elsewhere"
@@ -253,4 +250,17 @@ fn an_oversized_or_unreadable_file_is_refused() {
     let dir = config_dir(None);
     fs::create_dir(dir.join(FILE)).unwrap();
     assert!(matches!(load(&dir, None), Err(ConfigError::Read { .. })));
+}
+
+#[test]
+fn a_chosen_model_passes_over_a_stale_configured_one() {
+    let stale = "model = \"gone/m\"\n[endpoints.gw]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1\"\n";
+    assert!(matches!(
+        load_text(stale, None),
+        Err(ConfigError::Invalid { problem: Problem::ModelEndpoint(name), .. }) if name == "gone"
+    ));
+    let config = load_text(stale, Some("gw/m")).unwrap().unwrap();
+    assert_eq!(config.model, Some(model("gw", "m")));
+    let echo = load_text(stale, Some("echo/echo")).unwrap().unwrap();
+    assert_eq!(echo.model, Some(model("echo", "echo")));
 }

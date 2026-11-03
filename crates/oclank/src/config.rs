@@ -11,12 +11,17 @@ use std::path::{Path, PathBuf};
 
 use oclank_core::provider::{EndpointId, ModelId, ModelRef, Protocol};
 use oclank_core::redact::Redactor;
+use oclank_providers::Echo;
 use oclank_providers::catalog::{CatalogEntry, CatalogError, is_endpoint_id};
 use oclank_providers::openai::Dialect;
 use serde::Deserialize;
 
 /// The file's name in the configuration directory.
 pub(crate) const FILE: &str = "config.toml";
+
+/// The endpoint that is built in and cannot be configured: the offline
+/// echo, which needs no network and no key.
+pub(crate) const BUILT_IN: &str = Echo::ENDPOINT;
 
 /// The largest configuration read, in bytes.
 const MAX_BYTES: u64 = 256 * 1024;
@@ -86,9 +91,11 @@ pub(crate) enum Problem {
         "`{0}` is not an endpoint identifier: use lowercase letters, digits and hyphens, starting with a letter"
     )]
     EndpointId(String),
+    #[error("`{BUILT_IN}` is built in and cannot be configured")]
+    BuiltIn,
     #[error("`model`: {0}")]
     Model(ModelRefError),
-    #[error("`model` names endpoint `{0}`, which is not configured")]
+    #[error("the model names endpoint `{0}`, which is not configured")]
     ModelEndpoint(String),
     #[error("a model entry names endpoint `{0}`, which is not configured")]
     EntryEndpoint(String),
@@ -122,31 +129,32 @@ struct RawConfig {
     models: Vec<CatalogEntry>,
 }
 
-/// The value of `OCLANK_MODEL`, which overrides the configured model.
+/// The model `OCLANK_MODEL` names, which overrides the configured one.
 ///
 /// # Errors
 ///
 /// Returns [`ConfigError::ModelVariableNotText`] when it is set to
-/// something that is not text, rather than ignoring it.
-pub(crate) fn model_variable() -> Result<Option<String>, ConfigError> {
+/// something that is not text, rather than ignoring it, and
+/// [`ConfigError::ModelVariable`] when it is not `endpoint/model`.
+pub(crate) fn model_variable() -> Result<Option<ModelRef>, ConfigError> {
     match env::var("OCLANK_MODEL") {
-        Ok(value) => Ok(Some(value)),
+        Ok(text) => parse_model_ref(&text)
+            .map(Some)
+            .map_err(ConfigError::ModelVariable),
         Err(env::VarError::NotPresent) => Ok(None),
         Err(env::VarError::NotUnicode(_)) => Err(ConfigError::ModelVariableNotText),
     }
 }
 
-/// Reads the configuration in `dir`, with `model_variable`, the value of
-/// `OCLANK_MODEL`, in place of its model; `None` when there is no file yet.
+/// Reads the configuration in `dir`, with `chosen` in place of its model
+/// when a flag or the variable chose one; `None` when there is no file yet.
 ///
 /// # Errors
 ///
 /// Returns [`ConfigError`] when the file cannot be read, is too large, does
-/// not parse or is inconsistent, or when the variable names no model.
-pub(crate) fn load(
-    dir: &Path,
-    model_variable: Option<&str>,
-) -> Result<Option<Config>, ConfigError> {
+/// not parse or is inconsistent, or when the model, chosen or configured,
+/// is on an endpoint that is not configured.
+pub(crate) fn load(dir: &Path, chosen: Option<ModelRef>) -> Result<Option<Config>, ConfigError> {
     let path = dir.join(FILE);
     let Some(text) = read(&path)? else {
         return Ok(None);
@@ -157,10 +165,11 @@ pub(crate) fn load(
         path: path.clone(),
         problem,
     })?;
-    if let Some(text) = model_variable {
-        config.model = Some(parse_model_ref(text).map_err(ConfigError::ModelVariable)?);
+    if chosen.is_some() {
+        config.model = chosen;
     }
     if let Some(model) = &config.model
+        && model.endpoint.0 != BUILT_IN
         && !config.endpoints.contains_key(&model.endpoint)
     {
         let problem = Problem::ModelEndpoint(model.endpoint.0.clone());
@@ -212,6 +221,9 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
     for (name, endpoint) in raw.endpoints {
         if !is_endpoint_id(&name) {
             return Err(Problem::EndpointId(name));
+        }
+        if name == BUILT_IN {
+            return Err(Problem::BuiltIn);
         }
         if let Some(KeySource::Env(variable)) = &endpoint.key
             && !is_variable_name(variable)
