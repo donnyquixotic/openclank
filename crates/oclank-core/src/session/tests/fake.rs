@@ -238,11 +238,12 @@ impl crate::session::Pause for Waits {
 }
 
 /// Opens the models it holds, each on its own fake provider at `prices`,
-/// and refuses every other.
+/// and refuses every other, with `refusal` when it is set.
 #[derive(Default)]
 pub(super) struct FakeModels {
     pub(super) models: Vec<(String, Arc<FakeProvider>)>,
     pub(super) prices: Option<Prices>,
+    pub(super) refusal: Option<String>,
 }
 
 impl Models for FakeModels {
@@ -251,7 +252,11 @@ impl Models for FakeModels {
             .models
             .iter()
             .find(|(name, _)| *name == model.model.0)
-            .ok_or_else(|| format!("`{}` is not in the catalog", model.model.0))?;
+            .ok_or_else(|| {
+                self.refusal
+                    .clone()
+                    .unwrap_or_else(|| format!("`{}` is not in the catalog", model.model.0))
+            })?;
         Ok(Opened {
             provider: Arc::clone(provider) as Arc<dyn Provider>,
             prices: self.prices.unwrap_or(Prices {

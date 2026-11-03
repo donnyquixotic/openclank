@@ -131,9 +131,11 @@ impl Transcript {
                     self.error(&error.message);
                 }
             }
+            // An engine error names a command it refused, or a step that
+            // ends the turn; either way the reply is left whole.
             RecordBody::Error(error) => {
-                self.end_reply();
-                self.error(&error.message);
+                let rows = self.composed(vec![error_row(&error.message)]);
+                self.show(rows);
             }
             RecordBody::Bindings(bindings) if bindings.source == ConfigSource::Command => {
                 let model = &bindings.session_model;
@@ -228,9 +230,7 @@ impl Transcript {
     }
 
     fn error(&mut self, message: &str) {
-        let mut row = Row::default();
-        row.push(&format!("error: {message}"), Style::new().fg(Color::Red));
-        let rows = self.composed(vec![row]);
+        let rows = self.composed(vec![error_row(message)]);
         self.finish(rows);
     }
 
@@ -239,14 +239,20 @@ impl Transcript {
         self.finish(rows);
     }
 
-    /// Shows a note of `lines` made outside a turn's own course: at once
-    /// between turns, and after the running turn's rows while one runs, so
-    /// a reply is never split by it.
+    /// Shows a note of `lines` made outside a turn's own course, placed as
+    /// [`Self::show`] places it, so a reply is never split by it.
     pub(crate) fn notice(&mut self, lines: &[String]) {
         let rows = self.composed(lines.iter().map(|line| note_row(line)).collect());
+        self.show(rows);
+    }
+
+    /// Shows `rows` at once between turns, and after the running turn's
+    /// rows while one runs.
+    fn show(&mut self, rows: Vec<Row>) {
         if self.running {
             self.queued.push(rows);
         } else {
+            self.end_reply();
             self.finish(rows);
         }
     }
@@ -295,6 +301,12 @@ impl Transcript {
         let text = unit_text(rows);
         self.redactor.screen(&text) == text
     }
+}
+
+fn error_row(message: &str) -> Row {
+    let mut row = Row::default();
+    row.push(&format!("error: {message}"), Style::new().fg(Color::Red));
+    row
 }
 
 fn note_row(text: &str) -> Row {

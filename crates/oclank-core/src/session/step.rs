@@ -13,12 +13,11 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::calls::tool_uses;
-use super::{MAX_ERROR_BYTES, Session, SessionError, Totals, add_cost};
+use super::{Session, SessionError, Totals, add_cost, error_message};
 use crate::frontend::{Command, EventKind};
 use crate::provider::{
     Assembler, Cache, Capabilities, Completion, Limits, Message, ModelRequest, Outcome,
     ProviderError, Reasoning, Shown, StopReason as WireStop, StreamEvent, Tags, ToolChoice,
-    bounded, screened_cut,
 };
 use crate::record::{
     Accounting, Cost, EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, Purpose,
@@ -138,8 +137,7 @@ impl Settled {
                 RequestStatus::Error
             },
             error: (!cancelled).then(|| {
-                let message = error.to_string();
-                let message = screened_cut(redactor, &message, bounded(&message, MAX_ERROR_BYTES));
+                let message = error_message(redactor, &error.to_string());
                 ErrorInfo { class, message }
             }),
             usage: error.usage().settled(),

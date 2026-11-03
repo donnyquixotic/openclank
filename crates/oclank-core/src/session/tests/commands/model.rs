@@ -38,6 +38,7 @@ fn drive_switching(
     setup.models = Arc::new(FakeModels {
         models: vec![("vendor/other".to_owned(), Arc::clone(other))],
         prices: Some(other_prices()),
+        refusal: None,
     });
     drive_on(setup, provider, initial, react)
 }
@@ -278,4 +279,36 @@ fn an_oversized_switch_is_refused_and_every_turn_completes() {
     let ends: Vec<TurnEnd> = ran.turns().into_iter().map(|(_, end)| end).collect();
     assert_eq!(ends, [TurnEnd::Completed, TurnEnd::Completed]);
     assert!(ran.ends_with_shutdown());
+}
+
+#[test]
+fn a_known_value_across_the_refusals_cut_is_redacted_before_the_cut() {
+    let provider = Arc::new(FakeProvider::new(Vec::new()));
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.models = Arc::new(FakeModels {
+        refusal: Some(format!("{}{KNOWN} after", ".".repeat(4090))),
+        ..FakeModels::default()
+    });
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&shown);
+    let ran = drive_on(
+        setup,
+        provider,
+        vec![switch_to("fake", "vendor/missing"), Command::Quit],
+        Some(Box::new(move |event| {
+            seen.lock().unwrap().push(event.json_line().unwrap());
+            Vec::new()
+        })),
+    );
+    let (class, message) = &ran.errors()[0];
+    assert_eq!(class, "model");
+    assert!(message.starts_with(&".".repeat(4090)), "{message}");
+    assert!(!message.contains(&KNOWN[..6]), "{message}");
+    assert!(
+        shown
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|line| !line.contains(&KNOWN[..6]))
+    );
 }

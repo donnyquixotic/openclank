@@ -21,7 +21,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
-use crate::provider::{Limits, ModelRef, Prices, Provider, SystemBlock};
+use crate::provider::{Limits, ModelRef, Prices, Provider, SystemBlock, bounded, screened_cut};
 use crate::record::{
     Bindings, ContentHash, ContextSummary, Cost, Effort, InputSource, InputState, LedgerOverflow,
     MAX_INLINE_BYTES, Money, Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished,
@@ -35,6 +35,15 @@ pub use model::{Models, Opened};
 /// The longest error message a record holds, in bytes, before it is
 /// escaped; escaped and redacted, it stays far under the line bound.
 const MAX_ERROR_BYTES: usize = 4 * 1024;
+
+/// `message` as an error record holds it: redacted whole, cut to
+/// [`MAX_ERROR_BYTES`], and withheld when the cut leaves a credential's
+/// shape. Redacting first matters, since a cut through a known value leaves
+/// a part of it that no redaction recognizes.
+fn error_message(redactor: &Redactor, message: &str) -> String {
+    let redacted = redactor.redact(message);
+    screened_cut(redactor, &redacted, bounded(&redacted, MAX_ERROR_BYTES))
+}
 
 /// Receives every event the session emits, in order.
 pub type EventSink = Box<dyn FnMut(Event) + Send>;
