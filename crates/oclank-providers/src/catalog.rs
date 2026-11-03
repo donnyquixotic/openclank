@@ -202,8 +202,9 @@ impl Catalog {
 }
 
 /// Whether `id` can name an endpoint: up to [`MAX_ENDPOINT_ID_BYTES`]
-/// lowercase ASCII letters, digits and hyphens, starting with a letter, so
-/// that it is safe as a file name and a keychain entry on every platform.
+/// lowercase ASCII letters, digits and hyphens, starting with a letter, and
+/// none of the names Windows reserves for devices, so that it is safe as a
+/// file name and a keychain entry on every platform.
 #[must_use]
 pub fn is_endpoint_id(id: &str) -> bool {
     id.len() <= MAX_ENDPOINT_ID_BYTES
@@ -211,6 +212,17 @@ pub fn is_endpoint_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !is_device_name(id)
+}
+
+/// Whether Windows opens a device for a file named `id`, whatever its
+/// directory.
+const fn is_device_name(id: &str) -> bool {
+    match id.as_bytes() {
+        b"con" | b"prn" | b"aux" | b"nul" => true,
+        [b'c', b'o', b'm', digit] | [b'l', b'p', b't', digit] => digit.is_ascii_digit(),
+        _ => false,
+    }
 }
 
 fn negative(prices: &Prices) -> bool {

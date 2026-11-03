@@ -4,6 +4,8 @@
 //! against the working directory.
 
 use std::env;
+use std::ffi::OsString;
+use std::io;
 use std::path::PathBuf;
 
 /// Where the user's configuration lives: `OCLANK_CONFIG_DIR`, or the
@@ -19,8 +21,22 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 }
 
 fn overridden(variable: &str) -> Option<PathBuf> {
-    let dir = env::var_os(variable).filter(|dir| !dir.is_empty())?;
-    env::current_dir().ok().map(|cwd| cwd.join(dir))
+    resolve(env::var_os(variable)?, env::current_dir)
+}
+
+/// The directory an override names, made absolute against the working
+/// directory `cwd` gives. An override that is set always wins: when the
+/// working directory is gone, a relative one is kept as written, so that
+/// using it fails rather than a default being used in its place.
+fn resolve(dir: OsString, cwd: impl FnOnce() -> io::Result<PathBuf>) -> Option<PathBuf> {
+    if dir.is_empty() {
+        return None;
+    }
+    let dir = PathBuf::from(dir);
+    if dir.is_absolute() {
+        return Some(dir);
+    }
+    Some(cwd().map_or_else(|_| dir.clone(), |cwd| cwd.join(&dir)))
 }
 
 /// `~/.config` on macOS too, where the plan and most terminal tools keep
@@ -60,4 +76,38 @@ fn absolute(variable: &str) -> Option<PathBuf> {
     env::var_os(variable)
         .map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gone() -> io::Result<PathBuf> {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+
+    #[test]
+    fn an_override_is_made_absolute_against_the_working_directory() {
+        let cwd = env::temp_dir();
+        let resolved = resolve(OsString::from("data"), || Ok(cwd.clone()));
+        assert_eq!(resolved, Some(cwd.join("data")));
+    }
+
+    #[test]
+    fn an_override_wins_when_the_working_directory_is_gone() {
+        let absolute = env::temp_dir().join("data");
+        assert_eq!(
+            resolve(absolute.clone().into_os_string(), gone),
+            Some(absolute)
+        );
+        assert_eq!(
+            resolve(OsString::from("data"), gone),
+            Some(PathBuf::from("data"))
+        );
+    }
+
+    #[test]
+    fn an_empty_override_is_no_override() {
+        assert_eq!(resolve(OsString::new(), || Ok(env::temp_dir())), None);
+    }
 }

@@ -257,6 +257,13 @@ fn endpoint_identifiers_are_short_lowercase_names() {
         "../keys",
         "café",
         &"a".repeat(MAX_ENDPOINT_ID_BYTES + 1),
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        "com1",
+        "com0",
+        "lpt9",
     ] {
         assert!(!is_endpoint_id(id), "{id}");
     }
