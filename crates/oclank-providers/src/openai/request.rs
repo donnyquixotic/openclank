@@ -176,7 +176,7 @@ pub fn body(
         });
     }
     for message in &request.messages {
-        wire_messages(message, &mut messages, &mut budget)?;
+        wire_messages(message, &mut messages, &mut budget, redactor)?;
     }
     let effort = request.effort.map(effort_name);
     let tools = request.tools.iter().map(|tool| WireTool {
@@ -250,6 +250,7 @@ fn wire_messages<'a>(
     message: &'a Message,
     out: &mut Vec<WireMessage<'a>>,
     budget: &mut Budget,
+    redactor: &Redactor,
 ) -> Result<(), RequestError> {
     let mut texts = Vec::new();
     let mut calls = Vec::new();
@@ -267,7 +268,7 @@ fn wire_messages<'a>(
                 function: WireFunctionCall {
                     name,
                     // A map with string keys always serializes.
-                    arguments: budget.arguments(args)?,
+                    arguments: screened_arguments(budget.arguments(args)?, redactor)?,
                 },
             }),
             ContentBlock::ToolResult {
@@ -310,6 +311,16 @@ fn wire_messages<'a>(
         tool_call_id: None,
     });
     Ok(())
+}
+
+/// A call's arguments as they are embedded, checked in both forms first: the
+/// body escapes them once more, which can hide a known value from a check of
+/// the whole body.
+fn screened_arguments(arguments: String, redactor: &Redactor) -> Result<String, RequestError> {
+    if hides_credential(redactor, &arguments) {
+        return Err(refused(RefusedReason::CredentialInRequest));
+    }
+    Ok(arguments)
 }
 
 /// What the strings a body is built from may still allocate, so preparing a

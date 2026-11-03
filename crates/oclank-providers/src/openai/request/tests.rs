@@ -216,6 +216,19 @@ fn a_body_carrying_a_credential_in_either_form_is_refused() {
         vec![text("quote\"d-secret-value")],
     )]);
     assert_eq!(body(&escaped, Dialect::default(), 1000, &redactor), refused);
+    // Inside a call's arguments the value is escaped twice in the body.
+    let call = ContentBlock::ToolUse {
+        id: "c1".to_owned(),
+        name: "write".to_owned(),
+        disposition: Disposition::Executable,
+        args: serde_json::from_value(json!({"x": "quote\"d-secret-value"})).unwrap(),
+        display: None,
+    };
+    let in_arguments = request(vec![message(MessageRole::Assistant, vec![call])]);
+    assert_eq!(
+        body(&in_arguments, Dialect::default(), 1000, &redactor),
+        refused
+    );
     let clean = request(vec![message(MessageRole::User, vec![text("hello")])]);
     assert!(body(&clean, Dialect::default(), 1000, &redactor).is_ok());
 }

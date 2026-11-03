@@ -33,7 +33,6 @@ pub struct Framer {
     stream_bytes: usize,
     /// Bytes of the frame being read, every line counted.
     frame_bytes: usize,
-    /// The line being read.
     line: Vec<u8>,
     /// The frame's `data:` values, joined by newlines; `None` before one.
     data: Option<Vec<u8>>,
@@ -60,10 +59,20 @@ impl Framer {
     /// `OversizedFrame` when a frame would pass its cap, and `Protocol` when a
     /// frame's data is not UTF-8; the stream is then over.
     pub fn push(&mut self, chunk: &[u8], frames: &mut Vec<Frame>) -> Result<(), InvalidReason> {
-        self.stream_bytes = self.stream_bytes.saturating_add(chunk.len());
-        if self.stream_bytes > MAX_STREAM_BYTES {
-            return Err(InvalidReason::OversizedStream);
+        // The part of the read within the stream cap is framed like any
+        // other, so the frames before the cap do not depend on the reads.
+        let allowed = MAX_STREAM_BYTES - self.stream_bytes;
+        let (within, beyond) = chunk.split_at(chunk.len().min(allowed));
+        self.stream_bytes += within.len();
+        self.frame(within, frames)?;
+        if beyond.is_empty() {
+            Ok(())
+        } else {
+            Err(InvalidReason::OversizedStream)
         }
+    }
+
+    fn frame(&mut self, chunk: &[u8], frames: &mut Vec<Frame>) -> Result<(), InvalidReason> {
         let mut rest = chunk;
         if self.after_cr && !rest.is_empty() {
             self.after_cr = false;

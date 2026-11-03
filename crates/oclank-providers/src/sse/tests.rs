@@ -167,3 +167,35 @@ fn frames_before_an_error_are_delivered_however_the_reads_fall() {
         )
     );
 }
+
+#[test]
+fn the_frames_before_the_stream_cap_are_delivered_however_the_reads_fall() {
+    let tail: &[u8] = b"data: [DONE]\n\n\n";
+    let fill = b": pad\n\n".repeat(MAX_CHUNK_BYTES / 7);
+    let room = MAX_STREAM_BYTES - (tail.len() - 1);
+    let deliver = |split: bool| {
+        let mut framer = Framer::new();
+        let mut out = Vec::new();
+        let mut sent = 0;
+        while sent + fill.len() <= room {
+            framer.push(&fill, &mut out).unwrap();
+            sent += fill.len();
+        }
+        let pad = b"\n".repeat(room - sent);
+        framer.push(&pad, &mut out).unwrap();
+        let result = if split {
+            framer
+                .push(&tail[..tail.len() - 1], &mut out)
+                .and_then(|()| framer.push(&tail[tail.len() - 1..], &mut out))
+        } else {
+            framer.push(tail, &mut out)
+        };
+        (out, result)
+    };
+    let together = deliver(false);
+    assert_eq!(together, deliver(true));
+    assert_eq!(
+        together,
+        (vec![Frame::Done], Err(InvalidReason::OversizedStream))
+    );
+}
