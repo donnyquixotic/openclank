@@ -20,6 +20,7 @@ oclank-providers = { workspace = true }
 thiserror = { workspace = true }
 # The runtime the engine task runs on, and Ctrl-C.
 tokio = { workspace = true, features = ["rt", "signal"] }
+tokio-util = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }

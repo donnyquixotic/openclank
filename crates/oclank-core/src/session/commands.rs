@@ -3,6 +3,10 @@
 //! and delivered by the next turn, which starts as soon as the running one
 //! ends, so a backlog drains turn by turn, oldest first.
 
+use std::future::poll_fn;
+use std::pin::pin;
+use std::task::Poll;
+
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio_util::sync::CancellationToken;
@@ -24,10 +28,12 @@ pub enum Ending {
 }
 
 impl Session {
-    /// Runs the session on `commands` until a quit, or until the channel
-    /// closes as `ending` says, then writes `shutdown`, and returns how the
-    /// last turn ended, if one ran. Input still queued after a quit stays
-    /// queued, for resume to deliver.
+    /// Runs the session on `commands` until a quit, sent on the channel or
+    /// signalled through `quit`, or until the channel closes as `ending`
+    /// says, then writes `shutdown`, and returns how the last turn ended, if
+    /// one ran. `quit` stays usable after the channel closes, so a headless
+    /// run can still be stopped once its input has ended. Input still queued
+    /// after a quit stays queued, for resume to deliver.
     ///
     /// # Errors
     ///
@@ -37,20 +43,24 @@ impl Session {
         mut self,
         commands: Receiver<Command>,
         ending: Ending,
+        quit: CancellationToken,
     ) -> Result<Option<TurnEnd>, SessionError> {
         self.inbox = Some(commands);
         self.ending = ending;
         let mut last = None;
         loop {
             while !self.quitting && !self.fold()?.queued_inputs.is_empty() {
-                last = Some(self.run_turn(&CancellationToken::new()).await?.reason);
+                last = Some(self.run_turn(&quit.child_token()).await?.reason);
+                self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
             }
             if self.quitting || self.inbox.is_none() {
                 break;
             }
-            let command = self.next_command().await;
-            self.handle(command, None)?;
+            match self.next_command(&quit).await {
+                Some(command) => self.handle(command, None)?,
+                None => self.quitting = true,
+            }
             self.drain_inbox(None)?;
         }
         let reason = if self.quitting {
@@ -62,13 +72,22 @@ impl Session {
         Ok(last)
     }
 
-    /// The next command, or `None` once the front-end dropped its sender.
-    async fn next_command(&mut self) -> Option<Command> {
-        let command = self.inbox.as_mut()?.recv().await;
+    /// The next command, `Some(None)` once the front-end dropped its
+    /// sender, or `None` when `quit` fires first.
+    async fn next_command(&mut self, quit: &CancellationToken) -> Option<Option<Command>> {
+        let inbox = self.inbox.as_mut()?;
+        let mut quitting = pin!(quit.cancelled());
+        let command = poll_fn(|cx| {
+            if quitting.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            inbox.poll_recv(cx).map(Some)
+        })
+        .await?;
         if command.is_none() {
             self.inbox = None;
         }
-        command
+        Some(command)
     }
 
     /// Handles every command already waiting; `turn` is the running turn's

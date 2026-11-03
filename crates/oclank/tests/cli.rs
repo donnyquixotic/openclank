@@ -55,6 +55,10 @@ fn data_dir(name: &str) -> PathBuf {
 
 /// Runs `oclank exec` with `args`, `stdin` piped in, sessions under `data`.
 fn exec(data: &Path, args: &[&str], stdin: &str) -> Output {
+    exec_bytes(data, args, stdin.as_bytes())
+}
+
+fn exec_bytes(data: &Path, args: &[&str], stdin: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_oclank"))
         .arg("exec")
         .args(args)
@@ -64,12 +68,7 @@ fn exec(data: &Path, args: &[&str], stdin: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(stdin.as_bytes())
-        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
     child.wait_with_output().unwrap()
 }
 
@@ -202,4 +201,19 @@ fn exec_without_a_prompt_fails_with_a_message() {
         stderr.trim_end(),
         "oclank: no prompt: give one, or pipe it on standard input"
     );
+}
+
+#[test]
+fn exec_reports_a_line_of_standard_input_it_cannot_read() {
+    let data = data_dir("exec-unreadable");
+    let output = exec_bytes(&data, &["--json"], b"one\n\xff\ntwo\n");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("oclank: reading standard input: "),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.contains(r#""text":"one""#));
+    assert!(!stdout.contains(r#""text":"two""#));
 }

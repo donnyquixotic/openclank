@@ -28,7 +28,7 @@ pub type Op = Seq;
 pub struct SessionId(pub Uuid);
 
 impl SessionId {
-    /// A new id, which sorts after every id made before it.
+    /// A new id, which sorts after every id this process made before it.
     #[must_use]
     pub fn generate() -> Self {
         Self(Uuid::now_v7())

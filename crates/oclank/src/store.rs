@@ -10,6 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oclank_core::record::{Effects, LockAttempt, StoreFile};
 
+/// Who holds a lock whose note cannot be read.
+const UNREADABLE_OWNER: &str = "another process, whose note cannot be read while it holds the lock";
+
 /// The real file system.
 #[derive(Debug)]
 pub(crate) struct FileSystem;
@@ -96,9 +99,9 @@ impl Effects for FileSystem {
                 Ok(LockAttempt::Held(Box::new(file)))
             }
             Err(TryLockError::WouldBlock) => Ok(LockAttempt::Busy {
-                // The holder's note is informational; an unreadable one
-                // still means the lock is held.
-                owner: fs::read_to_string(path).unwrap_or_default(),
+                // The holder's note is informational, and Windows locks the
+                // file against reading too; the lock is held either way.
+                owner: fs::read_to_string(path).unwrap_or_else(|_| UNREADABLE_OWNER.to_owned()),
             }),
             Err(TryLockError::Error(error)) => Err(error),
         }
@@ -110,15 +113,18 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-/// The standard library cannot open a directory on Windows, and NTFS
-/// journals directory entries, so there is nothing to sync.
+/// A directory opens on Windows only with backup semantics, and its entries
+/// are flushed like a file's contents.
 #[cfg(windows)]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the same signature as the Unix version"
-)]
-const fn sync_dir(_: &Path) -> io::Result<()> {
-    Ok(())
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // `FILE_FLAG_BACKUP_SEMANTICS` from the Windows API.
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(dir)?
+        .sync_all()
 }
 
 /// `time` as RFC 3339 UTC with milliseconds; a time before 1970 reads as

@@ -82,7 +82,11 @@ fn a_held_lock_reports_its_owner_and_frees_when_dropped() {
     let LockAttempt::Busy { owner } = effects.try_lock(&path, "pid 2").unwrap() else {
         panic!("a held lock was taken again");
     };
-    assert_eq!(owner, "pid 1 since then");
+    if cfg!(windows) {
+        assert_eq!(owner, UNREADABLE_OWNER);
+    } else {
+        assert_eq!(owner, "pid 1 since then");
+    }
     drop(guard);
     assert!(matches!(
         effects.try_lock(&path, "pid 2").unwrap(),

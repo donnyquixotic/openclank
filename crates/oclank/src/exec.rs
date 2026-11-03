@@ -23,6 +23,7 @@ use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, Registry, Session, SessionError, Setup};
 use oclank_providers::Echo;
 use tokio::sync::mpsc::{self, Sender};
+use tokio_util::sync::CancellationToken;
 
 use crate::store::{self, FileSystem};
 
@@ -56,6 +57,8 @@ enum ExecError {
     WorkingDir(io::Error),
     #[error("starting the runtime: {0}")]
     Runtime(io::Error),
+    #[error("reading standard input: {0}")]
+    Stdin(io::Error),
     #[error(transparent)]
     Write(#[from] WriteError),
     #[error(transparent)]
@@ -84,10 +87,41 @@ fn run(args: &Args) -> Result<u8, ExecError> {
         .enable_all()
         .build()
         .map_err(ExecError::Runtime)?;
+    let (sender, commands) = mpsc::channel(64);
+    if let Some(prompt) = &args.prompt {
+        // A fresh channel has room, and its receiver lives until the session
+        // ends.
+        let _ = sender.try_send(submission(prompt.clone(), InputSource::ExecArg));
+    }
+    // The input ends when the last sender goes: with the reader's last line,
+    // or now when nothing is piped.
+    let reader = if piped {
+        Some(thread::spawn(move || read_lines(&sender)))
+    } else {
+        drop(sender);
+        None
+    };
+    let quit = CancellationToken::new();
     let interrupted = Arc::new(AtomicBool::new(false));
-    let last = runtime.block_on(drive(session, args.prompt.clone(), piped, &interrupted))?;
+    let last = runtime.block_on(async {
+        let (signal, flag) = (quit.clone(), Arc::clone(&interrupted));
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                flag.store(true, Ordering::SeqCst);
+                signal.cancel();
+            }
+        });
+        session.run(commands, Ending::Exec, quit).await
+    })?;
     if interrupted.load(Ordering::SeqCst) {
+        // The reader may still wait on input nobody will send.
         return Ok(CANCELLED);
+    }
+    if let Some(reader) = reader {
+        reader
+            .join()
+            .map_err(|_| ExecError::Stdin(io::Error::other("the reader stopped")))?
+            .map_err(ExecError::Stdin)?;
     }
     match last {
         Some(TurnEnd::Completed) => Ok(0),
@@ -98,51 +132,20 @@ fn run(args: &Args) -> Result<u8, ExecError> {
     }
 }
 
-/// Feeds the session its input and runs it: the prompt, then each line of
-/// standard input when it is piped, and a quit on Ctrl-C.
-async fn drive(
-    session: Session,
-    prompt: Option<String>,
-    piped: bool,
-    interrupted: &Arc<AtomicBool>,
-) -> Result<Option<TurnEnd>, SessionError> {
-    let (sender, commands) = mpsc::channel(64);
-    if let Some(prompt) = prompt {
-        // The receiver is alive until `run` below returns.
-        let _ = sender.send(submission(prompt, InputSource::ExecArg)).await;
-    }
-    // A weak sender, so that the end of the input still closes the channel.
-    let quit = sender.downgrade();
-    let flag = Arc::clone(interrupted);
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            flag.store(true, Ordering::SeqCst);
-            if let Some(sender) = quit.upgrade() {
-                let _ = sender.send(Command::Quit).await;
-            }
-        }
-    });
-    if piped {
-        thread::spawn(move || read_lines(&sender));
-    }
-    session.run(commands, Ending::Exec).await
-}
-
 /// Sends each non-empty line of standard input until it ends or the session
-/// stops listening.
-fn read_lines(sender: &Sender<Command>) {
+/// stops listening; a line that cannot be read ends the input with its error.
+fn read_lines(sender: &Sender<Command>) -> io::Result<()> {
     for line in io::stdin().lock().lines() {
-        let Ok(line) = line else {
-            return;
-        };
+        let line = line?;
         if !line.trim().is_empty()
             && sender
                 .blocking_send(submission(line, InputSource::Stdin))
                 .is_err()
         {
-            return;
+            break;
         }
     }
+    Ok(())
 }
 
 const fn submission(text: String, source: InputSource) -> Command {
