@@ -14,7 +14,7 @@ use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened};
 use oclank_providers::Echo;
 use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
-use oclank_providers::openai::{Endpoint, EndpointError, OpenAiCompatible};
+use oclank_providers::openai::{EndpointError, OpenAiCompatible};
 
 use crate::config::{Config, EndpointConfig};
 use crate::keys::{Key, KeyError, KeyStore};
@@ -109,21 +109,11 @@ pub(crate) fn connect_with(
         .get(&model.endpoint)
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.0.clone()))?;
     let key = match key(endpoint) {
-        Err(KeyError::Unusable {
-            value: Some(value),
-            endpoint,
-            place,
-            problem,
-        }) => {
-            value.withhold(redactor)?;
-            return Err(ConnectError::Key(KeyError::Unusable {
-                endpoint,
-                place,
-                problem,
-                value: Some(value),
-            }));
+        Ok(key) => key,
+        Err(error) => {
+            error.withhold_value(redactor)?;
+            return Err(error.into());
         }
-        read => read?,
     };
     if let Some(key) = &key {
         key.register(redactor)?;
@@ -193,13 +183,7 @@ impl Switchable {
             .ok_or_else(|| ConnectError::NotInCatalog(screen(&model.to_string())))?;
         let prices =
             prices(entry).ok_or_else(|| ConnectError::Unpriced(screen(&model.to_string())))?;
-        let described = Endpoint {
-            id: model.endpoint.clone(),
-            base_url: endpoint.base_url.clone(),
-            credential: key.map(Key::into_credential),
-            allow_local: endpoint.allow_local,
-            dialect: endpoint.dialect,
-        };
+        let described = endpoint.endpoint(model.endpoint.clone(), key.map(Key::into_credential));
         let provider =
             OpenAiCompatible::new(described, entry.capabilities(), Arc::clone(&self.redactor))
                 .map_err(|error| ConnectError::Endpoint(screened(error, &self.redactor)))?;

@@ -14,7 +14,7 @@ use oclank_core::provider::{EndpointId, ModelRef, NotModelRef, Protocol};
 use oclank_core::redact::Redactor;
 use oclank_providers::Echo;
 use oclank_providers::catalog::{CatalogEntry, CatalogError, is_endpoint_id};
-use oclank_providers::openai::Dialect;
+use oclank_providers::openai::{Credential, Dialect, Endpoint};
 use serde::Deserialize;
 
 /// The file's name in the configuration directory.
@@ -49,6 +49,20 @@ pub(crate) struct EndpointConfig {
     pub(crate) allow_local: bool,
     #[serde(default)]
     pub(crate) dialect: Dialect,
+}
+
+impl EndpointConfig {
+    /// The adapter's description of this endpoint, named `id`, sending
+    /// `credential`.
+    pub(crate) fn endpoint(&self, id: EndpointId, credential: Option<Credential>) -> Endpoint {
+        Endpoint {
+            id,
+            base_url: self.base_url.clone(),
+            credential,
+            allow_local: self.allow_local,
+            dialect: self.dialect,
+        }
+    }
 }
 
 /// Where an endpoint's key is kept: `"keychain"`, `"file"`, or

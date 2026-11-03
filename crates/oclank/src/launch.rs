@@ -55,6 +55,23 @@ pub(crate) enum LaunchError {
     Session(#[from] SessionError),
 }
 
+impl LaunchError {
+    /// Whether the failure is that a value read could not be withheld, which
+    /// nothing may quote.
+    pub(crate) const fn unscreenable(&self) -> bool {
+        matches!(self, Self::Connect(ConnectError::Redact(_)))
+    }
+}
+
+/// The runtime a session's engine runs on: one worker thread, with timers
+/// and I/O.
+pub(crate) fn runtime() -> io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+}
+
 /// The connection to the model `flag` names, or else `OCLANK_MODEL`, or
 /// else the configuration. The built-in echo is chosen without reading the
 /// configuration at all.

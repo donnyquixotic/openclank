@@ -215,6 +215,23 @@ pub(crate) enum KeyError {
     },
 }
 
+impl KeyError {
+    /// Joins `redactor` with the value this error refused as a key, if it
+    /// holds one, so whatever shows the error later is screened by it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Rejected::withhold`].
+    pub(crate) fn withhold_value(&self, redactor: &mut Redactor) -> Result<(), RedactError> {
+        match self {
+            Self::Unusable {
+                value: Some(value), ..
+            } => value.withhold(redactor),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Where a saved key went, and how to take it back.
 #[derive(Debug)]
 pub(crate) struct Saved {
