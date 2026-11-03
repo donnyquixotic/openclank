@@ -1,0 +1,266 @@
+//! `oclank exec`: one session without the interface. The prompt is the
+//! argument or the first line of standard input, and every later line of
+//! standard input is queued input. With `--json` every record is printed as
+//! the session file holds it, `--stream` adding the transient events;
+//! otherwise the answers stream as text. The exit code says how the last
+//! turn ended.
+
+use std::env;
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use oclank_core::frontend::{Command, Event, EventKind, Submission};
+use oclank_core::provider::{Limits, SystemBlock};
+use oclank_core::record::{
+    Binding, Bindings, Budgets, ConfigSource, InputSource, Layout, NewSession, PermissionMode,
+    Policy, RecordBody, SandboxKind, SandboxState, SessionId, TurnEnd, WriteError, Writer,
+};
+use oclank_core::redact::Redactor;
+use oclank_core::session::{Ending, EventSink, Registry, Session, SessionError, Setup};
+use oclank_providers::Echo;
+use tokio::sync::mpsc::{self, Sender};
+
+use crate::store::{self, FileSystem};
+
+/// The exit codes of headless mode.
+const ERROR: u8 = 1;
+const BUDGET: u8 = 4;
+const CANCELLED: u8 = 130;
+
+/// Runs a prompt without the interface and prints what happens.
+#[derive(Debug, clap::Args)]
+pub(crate) struct Args {
+    /// The prompt; the first line of standard input when absent.
+    prompt: Option<String>,
+    /// Print every record as a JSON line, exactly as the session file holds
+    /// it.
+    #[arg(long)]
+    json: bool,
+    /// With --json, also print text, reasoning and spending as they stream.
+    #[arg(long, requires = "json")]
+    stream: bool,
+}
+
+/// Why `exec` could not run its session.
+#[derive(Debug, thiserror::Error)]
+enum ExecError {
+    #[error("no data directory: set OCLANK_DATA_DIR")]
+    NoDataDir,
+    #[error("no prompt: give one, or pipe it on standard input")]
+    NoPrompt,
+    #[error("the working directory: {0}")]
+    WorkingDir(io::Error),
+    #[error("starting the runtime: {0}")]
+    Runtime(io::Error),
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
+/// Runs `exec` and returns its exit code.
+pub(crate) fn main(args: &Args) -> ExitCode {
+    match run(args) {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            // Best effort: stderr may be closed, and the code says it anyway.
+            let _ = writeln!(io::stderr().lock(), "oclank: {error}");
+            ExitCode::from(ERROR)
+        }
+    }
+}
+
+fn run(args: &Args) -> Result<u8, ExecError> {
+    let piped = !io::stdin().is_terminal();
+    if args.prompt.is_none() && !piped {
+        return Err(ExecError::NoPrompt);
+    }
+    let session = start(printer(args.json, args.stream))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(ExecError::Runtime)?;
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let last = runtime.block_on(drive(session, args.prompt.clone(), piped, &interrupted))?;
+    if interrupted.load(Ordering::SeqCst) {
+        return Ok(CANCELLED);
+    }
+    match last {
+        Some(TurnEnd::Completed) => Ok(0),
+        Some(TurnEnd::Budget) => Ok(BUDGET),
+        Some(TurnEnd::Cancelled) => Ok(CANCELLED),
+        Some(TurnEnd::Error | TurnEnd::MaxSteps | TurnEnd::Interrupted) => Ok(ERROR),
+        None => Err(ExecError::NoPrompt),
+    }
+}
+
+/// Feeds the session its input and runs it: the prompt, then each line of
+/// standard input when it is piped, and a quit on Ctrl-C.
+async fn drive(
+    session: Session,
+    prompt: Option<String>,
+    piped: bool,
+    interrupted: &Arc<AtomicBool>,
+) -> Result<Option<TurnEnd>, SessionError> {
+    let (sender, commands) = mpsc::channel(64);
+    if let Some(prompt) = prompt {
+        // The receiver is alive until `run` below returns.
+        let _ = sender.send(submission(prompt, InputSource::ExecArg)).await;
+    }
+    // A weak sender, so that the end of the input still closes the channel.
+    let quit = sender.downgrade();
+    let flag = Arc::clone(interrupted);
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            flag.store(true, Ordering::SeqCst);
+            if let Some(sender) = quit.upgrade() {
+                let _ = sender.send(Command::Quit).await;
+            }
+        }
+    });
+    if piped {
+        thread::spawn(move || read_lines(&sender));
+    }
+    session.run(commands, Ending::Exec).await
+}
+
+/// Sends each non-empty line of standard input until it ends or the session
+/// stops listening.
+fn read_lines(sender: &Sender<Command>) {
+    for line in io::stdin().lock().lines() {
+        let Ok(line) = line else {
+            return;
+        };
+        if !line.trim().is_empty()
+            && sender
+                .blocking_send(submission(line, InputSource::Stdin))
+                .is_err()
+        {
+            return;
+        }
+    }
+}
+
+const fn submission(text: String, source: InputSource) -> Command {
+    Command::Submit(Submission {
+        text,
+        attachments: Vec::new(),
+        images: Vec::new(),
+        source,
+    })
+}
+
+/// A new session in the data directory, on the echo endpoint until the
+/// first real adapter arrives.
+fn start(events: EventSink) -> Result<Session, ExecError> {
+    let data = store::data_dir().ok_or(ExecError::NoDataDir)?;
+    let worktree = env::current_dir()
+        .map_err(ExecError::WorkingDir)?
+        .to_string_lossy()
+        .into_owned();
+    let id = SessionId::generate();
+    let layout = Layout::new(data.join("sessions").join(id.to_string()));
+    let new = NewSession {
+        id,
+        repository: worktree.clone(),
+        worktree,
+        branch: None,
+        parent: None,
+    };
+    let writer = Writer::create(Arc::new(FileSystem), Arc::new(Redactor::new()), layout, new)?;
+    Ok(Session::start(writer, setup(), events)?)
+}
+
+fn setup() -> Setup {
+    let echo = Binding {
+        endpoint: Echo::ENDPOINT.to_owned(),
+        model: Echo::MODEL.to_owned(),
+        effort: None,
+    };
+    Setup {
+        policy: Policy {
+            mode: PermissionMode::Ask,
+            rules: Vec::new(),
+            deny_rules: Vec::new(),
+            protected_paths: Vec::new(),
+            sandbox: SandboxState {
+                available: false,
+                kind: SandboxKind::None,
+                reason: Some("this build does not probe the sandbox".to_owned()),
+            },
+            no_sandbox_flag: false,
+            source: ConfigSource::Initial,
+            from_answer: None,
+            declined: None,
+        },
+        bindings: Bindings {
+            planner: echo.clone(),
+            implementer: echo.clone(),
+            reviewer: echo.clone(),
+            session_model: echo,
+            budgets: Budgets {
+                session_usd: None,
+                task_usd: None,
+            },
+            style: "default".to_owned(),
+            source: ConfigSource::Initial,
+        },
+        provider: Arc::new(Echo::new()),
+        prices: Echo::prices(),
+        system: Vec::<SystemBlock>::new(),
+        limits: Limits {
+            max_output_tokens: 4096,
+            idle_timeout: Duration::from_secs(120),
+            total_timeout: Duration::from_secs(600),
+        },
+        max_steps: 32,
+        tools: Registry::default(),
+    }
+}
+
+/// Prints what the session emits: every record, and the transient events
+/// with `stream`, as JSON lines; otherwise the answers as text and the
+/// errors on standard error.
+fn printer(json: bool, stream: bool) -> EventSink {
+    Box::new(move |event: Event| {
+        // The screen is a view of the session file: a closed pipe loses the
+        // view, never a record, so a failed print stops nothing.
+        let _ = if json {
+            print_json(&event, stream)
+        } else {
+            print_text(&event)
+        };
+    })
+}
+
+fn print_json(event: &Event, stream: bool) -> io::Result<()> {
+    if !event.is_record() && !stream {
+        return Ok(());
+    }
+    let line = event.json_line().map_err(io::Error::other)?;
+    writeln!(io::stdout().lock(), "{line}")
+}
+
+fn print_text(event: &Event) -> io::Result<()> {
+    match &event.kind {
+        EventKind::TextDelta { text, .. } => {
+            let mut out = io::stdout().lock();
+            out.write_all(text.as_bytes())?;
+            out.flush()
+        }
+        EventKind::Record(appended) => match &appended.record.body {
+            RecordBody::TurnFinished(_) => writeln!(io::stdout().lock()),
+            RecordBody::Error(error) => writeln!(io::stderr().lock(), "oclank: {}", error.message),
+            RecordBody::RequestOutcome(outcome) => match &outcome.error {
+                Some(error) => writeln!(io::stderr().lock(), "oclank: {}", error.message),
+                None => Ok(()),
+            },
+            _ => Ok(()),
+        },
+        EventKind::ReasoningDelta { .. } | EventKind::Meter(_) => Ok(()),
+    }
+}

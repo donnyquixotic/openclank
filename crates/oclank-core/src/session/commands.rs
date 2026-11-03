@@ -9,32 +9,57 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Session, SessionError};
 use crate::frontend::{Command, Submission};
-use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason};
+use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
+
+/// What a closed command channel means to a running session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The front-end went away: the running turn is cancelled and the
+    /// session ends with `shutdown {quit}`.
+    Interactive,
+    /// Headless: every input after the first is queued, the input ending
+    /// cancels nothing, every queued input is still delivered, and the
+    /// session ends with `shutdown {exec_done}`; only a quit cancels.
+    Exec,
+}
 
 impl Session {
-    /// Runs the session on `commands` until the front-end quits or drops its
-    /// sender, then writes `shutdown`. Input still queued stays queued, for
-    /// resume to deliver.
+    /// Runs the session on `commands` until a quit, or until the channel
+    /// closes as `ending` says, then writes `shutdown`, and returns how the
+    /// last turn ended, if one ran. Input still queued after a quit stays
+    /// queued, for resume to deliver.
     ///
     /// # Errors
     ///
     /// Returns the first error that stops the session, as
     /// [`Session::run_turn`] does; nothing is written after it.
-    pub async fn run(mut self, commands: Receiver<Command>) -> Result<(), SessionError> {
+    pub async fn run(
+        mut self,
+        commands: Receiver<Command>,
+        ending: Ending,
+    ) -> Result<Option<TurnEnd>, SessionError> {
         self.inbox = Some(commands);
-        while !self.quitting {
+        self.ending = ending;
+        let mut last = None;
+        loop {
+            while !self.quitting && !self.fold()?.queued_inputs.is_empty() {
+                last = Some(self.run_turn(&CancellationToken::new()).await?.reason);
+                self.drain_inbox(None)?;
+            }
+            if self.quitting || self.inbox.is_none() {
+                break;
+            }
             let command = self.next_command().await;
             self.handle(command, None)?;
             self.drain_inbox(None)?;
-            while !self.quitting && !self.fold()?.queued_inputs.is_empty() {
-                self.run_turn(&CancellationToken::new()).await?;
-                self.drain_inbox(None)?;
-            }
         }
-        self.append(RecordBody::Shutdown(Shutdown {
-            reason: ShutdownReason::Quit,
-        }))?;
-        Ok(())
+        let reason = if self.quitting {
+            ShutdownReason::Quit
+        } else {
+            ShutdownReason::ExecDone
+        };
+        self.append(RecordBody::Shutdown(Shutdown { reason }))?;
+        Ok(last)
     }
 
     /// The next command, or `None` once the front-end dropped its sender.
@@ -66,9 +91,10 @@ impl Session {
         Ok(())
     }
 
-    /// Acts on one command, `None` meaning the front-end dropped its sender,
-    /// which is a quit nobody can confirm. While a turn runs, input is
-    /// queued, and a cancel or a quit ends the turn through its token.
+    /// Acts on one command, `None` meaning the channel closed, which is a
+    /// quit or the end of the input as the session's [`Ending`] says. While
+    /// a turn runs, input is queued, and a cancel or a quit ends the turn
+    /// through its token.
     pub(super) fn handle(
         &mut self,
         command: Option<Command>,
@@ -76,9 +102,11 @@ impl Session {
     ) -> Result<(), SessionError> {
         match command {
             Some(Command::Submit(submission)) => {
-                let state = match turn {
-                    Some(_) => InputState::Queued,
-                    None => InputState::Immediate,
+                let headless_later = self.ending == Ending::Exec && self.received_input;
+                let state = if turn.is_some() || headless_later {
+                    InputState::Queued
+                } else {
+                    InputState::Immediate
                 };
                 self.accept(submission, state)
             }
@@ -88,6 +116,7 @@ impl Session {
                 }
                 Ok(())
             }
+            None if self.ending == Ending::Exec => Ok(()),
             Some(Command::Quit) | None => {
                 self.quitting = true;
                 if let Some(turn) = turn {
@@ -112,7 +141,10 @@ impl Session {
             );
         }
         match self.record_input(submission.text, submission.source, state) {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                self.received_input = true;
+                Ok(())
+            }
             Err(error @ SessionError::InputTooLarge { .. }) => {
                 self.refuse("input", &error.to_string())
             }
