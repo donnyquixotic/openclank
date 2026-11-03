@@ -7,6 +7,7 @@
 
 mod fixture;
 
+use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::time::Duration;
@@ -226,35 +227,68 @@ fn a_status_is_reported_with_its_wait_and_an_excerpt() {
     assert!(body_excerpt.contains("slow down"));
 }
 
-/// The excerpt of a 401 whose body is `body`.
-fn excerpt_of(body: String) -> String {
+/// The excerpt of a 401 whose body is sent as `pieces`, read with an idle
+/// limit of `idle`.
+fn excerpt_of(pieces: Vec<Piece>, idle: Duration) -> String {
     let fixture = Fixture::serve(Reply {
         status: 401,
         headers: Vec::new(),
-        body: vec![Piece::Bytes(body.into_bytes())],
+        body: pieces,
     });
-    let items = run(
-        &adapter(&fixture),
-        request("Hi.", Duration::from_secs(5)),
-        None,
-    );
+    let items = run(&adapter(&fixture), request("Hi.", idle), None);
     let [Err(ProviderError::Status { body_excerpt, .. })] = &items[..] else {
         panic!("expected one status failure, got {items:?}");
     };
     body_excerpt.clone()
 }
 
+fn whole(body: String) -> String {
+    excerpt_of(
+        vec![Piece::Bytes(body.into_bytes())],
+        Duration::from_secs(5),
+    )
+}
+
+/// `text` with every character spelled as a JSON `\u` escape.
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        write!(out, "\\u{:04x}", u32::from(c)).unwrap();
+    }
+    out
+}
+
+const NOT_READ_WHOLE: &str = "[excerpt withheld: the body was not read whole]";
+
 #[test]
-fn a_known_value_across_the_excerpts_cut_withholds_the_excerpt() {
-    // The key starts six bytes before the 4 KiB cut, so the cut alone would
-    // keep a part of it that nothing recognizes.
-    let echoed = format!("{}{KEY} is not a valid key", ".".repeat(4090));
-    assert_eq!(excerpt_of(echoed), WITHHELD);
-    let long = format!("{} then more", ".".repeat(5000));
-    let cut = excerpt_of(long);
-    assert_eq!(cut, ".".repeat(4096));
+fn an_excerpt_is_cut_only_from_a_body_read_whole_and_checked() {
+    // The key starts six bytes before the 4 KiB cut, as it is and escaped,
+    // so the cut alone would keep a part of it that nothing recognizes.
+    let pad = ".".repeat(4090);
+    assert_eq!(whole(format!("{pad}{KEY} is not a valid key")), WITHHELD);
+    assert_eq!(
+        whole(format!("{pad}{} is not valid", escaped(KEY))),
+        WITHHELD
+    );
+    assert_eq!(
+        whole(format!("{} then more", ".".repeat(5000))),
+        ".".repeat(4096)
+    );
     let short = format!("bad key {}", "!".repeat(10));
-    assert_eq!(excerpt_of(short.clone()), short);
+    assert_eq!(whole(short.clone()), short);
+    assert_eq!(whole(".".repeat(64 * 1024 + 1)), NOT_READ_WHOLE);
+}
+
+#[test]
+fn a_body_that_stops_inside_a_key_gives_no_excerpt() {
+    let stalled = vec![
+        Piece::Bytes(format!("invalid key {}", &KEY[..7]).into_bytes()),
+        Piece::Hold,
+    ];
+    assert_eq!(
+        excerpt_of(stalled, Duration::from_millis(300)),
+        NOT_READ_WHOLE
+    );
 }
 
 #[test]
