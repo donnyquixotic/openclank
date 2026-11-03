@@ -1,6 +1,9 @@
 //! The `oclank` command.
 
+mod config;
+mod doctor;
 mod exec;
+mod paths;
 mod store;
 
 use std::io::{self, Write};
@@ -21,11 +24,14 @@ struct Cli {
 #[derive(Debug, Subcommand)]
 enum Commands {
     Exec(exec::Args),
+    /// Checks the configuration and what a session needs.
+    Doctor,
 }
 
 fn main() -> ExitCode {
     match Cli::parse().command {
         Some(Commands::Exec(args)) => exec::main(&args),
+        Some(Commands::Doctor) => doctor::main(),
         None => {
             // There is no interactive session yet, and a silent exit would
             // read as success; the message is best effort because stderr may

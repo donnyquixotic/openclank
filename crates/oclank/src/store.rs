@@ -1,7 +1,6 @@
 //! The operating system behind the session store: the real file system, the
 //! clock, and where sessions live on each platform.
 
-use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
@@ -169,43 +168,6 @@ const fn civil_from_days(days: u64) -> (u64, u64, u64) {
     };
     let year = year_of_era + era * 400 + (month <= 2) as u64;
     (year, month, day)
-}
-
-/// Where sessions and the rest of the user's data live: `OCLANK_DATA_DIR`,
-/// made absolute against the working directory, or the platform's data
-/// directory; `None` when neither can be found.
-pub(crate) fn data_dir() -> Option<PathBuf> {
-    if let Some(dir) = env::var_os("OCLANK_DATA_DIR").filter(|dir| !dir.is_empty()) {
-        return env::current_dir().ok().map(|cwd| cwd.join(dir));
-    }
-    platform_data_dir().map(|dir| dir.join("oclank"))
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn platform_data_dir() -> Option<PathBuf> {
-    let xdg = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute());
-    xdg.or_else(|| home().map(|home| home.join(".local").join("share")))
-}
-
-#[cfg(target_os = "macos")]
-fn platform_data_dir() -> Option<PathBuf> {
-    home().map(|home| home.join("Library").join("Application Support"))
-}
-
-#[cfg(windows)]
-fn platform_data_dir() -> Option<PathBuf> {
-    env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
-}
-
-#[cfg(unix)]
-fn home() -> Option<PathBuf> {
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|dir| dir.is_absolute())
 }
 
 #[cfg(test)]

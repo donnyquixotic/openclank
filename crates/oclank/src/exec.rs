@@ -27,7 +27,8 @@ use oclank_providers::Echo;
 use tokio::sync::mpsc::{self, Sender};
 use tokio_util::sync::CancellationToken;
 
-use crate::store::{self, FileSystem};
+use crate::paths;
+use crate::store::FileSystem;
 
 /// The exit codes of headless mode.
 const ERROR: u8 = 1;
@@ -192,7 +193,7 @@ const fn submission(text: String, source: InputSource) -> Command {
 /// A new session in the data directory, on the echo endpoint until the
 /// first real adapter arrives.
 fn start(events: EventSink) -> Result<Session, ExecError> {
-    let data = store::data_dir().ok_or(ExecError::NoDataDir)?;
+    let data = paths::data_dir().ok_or(ExecError::NoDataDir)?;
     let worktree = env::current_dir()
         .map_err(ExecError::WorkingDir)?
         .to_string_lossy()

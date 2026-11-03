@@ -7,8 +7,9 @@ OpenClank, a terminal coding harness
 Usage: oclank [COMMAND]
 
 Commands:
-  exec  Runs a prompt without the interface and prints what happens
-  help  Print this message or the help of the given subcommand(s)
+  exec    Runs a prompt without the interface and prints what happens
+  doctor  Checks the configuration and what a session needs
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
   -h, --help     Print help

@@ -74,6 +74,49 @@ pub struct Endpoint {
     pub dialect: Dialect,
 }
 
+/// Where an endpoint's requests go.
+struct Target {
+    url: Url,
+    host: String,
+    port: u16,
+    https: bool,
+}
+
+impl Endpoint {
+    /// Checks that the adapter can send to the endpoint, as
+    /// [`OpenAiCompatible::new`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`OpenAiCompatible::new`].
+    pub fn check(&self) -> Result<(), EndpointError> {
+        self.target().map(drop)
+    }
+
+    fn target(&self) -> Result<Target, EndpointError> {
+        let joined = format!("{}/chat/completions", self.base_url.trim_end_matches('/'));
+        let url = Url::parse(&joined).map_err(|error| EndpointError::Url(error.to_string()))?;
+        let https = match url.scheme() {
+            "https" => true,
+            "http" if self.allow_local => false,
+            other => return Err(EndpointError::Scheme(other.to_owned())),
+        };
+        let host = url
+            .host_str()
+            .ok_or_else(|| EndpointError::Url("it has no host".to_owned()))?
+            .to_owned();
+        let port = url
+            .port_or_known_default()
+            .ok_or_else(|| EndpointError::Url("it has no port".to_owned()))?;
+        Ok(Target {
+            url,
+            host,
+            port,
+            https,
+        })
+    }
+}
+
 /// Why an endpoint cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EndpointError {
@@ -113,23 +156,12 @@ impl OpenAiCompatible {
         capabilities: Capabilities,
         redactor: Arc<Redactor>,
     ) -> Result<Self, EndpointError> {
-        let joined = format!(
-            "{}/chat/completions",
-            endpoint.base_url.trim_end_matches('/')
-        );
-        let url = Url::parse(&joined).map_err(|error| EndpointError::Url(error.to_string()))?;
-        let https = match url.scheme() {
-            "https" => true,
-            "http" if endpoint.allow_local => false,
-            other => return Err(EndpointError::Scheme(other.to_owned())),
-        };
-        let host = url
-            .host_str()
-            .ok_or_else(|| EndpointError::Url("it has no host".to_owned()))?
-            .to_owned();
-        let port = url
-            .port_or_known_default()
-            .ok_or_else(|| EndpointError::Url("it has no port".to_owned()))?;
+        let Target {
+            url,
+            host,
+            port,
+            https,
+        } = endpoint.target()?;
         Ok(Self {
             id: endpoint.id,
             url,

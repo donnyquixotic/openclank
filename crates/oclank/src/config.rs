@@ -1,0 +1,253 @@
+//! The user's configuration, `config.toml` in the configuration directory:
+//! the session's model, the endpoints setup made, and model entries that
+//! extend the catalog. No key is ever in it; an endpoint says where its key
+//! is kept. `OCLANK_MODEL` overrides the model.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use oclank_core::provider::{EndpointId, ModelId, ModelRef, Protocol};
+use oclank_core::redact::Redactor;
+use oclank_providers::catalog::{CatalogEntry, CatalogError, is_endpoint_id};
+use oclank_providers::openai::Dialect;
+use serde::Deserialize;
+
+/// The file's name in the configuration directory.
+pub(crate) const FILE: &str = "config.toml";
+
+/// The largest configuration read, in bytes.
+const MAX_BYTES: u64 = 256 * 1024;
+
+/// The configuration as the file states it, checked.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Config {
+    /// `None` until setup picks one.
+    pub(crate) model: Option<ModelRef>,
+    pub(crate) endpoints: BTreeMap<EndpointId, EndpointConfig>,
+    /// Entries that replace or extend the catalog's.
+    pub(crate) models: Vec<CatalogEntry>,
+}
+
+/// An endpoint as the configuration describes it.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EndpointConfig {
+    pub(crate) protocol: Protocol,
+    pub(crate) base_url: String,
+    /// `None` for a server that takes no key.
+    pub(crate) key: Option<KeySource>,
+    #[serde(default)]
+    pub(crate) allow_local: bool,
+    #[serde(default)]
+    pub(crate) dialect: Dialect,
+}
+
+/// Where an endpoint's key is kept: `"keychain"`, `"file"`, or
+/// `{ env = "NAME" }`.
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum KeySource {
+    /// The OS keychain's entry for the endpoint.
+    Keychain,
+    /// The endpoint's private file beside the configuration.
+    File,
+    /// The environment variable it names.
+    Env(String),
+}
+
+/// Why the configuration cannot be used. Every message names the file or the
+/// variable, never a key.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ConfigError {
+    #[error("reading {}: {source}", path.display())]
+    Read { path: PathBuf, source: io::Error },
+    #[error("{} is larger than {MAX_BYTES} bytes", path.display())]
+    TooLarge { path: PathBuf },
+    #[error("{}, line {line}: {message}", path.display())]
+    Parse {
+        path: PathBuf,
+        line: usize,
+        message: String,
+    },
+    #[error("{}: {problem}", path.display())]
+    Invalid { path: PathBuf, problem: Problem },
+    #[error("OCLANK_MODEL: {0}")]
+    ModelVariable(ModelRefError),
+}
+
+/// What is wrong with a configuration that parses.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Problem {
+    #[error(
+        "`{0}` is not an endpoint identifier: use lowercase letters, digits and hyphens, starting with a letter"
+    )]
+    EndpointId(String),
+    #[error("`model`: {0}")]
+    Model(ModelRefError),
+    #[error("`model` names endpoint `{0}`, which is not configured")]
+    ModelEndpoint(String),
+    #[error("a model entry names endpoint `{0}`, which is not configured")]
+    EntryEndpoint(String),
+    #[error("`{}` on `{}` has two model entries", .0.model.0, .0.endpoint.0)]
+    DuplicateEntry(ModelRef),
+    #[error(transparent)]
+    Entry(CatalogError),
+    #[error("endpoint `{0}` takes its key from an empty or malformed variable name")]
+    KeyVariable(String),
+}
+
+/// Why `endpoint/model` text names no model.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum ModelRefError {
+    #[error("`{0}` is not `endpoint/model`")]
+    Shape(String),
+    #[error(
+        "`{0}` is not an endpoint identifier: use lowercase letters, digits and hyphens, starting with a letter"
+    )]
+    EndpointId(String),
+}
+
+/// The file as it is spelled.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    model: Option<String>,
+    #[serde(default)]
+    endpoints: BTreeMap<String, EndpointConfig>,
+    #[serde(default)]
+    models: Vec<CatalogEntry>,
+}
+
+/// Reads the configuration in `dir`, with `model_variable`, the value of
+/// `OCLANK_MODEL`, in place of its model; `None` when there is no file yet.
+///
+/// # Errors
+///
+/// Returns [`ConfigError`] when the file cannot be read, is too large, does
+/// not parse or is inconsistent, or when the variable names no model.
+pub(crate) fn load(
+    dir: &Path,
+    model_variable: Option<&str>,
+) -> Result<Option<Config>, ConfigError> {
+    let path = dir.join(FILE);
+    let Some(text) = read(&path)? else {
+        return Ok(None);
+    };
+    let raw: RawConfig =
+        toml::from_str(&text).map_err(|error| parse_error(&path, &text, &error))?;
+    let mut config = check(raw).map_err(|problem| ConfigError::Invalid {
+        path: path.clone(),
+        problem,
+    })?;
+    if let Some(text) = model_variable {
+        config.model = Some(parse_model_ref(text).map_err(ConfigError::ModelVariable)?);
+    }
+    if let Some(model) = &config.model
+        && !config.endpoints.contains_key(&model.endpoint)
+    {
+        let problem = Problem::ModelEndpoint(model.endpoint.0.clone());
+        return Err(ConfigError::Invalid { path, problem });
+    }
+    Ok(Some(config))
+}
+
+/// The file's text, or `None` when it does not exist.
+fn read(path: &Path) -> Result<Option<String>, ConfigError> {
+    let failed = |source| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(failed(error)),
+    };
+    let mut text = String::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(failed)?;
+    if !u64::try_from(text.len()).is_ok_and(|len| len <= MAX_BYTES) {
+        return Err(ConfigError::TooLarge {
+            path: path.to_owned(),
+        });
+    }
+    Ok(Some(text))
+}
+
+/// The parse failure without the parser's quotation of the file, and with
+/// its message screened, because a key pasted where a key source belongs
+/// would otherwise be printed back.
+fn parse_error(path: &Path, text: &str, error: &toml::de::Error) -> ConfigError {
+    let line = error.span().map_or(1, |span| {
+        text.get(..span.start)
+            .map_or(1, |before| before.matches('\n').count() + 1)
+    });
+    ConfigError::Parse {
+        path: path.to_owned(),
+        line,
+        message: Redactor::new().redact(error.message()).into_owned(),
+    }
+}
+
+fn check(raw: RawConfig) -> Result<Config, Problem> {
+    let mut endpoints = BTreeMap::new();
+    for (name, endpoint) in raw.endpoints {
+        if !is_endpoint_id(&name) {
+            return Err(Problem::EndpointId(name));
+        }
+        if let Some(KeySource::Env(variable)) = &endpoint.key
+            && !is_variable_name(variable)
+        {
+            return Err(Problem::KeyVariable(name));
+        }
+        endpoints.insert(EndpointId(name), endpoint);
+    }
+    let mut seen = BTreeSet::new();
+    for entry in &raw.models {
+        if !endpoints.contains_key(&entry.model.endpoint) {
+            return Err(Problem::EntryEndpoint(entry.model.endpoint.0.clone()));
+        }
+        if !seen.insert(&entry.model) {
+            return Err(Problem::DuplicateEntry(entry.model.clone()));
+        }
+        entry.check().map_err(Problem::Entry)?;
+    }
+    let model = raw
+        .model
+        .as_deref()
+        .map(parse_model_ref)
+        .transpose()
+        .map_err(Problem::Model)?;
+    Ok(Config {
+        model,
+        endpoints,
+        models: raw.models,
+    })
+}
+
+/// Whether `name` can name an environment variable on every platform.
+fn is_variable_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['=', '\0'])
+}
+
+/// The model `text` names as `endpoint/model`; the model part may itself
+/// hold slashes, as gateway model names do.
+pub(crate) fn parse_model_ref(text: &str) -> Result<ModelRef, ModelRefError> {
+    let shape = || ModelRefError::Shape(text.to_owned());
+    let (endpoint, model) = text.split_once('/').ok_or_else(shape)?;
+    if model.is_empty() {
+        return Err(shape());
+    }
+    if !is_endpoint_id(endpoint) {
+        return Err(ModelRefError::EndpointId(endpoint.to_owned()));
+    }
+    Ok(ModelRef {
+        endpoint: EndpointId(endpoint.to_owned()),
+        model: ModelId(model.to_owned()),
+    })
+}
+
+#[cfg(test)]
+mod tests;

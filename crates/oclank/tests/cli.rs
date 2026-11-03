@@ -242,3 +242,56 @@ fn exec_reports_output_it_could_not_write_after_recording_the_session() {
     let last: Value = serde_json::from_str(session_lines(&data).last().unwrap()).unwrap();
     assert_eq!(last["reason"], "exec_done");
 }
+
+/// Runs `oclank doctor` with its configuration in `config` and its data in
+/// `data`, the model variable unset.
+fn doctor(config: &Path, data: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .arg("doctor")
+        .env("OCLANK_CONFIG_DIR", config)
+        .env("OCLANK_DATA_DIR", data)
+        .env_remove("OCLANK_MODEL")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn doctor_reports_each_check_and_fails_on_any_failure() {
+    let config = data_dir("doctor-config");
+    let data = data_dir("doctor-data");
+    let missing = doctor(&config, &data);
+    assert!(!missing.status.success());
+    let stdout = String::from_utf8(missing.stdout).unwrap();
+    assert!(
+        stdout.starts_with("fail  configuration        none at "),
+        "{stdout}"
+    );
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "model = \"openrouter/anthropic/claude-sonnet-5.5\"\n\n[endpoints.openrouter]\nprotocol = \"openai_compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nkey = \"keychain\"\n",
+    )
+    .unwrap();
+    let configured = doctor(&config, &data);
+    let stdout = String::from_utf8(configured.stdout).unwrap();
+    assert!(configured.status.success(), "{stdout}");
+    let subjects: Vec<_> = stdout
+        .lines()
+        .map(|line| {
+            line.split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    assert_eq!(
+        subjects,
+        [
+            "ok configuration",
+            "ok model",
+            "ok endpoint",
+            "ok data",
+            "note sandbox"
+        ]
+    );
+}
