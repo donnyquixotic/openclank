@@ -18,6 +18,8 @@ pub(crate) enum FileError {
     Io(#[from] io::Error),
     #[error("it is {0}, not a regular file")]
     NotRegular(&'static str),
+    /// Only Unix says who may read a file with a mode.
+    #[cfg(unix)]
     #[error("others can read or change it (mode {0:o}); make it yours alone with chmod 600")]
     Shared(u32),
     #[error("it is larger than {MAX_FILE_BYTES} bytes")]
