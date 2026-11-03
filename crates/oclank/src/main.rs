@@ -93,9 +93,23 @@ const fn bare(streams: Streams, configured: bool) -> Bare {
 /// this directory, as other coding assistants open one after their first
 /// sign-in.
 fn first_run() -> ExitCode {
-    let code = setup::main(setup::Then::OpenSession);
-    if code == ExitCode::SUCCESS && bare(Streams::now(), configured()) == Bare::Session {
-        interactive::main()
+    set_up_then_open(
+        || setup::main(setup::Then::OpenSession),
+        || bare(Streams::now(), configured()),
+        interactive::main,
+    )
+}
+
+/// Runs `setup`, then `session` when setup succeeded and `route`, asked
+/// after it, says a session can open; otherwise setup's exit code stands.
+fn set_up_then_open(
+    setup: impl FnOnce() -> ExitCode,
+    route: impl FnOnce() -> Bare,
+    session: impl FnOnce() -> ExitCode,
+) -> ExitCode {
+    let code = setup();
+    if code == ExitCode::SUCCESS && route() == Bare::Session {
+        session()
     } else {
         code
     }
@@ -108,7 +122,10 @@ fn configured() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bare, Streams, bare};
+    use std::cell::Cell;
+    use std::process::ExitCode;
+
+    use super::{Bare, Streams, bare, set_up_then_open};
 
     const fn streams(input: bool, output: bool) -> Streams {
         Streams { input, output }
@@ -123,5 +140,40 @@ mod tests {
         assert_eq!(bare(streams(true, false), true), Bare::NeedsTerminal);
         assert_eq!(bare(streams(false, true), true), Bare::NeedsTerminal);
         assert_eq!(bare(streams(false, true), false), Bare::NeedsTerminal);
+    }
+
+    #[test]
+    fn the_session_opens_after_a_setup_that_saved_and_only_then() {
+        let opened = &Cell::new(0);
+        let open = |code: ExitCode| {
+            move || {
+                opened.set(opened.get() + 1);
+                code
+            }
+        };
+        // Saved, at a terminal: the session opens and its code is the exit.
+        assert_eq!(
+            set_up_then_open(
+                || ExitCode::SUCCESS,
+                || Bare::Session,
+                open(ExitCode::FAILURE)
+            ),
+            ExitCode::FAILURE
+        );
+        assert_eq!(opened.get(), 1);
+        // A failed setup, a configuration still missing, or output that is
+        // not a terminal: setup's code stands and nothing opens.
+        let cases = [
+            (ExitCode::FAILURE, Bare::Session),
+            (ExitCode::SUCCESS, Bare::Setup),
+            (ExitCode::SUCCESS, Bare::NeedsTerminal),
+        ];
+        for (code, route) in cases {
+            assert_eq!(
+                set_up_then_open(|| code, || route, open(ExitCode::from(7))),
+                code
+            );
+        }
+        assert_eq!(opened.get(), 1);
     }
 }
