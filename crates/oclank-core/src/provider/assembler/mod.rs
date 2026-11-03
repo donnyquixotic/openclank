@@ -14,8 +14,8 @@ use super::{ContentBlock, InvalidReason, ProviderError};
 use crate::redact::{Redactor, StreamRedactor};
 use calls::Calls;
 pub use calls::{MAX_ARGS_BYTES, MAX_CALLS};
-pub use screen::hides_credential;
 pub(crate) use screen::screened_cut;
+pub use screen::{hides_credential, presentation_withheld};
 
 /// The most text and reasoning one completion may hold, in bytes as they
 /// arrived.
