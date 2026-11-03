@@ -11,10 +11,12 @@ mod request;
 pub use decode::Decoder;
 pub use provider::{Credential, Endpoint, EndpointError, OpenAiCompatible};
 pub use request::{MAX_REQUEST_BYTES, RequestError, body};
+use serde::Deserialize;
 
 /// How an endpoint's chat-completions dialect differs from the reference;
 /// setup presets fill it from data, and the code reads only these flags.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Dialect {
     /// With `None`, an effort the request asks for is not sent.
     pub reasoning_param: ReasoningParam,
@@ -29,7 +31,8 @@ pub struct Dialect {
 }
 
 /// How a request asks for reasoning effort.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReasoningParam {
     /// `reasoning_effort: "low" | "medium" | "high"`.
     ReasoningEffort,
@@ -41,7 +44,8 @@ pub enum ReasoningParam {
 }
 
 /// Which delta field carries reasoning text.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ReasoningField {
     /// `delta.reasoning`.
     Reasoning,

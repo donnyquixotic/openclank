@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use futures_core::Stream;
+use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::Protocol;
@@ -61,7 +62,8 @@ pub struct Capabilities {
 }
 
 /// How a model is told how hard to reason.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Reasoning {
     None,
     /// An effort level.
