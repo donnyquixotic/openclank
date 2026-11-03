@@ -44,6 +44,8 @@ rust_decimal = { version = "1.43.0", default-features = false, features = ["std"
 # The durable record is JSON lines.
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# The catalog's data and the configuration files.
+toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
 # Typed errors in library crates.
 thiserror = "2.0.21"
 # Session identifiers, time-ordered so directory names sort by creation.
