@@ -285,7 +285,12 @@ fn a_session_switches_on_its_endpoint_with_its_key_and_to_endpoints_without_one(
 fn the_models_a_switch_can_name_start_on_the_sessions_endpoint() {
     let keychain = FakeKeychain::with("openrouter", KEY);
     let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
-    let names = connection.models.names();
+    let names: Vec<String> = connection
+        .models
+        .names()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     assert_eq!(names[0], "openrouter/anthropic/claude-sonnet-5.5");
     assert!(names.contains(&"openrouter/anthropic/claude-haiku-5.5".to_owned()));
     // An endpoint's address is checked when a switch opens it, so one that
@@ -306,5 +311,5 @@ fn a_session_on_the_echo_can_switch_only_to_the_echo() {
         connection.models.opened(&model("openrouter", "anthropic/claude-haiku-5.5")),
         Err(ConnectError::NotConfigured(name)) if name == "openrouter"
     ));
-    assert_eq!(connection.models.names(), Vec::<String>::new());
+    assert_eq!(connection.models.names(), Vec::<ModelRef>::new());
 }

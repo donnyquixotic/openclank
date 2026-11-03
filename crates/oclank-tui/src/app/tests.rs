@@ -224,8 +224,8 @@ fn model_switches_the_session_model_through_the_engine() {
 fn model_alone_lists_the_models_and_sends_nothing() {
     let mut alone = app();
     let mut app = app().with_models(vec![
-        "openrouter/vendor/model".to_owned(),
-        "local/qwen".to_owned(),
+        "openrouter/vendor/model".parse().unwrap(),
+        "local/qwen".parse().unwrap(),
     ]);
     assert_eq!(submit(&mut app, "/model"), None);
     assert_eq!(
@@ -257,7 +257,7 @@ fn model_alone_lists_the_models_and_sends_nothing() {
 
 #[test]
 fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
-    let mut app = app().with_models(vec!["local/qwen".to_owned()]);
+    let mut app = app().with_models(vec!["local/qwen".parse().unwrap()]);
     app.apply(&turn_started());
     app.apply(&delta(1, "Still **going**"));
     assert_eq!(submit(&mut app, "/model"), None);
@@ -286,7 +286,8 @@ fn a_listed_model_holding_a_known_value_is_screened() {
     let value = "abcdefgh-1234";
     let mut redactor = Redactor::new();
     assert_eq!(redactor.add_known_value(value), Ok(()));
-    let mut app = App::new(Arc::new(redactor)).with_models(vec![format!("local/{value}")]);
+    let mut app =
+        App::new(Arc::new(redactor)).with_models(vec![format!("local/{value}").parse().unwrap()]);
     assert_eq!(submit(&mut app, "/model"), None);
     let shown = finished(&mut app).join("\n");
     assert!(!shown.contains(value), "{shown}");
