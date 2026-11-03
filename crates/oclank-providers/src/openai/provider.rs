@@ -202,6 +202,10 @@ impl Provider for OpenAiCompatible {
             .iter()
             .map(|block| block.text.len() as u64)
             .sum();
+        for tool in &request.tools {
+            let schema = serde_json::to_string(&tool.parameters).map_or(0, |json| json.len());
+            bytes += (tool.name.len() + tool.description.len() + schema) as u64;
+        }
         let mut images = 0;
         for block in request.messages.iter().flat_map(|message| &message.content) {
             bytes += match block {
@@ -286,17 +290,16 @@ async fn race<F: Future>(
     let mut future = pin!(future);
     let mut cancelled = pin!(cancel.cancelled());
     let mut limit = pin!(sleep_until(deadline.min(Instant::now() + idle)));
+    // The limit is checked before the operation, so one that is ready at
+    // once cannot carry a response past its deadline.
     poll_fn(|cx| {
         if cancelled.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Raced::Cancelled);
         }
-        if let Poll::Ready(output) = future.as_mut().poll(cx) {
-            return Poll::Ready(Raced::Done(output));
-        }
         if limit.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Raced::TimedOut);
         }
-        Poll::Pending
+        future.as_mut().poll(cx).map(Raced::Done)
     })
     .await
 }
@@ -432,7 +435,10 @@ impl Exchange<'_> {
                     let room = MAX_EXCERPT_BYTES - excerpt.len();
                     excerpt.extend_from_slice(&bytes[..bytes.len().min(room)]);
                 }
-                _ => break,
+                Raced::Cancelled => return cancelled(UsageSeen::default()),
+                // The status stands; the excerpt is what arrived before the
+                // body ended, broke off or went silent.
+                Raced::Done(Ok(None) | Err(_)) | Raced::TimedOut => break,
             }
         }
         ProviderError::Status {
@@ -480,16 +486,20 @@ impl Exchange<'_> {
     }
 
     /// Frames and decodes one piece of at most a chunk, queuing every event
-    /// before any failure.
+    /// before any failure. Nothing after `[DONE]` is a failure, so the
+    /// outcome does not depend on where the reads fall.
     fn decode(&mut self, reading: &mut Reading, piece: &[u8]) -> Result<(), InvalidReason> {
+        if reading.decoder.is_done() {
+            return Ok(());
+        }
         let mut completed = Vec::new();
         let framed = reading.framer.push(piece, &mut completed);
         for frame in completed {
-            if reading.decoder.is_done() {
-                break;
-            }
             let events = reading.decoder.frame(frame)?;
             self.pending.extend(events.into_iter().map(Ok));
+            if reading.decoder.is_done() {
+                return Ok(());
+            }
         }
         framed
     }
@@ -516,3 +526,6 @@ fn invalid(reason: InvalidReason, decoder: &Decoder) -> ProviderError {
         usage: decoder.usage_seen(),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -23,11 +23,12 @@ use oclank_providers::openai::{Credential, Dialect, Endpoint, EndpointError, Ope
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-const KEY: &str = "sk-fixture-0123456789abcdef";
+/// A key the redactor knows as a value; it matches no credential pattern.
+const KEY: &str = "fixture-key-0123456789";
 
 const OK_STREAM: &str = concat!(
-    "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n\n",
-    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" there\"},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Héllo\"}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" thére\"},\"finish_reason\":\"stop\"}]}\n\n",
     "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n",
     "data: [DONE]\n\n",
 );
@@ -147,7 +148,7 @@ fn an_ordinary_stream_is_sent_once_and_decoded() {
         request("Hi.", Duration::from_secs(5)),
         None,
     );
-    assert_eq!(texts(&items), "Hello there");
+    assert_eq!(texts(&items), "Héllo thére");
     assert!(items.iter().all(Result::is_ok), "{items:?}");
     assert!(matches!(items.last(), Some(Ok(StreamEvent::Done))));
     assert!(items.contains(&Ok(StreamEvent::Stop(StopReason::End))));
@@ -175,7 +176,12 @@ fn an_ordinary_stream_is_sent_once_and_decoded() {
 #[test]
 fn frames_and_characters_split_across_reads_decode_the_same() {
     let bytes = OK_STREAM.as_bytes();
-    let pieces = [7, 40, 41, 90, 160]
+    // Inside the first `é`, between two frames, and inside the second `é`.
+    let first = OK_STREAM.find('é').unwrap() + 1;
+    let second = OK_STREAM.rfind('é').unwrap() + 1;
+    assert!(!OK_STREAM.is_char_boundary(first) && !OK_STREAM.is_char_boundary(second));
+    let cuts = [7, first, 90, second, 160];
+    let pieces = cuts
         .windows(2)
         .map(|cut| Piece::Bytes(bytes[cut[0]..cut[1]].to_vec()))
         .flat_map(|piece| [piece, Piece::Pause(Duration::from_millis(20))]);
@@ -188,7 +194,7 @@ fn frames_and_characters_split_across_reads_decode_the_same() {
         request("Hi.", Duration::from_secs(5)),
         None,
     );
-    assert_eq!(texts(&items), "Hello there");
+    assert_eq!(texts(&items), "Héllo thére");
     assert!(matches!(items.last(), Some(Ok(StreamEvent::Done))));
 }
 
@@ -377,4 +383,74 @@ fn reading_stops_at_done_whatever_follows() {
     );
     assert!(matches!(items.last(), Some(Ok(StreamEvent::Done))));
     assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// Runs `request`, cancelling after `delay` from a task of its own.
+fn run_cancelled_after(
+    adapter: &OpenAiCompatible,
+    request: ModelRequest,
+    delay: Duration,
+) -> Vec<Item> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    runtime.block_on(async {
+        let timer = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            timer.cancel();
+        });
+        let mut stream = adapter.stream(request, cancel.clone());
+        let mut items = Vec::new();
+        while let Some(item) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            items.push(item);
+        }
+        items
+    })
+}
+
+#[test]
+fn a_cancel_while_an_error_body_streams_is_a_cancel() {
+    let fixture = Fixture::serve(Reply {
+        status: 503,
+        headers: Vec::new(),
+        body: vec![Piece::Bytes(b"overloaded".to_vec()), Piece::Hold],
+    });
+    let items = run_cancelled_after(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_secs(30)),
+        Duration::from_millis(300),
+    );
+    assert!(
+        matches!(last_error(&items), ProviderError::Cancelled { .. }),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn nothing_after_done_is_a_failure_however_the_reads_fall() {
+    let mut bytes = OK_STREAM.as_bytes().to_vec();
+    bytes.extend_from_slice(b"data: \xff\n\n");
+    let at = OK_STREAM.len();
+    for body in [
+        vec![Piece::Bytes(bytes.clone())],
+        vec![
+            Piece::Bytes(bytes[..at].to_vec()),
+            Piece::Pause(Duration::from_millis(30)),
+            Piece::Bytes(bytes[at..].to_vec()),
+        ],
+    ] {
+        let fixture = Fixture::serve(Reply::stream_pieces(body));
+        let items = run(
+            &adapter(&fixture),
+            request("Hi.", Duration::from_secs(5)),
+            None,
+        );
+        assert!(
+            matches!(items.last(), Some(Ok(StreamEvent::Done))),
+            "{items:?}"
+        );
+    }
 }
