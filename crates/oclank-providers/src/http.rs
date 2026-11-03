@@ -18,7 +18,7 @@ use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
-use crate::destination::{self, Destination, Refusal};
+use crate::destination::{self, Destination, Reach, Refusal};
 
 /// The most of an error response's body kept as its excerpt, in bytes.
 const MAX_EXCERPT_BYTES: usize = 4 * 1024;
@@ -66,10 +66,7 @@ pub(crate) struct Target {
     pub(crate) url: Url,
     host: String,
     port: u16,
-    https: bool,
-    /// Admits loopback, private, link-local and reserved destinations, and
-    /// plaintext `http` to them.
-    allow_local: bool,
+    reach: Reach,
 }
 
 impl Target {
@@ -82,9 +79,10 @@ impl Target {
     ) -> Result<Self, EndpointError> {
         let joined = format!("{}/{path}", base_url.trim_end_matches('/'));
         let url = Url::parse(&joined).map_err(|error| EndpointError::Url(error.to_string()))?;
-        let https = match url.scheme() {
-            "https" => true,
-            "http" if allow_local => false,
+        let reach = match url.scheme() {
+            "https" if allow_local => Reach::Local,
+            "https" => Reach::Public,
+            "http" if allow_local => Reach::LocalPlaintext,
             other => return Err(EndpointError::Scheme(other.to_owned())),
         };
         let host = url
@@ -98,8 +96,7 @@ impl Target {
             url,
             host,
             port,
-            https,
-            allow_local,
+            reach,
         })
     }
 
@@ -110,7 +107,7 @@ impl Target {
         idle: Duration,
         deadline: Instant,
     ) -> Result<Destination, Failed> {
-        let resolved = destination::resolve(&self.host, self.port, self.https, self.allow_local);
+        let resolved = destination::resolve(&self.host, self.port, self.reach);
         match race(resolved, cancel, idle, deadline).await {
             Raced::Done(Ok(destination)) => Ok(destination),
             Raced::Done(Err(Refusal::Unresolved { .. })) | Raced::TimedOut => {
@@ -138,7 +135,7 @@ impl Target {
             // A resend the transport makes on its own is a second request
             // the endpoint may bill; every attempt is the engine's.
             .retry(reqwest::retry::never())
-            .https_only(self.https)
+            .https_only(self.reach.https())
             .connect_timeout(connect_timeout)
             .pool_max_idle_per_host(0)
             .tls_backend_rustls()
@@ -268,4 +265,30 @@ fn excerpt(redactor: &Redactor, body: Option<&[u8]>) -> String {
         return WITHHELD.to_owned();
     }
     String::from_utf8_lossy(&body[..body.len().min(MAX_EXCERPT_BYTES)]).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_target_reaches_as_far_as_its_scheme_and_allow_local_say() {
+        let reach = |url: &str, allow_local| Target::new(url, "p", allow_local).map(|t| t.reach);
+        assert_eq!(reach("https://api.example/v1", false), Ok(Reach::Public));
+        assert_eq!(reach("https://gpu.lan/v1", true), Ok(Reach::Local));
+        assert_eq!(
+            reach("http://127.0.0.1:8080/v1", true),
+            Ok(Reach::LocalPlaintext)
+        );
+        assert_eq!(
+            reach("http://127.0.0.1:8080/v1", false),
+            Err(EndpointError::Scheme("http".to_owned()))
+        );
+        let target = Target::new("https://api.example/v1/", "chat/completions", false).unwrap();
+        assert_eq!(
+            target.url.as_str(),
+            "https://api.example/v1/chat/completions"
+        );
+        assert_eq!((target.host.as_str(), target.port), ("api.example", 443));
+    }
 }
