@@ -10,9 +10,9 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
+use super::durable::{encode_line, remove_if_present, write_durably};
 use super::reader::{OpenError, sync_segment};
 use super::segments::Segment;
-use super::writer::{encode_line, write_durably};
 use super::{Effects, Layout, Record, RecordBody, Repair, Seq};
 use crate::redact::Redactor;
 
@@ -92,9 +92,10 @@ pub(super) struct Repaired {
     pub(super) segment_bytes: u64,
 }
 
-fn corrupt(reason: impl Into<String>) -> OpenError {
+/// The repair marker's contents refused for `reason`.
+pub(super) fn marker_corrupt(reason: impl Into<String>) -> OpenError {
     OpenError::Corrupt {
-        file: "repair.pending".to_owned(),
+        file: Layout::REPAIR_MARKER.to_owned(),
         line: None,
         reason: reason.into(),
     }
@@ -117,21 +118,21 @@ pub(super) fn inspect_marker(
         Err(error) => return Err(error.into()),
     };
     let marker: Marker =
-        serde_json::from_slice(&bytes).map_err(|error| corrupt(error.to_string()))?;
+        serde_json::from_slice(&bytes).map_err(|error| marker_corrupt(error.to_string()))?;
     let segment = last
         .filter(|segment| segment.number == marker.segment)
-        .ok_or_else(|| corrupt("the segment it names is not the last one"))?;
+        .ok_or_else(|| marker_corrupt("the segment it names is not the last one"))?;
     let tail = usize::try_from(marker.offset)
         .ok()
         .and_then(|offset| segment.bytes.get(offset..))
-        .ok_or_else(|| corrupt("its offset is beyond the end of the segment"))?;
+        .ok_or_else(|| marker_corrupt("its offset is beyond the end of the segment"))?;
     match tail.strip_suffix(b"\n") {
         Some(line) if serde_json::from_slice(line).is_ok_and(|r| marker.matches(&r)) => {
             Ok(PendingRepair::Finished(marker))
         }
         // A marker only ever precedes a torn tail or a torn `repair`, and
         // cutting a complete line would destroy a record.
-        _ if tail.contains(&b'\n') => Err(corrupt("a complete line follows its offset")),
+        _ if tail.contains(&b'\n') => Err(marker_corrupt("a complete line follows its offset")),
         _ => Ok(PendingRepair::Unfinished(marker)),
     }
 }
@@ -152,10 +153,7 @@ pub(super) fn finish_marker(
 
 /// Deletes a marker that was never published.
 pub(super) fn remove_marker_tmp(effects: &dyn Effects, layout: &Layout) -> Result<(), OpenError> {
-    match effects.remove(&layout.repair_marker_tmp()) {
-        Err(error) if !is_missing(&error) => Err(error.into()),
-        _ => Ok(()),
-    }
+    Ok(remove_if_present(effects, &layout.repair_marker_tmp())?)
 }
 
 /// Removes the torn tail of `segment` from `offset` on.
