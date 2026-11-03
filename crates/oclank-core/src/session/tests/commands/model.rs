@@ -100,7 +100,6 @@ fn a_switch_between_turns_is_recorded_and_the_next_turn_runs_on_the_new_model() 
     };
     assert_eq!(switched.source, ConfigSource::Command);
     assert_eq!(switched.session_model.model, "vendor/other");
-    // Only the session model moves; the roles and the budget stay.
     assert_eq!(
         Bindings {
             session_model: initial.session_model.clone(),

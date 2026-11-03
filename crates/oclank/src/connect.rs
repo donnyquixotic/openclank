@@ -5,14 +5,13 @@
 //! built in and needs neither a configuration nor a key.
 
 use std::collections::BTreeMap;
-use std::error::Error;
 use std::iter;
 use std::sync::Arc;
 
 use oclank_core::provider::{EndpointId, ModelRef, Prices, Protocol, Provider};
 use oclank_core::record::{Binding, Money};
 use oclank_core::redact::{RedactError, Redactor};
-use oclank_core::session::{Models, Opened};
+use oclank_core::session::{ModelUnavailable, Models, Opened};
 use oclank_providers::Echo;
 use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use oclank_providers::openai::{Endpoint, EndpointError, OpenAiCompatible};
@@ -236,8 +235,9 @@ impl Switchable {
 }
 
 impl Models for Switchable {
-    fn open(&self, model: &ModelRef) -> Result<Opened, Box<dyn Error + Send + Sync>> {
-        Ok(self.opened(model)?)
+    fn open(&self, model: &ModelRef) -> Result<Opened, ModelUnavailable> {
+        self.opened(model)
+            .map_err(|error| ModelUnavailable(error.to_string()))
     }
 }
 

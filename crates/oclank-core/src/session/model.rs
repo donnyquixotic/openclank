@@ -3,7 +3,6 @@
 //! once; the running turn keeps the model it started with, and the next turn
 //! starts on the new one.
 
-use std::error::Error;
 use std::sync::Arc;
 
 use super::{Session, SessionError};
@@ -17,10 +16,15 @@ pub trait Models: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Why `model` cannot be used, in words the user is shown; the session
-    /// records it redacted.
-    fn open(&self, model: &ModelRef) -> Result<Opened, Box<dyn Error + Send + Sync>>;
+    /// Returns [`ModelUnavailable`] when `model` cannot be used.
+    fn open(&self, model: &ModelRef) -> Result<Opened, ModelUnavailable>;
 }
+
+/// Why a model cannot be used, in words the user is shown; the session
+/// records it redacted.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct ModelUnavailable(pub String);
 
 /// A model made usable.
 pub struct Opened {

@@ -3,7 +3,6 @@
 //! drive the session on one thread.
 
 use std::collections::VecDeque;
-use std::error::Error;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
@@ -17,7 +16,7 @@ use crate::provider::{
     Prices, Protocol, Provider, ProviderError, Reasoning, StopReason, StreamEvent, TokenEstimate,
 };
 use crate::record::Money;
-use crate::session::{Models, Opened};
+use crate::session::{ModelUnavailable, Models, Opened};
 
 /// The input tokens every request is estimated at.
 pub(super) const ESTIMATE: u64 = 1000;
@@ -247,15 +246,17 @@ pub(super) struct FakeModels {
 }
 
 impl Models for FakeModels {
-    fn open(&self, model: &ModelRef) -> Result<Opened, Box<dyn Error + Send + Sync>> {
+    fn open(&self, model: &ModelRef) -> Result<Opened, ModelUnavailable> {
         let (_, provider) = self
             .models
             .iter()
             .find(|(name, _)| *name == model.model.0)
             .ok_or_else(|| {
-                self.refusal
-                    .clone()
-                    .unwrap_or_else(|| format!("`{}` is not in the catalog", model.model.0))
+                ModelUnavailable(
+                    self.refusal
+                        .clone()
+                        .unwrap_or_else(|| format!("`{}` is not in the catalog", model.model.0)),
+                )
             })?;
         Ok(Opened {
             provider: Arc::clone(provider) as Arc<dyn Provider>,

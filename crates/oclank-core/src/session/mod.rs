@@ -30,7 +30,7 @@ use crate::record::{
 use crate::redact::Redactor;
 pub use calls::Registry;
 pub use commands::Ending;
-pub use model::{Models, Opened};
+pub use model::{ModelUnavailable, Models, Opened};
 
 /// The longest error message a record holds, in bytes, before it is
 /// escaped; escaped and redacted, it stays far under the line bound.
