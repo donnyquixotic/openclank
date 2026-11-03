@@ -7,6 +7,8 @@ use super::*;
 use crate::frontend::{Command, Submission};
 use crate::record::{InputState, ShutdownReason, UserInput};
 
+mod model;
+
 /// What the front-end sends in answer to an event.
 type Reaction = Box<dyn FnMut(&Event) -> Vec<Command> + Send>;
 
@@ -98,8 +100,19 @@ fn is_text(event: &Event) -> bool {
 /// `react` answers to each event. Without a reaction the front-end keeps no
 /// sender, so the channel closes once `initial` is read.
 fn drive(responses: Vec<Vec<Scripted>>, initial: Vec<Command>, react: Option<Reaction>) -> Ran {
-    let fs = SimFs::new();
     let provider = Arc::new(FakeProvider::new(responses));
+    let setup = setup(Arc::clone(&provider), &PLAIN);
+    drive_on(setup, provider, initial, react)
+}
+
+/// As [`drive`], with the session started from `setup` on `provider`.
+fn drive_on(
+    setup: Setup,
+    provider: Arc<FakeProvider>,
+    initial: Vec<Command>,
+    react: Option<Reaction>,
+) -> Ran {
+    let fs = SimFs::new();
     let (sender, commands) = mpsc::channel(64);
     for command in initial {
         sender.try_send(command).unwrap();
@@ -112,7 +125,7 @@ fn drive(responses: Vec<Vec<Scripted>>, initial: Vec<Command>, react: Option<Rea
             }
         }
     });
-    let session = Session::start(writer(&fs), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
+    let session = Session::start(writer(&fs), setup, sink).unwrap();
     block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
     Ran { fs, provider }
 }

@@ -23,6 +23,9 @@ use crate::keys::{self, KeyStore};
 use crate::paths;
 use crate::store::FileSystem;
 
+/// The most output a request asks for; a model that allows less lowers it.
+const MAX_OUTPUT_TOKENS: u32 = 16_384;
+
 /// Why a session could not start.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LaunchError {
@@ -138,9 +141,10 @@ fn setup(connection: Connection) -> Setup {
         },
         provider: connection.provider,
         prices: connection.prices,
+        models: Arc::new(connection.models),
         system: Vec::<SystemBlock>::new(),
         limits: Limits {
-            max_output_tokens: connection.max_output,
+            max_output_tokens: MAX_OUTPUT_TOKENS,
             idle_timeout: Duration::from_secs(120),
             total_timeout: Duration::from_secs(600),
         },

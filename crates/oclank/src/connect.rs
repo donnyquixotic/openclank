@@ -1,13 +1,17 @@
 //! The session's model made usable: its catalog entry, what it costs, and
 //! its endpoint's adapter, holding the endpoint's key, which the redactor
-//! the session records through holds too. The offline `echo/echo` is built
-//! in and needs neither a configuration nor a key.
+//! the session records through holds too; and the models the session can
+//! switch to with what it read as it started. The offline `echo/echo` is
+//! built in and needs neither a configuration nor a key.
 
+use std::collections::BTreeMap;
+use std::iter;
 use std::sync::Arc;
 
-use oclank_core::provider::{ModelRef, Prices, Protocol, Provider};
+use oclank_core::provider::{EndpointId, ModelRef, Prices, Protocol, Provider};
 use oclank_core::record::{Binding, Money};
 use oclank_core::redact::{RedactError, Redactor};
+use oclank_core::session::{ModelUnavailable, Models, Opened};
 use oclank_providers::Echo;
 use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use oclank_providers::openai::{Endpoint, EndpointError, OpenAiCompatible};
@@ -15,21 +19,14 @@ use oclank_providers::openai::{Endpoint, EndpointError, OpenAiCompatible};
 use crate::config::{Config, EndpointConfig};
 use crate::keys::{Key, KeyError, KeyStore};
 
-/// The most output a request asks for, whatever more the model allows.
-const MAX_OUTPUT_TOKENS: u32 = 16_384;
-
-/// The output the built-in echo is asked for.
-const ECHO_OUTPUT_TOKENS: u32 = 4096;
-
 /// What a session needs to talk to its model.
 pub(crate) struct Connection {
     pub(crate) binding: Binding,
     pub(crate) provider: Arc<dyn Provider>,
     pub(crate) prices: Prices,
-    /// In tokens, per request.
-    pub(crate) max_output: u32,
     /// Holds the endpoint's key; the session's writer must use this one.
     pub(crate) redactor: Arc<Redactor>,
+    pub(crate) models: Switchable,
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -45,6 +42,10 @@ pub(crate) enum ConnectError {
     NotConfigured(String),
     #[error("endpoint `{0}` speaks anthropic_messages, which is not in this build")]
     Protocol(String),
+    #[error(
+        "endpoint `{0}` takes a key, and a session reads keys only as it starts: start a new session on it"
+    )]
+    KeyAtStart(String),
     #[error("the built-in echo endpoint serves only `echo/echo`")]
     Echo,
     #[error(transparent)]
@@ -103,10 +104,8 @@ pub(crate) fn connect_with(
     key: impl FnOnce(&EndpointConfig) -> Result<Option<Key>, KeyError>,
     redactor: &mut Redactor,
 ) -> Result<Connection, ConnectError> {
-    let Config {
-        endpoints, models, ..
-    } = config;
-    let endpoint = endpoints
+    let endpoint = config
+        .endpoints
         .get(&model.endpoint)
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.0.clone()))?;
     let key = match key(endpoint) {
@@ -129,32 +128,117 @@ pub(crate) fn connect_with(
     if let Some(key) = &key {
         key.register(redactor)?;
     }
-    let screen = |text: &str| redactor.redact(text).into_owned();
-    if endpoint.protocol == Protocol::AnthropicMessages {
-        return Err(ConnectError::Protocol(screen(&model.endpoint.0)));
-    }
-    let catalog = Catalog::seed()?.with_entries(models);
-    let entry = catalog
-        .entry(model)
-        .ok_or_else(|| ConnectError::NotInCatalog(screen(&name(model))))?;
-    let prices = prices(entry).ok_or_else(|| ConnectError::Unpriced(screen(&name(model))))?;
-    let described = Endpoint {
-        id: model.endpoint.clone(),
-        base_url: endpoint.base_url.clone(),
-        credential: key.map(Key::into_credential),
-        allow_local: endpoint.allow_local,
-        dialect: endpoint.dialect,
+    let redactor = Arc::new(redactor.clone());
+    let Config {
+        endpoints, models, ..
+    } = config;
+    let models = Switchable {
+        catalog: Some(Catalog::seed()?.with_entries(models)),
+        endpoints,
+        endpoint: model.endpoint.clone(),
+        key,
+        redactor,
     };
-    let provider =
-        OpenAiCompatible::new(described, entry.capabilities(), Arc::new(redactor.clone()))
-            .map_err(|error| ConnectError::Endpoint(screened(error, redactor)))?;
+    let opened = models.opened(model)?;
     Ok(Connection {
         binding: binding(model),
-        provider: Arc::new(provider),
-        prices,
-        max_output: entry.max_output.min(MAX_OUTPUT_TOKENS),
-        redactor: Arc::new(redactor.clone()),
+        provider: opened.provider,
+        prices: opened.prices,
+        redactor: Arc::clone(&models.redactor),
+        models,
     })
+}
+
+/// The models a session can switch to: those the catalog has on the
+/// session's endpoint, reached with the key the session started with; those
+/// on a configured endpoint that takes no key; and the built-in echo. Keys
+/// are read only as a session starts, so a model on another endpoint that
+/// takes a key needs a new session.
+pub(crate) struct Switchable {
+    /// `None` for a session on the echo, which started without the
+    /// configuration.
+    catalog: Option<Catalog>,
+    endpoints: BTreeMap<EndpointId, EndpointConfig>,
+    endpoint: EndpointId,
+    key: Option<Key>,
+    /// The session's, holding its key.
+    redactor: Arc<Redactor>,
+}
+
+impl Switchable {
+    /// The adapter and prices for `model`.
+    fn opened(&self, model: &ModelRef) -> Result<Opened, ConnectError> {
+        if is_echo(model) {
+            return echo_opened(model);
+        }
+        let screen = |text: &str| self.redactor.redact(text).into_owned();
+        let not_configured = || ConnectError::NotConfigured(screen(&model.endpoint.0));
+        let catalog = self.catalog.as_ref().ok_or_else(not_configured)?;
+        let endpoint = self
+            .endpoints
+            .get(&model.endpoint)
+            .ok_or_else(not_configured)?;
+        let key = if model.endpoint == self.endpoint {
+            self.key.clone()
+        } else if endpoint.key.is_none() {
+            None
+        } else {
+            return Err(ConnectError::KeyAtStart(screen(&model.endpoint.0)));
+        };
+        if endpoint.protocol == Protocol::AnthropicMessages {
+            return Err(ConnectError::Protocol(screen(&model.endpoint.0)));
+        }
+        let entry = catalog
+            .entry(model)
+            .ok_or_else(|| ConnectError::NotInCatalog(screen(&name(model))))?;
+        let prices = prices(entry).ok_or_else(|| ConnectError::Unpriced(screen(&name(model))))?;
+        let described = Endpoint {
+            id: model.endpoint.clone(),
+            base_url: endpoint.base_url.clone(),
+            credential: key.map(Key::into_credential),
+            allow_local: endpoint.allow_local,
+            dialect: endpoint.dialect,
+        };
+        let provider =
+            OpenAiCompatible::new(described, entry.capabilities(), Arc::clone(&self.redactor))
+                .map_err(|error| ConnectError::Endpoint(screened(error, &self.redactor)))?;
+        Ok(Opened {
+            provider: Arc::new(provider),
+            prices,
+        })
+    }
+
+    /// The usable models a switch can name, as `endpoint/model`: the
+    /// session's endpoint first, then the other endpoints that take no key
+    /// and that this build speaks, then the built-in echo.
+    pub(crate) fn names(&self) -> Vec<String> {
+        let Some(catalog) = &self.catalog else {
+            return Vec::new();
+        };
+        let others = self
+            .endpoints
+            .iter()
+            .filter(|(id, endpoint)| {
+                **id != self.endpoint
+                    && endpoint.key.is_none()
+                    && endpoint.protocol == Protocol::OpenAiCompatible
+            })
+            .map(|(id, _)| id);
+        iter::once(&self.endpoint)
+            .chain(others)
+            .flat_map(|endpoint| catalog.shortlist(endpoint))
+            .filter(|entry| prices(entry).is_some())
+            .map(|entry| name(&entry.model))
+            .chain(iter::once(format!("{}/{}", Echo::ENDPOINT, Echo::MODEL)))
+            .collect()
+    }
+}
+
+impl Models for Switchable {
+    fn open(&self, model: &ModelRef) -> Result<Opened, ModelUnavailable> {
+        self.opened(model)
+            .map_err(|error| ModelUnavailable(error.to_string()))
+    }
 }
 
 /// `error` with its text screened by `redactor`.
@@ -184,15 +268,30 @@ pub(crate) fn prices(entry: &CatalogEntry) -> Option<Prices> {
 ///
 /// Returns [`ConnectError::Echo`] for any model but `echo/echo`.
 pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
+    let opened = echo_opened(model)?;
+    let redactor = Arc::new(Redactor::new());
+    Ok(Connection {
+        binding: binding(model),
+        provider: opened.provider,
+        prices: opened.prices,
+        redactor: Arc::clone(&redactor),
+        models: Switchable {
+            catalog: None,
+            endpoints: BTreeMap::new(),
+            endpoint: model.endpoint.clone(),
+            key: None,
+            redactor,
+        },
+    })
+}
+
+fn echo_opened(model: &ModelRef) -> Result<Opened, ConnectError> {
     if model.model.0 != Echo::MODEL {
         return Err(ConnectError::Echo);
     }
-    Ok(Connection {
-        binding: binding(model),
+    Ok(Opened {
         provider: Arc::new(Echo::new()),
         prices: Echo::prices(),
-        max_output: ECHO_OUTPUT_TOKENS,
-        redactor: Arc::new(Redactor::new()),
     })
 }
 

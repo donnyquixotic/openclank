@@ -13,7 +13,7 @@ use crate::record::{
     Binding, Budgets, ConfigSource, Layout, MAX_LINE_BYTES, NewSession, PermissionMode,
     SandboxKind, SandboxState,
 };
-use fake::{FakeProvider, Scripted, Waits, block_on, calls, reply};
+use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, reply};
 
 mod bound;
 mod commands;
@@ -120,6 +120,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         bindings: bindings("fake", options.budget),
         provider,
         prices: prices(),
+        models: Arc::new(FakeModels::default()),
         system: vec![SystemBlock {
             text: "You are a careful engineer.".to_owned(),
             cache_boundary: true,

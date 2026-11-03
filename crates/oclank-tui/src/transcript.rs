@@ -1,6 +1,7 @@
 //! The transcript: what the session's events say, as rows. Finished rows go
 //! to the terminal's scrollback once and never change; the reply still
-//! streaming, and input queued behind it, stay live until their turn ends.
+//! streaming, and input and notes queued behind it, stay live until their
+//! turn ends.
 //!
 //! A streaming reply is cut where a block ends: after a blank line, outside
 //! a fenced code block, before a line that starts in its first column. Each
@@ -17,7 +18,7 @@ use std::sync::Arc;
 use std::{iter, mem};
 
 use oclank_core::frontend::{Event, EventKind};
-use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, UserInput};
+use oclank_core::record::{ConfigSource, InputState, Op, RecordBody, TurnEnd, UserInput};
 use oclank_core::redact::Redactor;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
@@ -35,8 +36,10 @@ pub(crate) struct Transcript {
     /// row.
     started: bool,
     reply: Option<Reply>,
-    /// Input that arrived while a turn ran, shown live until the turn ends.
+    /// Input that arrived while a turn ran, and notes made then, shown live
+    /// until the turn ends.
     queued: Vec<Vec<Row>>,
+    running: bool,
 }
 
 /// The text of one attempt's reply, and how much of it is finished.
@@ -60,6 +63,7 @@ impl Transcript {
             started: false,
             reply: None,
             queued: Vec::new(),
+            running: false,
         }
     }
 
@@ -127,11 +131,22 @@ impl Transcript {
                     self.error(&error.message);
                 }
             }
+            // An engine error names a command it refused, or a step that
+            // ends the turn; either way the reply is left whole.
             RecordBody::Error(error) => {
-                self.end_reply();
-                self.error(&error.message);
+                let rows = self.composed(vec![error_row(&error.message)]);
+                self.show(rows);
             }
+            RecordBody::Bindings(bindings) if bindings.source == ConfigSource::Command => {
+                let model = &bindings.session_model;
+                self.notice(&[format!(
+                    "switched to {}/{}, from the next turn",
+                    model.endpoint, model.model
+                )]);
+            }
+            RecordBody::TurnStarted(_) => self.running = true,
             RecordBody::TurnFinished(finished) => {
+                self.running = false;
                 self.end_reply();
                 if let Some(note) = turn_note(finished.reason) {
                     self.note(note);
@@ -148,7 +163,6 @@ impl Transcript {
             | RecordBody::Title(_)
             | RecordBody::Policy(_)
             | RecordBody::Bindings(_)
-            | RecordBody::TurnStarted(_)
             | RecordBody::Command(_)
             | RecordBody::RequestReserved(_)
             | RecordBody::ToolCall(_)
@@ -216,20 +230,31 @@ impl Transcript {
     }
 
     fn error(&mut self, message: &str) {
-        let mut row = Row::default();
-        row.push(&format!("error: {message}"), Style::new().fg(Color::Red));
-        let rows = self.composed(vec![row]);
+        let rows = self.composed(vec![error_row(message)]);
         self.finish(rows);
     }
 
     fn note(&mut self, note: &str) {
-        let mut row = Row::default();
-        row.push(
-            note,
-            Style::new().add_modifier(Modifier::DIM | Modifier::ITALIC),
-        );
-        let rows = self.composed(vec![row]);
+        let rows = self.composed(vec![note_row(note)]);
         self.finish(rows);
+    }
+
+    /// Shows a note of `lines` made outside a turn's own course, placed as
+    /// [`Self::show`] places it, so a reply is never split by it.
+    pub(crate) fn notice(&mut self, lines: &[String]) {
+        let rows = self.composed(lines.iter().map(|line| note_row(line)).collect());
+        self.show(rows);
+    }
+
+    /// Shows `rows` at once between turns, and after the running turn's
+    /// rows while one runs.
+    fn show(&mut self, rows: Vec<Row>) {
+        if self.running {
+            self.queued.push(rows);
+        } else {
+            self.end_reply();
+            self.finish(rows);
+        }
     }
 
     /// Adds one entry's rows to the finished ones as a unit, after a blank
@@ -276,6 +301,21 @@ impl Transcript {
         let text = unit_text(rows);
         self.redactor.screen(&text) == text
     }
+}
+
+fn error_row(message: &str) -> Row {
+    let mut row = Row::default();
+    row.push(&format!("error: {message}"), Style::new().fg(Color::Red));
+    row
+}
+
+fn note_row(text: &str) -> Row {
+    let mut row = Row::default();
+    row.push(
+        text,
+        Style::new().add_modifier(Modifier::DIM | Modifier::ITALIC),
+    );
+    row
 }
 
 /// `rows` as one text, a line for each.

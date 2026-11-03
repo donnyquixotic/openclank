@@ -9,7 +9,7 @@ use oclank_core::redact::Redactor;
 use ratatui::buffer::Cell;
 
 use super::Transcript;
-use crate::testing::{OP, delta, draw, record, texts, turn_finished};
+use crate::testing::{OP, delta, draw, record, texts, turn_finished, turn_started};
 
 const KEY: &str = "abcdefgh-1234";
 const NONE: [&str; 0] = [];
@@ -266,4 +266,30 @@ fn screens_each_shown_unit_with_its_fixed_wording() {
 fn a_reply_cannot_reach_the_terminal() {
     let rows = streamed(["clear\u{1b}[2J &#27;[31m"]);
     assert_eq!(rows, ["clear\u{FFFD}[2J \u{FFFD}[31m"]);
+}
+
+#[test]
+fn an_engine_error_during_a_turn_leaves_the_reply_whole_and_follows_it() {
+    let shown = |error: bool| {
+        let mut transcript = transcript();
+        transcript.apply(&turn_started());
+        transcript.apply(&delta(1, "```\nlet a = 1;\n"));
+        if error {
+            transcript.apply(&record(RecordBody::Error(EngineError {
+                class: "model".to_owned(),
+                message: "`local/x` is not in the catalog".to_owned(),
+                op: None,
+            })));
+        }
+        transcript.apply(&delta(1, "let b = 2;\n```\n"));
+        transcript.apply(&output(1));
+        transcript.apply(&turn_finished(TurnEnd::Completed));
+        finished(&mut transcript)
+    };
+    let mut expected = shown(false);
+    expected.extend([
+        String::new(),
+        "error: `local/x` is not in the catalog".to_owned(),
+    ]);
+    assert_eq!(shown(true), expected);
 }

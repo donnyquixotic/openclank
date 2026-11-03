@@ -145,7 +145,6 @@ fn a_catalog_model_connects_with_its_key_withheld() {
     assert_eq!(connection.binding.model, "anthropic/claude-sonnet-5.5");
     assert_eq!(connection.prices.input, "2".parse().unwrap());
     assert_eq!(connection.prices.output, "10".parse().unwrap());
-    assert_eq!(connection.max_output, MAX_OUTPUT_TOKENS);
     assert_eq!(
         connection.redactor.redact(&format!("key {KEY}")),
         "key [REDACTED:credential]"
@@ -158,7 +157,6 @@ fn an_unmetered_model_costs_nothing_and_a_keyless_endpoint_needs_no_key() {
     let connection = attempt(&FakeKeychain::default(), "local", "free").unwrap();
     assert_eq!(connection.prices.input, Money::ZERO);
     assert_eq!(connection.prices.output, Money::ZERO);
-    assert_eq!(connection.max_output, 4096);
     assert_eq!(connection.redactor.redact(KEY), KEY);
 }
 
@@ -246,4 +244,67 @@ fn the_callers_redactor_holds_the_key_or_the_refused_value_after_a_failure() {
         "{error:?}"
     );
     assert_eq!(redactor.redact(KEY), "[REDACTED:credential]");
+}
+
+#[test]
+fn a_session_switches_on_its_endpoint_with_its_key_and_to_endpoints_without_one() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
+    let models = &connection.models;
+    let haiku = models
+        .opened(&model("openrouter", "anthropic/claude-haiku-5.5"))
+        .unwrap();
+    assert_eq!(haiku.provider.endpoint().0, "openrouter");
+    assert_ne!(haiku.prices, connection.prices);
+    let free = models.opened(&model("local", "free")).unwrap();
+    assert_eq!(free.prices.output, Money::ZERO);
+    assert_eq!(
+        models.opened(&model("echo", "echo")).unwrap().prices,
+        Echo::prices()
+    );
+    // Its key would be read by a new session only.
+    assert!(matches!(
+        models.opened(&model("leaky", "m")),
+        Err(ConnectError::KeyAtStart(name)) if name == "leaky"
+    ));
+    assert!(matches!(
+        models.opened(&model("local", "unpriced")),
+        Err(ConnectError::Unpriced(name)) if name == "local/unpriced"
+    ));
+    assert!(matches!(
+        models.opened(&model("native", "m")),
+        Err(ConnectError::Protocol(name)) if name == "native"
+    ));
+    assert!(matches!(
+        models.opened(&model("elsewhere", "m")),
+        Err(ConnectError::NotConfigured(name)) if name == "elsewhere"
+    ));
+}
+
+#[test]
+fn the_models_a_switch_can_name_start_on_the_sessions_endpoint() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
+    let names = connection.models.names();
+    assert_eq!(names[0], "openrouter/anthropic/claude-sonnet-5.5");
+    assert!(names.contains(&"openrouter/anthropic/claude-haiku-5.5".to_owned()));
+    // An endpoint's address is checked when a switch opens it, so one that
+    // cannot be reached is listed and then refused.
+    let elsewhere: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !name.starts_with("openrouter/"))
+        .collect();
+    assert_eq!(elsewhere, ["broken/m", "local/free", "echo/echo"]);
+}
+
+#[test]
+fn a_session_on_the_echo_can_switch_only_to_the_echo() {
+    let connection = echo(&model("echo", "echo")).unwrap();
+    assert!(connection.models.opened(&model("echo", "echo")).is_ok());
+    assert!(matches!(
+        connection.models.opened(&model("openrouter", "anthropic/claude-haiku-5.5")),
+        Err(ConnectError::NotConfigured(name)) if name == "openrouter"
+    ));
+    assert_eq!(connection.models.names(), Vec::<String>::new());
 }

@@ -88,7 +88,7 @@ fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<(), Intera
     let connection = launch::connection(None, redactor)?;
     // No key is read after this, so the hook's copy holds every one.
     let _ = known.set(redactor.clone());
-    let mut app = App::new(Arc::clone(&connection.redactor));
+    let mut app = App::new(Arc::clone(&connection.redactor)).with_models(connection.models.names());
     let (sink, events) = std_mpsc::channel();
     // The interface may be gone when an event comes; the record holds it.
     let events_sink: EventSink = Box::new(move |event| {

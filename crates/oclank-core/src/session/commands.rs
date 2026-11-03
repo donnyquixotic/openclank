@@ -11,7 +11,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::error::TryRecvError;
 use tokio_util::sync::CancellationToken;
 
-use super::{Session, SessionError};
+use super::{Session, SessionError, error_message};
 use crate::frontend::{Command, Submission};
 use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
 
@@ -152,7 +152,7 @@ impl Session {
                 Ok(())
             }
             Some(Command::Answer { .. }) => self.not_available("approvals are"),
-            Some(Command::SetModel(_)) => self.not_available("switching the model is"),
+            Some(Command::SetModel(binding)) => self.set_model(binding),
             Some(Command::SetMode(_)) => self.not_available("switching the permission mode is"),
             Some(Command::Compact) => self.not_available("compaction is"),
         }
@@ -186,11 +186,13 @@ impl Session {
         )
     }
 
-    /// Tells the user, through an `error` record, why a command did nothing.
-    fn refuse(&mut self, class: &str, message: &str) -> Result<(), SessionError> {
+    /// Tells the user, through an `error` record, why a command did nothing,
+    /// in a message bounded as every error record's is.
+    pub(super) fn refuse(&mut self, class: &str, message: &str) -> Result<(), SessionError> {
+        let message = error_message(&self.redactor, message);
         self.append(RecordBody::Error(EngineError {
             class: class.to_owned(),
-            message: message.to_owned(),
+            message,
             op: None,
         }))?;
         Ok(())

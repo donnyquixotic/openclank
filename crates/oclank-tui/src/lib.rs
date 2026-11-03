@@ -5,6 +5,7 @@
 //! the engine answers.
 
 mod app;
+mod command;
 mod input;
 mod markdown;
 mod row;

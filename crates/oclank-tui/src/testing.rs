@@ -3,8 +3,8 @@
 
 use oclank_core::frontend::{Event, EventKind};
 use oclank_core::record::{
-    Appended, ContentHash, ContextSummary, Cost, Op, Record, RecordBody, Seq, SessionId, TurnEnd,
-    TurnFinished, TurnStarted, Usage,
+    Appended, Binding, Bindings, Budgets, ConfigSource, ContentHash, ContextSummary, Cost, Op,
+    Record, RecordBody, Seq, SessionId, TurnEnd, TurnFinished, TurnStarted, Usage,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -90,4 +90,25 @@ pub(crate) fn turn_finished(reason: TurnEnd) -> Event {
         usage: Usage::default(),
         cost_usd: Cost::default(),
     }))
+}
+
+/// Bindings from `source` with every role on `model` at `openrouter`.
+pub(crate) fn bindings(source: ConfigSource, model: &str) -> RecordBody {
+    let binding = Binding {
+        endpoint: "openrouter".to_owned(),
+        model: model.to_owned(),
+        effort: None,
+    };
+    RecordBody::Bindings(Bindings {
+        planner: binding.clone(),
+        implementer: binding.clone(),
+        reviewer: binding.clone(),
+        session_model: binding,
+        budgets: Budgets {
+            session_usd: None,
+            task_usd: None,
+        },
+        style: "default".to_owned(),
+        source,
+    })
 }
