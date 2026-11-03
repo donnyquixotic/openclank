@@ -1,6 +1,6 @@
 //! Answering the tool uses of a model output. A call the assembler rejected
 //! is answered by its disposition; an executable one names a tool the turn
-//! did not offer, since no turn offers one yet, and is answered as not
+//! did not offer, since a turn offers none, and is answered as not
 //! offered before anything else: no permission is decided, nothing is
 //! prompted, and its arguments are never read.
 

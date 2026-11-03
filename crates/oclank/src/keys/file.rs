@@ -1,9 +1,9 @@
 //! The private key files: one per endpoint in the configuration's `keys`
 //! directory, a regular file readable by its owner alone where the platform
 //! says so with a mode, written whole through a rename. A file is read
-//! through one open, by a call that neither
-//! follows a link nor waits on a FIFO, and every check is made on that open
-//! handle, so nothing can be swapped in between a check and the read.
+//! through one open, by a call that neither follows a link nor waits on a
+//! FIFO, and every check is made on that open handle, so nothing can be
+//! swapped in between a check and the read.
 
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read};
