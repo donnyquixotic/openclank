@@ -4,6 +4,7 @@
 //! translate them to exactly one wire protocol each. The content blocks here
 //! are the ones requests, completions and the session record all carry.
 
+mod assembler;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod contract;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
@@ -16,6 +17,9 @@ mod usage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use assembler::{
+    Assembler, MAX_ARGS_BYTES, MAX_CALLS, MAX_OPAQUE_BYTES, MAX_TEXT_BYTES, Outcome, Shown,
+};
 pub use contract::{
     BoxStream, Cache, Capabilities, InvalidReason, MAX_ATTEMPTS, Provider, ProviderError,
     Reasoning, RefusedReason, TokenEstimate,
