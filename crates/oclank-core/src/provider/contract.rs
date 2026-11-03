@@ -158,9 +158,11 @@ const RETRYABLE_STATUS: [u16; 7] = [408, 429, 500, 502, 503, 504, 529];
 /// The most attempts one request operation makes.
 pub const MAX_ATTEMPTS: u32 = 3;
 
-/// The longest the engine waits before a retry, and the most of an
-/// endpoint's `retry_after` it honors.
+/// The longest the engine's own backoff waits before a retry.
 const BACKOFF_CAP: Duration = Duration::from_secs(20);
+
+/// The longest `retry_after` the engine waits out; an endpoint that asks
+/// for longer is not retried.
 const RETRY_AFTER_CAP: Duration = Duration::from_secs(30);
 
 impl ProviderError {

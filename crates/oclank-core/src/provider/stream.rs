@@ -63,10 +63,16 @@ pub struct Completion {
     pub content: Vec<ContentBlock>,
     /// `None` when the stream failed before a stop.
     pub stop: Option<StopReason>,
-    /// What the record settles by, from `usage_seen` alone.
-    pub usage: Usage,
     pub usage_seen: UsageSeen,
     pub response_id: Option<String>,
     /// The stream failed after accepting this content.
     pub partial: bool,
+}
+
+impl Completion {
+    /// What the record settles by, from what the stream saw alone.
+    #[must_use]
+    pub fn usage(&self) -> Usage {
+        self.usage_seen.settled()
+    }
 }

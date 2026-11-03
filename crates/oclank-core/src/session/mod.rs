@@ -23,7 +23,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
-use crate::provider::{Limits, Prices, Provider, SystemBlock};
+use crate::provider::{Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Bindings, ContentHash, ContextSummary, Cost, InputSource, InputState, LedgerOverflow,
     MAX_INLINE_BYTES, Money, Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished,
@@ -32,7 +32,7 @@ use crate::record::{
 use crate::redact::{Redactor, bounded, screened_cut};
 pub use calls::Registry;
 pub use commands::Ending;
-use model::{Active, model_ref};
+use model::Active;
 pub use model::{ModelUnavailable, Models, Opened};
 
 /// The longest error message a record holds, in bytes, before it is
@@ -234,7 +234,7 @@ impl Session {
             records: Vec::new(),
             events,
             active: Active {
-                model: model_ref(model),
+                model: ModelRef::from(model),
                 effort: model.effort,
                 provider: setup.provider,
                 prices: setup.prices,

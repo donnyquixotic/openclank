@@ -413,7 +413,6 @@ impl<'r> Assembler<'r> {
         Completion {
             content,
             stop: self.stop,
-            usage: self.usage.settled(),
             usage_seen: self.usage,
             response_id: self.response_id,
             partial,
