@@ -7,6 +7,7 @@
 
 mod fixture;
 
+use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use oclank_core::provider::{
     StreamEvent, Tags, ToolChoice,
 };
 use oclank_core::record::{Seq, SessionId};
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{Redactor, WITHHELD};
 use oclank_providers::openai::{Credential, Dialect, Endpoint, EndpointError, OpenAiCompatible};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -224,6 +225,73 @@ fn a_status_is_reported_with_its_wait_and_an_excerpt() {
     assert_eq!(*code, 429);
     assert_eq!(*retry_after, Some(Duration::from_secs(7)));
     assert!(body_excerpt.contains("slow down"));
+}
+
+/// The excerpt of a 401 whose body is sent as `pieces`, read with an idle
+/// limit of `idle`.
+fn excerpt_of(pieces: Vec<Piece>, idle: Duration) -> String {
+    let fixture = Fixture::serve(Reply {
+        status: 401,
+        headers: Vec::new(),
+        body: pieces,
+    });
+    let items = run(&adapter(&fixture), request("Hi.", idle), None);
+    let [Err(ProviderError::Status { body_excerpt, .. })] = &items[..] else {
+        panic!("expected one status failure, got {items:?}");
+    };
+    body_excerpt.clone()
+}
+
+fn whole(body: String) -> String {
+    excerpt_of(
+        vec![Piece::Bytes(body.into_bytes())],
+        Duration::from_secs(5),
+    )
+}
+
+/// `text` with every character spelled as a JSON `\u` escape.
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        write!(out, "\\u{:04x}", u32::from(c)).unwrap();
+    }
+    out
+}
+
+const NOT_READ_WHOLE: &str = "[excerpt withheld: the body was not read whole]";
+
+#[test]
+fn an_excerpt_is_cut_only_from_a_body_read_whole_and_checked() {
+    // The key starts six bytes before the 4 KiB cut, as it is and escaped,
+    // so the cut alone would keep a part of it that nothing recognizes.
+    let pad = ".".repeat(4090);
+    assert_eq!(whole(format!("{pad}{KEY} is not a valid key")), WITHHELD);
+    assert_eq!(
+        whole(format!("{pad}{} is not valid", escaped(KEY))),
+        WITHHELD
+    );
+    // Escaped inside a JSON string, so only the parsed string decodes to it.
+    let nested = serde_json::json!({ "message": format!("{}{}", ".".repeat(4032), escaped(KEY)) });
+    assert_eq!(whole(nested.to_string()), WITHHELD);
+    assert_eq!(
+        whole(format!("{} then more", ".".repeat(5000))),
+        ".".repeat(4096)
+    );
+    let short = format!("bad key {}", "!".repeat(10));
+    assert_eq!(whole(short.clone()), short);
+    assert_eq!(whole(".".repeat(64 * 1024 + 1)), NOT_READ_WHOLE);
+}
+
+#[test]
+fn a_body_that_stops_inside_a_key_gives_no_excerpt() {
+    let stalled = vec![
+        Piece::Bytes(format!("invalid key {}", &KEY[..7]).into_bytes()),
+        Piece::Hold,
+    ];
+    assert_eq!(
+        excerpt_of(stalled, Duration::from_millis(300)),
+        NOT_READ_WHOLE
+    );
 }
 
 #[test]
