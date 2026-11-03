@@ -410,3 +410,60 @@ fn an_escape_inside_an_opaque_string_or_key_refuses_the_block() {
         assert_eq!(completion.content, []);
     }
 }
+
+/// An adapter error carrying `text` in each field that holds text.
+fn errors_carrying(text: &str) -> [ProviderError; 3] {
+    [
+        ProviderError::Transport {
+            reason: text.to_owned(),
+            usage: UsageSeen::default(),
+        },
+        ProviderError::Unsupported {
+            capability: text.to_owned(),
+        },
+        ProviderError::Status {
+            code: 400,
+            retry_after: None,
+            body_excerpt: text.to_owned(),
+            usage: UsageSeen::default(),
+        },
+    ]
+}
+
+fn error_text(error: &ProviderError) -> &str {
+    match error {
+        ProviderError::Transport { reason, .. } => reason,
+        ProviderError::Unsupported { capability } => capability,
+        ProviderError::Status { body_excerpt, .. } => body_excerpt,
+        other => panic!("no text field: {other:?}"),
+    }
+}
+
+#[test]
+fn every_error_text_field_withholds_every_checked_form() {
+    let redactor = knowing(SECRET);
+    let carrying = [
+        "\\u0068unter2-hunter2".to_owned(),
+        "{\"\\u0068unter2-hunter2\":1}".to_owned(),
+        "{\"x\":\"\\\\u0068unter2-hunter2\"}".to_owned(),
+        KEY.to_owned(),
+    ];
+    for text in &carrying {
+        for error in errors_carrying(text) {
+            let mut assembler = Assembler::new(&redactor);
+            drop(assembler.push(Ok(started())));
+            drop(assembler.push(Err(error)));
+            let (_, screened) = failed(assembler.finish());
+            assert_eq!(
+                error_text(&screened),
+                "[withheld: it carried a credential]",
+                "{text}"
+            );
+            let shown = format!("{screened} {screened:?}");
+            assert!(
+                !shown.contains("2-hunter2") && !shown.contains("abc"),
+                "{shown}"
+            );
+        }
+    }
+}

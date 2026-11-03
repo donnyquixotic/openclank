@@ -27,12 +27,41 @@ fn encodings_outside_the_bound_are_not_claimed() {
         "{\"x\":\"\\\\\\\\u0068unter2-hunter2\"}",
     ];
     for raw in outside {
-        assert_eq!(
-            disposition_of(&redactor, raw),
-            Disposition::Executable,
-            "{raw}"
-        );
+        assert_unchanged(&redactor, raw);
     }
+}
+
+/// `raw` stays executable with exactly the arguments it parses to.
+fn assert_unchanged(redactor: &Redactor, raw: &str) {
+    let mut events = vec![started(), call(0, "a"), args(0, raw), end(0)];
+    events.extend(tail(StopReason::ToolUse));
+    let [(_, disposition, parsed)] = calls(&done(run(redactor, events).1)).try_into().unwrap();
+    assert_eq!(disposition, Disposition::Executable, "{raw}");
+    assert_eq!(
+        parsed,
+        serde_json::from_str::<JsonObject>(raw).unwrap(),
+        "{raw}"
+    );
+}
+
+#[test]
+fn a_lone_surrogate_is_kept_as_it_arrived_and_screening_reads_past_it() {
+    let redactor = knowing();
+    let lone = "\\ud83d";
+    assert!(!screen::hides_credential(&redactor, lone));
+    assert!(screen::hides_credential(
+        &redactor,
+        &format!("{lone}{SECRET}")
+    ));
+    let raw = format!("{{\"x\":\"{lone}\"}}");
+    let mut events = vec![started(), call(0, "a"), args(0, &raw), end(0)];
+    events.extend(tail(StopReason::ToolUse));
+    let completion = done(run(&redactor, events).1);
+    let display = completion.content.iter().find_map(|block| match block {
+        ContentBlock::ToolUse { display, .. } => display.clone(),
+        _ => None,
+    });
+    assert_eq!(display.as_deref(), Some(raw.as_str()), "kept as it arrived");
 }
 
 #[test]
@@ -58,11 +87,7 @@ fn backslashes_that_spell_no_escape_are_not_credentials() {
         "{\"pattern\":\"\\\\d+\\\\s\"}",
         "{\"x\":\"a\\\\u12\"}",
     ] {
-        assert_eq!(
-            disposition_of(&redactor, raw),
-            Disposition::Executable,
-            "{raw}"
-        );
+        assert_unchanged(&redactor, raw);
     }
 }
 
