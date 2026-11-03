@@ -20,6 +20,22 @@ pub(crate) trait Keychain {
     /// read.
     fn read(&self, account: &str) -> Result<Option<String>, KeychainError>;
 
+    /// Files `key` under `account`, replacing any key there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainError`] when the keychain cannot be reached or
+    /// written.
+    fn write(&self, account: &str, key: &str) -> Result<(), KeychainError>;
+
+    /// Removes the key filed under `account`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainError`] when the keychain cannot be reached or
+    /// changed.
+    fn delete(&self, account: &str) -> Result<(), KeychainError>;
+
     /// Why the keychain cannot be used here; `None` when it can.
     fn unavailable(&self) -> Option<KeychainError> {
         self.read(PROBE).err()
@@ -33,6 +49,8 @@ pub(crate) enum KeychainError {
     Unavailable(String),
     #[error("the stored key is not text")]
     NotText,
+    #[error("the key read back differs from the key written")]
+    Lost,
     #[error("{0}")]
     Failed(String),
 }
@@ -61,6 +79,14 @@ impl Keychain for Off {
     fn read(&self, _account: &str) -> Result<Option<String>, KeychainError> {
         Err(KeychainError::Unavailable(format!("{OFF} is set")))
     }
+
+    fn write(&self, account: &str, _key: &str) -> Result<(), KeychainError> {
+        self.read(account).map(drop)
+    }
+
+    fn delete(&self, account: &str) -> Result<(), KeychainError> {
+        self.read(account).map(drop)
+    }
 }
 
 /// The platform's keychain.
@@ -77,6 +103,19 @@ impl Keychain for OsKeychain {
         match Self::entry(account)?.get_password() {
             Ok(key) => Ok(Some(key)),
             Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(classify(&error)),
+        }
+    }
+
+    fn write(&self, account: &str, key: &str) -> Result<(), KeychainError> {
+        Self::entry(account)?
+            .set_password(key)
+            .map_err(|error| classify(&error))
+    }
+
+    fn delete(&self, account: &str) -> Result<(), KeychainError> {
+        match Self::entry(account)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(classify(&error)),
         }
     }

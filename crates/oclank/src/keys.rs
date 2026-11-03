@@ -1,8 +1,9 @@
 //! Endpoint keys: read from the OS keychain, from a private file beside the
-//! configuration, or from an environment variable the configuration names.
-//! Every key is checked when it is read, so that the redactor can hold it
-//! and a header can carry it, and no message or `Debug` output ever
-//! contains it.
+//! configuration, or from an environment variable the configuration names,
+//! and saved to the keychain or, where it cannot take them, to the private
+//! file. Every key is checked when it is read or made, so that the redactor
+//! can hold it and a header can carry it, and no message or `Debug` output
+//! ever contains it.
 
 #[cfg(test)]
 pub(crate) mod fake;
@@ -27,6 +28,7 @@ pub(crate) use keychain::{Keychain, KeychainError, os_keychain};
 const KEYS_DIR: &str = "keys";
 
 /// An endpoint's key, checked, and never shown.
+#[derive(Clone)]
 pub(crate) struct Key(String);
 
 impl fmt::Debug for Key {
@@ -198,6 +200,28 @@ pub(crate) enum KeyError {
         path: PathBuf,
         source: file::FileError,
     },
+    #[error("a value read could not be withheld: {0}")]
+    Redact(#[from] RedactError),
+    #[error(
+        "endpoint `{}`: {}: {source}; and what it held could not be put back: {restore}",
+        endpoint.0,
+        path.display()
+    )]
+    Unrestored {
+        endpoint: EndpointId,
+        path: PathBuf,
+        source: file::FileError,
+        restore: file::FileError,
+    },
+}
+
+/// Where a saved key went, and how to take it back.
+#[derive(Debug)]
+pub(crate) struct Saved {
+    pub(crate) source: KeySource,
+    /// Why the keychain was passed over for the private file.
+    pub(crate) keychain_error: Option<KeychainError>,
+    pub(crate) undo: Undo,
 }
 
 /// The keychain, the private key files, and the environment.
@@ -282,6 +306,162 @@ impl<'a> KeyStore<'a> {
             place: place.clone(),
         })?;
         Key::new(text).map_err(|refused| unusable(refused.problem, Some(refused.value)))
+    }
+
+    /// Saves `key` for `endpoint` in the keychain, read back to be sure, or
+    /// in the private file when the keychain cannot take it. What the store
+    /// held before, and what the keychain gives back, joins `redactor`: they
+    /// are read, so they are withheld like any key. The returned [`Undo`]
+    /// puts back what was there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeyError::File`] when the keychain failed and the private
+    /// file could not be read or written either, [`KeyError::Keychain`]
+    /// when the keychain kept something else and could not be put back,
+    /// and [`KeyError::Redact`] when a value read could not be held.
+    pub(crate) fn save(
+        &self,
+        endpoint: &EndpointId,
+        key: &Key,
+        redactor: &mut Redactor,
+    ) -> Result<Saved, KeyError> {
+        let keychain_error = match self.save_in_keychain(endpoint, key, redactor)? {
+            Ok(undo) => {
+                return Ok(Saved {
+                    source: KeySource::Keychain,
+                    keychain_error: None,
+                    undo,
+                });
+            }
+            Err(error) => error,
+        };
+        let path = self.file(endpoint);
+        let failed = |source| KeyError::File {
+            endpoint: endpoint.clone(),
+            path: path.clone(),
+            source,
+        };
+        let previous = file::read(&path).map_err(failed)?;
+        if let Some(text) = previous
+            .as_deref()
+            .and_then(|bytes| str::from_utf8(bytes).ok())
+        {
+            hold(text, redactor)?;
+        }
+        if let Err(source) = file::write(&path, format!("{}\n", key.0).as_bytes()) {
+            // The write may have replaced the file before it failed, so what
+            // the file held goes back.
+            let restored = match &previous {
+                Some(bytes) => file::write(&path, bytes),
+                None => file::remove(&path),
+            };
+            return Err(match restored {
+                Ok(()) => failed(source),
+                Err(restore) => KeyError::Unrestored {
+                    endpoint: endpoint.clone(),
+                    path,
+                    source,
+                    restore,
+                },
+            });
+        }
+        Ok(Saved {
+            source: KeySource::File,
+            keychain_error: Some(keychain_error),
+            undo: Undo::File(previous),
+        })
+    }
+
+    /// Writes `key` to the keychain and reads it back; the keychain's own
+    /// failure is the inner error, so that the file can be tried instead.
+    fn save_in_keychain(
+        &self,
+        endpoint: &EndpointId,
+        key: &Key,
+        redactor: &mut Redactor,
+    ) -> Result<Result<Undo, KeychainError>, KeyError> {
+        let account = &endpoint.0;
+        let previous = match self.keychain.read(account) {
+            Ok(previous) => previous,
+            Err(error) => return Ok(Err(error)),
+        };
+        if let Some(previous) = &previous {
+            hold(previous, redactor)?;
+        }
+        let undo = Undo::Keychain(previous);
+        if let Err(error) = self.keychain.write(account, &key.0) {
+            // A write can take effect and still fail; what the keychain held
+            // goes back before the file is tried.
+            self.undo(endpoint, undo)?;
+            return Ok(Err(error));
+        }
+        let error = match self.keychain.read(account) {
+            Ok(Some(back)) if back == key.0 => return Ok(Ok(undo)),
+            Ok(Some(back)) => {
+                hold(&back, redactor)?;
+                KeychainError::Lost
+            }
+            Ok(None) => KeychainError::Lost,
+            Err(error) => error,
+        };
+        // The keychain holds something it was not given; what it had goes
+        // back before the file is tried.
+        self.undo(endpoint, undo)?;
+        Ok(Err(error))
+    }
+
+    /// Puts back what a save of `endpoint`'s key replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeyError`] when the keychain or the file cannot be
+    /// changed back.
+    pub(crate) fn undo(&self, endpoint: &EndpointId, undo: Undo) -> Result<(), KeyError> {
+        let account = &endpoint.0;
+        let keychain_failed = |source| KeyError::Keychain {
+            endpoint: endpoint.clone(),
+            source,
+        };
+        let path = self.file(endpoint);
+        let file_failed = |source| KeyError::File {
+            endpoint: endpoint.clone(),
+            path: path.clone(),
+            source,
+        };
+        match undo {
+            Undo::Keychain(Some(previous)) => self
+                .keychain
+                .write(account, &previous)
+                .map_err(keychain_failed),
+            Undo::Keychain(None) => self.keychain.delete(account).map_err(keychain_failed),
+            Undo::File(Some(previous)) => file::write(&path, &previous).map_err(file_failed),
+            Undo::File(None) => file::remove(&path).map_err(file_failed),
+        }
+    }
+}
+
+/// Holds `text`, read where a key belongs, in `redactor`: as a key, or as
+/// each spelling of a value refused as one.
+pub(crate) fn hold(text: &str, redactor: &mut Redactor) -> Result<(), RedactError> {
+    match Key::new(text.to_owned()) {
+        Ok(key) => key.register(redactor),
+        Err(refused) => refused.value.withhold(redactor),
+    }
+}
+
+/// What a save replaced, to put back when what follows it fails; never
+/// shown.
+pub(crate) enum Undo {
+    /// What the keychain held, if anything.
+    Keychain(Option<String>),
+    /// What the private file held, if it existed.
+    File(Option<Vec<u8>>),
+}
+
+impl fmt::Debug for Undo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Undo([withheld])")
     }
 }
 
