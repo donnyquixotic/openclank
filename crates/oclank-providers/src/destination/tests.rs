@@ -76,7 +76,7 @@ fn an_address_that_is_not_global_needs_allow_local() {
     let loopback = address("127.0.0.1");
     let global = address("93.184.216.34");
     assert_eq!(
-        admit("h", 1, &[loopback], true, false),
+        admit("h", 1, &[loopback], Reach::Public),
         Err(Refusal::NotGlobal {
             host: "h".to_owned(),
             address: loopback,
@@ -85,7 +85,7 @@ fn an_address_that_is_not_global_needs_allow_local() {
     );
     // One such address among global ones refuses the whole answer.
     assert!(matches!(
-        admit("h", 443, &[global, loopback], true, false),
+        admit("h", 443, &[global, loopback], Reach::Public),
         Err(Refusal::NotGlobal { .. })
     ));
     for text in [
@@ -97,18 +97,18 @@ fn an_address_that_is_not_global_needs_allow_local() {
     ] {
         assert!(
             matches!(
-                admit("h", 443, &[address(text)], true, false),
+                admit("h", 443, &[address(text)], Reach::Public),
                 Err(Refusal::NotGlobal { .. })
             ),
             "{text}"
         );
     }
-    let admitted = admit("h", 8080, &[loopback], false, true).unwrap();
+    let admitted = admit("h", 8080, &[loopback], Reach::LocalPlaintext).unwrap();
     assert_eq!(admitted.host(), "h");
     assert_eq!(admitted.addresses(), [SocketAddr::new(loopback, 8080)]);
-    assert!(admit("h", 443, &[global], true, false).is_ok());
+    assert!(admit("h", 443, &[global], Reach::Public).is_ok());
     assert_eq!(
-        admit("h", 443, &[], true, true),
+        admit("h", 443, &[], Reach::Local),
         Err(Refusal::Unresolved {
             host: "h".to_owned()
         })
@@ -120,20 +120,25 @@ fn plaintext_reaches_only_addresses_allow_local_admits() {
     let global = address("93.184.216.34");
     for public in [global, address("2606:4700::1111")] {
         assert!(matches!(
-            admit("h", 80, &[public], false, true),
+            admit("h", 80, &[public], Reach::LocalPlaintext),
             Err(Refusal::Plaintext { .. })
         ));
     }
     assert!(matches!(
-        admit("h", 80, &[address("127.0.0.1"), global], false, true),
+        admit(
+            "h",
+            80,
+            &[address("127.0.0.1"), global],
+            Reach::LocalPlaintext
+        ),
         Err(Refusal::Plaintext { .. })
     ));
-    assert!(admit("h", 8080, &[address("10.0.0.5")], false, true).is_ok());
+    assert!(admit("h", 8080, &[address("10.0.0.5")], Reach::LocalPlaintext).is_ok());
 }
 
 /// Resolves a literal, which completes without DNS or a runtime.
-fn resolved(host: &str, port: u16, https: bool, allow_local: bool) -> Result<Destination, Refusal> {
-    let mut future = pin!(resolve(host, port, https, allow_local));
+fn resolved(host: &str, port: u16, reach: Reach) -> Result<Destination, Refusal> {
+    let mut future = pin!(resolve(host, port, reach));
     match future
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))
@@ -146,24 +151,24 @@ fn resolved(host: &str, port: u16, https: bool, allow_local: bool) -> Result<Des
 #[test]
 fn an_address_literal_is_admitted_without_dns() {
     assert!(matches!(
-        resolved("127.0.0.1", 8080, false, false),
+        resolved("127.0.0.1", 8080, Reach::Public),
         Err(Refusal::NotGlobal { .. })
     ));
-    let admitted = resolved("127.0.0.1", 8080, false, true).unwrap();
+    let admitted = resolved("127.0.0.1", 8080, Reach::LocalPlaintext).unwrap();
     assert_eq!(
         admitted.addresses(),
         [SocketAddr::new(address("127.0.0.1"), 8080)]
     );
-    assert!(resolved("[::1]", 9000, false, true).is_ok());
+    assert!(resolved("[::1]", 9000, Reach::LocalPlaintext).is_ok());
     assert!(matches!(
-        resolved("169.254.169.254", 80, false, false),
+        resolved("169.254.169.254", 80, Reach::Public),
         Err(Refusal::NotGlobal {
             class: AddressClass::LinkLocal,
             ..
         })
     ));
     assert!(matches!(
-        resolved("93.184.216.34", 80, false, true),
+        resolved("93.184.216.34", 80, Reach::LocalPlaintext),
         Err(Refusal::Plaintext { .. })
     ));
 }
