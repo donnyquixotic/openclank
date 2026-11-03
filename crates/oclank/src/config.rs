@@ -4,6 +4,7 @@
 //! is kept. `OCLANK_MODEL` overrides the model.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -53,7 +54,6 @@ pub(crate) enum KeySource {
     Keychain,
     /// The endpoint's private file beside the configuration.
     File,
-    /// The environment variable it names.
     Env(String),
 }
 
@@ -75,6 +75,8 @@ pub(crate) enum ConfigError {
     Invalid { path: PathBuf, problem: Problem },
     #[error("OCLANK_MODEL: {0}")]
     ModelVariable(ModelRefError),
+    #[error("OCLANK_MODEL is not text")]
+    ModelVariableNotText,
 }
 
 /// What is wrong with a configuration that parses.
@@ -118,6 +120,20 @@ struct RawConfig {
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
     models: Vec<CatalogEntry>,
+}
+
+/// The value of `OCLANK_MODEL`, which overrides the configured model.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::ModelVariableNotText`] when it is set to
+/// something that is not text, rather than ignoring it.
+pub(crate) fn model_variable() -> Result<Option<String>, ConfigError> {
+    match env::var("OCLANK_MODEL") {
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(env::VarError::NotUnicode(_)) => Err(ConfigError::ModelVariableNotText),
+    }
 }
 
 /// Reads the configuration in `dir`, with `model_variable`, the value of

@@ -1,17 +1,18 @@
 //! `oclank doctor`: checks what a session needs, one line per check, and
 //! says what is wrong. The exit code is 1 when any check fails.
 
-use std::env;
 use std::fmt;
+use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 use oclank_core::provider::{EndpointId, Protocol};
+use oclank_core::redact::Redactor;
 use oclank_providers::catalog::Catalog;
 use oclank_providers::openai::Endpoint;
 
-use crate::config::{self, Config, EndpointConfig};
+use crate::config::{self, Config, ConfigError, EndpointConfig};
 use crate::paths;
 
 /// How a check came out.
@@ -54,24 +55,28 @@ impl fmt::Display for Check {
 
 /// Runs the checks, prints them, and returns the exit code.
 pub(crate) fn main() -> ExitCode {
-    let model_variable = env::var("OCLANK_MODEL").ok();
     let checks = checks(
         paths::config_dir().as_deref(),
         paths::data_dir().as_deref(),
-        model_variable.as_deref(),
+        config::model_variable(),
     );
     let failed = checks.iter().any(|check| check.status == Status::Fail);
-    let mut out = io::stdout().lock();
-    for check in &checks {
-        if writeln!(out, "{check}").is_err() {
-            return ExitCode::FAILURE;
-        }
-    }
-    if failed {
+    if print(&mut io::stdout().lock(), &checks).is_err() || failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// Writes `checks` to `out`, one line each, screened by the redactor's
+/// patterns, since a line can quote a URL or a value from the
+/// configuration.
+fn print(out: &mut impl Write, checks: &[Check]) -> io::Result<()> {
+    let redactor = Redactor::new();
+    for check in checks {
+        writeln!(out, "{}", redactor.redact(&check.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Every check, given where the configuration and the data live and the
@@ -79,23 +84,42 @@ pub(crate) fn main() -> ExitCode {
 fn checks(
     config_dir: Option<&Path>,
     data_dir: Option<&Path>,
-    model_variable: Option<&str>,
+    model_variable: Result<Option<String>, ConfigError>,
 ) -> Vec<Check> {
-    let mut checks = configuration(config_dir, model_variable);
-    checks.push(match data_dir {
-        Some(dir) => Check::new(Status::Ok, "data", dir.display().to_string()),
-        None => Check::new(
-            Status::Fail,
-            "data",
-            "no data directory: set OCLANK_DATA_DIR",
-        ),
-    });
+    let mut checks = match model_variable {
+        Ok(model_variable) => configuration(config_dir, model_variable.as_deref()),
+        Err(error) => vec![Check::new(Status::Fail, "configuration", error.to_string())],
+    };
+    checks.push(data(data_dir));
     checks.push(Check::new(
         Status::Note,
         "sandbox",
         "unavailable: this build does not probe the sandbox",
     ));
     checks
+}
+
+/// Whether sessions can be kept in `dir`: a directory, or nothing yet,
+/// since the first session creates it.
+fn data(dir: Option<&Path>) -> Check {
+    let Some(dir) = dir else {
+        return Check::new(
+            Status::Fail,
+            "data",
+            "no data directory: set OCLANK_DATA_DIR",
+        );
+    };
+    let shown = dir.display();
+    match fs::metadata(dir) {
+        Ok(metadata) if metadata.is_dir() => Check::new(Status::Ok, "data", shown.to_string()),
+        Ok(_) => Check::new(Status::Fail, "data", format!("{shown} is not a directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Check::new(
+            Status::Ok,
+            "data",
+            format!("{shown}, created by the first session"),
+        ),
+        Err(error) => Check::new(Status::Fail, "data", format!("{shown}: {error}")),
+    }
 }
 
 fn configuration(dir: Option<&Path>, model_variable: Option<&str>) -> Vec<Check> {

@@ -1,3 +1,4 @@
+use std::env;
 use std::fs;
 use std::path::PathBuf;
 
@@ -40,7 +41,19 @@ fn config_dir(text: Option<&str>) -> PathBuf {
 
 fn report(text: Option<&str>, model_variable: Option<&str>) -> Vec<Check> {
     let dir = config_dir(text);
-    checks(Some(&dir), Some(Path::new("/data")), model_variable)
+    let data = dir.join("data");
+    fs::create_dir(&data).unwrap();
+    checks(
+        Some(&dir),
+        Some(&data),
+        Ok(model_variable.map(str::to_owned)),
+    )
+}
+
+fn printed(checks: &[Check]) -> String {
+    let mut out = Vec::new();
+    print(&mut out, checks).unwrap();
+    String::from_utf8(out).unwrap()
 }
 
 fn line<'a>(checks: &'a [Check], subject: &str) -> &'a Check {
@@ -66,7 +79,7 @@ fn a_priced_model_on_usable_endpoints_passes() {
         line(&checks, "endpoint local").detail,
         "http://127.0.0.1:8080/v1"
     );
-    assert_eq!(line(&checks, "data").detail, "/data");
+    assert!(line(&checks, "data").detail.ends_with("data"));
     assert_eq!(line(&checks, "sandbox").status, Status::Note);
 }
 
@@ -105,7 +118,7 @@ fn missing_or_broken_configuration_fails() {
     assert_eq!(line(&broken, "configuration").status, Status::Fail);
     let unchosen = report(Some(ENDPOINTS), None);
     assert_eq!(line(&unchosen, "model").status, Status::Fail);
-    let nowhere = checks(None, None, None);
+    let nowhere = checks(None, None, Ok(None));
     assert_eq!(line(&nowhere, "configuration").status, Status::Fail);
     assert_eq!(line(&nowhere, "data").status, Status::Fail);
 }
@@ -128,6 +141,48 @@ base_url = "https://api.anthropic.com"
     let native = line(&checks, "endpoint native");
     assert_eq!(native.status, Status::Fail);
     assert!(native.detail.contains("anthropic_messages"), "{native:?}");
+}
+
+#[test]
+fn a_variable_that_is_not_text_fails_the_configuration() {
+    let dir = config_dir(Some(ENDPOINTS));
+    let checks = checks(Some(&dir), None, Err(ConfigError::ModelVariableNotText));
+    let configuration = line(&checks, "configuration");
+    assert_eq!(configuration.status, Status::Fail);
+    assert_eq!(configuration.detail, "OCLANK_MODEL is not text");
+}
+
+#[test]
+fn the_data_directory_must_be_a_directory_or_nothing_yet() {
+    let dir = config_dir(None);
+    let existing = data(Some(&dir));
+    assert_eq!(existing.status, Status::Ok);
+    assert_eq!(existing.detail, dir.display().to_string());
+    let absent = data(Some(&dir.join("later")));
+    assert_eq!(absent.status, Status::Ok);
+    assert!(absent.detail.ends_with(", created by the first session"));
+    let file = dir.join("file");
+    fs::write(&file, "").unwrap();
+    let blocked = data(Some(&file));
+    assert_eq!(blocked.status, Status::Fail);
+    assert!(blocked.detail.ends_with(" is not a directory"));
+    let below_a_file = data(Some(&file.join("sessions")));
+    assert_eq!(below_a_file.status, Status::Fail);
+}
+
+#[test]
+fn printed_lines_are_screened() {
+    let key = concat!("sk-", "0123456789abcdefghijklmnop");
+    let text = format!(
+        "{ENDPOINTS}\n[endpoints.leaky]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1?key={key}\"\n"
+    );
+    for checks in [report(Some(&text), None), report(Some(&text), Some(key))] {
+        let all: Vec<_> = checks.iter().map(|check| check.detail.as_str()).collect();
+        assert!(all.iter().any(|detail| detail.contains(key)), "{all:?}");
+        let shown = printed(&checks);
+        assert!(!shown.contains(key), "{shown}");
+        assert!(shown.contains("[REDACTED:api-key]"), "{shown}");
+    }
 }
 
 #[test]
