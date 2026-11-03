@@ -11,6 +11,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::calls::tool_uses;
+use super::commands::Refusal;
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, add_cost, error_message};
 use crate::frontend::EventKind;
@@ -19,9 +20,8 @@ use crate::provider::{
     ProviderError, Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
 };
 use crate::record::{
-    Accounting, Cost, EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, Purpose,
-    RecordBody, RequestOutcome, RequestReserved, RequestStatus, Role, Seq, StopReason, TurnEnd,
-    Usage,
+    Accounting, Cost, ErrorClass, ErrorInfo, ModelOutput, Money, Op, Purpose, RecordBody,
+    RequestOutcome, RequestReserved, RequestStatus, Role, Seq, StopReason, TurnEnd, Usage,
 };
 use crate::redact::Redactor;
 
@@ -89,8 +89,8 @@ impl Settled {
         Self {
             status: RequestStatus::Completed,
             error: None,
-            usage: completion.usage,
-            accounting: if completion.usage.reported {
+            usage: completion.usage(),
+            accounting: if completion.usage().reported {
                 Accounting::Settled
             } else {
                 Accounting::Uncertain
@@ -112,13 +112,11 @@ impl Settled {
         let cancelled = matches!(error, ProviderError::Cancelled { .. });
         // Only an attempt that accepted nothing is worth another, and only
         // within the attempts and the wait the policy allows.
-        let retry = error
-            .retryable(partial.is_some())
-            .then(|| error.retry_delay(next, jitter))
-            .flatten();
+        let retryable = error.retryable(partial.is_some());
+        let retry = retryable.then(|| error.retry_delay(next, jitter)).flatten();
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
-            _ if error.retryable(partial.is_some()) => ErrorClass::Retryable,
+            _ if retryable => ErrorClass::Retryable,
             _ => ErrorClass::Final,
         };
         Self {
@@ -200,14 +198,13 @@ impl Session {
         let mut request = self.request(self.fold()?.conversation, &caps, op);
         let output_limit = self.active.provider.output_limit(&request);
         if output_limit > caps.max_output {
-            self.append(RecordBody::Error(EngineError {
-                class: "unsupported".to_owned(),
-                message: format!(
+            self.refuse(
+                Refusal::Unsupported,
+                &format!(
                     "the output limit of {output_limit} tokens passes the model's {}",
                     caps.max_output
                 ),
-                op: None,
-            }))?;
+            )?;
             return Ok(Next::End(TurnEnd::Error));
         }
         let estimate = self.active.provider.estimate_input_tokens(&request).tokens;

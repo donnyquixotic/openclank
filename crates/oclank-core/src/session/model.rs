@@ -5,8 +5,9 @@
 
 use std::sync::Arc;
 
+use super::commands::Refusal;
 use super::{Session, SessionError, recorded_len};
-use crate::provider::{EndpointId, ModelId, ModelRef, Prices, Provider};
+use crate::provider::{ModelRef, Prices, Provider};
 use crate::record::{Binding, Bindings, ConfigSource, Effort, MAX_INLINE_BYTES, RecordBody};
 
 /// Makes a model usable: the binary opens one from its catalog and
@@ -42,14 +43,6 @@ pub(super) struct Active {
     pub(super) prices: Prices,
 }
 
-/// The model `binding` names.
-pub(super) fn model_ref(binding: &Binding) -> ModelRef {
-    ModelRef {
-        endpoint: EndpointId(binding.endpoint.clone()),
-        model: ModelId(binding.model.clone()),
-    }
-}
-
 impl Session {
     /// Binds the session model to `binding` from the next turn on, or tells
     /// the user why it cannot be. Naming the model already bound does
@@ -69,7 +62,7 @@ impl Session {
             .any(|name| self.redactor.finds_credential(name))
         {
             return self.refuse(
-                "model",
+                Refusal::Model,
                 "the model's name holds a key or a credential's shape",
             );
         }
@@ -81,12 +74,12 @@ impl Session {
         // A `bindings` record cannot spill; a switch past the inline bound
         // is refused before the name reaches anything that would quote it.
         if recorded_len(&switched) > MAX_INLINE_BYTES {
-            return self.refuse("model", "the model's name is too long to record");
+            return self.refuse(Refusal::Model, "the model's name is too long to record");
         }
-        let model = model_ref(&switched.session_model);
+        let model = ModelRef::from(&switched.session_model);
         let opened = match self.models.open(&model) {
             Ok(opened) => opened,
-            Err(error) => return self.refuse("model", &error.to_string()),
+            Err(error) => return self.refuse(Refusal::Model, &error.to_string()),
         };
         let served = opened.provider.endpoint();
         if *served != model.endpoint {
@@ -94,7 +87,7 @@ impl Session {
                 served: served.0.clone(),
                 bound: model.endpoint.0,
             };
-            return self.refuse("model", &wrong.to_string());
+            return self.refuse(Refusal::Model, &wrong.to_string());
         }
         let effort = switched.session_model.effort;
         self.bindings = self.append(RecordBody::Bindings(switched))?;

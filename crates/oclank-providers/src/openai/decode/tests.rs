@@ -500,8 +500,11 @@ fn a_whole_stream_through_the_framer_and_the_assembler_settles() {
             text: "héllo wörld".to_owned()
         }]
     );
-    assert!(completion.usage.reported);
-    assert_eq!((completion.usage.input, completion.usage.output), (4, 2));
+    assert!(completion.usage().reported);
+    assert_eq!(
+        (completion.usage().input, completion.usage().output),
+        (4, 2)
+    );
 }
 
 #[test]
