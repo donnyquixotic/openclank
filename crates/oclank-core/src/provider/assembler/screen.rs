@@ -36,14 +36,22 @@ pub fn hides_credential(redactor: &Redactor, raw: &str) -> bool {
     redactor.finds_credential(raw) || redactor.finds_credential(&decoded(raw))
 }
 
-/// What a presentation copy of `raw` may show: the text when no form of it
-/// carries a credential, its parsed strings included when it is JSON, and
-/// [`WITHHELD`] otherwise, so no partial redaction of one form can leave a
-/// credential in the other.
-pub(super) fn presentable(redactor: &Redactor, raw: &str) -> String {
+/// Whether a presentation copy of `raw` must be withheld: when it, as it
+/// arrived or with its JSON escapes decoded, or, when it parses as JSON, any
+/// key or string inside it, carries a known credential value or a
+/// credential pattern.
+#[must_use]
+pub fn presentation_withheld(redactor: &Redactor, raw: &str) -> bool {
     let parsed = serde_json::from_str::<Value>(raw).ok();
-    let nested = parsed.is_some_and(|value| carries_credential(redactor, &value));
-    if nested || hides_credential(redactor, raw) {
+    parsed.is_some_and(|value| carries_credential(redactor, &value))
+        || hides_credential(redactor, raw)
+}
+
+/// What a presentation copy of `raw` may show: the text when
+/// [`presentation_withheld`] passes it, and [`WITHHELD`] otherwise, so no
+/// partial redaction of one form can leave a credential in the other.
+pub(super) fn presentable(redactor: &Redactor, raw: &str) -> String {
+    if presentation_withheld(redactor, raw) {
         WITHHELD.to_owned()
     } else {
         raw.to_owned()
