@@ -60,6 +60,26 @@ pub const MAX_LINE_BYTES: usize = 256 * 1024;
 /// The longest string field a record may hold inline, in bytes.
 pub const MAX_INLINE_BYTES: usize = 64 * 1024;
 
+/// The most JSON a list in `resumed` or in `turn_started` may hold: three of
+/// them stay inside the line bound with room for the rest of the record.
+const LIST_BUDGET: usize = MAX_LINE_BYTES / 4;
+
+/// How many leading items of a record's list fit its bound as JSON.
+pub(crate) fn fitting<T: Serialize>(items: &[T]) -> usize {
+    // Each item counts its own bytes and the comma or bracket after it; this
+    // one is the opening bracket.
+    let mut used = 1_usize;
+    items
+        .iter()
+        .take_while(|item| {
+            // An item that cannot be measured is counted as left out.
+            let len = serde_json::to_vec(item).map_or(usize::MAX, |json| json.len() + 1);
+            used = used.saturating_add(len);
+            used <= LIST_BUDGET
+        })
+        .count()
+}
+
 /// One line of a session segment.
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

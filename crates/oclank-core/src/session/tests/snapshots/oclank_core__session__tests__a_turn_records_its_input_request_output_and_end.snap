@@ -1,0 +1,13 @@
+---
+source: crates/oclank-core/src/session/tests/mod.rs
+expression: "h.lines().join(\"\\n\")"
+---
+{"seq":1,"at":"2026-11-03T09:00:00.001Z","type":"header","schema":1,"session":"019a6d0e-7c00-7000-8000-000000000001","segment":1,"previous":null,"first_seq":1,"created_at":"2026-11-03T09:00:00.001Z","oclank":"0.1.0","repository":"/work/proj","worktree":"/work/proj","branch":null,"parent":null,"title":null}
+{"seq":2,"at":"2026-11-03T09:00:00.002Z","type":"policy","mode":"ask","rules":[],"deny_rules":[],"protected_paths":[],"sandbox":{"available":false,"kind":"none","reason":null},"no_sandbox_flag":false,"source":"initial","from_answer":null}
+{"seq":3,"at":"2026-11-03T09:00:00.003Z","type":"bindings","planner":{"endpoint":"fake","model":"vendor/model","effort":null},"implementer":{"endpoint":"fake","model":"vendor/model","effort":null},"reviewer":{"endpoint":"fake","model":"vendor/model","effort":null},"session_model":{"endpoint":"fake","model":"vendor/model","effort":null},"budgets":{"session_usd":null,"task_usd":null},"style":"default","source":"initial"}
+{"seq":4,"at":"2026-11-03T09:00:00.004Z","type":"user_input","text":"Hello.","attachments":[],"images":[],"source":"tui","state":"immediate"}
+{"seq":5,"at":"2026-11-03T09:00:00.005Z","type":"turn_started","turn":1,"inputs":[4],"policy":2,"bindings":3,"depth":0,"context":{"prefix_hash":"41573fca1957c65366addea0bf9ad96ec013356c591d51f8aee3e52e4a001147","estimated_tokens":1000}}
+{"seq":6,"at":"2026-11-03T09:00:00.006Z","type":"request_reserved","op":6,"attempt":1,"purpose":"turn","role":"implementer","endpoint":"fake","model":"vendor/model","reservation_usd":"0.06444","budget_remaining_usd":null,"prefix_hash":"41573fca1957c65366addea0bf9ad96ec013356c591d51f8aee3e52e4a001147","output_limit":4096}
+{"seq":7,"at":"2026-11-03T09:00:00.007Z","type":"model_output","op":6,"attempt":1,"content":[{"type":"text","text":"Hello back."}],"partial":false,"truncated_output":false}
+{"seq":8,"at":"2026-11-03T09:00:00.008Z","type":"request_outcome","op":6,"attempt":1,"status":"completed","error":null,"usage":{"input":1000,"output":20,"cache_read":0,"cache_write":0,"reported":true},"accounting":"settled","cost_usd":{"charged":"0.0033","uncertain":"0"},"stop_reason":"end"}
+{"seq":9,"at":"2026-11-03T09:00:00.009Z","type":"turn_finished","turn":1,"reason":"completed","steps":1,"usage":{"input":1000,"output":20,"cache_read":0,"cache_write":0,"reported":true},"cost_usd":{"charged":"0.0033","uncertain":"0"}}

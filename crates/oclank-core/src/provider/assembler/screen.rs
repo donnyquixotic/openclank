@@ -51,6 +51,19 @@ pub(super) fn presentable(redactor: &Redactor, raw: &str) -> String {
     }
 }
 
+/// `cut`, a prefix of the screened text `whole`, or [`WITHHELD`] when the
+/// cut removed anything and what is left carries a credential in either
+/// form: a prefix can match what the whole did not, such as an assignment
+/// whose closing quote the cut removed. Either way the writer's redaction
+/// finds nothing in it.
+pub(crate) fn screened_cut(redactor: &Redactor, whole: &str, cut: &str) -> String {
+    if cut.len() < whole.len() && hides_credential(redactor, cut) {
+        WITHHELD.to_owned()
+    } else {
+        cut.to_owned()
+    }
+}
+
 /// `raw` with every JSON string escape decoded wherever it appears, valid
 /// JSON or not, surrogate pairs combined. An escape that does not decode is
 /// kept as it arrived.

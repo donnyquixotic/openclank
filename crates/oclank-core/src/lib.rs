@@ -11,6 +11,7 @@ pub mod frontend;
 pub mod provider;
 pub mod record;
 pub mod redact;
+pub mod session;
 
 /// The engine version, which is the workspace version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -66,6 +66,8 @@ pub enum DenyReason {
     Resumed,
     /// The block's disposition is not executable.
     Disposition,
+    /// The call named no tool the turn offered.
+    NotOffered,
 }
 
 /// Why the policy denied a call: the subset of [`DenyReason`] a decision

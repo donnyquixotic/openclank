@@ -126,7 +126,11 @@ fn a_long_rejected_display_is_cut_and_one_carrying_a_credential_is_the_marker() 
         })
         .collect();
     assert_eq!(displays.len(), 2);
-    assert_eq!(displays[0].len(), 4 * 1024);
+    assert_eq!(
+        encoded_len(displays[0]),
+        4 * 1024,
+        "the bound is on the encoded length"
+    );
     assert!(long.starts_with(displays[0]));
     assert_eq!(displays[1], "[withheld: it carried a credential]");
 }
