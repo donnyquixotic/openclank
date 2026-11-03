@@ -159,7 +159,7 @@ impl Settled {
 impl Session {
     /// What the session model can take, by its adapter.
     pub(super) fn capabilities(&self) -> Capabilities {
-        self.provider.capabilities(&self.model.model)
+        self.active.provider.capabilities(&self.active.model.model)
     }
 
     /// The request for the first attempt of `op`, carrying `messages`.
@@ -170,13 +170,16 @@ impl Session {
         op: Op,
     ) -> ModelRequest {
         ModelRequest {
-            model: self.model.clone(),
+            model: self.active.model.clone(),
             system: self.system.clone(),
             messages,
             // No turn offers a tool yet.
             tools: Vec::new(),
             tool_choice: ToolChoice::None,
-            effort: self.effort.filter(|_| caps.reasoning != Reasoning::None),
+            effort: self
+                .active
+                .effort
+                .filter(|_| caps.reasoning != Reasoning::None),
             limits: Limits {
                 max_output_tokens: self.limits.max_output_tokens.min(caps.max_output),
                 ..self.limits
@@ -204,7 +207,7 @@ impl Session {
         let caps = self.capabilities();
         let op = self.writer.next_seq();
         let mut request = self.request(self.fold()?.conversation, &caps, op);
-        let output_limit = self.provider.output_limit(&request);
+        let output_limit = self.active.provider.output_limit(&request);
         if output_limit > caps.max_output {
             self.append(RecordBody::Error(EngineError {
                 class: "unsupported".to_owned(),
@@ -216,8 +219,9 @@ impl Session {
             }))?;
             return Ok(Next::End(TurnEnd::Error));
         }
-        let estimate = self.provider.estimate_input_tokens(&request).tokens;
+        let estimate = self.active.provider.estimate_input_tokens(&request).tokens;
         let reservation = self
+            .active
             .prices
             .reservation(estimate, output_limit, caps.cache == Cache::Breakpoints)
             .ok_or(SessionError::Money)?;
@@ -275,8 +279,8 @@ impl Session {
             attempt,
             purpose: Purpose::Turn,
             role: Role::Implementer,
-            endpoint: self.model.endpoint.0.clone(),
-            model: self.model.model.0.clone(),
+            endpoint: self.active.model.endpoint.0.clone(),
+            model: self.active.model.model.0.clone(),
             reservation_usd: reservation,
             budget_remaining_usd: remaining,
             prefix_hash: self.prefix_hash(),
@@ -335,7 +339,7 @@ impl Session {
     ) -> Result<Outcome, SessionError> {
         let Tags { op, attempt, .. } = request.tags;
         let redactor = Arc::clone(&self.redactor);
-        let provider = Arc::clone(&self.provider);
+        let provider = Arc::clone(&self.active.provider);
         let mut assembler = Assembler::new(&redactor);
         let mut stream = provider.stream(request, cancel.clone());
         let mut cancelled = pin!(cancel.cancelled());
@@ -436,7 +440,7 @@ impl Session {
         Ok(match accounting {
             Accounting::Released => Cost::default(),
             Accounting::Settled => Cost {
-                charged: self.prices.cost(usage).ok_or(SessionError::Money)?,
+                charged: self.active.prices.cost(usage).ok_or(SessionError::Money)?,
                 uncertain: Money::ZERO,
             },
             Accounting::Uncertain | Accounting::Interrupted => Cost {
