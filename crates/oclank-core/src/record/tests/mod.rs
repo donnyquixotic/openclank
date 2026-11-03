@@ -200,6 +200,22 @@ fn money_addition_never_rounds_inside_the_range() {
 }
 
 #[test]
+fn money_subtraction_is_exact_and_stays_in_the_range() {
+    let largest = money("999999999999999999.999999999");
+    assert_eq!(money("0.3").checked_sub(money("0.1")), Some(money("0.2")));
+    assert_eq!(money("1").checked_sub(money("3")), Some(money("-2")));
+    assert_eq!(largest.checked_sub(money("-0.000000001")), None);
+    assert_eq!(
+        money("-999999999999999999.999999999").checked_sub(money("0.000000001")),
+        None
+    );
+    assert_eq!(
+        largest.checked_sub(money("0.000000001")),
+        Some(money("999999999999999999.999999998"))
+    );
+}
+
+#[test]
 fn money_beyond_the_range_is_refused() {
     assert!("1000000000000000000".parse::<Money>().is_err());
     assert!("-1000000000000000000".parse::<Money>().is_err());

@@ -59,32 +59,44 @@ struct Settled {
 
 impl Settled {
     fn of(outcome: Outcome) -> Self {
-        match outcome {
+        let (mut settled, opaque_refused) = match outcome {
             Outcome::Done {
                 completion,
                 opaque_refused,
                 ..
-            } => Self {
-                status: if opaque_refused {
-                    RequestStatus::Error
-                } else {
-                    RequestStatus::Completed
-                },
-                error: opaque_refused.then(|| ErrorInfo {
-                    class: ErrorClass::Final,
-                    message: OPAQUE_REFUSED.to_owned(),
-                }),
-                usage: completion.usage,
-                accounting: if completion.usage.reported {
-                    Accounting::Settled
-                } else {
-                    Accounting::Uncertain
-                },
-                stop: completion.stop.clone(),
-                end: opaque_refused.then_some(TurnEnd::Error),
-                completion: Some(completion),
+            } => (Self::done(completion), opaque_refused),
+            Outcome::Failed {
+                partial,
+                error,
+                opaque_refused,
+            } => (Self::failed(partial, &error), opaque_refused),
+        };
+        if opaque_refused {
+            // However the stream ended, the refusal is what the turn ends
+            // on; what the attempt cost stands.
+            settled.status = RequestStatus::Error;
+            settled.error = Some(ErrorInfo {
+                class: ErrorClass::Final,
+                message: OPAQUE_REFUSED.to_owned(),
+            });
+            settled.end = Some(TurnEnd::Error);
+        }
+        settled
+    }
+
+    fn done(completion: Completion) -> Self {
+        Self {
+            status: RequestStatus::Completed,
+            error: None,
+            usage: completion.usage,
+            accounting: if completion.usage.reported {
+                Accounting::Settled
+            } else {
+                Accounting::Uncertain
             },
-            Outcome::Failed { partial, error, .. } => Self::failed(partial, &error),
+            stop: completion.stop.clone(),
+            end: None,
+            completion: Some(completion),
         }
     }
 
@@ -159,6 +171,9 @@ impl Session {
         cancel: &CancellationToken,
         totals: &mut Totals,
     ) -> Result<Next, SessionError> {
+        if cancel.is_cancelled() {
+            return Ok(Next::End(TurnEnd::Cancelled));
+        }
         let replay = self.fold()?;
         let caps = self.capabilities();
         let op = self.writer.next_seq();
@@ -186,7 +201,15 @@ impl Session {
             uncertain: replay.ledger.uncertain,
         };
         let committed = replay.ledger.committed().ok_or(SessionError::Money)?;
-        let remaining = self.budget.map(|limit| limit.saturating_sub(committed));
+        let remaining = match self.budget {
+            Some(limit) => Some(
+                limit
+                    .checked_sub(committed)
+                    .ok_or(SessionError::Money)?
+                    .max(Money::ZERO),
+            ),
+            None => None,
+        };
         if remaining.is_some_and(|left| reservation > left) {
             return Ok(Next::End(TurnEnd::Budget));
         }

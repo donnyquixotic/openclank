@@ -117,16 +117,11 @@ impl Money {
         Self::in_range(sum).then_some(Self(sum))
     }
 
-    /// What is left of this amount after `spent`, and nothing when `spent`
-    /// is larger.
+    /// The exact difference of two amounts, or `None` beyond the range.
     #[must_use]
-    pub fn saturating_sub(self, spent: Self) -> Self {
-        if spent >= self {
-            Self::ZERO
-        } else {
-            // Both are within the range, so a smaller from a larger is too.
-            Self(self.0 - spent.0)
-        }
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        let difference = self.0.checked_sub(other.0)?;
+        Self::in_range(difference).then_some(Self(difference))
     }
 }
 

@@ -175,3 +175,51 @@ fn provider_state_carrying_a_credential_ends_the_turn() {
     assert_eq!(outcome.accounting, Accounting::Settled);
     assert!(h.lines().iter().all(|line| !line.contains(KNOWN)));
 }
+
+/// A response whose provider state carries a credential, then `ending`.
+fn refused_state_then(ending: Scripted) -> Vec<Scripted> {
+    let opaque = ContentBlock::Opaque {
+        protocol: crate::provider::Protocol::OpenAiCompatible,
+        payload: json!({ "state": KNOWN }),
+    };
+    let mut script = reply("Fine.");
+    script.truncate(2);
+    script.push(Scripted::Yield(Ok(StreamEvent::Opaque(opaque))));
+    script.push(ending);
+    script
+}
+
+#[test]
+fn provider_state_carrying_a_credential_ends_the_turn_however_the_stream_ends() {
+    let transport = ProviderError::Transport {
+        reason: "reset".to_owned(),
+        usage: UsageSeen::default(),
+    };
+    for ending in [Scripted::Yield(Err(transport)), Scripted::Cancel] {
+        let mut h = harness(vec![refused_state_then(ending)]);
+        let finished = h.say("Go.");
+        assert_eq!(finished.reason, TurnEnd::Error);
+        let [outcome] = outcomes(&h).try_into().unwrap();
+        assert_eq!(outcome.status, RequestStatus::Error);
+        assert_eq!(outcome.error.unwrap().class, ErrorClass::Final);
+        // What the attempt cost stands: it was sent and no usage came back.
+        assert_eq!(outcome.accounting, Accounting::Uncertain);
+        assert_eq!(outcome.cost_usd.uncertain, money(RESERVATION));
+        assert!(h.lines().iter().all(|line| !line.contains(KNOWN)));
+    }
+}
+
+#[test]
+fn a_turn_cancelled_before_its_step_sends_nothing_and_spends_nothing() {
+    let mut h = harness(Vec::new());
+    h.session
+        .submit("Go.".to_owned(), InputSource::Tui)
+        .unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let finished = block_on(h.session.run_turn(&cancel)).unwrap();
+    assert_eq!((finished.reason, finished.steps), (TurnEnd::Cancelled, 0));
+    assert_eq!(finished.cost_usd, Cost::default());
+    assert_eq!(reservations(&h), []);
+    assert_eq!(h.provider.requests().len(), 0);
+}
