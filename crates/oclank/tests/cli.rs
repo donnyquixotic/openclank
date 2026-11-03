@@ -558,3 +558,59 @@ fn exec_withholds_a_key_it_read_from_a_later_error() {
     assert!(!stderr.contains(KEY), "{stderr}");
     assert!(stderr.contains("[REDACTED:credential]"), "{stderr}");
 }
+
+#[test]
+fn exec_screens_its_whole_error_with_the_key_it_read() {
+    // A key that is also a word of the message that follows.
+    let text = "model = \"native/m\"\n\n[endpoints.native]\nprotocol = \"anthropic_messages\"\nbase_url = \"https://api.anthropic.com\"\nkey = { env = \"OCLANK_TEST_KEY\" }\n";
+    let data = data_dir("exec-word-key");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", &config)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .env("OCLANK_TEST_KEY", "endpoint")
+        .env_remove("OCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("endpoint"), "{stderr}");
+    assert!(stderr.contains("[REDACTED:credential]"), "{stderr}");
+}
+
+#[test]
+fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
+    let data = data_dir("exec-key-path");
+    let config = data.join("config");
+    let inside = data.join(format!("work-{KEY}"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nallow_local = true\nkey = { env = \"OCLANK_TEST_KEY\" }\n\n[[models]]\nendpoint = \"fixture\"\nmodel = \"small\"\nname = \"Small\"\ncontext = 8192\nmax_output = 1024\nprices = { input = \"1\", output = \"2\" }\nimages = false\ntools = true\nreasoning = \"none\"\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .current_dir(&inside)
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", &config)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .env("OCLANK_TEST_KEY", KEY)
+        .env_remove("OCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        stderr.trim_end(),
+        "oclank: the working directory's path holds a key; run from another directory"
+    );
+    assert!(!data.join("sessions").exists());
+}

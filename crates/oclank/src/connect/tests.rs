@@ -115,10 +115,19 @@ fn attempt(
     endpoint: &str,
     name: &str,
 ) -> Result<Connection, ConnectError> {
+    attempt_with(keychain, endpoint, name, &mut Redactor::new())
+}
+
+fn attempt_with(
+    keychain: &FakeKeychain,
+    endpoint: &str,
+    name: &str,
+    redactor: &mut Redactor,
+) -> Result<Connection, ConnectError> {
     let dir = scratch();
     let config = config::load(&dir, None).unwrap().unwrap();
     let keys = KeyStore::new(keychain, &dir, &no_variables);
-    connect(&model(endpoint, name), config, &keys)
+    connect(&model(endpoint, name), config, &keys, redactor)
 }
 
 fn failure(endpoint: &str, name: &str) -> ConnectError {
@@ -218,4 +227,23 @@ fn an_error_after_the_key_is_read_withholds_it() {
             assert!(shown.contains("[REDACTED:credential]"), "{shown}");
         }
     }
+}
+
+#[test]
+fn the_callers_redactor_holds_the_key_or_the_refused_value_after_a_failure() {
+    let mut redactor = Redactor::new();
+    let keychain = FakeKeychain::with("leaky", KEY);
+    assert!(attempt_with(&keychain, "leaky", "m", &mut redactor).is_err());
+    assert_eq!(redactor.redact(KEY), "[REDACTED:credential]");
+    let refused = format!("\t{KEY}");
+    let mut redactor = Redactor::new();
+    let keychain = FakeKeychain::with("leaky", &refused);
+    let Err(error) = attempt_with(&keychain, "leaky", "m", &mut redactor) else {
+        panic!("connected with a refused key");
+    };
+    assert!(
+        matches!(error, ConnectError::Key(KeyError::Unusable { .. })),
+        "{error:?}"
+    );
+    assert_eq!(redactor.redact(KEY), "[REDACTED:credential]");
 }

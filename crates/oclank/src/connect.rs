@@ -61,6 +61,9 @@ pub(crate) fn is_echo(model: &ModelRef) -> bool {
 }
 
 /// The connection to `model`, configured by `config` with keys from `keys`.
+/// The key, or a value refused as one, joins `redactor` before anything
+/// else can fail, and every later error is screened by it, so the caller
+/// can screen what it shows of a failure with the same redactor.
 ///
 /// # Errors
 ///
@@ -71,6 +74,7 @@ pub(crate) fn connect(
     model: &ModelRef,
     config: Config,
     keys: &KeyStore<'_>,
+    redactor: &mut Redactor,
 ) -> Result<Connection, ConnectError> {
     let Config {
         endpoints, models, ..
@@ -78,16 +82,31 @@ pub(crate) fn connect(
     let endpoint = endpoints
         .get(&model.endpoint)
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.0.clone()))?;
-    // The key is read before anything else can fail, so that every error
-    // after it is screened by a redactor that knows it.
-    let mut redactor = Redactor::new();
-    let key = endpoint
+    let key = match endpoint
         .key
         .as_ref()
         .map(|source| keys.read(&model.endpoint, source))
-        .transpose()?;
+    {
+        Some(Err(KeyError::Unusable {
+            value: Some(value),
+            endpoint,
+            place,
+            problem,
+        })) => {
+            // A value outside the redactor's bounds cannot be withheld,
+            // and the claim stops there.
+            let _ = value.withhold(redactor);
+            return Err(ConnectError::Key(KeyError::Unusable {
+                endpoint,
+                place,
+                problem,
+                value: Some(value),
+            }));
+        }
+        read => read.transpose()?,
+    };
     if let Some(key) = &key {
-        key.register(&mut redactor)?;
+        key.register(redactor)?;
     }
     let screen = |text: &str| redactor.redact(text).into_owned();
     if endpoint.protocol == Protocol::AnthropicMessages {
@@ -105,15 +124,15 @@ pub(crate) fn connect(
         allow_local: endpoint.allow_local,
         dialect: endpoint.dialect,
     };
-    let redactor = Arc::new(redactor);
-    let provider = OpenAiCompatible::new(described, entry.capabilities(), Arc::clone(&redactor))
-        .map_err(|error| ConnectError::Endpoint(screened(error, &redactor)))?;
+    let provider =
+        OpenAiCompatible::new(described, entry.capabilities(), Arc::new(redactor.clone()))
+            .map_err(|error| ConnectError::Endpoint(screened(error, redactor)))?;
     Ok(Connection {
         binding: binding(model),
         provider: Arc::new(provider),
         prices,
         max_output: entry.max_output.min(MAX_OUTPUT_TOKENS),
-        redactor,
+        redactor: Arc::new(redactor.clone()),
     })
 }
 

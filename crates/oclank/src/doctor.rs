@@ -16,7 +16,7 @@ use oclank_providers::openai::Endpoint;
 
 use crate::config::{self, Config, ConfigError, EndpointConfig};
 use crate::connect::{self, ConnectError};
-use crate::keys::{self, KeyStore, Keychain};
+use crate::keys::{self, KeyError, KeyStore, Keychain};
 use crate::paths;
 
 /// How a check came out.
@@ -274,13 +274,23 @@ fn endpoint(
 ) -> Check {
     let subject = format!("endpoint {}", id.0);
     let key = match &endpoint.key {
-        Some(source) => {
-            let read = keys.read(id, source).map_err(|error| error.to_string());
-            match read.and_then(|key| key.register(redactor).map_err(|error| error.to_string())) {
+        Some(source) => match keys.read(id, source) {
+            Ok(key) => match key.register(redactor) {
                 Ok(()) => format!("key in {}", keys.place(id, source)),
-                Err(error) => return Check::new(Status::Fail, subject, error),
+                Err(error) => return Check::new(Status::Fail, subject, error.to_string()),
+            },
+            Err(error) => {
+                if let KeyError::Unusable {
+                    value: Some(value), ..
+                } = &error
+                {
+                    // A value outside the redactor's bounds cannot be
+                    // withheld, and the claim stops there.
+                    let _ = value.withhold(redactor);
+                }
+                return Check::new(Status::Fail, subject, error.to_string());
             }
-        }
+        },
         None => "no key".to_owned(),
     };
     if endpoint.protocol == Protocol::AnthropicMessages {

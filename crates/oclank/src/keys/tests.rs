@@ -108,7 +108,7 @@ fn an_unreachable_keychain_is_an_error_not_a_missing_key() {
 fn keys_are_trimmed_at_the_end_only() {
     assert_eq!(Key::new(format!("{KEY} \t\r\n")).unwrap().0, KEY);
     assert_eq!(
-        Key::new(format!(" {KEY}")).unwrap_err(),
+        Key::new(format!(" {KEY}")).unwrap_err().problem,
         KeyProblem::Malformed
     );
 }
@@ -125,7 +125,9 @@ fn unusable_keys_are_refused_without_showing_them() {
         (format!("{KEY}\u{a0}x"), KeyProblem::Malformed),
     ];
     for (text, problem) in cases {
-        assert_eq!(Key::new(text).unwrap_err(), problem);
+        let refused = Key::new(text).unwrap_err();
+        assert_eq!(refused.problem, problem);
+        assert_eq!(format!("{:?}", refused.value), "Rejected([withheld])");
     }
     assert!(Key::new("k".repeat(MAX_KNOWN_VALUE_BYTES)).is_ok());
     assert!(Key::new("k".repeat(MIN_KNOWN_VALUE_BYTES)).is_ok());
@@ -139,10 +141,21 @@ fn unusable_keys_are_refused_without_showing_them() {
         error,
         KeyError::Unusable {
             problem: KeyProblem::Malformed,
+            value: Some(_),
             ..
         }
     ));
     withheld(&error);
+    // The refused value can still be withheld from what follows.
+    let KeyError::Unusable {
+        value: Some(value), ..
+    } = error
+    else {
+        unreachable!()
+    };
+    let mut redactor = Redactor::new();
+    value.withhold(&mut redactor).unwrap();
+    assert!(!redactor.redact(&format!("{KEY} {KEY}")).contains(KEY));
 }
 
 #[test]

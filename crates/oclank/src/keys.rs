@@ -38,24 +38,26 @@ impl Key {
     ///
     /// # Errors
     ///
-    /// Returns [`KeyProblem`] when what remains is too short for the
-    /// redactor to hold, longer than it can, or has a space or a control
-    /// character, which no header can carry.
-    pub(crate) fn new(mut text: String) -> Result<Self, KeyProblem> {
+    /// Returns [`Refused`] when what remains is too short for the redactor
+    /// to hold, longer than it can, or has a space or a control character,
+    /// which no header can carry.
+    pub(crate) fn new(mut text: String) -> Result<Self, Refused> {
         text.truncate(text.trim_end_matches([' ', '\t', '\r', '\n']).len());
-        if text.is_empty() {
-            return Err(KeyProblem::Empty);
-        }
-        if text.len() < MIN_KNOWN_VALUE_BYTES {
-            return Err(KeyProblem::TooShort);
-        }
-        if text.len() > MAX_KNOWN_VALUE_BYTES {
-            return Err(KeyProblem::TooLong);
-        }
-        if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(KeyProblem::Malformed);
-        }
-        Ok(Self(text))
+        let problem = if text.is_empty() {
+            KeyProblem::Empty
+        } else if text.len() < MIN_KNOWN_VALUE_BYTES {
+            KeyProblem::TooShort
+        } else if text.len() > MAX_KNOWN_VALUE_BYTES {
+            KeyProblem::TooLong
+        } else if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            KeyProblem::Malformed
+        } else {
+            return Ok(Self(text));
+        };
+        Err(Refused {
+            problem,
+            value: Rejected(text),
+        })
     }
 
     /// Adds the key to `redactor`, which then withholds it wherever it
@@ -71,6 +73,37 @@ impl Key {
     /// The key as the adapter sends it, once it is registered.
     pub(crate) fn into_credential(self) -> Credential {
         Credential::new(self.0)
+    }
+}
+
+/// A value refused as a key, and why.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    pub(crate) problem: KeyProblem,
+    pub(crate) value: Rejected,
+}
+
+/// A value read where a key belongs and refused as one, kept only so that
+/// it can be withheld from what is shown afterwards, and never shown.
+pub(crate) struct Rejected(String);
+
+impl fmt::Debug for Rejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Rejected([withheld])")
+    }
+}
+
+impl Rejected {
+    /// Adds the value to `redactor`, which then withholds it wherever it
+    /// appears.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RedactError`] for a value shorter or longer than the
+    /// redactor can hold: one so short would rewrite ordinary text, so it
+    /// cannot be withheld.
+    pub(crate) fn withhold(&self, redactor: &mut Redactor) -> Result<(), RedactError> {
+        redactor.add_known_value(&self.0)
     }
 }
 
@@ -120,6 +153,8 @@ pub(crate) enum KeyError {
         endpoint: EndpointId,
         place: Place,
         problem: KeyProblem,
+        /// `None` for a value that is not text.
+        value: Option<Rejected>,
     },
     #[error("endpoint `{}`: the keychain: {source}", endpoint.0)]
     Keychain {
@@ -179,10 +214,11 @@ impl<'a> KeyStore<'a> {
     /// cannot be used.
     pub(crate) fn read(&self, endpoint: &EndpointId, source: &KeySource) -> Result<Key, KeyError> {
         let place = self.place(endpoint, source);
-        let unusable = |problem| KeyError::Unusable {
+        let unusable = |problem, value| KeyError::Unusable {
             endpoint: endpoint.clone(),
             place: place.clone(),
             problem,
+            value,
         };
         let text = match source {
             KeySource::Keychain => {
@@ -203,18 +239,18 @@ impl<'a> KeyStore<'a> {
                     })?
                     .map(String::from_utf8)
                     .transpose()
-                    .map_err(|_| unusable(KeyProblem::NotText))?
+                    .map_err(|_| unusable(KeyProblem::NotText, None))?
             }
             KeySource::Env(name) => (self.variable)(name)
                 .map(OsString::into_string)
                 .transpose()
-                .map_err(|_| unusable(KeyProblem::NotText))?,
+                .map_err(|_| unusable(KeyProblem::NotText, None))?,
         };
         let text = text.ok_or_else(|| KeyError::Missing {
             endpoint: endpoint.clone(),
             place: place.clone(),
         })?;
-        Key::new(text).map_err(unusable)
+        Key::new(text).map_err(|refused| unusable(refused.problem, Some(refused.value)))
     }
 }
 

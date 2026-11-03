@@ -259,6 +259,30 @@ fn a_key_is_read_before_a_check_that_could_quote_it() {
 }
 
 #[test]
+fn a_value_refused_as_a_key_is_withheld_too() {
+    let text = format!(
+        "{ENDPOINTS}\n[endpoints.refused]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1\"\nkey = {{ env = \"REFUSED_KEY\" }}\n\n[endpoints.mirror]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/{KEY}/v1\"\n"
+    );
+    let dir = config_dir(Some(&text));
+    let variable = |name: &str| (name == "REFUSED_KEY").then(|| OsString::from(format!("\t{KEY}")));
+    let report = checks(
+        Some(&dir),
+        None,
+        Ok(None),
+        &FakeKeychain::default(),
+        &variable,
+    );
+    assert_eq!(
+        line(&report.checks, "endpoint refused").status,
+        Status::Fail
+    );
+    let mirror = line(&report.checks, "endpoint mirror");
+    assert!(mirror.detail.contains(KEY), "{mirror:?}");
+    let shown = printed(&report);
+    assert!(!shown.contains(KEY), "{shown}");
+}
+
+#[test]
 fn a_key_read_is_withheld_from_every_printed_line() {
     // The key matches no pattern; only having read it can withhold it, on
     // its own endpoint's line and on any other.

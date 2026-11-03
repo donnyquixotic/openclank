@@ -69,6 +69,8 @@ enum ExecError {
     NoModel(PathBuf),
     #[error("--model: {0}")]
     ModelArg(ModelRefError),
+    #[error("the working directory's path holds a key; run from another directory")]
+    KeyInPath,
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
@@ -93,29 +95,26 @@ enum ExecError {
 
 /// Runs `exec` and returns its exit code.
 pub(crate) fn main(args: &Args) -> ExitCode {
-    match run(args) {
+    // Every key read, and every value refused as one, joins this redactor,
+    // so a failure is screened with what was known when it happened.
+    let mut redactor = Redactor::new();
+    match run(args, &mut redactor) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            // A message can quote the configuration, so it is screened; and
-            // it is best effort, since stderr may be closed and the code
-            // says it anyway.
+            // Best effort: stderr may be closed, and the code says it anyway.
             let message = error.to_string();
-            let _ = writeln!(
-                io::stderr().lock(),
-                "oclank: {}",
-                Redactor::new().redact(&message)
-            );
+            let _ = writeln!(io::stderr().lock(), "oclank: {}", redactor.redact(&message));
             ExitCode::from(ERROR)
         }
     }
 }
 
-fn run(args: &Args) -> Result<u8, ExecError> {
+fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let piped = !io::stdin().is_terminal();
     if args.prompt.is_none() && !piped {
         return Err(ExecError::NoPrompt);
     }
-    let connection = connection(args.model.as_deref())?;
+    let connection = connection(args.model.as_deref(), redactor)?;
     let output = Output::default();
     let session = start(connection, printer(args.json, args.stream, output.clone()))?;
     // The interrupt listener runs on the worker, so a session that never
@@ -220,7 +219,7 @@ const fn submission(text: String, source: InputSource) -> Command {
 /// The connection to the model `flag` names, or else `OCLANK_MODEL`, or
 /// else the configuration. The built-in echo is chosen without reading the
 /// configuration at all.
-fn connection(flag: Option<&str>) -> Result<Connection, ExecError> {
+fn connection(flag: Option<&str>, redactor: &mut Redactor) -> Result<Connection, ExecError> {
     let chosen = match flag {
         Some(text) => Some(config::parse_model_ref(text).map_err(ExecError::ModelArg)?),
         None => config::model_variable()?,
@@ -239,7 +238,7 @@ fn connection(flag: Option<&str>) -> Result<Connection, ExecError> {
     let variable = |name: &str| env::var_os(name);
     let keychain = keys::os_keychain();
     let keys = KeyStore::new(keychain.as_ref(), &dir, &variable);
-    Ok(connect::connect(&model, config, &keys)?)
+    Ok(connect::connect(&model, config, &keys, redactor)?)
 }
 
 /// A new session in the data directory, on `connection`'s model.
@@ -249,6 +248,11 @@ fn start(connection: Connection, events: EventSink) -> Result<Session, ExecError
         .map_err(ExecError::WorkingDir)?
         .to_string_lossy()
         .into_owned();
+    // The record's identity fields are written as they are, so a path that
+    // holds a key starts no session.
+    if connection.redactor.redact(&worktree) != worktree {
+        return Err(ExecError::KeyInPath);
+    }
     let id = SessionId::generate();
     let layout = Layout::new(data.join("sessions").join(id.to_string()));
     let new = NewSession {
