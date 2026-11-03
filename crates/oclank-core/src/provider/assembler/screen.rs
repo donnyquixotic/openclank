@@ -25,9 +25,7 @@ pub(super) fn carries_credential(redactor: &Redactor, value: &Value) -> bool {
     }
 }
 
-/// What a presentation copy shows in place of text that carries a
-/// credential in any form.
-pub(super) const WITHHELD: &str = "[withheld: it carried a credential]";
+pub(super) use crate::redact::WITHHELD;
 
 /// Whether `raw`, as it arrived or with its JSON escapes decoded, carries a
 /// known credential value or a credential pattern. Each form can hide what

@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use oclank_core::provider::{EndpointId, ModelRef, Protocol};
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{RedactError, Redactor, WITHHELD_MESSAGE};
 use oclank_providers::catalog::Catalog;
 use oclank_providers::openai::Endpoint;
 
@@ -33,6 +33,8 @@ enum Status {
 struct Report {
     checks: Vec<Check>,
     redactor: Redactor,
+    /// A value read could not be held, so nothing may be printed.
+    unscreenable: bool,
 }
 
 /// One line of the report.
@@ -75,10 +77,11 @@ pub(crate) fn main() -> ExitCode {
         keychain.as_ref(),
         &variable,
     );
-    let failed = report
-        .checks
-        .iter()
-        .any(|check| check.status == Status::Fail);
+    let failed = report.unscreenable
+        || report
+            .checks
+            .iter()
+            .any(|check| check.status == Status::Fail);
     if print(&mut io::stdout().lock(), &report).is_err() || failed {
         ExitCode::FAILURE
     } else {
@@ -90,8 +93,11 @@ pub(crate) fn main() -> ExitCode {
 /// redactor, since a line can quote a URL or a value from the
 /// configuration, and any of those can hold a key.
 fn print(out: &mut impl Write, report: &Report) -> io::Result<()> {
+    if report.unscreenable {
+        return writeln!(out, "{WITHHELD_MESSAGE}");
+    }
     for check in &report.checks {
-        writeln!(out, "{}", report.redactor.redact(&check.to_string()))?;
+        writeln!(out, "{}", report.redactor.screen(&check.to_string()))?;
     }
     Ok(())
 }
@@ -106,14 +112,25 @@ fn checks(
     variable: &dyn Fn(&str) -> Option<OsString>,
 ) -> Report {
     let mut redactor = Redactor::new();
-    let mut checks = match model_variable {
+    let configured = match model_variable {
         Ok(model_variable) => configuration(
             config_dir,
             model_variable,
             &KeyReader { keychain, variable },
             &mut redactor,
         ),
-        Err(error) => vec![Check::new(Status::Fail, "configuration", error.to_string())],
+        Err(error) => Ok(vec![Check::new(
+            Status::Fail,
+            "configuration",
+            error.to_string(),
+        )]),
+    };
+    let Ok(mut checks) = configured else {
+        return Report {
+            checks: Vec::new(),
+            redactor,
+            unscreenable: true,
+        };
     };
     checks.push(match keychain.unavailable() {
         None => Check::new(Status::Note, "keychain", "available"),
@@ -125,7 +142,11 @@ fn checks(
         "sandbox",
         "unavailable: this build does not probe the sandbox",
     ));
-    Report { checks, redactor }
+    Report {
+        checks,
+        redactor,
+        unscreenable: false,
+    }
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,
@@ -189,35 +210,38 @@ fn configuration(
     model_variable: Option<ModelRef>,
     reader: &KeyReader<'_>,
     redactor: &mut Redactor,
-) -> Vec<Check> {
+) -> Result<Vec<Check>, RedactError> {
     let Some(dir) = dir else {
-        return vec![Check::new(
+        return Ok(vec![Check::new(
             Status::Fail,
             "configuration",
             "no configuration directory: set OCLANK_CONFIG_DIR",
-        )];
+        )]);
     };
     let path = dir.join(config::FILE);
     let config = match config::load(dir, model_variable) {
         Ok(Some(config)) => config,
         Ok(None) => {
             let detail = format!("none at {}", path.display());
-            return vec![Check::new(Status::Fail, "configuration", detail)];
+            return Ok(vec![Check::new(Status::Fail, "configuration", detail)]);
         }
-        Err(error) => return vec![Check::new(Status::Fail, "configuration", error.to_string())],
+        Err(error) => {
+            let detail = error.to_string();
+            return Ok(vec![Check::new(Status::Fail, "configuration", detail)]);
+        }
     };
     let keys = KeyStore::new(reader.keychain, dir, reader.variable);
-    let endpoints: Vec<Check> = config
+    let endpoints = config
         .endpoints
         .iter()
         .map(|(id, endpoint)| self::endpoint(id, endpoint, &keys, redactor))
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
     let mut checks = vec![
         Check::new(Status::Ok, "configuration", path.display().to_string()),
         model(config),
     ];
     checks.extend(endpoints);
-    checks
+    Ok(checks)
 }
 
 /// Whether the session's model can be used: chosen, in the catalog, and
@@ -264,41 +288,40 @@ fn model(config: Config) -> Check {
 }
 
 /// Whether an endpoint's key can be read and used, and its description by
-/// its adapter. The key is read first and joins `redactor`, so that it is
-/// withheld from whatever any line quotes.
+/// its adapter. The key, or each spelling of a value refused as one, joins
+/// `redactor` first, so that it is withheld from whatever any line quotes;
+/// the error is a value that could not be held, which stops the report.
 fn endpoint(
     id: &EndpointId,
     endpoint: &EndpointConfig,
     keys: &KeyStore<'_>,
     redactor: &mut Redactor,
-) -> Check {
+) -> Result<Check, RedactError> {
     let subject = format!("endpoint {}", id.0);
     let key = match &endpoint.key {
         Some(source) => match keys.read(id, source) {
-            Ok(key) => match key.register(redactor) {
-                Ok(()) => format!("key in {}", keys.place(id, source)),
-                Err(error) => return Check::new(Status::Fail, subject, error.to_string()),
-            },
+            Ok(key) => {
+                key.register(redactor)?;
+                format!("key in {}", keys.place(id, source))
+            }
             Err(error) => {
                 if let KeyError::Unusable {
                     value: Some(value), ..
                 } = &error
                 {
-                    // A value outside the redactor's bounds cannot be
-                    // withheld, and the claim stops there.
-                    let _ = value.withhold(redactor);
+                    value.withhold(redactor)?;
                 }
-                return Check::new(Status::Fail, subject, error.to_string());
+                return Ok(Check::new(Status::Fail, subject, error.to_string()));
             }
         },
         None => "no key".to_owned(),
     };
     if endpoint.protocol == Protocol::AnthropicMessages {
-        return Check::new(
+        return Ok(Check::new(
             Status::Fail,
             subject,
             "the anthropic_messages protocol is not in this build",
-        );
+        ));
     }
     let described = Endpoint {
         id: id.clone(),
@@ -307,10 +330,10 @@ fn endpoint(
         allow_local: endpoint.allow_local,
         dialect: endpoint.dialect,
     };
-    match described.check() {
+    Ok(match described.check() {
         Ok(()) => Check::new(Status::Ok, subject, format!("{}, {key}", endpoint.base_url)),
         Err(error) => Check::new(Status::Fail, subject, error.to_string()),
-    }
+    })
 }
 
 #[cfg(test)]

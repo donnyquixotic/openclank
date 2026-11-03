@@ -463,3 +463,60 @@ proptest! {
         prop_assert!(!redactor().redact(&text).contains(KNOWN));
     }
 }
+
+#[test]
+fn a_spelling_is_held_exactly_as_given() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_spelling(" a space").unwrap();
+    assert_eq!(
+        redactor.redact("it has a space here"),
+        "it has[REDACTED:credential] here"
+    );
+    assert_eq!(redactor.redact("a space"), "a space");
+    assert_eq!(
+        Redactor::new().add_known_spelling(" a spac"),
+        Err(RedactError::TooShort)
+    );
+    assert_eq!(
+        Redactor::new().add_known_spelling(&"k".repeat(MAX_KNOWN_VALUE_BYTES + 1)),
+        Err(RedactError::TooLong)
+    );
+    assert!(
+        Redactor::new()
+            .add_known_spelling(&"k".repeat(MAX_KNOWN_VALUE_BYTES))
+            .is_ok()
+    );
+}
+
+#[test]
+fn a_message_redaction_cannot_clear_is_withheld_whole() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_spelling("hunter2-hunter2").unwrap();
+    assert_eq!(
+        redactor.screen("the key hunter2-hunter2 failed"),
+        "the key [REDACTED:credential] failed"
+    );
+    assert_eq!(redactor.screen("nothing here"), "nothing here");
+    // A held spelling that a replacement recreates.
+    redactor.add_known_spelling("credential").unwrap();
+    assert_eq!(redactor.screen("a credential"), WITHHELD_MESSAGE);
+    let mut spanning = Redactor::new();
+    spanning.add_known_spelling("hunter2-hunter2").unwrap();
+    spanning.add_known_spelling("ntial] tail").unwrap();
+    assert_eq!(spanning.screen("hunter2-hunter2 tail"), WITHHELD_MESSAGE);
+}
+
+#[test]
+fn every_marker_is_listed() {
+    for kind in [
+        RedactionKind::KnownValue,
+        RedactionKind::PrivateKey,
+        RedactionKind::CloudAccessKey,
+        RedactionKind::ApiKey,
+        RedactionKind::Assignment,
+    ] {
+        assert!(MARKERS.contains(&kind.marker()), "{kind:?}");
+    }
+    assert!(MARKERS.contains(&WITHHELD));
+    assert!(WITHHELD_MESSAGE.len() < MIN_KNOWN_VALUE_BYTES);
+}

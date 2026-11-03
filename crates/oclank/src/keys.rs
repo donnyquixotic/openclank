@@ -14,7 +14,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use oclank_core::provider::EndpointId;
-use oclank_core::redact::{MAX_KNOWN_VALUE_BYTES, MIN_KNOWN_VALUE_BYTES, RedactError, Redactor};
+use oclank_core::redact::{
+    MARKERS, MAX_KNOWN_VALUE_BYTES, MIN_KNOWN_VALUE_BYTES, RedactError, Redactor,
+};
 use oclank_providers::openai::Credential;
 
 use crate::config::KeySource;
@@ -33,30 +35,44 @@ impl fmt::Debug for Key {
     }
 }
 
+/// The whitespace a key's text may end with, as a line read from a file or
+/// a prompt does; nothing else is trimmed.
+const TRAILING: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// Whether `byte` may be part of a key: an ASCII letter or digit, or one of
+/// the punctuation that token, base64 and hex keys use.
+const fn is_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+}
+
 impl Key {
-    /// The key `text` holds, without trailing whitespace or a line ending.
+    /// The key `raw` holds, without trailing whitespace or a line ending.
     ///
     /// # Errors
     ///
-    /// Returns [`Refused`] when what remains is too short for the redactor
-    /// to hold, longer than it can, or has a space or a control character,
-    /// which no header can carry.
-    pub(crate) fn new(mut text: String) -> Result<Self, Refused> {
-        text.truncate(text.trim_end_matches([' ', '\t', '\r', '\n']).len());
-        let problem = if text.is_empty() {
+    /// Returns [`Refused`] when what remains is empty, shorter or longer
+    /// than the redactor can hold, has a byte outside the key alphabet, or
+    /// is part of a redaction marker, which a replacement could recreate.
+    pub(crate) fn new(mut raw: String) -> Result<Self, Refused> {
+        let end = raw.trim_end_matches(TRAILING).len();
+        let candidate = &raw[..end];
+        let problem = if candidate.is_empty() {
             KeyProblem::Empty
-        } else if text.len() < MIN_KNOWN_VALUE_BYTES {
+        } else if candidate.len() < MIN_KNOWN_VALUE_BYTES {
             KeyProblem::TooShort
-        } else if text.len() > MAX_KNOWN_VALUE_BYTES {
+        } else if candidate.len() > MAX_KNOWN_VALUE_BYTES {
             KeyProblem::TooLong
-        } else if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            KeyProblem::Malformed
+        } else if !candidate.bytes().all(is_key_byte) {
+            KeyProblem::Alphabet
+        } else if MARKERS.iter().any(|marker| marker.contains(candidate)) {
+            KeyProblem::MarkerCollision
         } else {
-            return Ok(Self(text));
+            raw.truncate(end);
+            return Ok(Self(raw));
         };
         Err(Refused {
             problem,
-            value: Rejected(text),
+            value: Rejected(raw),
         })
     }
 
@@ -67,7 +83,7 @@ impl Key {
     ///
     /// None for a checked key; the redactor's bounds are the key's.
     pub(crate) fn register(&self, redactor: &mut Redactor) -> Result<(), RedactError> {
-        redactor.add_known_value(&self.0)
+        redactor.add_known_spelling(&self.0)
     }
 
     /// The key as the adapter sends it, once it is registered.
@@ -94,16 +110,31 @@ impl fmt::Debug for Rejected {
 }
 
 impl Rejected {
-    /// Adds the value to `redactor`, which then withholds it wherever it
-    /// appears.
+    /// Adds each spelling of the value to `redactor` exactly: as read,
+    /// without its trailing whitespace, and without whitespace at either
+    /// end. A spelling shorter or longer than the redactor can hold is left
+    /// out, since one so short would rewrite ordinary text; the others are
+    /// held all the same.
     ///
     /// # Errors
     ///
-    /// Returns [`RedactError`] for a value shorter or longer than the
-    /// redactor can hold: one so short would rewrite ordinary text, so it
-    /// cannot be withheld.
+    /// Returns [`RedactError`] only if the redactor refuses a spelling
+    /// within its bounds.
     pub(crate) fn withhold(&self, redactor: &mut Redactor) -> Result<(), RedactError> {
-        redactor.add_known_value(&self.0)
+        let raw = self.0.as_str();
+        let spellings = [
+            raw,
+            raw.trim_end_matches(TRAILING),
+            raw.trim_matches(TRAILING),
+        ];
+        for (index, spelling) in spellings.iter().enumerate() {
+            let eligible =
+                (MIN_KNOWN_VALUE_BYTES..=MAX_KNOWN_VALUE_BYTES).contains(&spelling.len());
+            if eligible && !spellings[..index].contains(spelling) {
+                redactor.add_known_spelling(spelling)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -114,14 +145,14 @@ pub(crate) enum KeyProblem {
     Empty,
     #[error("it is not text")]
     NotText,
-    #[error(
-        "it is shorter than {MIN_KNOWN_VALUE_BYTES} bytes, too short to be withheld if it leaked"
-    )]
+    #[error("it is shorter than {MIN_KNOWN_VALUE_BYTES} bytes")]
     TooShort,
     #[error("it is longer than {MAX_KNOWN_VALUE_BYTES} bytes")]
     TooLong,
-    #[error("it has a space or a control character")]
-    Malformed,
+    #[error("it holds a character other than ASCII letters, digits and . _ ~ + / = -")]
+    Alphabet,
+    #[error("it is part of a redaction marker, so a redaction could recreate it")]
+    MarkerCollision,
 }
 
 /// Where a key is kept, for messages.

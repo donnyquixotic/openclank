@@ -283,6 +283,32 @@ fn a_value_refused_as_a_key_is_withheld_too() {
 }
 
 #[test]
+fn a_line_redaction_cannot_clear_is_withheld_whole() {
+    // A refused value shaped like the marker that would replace it.
+    let marker = "[REDACTED:credential]";
+    let text = format!(
+        "model = \"gw/{marker}\"\n\n[endpoints.gw]\nprotocol = \"openai_compatible\"\nbase_url = \"https://gw.example/v1\"\nkey = {{ env = \"GW_KEY\" }}\n"
+    );
+    let dir = config_dir(Some(&text));
+    let variable = |name: &str| (name == "GW_KEY").then(|| OsString::from(marker));
+    let report = checks(
+        Some(&dir),
+        None,
+        Ok(None),
+        &FakeKeychain::default(),
+        &variable,
+    );
+    let model = line(&report.checks, "model");
+    assert!(model.detail.contains(marker), "{model:?}");
+    let shown = printed(&report);
+    assert!(
+        shown.lines().any(|line| line == WITHHELD_MESSAGE),
+        "{shown}"
+    );
+    assert!(!shown.contains(marker), "{shown}");
+}
+
+#[test]
 fn a_key_read_is_withheld_from_every_printed_line() {
     // The key matches no pattern; only having read it can withhold it, on
     // its own endpoint's line and on any other.

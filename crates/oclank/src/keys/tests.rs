@@ -109,7 +109,7 @@ fn keys_are_trimmed_at_the_end_only() {
     assert_eq!(Key::new(format!("{KEY} \t\r\n")).unwrap().0, KEY);
     assert_eq!(
         Key::new(format!(" {KEY}")).unwrap_err().problem,
-        KeyProblem::Malformed
+        KeyProblem::Alphabet
     );
 }
 
@@ -120,9 +120,9 @@ fn unusable_keys_are_refused_without_showing_them() {
         ("\n\n".to_owned(), KeyProblem::Empty),
         ("short".to_owned(), KeyProblem::TooShort),
         ("k".repeat(MAX_KNOWN_VALUE_BYTES + 1), KeyProblem::TooLong),
-        (format!("{KEY} {KEY}"), KeyProblem::Malformed),
-        (format!("{KEY}\u{7}"), KeyProblem::Malformed),
-        (format!("{KEY}\u{a0}x"), KeyProblem::Malformed),
+        (format!("{KEY} {KEY}"), KeyProblem::Alphabet),
+        (format!("{KEY}\u{7}"), KeyProblem::Alphabet),
+        (format!("{KEY}\u{a0}x"), KeyProblem::Alphabet),
     ];
     for (text, problem) in cases {
         let refused = Key::new(text).unwrap_err();
@@ -140,7 +140,7 @@ fn unusable_keys_are_refused_without_showing_them() {
     assert!(matches!(
         error,
         KeyError::Unusable {
-            problem: KeyProblem::Malformed,
+            problem: KeyProblem::Alphabet,
             value: Some(_),
             ..
         }
@@ -302,4 +302,110 @@ fn a_linked_key_file_is_refused_where_links_can_be_made() {
             }
         ));
     }
+}
+
+#[test]
+fn keys_are_ascii_tokens_and_never_part_of_a_marker() {
+    let alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~+/=-";
+    for text in [
+        alphabet.to_owned(),
+        "k".repeat(MIN_KNOWN_VALUE_BYTES),
+        "k".repeat(MAX_KNOWN_VALUE_BYTES),
+        "endpoint".to_owned(),
+        format!("{KEY} \t\r\n"),
+    ] {
+        assert!(Key::new(text.clone()).is_ok(), "{text:?}");
+    }
+    let refused = [
+        ("k".repeat(MIN_KNOWN_VALUE_BYTES - 1), KeyProblem::TooShort),
+        ("k".repeat(MAX_KNOWN_VALUE_BYTES + 1), KeyProblem::TooLong),
+        (String::new(), KeyProblem::Empty),
+        (format!(" {KEY}"), KeyProblem::Alphabet),
+        (format!("{KEY} x"), KeyProblem::Alphabet),
+        ("\u{e9}t\u{e9}-key-1234".to_owned(), KeyProblem::Alphabet),
+        (format!("{KEY}\u{1b}"), KeyProblem::Alphabet),
+        ("[abcdefgh]".to_owned(), KeyProblem::Alphabet),
+        ("abc`defgh".to_owned(), KeyProblem::Alphabet),
+        ("[REDACTED:credential]".to_owned(), KeyProblem::Alphabet),
+    ];
+    for (text, problem) in refused {
+        assert_eq!(
+            Key::new(text.clone()).unwrap_err().problem,
+            problem,
+            "{text:?}"
+        );
+    }
+    // Every substring of a marker that would otherwise be a key.
+    for marker in MARKERS {
+        for start in 0..marker.len() {
+            for end in start + MIN_KNOWN_VALUE_BYTES..=marker.len() {
+                let part = &marker[start..end];
+                if part.bytes().all(is_key_byte) {
+                    assert_eq!(
+                        Key::new(part.to_owned()).unwrap_err().problem,
+                        KeyProblem::MarkerCollision,
+                        "{part}"
+                    );
+                }
+            }
+        }
+    }
+    for part in ["REDACTED", "credential", "withheld"] {
+        assert_eq!(
+            Key::new(part.to_owned()).unwrap_err().problem,
+            KeyProblem::MarkerCollision
+        );
+    }
+}
+
+/// The spellings `raw` holds once refused, as `withhold` registers them.
+fn withheld_from(raw: &str) -> Redactor {
+    let refused = Key::new(raw.to_owned()).unwrap_err();
+    let mut redactor = Redactor::new();
+    refused.value.withhold(&mut redactor).unwrap();
+    redactor
+}
+
+#[test]
+fn refused_spellings_are_held_verbatim_within_their_own_bounds() {
+    // Eight bytes as read, seven once trimmed: the read spelling is held.
+    let spaced = withheld_from(" a space");
+    assert_eq!(
+        spaced.redact("it has a space"),
+        "it has[REDACTED:credential]"
+    );
+    assert_eq!(spaced.redact("a space"), "a space");
+    // The read spelling and the trimmed one are both held.
+    let tabbed = withheld_from(&format!("\t{KEY}"));
+    assert_eq!(tabbed.redact(KEY), "[REDACTED:credential]");
+    assert_eq!(tabbed.redact(&format!("\t{KEY}")), "[REDACTED:credential]");
+    // A read spelling past the bound leaves its trimmed alias held.
+    let long = format!(" {}", "k".repeat(MAX_KNOWN_VALUE_BYTES));
+    let aliased = withheld_from(&format!("{long} x"));
+    assert_eq!(
+        aliased.redact(&"k".repeat(MAX_KNOWN_VALUE_BYTES)),
+        "k".repeat(MAX_KNOWN_VALUE_BYTES)
+    );
+    let only_alias = withheld_from(&long);
+    assert_eq!(
+        only_alias.redact(&"k".repeat(MAX_KNOWN_VALUE_BYTES)),
+        "[REDACTED:credential]"
+    );
+    // Seven bytes everywhere: nothing can be held, and nothing is changed.
+    let short = withheld_from(" a spac");
+    assert_eq!(short.redact("it has a spac"), "it has a spac");
+}
+
+#[test]
+fn the_bound_leaves_encodings_and_unread_values_alone() {
+    let mut redactor = Redactor::new();
+    Key::new("token-0123456789".to_owned())
+        .unwrap()
+        .register(&mut redactor)
+        .unwrap();
+    // Its base64 and its first letter as a JSON escape.
+    for text in ["dG9rZW4tMDEyMzQ1Njc4OQ==", "\\u0074oken-0123456789"] {
+        assert_eq!(redactor.screen(text), text);
+    }
+    assert_eq!(Redactor::new().screen(KEY), KEY);
 }

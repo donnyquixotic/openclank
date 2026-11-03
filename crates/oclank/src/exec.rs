@@ -22,7 +22,7 @@ use oclank_core::record::{
     Bindings, Budgets, ConfigSource, InputSource, Layout, NewSession, PermissionMode, Policy,
     RecordBody, SandboxKind, SandboxState, SessionId, TurnEnd, WriteError, Writer,
 };
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
 use oclank_core::session::{Ending, EventSink, Pause, Registry, Session, SessionError, Setup};
 use tokio::sync::mpsc::{self, Sender};
 use tokio_util::sync::CancellationToken;
@@ -69,7 +69,9 @@ enum ExecError {
     NoModel(PathBuf),
     #[error("--model: {0}")]
     ModelArg(ModelRefError),
-    #[error("the working directory's path holds a key; run from another directory")]
+    #[error(
+        "the working directory's path holds a key or a credential's shape, and a session records it as it is; run from another directory"
+    )]
     KeyInPath,
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -101,9 +103,14 @@ pub(crate) fn main(args: &Args) -> ExitCode {
     match run(args, &mut redactor) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            // Best effort: stderr may be closed, and the code says it anyway.
-            let message = error.to_string();
-            let _ = writeln!(io::stderr().lock(), "oclank: {}", redactor.redact(&message));
+            // A value that could not be held stops the command with nothing
+            // that could quote it; and printing is best effort, since stderr
+            // may be closed and the code says it anyway.
+            let line = match error {
+                ExecError::Connect(ConnectError::Redact(_)) => WITHHELD_MESSAGE.to_owned(),
+                error => redactor.screen(&format!("oclank: {error}")).into_owned(),
+            };
+            let _ = writeln!(io::stderr().lock(), "{line}");
             ExitCode::from(ERROR)
         }
     }
@@ -249,8 +256,8 @@ fn start(connection: Connection, events: EventSink) -> Result<Session, ExecError
         .to_string_lossy()
         .into_owned();
     // The record's identity fields are written as they are, so a path that
-    // holds a key starts no session.
-    if connection.redactor.redact(&worktree) != worktree {
+    // holds a key, or a credential's shape, starts no session.
+    if connection.redactor.finds_credential(&worktree) {
         return Err(ExecError::KeyInPath);
     }
     let id = SessionId::generate();

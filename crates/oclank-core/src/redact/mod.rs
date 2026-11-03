@@ -13,6 +13,8 @@ mod stream;
 use std::borrow::Cow;
 use std::fmt;
 
+use memchr::memmem;
+
 use scan::{Span, Spans};
 pub use stream::StreamRedactor;
 
@@ -22,6 +24,25 @@ pub const MIN_KNOWN_VALUE_BYTES: usize = 8;
 
 /// The longest known value, which bounds what a stream must hold back.
 pub const MAX_KNOWN_VALUE_BYTES: usize = 4096;
+
+/// What a presentation copy shows, whole, in place of text that carried a
+/// credential in any form.
+pub const WITHHELD: &str = "[withheld: it carried a credential]";
+
+/// What [`Redactor::screen`] shows in place of a whole message that
+/// redaction could not clear; too short to hold a known value.
+pub const WITHHELD_MESSAGE: &str = "[!]";
+
+/// Every replacement text placed in shown or recorded text. No key may be
+/// part of one, so that no replacement can recreate a key.
+pub const MARKERS: [&str; 6] = [
+    RedactionKind::KnownValue.marker(),
+    RedactionKind::PrivateKey.marker(),
+    RedactionKind::CloudAccessKey.marker(),
+    RedactionKind::ApiKey.marker(),
+    RedactionKind::Assignment.marker(),
+    WITHHELD,
+];
 
 /// The class of a redacted span, named in the replacement text.
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
@@ -95,6 +116,42 @@ impl Redactor {
         }
         self.known.push(value.as_bytes().into());
         Ok(())
+    }
+
+    /// Adds `value` exactly as given, without the trim of
+    /// [`Redactor::add_known_value`], so that a spelling with surrounding
+    /// whitespace is withheld as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RedactError`] when `value` is outside the bounds.
+    pub fn add_known_spelling(&mut self, value: &str) -> Result<(), RedactError> {
+        if value.len() < MIN_KNOWN_VALUE_BYTES {
+            return Err(RedactError::TooShort);
+        }
+        if value.len() > MAX_KNOWN_VALUE_BYTES {
+            return Err(RedactError::TooLong);
+        }
+        self.known.push(value.as_bytes().into());
+        Ok(())
+    }
+
+    /// One whole message as it may be shown: redacted, or
+    /// [`WITHHELD_MESSAGE`] in its place when a known value still occurs
+    /// after redaction, as when a replacement and the text beside it spell
+    /// one.
+    #[must_use]
+    pub fn screen<'a>(&self, message: &'a str) -> Cow<'a, str> {
+        let redacted = self.redact(message);
+        let remains = self
+            .known
+            .iter()
+            .any(|value| memmem::find(redacted.as_bytes(), value).is_some());
+        if remains {
+            Cow::Borrowed(WITHHELD_MESSAGE)
+        } else {
+            redacted
+        }
     }
 
     /// Replaces every credential in `text`, borrowing when there is none.

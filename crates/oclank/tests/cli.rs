@@ -610,7 +610,34 @@ fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(
         stderr.trim_end(),
-        "oclank: the working directory's path holds a key; run from another directory"
+        "oclank: the working directory's path holds a key or a credential's shape, and a session records it as it is; run from another directory"
+    );
+    assert!(!data.join("sessions").exists());
+}
+
+#[test]
+fn exec_starts_no_session_in_a_directory_shaped_like_a_credential() {
+    let data = data_dir("exec-shaped-path");
+    // A space before the prefix makes it a token, as the pattern requires.
+    let inside = data.join(concat!("work sk-", "abcdefghijklmnopqrstuvwxyz0123"));
+    std::fs::create_dir_all(&inside).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "--model", "echo/echo", "Hello."])
+        .current_dir(&inside)
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", data.join("config"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("holds a key or a credential's shape"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("abcdefghijklmnopqrstuvwxyz0123"),
+        "{stderr}"
     );
     assert!(!data.join("sessions").exists());
 }

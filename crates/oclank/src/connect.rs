@@ -93,9 +93,7 @@ pub(crate) fn connect(
             place,
             problem,
         })) => {
-            // A value outside the redactor's bounds cannot be withheld,
-            // and the claim stops there.
-            let _ = value.withhold(redactor);
+            value.withhold(redactor)?;
             return Err(ConnectError::Key(KeyError::Unusable {
                 endpoint,
                 place,
