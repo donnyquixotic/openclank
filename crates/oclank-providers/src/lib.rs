@@ -5,5 +5,7 @@
 //! endpoint offers, with pricing and limits, keyed by endpoint and model.
 
 mod echo;
+pub mod openai;
+pub mod sse;
 
 pub use echo::Echo;

@@ -48,11 +48,8 @@ fn assert_unchanged(redactor: &Redactor, raw: &str) {
 fn a_lone_surrogate_is_kept_as_it_arrived_and_screening_reads_past_it() {
     let redactor = knowing();
     let lone = "\\ud83d";
-    assert!(!screen::hides_credential(&redactor, lone));
-    assert!(screen::hides_credential(
-        &redactor,
-        &format!("{lone}{SECRET}")
-    ));
+    assert!(!hides_credential(&redactor, lone));
+    assert!(hides_credential(&redactor, &format!("{lone}{SECRET}")));
     let raw = format!("{{\"x\":\"{lone}\"}}");
     let mut events = vec![started(), call(0, "a"), args(0, &raw), end(0)];
     events.extend(tail(StopReason::ToolUse));
@@ -144,7 +141,7 @@ fn a_json_round_trip_keeps_a_literal_escape_so_the_screening_decoding_is_the_eng
         serde_json::from_str::<String>(&serialized).unwrap(),
         literal
     );
-    assert!(screen::hides_credential(&knowing(), literal));
+    assert!(hides_credential(&knowing(), literal));
 }
 
 #[test]

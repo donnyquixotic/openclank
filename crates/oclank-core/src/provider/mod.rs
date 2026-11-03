@@ -19,7 +19,7 @@ use serde_json::Value;
 
 pub use assembler::{
     Assembler, MAX_ARGS_BYTES, MAX_BLOCKS, MAX_CALLS, MAX_OPAQUE_BYTES, MAX_TEXT_BYTES, Outcome,
-    Shown,
+    Shown, hides_credential,
 };
 pub(crate) use assembler::{bounded, screened_cut};
 pub use contract::{
