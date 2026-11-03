@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use oclank_core::record::SessionId;
 
@@ -100,6 +100,17 @@ fn run_in(
     keychain: &FakeKeychain,
     probe: &Result<(), String>,
 ) -> Run {
+    run_hooked(dir, answers, keychain, &|_| probe.clone())
+}
+
+/// As [`run_in`], with `during` run as the probe, given the configuration
+/// directory, so that a test can change it between the try and the save.
+fn run_hooked(
+    dir: PathBuf,
+    answers: &[&str],
+    keychain: &FakeKeychain,
+    during: &dyn Fn(&Path) -> Result<(), String>,
+) -> Run {
     let catalog = Catalog::seed().unwrap();
     let mut script = Script::new(answers);
     let variable = |name: &str| (name == "MY_KEY").then(|| OsString::from(KEY));
@@ -107,7 +118,7 @@ fn run_in(
     let probe_fn = |model: &ModelRef, connection: &Connection| {
         let withheld = connection.redactor.redact(KEY) != KEY;
         tried.borrow_mut().push((connect::name(model), withheld));
-        probe.clone()
+        during(&dir)
     };
     let mut context = Context {
         console: &mut script,
@@ -423,4 +434,98 @@ fn a_pasted_key_is_taken_as_typed_but_for_its_line_ending() {
     );
     assert_eq!(keychain.held("openrouter").as_deref(), Some(KEY));
     assert!(run.withholds(&format!(" {KEY}")));
+}
+
+#[test]
+fn a_configuration_that_cannot_be_written_puts_the_earlier_key_back() {
+    let old = "old-key-0123456789";
+    for keychain in [
+        FakeKeychain::with("openrouter", old),
+        FakeKeychain::default(),
+    ] {
+        let before = keychain.held("openrouter");
+        // Between the try and the save, the file becomes unwritable.
+        let run = run_hooked(scratch(), &["1", KEY, ""], &keychain, &|dir| {
+            fs::create_dir_all(dir.join(config::FILE)).unwrap();
+            Ok(())
+        });
+        assert!(
+            matches!(
+                run.result,
+                Err(SetupError::Config(ConfigError::Read { .. }))
+            ),
+            "{:?}",
+            run.result
+        );
+        assert_eq!(keychain.held("openrouter"), before);
+        assert!(run.withholds(KEY));
+        assert!(
+            !run.script
+                .said
+                .iter()
+                .any(|line| line.contains("The key is in"))
+        );
+    }
+}
+
+#[test]
+fn a_key_file_that_cannot_stay_is_removed_when_the_configuration_fails() {
+    let keychain = FakeKeychain::unreachable();
+    let run = run_hooked(scratch(), &["1", KEY, ""], &keychain, &|dir| {
+        fs::create_dir_all(dir.join(config::FILE)).unwrap();
+        Ok(())
+    });
+    assert!(run.result.is_err());
+    assert!(!run.dir.join("keys").join("openrouter").exists());
+}
+
+#[test]
+fn another_setup_holding_the_lock_stops_this_one_before_it_saves() {
+    let dir = scratch();
+    let held = config::lock(&dir).unwrap();
+    let keychain = FakeKeychain::default();
+    let run = run_in(dir, &["1", KEY, ""], &keychain, &Ok(()));
+    assert!(matches!(
+        run.result,
+        Err(SetupError::Config(ConfigError::Busy { .. }))
+    ));
+    assert_eq!(keychain.held("openrouter"), None);
+    assert!(!run.dir.join(config::FILE).exists());
+    drop(held);
+}
+
+#[test]
+fn what_the_keychain_gave_back_instead_is_withheld_from_the_report() {
+    let other = "keychain";
+    let keychain = FakeKeychain::stale(other);
+    let run = run_with(&["1", KEY, ""], &keychain);
+    run.result.as_ref().unwrap();
+    assert!(run.withholds(other));
+    let said = run.script.said.join("\n");
+    assert!(said.contains("could not take the key"), "{said}");
+    assert!(!said.contains(other), "{said}");
+}
+
+#[test]
+fn saving_leaves_no_staged_file_and_another_writers_untouched() {
+    let dir = scratch();
+    fs::create_dir_all(&dir).unwrap();
+    let foreign = dir.join("config.toml.1-0.new");
+    fs::write(&foreign, "theirs").unwrap();
+    let run = run_in(dir, &["1", KEY, ""], &FakeKeychain::unreachable(), &Ok(()));
+    run.result.as_ref().unwrap();
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "theirs");
+    for place in [run.dir.clone(), run.dir.join("keys")] {
+        let staged = fs::read_dir(&place)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension == "new")
+                    && name != "config.toml.1-0.new"
+            })
+            .count();
+        assert_eq!(staged, 0, "{}", place.display());
+    }
 }

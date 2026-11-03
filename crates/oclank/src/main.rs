@@ -38,7 +38,6 @@ fn main() -> ExitCode {
         Some(Commands::Exec(args)) => exec::main(&args),
         Some(Commands::Doctor) => doctor::main(),
         Some(Commands::Setup) => setup::main(),
-        // A first run at a terminal starts setup.
         None if io::stdin().is_terminal() && !configured() => setup::main(),
         None => {
             // There is no interactive session yet, and a silent exit would

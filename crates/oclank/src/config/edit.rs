@@ -5,7 +5,7 @@
 //! read, and only then replaces the file, whole, through a rename.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use oclank_core::provider::{ModelRef, Protocol, Reasoning};
@@ -13,7 +13,7 @@ use oclank_providers::catalog::CatalogEntry;
 use oclank_providers::openai::{Dialect, ReasoningField, ReasoningParam};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, value};
 
-use super::{ConfigError, EndpointConfig, FILE, KeySource, parse, parse_error, read};
+use super::{ConfigError, EndpointConfig, FILE, KeySource, MAX_BYTES, parse, parse_error, read};
 use crate::store;
 
 /// What setup chose.
@@ -87,6 +87,9 @@ pub(crate) fn edited(dir: &Path, change: &Change<'_>) -> Result<String, ConfigEr
         reason,
     })?;
     let edited = document.to_string();
+    if !u64::try_from(edited.len()).is_ok_and(|len| len <= MAX_BYTES) {
+        return Err(ConfigError::TooLarge { path });
+    }
     parse(&path, &edited, None)?;
     Ok(edited)
 }
@@ -215,19 +218,9 @@ fn new_entry(model: &ModelRef, entry: &NewEntry) -> Table {
 /// Replaces the file at `path`, in `dir`, with `text`, whole.
 fn replace(dir: &Path, path: &Path, text: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let staged = path.with_extension("toml.new");
-    match fs::remove_file(&staged) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    fs::rename(&staged, path)?;
-    store::sync_dir(dir)
+    store::replace_whole(path, text.as_bytes(), |staged| {
+        OpenOptions::new().write(true).create_new(true).open(staged)
+    })
 }
 
 #[cfg(test)]

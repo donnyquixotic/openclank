@@ -254,3 +254,25 @@ fn a_file_setup_cannot_edit_is_left_as_it_was() {
         assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), before);
     }
 }
+
+#[test]
+fn an_edit_past_the_size_bound_is_refused() {
+    let padding = format!(
+        "# {}\n",
+        "x".repeat(usize::try_from(MAX_BYTES).unwrap() - 10)
+    );
+    let dir = scratch(Some(&padding));
+    let chosen = model("gw", "m");
+    let endpoint = gateway(None);
+    let error = write(
+        &dir,
+        &Change {
+            model: &chosen,
+            endpoint: &endpoint,
+            entry: None,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(error, ConfigError::TooLarge { .. }), "{error:?}");
+    assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), padding);
+}

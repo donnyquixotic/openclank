@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::fs::File;
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -87,6 +87,8 @@ pub(crate) enum ConfigError {
     Edit { path: PathBuf, reason: &'static str },
     #[error("writing {}: {source}", path.display())]
     Write { path: PathBuf, source: io::Error },
+    #[error("another oclank is changing the configuration ({} is held); try again when it is done", path.display())]
+    Busy { path: PathBuf },
 }
 
 /// What is wrong with a configuration that parses.
@@ -132,6 +134,43 @@ struct RawConfig {
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
     models: Vec<CatalogEntry>,
+}
+
+/// The lock file that serializes changes to the configuration and the keys
+/// beside it.
+const LOCK: &str = "config.lock";
+
+/// Held while one process changes the configuration; dropping it lets the
+/// next one in.
+pub(crate) struct Lock {
+    _file: File,
+}
+
+/// Takes the configuration's lock in `dir`, without waiting for it.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::Busy`] when another process holds it, and
+/// [`ConfigError::Write`] when the lock file cannot be made.
+pub(crate) fn lock(dir: &Path) -> Result<Lock, ConfigError> {
+    let path = dir.join(LOCK);
+    let failed = |source| ConfigError::Write {
+        path: path.clone(),
+        source,
+    };
+    fs::create_dir_all(dir).map_err(failed)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Lock { _file: file }),
+        Err(TryLockError::WouldBlock) => Err(ConfigError::Busy { path }),
+        Err(TryLockError::Error(error)) => Err(failed(error)),
+    }
 }
 
 /// The model `OCLANK_MODEL` names, which overrides the configured one.

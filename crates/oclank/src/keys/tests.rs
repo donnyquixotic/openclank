@@ -12,6 +12,11 @@ const KEY: &str = "fixture-key-0123456789";
 fn scratch() -> PathBuf {
     let dir = env::temp_dir().join(format!("oclank-keys-{}", SessionId::generate()));
     fs::create_dir_all(dir.join(KEYS_DIR)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir.join(KEYS_DIR), fs::Permissions::from_mode(0o700)).unwrap();
+    }
     dir
 }
 
@@ -408,4 +413,119 @@ fn the_bound_leaves_encodings_and_unread_values_alone() {
         assert_eq!(redactor.screen(text), text);
     }
     assert_eq!(Redactor::new().screen(KEY), KEY);
+}
+
+fn store_with<'a>(keychain: &'a FakeKeychain, dir: &Path) -> KeyStore<'a> {
+    KeyStore::new(keychain, dir, &no_variables)
+}
+
+#[test]
+fn a_save_to_the_keychain_can_be_taken_back() {
+    let old = "old-key-0123456789";
+    for previous in [None, Some(old)] {
+        let dir = scratch();
+        let keychain =
+            previous.map_or_else(FakeKeychain::default, |old| FakeKeychain::with("gw", old));
+        let store = store_with(&keychain, &dir);
+        let mut redactor = Redactor::new();
+        let key = Key::new(KEY.to_owned()).unwrap();
+        let saved = store.save(&endpoint("gw"), &key, &mut redactor).unwrap();
+        assert_eq!(saved.source, KeySource::Keychain);
+        assert_eq!(keychain.held("gw").as_deref(), Some(KEY));
+        if previous.is_some() {
+            // What the keychain held was read, so it is withheld too.
+            assert_eq!(redactor.redact(old), "[REDACTED:credential]");
+        }
+        store.undo(&endpoint("gw"), saved.undo).unwrap();
+        assert_eq!(keychain.held("gw").as_deref(), previous);
+    }
+}
+
+#[test]
+fn a_save_to_the_file_can_be_taken_back() {
+    let old = "old-key-0123456789";
+    for previous in [None, Some(old)] {
+        let dir = scratch();
+        let file = dir.join(KEYS_DIR).join("gw");
+        if let Some(old) = previous {
+            key_file(&dir, "gw", format!("{old}\n").as_bytes());
+        }
+        let keychain = FakeKeychain::unreachable();
+        let store = store_with(&keychain, &dir);
+        let mut redactor = Redactor::new();
+        let key = Key::new(KEY.to_owned()).unwrap();
+        let saved = store.save(&endpoint("gw"), &key, &mut redactor).unwrap();
+        assert_eq!(saved.source, KeySource::File);
+        assert_eq!(fs::read_to_string(&file).unwrap(), format!("{KEY}\n"));
+        store.undo(&endpoint("gw"), saved.undo).unwrap();
+        match previous {
+            Some(old) => {
+                assert_eq!(fs::read_to_string(&file).unwrap(), format!("{old}\n"));
+                assert_eq!(redactor.redact(old), "[REDACTED:credential]");
+            }
+            None => assert!(!file.exists()),
+        }
+        let staged: Vec<_> = fs::read_dir(dir.join(KEYS_DIR))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension == "new")
+            })
+            .collect();
+        assert_eq!(staged, Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_keychain_that_gives_back_something_else_is_put_back_and_the_value_withheld() {
+    let dir = scratch();
+    let keychain = FakeKeychain::stale("other-key-0123456789");
+    let store = store_with(&keychain, &dir);
+    let mut redactor = Redactor::new();
+    let key = Key::new(KEY.to_owned()).unwrap();
+    let saved = store.save(&endpoint("gw"), &key, &mut redactor).unwrap();
+    assert_eq!(saved.source, KeySource::File);
+    assert!(matches!(saved.keychain_error, Some(KeychainError::Lost)));
+    assert_eq!(
+        redactor.redact("other-key-0123456789"),
+        "[REDACTED:credential]"
+    );
+}
+
+#[test]
+fn another_writers_staged_file_is_left_alone() {
+    let dir = scratch();
+    let foreign = dir.join(KEYS_DIR).join("gw.1-0.new");
+    fs::write(&foreign, "theirs").unwrap();
+    let keychain = FakeKeychain::unreachable();
+    let store = store_with(&keychain, &dir);
+    let key = Key::new(KEY.to_owned()).unwrap();
+    store
+        .save(&endpoint("gw"), &key, &mut Redactor::new())
+        .unwrap();
+    assert_eq!(fs::read_to_string(&foreign).unwrap(), "theirs");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_keys_directory_others_can_enter_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch();
+    fs::set_permissions(dir.join(KEYS_DIR), fs::Permissions::from_mode(0o755)).unwrap();
+    let keychain = FakeKeychain::unreachable();
+    let store = store_with(&keychain, &dir);
+    let key = Key::new(KEY.to_owned()).unwrap();
+    let error = store
+        .save(&endpoint("gw"), &key, &mut Redactor::new())
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        KeyError::File {
+            source: file::FileError::SharedDir(0o755),
+            ..
+        }
+    ));
+    assert!(!dir.join(KEYS_DIR).join("gw").exists());
 }

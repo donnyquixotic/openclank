@@ -6,7 +6,7 @@
 //! handle, so nothing can be swapped in between a check and the read.
 
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::Path;
 
 use crate::store;
@@ -25,6 +25,10 @@ pub(crate) enum FileError {
     #[cfg(unix)]
     #[error("others can read or change it (mode {0:o}); make it yours alone with chmod 600")]
     Shared(u32),
+    /// Only Unix says who may enter a directory with a mode.
+    #[cfg(unix)]
+    #[error("others can enter the keys directory (mode {0:o}); make it yours alone with chmod 700")]
+    SharedDir(u32),
     #[error("it is larger than {MAX_FILE_BYTES} bytes")]
     TooLarge,
 }
@@ -108,26 +112,55 @@ const fn open_error(error: io::Error) -> FileError {
     FileError::Io(error)
 }
 
-/// Writes `key` as the key file at `path`, readable by its owner alone,
-/// replacing any file there whole.
-pub(super) fn write(path: &Path, key: &str) -> Result<(), FileError> {
+/// Writes `bytes` as the key file at `path`, readable by its owner alone,
+/// replacing any file there whole, in a directory only its owner can enter.
+pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("the key file has no directory"))?;
     create_private_dir(dir)?;
-    // An endpoint identifier has no `.`, so no endpoint's file is named so.
-    let staged = path.with_extension("new");
-    match fs::remove_file(&staged) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-        _ => {}
-    }
-    let mut file = create_private(&staged)?;
-    file.write_all(key.as_bytes())?;
-    file.write_all(b"\n")?;
-    file.sync_all()?;
-    fs::rename(&staged, path)?;
-    store::sync_dir(dir)?;
+    private_dir(&fs::symlink_metadata(dir)?)?;
+    // An endpoint identifier has no `.`, so a staged file shadows no key.
+    store::replace_whole(path, bytes, create_private)?;
     Ok(())
+}
+
+/// Removes the key file at `path`, if there is one.
+pub(super) fn remove(path: &Path) -> Result<(), FileError> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a keys directory others can enter, list or change, which an
+/// existing one may be.
+#[cfg(unix)]
+fn private_dir(metadata: &Metadata) -> Result<(), FileError> {
+    use std::os::unix::fs::PermissionsExt;
+    if !metadata.is_dir() {
+        return Err(FileError::NotRegular(
+            "not a directory where the keys directory belongs",
+        ));
+    }
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(FileError::SharedDir(mode));
+    }
+    Ok(())
+}
+
+/// Windows keeps access in an ACL, which the directory inherits from the
+/// user's own configuration directory.
+#[cfg(windows)]
+fn private_dir(metadata: &Metadata) -> Result<(), FileError> {
+    if metadata.is_dir() {
+        Ok(())
+    } else {
+        Err(FileError::NotRegular(
+            "not a directory where the keys directory belongs",
+        ))
+    }
 }
 
 #[cfg(unix)]

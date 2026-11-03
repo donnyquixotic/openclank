@@ -119,6 +119,51 @@ impl Effects for FileSystem {
     }
 }
 
+/// Replaces the file at `path` with `bytes`, whole: they are written to a
+/// file beside it that this process alone owns, made by `create`, which
+/// must fail if the file exists, then synced and renamed over `path`.
+pub(crate) fn replace_whole(
+    path: &Path,
+    bytes: &[u8],
+    create: impl Fn(&Path) -> io::Result<File>,
+) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("the file has no directory"))?;
+    let (staged, mut file) = staged(path, create)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&staged, path));
+    if let Err(error) = written {
+        // The staged file is this process's alone, and a failure to remove
+        // it leaves only an unused file; the write's error is the one to
+        // report.
+        let _ = fs::remove_file(&staged);
+        return Err(error);
+    }
+    sync_dir(dir)
+}
+
+/// A new file beside `path`, named for this process and an attempt, made
+/// by `create`; a name another writer holds is passed over, never reused.
+fn staged(path: &Path, create: impl Fn(&Path) -> io::Result<File>) -> io::Result<(PathBuf, File)> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("the file has no name"))?
+        .to_string_lossy();
+    let process = std::process::id();
+    for attempt in 0..u16::MAX {
+        let candidate = path.with_file_name(format!("{name}.{process}-{attempt}.new"));
+        match create(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("no name beside the file is free"))
+}
+
 #[cfg(unix)]
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()

@@ -28,6 +28,14 @@ pub(crate) trait Keychain {
     /// written.
     fn write(&self, account: &str, key: &str) -> Result<(), KeychainError>;
 
+    /// Removes the key filed under `account`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeychainError`] when the keychain cannot be reached or
+    /// changed.
+    fn delete(&self, account: &str) -> Result<(), KeychainError>;
+
     /// Why the keychain cannot be used here; `None` when it can.
     fn unavailable(&self) -> Option<KeychainError> {
         self.read(PROBE).err()
@@ -75,6 +83,10 @@ impl Keychain for Off {
     fn write(&self, account: &str, _key: &str) -> Result<(), KeychainError> {
         self.read(account).map(drop)
     }
+
+    fn delete(&self, account: &str) -> Result<(), KeychainError> {
+        self.read(account).map(drop)
+    }
 }
 
 /// The platform's keychain.
@@ -99,6 +111,13 @@ impl Keychain for OsKeychain {
         Self::entry(account)?
             .set_password(key)
             .map_err(|error| classify(&error))
+    }
+
+    fn delete(&self, account: &str) -> Result<(), KeychainError> {
+        match Self::entry(account)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(classify(&error)),
+        }
     }
 }
 
