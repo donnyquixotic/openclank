@@ -47,7 +47,7 @@ fn config_dir(text: Option<&str>) -> PathBuf {
     dir
 }
 
-fn report(text: Option<&str>, model_variable: Option<&str>) -> Vec<Check> {
+fn full_report(text: Option<&str>, model_variable: Option<&str>) -> Report {
     let dir = config_dir(text);
     let data = dir.join("data");
     fs::create_dir(&data).unwrap();
@@ -60,9 +60,13 @@ fn report(text: Option<&str>, model_variable: Option<&str>) -> Vec<Check> {
     )
 }
 
-fn printed(checks: &[Check]) -> String {
+fn report(text: Option<&str>, model_variable: Option<&str>) -> Vec<Check> {
+    full_report(text, model_variable).checks
+}
+
+fn printed(report: &Report) -> String {
     let mut out = Vec::new();
-    print(&mut out, checks).unwrap();
+    print(&mut out, report).unwrap();
     String::from_utf8(out).unwrap()
 }
 
@@ -139,7 +143,8 @@ fn missing_or_broken_configuration_fails() {
         Ok(None),
         &FakeKeychain::default(),
         &no_variables,
-    );
+    )
+    .checks;
     assert_eq!(line(&nowhere, "configuration").status, Status::Fail);
     assert_eq!(line(&nowhere, "data").status, Status::Fail);
 }
@@ -173,7 +178,8 @@ fn a_variable_that_is_not_text_fails_the_configuration() {
         Err(ConfigError::ModelVariableNotText),
         &FakeKeychain::default(),
         &no_variables,
-    );
+    )
+    .checks;
     let configuration = line(&checks, "configuration");
     assert_eq!(configuration.status, Status::Fail);
     assert_eq!(configuration.detail, "OCLANK_MODEL is not text");
@@ -218,13 +224,35 @@ fn printed_lines_are_screened() {
         &FakeKeychain::default(),
         &no_variables,
     );
-    for checks in [report(Some(&text), None), malformed_variable] {
-        let all: Vec<_> = checks.iter().map(|check| check.detail.as_str()).collect();
+    for report in [full_report(Some(&text), None), malformed_variable] {
+        let all: Vec<_> = report
+            .checks
+            .iter()
+            .map(|check| check.detail.as_str())
+            .collect();
         assert!(all.iter().any(|detail| detail.contains(key)), "{all:?}");
-        let shown = printed(&checks);
+        let shown = printed(&report);
         assert!(!shown.contains(key), "{shown}");
         assert!(shown.contains("[REDACTED:api-key]"), "{shown}");
     }
+}
+
+#[test]
+fn a_key_read_is_withheld_from_every_printed_line() {
+    // The key matches no pattern; only having read it can withhold it, on
+    // its own endpoint's line and on any other.
+    let text = format!(
+        "{ENDPOINTS}\n[endpoints.mirror]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/{KEY}/v1\"\n"
+    );
+    let report = full_report(Some(&text), None);
+    let mirror = line(&report.checks, "endpoint mirror");
+    assert!(mirror.detail.contains(KEY), "{mirror:?}");
+    let shown = printed(&report);
+    assert!(!shown.contains(KEY), "{shown}");
+    assert!(
+        shown.contains("https://a.example/[REDACTED:credential]/v1"),
+        "{shown}"
+    );
 }
 
 fn keyed(keychain: &FakeKeychain, variable: &dyn Fn(&str) -> Option<OsString>) -> Vec<Check> {
@@ -247,7 +275,7 @@ base_url = "https://work.example/v1"
 key = "file"
 "#;
     let dir = config_dir(Some(text));
-    checks(Some(&dir), None, Ok(None), keychain, variable)
+    checks(Some(&dir), None, Ok(None), keychain, variable).checks
 }
 
 #[test]

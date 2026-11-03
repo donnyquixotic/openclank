@@ -28,6 +28,13 @@ enum Status {
     Note,
 }
 
+/// The checks, and the redactor that screens them: the patterns, and every
+/// key a check read.
+struct Report {
+    checks: Vec<Check>,
+    redactor: Redactor,
+}
+
 /// One line of the report.
 #[derive(Debug, PartialEq, Eq)]
 struct Check {
@@ -61,28 +68,30 @@ impl fmt::Display for Check {
 pub(crate) fn main() -> ExitCode {
     let variable = |name: &str| env::var_os(name);
     let keychain = keys::os_keychain();
-    let checks = checks(
+    let report = checks(
         paths::config_dir().as_deref(),
         paths::data_dir().as_deref(),
         config::model_variable(),
         keychain.as_ref(),
         &variable,
     );
-    let failed = checks.iter().any(|check| check.status == Status::Fail);
-    if print(&mut io::stdout().lock(), &checks).is_err() || failed {
+    let failed = report
+        .checks
+        .iter()
+        .any(|check| check.status == Status::Fail);
+    if print(&mut io::stdout().lock(), &report).is_err() || failed {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
     }
 }
 
-/// Writes `checks` to `out`, one line each, screened by the redactor's
-/// patterns, since a line can quote a URL or a value from the
-/// configuration.
-fn print(out: &mut impl Write, checks: &[Check]) -> io::Result<()> {
-    let redactor = Redactor::new();
-    for check in checks {
-        writeln!(out, "{}", redactor.redact(&check.to_string()))?;
+/// Writes the report's checks to `out`, one line each, screened by its
+/// redactor, since a line can quote a URL or a value from the
+/// configuration, and any of those can hold a key.
+fn print(out: &mut impl Write, report: &Report) -> io::Result<()> {
+    for check in &report.checks {
+        writeln!(out, "{}", report.redactor.redact(&check.to_string()))?;
     }
     Ok(())
 }
@@ -95,9 +104,15 @@ fn checks(
     model_variable: Result<Option<ModelRef>, ConfigError>,
     keychain: &dyn Keychain,
     variable: &dyn Fn(&str) -> Option<OsString>,
-) -> Vec<Check> {
+) -> Report {
+    let mut redactor = Redactor::new();
     let mut checks = match model_variable {
-        Ok(model_variable) => configuration(config_dir, model_variable, keychain, variable),
+        Ok(model_variable) => configuration(
+            config_dir,
+            model_variable,
+            &KeyReader { keychain, variable },
+            &mut redactor,
+        ),
         Err(error) => vec![Check::new(Status::Fail, "configuration", error.to_string())],
     };
     checks.push(match keychain.unavailable() {
@@ -110,7 +125,7 @@ fn checks(
         "sandbox",
         "unavailable: this build does not probe the sandbox",
     ));
-    checks
+    Report { checks, redactor }
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,
@@ -163,11 +178,17 @@ fn creatable(dir: &Path) -> Check {
     }
 }
 
+/// Where the checks read keys from.
+struct KeyReader<'a> {
+    keychain: &'a dyn Keychain,
+    variable: &'a dyn Fn(&str) -> Option<OsString>,
+}
+
 fn configuration(
     dir: Option<&Path>,
     model_variable: Option<ModelRef>,
-    keychain: &dyn Keychain,
-    variable: &dyn Fn(&str) -> Option<OsString>,
+    reader: &KeyReader<'_>,
+    redactor: &mut Redactor,
 ) -> Vec<Check> {
     let Some(dir) = dir else {
         return vec![Check::new(
@@ -185,11 +206,11 @@ fn configuration(
         }
         Err(error) => return vec![Check::new(Status::Fail, "configuration", error.to_string())],
     };
-    let keys = KeyStore::new(keychain, dir, variable);
+    let keys = KeyStore::new(reader.keychain, dir, reader.variable);
     let endpoints: Vec<Check> = config
         .endpoints
         .iter()
-        .map(|(id, endpoint)| self::endpoint(id, endpoint, &keys))
+        .map(|(id, endpoint)| self::endpoint(id, endpoint, &keys, redactor))
         .collect();
     let mut checks = vec![
         Check::new(Status::Ok, "configuration", path.display().to_string()),
@@ -243,8 +264,13 @@ fn model(config: Config) -> Check {
 }
 
 /// Whether an endpoint's description is usable by its adapter, and its key
-/// can be read and used.
-fn endpoint(id: &EndpointId, endpoint: &EndpointConfig, keys: &KeyStore<'_>) -> Check {
+/// can be read and used; a key read joins `redactor`.
+fn endpoint(
+    id: &EndpointId,
+    endpoint: &EndpointConfig,
+    keys: &KeyStore<'_>,
+    redactor: &mut Redactor,
+) -> Check {
     let subject = format!("endpoint {}", id.0);
     if endpoint.protocol == Protocol::AnthropicMessages {
         return Check::new(
@@ -270,8 +296,9 @@ fn endpoint(id: &EndpointId, endpoint: &EndpointConfig, keys: &KeyStore<'_>) -> 
             format!("{}, no key", endpoint.base_url),
         );
     };
-    match keys.read(id, source) {
-        Ok(_) => {
+    let key = keys.read(id, source).map_err(|error| error.to_string());
+    match key.and_then(|key| key.register(redactor).map_err(|error| error.to_string())) {
+        Ok(()) => {
             let place = keys.place(id, source);
             Check::new(
                 Status::Ok,
@@ -279,7 +306,7 @@ fn endpoint(id: &EndpointId, endpoint: &EndpointConfig, keys: &KeyStore<'_>) -> 
                 format!("{}, key in {place}", endpoint.base_url),
             )
         }
-        Err(error) => Check::new(Status::Fail, subject, error.to_string()),
+        Err(error) => Check::new(Status::Fail, subject, error),
     }
 }
 

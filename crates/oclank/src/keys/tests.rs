@@ -224,18 +224,24 @@ fn a_key_file_others_can_read_or_a_link_is_refused() {
             "{mode:o}: {error:?}"
         );
     }
+    // A link is refused by the open itself, to a good key file or to
+    // nothing, so none can be swapped in after a check.
     let target = key_file(&dir, "target", KEY.as_bytes());
     symlink(&target, dir.join(KEYS_DIR).join("linked")).unwrap();
-    let error = keys
-        .read(&endpoint("linked"), &KeySource::File)
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        KeyError::File {
-            source: file::FileError::NotRegular("a symbolic link"),
-            ..
-        }
-    ));
+    symlink(dir.join("nowhere"), dir.join(KEYS_DIR).join("dangling")).unwrap();
+    for name in ["linked", "dangling"] {
+        let error = keys.read(&endpoint(name), &KeySource::File).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                KeyError::File {
+                    source: file::FileError::NotRegular("a symbolic link"),
+                    ..
+                }
+            ),
+            "{name}: {error:?}"
+        );
+    }
     // A FIFO with no writer would block an ordinary open for good.
     let fifo = dir.join(KEYS_DIR).join("fifo");
     let made = std::process::Command::new("mkfifo").arg(&fifo).status();

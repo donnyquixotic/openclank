@@ -70,15 +70,18 @@ fn open(path: &Path) -> io::Result<File> {
 }
 
 /// Opens `path` for reading, a reparse point such as a link as itself
-/// rather than its target. Windows has no FIFO a path can name.
+/// rather than its target, and a directory as one, so that the handle check
+/// can refuse either. Windows has no FIFO a path can name.
 #[cfg(windows)]
 fn open(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
-    // `FILE_FLAG_OPEN_REPARSE_POINT` from the Windows API.
+    // `FILE_FLAG_OPEN_REPARSE_POINT` and `FILE_FLAG_BACKUP_SEMANTICS` from
+    // the Windows API.
     const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     OpenOptions::new()
         .read(true)
-        .custom_flags(OPEN_REPARSE_POINT)
+        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
         .open(path)
 }
 
