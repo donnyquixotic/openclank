@@ -19,6 +19,11 @@ const SEED: &str = include_str!("catalog/seed.toml");
 /// The longest endpoint identifier, in bytes.
 pub const MAX_ENDPOINT_ID_BYTES: usize = 32;
 
+/// The longest model name, in bytes: far past any real one, and short
+/// enough that a `bindings` record, which holds a name for each role, stays
+/// well under the record's line bound.
+pub const MAX_MODEL_ID_BYTES: usize = 256;
+
 /// The endpoints setup offers and the models the catalog describes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Catalog {
@@ -103,6 +108,12 @@ pub enum CatalogError {
     Recommended(EndpointId),
     #[error("the catalog gives `{}` on `{}` a negative price", .0.model.0, .0.endpoint.0)]
     NegativePrice(ModelRef),
+    /// Not quoted, since it may be far too long to show.
+    #[error(
+        "a model name on `{}` is {bytes} bytes: use 1 to {MAX_MODEL_ID_BYTES}",
+        endpoint.0
+    )]
+    ModelId { endpoint: EndpointId, bytes: usize },
 }
 
 impl Catalog {
@@ -201,6 +212,12 @@ impl Catalog {
     }
 }
 
+/// Whether `name` can name a model: 1 to [`MAX_MODEL_ID_BYTES`] bytes.
+#[must_use]
+pub const fn is_model_id(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_MODEL_ID_BYTES
+}
+
 /// Whether `id` can name an endpoint: up to [`MAX_ENDPOINT_ID_BYTES`]
 /// lowercase ASCII letters, digits and hyphens, starting with a letter, and
 /// none of the names Windows reserves for devices, so that it is safe as a
@@ -238,8 +255,16 @@ impl CatalogEntry {
     ///
     /// # Errors
     ///
-    /// Returns [`CatalogError::NegativePrice`] for a price below zero.
+    /// Returns [`CatalogError::ModelId`] for a model name that is empty or
+    /// longer than [`MAX_MODEL_ID_BYTES`], and
+    /// [`CatalogError::NegativePrice`] for a price below zero.
     pub fn check(&self) -> Result<(), CatalogError> {
+        if !is_model_id(&self.model.model.0) {
+            return Err(CatalogError::ModelId {
+                endpoint: self.model.endpoint.clone(),
+                bytes: self.model.model.0.len(),
+            });
+        }
         if self.prices.is_some_and(|prices| negative(&prices)) {
             return Err(CatalogError::NegativePrice(self.model.clone()));
         }
