@@ -16,8 +16,8 @@ use oclank_tui::App;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::connect::ConnectError;
 use crate::launch::{self, LaunchError};
+use crate::report;
 
 /// Why the interactive session could not run.
 #[derive(Debug, thiserror::Error)]
@@ -44,14 +44,9 @@ pub(crate) fn main() -> ExitCode {
     match run(&mut redactor, &known) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let line = match error {
-                InteractiveError::Launch(LaunchError::Connect(ConnectError::Redact(_))) => {
-                    format!("{WITHHELD_MESSAGE}\n")
-                }
-                error => redactor.screen_line(&format!("oclank: {error}")),
-            };
-            // Best effort: stderr may be closed, and the code says it anyway.
-            let _ = io::stderr().lock().write_all(line.as_bytes());
+            let unscreenable =
+                matches!(&error, InteractiveError::Launch(launch) if launch.unscreenable());
+            report::failure(&error, unscreenable, &redactor);
             ExitCode::FAILURE
         }
     }
@@ -95,11 +90,7 @@ fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<(), Intera
         let _ = sink.send(event);
     });
     let session = launch::start(connection, events_sink)?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .map_err(InteractiveError::Runtime)?;
+    let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let (sender, commands) = mpsc::channel(64);
     let engine = thread::spawn(move || {
         runtime.block_on(session.run(commands, Ending::Interactive, CancellationToken::new()))

@@ -14,13 +14,13 @@ use std::thread;
 
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::record::{InputSource, RecordBody, TurnEnd};
-use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
+use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc::{self, Sender};
 use tokio_util::sync::CancellationToken;
 
-use crate::connect::ConnectError;
 use crate::launch::{self, LaunchError};
+use crate::report;
 
 /// The exit codes of headless mode.
 const ERROR: u8 = 1;
@@ -72,16 +72,8 @@ pub(crate) fn main(args: &Args) -> ExitCode {
     match run(args, &mut redactor) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            // A value that could not be held stops the command with nothing
-            // that could quote it; and printing is best effort, since stderr
-            // may be closed and the code says it anyway.
-            let line = match error {
-                ExecError::Launch(LaunchError::Connect(ConnectError::Redact(_))) => {
-                    format!("{WITHHELD_MESSAGE}\n")
-                }
-                error => redactor.screen_line(&format!("oclank: {error}")),
-            };
-            let _ = io::stderr().lock().write_all(line.as_bytes());
+            let unscreenable = matches!(&error, ExecError::Launch(launch) if launch.unscreenable());
+            report::failure(&error, unscreenable, &redactor);
             ExitCode::from(ERROR)
         }
     }
@@ -101,11 +93,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     )?;
     // The interrupt listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C from being seen.
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .map_err(ExecError::Runtime)?;
+    let runtime = launch::runtime().map_err(ExecError::Runtime)?;
     let (sender, commands) = mpsc::channel(64);
     if let Some(prompt) = &args.prompt {
         // A fresh channel has room, and its receiver lives until the session

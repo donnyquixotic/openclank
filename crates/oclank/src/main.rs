@@ -8,6 +8,7 @@ mod interactive;
 mod keys;
 mod launch;
 mod paths;
+mod report;
 mod setup;
 mod store;
 
