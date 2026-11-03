@@ -17,30 +17,42 @@ const UNREADABLE_OWNER: &str = "another process, whose note cannot be read while
 #[derive(Debug)]
 pub(crate) struct FileSystem;
 
-/// A file opened for append.
-struct Appending(File);
+/// A file opened for append, and where it is.
+struct Appending {
+    file: File,
+    path: PathBuf,
+}
 
 impl StoreFile for Appending {
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        self.0.write_all(bytes)
+        self.file.write_all(bytes)
     }
 
     fn size(&mut self) -> io::Result<u64> {
-        Ok(self.0.metadata()?.len())
+        Ok(self.file.metadata()?.len())
     }
 
     fn truncate(&mut self, len: u64) -> io::Result<()> {
-        self.0.set_len(len)
+        // Windows does not let an append-only handle move the end of a file,
+        // so the cut goes through a write handle; appends then land at the
+        // new end on every platform, and a sync covers the one file.
+        OpenOptions::new()
+            .write(true)
+            .open(&self.path)?
+            .set_len(len)
     }
 
     fn sync_data(&mut self) -> io::Result<()> {
-        self.0.sync_data()
+        self.file.sync_data()
     }
 }
 
 fn open_append(path: &Path) -> io::Result<Box<dyn StoreFile>> {
     let file = OpenOptions::new().append(true).open(path)?;
-    Ok(Box::new(Appending(file)))
+    Ok(Box::new(Appending {
+        file,
+        path: path.to_owned(),
+    }))
 }
 
 impl Effects for FileSystem {
