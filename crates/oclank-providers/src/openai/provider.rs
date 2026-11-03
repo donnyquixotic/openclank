@@ -16,8 +16,9 @@ use std::time::Duration;
 use oclank_core::provider::{
     BoxStream, Capabilities, ContentBlock, EndpointId, InvalidReason, ModelId, ModelRequest,
     Protocol, Provider, ProviderError, RefusedReason, StreamEvent, TokenEstimate, UsageSeen,
+    hides_credential,
 };
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{MAX_KNOWN_VALUE_BYTES, Redactor, WITHHELD};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
@@ -29,6 +30,10 @@ use crate::sse::{Framer, MAX_CHUNK_BYTES};
 
 /// The most of an error response's body kept as its excerpt, in bytes.
 const MAX_EXCERPT_BYTES: usize = 4 * 1024;
+
+/// What is read past the excerpt's bound to see whether a known value runs
+/// across the cut: the longest a known value can be.
+const EXCERPT_MARGIN_BYTES: usize = MAX_KNOWN_VALUE_BYTES;
 
 /// Text bytes a token stands for in the estimate, as a ratio of 2.5, with a
 /// 20 percent margin on top: twelve tokens per twenty-five bytes.
@@ -351,6 +356,19 @@ const fn refused(reason: RefusedReason) -> ProviderError {
     ProviderError::Refused { reason }
 }
 
+/// The excerpt of an error body from `read`, which runs up to the margin
+/// past the excerpt's bound: its first [`MAX_EXCERPT_BYTES`], or [`WITHHELD`]
+/// when the bound cuts what was read and what was read carries a
+/// credential, since a cut through a known value leaves a part of it that no
+/// redaction recognizes.
+fn excerpt(redactor: &Redactor, read: &[u8]) -> String {
+    if read.len() > MAX_EXCERPT_BYTES && hides_credential(redactor, &String::from_utf8_lossy(read))
+    {
+        return WITHHELD.to_owned();
+    }
+    String::from_utf8_lossy(&read[..read.len().min(MAX_EXCERPT_BYTES)]).into_owned()
+}
+
 impl Exchange<'_> {
     async fn next(mut self) -> Option<(Result<StreamEvent, ProviderError>, Self)> {
         loop {
@@ -460,12 +478,12 @@ impl Exchange<'_> {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok())
             .map(Duration::from_secs);
-        let mut excerpt = Vec::new();
-        while excerpt.len() < MAX_EXCERPT_BYTES {
+        let mut read = Vec::new();
+        while read.len() < MAX_EXCERPT_BYTES + EXCERPT_MARGIN_BYTES {
             match race(response.chunk(), &self.cancel, idle, deadline).await {
                 Raced::Done(Ok(Some(bytes))) => {
-                    let room = MAX_EXCERPT_BYTES - excerpt.len();
-                    excerpt.extend_from_slice(&bytes[..bytes.len().min(room)]);
+                    let room = MAX_EXCERPT_BYTES + EXCERPT_MARGIN_BYTES - read.len();
+                    read.extend_from_slice(&bytes[..bytes.len().min(room)]);
                 }
                 Raced::Cancelled => return cancelled(UsageSeen::default()),
                 // The status stands; the excerpt is what arrived before the
@@ -476,7 +494,7 @@ impl Exchange<'_> {
         ProviderError::Status {
             code,
             retry_after,
-            body_excerpt: String::from_utf8_lossy(&excerpt).into_owned(),
+            body_excerpt: excerpt(&self.adapter.redactor, &read),
             usage: UsageSeen::default(),
         }
     }

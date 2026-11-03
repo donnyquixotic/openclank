@@ -18,7 +18,7 @@ use oclank_core::provider::{
     StreamEvent, Tags, ToolChoice,
 };
 use oclank_core::record::{Seq, SessionId};
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{Redactor, WITHHELD};
 use oclank_providers::openai::{Credential, Dialect, Endpoint, EndpointError, OpenAiCompatible};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -224,6 +224,37 @@ fn a_status_is_reported_with_its_wait_and_an_excerpt() {
     assert_eq!(*code, 429);
     assert_eq!(*retry_after, Some(Duration::from_secs(7)));
     assert!(body_excerpt.contains("slow down"));
+}
+
+/// The excerpt of a 401 whose body is `body`.
+fn excerpt_of(body: String) -> String {
+    let fixture = Fixture::serve(Reply {
+        status: 401,
+        headers: Vec::new(),
+        body: vec![Piece::Bytes(body.into_bytes())],
+    });
+    let items = run(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_secs(5)),
+        None,
+    );
+    let [Err(ProviderError::Status { body_excerpt, .. })] = &items[..] else {
+        panic!("expected one status failure, got {items:?}");
+    };
+    body_excerpt.clone()
+}
+
+#[test]
+fn a_known_value_across_the_excerpts_cut_withholds_the_excerpt() {
+    // The key starts six bytes before the 4 KiB cut, so the cut alone would
+    // keep a part of it that nothing recognizes.
+    let echoed = format!("{}{KEY} is not a valid key", ".".repeat(4090));
+    assert_eq!(excerpt_of(echoed), WITHHELD);
+    let long = format!("{} then more", ".".repeat(5000));
+    let cut = excerpt_of(long);
+    assert_eq!(cut, ".".repeat(4096));
+    let short = format!("bad key {}", "!".repeat(10));
+    assert_eq!(excerpt_of(short.clone()), short);
 }
 
 #[test]
