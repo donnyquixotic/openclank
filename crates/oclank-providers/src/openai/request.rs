@@ -7,10 +7,9 @@ use std::io;
 
 use oclank_core::provider::{
     ContentBlock, Message, MessageRole, ModelRequest, ProviderError, RefusedReason, ToolChoice,
-    hides_credential,
 };
 use oclank_core::record::{Effort, JsonObject};
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{Redactor, hides_credential};
 use serde::Serialize;
 
 use super::{Dialect, ReasoningParam};

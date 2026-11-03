@@ -8,6 +8,7 @@
 //! caller refuse it instead.
 
 mod scan;
+mod screen;
 mod stream;
 
 use std::borrow::Cow;
@@ -16,6 +17,8 @@ use std::fmt;
 use memchr::memmem;
 
 use scan::{Span, Spans};
+pub(crate) use screen::{bounded, carries_credential, presentable, screened_cut};
+pub use screen::{hides_credential, presentation_withheld};
 pub use stream::StreamRedactor;
 
 /// The shortest known value that is redacted; a shorter one would match

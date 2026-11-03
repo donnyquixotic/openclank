@@ -16,9 +16,8 @@ use std::time::Duration;
 use oclank_core::provider::{
     BoxStream, Capabilities, ContentBlock, EndpointId, InvalidReason, ModelId, ModelRequest,
     Protocol, Provider, ProviderError, RefusedReason, StreamEvent, TokenEstimate, UsageSeen,
-    presentation_withheld,
 };
-use oclank_core::redact::{Redactor, WITHHELD};
+use oclank_core::redact::{Redactor, WITHHELD, presentation_withheld};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
