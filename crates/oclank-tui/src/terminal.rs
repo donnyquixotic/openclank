@@ -100,13 +100,15 @@ impl<B: Backend> Screen<B> {
     /// brought up to date first, since the rows it inserts are as wide as
     /// it last knew the terminal to be.
     fn write_finished(&mut self, app: &mut App) -> Result<u16, B::Error> {
+        // With no cell to draw in, finished rows wait for one, and ratatui
+        // is not asked to lay out an empty area.
+        let size = self.terminal.size()?;
+        if size.width == 0 || size.height == 0 {
+            return Ok(self.height);
+        }
         self.terminal.autoresize()?;
         let width = self.terminal.get_frame().area().width;
-        let rows = self.terminal.size()?.height;
-        // With no cell to draw in, finished rows wait for one.
-        if width == 0 {
-            return Ok(fitted(app.height(width), rows));
-        }
+        let rows = size.height;
         let finished = app.take_finished(width);
         for chunk in finished.chunks(usize::from(u16::MAX)) {
             let count = u16::try_from(chunk.len()).unwrap_or(u16::MAX);

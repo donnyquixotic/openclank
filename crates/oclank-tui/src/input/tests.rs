@@ -277,3 +277,21 @@ fn masks_a_known_value_a_soft_wrap_splits() {
         .collect();
     assert_eq!(shown, ["› ••••••", "  ••••••", "  •"]);
 }
+
+#[test]
+fn reads_the_input_whole_before_a_narrow_width_stands_in_for_a_grapheme() {
+    let mut redactor = Redactor::new();
+    assert_eq!(redactor.add_known_value("abcdefgh"), Ok(()));
+    let mut input = Input::default();
+    input.paste("abcdefgh\u{FF9E}");
+    for width in [3, 40] {
+        let (lines, cursor) = input.layout(width, &redactor);
+        let shown: String = lines.iter().map(ToString::to_string).collect();
+        assert_eq!(shown.matches('•').count(), 9, "at {width}: {shown:?}");
+        assert!(cursor.is_some());
+    }
+    assert_eq!(
+        submit(&mut input),
+        Edit::Submitted("abcdefgh\u{FF9E}".to_owned())
+    );
+}

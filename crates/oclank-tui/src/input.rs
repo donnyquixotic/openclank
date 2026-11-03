@@ -312,7 +312,9 @@ impl Laid {
                     laid.place(used);
                 }
                 if wide > 0 {
-                    laid.whole.push_str(drawn);
+                    // Read whole, the input is the graphemes ratatui draws,
+                    // before any stand-in a width needs.
+                    laid.whole.push_str(grapheme);
                     if let Some(line) = laid.lines.last_mut() {
                         line.push(drawn.to_owned());
                     }
