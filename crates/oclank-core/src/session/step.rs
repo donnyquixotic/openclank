@@ -57,7 +57,8 @@ struct Settled {
     completion: Option<Completion>,
     /// Set when the turn ends whatever the model asked for.
     end: Option<TurnEnd>,
-    /// How long to wait before another attempt, when D5's policy allows one.
+    /// How long to wait before another attempt, when the retry policy
+    /// allows one.
     retry: Option<Duration>,
 }
 
@@ -173,7 +174,6 @@ impl Session {
             model: self.model.clone(),
             system: self.system.clone(),
             messages,
-            // No turn offers a tool yet.
             tools: Vec::new(),
             tool_choice: ToolChoice::None,
             effort: self.effort.filter(|_| caps.reasoning != Reasoning::None),
@@ -189,7 +189,8 @@ impl Session {
         }
     }
 
-    /// Sends the turn's next request, retrying it as D5's policy allows, and
+    /// Sends the turn's next request, retrying it as
+    /// [`ProviderError::retryable`] allows, and
     /// records what came of each attempt.
     pub(super) async fn step(
         &mut self,
