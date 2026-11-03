@@ -4,6 +4,7 @@
 //! OpenAI-compatible and Anthropic, and the catalog describes the models an
 //! endpoint offers, with pricing and limits, keyed by endpoint and model.
 
+pub mod destination;
 mod echo;
 pub mod openai;
 pub mod sse;
