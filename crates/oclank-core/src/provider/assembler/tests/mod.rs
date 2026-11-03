@@ -161,7 +161,7 @@ fn text_reasoning_and_interleaved_calls_assemble_in_stream_order() {
         ]
     );
     assert_eq!(completion.stop, Some(StopReason::ToolUse));
-    assert!(completion.usage.reported && !completion.partial);
+    assert!(completion.usage().reported && !completion.partial);
     let streamed: String = shown
         .iter()
         .filter_map(|s| match s {
@@ -363,7 +363,10 @@ fn a_stop_then_done_without_final_usage_leaves_usage_unreported() {
     let (partial, error) = failed(run(&redactor, no_final).1);
     assert_eq!(invalid(&error), InvalidReason::Protocol);
     assert!(!error.usage().settled().reported);
-    assert!(!partial.unwrap().usage.reported, "progress settles nothing");
+    assert!(
+        !partial.unwrap().usage().reported,
+        "progress settles nothing"
+    );
 }
 
 #[test]
@@ -411,7 +414,7 @@ fn data_and_cancellation_after_done_keep_the_completion_final() {
         panic!("still done");
     };
     assert_eq!(after_done, Some(InvalidReason::DataAfterDone));
-    assert!(completion.usage.reported && !completion.partial);
+    assert!(completion.usage().reported && !completion.partial);
     assert_eq!(completion.content.len(), 1);
 }
 

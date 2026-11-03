@@ -96,9 +96,16 @@ const PLAIN: Options = Options {
 };
 
 fn writer(fs: &SimFs) -> Writer {
+    writer_knowing(fs, &[])
+}
+
+/// As [`writer`], with `known` values besides [`KNOWN`].
+fn writer_knowing(fs: &SimFs, known: &[&str]) -> Writer {
     fs.put_dir(std::path::Path::new("/data/sessions"));
     let mut redactor = Redactor::new();
-    redactor.add_known_value(KNOWN).unwrap();
+    for value in std::iter::once(&KNOWN).chain(known) {
+        redactor.add_known_value(value).unwrap();
+    }
     let session = NewSession {
         id: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
         repository: "/work/proj".to_owned(),
