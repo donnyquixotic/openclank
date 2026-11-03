@@ -3,6 +3,7 @@
 //! dispositions, bounds the content and redacts it.
 
 use std::collections::BTreeMap;
+use std::mem;
 
 use oclank_core::provider::{
     InvalidReason, MAX_ARGS_BYTES, MAX_CALLS, PendingUsage, StopReason, StreamEvent, UsageSeen,
@@ -15,14 +16,11 @@ use crate::sse::Frame;
 /// One streamed chunk; every field the decoder does not read is ignored.
 #[derive(Deserialize)]
 struct Chunk {
-    #[serde(default)]
     id: Option<String>,
     #[serde(default)]
     choices: Vec<Choice>,
-    #[serde(default)]
     usage: Option<WireUsage>,
     /// An error inside a successful response, which breaks the stream.
-    #[serde(default)]
     error: Option<serde_json::Value>,
 }
 
@@ -32,19 +30,14 @@ struct Choice {
     index: u32,
     #[serde(default)]
     delta: Delta,
-    #[serde(default)]
     finish_reason: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 struct Delta {
-    #[serde(default)]
     content: Option<String>,
-    #[serde(default)]
     refusal: Option<String>,
-    #[serde(default)]
     reasoning: Option<String>,
-    #[serde(default)]
     reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Vec<CallDelta>,
@@ -53,7 +46,6 @@ struct Delta {
 #[derive(Deserialize)]
 struct CallDelta {
     index: u32,
-    #[serde(default)]
     id: Option<String>,
     #[serde(default)]
     function: FunctionDelta,
@@ -61,44 +53,42 @@ struct CallDelta {
 
 #[derive(Default, Deserialize)]
 struct FunctionDelta {
-    #[serde(default)]
     name: Option<String>,
-    #[serde(default)]
     arguments: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
 struct WireUsage {
-    #[serde(default)]
     prompt_tokens: Option<u64>,
-    #[serde(default)]
     completion_tokens: Option<u64>,
-    #[serde(default)]
     total_tokens: Option<u64>,
-    #[serde(default)]
     prompt_tokens_details: Option<PromptDetails>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
 struct PromptDetails {
-    #[serde(default)]
     cached_tokens: Option<u64>,
 }
 
 impl WireUsage {
+    /// The prompt tokens read from a cache, if the chunk says.
+    fn cached_tokens(self) -> Option<u64> {
+        self.prompt_tokens_details
+            .and_then(|details| details.cached_tokens)
+    }
+
     /// These counts with each one `later` reports replacing it: the counts
     /// are cumulative, and a chunk may report only some of them.
     fn updated(self, later: Self) -> Self {
-        let cached = |usage: Self| usage.prompt_tokens_details.and_then(|d| d.cached_tokens);
         Self {
             prompt_tokens: later.prompt_tokens.or(self.prompt_tokens),
             completion_tokens: later.completion_tokens.or(self.completion_tokens),
             total_tokens: later.total_tokens.or(self.total_tokens),
-            prompt_tokens_details: cached(later).or_else(|| cached(self)).map(|cached_tokens| {
-                PromptDetails {
+            prompt_tokens_details: later.cached_tokens().or_else(|| self.cached_tokens()).map(
+                |cached_tokens| PromptDetails {
                     cached_tokens: Some(cached_tokens),
-                }
-            }),
+                },
+            ),
         }
     }
 
@@ -107,10 +97,7 @@ impl WireUsage {
     /// a reported total disagrees with them, or the cached part exceeds the
     /// prompt, so such usage settles nothing.
     fn pending(self) -> PendingUsage {
-        let cached = self
-            .prompt_tokens_details
-            .and_then(|details| details.cached_tokens)
-            .unwrap_or(0);
+        let cached = self.cached_tokens().unwrap_or(0);
         let consistent = match (self.prompt_tokens, self.completion_tokens) {
             (Some(prompt), Some(completion)) => {
                 cached <= prompt
@@ -132,14 +119,26 @@ impl WireUsage {
     }
 }
 
-/// A call's identity and the argument text that arrived before it was
-/// complete enough to start.
+/// A call's identity, and whether it has started.
 #[derive(Default)]
 struct Call {
     id: Option<String>,
     name: Option<String>,
-    started: bool,
-    waiting: String,
+    args: Args,
+}
+
+/// Where a call's argument text goes.
+enum Args {
+    /// Held, as it arrived, until the call has both an id and a name.
+    Waiting(String),
+    /// Sent on as it arrives, the call having started.
+    Started,
+}
+
+impl Default for Args {
+    fn default() -> Self {
+        Self::Waiting(String::new())
+    }
 }
 
 /// Decodes one response.
@@ -324,16 +323,16 @@ impl Decoder {
         }
         let arguments = delta.function.arguments.unwrap_or_default();
         if let (Some(id), Some(name)) = (&call.id, &call.name)
-            && (changed || !call.started)
+            && (changed || matches!(call.args, Args::Waiting(_)))
         {
-            call.started = true;
             events.push(StreamEvent::ToolCallStart {
                 index,
                 id: id.clone(),
                 name: name.clone(),
             });
-            let waiting = std::mem::take(&mut call.waiting);
-            if !waiting.is_empty() {
+            if let Args::Waiting(waiting) = mem::replace(&mut call.args, Args::Started)
+                && !waiting.is_empty()
+            {
                 events.push(StreamEvent::ToolCallArgsDelta {
                     index,
                     text: waiting,
@@ -343,15 +342,15 @@ impl Decoder {
         if arguments.is_empty() {
             return Ok(());
         }
-        if call.started {
-            events.push(StreamEvent::ToolCallArgsDelta {
+        match &mut call.args {
+            Args::Started => events.push(StreamEvent::ToolCallArgsDelta {
                 index,
                 text: arguments,
-            });
-        } else if call.waiting.len() + arguments.len() > MAX_ARGS_BYTES {
-            return Err(InvalidReason::Oversized);
-        } else {
-            call.waiting.push_str(&arguments);
+            }),
+            Args::Waiting(waiting) if waiting.len() + arguments.len() > MAX_ARGS_BYTES => {
+                return Err(InvalidReason::Oversized);
+            }
+            Args::Waiting(waiting) => waiting.push_str(&arguments),
         }
         Ok(())
     }
@@ -362,24 +361,30 @@ impl Decoder {
         reason: String,
         events: &mut Vec<StreamEvent>,
     ) -> Result<(), InvalidReason> {
-        self.stop = Some(if self.refusal {
-            StopReason::Refusal
-        } else {
-            match reason.as_str() {
-                "stop" => StopReason::End,
-                "tool_calls" => StopReason::ToolUse,
-                "length" => StopReason::MaxTokens,
-                "content_filter" => StopReason::ContentFilter,
-                other => StopReason::Other(other.to_owned()),
-            }
-        });
+        self.stop = Some(self.stop_for(Some(&reason)));
         self.finish_reason = Some(reason);
         self.close_calls(events)
     }
 
+    /// The stop a response ends with: a refusal whenever one streamed, and
+    /// otherwise what `reason` names, `unspecified` when it gave none.
+    fn stop_for(&self, reason: Option<&str>) -> StopReason {
+        if self.refusal {
+            return StopReason::Refusal;
+        }
+        match reason {
+            Some("stop") => StopReason::End,
+            Some("tool_calls") => StopReason::ToolUse,
+            Some("length") => StopReason::MaxTokens,
+            Some("content_filter") => StopReason::ContentFilter,
+            Some(other) => StopReason::Other(other.to_owned()),
+            None => StopReason::Other("unspecified".to_owned()),
+        }
+    }
+
     fn close_calls(&mut self, events: &mut Vec<StreamEvent>) -> Result<(), InvalidReason> {
         for (&index, call) in &self.calls {
-            if !call.started {
+            if let Args::Waiting(_) = call.args {
                 return Err(InvalidReason::Protocol);
             }
             events.push(StreamEvent::ToolCallEnd { index });
@@ -397,11 +402,7 @@ impl Decoder {
             stop
         } else {
             self.close_calls(events)?;
-            if self.refusal {
-                StopReason::Refusal
-            } else {
-                StopReason::Other("unspecified".to_owned())
-            }
+            self.stop_for(None)
         };
         self.done = true;
         events.push(StreamEvent::Stop(stop));
