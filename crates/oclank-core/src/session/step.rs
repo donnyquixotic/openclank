@@ -20,8 +20,9 @@ use crate::provider::{
     ProviderError, Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
 };
 use crate::record::{
-    Accounting, Cost, ErrorClass, ErrorInfo, ModelOutput, Money, Op, Purpose, RecordBody,
-    RequestOutcome, RequestReserved, RequestStatus, Role, Seq, StopReason, TurnEnd, Usage,
+    Accounting, Cost, EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, Purpose,
+    RecordBody, RequestOutcome, RequestReserved, RequestStatus, Role, Seq, StopReason, TurnEnd,
+    Usage,
 };
 use crate::redact::Redactor;
 
@@ -198,13 +199,16 @@ impl Session {
         let mut request = self.request(self.fold()?.conversation, &caps, op);
         let output_limit = self.active.provider.output_limit(&request);
         if output_limit > caps.max_output {
-            self.refuse(
-                Refusal::Unsupported,
-                &format!(
+            // Engine text, bounded by construction: written as it is, so the
+            // writer's own pass is the only redaction it gets.
+            self.append(RecordBody::Error(EngineError {
+                class: Refusal::Unsupported.as_str().to_owned(),
+                message: format!(
                     "the output limit of {output_limit} tokens passes the model's {}",
                     caps.max_output
                 ),
-            )?;
+                op: None,
+            }))?;
             return Ok(Next::End(TurnEnd::Error));
         }
         let estimate = self.active.provider.estimate_input_tokens(&request).tokens;
