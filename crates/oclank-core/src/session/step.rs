@@ -231,7 +231,7 @@ impl Session {
     }
 
     /// Streams `request` through the assembler, showing redacted text as it
-    /// arrives, until the stream ends or `cancel` fires.
+    /// arrives, until the stream settles, ends or `cancel` fires.
     async fn stream(&mut self, request: ModelRequest, cancel: &CancellationToken) -> Outcome {
         let Tags { op, attempt, .. } = request.tags;
         let redactor = Arc::clone(&self.redactor);
@@ -261,7 +261,9 @@ impl Session {
                     Shown::Reasoning(text) => EventKind::ReasoningDelta { op, attempt, text },
                 });
             }
-            if ended {
+            // An adapter may keep a settled stream open; nothing it yields
+            // could change the outcome, so the turn does not wait for it.
+            if ended || assembler.is_settled() {
                 return assembler.finish();
             }
         }

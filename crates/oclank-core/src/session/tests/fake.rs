@@ -26,6 +26,8 @@ pub(super) enum Scripted {
     Yield(Result<StreamEvent, ProviderError>),
     /// Cancels the request's token and yields nothing more.
     Cancel,
+    /// Fails the test if the session polls the stream this far.
+    Unreachable,
 }
 
 pub(super) struct FakeProvider {
@@ -109,6 +111,7 @@ impl Stream for ScriptedStream {
                 this.cancel.cancel();
                 Poll::Pending
             }
+            Some(Scripted::Unreachable) => panic!("the session polled a settled stream"),
             None => Poll::Ready(None),
         }
     }

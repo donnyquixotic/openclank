@@ -223,3 +223,17 @@ fn a_turn_cancelled_before_its_step_sends_nothing_and_spends_nothing() {
     assert_eq!(reservations(&h), []);
     assert_eq!(h.provider.requests().len(), 0);
 }
+
+#[test]
+fn a_settled_stream_is_not_polled_again() {
+    let mut done = reply("Done.");
+    done.push(Scripted::Unreachable);
+    let broken = vec![
+        // Text before `Started` breaks the protocol.
+        Scripted::Yield(Ok(StreamEvent::TextDelta("early".to_owned()))),
+        Scripted::Unreachable,
+    ];
+    let mut h = harness(vec![done, broken]);
+    assert_eq!(h.say("One.").reason, TurnEnd::Completed);
+    assert_eq!(h.say("Two.").reason, TurnEnd::Error);
+}

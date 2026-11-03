@@ -116,6 +116,13 @@ impl<'r> Assembler<'r> {
         }
     }
 
+    /// Whether the stream reached its one outcome, so that nothing it yields
+    /// later can change what [`Assembler::finish`] returns.
+    #[must_use]
+    pub const fn is_settled(&self) -> bool {
+        matches!(self.phase, Phase::Done | Phase::Failed(_))
+    }
+
     /// Takes what the adapter yielded and returns the text now safe to show.
     pub fn push(&mut self, item: Result<StreamEvent, ProviderError>) -> Vec<Shown> {
         match (item, &self.phase) {
