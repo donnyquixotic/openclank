@@ -1,0 +1,320 @@
+//! One model step: the request a turn sends, its reservation against the
+//! budget, the stream through the assembler, and the records of what came
+//! back. A step makes one attempt; a failed attempt ends the turn.
+
+use std::future::poll_fn;
+use std::pin::pin;
+use std::sync::Arc;
+use std::task::Poll;
+
+use tokio_util::sync::CancellationToken;
+
+use super::calls::tool_uses;
+use super::{Session, SessionError, Totals, add_cost};
+use crate::frontend::EventKind;
+use crate::provider::{
+    Assembler, Cache, Capabilities, Completion, Limits, Message, ModelRequest, Outcome,
+    ProviderError, Reasoning, Shown, StopReason as WireStop, StreamEvent, Tags, ToolChoice,
+    bounded,
+};
+use crate::record::{
+    Accounting, Cost, EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, Purpose,
+    RecordBody, RequestOutcome, RequestReserved, RequestStatus, Role, Seq, StopReason, TurnEnd,
+    Usage,
+};
+
+/// The longest error message a request outcome holds, in bytes.
+const MAX_ERROR_BYTES: usize = 4 * 1024;
+
+/// The error an attempt records when the assembler dropped provider state
+/// that carried a credential.
+const OPAQUE_REFUSED: &str = "provider state carried a credential and was dropped";
+
+/// Where a turn goes after a step.
+pub(super) enum Next {
+    /// The model's calls were answered, and it is asked again.
+    Continue,
+    End(TurnEnd),
+}
+
+/// What the stream yielded next, or that the user cancelled first.
+enum Polled {
+    Item(Result<StreamEvent, ProviderError>),
+    Ended,
+    Cancelled,
+}
+
+/// How an attempt ended, as its `request_outcome` records it.
+struct Settled {
+    status: RequestStatus,
+    error: Option<ErrorInfo>,
+    usage: Usage,
+    accounting: Accounting,
+    stop: Option<WireStop>,
+    /// What was accepted, complete or partial.
+    completion: Option<Completion>,
+    /// Set when the turn ends whatever the model asked for.
+    end: Option<TurnEnd>,
+}
+
+impl Settled {
+    fn of(outcome: Outcome) -> Self {
+        match outcome {
+            Outcome::Done {
+                completion,
+                opaque_refused,
+                ..
+            } => Self {
+                status: if opaque_refused {
+                    RequestStatus::Error
+                } else {
+                    RequestStatus::Completed
+                },
+                error: opaque_refused.then(|| ErrorInfo {
+                    class: ErrorClass::Final,
+                    message: OPAQUE_REFUSED.to_owned(),
+                }),
+                usage: completion.usage,
+                accounting: if completion.usage.reported {
+                    Accounting::Settled
+                } else {
+                    Accounting::Uncertain
+                },
+                stop: completion.stop.clone(),
+                end: opaque_refused.then_some(TurnEnd::Error),
+                completion: Some(completion),
+            },
+            Outcome::Failed { partial, error, .. } => Self::failed(partial, &error),
+        }
+    }
+
+    fn failed(partial: Option<Completion>, error: &ProviderError) -> Self {
+        let cancelled = matches!(error, ProviderError::Cancelled { .. });
+        let class = match error {
+            ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
+            _ if error.retryable(partial.is_some()) => ErrorClass::Retryable,
+            _ => ErrorClass::Final,
+        };
+        Self {
+            status: if cancelled {
+                RequestStatus::Cancelled
+            } else {
+                RequestStatus::Error
+            },
+            error: (!cancelled).then(|| ErrorInfo {
+                class,
+                message: bounded(&error.to_string(), MAX_ERROR_BYTES).to_owned(),
+            }),
+            usage: error.usage().settled(),
+            accounting: error.accounting(),
+            stop: partial
+                .as_ref()
+                .and_then(|completion| completion.stop.clone()),
+            completion: partial,
+            end: Some(if cancelled {
+                TurnEnd::Cancelled
+            } else {
+                TurnEnd::Error
+            }),
+        }
+    }
+}
+
+impl Session {
+    /// What the session model can take, by its adapter.
+    pub(super) fn capabilities(&self) -> Capabilities {
+        self.provider.capabilities(&self.model.model)
+    }
+
+    /// The request for attempt 1 of `op`, carrying `messages`.
+    pub(super) fn request(
+        &self,
+        messages: Vec<Message>,
+        caps: &Capabilities,
+        op: Op,
+    ) -> ModelRequest {
+        ModelRequest {
+            model: self.model.clone(),
+            system: self.system.clone(),
+            messages,
+            // No turn offers a tool yet.
+            tools: Vec::new(),
+            tool_choice: ToolChoice::None,
+            effort: self.effort.filter(|_| caps.reasoning != Reasoning::None),
+            limits: Limits {
+                max_output_tokens: self.limits.max_output_tokens.min(caps.max_output),
+                ..self.limits
+            },
+            tags: Tags {
+                session: self.writer.session(),
+                op,
+                attempt: 1,
+            },
+        }
+    }
+
+    /// Sends the turn's next request and records what came of it.
+    pub(super) async fn step(
+        &mut self,
+        cancel: &CancellationToken,
+        totals: &mut Totals,
+    ) -> Result<Next, SessionError> {
+        let replay = self.fold()?;
+        let caps = self.capabilities();
+        let op = self.writer.next_seq();
+        let request = self.request(replay.conversation, &caps, op);
+        let output_limit = self.provider.output_limit(&request);
+        if output_limit > caps.max_output {
+            self.append(RecordBody::Error(EngineError {
+                class: "unsupported".to_owned(),
+                message: format!(
+                    "the output limit of {output_limit} tokens passes the model's {}",
+                    caps.max_output
+                ),
+                op: None,
+            }))?;
+            return Ok(Next::End(TurnEnd::Error));
+        }
+        let estimate = self.provider.estimate_input_tokens(&request).tokens;
+        let breakpoints = caps.cache == Cache::Breakpoints;
+        let reservation = self
+            .prices
+            .reservation(estimate, output_limit, breakpoints)
+            .ok_or(SessionError::Money)?;
+        let spent = Cost {
+            charged: replay.ledger.charged,
+            uncertain: replay.ledger.uncertain,
+        };
+        let committed = replay.ledger.committed().ok_or(SessionError::Money)?;
+        let remaining = self.budget.map(|limit| limit.saturating_sub(committed));
+        if remaining.is_some_and(|left| reservation > left) {
+            return Ok(Next::End(TurnEnd::Budget));
+        }
+        self.append(RecordBody::RequestReserved(RequestReserved {
+            op,
+            attempt: 1,
+            purpose: Purpose::Turn,
+            role: Role::Implementer,
+            endpoint: self.model.endpoint.0.clone(),
+            model: self.model.model.0.clone(),
+            reservation_usd: reservation,
+            budget_remaining_usd: remaining,
+            prefix_hash: self.prefix_hash(),
+            output_limit,
+        }))?;
+        totals.steps += 1;
+        let settled = Settled::of(self.stream(request, cancel).await);
+        self.record_outcome(op, settled, reservation, totals, spent)
+    }
+
+    /// Streams `request` through the assembler, showing redacted text as it
+    /// arrives, until the stream ends or `cancel` fires.
+    async fn stream(&mut self, request: ModelRequest, cancel: &CancellationToken) -> Outcome {
+        let Tags { op, attempt, .. } = request.tags;
+        let redactor = Arc::clone(&self.redactor);
+        let provider = Arc::clone(&self.provider);
+        let mut assembler = Assembler::new(&redactor);
+        let mut stream = provider.stream(request, cancel.clone());
+        let mut cancelled = pin!(cancel.cancelled());
+        loop {
+            let polled = poll_fn(|cx| {
+                if cancelled.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Polled::Cancelled);
+                }
+                stream
+                    .as_mut()
+                    .poll_next(cx)
+                    .map(|item| item.map_or(Polled::Ended, Polled::Item))
+            })
+            .await;
+            let (shown, ended) = match polled {
+                Polled::Item(item) => (assembler.push(item), false),
+                Polled::Ended => (assembler.end(), true),
+                Polled::Cancelled => (assembler.cancel(), true),
+            };
+            for shown in shown {
+                self.emit(match shown {
+                    Shown::Text(text) => EventKind::TextDelta { op, attempt, text },
+                    Shown::Reasoning(text) => EventKind::ReasoningDelta { op, attempt, text },
+                });
+            }
+            if ended {
+                return assembler.finish();
+            }
+        }
+    }
+
+    /// Writes the attempt's output and outcome, then answers its calls, and
+    /// says where the turn goes. `spent` is the session's spending before
+    /// this attempt.
+    fn record_outcome(
+        &mut self,
+        op: Op,
+        settled: Settled,
+        reservation: Money,
+        totals: &mut Totals,
+        spent: Cost,
+    ) -> Result<Next, SessionError> {
+        let cost = self.cost(settled.accounting, &settled.usage, reservation)?;
+        let (uses, output) = match settled.completion {
+            Some(completion) if !completion.content.is_empty() => {
+                let uses = tool_uses(&completion.content);
+                (uses, Some(self.write_output(op, completion)?))
+            }
+            _ => (Vec::new(), None),
+        };
+        self.append(RecordBody::RequestOutcome(RequestOutcome {
+            op,
+            attempt: 1,
+            status: settled.status,
+            error: settled.error,
+            usage: settled.usage,
+            accounting: settled.accounting,
+            cost_usd: cost,
+            stop_reason: settled.stop.as_ref().map(StopReason::from),
+        }))?;
+        totals.add(settled.usage, cost)?;
+        self.emit(EventKind::Meter(add_cost(spent, cost)?));
+        let called = !uses.is_empty();
+        if let Some(output) = output {
+            self.answer(output, uses)?;
+        }
+        Ok(match settled.end {
+            Some(end) => Next::End(end),
+            None if called => Next::Continue,
+            None => Next::End(TurnEnd::Completed),
+        })
+    }
+
+    /// What an attempt costs: nothing when it never left the host, its usage
+    /// at the model's prices when that was reported, and otherwise its whole
+    /// reservation, kept as uncertain.
+    fn cost(
+        &self,
+        accounting: Accounting,
+        usage: &Usage,
+        reservation: Money,
+    ) -> Result<Cost, SessionError> {
+        Ok(match accounting {
+            Accounting::Released => Cost::default(),
+            Accounting::Settled => Cost {
+                charged: self.prices.cost(usage).ok_or(SessionError::Money)?,
+                uncertain: Money::ZERO,
+            },
+            Accounting::Uncertain | Accounting::Interrupted => Cost {
+                charged: Money::ZERO,
+                uncertain: reservation,
+            },
+        })
+    }
+
+    fn write_output(&mut self, op: Op, completion: Completion) -> Result<Seq, SessionError> {
+        self.append(RecordBody::ModelOutput(ModelOutput {
+            op,
+            attempt: 1,
+            truncated_output: completion.stop == Some(WireStop::MaxTokens),
+            partial: completion.partial,
+            content: completion.content.into_iter().map(Into::into).collect(),
+        }))
+    }
+}

@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::fields::{self, Slot};
+use super::replay::Payloads;
 use super::{
     ConfigSource, ContentHash, Effects, Header, Layout, LockAttempt, LockGuard, MAX_INLINE_BYTES,
     MAX_LINE_BYTES, ParentRef, PayloadKey, PayloadRef, Policy, Record, RecordBody, SCHEMA,
@@ -189,6 +190,23 @@ impl Writer {
     #[must_use]
     pub const fn next_seq(&self) -> Seq {
         self.next_seq
+    }
+
+    /// The session this writer appends to.
+    #[must_use]
+    pub const fn session(&self) -> SessionId {
+        self.header.session
+    }
+
+    /// The redactor every presentation field passes through.
+    pub(crate) const fn redactor(&self) -> &Arc<Redactor> {
+        &self.redactor
+    }
+
+    /// Reads this session's payloads, so what was written can be folded.
+    #[must_use]
+    pub fn payloads(&self) -> Payloads<'_> {
+        Payloads::new(self.effects.as_ref(), &self.layout)
     }
 
     /// What ended this writer, if anything did.

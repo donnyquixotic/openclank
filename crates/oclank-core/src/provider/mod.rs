@@ -17,6 +17,7 @@ mod usage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub(crate) use assembler::bounded;
 pub use assembler::{
     Assembler, MAX_ARGS_BYTES, MAX_CALLS, MAX_OPAQUE_BYTES, MAX_TEXT_BYTES, Outcome, Shown,
 };

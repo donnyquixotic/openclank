@@ -116,6 +116,18 @@ impl Money {
         let sum = self.0.checked_add(other.0)?;
         Self::in_range(sum).then_some(Self(sum))
     }
+
+    /// What is left of this amount after `spent`, and nothing when `spent`
+    /// is larger.
+    #[must_use]
+    pub fn saturating_sub(self, spent: Self) -> Self {
+        if spent >= self {
+            Self::ZERO
+        } else {
+            // Both are within the range, so a smaller from a larger is too.
+            Self(self.0 - spent.0)
+        }
+    }
 }
 
 impl FromStr for Money {

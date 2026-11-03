@@ -20,9 +20,9 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use super::{
-    Cost, Effects, Layout, LedgerOverflow, MAX_LINE_BYTES, Omitted, OpenError, Opened, Purpose,
-    ReconcileEntry, Record, RecordBody, Replay, Resumed, Seq, SessionId, ToolIntent, TurnEnd,
-    TurnFinished, Usage, WriteError, Writer, open,
+    Cost, Effects, Layout, LedgerOverflow, Omitted, OpenError, Opened, Purpose, ReconcileEntry,
+    Record, RecordBody, Replay, Resumed, Seq, SessionId, ToolIntent, TurnEnd, TurnFinished, Usage,
+    WriteError, Writer, fitting, open,
 };
 use children::{OpenChild, Recovery};
 
@@ -31,10 +31,6 @@ use crate::redact::Redactor;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
 pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, STOP_WAIT, Unbound, probe};
 pub use reconcile::{Action, MAX_NOTE_BYTES, ReconcileError};
-
-/// The most JSON each list in `resumed` may hold: three of them stay inside
-/// the line bound with room for the rest of the record.
-const LIST_BUDGET: usize = MAX_LINE_BYTES / 4;
 
 /// Looks at what a confined operation left behind when a crash cut it.
 ///
@@ -243,22 +239,6 @@ fn resumed_record(
         payloads_missing: found.payloads_missing,
         omitted: (omitted != Omitted::default()).then_some(omitted),
     }
-}
-
-/// How many leading items fit [`LIST_BUDGET`] as JSON.
-fn fitting<T: Serialize>(items: &[T]) -> usize {
-    // Each item counts its own bytes and the comma or bracket after it; this
-    // one is the opening bracket.
-    let mut used = 1_usize;
-    items
-        .iter()
-        .take_while(|item| {
-            // An item that cannot be measured is counted as left out.
-            let len = serde_json::to_vec(item).map_or(usize::MAX, |json| json.len() + 1);
-            used = used.saturating_add(len);
-            used <= LIST_BUDGET
-        })
-        .count()
 }
 
 /// Cuts `items` to what fits and returns how many were left out.

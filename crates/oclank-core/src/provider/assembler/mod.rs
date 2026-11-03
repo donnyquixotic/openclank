@@ -406,7 +406,7 @@ const fn shown_as(reasoning: bool, text: String) -> Shown {
 }
 
 /// `text` cut to at most `max` bytes at a character boundary.
-fn bounded(text: &str, max: usize) -> &str {
+pub(crate) fn bounded(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }

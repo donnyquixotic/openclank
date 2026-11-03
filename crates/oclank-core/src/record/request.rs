@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::types::{
     Accounting, ContentHash, Cost, ErrorInfo, JsonObject, Money, Op, PayloadRef, Spill, Usage,
 };
-use crate::provider::{Disposition, Protocol};
+use crate::provider::{self, ContentBlock, Disposition, Protocol};
 
 /// Which role a model request serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +116,72 @@ pub enum StoredBlock {
         protocol: Protocol,
         payload: Spill<Value>,
     },
+}
+
+impl From<ContentBlock> for StoredBlock {
+    /// The block as the writer takes it, every field inline; the writer
+    /// spills what the bounds require.
+    fn from(block: ContentBlock) -> Self {
+        match block {
+            ContentBlock::Text { text } => Self::Text {
+                text: Spill::Inline(text),
+            },
+            ContentBlock::Image {
+                media_type,
+                payload,
+                hash,
+                bytes,
+            } => Self::Image {
+                media_type,
+                payload,
+                hash,
+                bytes,
+            },
+            ContentBlock::ToolUse {
+                id,
+                name,
+                disposition,
+                args,
+                display,
+            } => Self::ToolUse {
+                id,
+                name,
+                disposition,
+                args: Spill::Inline(args),
+                display,
+            },
+            ContentBlock::ToolResult {
+                tool_use_id,
+                text,
+                is_error,
+            } => Self::ToolResult {
+                tool_use_id,
+                text: Spill::Inline(text),
+                is_error,
+            },
+            ContentBlock::ReasoningSummary { text } => Self::ReasoningSummary {
+                text: Spill::Inline(text),
+            },
+            ContentBlock::Opaque { protocol, payload } => Self::Opaque {
+                protocol,
+                payload: Spill::Inline(payload),
+            },
+        }
+    }
+}
+
+impl From<&provider::StopReason> for StopReason {
+    /// The recorded reason; a content filter and any reason the wire named
+    /// otherwise are recorded as `other`.
+    fn from(reason: &provider::StopReason) -> Self {
+        match reason {
+            provider::StopReason::End => Self::End,
+            provider::StopReason::ToolUse => Self::ToolUse,
+            provider::StopReason::MaxTokens => Self::MaxTokens,
+            provider::StopReason::Refusal => Self::Refusal,
+            provider::StopReason::ContentFilter | provider::StopReason::Other(_) => Self::Other,
+        }
+    }
 }
 
 /// What a model attempt produced, written with any accepted content.
