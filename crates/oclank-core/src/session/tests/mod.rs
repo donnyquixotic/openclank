@@ -16,6 +16,7 @@ use crate::record::{
 use fake::{FakeProvider, Scripted, block_on, calls, reply};
 
 mod bound;
+mod commands;
 mod fake;
 mod spend;
 mod tools;
@@ -160,13 +161,7 @@ impl Harness {
 
     /// The lines of the session file, without their newlines.
     fn lines(&self) -> Vec<String> {
-        let segment = Layout::new(PathBuf::from("/data/sessions/s")).segment(1);
-        let bytes = self.fs.snapshot().remove(&segment).unwrap();
-        String::from_utf8(bytes)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect()
+        lines_of(&self.fs)
     }
 
     fn records(&self) -> Vec<Record> {
@@ -187,6 +182,17 @@ impl Harness {
     fn replay(&self) -> Replay {
         Replay::fold(&self.records(), &self.session.writer.payloads()).unwrap()
     }
+}
+
+/// The lines of the session file on `fs`, without their newlines.
+fn lines_of(fs: &SimFs) -> Vec<String> {
+    let segment = Layout::new(PathBuf::from("/data/sessions/s")).segment(1);
+    let bytes = fs.snapshot().remove(&segment).unwrap();
+    String::from_utf8(bytes)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 fn text(role: MessageRole, text: &str) -> Message {

@@ -9,13 +9,15 @@
 //! answered as not offered, and nothing runs.
 
 mod calls;
+mod commands;
 mod step;
 
 use std::sync::Arc;
 
+use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
-use crate::frontend::{Event, EventKind};
+use crate::frontend::{Command, Event, EventKind};
 use crate::provider::{Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Bindings, ContentHash, ContextSummary, Cost, Effort, InputSource, InputState, LedgerOverflow,
@@ -113,6 +115,11 @@ pub struct Session {
     policy: Seq,
     /// The `bindings` record every turn runs under.
     bindings: Seq,
+    /// What the front-end sends, once [`Session::run`] drives the session;
+    /// `None` before, and after the front-end dropped its sender.
+    inbox: Option<Receiver<Command>>,
+    /// Set by a quit: no further turn starts.
+    quitting: bool,
 }
 
 /// What a turn spent, for its `turn_finished`.
@@ -193,6 +200,8 @@ impl Session {
             tools: setup.tools,
             policy: Seq(0),
             bindings: Seq(0),
+            inbox: None,
+            quitting: false,
         };
         session.policy = session.append(RecordBody::Policy(setup.policy))?;
         session.bindings = session.append(RecordBody::Bindings(setup.bindings))?;
@@ -207,6 +216,16 @@ impl Session {
     /// text, as the record would hold it, passes the inline bound, and
     /// [`SessionError::Write`] when the record cannot be written.
     pub fn submit(&mut self, text: String, source: InputSource) -> Result<Seq, SessionError> {
+        self.record_input(text, source, InputState::Immediate)
+    }
+
+    /// Records input, as it arrived between turns or while one ran.
+    fn record_input(
+        &mut self,
+        text: String,
+        source: InputSource,
+        state: InputState,
+    ) -> Result<Seq, SessionError> {
         // A `user_input` text never spills, so the bound is checked on what
         // the line will carry: redacted, then escaped.
         let bytes = serde_json::to_string(self.redactor.redact(&text).as_ref())
@@ -219,7 +238,7 @@ impl Session {
             attachments: Vec::new(),
             images: Vec::new(),
             source,
-            state: InputState::Immediate,
+            state,
         }))
     }
 
