@@ -40,22 +40,148 @@ fn main() -> ExitCode {
     match Cli::parse().command {
         Some(Commands::Exec(args)) => exec::main(&args),
         Some(Commands::Doctor) => doctor::main(),
-        Some(Commands::Setup) => setup::main(),
-        None if io::stdin().is_terminal() && !configured() => setup::main(),
-        None if io::stdin().is_terminal() && io::stdout().is_terminal() => interactive::main(),
-        None => {
-            // A silent exit would read as success; the message is best
-            // effort because stderr may be closed.
-            let _ = writeln!(
-                io::stderr().lock(),
-                "oclank: the interactive session needs a terminal; use `oclank exec`"
-            );
-            ExitCode::FAILURE
+        Some(Commands::Setup) => setup::main(setup::Then::Exit),
+        None => match bare(Streams::now(), configured()) {
+            Bare::Setup => first_run(),
+            Bare::Session => interactive::main(),
+            Bare::NeedsTerminal => {
+                // A silent exit would read as success; the message is best
+                // effort because stderr may be closed.
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "oclank: the interactive session needs a terminal; use `oclank exec`"
+                );
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+/// Whether standard input and output are terminals.
+#[derive(Clone, Copy)]
+struct Streams {
+    input: bool,
+    output: bool,
+}
+
+impl Streams {
+    fn now() -> Self {
+        Self {
+            input: io::stdin().is_terminal(),
+            output: io::stdout().is_terminal(),
         }
+    }
+}
+
+/// What `oclank` with no subcommand does.
+#[derive(Debug, PartialEq, Eq)]
+enum Bare {
+    /// Set up first, at a terminal that has no configuration yet.
+    Setup,
+    Session,
+    NeedsTerminal,
+}
+
+const fn bare(streams: Streams, configured: bool) -> Bare {
+    match (streams.input, configured) {
+        (true, false) => Bare::Setup,
+        (true, true) if streams.output => Bare::Session,
+        _ => Bare::NeedsTerminal,
+    }
+}
+
+/// The first `oclank` at a terminal: setup, then the session it set up in
+/// this directory, as other coding assistants open one after their first
+/// sign-in.
+fn first_run() -> ExitCode {
+    set_up_then_open(
+        || setup::main(setup::Then::OpenSession),
+        || bare(Streams::now(), configured()),
+        interactive::main,
+    )
+}
+
+/// Runs `setup`, then `session` when setup succeeded and `route`, asked
+/// after it, says a session can open; otherwise setup's exit code stands.
+fn set_up_then_open(
+    setup: impl FnOnce() -> ExitCode,
+    route: impl FnOnce() -> Bare,
+    session: impl FnOnce() -> ExitCode,
+) -> ExitCode {
+    let code = setup();
+    if code == ExitCode::SUCCESS && route() == Bare::Session {
+        session()
+    } else {
+        code
     }
 }
 
 /// Whether a configuration file exists where one is looked for.
 fn configured() -> bool {
     paths::config_dir().is_some_and(|dir| dir.join(config::FILE).exists())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::process::ExitCode;
+
+    use super::{Bare, Streams, bare, set_up_then_open};
+
+    const fn streams(input: bool, output: bool) -> Streams {
+        Streams { input, output }
+    }
+
+    #[test]
+    fn a_bare_oclank_sets_up_first_then_opens_the_session_at_a_terminal() {
+        assert_eq!(bare(streams(true, true), false), Bare::Setup);
+        // Setup asks on standard input, so it runs even when output is piped.
+        assert_eq!(bare(streams(true, false), false), Bare::Setup);
+        assert_eq!(bare(streams(true, true), true), Bare::Session);
+        assert_eq!(bare(streams(true, false), true), Bare::NeedsTerminal);
+        assert_eq!(bare(streams(false, true), true), Bare::NeedsTerminal);
+        assert_eq!(bare(streams(false, true), false), Bare::NeedsTerminal);
+    }
+
+    #[test]
+    fn the_session_opens_after_a_setup_that_saved_and_only_then() {
+        let opened = &Cell::new(0);
+        let open = |code: ExitCode| {
+            move || {
+                opened.set(opened.get() + 1);
+                code
+            }
+        };
+        // The configuration exists only once setup has run, so routing read
+        // before setup would find none and open nothing.
+        let saved = &Cell::new(false);
+        let set_up = || {
+            saved.set(true);
+            ExitCode::SUCCESS
+        };
+        let route = || {
+            if saved.get() {
+                Bare::Session
+            } else {
+                Bare::Setup
+            }
+        };
+        assert_eq!(
+            set_up_then_open(set_up, route, open(ExitCode::FAILURE)),
+            ExitCode::FAILURE
+        );
+        assert_eq!(opened.get(), 1);
+        let cases = [
+            (ExitCode::FAILURE, Bare::Session),
+            (ExitCode::SUCCESS, Bare::Setup),
+            (ExitCode::SUCCESS, Bare::NeedsTerminal),
+        ];
+        for (code, route) in cases {
+            assert_eq!(
+                set_up_then_open(|| code, || route, open(ExitCode::from(7))),
+                code
+            );
+        }
+        assert_eq!(opened.get(), 1);
+    }
 }
