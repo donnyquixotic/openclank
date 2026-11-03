@@ -1,6 +1,6 @@
 //! What the engine asks a model for: the endpoint and model, the ordered
 //! system and conversation content, the tools, and the limits. One request
-//! is one attempt of a D3 request operation.
+//! is one attempt of a request operation, under the operation's id.
 
 use std::time::Duration;
 
@@ -83,7 +83,7 @@ pub struct Limits {
     pub total_timeout: Duration,
 }
 
-/// The D3 operation a request is an attempt of.
+/// The operation a request is an attempt of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tags {
     pub session: SessionId,

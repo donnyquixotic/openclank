@@ -74,7 +74,7 @@ fn open_operations(operations: &Operations) -> Vec<Open<'_>> {
 
 /// Writes every automatic transition and returns what is left to the user.
 ///
-/// `children` holds what step 4 found for each open delegate, which settles
+/// `children` holds what recovery found for each open delegate, which settles
 /// the delegate instead of the table's uncertain row.
 pub(super) fn operations(
     session: &mut Session,

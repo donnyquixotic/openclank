@@ -1,4 +1,4 @@
-//! Step 3: the `always` rules a crash left without their closure.
+//! The `always` rules a crash left without their closure.
 
 use super::*;
 

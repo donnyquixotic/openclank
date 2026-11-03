@@ -1,4 +1,4 @@
-//! Step 4: the child sessions that open delegates spawned.
+//! The child sessions that open delegates spawned.
 
 use std::collections::BTreeMap;
 

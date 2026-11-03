@@ -234,7 +234,7 @@ fn a_body_carrying_a_credential_in_either_form_is_refused() {
 }
 
 #[test]
-fn an_image_is_not_sent_yet() {
+fn an_image_is_refused_as_unsupported() {
     let image = ContentBlock::Image {
         media_type: "image/png".to_owned(),
         payload: serde_json::from_value(

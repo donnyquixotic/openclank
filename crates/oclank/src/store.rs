@@ -1,5 +1,5 @@
-//! The operating system behind the session store: the real file system, the
-//! clock, and where sessions live on each platform.
+//! The operating system behind the session store: the real file system and
+//! the clock.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
