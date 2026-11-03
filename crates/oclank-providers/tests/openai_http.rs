@@ -1,0 +1,456 @@
+//! The `openai_compatible` adapter against the offline fixture server: what
+//! it sends, and what each kind of response comes to.
+
+// The crate only compiles as a test, and the attribute lets the test
+// exemptions for `unwrap`, `expect` and `panic` apply to the helpers too.
+#![cfg(test)]
+
+mod fixture;
+
+use std::future::poll_fn;
+use std::sync::Arc;
+use std::time::Duration;
+
+use fixture::{Fixture, Piece, Reply};
+use oclank_core::provider::{
+    Cache, Capabilities, ContentBlock, EndpointId, InvalidReason, Limits, Message, MessageRole,
+    ModelId, ModelRef, ModelRequest, Provider, ProviderError, Reasoning, RefusedReason, StopReason,
+    StreamEvent, Tags, ToolChoice,
+};
+use oclank_core::record::{Seq, SessionId};
+use oclank_core::redact::Redactor;
+use oclank_providers::openai::{Credential, Dialect, Endpoint, EndpointError, OpenAiCompatible};
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+/// A key the redactor knows as a value; it matches no credential pattern.
+const KEY: &str = "fixture-key-0123456789";
+
+const OK_STREAM: &str = concat!(
+    "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Héllo\"}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" thére\"},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"total_tokens\":7}}\n\n",
+    "data: [DONE]\n\n",
+);
+
+fn capabilities() -> Capabilities {
+    Capabilities {
+        tools: true,
+        images: false,
+        reasoning: Reasoning::None,
+        cache: Cache::Automatic,
+        max_context: 32_000,
+        max_output: 4_096,
+    }
+}
+
+fn adapter_for(base_url: String, allow_local: bool) -> Result<OpenAiCompatible, EndpointError> {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value(KEY).unwrap();
+    OpenAiCompatible::new(
+        Endpoint {
+            id: EndpointId("fixture".to_owned()),
+            base_url,
+            credential: Some(Credential::new(KEY.to_owned())),
+            allow_local,
+            dialect: Dialect {
+                usage_include: true,
+                ..Dialect::default()
+            },
+        },
+        capabilities(),
+        Arc::new(redactor),
+    )
+}
+
+fn adapter(fixture: &Fixture) -> OpenAiCompatible {
+    adapter_for(fixture.base_url(), true).unwrap()
+}
+
+fn request(text: &str, idle: Duration) -> ModelRequest {
+    ModelRequest {
+        model: ModelRef {
+            endpoint: EndpointId("fixture".to_owned()),
+            model: ModelId("fixture-model".to_owned()),
+        },
+        system: Vec::new(),
+        messages: vec![Message {
+            role: MessageRole::User,
+            content: vec![ContentBlock::Text {
+                text: text.to_owned(),
+            }],
+        }],
+        tools: Vec::new(),
+        tool_choice: ToolChoice::Auto,
+        effort: None,
+        limits: Limits {
+            max_output_tokens: 256,
+            idle_timeout: idle,
+            total_timeout: Duration::from_secs(20),
+        },
+        tags: Tags {
+            session: SessionId::generate(),
+            op: Seq(1),
+            attempt: 1,
+        },
+    }
+}
+
+type Item = Result<StreamEvent, ProviderError>;
+
+/// Everything the adapter yields for `request`, cancelling once `cancel_after`
+/// items have arrived.
+fn run(
+    adapter: &OpenAiCompatible,
+    request: ModelRequest,
+    cancel_after: Option<usize>,
+) -> Vec<Item> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    runtime.block_on(async {
+        let mut stream = adapter.stream(request, cancel.clone());
+        let mut items = Vec::new();
+        while let Some(item) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            items.push(item);
+            if cancel_after == Some(items.len()) {
+                cancel.cancel();
+            }
+        }
+        items
+    })
+}
+
+fn last_error(items: &[Item]) -> &ProviderError {
+    match items.last() {
+        Some(Err(error)) => error,
+        other => panic!("expected a failure last, got {other:?}"),
+    }
+}
+
+fn texts(items: &[Item]) -> String {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Ok(StreamEvent::TextDelta(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_ordinary_stream_is_sent_once_and_decoded() {
+    let fixture = Fixture::serve(Reply::stream(OK_STREAM));
+    let items = run(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_secs(5)),
+        None,
+    );
+    assert_eq!(texts(&items), "Héllo thére");
+    assert!(items.iter().all(Result::is_ok), "{items:?}");
+    assert!(matches!(items.last(), Some(Ok(StreamEvent::Done))));
+    assert!(items.contains(&Ok(StreamEvent::Stop(StopReason::End))));
+
+    let [received] = &fixture.received()[..] else {
+        panic!("expected one request");
+    };
+    assert!(
+        received
+            .head
+            .starts_with("POST /v1/chat/completions HTTP/1.1\r\n")
+    );
+    let lines: Vec<String> = received.head.lines().map(str::to_ascii_lowercase).collect();
+    assert!(lines.contains(&format!(
+        "authorization: bearer {}",
+        KEY.to_ascii_lowercase()
+    )));
+    let body: Value = serde_json::from_slice(&received.body).unwrap();
+    assert_eq!(body["model"], "fixture-model");
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["stream_options"]["include_usage"], true);
+    assert!(!String::from_utf8_lossy(&received.body).contains(KEY));
+}
+
+#[test]
+fn frames_and_characters_split_across_reads_decode_the_same() {
+    let bytes = OK_STREAM.as_bytes();
+    // Inside the first `é`, between two frames, and inside the second `é`.
+    let first = OK_STREAM.find('é').unwrap() + 1;
+    let second = OK_STREAM.rfind('é').unwrap() + 1;
+    assert!(!OK_STREAM.is_char_boundary(first) && !OK_STREAM.is_char_boundary(second));
+    let cuts = [7, first, 90, second, 160];
+    let pieces = cuts
+        .windows(2)
+        .map(|cut| Piece::Bytes(bytes[cut[0]..cut[1]].to_vec()))
+        .flat_map(|piece| [piece, Piece::Pause(Duration::from_millis(20))]);
+    let mut body = vec![Piece::Bytes(bytes[..7].to_vec())];
+    body.extend(pieces);
+    body.push(Piece::Bytes(bytes[160..].to_vec()));
+    let fixture = Fixture::serve(Reply::stream_pieces(body));
+    let items = run(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_secs(5)),
+        None,
+    );
+    assert_eq!(texts(&items), "Héllo thére");
+    assert!(matches!(items.last(), Some(Ok(StreamEvent::Done))));
+}
+
+#[test]
+fn a_status_is_reported_with_its_wait_and_an_excerpt() {
+    let fixture = Fixture::serve(Reply {
+        status: 429,
+        headers: vec![("retry-after", "7".to_owned())],
+        body: vec![Piece::Bytes(b"{\"error\":\"slow down\"}".to_vec())],
+    });
+    let items = run(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_secs(5)),
+        None,
+    );
+    let [
+        Err(ProviderError::Status {
+            code,
+            retry_after,
+            body_excerpt,
+            ..
+        }),
+    ] = &items[..]
+    else {
+        panic!("expected one status failure, got {items:?}");
+    };
+    assert_eq!(*code, 429);
+    assert_eq!(*retry_after, Some(Duration::from_secs(7)));
+    assert!(body_excerpt.contains("slow down"));
+}
+
+#[test]
+fn a_redirect_is_a_status_and_never_followed() {
+    let fixture = Fixture::serve(Reply {
+        status: 302,
+        headers: vec![("location", "http://127.0.0.1:9/elsewhere".to_owned())],
+        body: Vec::new(),
+    });
+    let items = run(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_secs(5)),
+        None,
+    );
+    assert!(matches!(
+        last_error(&items),
+        ProviderError::Status { code: 302, .. }
+    ));
+    assert_eq!(fixture.connections(), 1);
+}
+
+#[test]
+fn a_refused_connection_proves_nothing_was_sent() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = closed.local_addr().unwrap();
+    drop(closed);
+    let adapter = adapter_for(format!("http://{address}/v1"), true).unwrap();
+    let items = run(&adapter, request("Hi.", Duration::from_secs(5)), None);
+    assert_eq!(
+        last_error(&items),
+        &ProviderError::Refused {
+            reason: RefusedReason::ConnectionRefused
+        }
+    );
+}
+
+#[test]
+fn a_local_destination_without_allow_local_is_refused_before_any_connection() {
+    let fixture = Fixture::serve(Reply::stream(OK_STREAM));
+    let https = format!("https://{}/v1", fixture.address);
+    let items = run(
+        &adapter_for(https, false).unwrap(),
+        request("Hi.", Duration::from_secs(5)),
+        None,
+    );
+    assert_eq!(
+        last_error(&items),
+        &ProviderError::Refused {
+            reason: RefusedReason::Destination
+        }
+    );
+    assert_eq!(fixture.connections(), 0);
+    assert!(matches!(
+        adapter_for(fixture.base_url(), false),
+        Err(EndpointError::Scheme(_))
+    ));
+}
+
+#[test]
+fn a_request_refused_by_its_body_opens_no_connection() {
+    let fixture = Fixture::serve(Reply::stream(OK_STREAM));
+    let items = run(
+        &adapter(&fixture),
+        request(KEY, Duration::from_secs(5)),
+        None,
+    );
+    assert_eq!(
+        last_error(&items),
+        &ProviderError::Refused {
+            reason: RefusedReason::CredentialInRequest
+        }
+    );
+    let huge = "x".repeat(4 * 1024 * 1024);
+    let items = run(
+        &adapter(&fixture),
+        request(&huge, Duration::from_secs(5)),
+        None,
+    );
+    assert_eq!(
+        last_error(&items),
+        &ProviderError::Refused {
+            reason: RefusedReason::RequestTooLarge
+        }
+    );
+    assert_eq!(fixture.connections(), 0);
+}
+
+#[test]
+fn a_silent_response_times_out_after_its_idle_limit() {
+    let first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Good\"}}]}\n\n";
+    let fixture = Fixture::serve(Reply::stream_pieces(vec![
+        Piece::Bytes(first.as_bytes().to_vec()),
+        Piece::Hold,
+    ]));
+    let items = run(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_millis(300)),
+        None,
+    );
+    assert_eq!(texts(&items), "Good");
+    assert!(matches!(
+        last_error(&items),
+        ProviderError::Transport { .. }
+    ));
+}
+
+#[test]
+fn a_cancel_mid_stream_ends_it_as_cancelled() {
+    let first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Good\"}}]}\n\n";
+    let fixture = Fixture::serve(Reply::stream_pieces(vec![
+        Piece::Bytes(first.as_bytes().to_vec()),
+        Piece::Hold,
+    ]));
+    let items = run(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_secs(30)),
+        Some(2),
+    );
+    assert!(matches!(
+        last_error(&items),
+        ProviderError::Cancelled { .. }
+    ));
+}
+
+#[test]
+fn a_broken_or_short_stream_is_an_invalid_delivery() {
+    let short = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Good\"}}]}\n\n";
+    let in_stream_error = "data: {\"error\":{\"message\":\"overloaded\"}}\n\n";
+    for (body, reason) in [
+        (short, InvalidReason::EofBeforeDone),
+        (in_stream_error, InvalidReason::Protocol),
+    ] {
+        let fixture = Fixture::serve(Reply::stream(body));
+        let items = run(
+            &adapter(&fixture),
+            request("Hi.", Duration::from_secs(5)),
+            None,
+        );
+        assert!(
+            matches!(last_error(&items), ProviderError::InvalidDelivery { reason: got, .. } if *got == reason),
+            "{items:?}"
+        );
+    }
+}
+
+#[test]
+fn reading_stops_at_done_whatever_follows() {
+    let fixture = Fixture::serve(Reply::stream_pieces(vec![
+        Piece::Bytes(OK_STREAM.as_bytes().to_vec()),
+        Piece::Hold,
+    ]));
+    let started = std::time::Instant::now();
+    let items = run(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_secs(30)),
+        None,
+    );
+    assert!(matches!(items.last(), Some(Ok(StreamEvent::Done))));
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// Runs `request`, cancelling after `delay` from a task of its own.
+fn run_cancelled_after(
+    adapter: &OpenAiCompatible,
+    request: ModelRequest,
+    delay: Duration,
+) -> Vec<Item> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    runtime.block_on(async {
+        let timer = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            timer.cancel();
+        });
+        let mut stream = adapter.stream(request, cancel.clone());
+        let mut items = Vec::new();
+        while let Some(item) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            items.push(item);
+        }
+        items
+    })
+}
+
+#[test]
+fn a_cancel_while_an_error_body_streams_is_a_cancel() {
+    let fixture = Fixture::serve(Reply {
+        status: 503,
+        headers: Vec::new(),
+        body: vec![Piece::Bytes(b"overloaded".to_vec()), Piece::Hold],
+    });
+    let items = run_cancelled_after(
+        &adapter(&fixture),
+        request("Hi.", Duration::from_secs(30)),
+        Duration::from_millis(300),
+    );
+    assert!(
+        matches!(last_error(&items), ProviderError::Cancelled { .. }),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn nothing_after_done_is_a_failure_however_the_reads_fall() {
+    let mut bytes = OK_STREAM.as_bytes().to_vec();
+    bytes.extend_from_slice(b"data: \xff\n\n");
+    let at = OK_STREAM.len();
+    for body in [
+        vec![Piece::Bytes(bytes.clone())],
+        vec![
+            Piece::Bytes(bytes[..at].to_vec()),
+            Piece::Pause(Duration::from_millis(30)),
+            Piece::Bytes(bytes[at..].to_vec()),
+        ],
+    ] {
+        let fixture = Fixture::serve(Reply::stream_pieces(body));
+        let items = run(
+            &adapter(&fixture),
+            request("Hi.", Duration::from_secs(5)),
+            None,
+        );
+        assert!(
+            matches!(items.last(), Some(Ok(StreamEvent::Done))),
+            "{items:?}"
+        );
+    }
+}

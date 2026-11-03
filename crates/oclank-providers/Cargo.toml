@@ -11,17 +11,22 @@ publish.workspace = true
 
 [dependencies]
 futures-core = { workspace = true }
+futures-util = { workspace = true }
 memchr = { workspace = true }
 oclank-core = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 # Resolving an endpoint's host once per request.
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "time"] }
 tokio-util = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
+# A runtime for the tests that drive the adapter.
+tokio = { workspace = true, features = ["rt", "net", "time"] }
 
 [lints]
 workspace = true

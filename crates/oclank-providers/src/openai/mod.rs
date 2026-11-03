@@ -5,9 +5,11 @@
 //! engine's stream events, in wire order.
 
 mod decode;
+mod provider;
 mod request;
 
 pub use decode::Decoder;
+pub use provider::{Credential, Endpoint, EndpointError, OpenAiCompatible};
 pub use request::{MAX_REQUEST_BYTES, RequestError, body};
 
 /// How an endpoint's chat-completions dialect differs from the reference;

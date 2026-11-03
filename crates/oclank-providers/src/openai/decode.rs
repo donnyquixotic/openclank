@@ -202,6 +202,13 @@ impl Decoder {
         Ok(events)
     }
 
+    /// Whether `[DONE]` was decoded, after which nothing can change the
+    /// response.
+    #[must_use]
+    pub const fn is_done(&self) -> bool {
+        self.done
+    }
+
     /// Checks that the stream reached `[DONE]` before it ended.
     ///
     /// # Errors
