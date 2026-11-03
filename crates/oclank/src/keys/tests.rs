@@ -532,6 +532,38 @@ fn a_keys_directory_others_can_enter_is_refused() {
     assert!(!dir.join(KEYS_DIR).join("gw").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_keys_directory_that_is_a_link_is_refused_as_such() {
+    let dir = scratch();
+    let elsewhere = dir.join("elsewhere");
+    fs::rename(dir.join(KEYS_DIR), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.join(KEYS_DIR)).unwrap();
+    let keychain = FakeKeychain::unreachable();
+    let store = store_with(&keychain, &dir);
+    let key = Key::new(KEY.to_owned()).unwrap();
+    let error = store
+        .save(&endpoint("gw"), &key, &mut Redactor::new())
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            KeyError::File {
+                source: file::FileError::DirNotDir,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(
+        error
+            .to_string()
+            .ends_with(": the keys directory that holds it is a link or not a directory"),
+        "{error}"
+    );
+    assert!(!elsewhere.join("gw").exists());
+}
+
 #[test]
 fn a_key_file_whose_save_fails_after_its_rename_keeps_what_it_held() {
     let old = "old-key-0123456789";
