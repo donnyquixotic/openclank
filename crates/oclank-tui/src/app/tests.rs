@@ -148,3 +148,23 @@ fn the_drawn_input_never_shows_a_known_value() {
     app.key(key(KeyCode::Up));
     assert!(!drawn_text(&app).contains(value));
 }
+
+#[test]
+fn the_drawn_input_never_joins_a_known_value() {
+    let value = "abcdefgh-1234";
+    let mut redactor = Redactor::new();
+    assert_eq!(redactor.add_known_value(value), Ok(()));
+    let mut app = App::new(Arc::new(redactor));
+    let pasted = "abcdefgh\u{200B}-1234";
+    app.paste(pasted);
+    let (backend, _) = drawn(&app, 30, 3);
+    let text: String = backend
+        .buffer()
+        .content
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
+    assert!(!text.contains(value), "{text:?}");
+    let sent = app.key(key(KeyCode::Enter));
+    assert!(matches!(sent, Some(Command::Submit(Submission { ref text, .. })) if text == pasted));
+}

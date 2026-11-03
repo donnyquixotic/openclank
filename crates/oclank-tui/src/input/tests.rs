@@ -208,3 +208,14 @@ fn masks_a_known_value_however_it_got_into_the_input() {
     typed.key(key(KeyCode::Up));
     assert_eq!(shown(&typed, &redactor), ["› •••••••••••••"]);
 }
+
+#[test]
+fn screens_the_input_as_drawn_without_masking_what_is_harmless() {
+    let redactor = screened();
+    let mut joined = Input::default();
+    joined.paste("abcdefgh\u{200B}-1234");
+    assert_eq!(shown(&joined, &redactor), ["› ••••••••••••••"]);
+    let mut accented = Input::default();
+    accented.paste("cafe\u{301} abcdefgh");
+    assert_eq!(shown(&accented, &redactor), ["› cafe\u{301} abcdefgh"]);
+}

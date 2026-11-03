@@ -9,10 +9,12 @@ use std::mem;
 use std::ops::Range;
 
 use oclank_core::redact::Redactor;
+use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
 use crate::row;
@@ -269,12 +271,18 @@ impl Input {
 
     /// The text as the input may show it, a character for each character
     /// typed: as typed, with what a terminal would act on stood in for; or,
-    /// while the input read with its prompt holds anything the screen of
-    /// `redactor` would change, all of it masked. What is submitted is the
-    /// text as typed.
+    /// while the input as ratatui draws it, read with its prompt, holds
+    /// anything the screen of `redactor` would change, all of it masked.
+    /// What is submitted is the text as typed.
     fn shown(&self, redactor: &Redactor) -> String {
         let shown: String = self.text.chars().map(row::shown).collect();
-        let unit = format!("{PROMPT}{}", shown.replace('\n', &format!("\n{HANG}")));
+        // ratatui draws no grapheme that takes no cell, which can join the
+        // text around it, so the screen reads what will be drawn.
+        let drawn: String = shown
+            .graphemes(true)
+            .filter(|grapheme| *grapheme == "\n" || grapheme.cell_width() > 0)
+            .collect();
+        let unit = format!("{PROMPT}{}", drawn.replace('\n', &format!("\n{HANG}")));
         if redactor.screen(&unit) == unit {
             shown
         } else {
