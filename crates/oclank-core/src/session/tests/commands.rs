@@ -300,3 +300,37 @@ fn a_command_this_build_cannot_act_on_is_answered_with_an_error() {
     assert_eq!(ran.turns(), []);
     assert!(ran.ends_with_shutdown());
 }
+
+#[test]
+fn input_whose_record_cannot_be_written_stops_the_session_with_its_request_open() {
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::new(vec![reply("Never recorded.")]));
+    let (sender, commands) = mpsc::channel(64);
+    sender.try_send(say("One.")).unwrap();
+    let faults = fs.clone();
+    let mut planned = false;
+    let sink: EventSink = Box::new(move |event| {
+        if is_text(&event) && !planned {
+            planned = true;
+            // The queued input's write is the store's next step.
+            faults.plan(0, crate::record::sim::Fault::Stop);
+            sender.try_send(say("Two.")).unwrap();
+        }
+    });
+    let session = Session::start(writer(&fs), setup(provider, &PLAIN), sink).unwrap();
+    let error = block_on(session.run(commands)).unwrap_err();
+    assert!(matches!(error, SessionError::Write(_)));
+
+    let records: Vec<Record> = lines_of(&fs)
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(matches!(
+        records.last().map(|record| &record.body),
+        Some(RecordBody::RequestReserved(_))
+    ));
+    let layout = Layout::new(PathBuf::from("/data/sessions/s"));
+    let replay = Replay::fold(&records, &crate::record::Payloads::new(&fs, &layout)).unwrap();
+    assert_eq!(replay.open_turn, Some(1));
+    assert_eq!(replay.ledger.uncertain, "0.06444".parse().unwrap());
+}
