@@ -151,18 +151,25 @@ mod tests {
                 code
             }
         };
-        // Saved, at a terminal: the session opens and its code is the exit.
+        // The configuration exists only once setup has run, so routing read
+        // before setup would find none and open nothing.
+        let saved = &Cell::new(false);
+        let set_up = || {
+            saved.set(true);
+            ExitCode::SUCCESS
+        };
+        let route = || {
+            if saved.get() {
+                Bare::Session
+            } else {
+                Bare::Setup
+            }
+        };
         assert_eq!(
-            set_up_then_open(
-                || ExitCode::SUCCESS,
-                || Bare::Session,
-                open(ExitCode::FAILURE)
-            ),
+            set_up_then_open(set_up, route, open(ExitCode::FAILURE)),
             ExitCode::FAILURE
         );
         assert_eq!(opened.get(), 1);
-        // A failed setup, a configuration still missing, or output that is
-        // not a terminal: setup's code stands and nothing opens.
         let cases = [
             (ExitCode::FAILURE, Bare::Session),
             (ExitCode::SUCCESS, Bare::Setup),
