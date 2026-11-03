@@ -11,6 +11,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::calls::tool_uses;
+use super::commands::Refusal;
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, add_cost, error_message};
 use crate::frontend::EventKind;
@@ -89,8 +90,8 @@ impl Settled {
         Self {
             status: RequestStatus::Completed,
             error: None,
-            usage: completion.usage,
-            accounting: if completion.usage.reported {
+            usage: completion.usage(),
+            accounting: if completion.usage().reported {
                 Accounting::Settled
             } else {
                 Accounting::Uncertain
@@ -112,13 +113,11 @@ impl Settled {
         let cancelled = matches!(error, ProviderError::Cancelled { .. });
         // Only an attempt that accepted nothing is worth another, and only
         // within the attempts and the wait the policy allows.
-        let retry = error
-            .retryable(partial.is_some())
-            .then(|| error.retry_delay(next, jitter))
-            .flatten();
+        let retryable = error.retryable(partial.is_some());
+        let retry = retryable.then(|| error.retry_delay(next, jitter)).flatten();
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
-            _ if error.retryable(partial.is_some()) => ErrorClass::Retryable,
+            _ if retryable => ErrorClass::Retryable,
             _ => ErrorClass::Final,
         };
         Self {
@@ -200,8 +199,10 @@ impl Session {
         let mut request = self.request(self.fold()?.conversation, &caps, op);
         let output_limit = self.active.provider.output_limit(&request);
         if output_limit > caps.max_output {
+            // Engine text, bounded by construction: written as it is, so the
+            // writer's own pass is the only redaction it gets.
             self.append(RecordBody::Error(EngineError {
-                class: "unsupported".to_owned(),
+                class: Refusal::Unsupported.as_str().to_owned(),
                 message: format!(
                     "the output limit of {output_limit} tokens passes the model's {}",
                     caps.max_output

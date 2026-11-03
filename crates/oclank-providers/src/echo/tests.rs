@@ -75,9 +75,12 @@ fn it_answers_with_the_last_user_message_and_reports_its_usage() {
         }]
     );
     assert_eq!(completion.stop, Some(StopReason::End));
-    assert!(completion.usage.reported);
+    assert!(completion.usage().reported);
     // 23 bytes of messages and 13 of answer, four bytes a token, rounded up.
-    assert_eq!((completion.usage.input, completion.usage.output), (6, 4));
+    assert_eq!(
+        (completion.usage().input, completion.usage().output),
+        (6, 4)
+    );
 }
 
 #[test]
@@ -119,5 +122,5 @@ fn it_stops_at_the_output_limit_at_a_character_boundary() {
         }]
     );
     assert_eq!(completion.stop, Some(StopReason::MaxTokens));
-    assert_eq!(completion.usage.output, 2);
+    assert_eq!(completion.usage().output, 2);
 }

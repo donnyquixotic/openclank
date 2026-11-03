@@ -28,6 +28,27 @@ pub enum Ending {
     Exec,
 }
 
+/// What a refusal is about, as the `error` record's class names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// Input the session could not record.
+    Input,
+    /// A model switch.
+    Model,
+    /// A command or a request this build does not support.
+    Unsupported,
+}
+
+impl Refusal {
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Model => "model",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
 /// The most commands one drain handles: a full channel's worth.
 const DRAIN_LIMIT: usize = 64;
 
@@ -150,10 +171,19 @@ impl Session {
                 }
                 Ok(())
             }
-            Command::Answer { .. } => self.not_available("approvals are"),
+            Command::Answer { .. } => self.refuse(
+                Refusal::Unsupported,
+                "approvals are not available in this build",
+            ),
             Command::SetModel(binding) => self.set_model(binding),
-            Command::SetMode(_) => self.not_available("switching the permission mode is"),
-            Command::Compact => self.not_available("compaction is"),
+            Command::SetMode(_) => self.refuse(
+                Refusal::Unsupported,
+                "switching the permission mode is not available in this build",
+            ),
+            Command::Compact => self.refuse(
+                Refusal::Unsupported,
+                "compaction is not available in this build",
+            ),
         }
     }
 
@@ -162,7 +192,7 @@ impl Session {
     fn accept(&mut self, submission: Submission, state: InputState) -> Result<(), SessionError> {
         if !submission.attachments.is_empty() || !submission.images.is_empty() {
             return self.refuse(
-                "input",
+                Refusal::Input,
                 "attachments and images are not available in this build",
             );
         }
@@ -172,25 +202,18 @@ impl Session {
                 Ok(())
             }
             Err(error @ SessionError::InputTooLarge { .. }) => {
-                self.refuse("input", &error.to_string())
+                self.refuse(Refusal::Input, &error.to_string())
             }
             Err(error) => Err(error),
         }
     }
 
-    fn not_available(&mut self, what: &str) -> Result<(), SessionError> {
-        self.refuse(
-            "unsupported",
-            &format!("{what} not available in this build"),
-        )
-    }
-
     /// Tells the user, through an `error` record, why a command did nothing,
     /// in a message bounded as every error record's is.
-    pub(super) fn refuse(&mut self, class: &str, message: &str) -> Result<(), SessionError> {
+    pub(super) fn refuse(&mut self, class: Refusal, message: &str) -> Result<(), SessionError> {
         let message = error_message(&self.redactor, message);
         self.append(RecordBody::Error(EngineError {
-            class: class.to_owned(),
+            class: class.as_str().to_owned(),
             message,
             op: None,
         }))?;

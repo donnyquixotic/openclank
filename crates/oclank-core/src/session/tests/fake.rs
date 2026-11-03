@@ -36,6 +36,9 @@ pub(super) enum Scripted {
 pub(super) struct FakeProvider {
     endpoint: EndpointId,
     max_output: u32,
+    /// Added to the requested output in the limit the request is sent
+    /// with, as an adapter that reserves room for reasoning does.
+    limit_extra: u32,
     responses: Mutex<VecDeque<Vec<Scripted>>>,
     pub(super) requests: Mutex<Vec<ModelRequest>>,
 }
@@ -45,6 +48,7 @@ impl FakeProvider {
         Self {
             endpoint: EndpointId("fake".to_owned()),
             max_output: MAX_OUTPUT,
+            limit_extra: 0,
             responses: Mutex::new(responses.into()),
             requests: Mutex::new(Vec::new()),
         }
@@ -54,6 +58,15 @@ impl FakeProvider {
     pub(super) fn with_max_output(responses: Vec<Vec<Scripted>>, max_output: u32) -> Self {
         Self {
             max_output,
+            ..Self::new(responses)
+        }
+    }
+
+    /// A provider that sends `extra` tokens more than requested as the
+    /// output limit.
+    pub(super) fn with_limit_extra(responses: Vec<Vec<Scripted>>, extra: u32) -> Self {
+        Self {
+            limit_extra: extra,
             ..Self::new(responses)
         }
     }
@@ -91,7 +104,7 @@ impl Provider for FakeProvider {
     }
 
     fn output_limit(&self, request: &ModelRequest) -> u32 {
-        request.limits.max_output_tokens
+        request.limits.max_output_tokens + self.limit_extra
     }
 
     fn stream(
