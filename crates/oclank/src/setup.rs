@@ -94,12 +94,21 @@ impl Context<'_> {
         self.console.ask(&screened)?.ok_or(SetupError::Ended)
     }
 
-    /// As [`Context::ask`], for an answer that may be a key; the prompt is
+    /// As [`Context::ask`], for an answer that may be a key. The prompt is
     /// screened with the line ending written after the answer, since that
-    /// is the line the terminal shows.
+    /// is the line the terminal shows; and an answer that may be a key is
+    /// held before anything more is written, so that nothing written
+    /// afterwards, a failure included, can carry it. `$NAME` names a
+    /// variable, whose key is held when it is read.
     fn ask_secret(&mut self, prompt: &str) -> Result<String, SetupError> {
         let line = self.redactor.screen_line(prompt);
-        self.console.ask_secret(&line)?.ok_or(SetupError::Ended)
+        let shown = line.strip_suffix('\n').unwrap_or(&line);
+        let answer = self.console.ask_secret(shown)?.ok_or(SetupError::Ended)?;
+        if !answer.is_empty() && !answer.starts_with('$') {
+            keys::hold(&answer, &mut self.redactor)?;
+        }
+        self.console.say("\n")?;
+        Ok(answer)
     }
 }
 

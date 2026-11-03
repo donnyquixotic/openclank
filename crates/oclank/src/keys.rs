@@ -441,9 +441,9 @@ impl<'a> KeyStore<'a> {
     }
 }
 
-/// Holds `text`, read from a key store, in `redactor`: as a key, or as
+/// Holds `text`, read where a key belongs, in `redactor`: as a key, or as
 /// each spelling of a value refused as one.
-fn hold(text: &str, redactor: &mut Redactor) -> Result<(), RedactError> {
+pub(crate) fn hold(text: &str, redactor: &mut Redactor) -> Result<(), RedactError> {
     match Key::new(text.to_owned()) {
         Ok(key) => key.register(redactor),
         Err(refused) => refused.value.withhold(redactor),

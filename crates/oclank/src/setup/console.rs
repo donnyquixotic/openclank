@@ -21,13 +21,13 @@ pub(crate) trait Console {
     fn ask(&mut self, prompt: &str) -> io::Result<Option<String>>;
 
     /// As [`Console::ask`], for an answer that may be a key, which is not
-    /// shown as it is typed. `line` is the prompt with its line ending,
-    /// which is written after the answer, and nothing else is written.
+    /// shown as it is typed; nothing is written after it, not even the line
+    /// ending, which the caller writes once it has held the answer.
     ///
     /// # Errors
     ///
     /// Returns the error reading it met.
-    fn ask_secret(&mut self, line: &str) -> io::Result<Option<String>>;
+    fn ask_secret(&mut self, prompt: &str) -> io::Result<Option<String>>;
 }
 
 /// The process's own terminal: standard output, and standard input, or the
@@ -53,43 +53,18 @@ impl Console for Terminal {
         Ok(Some(line))
     }
 
-    fn ask_secret(&mut self, line: &str) -> io::Result<Option<String>> {
-        let (prompt, ending) = around_answer(line);
-        let answer = if io::stdin().is_terminal() {
-            {
-                let mut out = io::stdout().lock();
-                out.write_all(prompt.as_bytes())?;
-                out.flush()?;
-            }
-            // The library writes nothing of its own: its line feed after the
-            // answer would fall outside the screened line.
-            let quiet = rpassword::ConfigBuilder::new().output_discard().build();
-            Some(rpassword::read_password_with_config(quiet)?)
-        } else {
-            self.ask(prompt)?
-        };
-        io::stdout().lock().write_all(ending.as_bytes())?;
-        Ok(answer)
-    }
-}
-
-/// `line` split into what is written before the answer and the line ending
-/// written after it.
-fn around_answer(line: &str) -> (&str, &str) {
-    line.strip_suffix('\n')
-        .map_or((line, ""), |prompt| (prompt, "\n"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_secret_prompt_is_written_as_the_screened_line_and_nothing_more() {
-        for line in ["Key: \n", "[!]\n", "no ending"] {
-            let (prompt, ending) = around_answer(line);
-            assert_eq!(format!("{prompt}{ending}"), line);
+    fn ask_secret(&mut self, prompt: &str) -> io::Result<Option<String>> {
+        if !io::stdin().is_terminal() {
+            return self.ask(prompt);
         }
-        assert_eq!(around_answer("Key: \n"), ("Key: ", "\n"));
+        {
+            let mut out = io::stdout().lock();
+            out.write_all(prompt.as_bytes())?;
+            out.flush()?;
+        }
+        // The library writes nothing of its own: whatever it wrote after the
+        // answer would come before the caller could hold it.
+        let quiet = rpassword::ConfigBuilder::new().output_discard().build();
+        rpassword::read_password_with_config(quiet).map(Some)
     }
 }

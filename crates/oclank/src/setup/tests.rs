@@ -20,6 +20,8 @@ struct Script {
     said: Vec<String>,
     asked: Vec<String>,
     secret: Vec<String>,
+    /// Writing the line ending after a secret answer fails.
+    broken_line_end: bool,
 }
 
 impl Script {
@@ -42,6 +44,9 @@ impl Script {
 
 impl Console for Script {
     fn say(&mut self, line: &str) -> io::Result<()> {
+        if line == "\n" && self.broken_line_end {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
         let text = line
             .strip_suffix('\n')
             .unwrap_or_else(|| panic!("no line feed: {line:?}"));
@@ -54,9 +59,8 @@ impl Console for Script {
         Ok(self.answers.pop_front())
     }
 
-    fn ask_secret(&mut self, line: &str) -> io::Result<Option<String>> {
-        assert!(line.ends_with('\n'), "{line:?}");
-        self.secret.push(line.to_owned());
+    fn ask_secret(&mut self, prompt: &str) -> io::Result<Option<String>> {
+        self.secret.push(prompt.to_owned());
         Ok(self.answers.pop_front())
     }
 }
@@ -112,10 +116,18 @@ fn run_hooked(
     keychain: &FakeKeychain,
     during: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Run {
+    run_scripted(dir, Script::new(answers), keychain, during)
+}
+
+fn run_scripted(
+    dir: PathBuf,
+    mut script: Script,
+    keychain: &FakeKeychain,
+    during: &dyn Fn(&Path) -> Result<(), String>,
+) -> Run {
     let catalog = Catalog::seed().unwrap();
-    let mut script = Script::new(answers);
     let variable = |name: &str| match name {
-        "MY_KEY" => Some(OsString::from(KEY)),
+        "MY_KEY" | "MY_LONGER_KEY" => Some(OsString::from(KEY)),
         "BAD" => Some(OsString::from(" none: \n")),
         _ => None,
     };
@@ -446,9 +458,8 @@ fn a_secret_prompt_is_screened_with_its_line_ending() {
     let run = run_with(&["3", "", "$BAD", "", "small"], &FakeKeychain::default());
     run.result.as_ref().unwrap();
     assert!(run.withholds(" none: \n"));
-    let retry = &run.script.secret[1];
-    assert!(!retry.contains(" none: \n"), "{retry:?}");
-    assert!(retry.ends_with('\n'), "{retry:?}");
+    let emitted = format!("{}\n", run.script.secret[1]);
+    assert!(!emitted.contains(" none: \n"), "{emitted:?}");
 }
 
 #[test]
@@ -465,6 +476,30 @@ fn a_pasted_answer_of_whitespace_is_refused_and_withheld() {
     );
     assert!(said.contains("Trying local/a"), "{said}");
     assert!(!said.contains(&spaces), "{said}");
+}
+
+#[test]
+fn a_secret_answer_is_held_before_anything_more_is_written() {
+    let pasted = "Broken pipe";
+    let script = Script {
+        broken_line_end: true,
+        ..Script::new(&["1", pasted])
+    };
+    let run = run_scripted(scratch(), script, &FakeKeychain::default(), &|_| Ok(()));
+    assert!(
+        matches!(run.result, Err(SetupError::Terminal(_))),
+        "{:?}",
+        run.result
+    );
+    assert!(run.withholds(pasted));
+}
+
+#[test]
+fn a_variable_named_at_the_key_prompt_is_not_itself_withheld() {
+    let run = run_with(&["1", "$MY_LONGER_KEY", ""], &FakeKeychain::default());
+    run.result.as_ref().unwrap();
+    assert!(!run.withholds("$MY_LONGER_KEY"));
+    assert!(run.withholds(KEY));
 }
 
 mod commit;
