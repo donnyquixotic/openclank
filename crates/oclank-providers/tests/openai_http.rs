@@ -20,7 +20,8 @@ use oclank_core::provider::{
 };
 use oclank_core::record::{Seq, SessionId};
 use oclank_core::redact::{Redactor, WITHHELD};
-use oclank_providers::openai::{Credential, Dialect, Endpoint, EndpointError, OpenAiCompatible};
+use oclank_providers::http::{Credential, EndpointError};
+use oclank_providers::openai::{Dialect, Endpoint, OpenAiCompatible};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
