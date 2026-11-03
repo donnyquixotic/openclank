@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::iter;
 use std::sync::Arc;
 
-use oclank_core::provider::{EndpointId, ModelRef, Prices, Protocol, Provider};
+use oclank_core::provider::{EndpointId, ModelId, ModelRef, Prices, Protocol, Provider};
 use oclank_core::record::{Binding, Money};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened};
@@ -209,10 +209,10 @@ impl Switchable {
         })
     }
 
-    /// The usable models a switch can name, as `endpoint/model`: the
-    /// session's endpoint first, then the other endpoints that take no key
-    /// and that this build speaks, then the built-in echo.
-    pub(crate) fn names(&self) -> Vec<String> {
+    /// The usable models a switch can name: the session's endpoint first,
+    /// then the other endpoints that take no key and that this build speaks,
+    /// then the built-in echo.
+    pub(crate) fn names(&self) -> Vec<ModelRef> {
         let Some(catalog) = &self.catalog else {
             return Vec::new();
         };
@@ -229,8 +229,11 @@ impl Switchable {
             .chain(others)
             .flat_map(|endpoint| catalog.shortlist(endpoint))
             .filter(|entry| prices(entry).is_some())
-            .map(|entry| entry.model.to_string())
-            .chain(iter::once(format!("{}/{}", Echo::ENDPOINT, Echo::MODEL)))
+            .map(|entry| entry.model.clone())
+            .chain(iter::once(ModelRef {
+                endpoint: EndpointId(Echo::ENDPOINT.to_owned()),
+                model: ModelId(Echo::MODEL.to_owned()),
+            }))
             .collect()
     }
 }

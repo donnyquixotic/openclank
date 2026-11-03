@@ -2,11 +2,11 @@
 //! input and the status line, and the viewport they are drawn in, from top
 //! to bottom the live rows, a rule, the input and the status line.
 
-use std::iter;
 use std::sync::Arc;
 
 use oclank_core::frontend::{Command, Event, Submission};
-use oclank_core::record::InputSource;
+use oclank_core::provider::ModelRef;
+use oclank_core::record::{Binding, InputSource};
 use oclank_core::redact::Redactor;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -15,7 +15,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use crate::command::{self, MODEL_USAGE, Typed};
+use crate::command::{self, MODEL_USAGE, ModelCommand, Typed};
 use crate::input::{Edit, Input};
 use crate::screen;
 use crate::status::Status;
@@ -27,8 +27,8 @@ pub struct App {
     transcript: Transcript,
     input: Input,
     status: Status,
-    /// What `/model` lists, as `endpoint/model`.
-    models: Vec<String>,
+    /// What `/model` lists.
+    models: Vec<ModelRef>,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -58,10 +58,9 @@ impl App {
         }
     }
 
-    /// The interface with `models`, as `endpoint/model`, listed as what
-    /// `/model` can switch to.
+    /// The interface with `models` listed as what `/model` can switch to.
     #[must_use]
-    pub fn with_models(mut self, models: Vec<String>) -> Self {
+    pub fn with_models(mut self, models: Vec<ModelRef>) -> Self {
         self.models = models;
         self
     }
@@ -113,19 +112,16 @@ impl App {
                 images: Vec::new(),
                 source: InputSource::Tui,
             })),
-            Typed::SwitchModel(binding) => Some(Command::SetModel(binding)),
-            Typed::ListModels => {
-                let mut lines = if self.models.is_empty() {
-                    vec!["no model to switch to is configured".to_owned()]
-                } else {
-                    let listed = self.models.iter().map(|model| format!("  {model}"));
-                    iter::once("models:".to_owned()).chain(listed).collect()
-                };
-                lines.push(MODEL_USAGE.to_owned());
-                self.transcript.notice(&lines);
+            Typed::Model(ModelCommand::Switch(model)) => Some(Command::SetModel(Binding {
+                endpoint: model.endpoint.0,
+                model: model.model.0,
+                effort: None,
+            })),
+            Typed::Model(ModelCommand::List) => {
+                self.transcript.notice(&command::model_list(&self.models));
                 None
             }
-            Typed::ModelUsage => {
+            Typed::Model(ModelCommand::Usage) => {
                 self.transcript.notice(&[MODEL_USAGE.to_owned()]);
                 None
             }
