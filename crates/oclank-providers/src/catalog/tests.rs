@@ -298,3 +298,21 @@ fn user_entries_replace_the_seed_and_extend_it() {
         [("a", 1000, false), ("b", 5, true), ("c", 1000, false)]
     );
 }
+
+#[test]
+fn a_model_name_is_one_to_the_bound_in_bytes() {
+    let longest = "m".repeat(MAX_MODEL_ID_BYTES);
+    let text = format!("{PRESET}{}", entry("gateway", &longest, ""));
+    assert!(Catalog::parse(&text).is_ok());
+    for name in [String::new(), "m".repeat(MAX_MODEL_ID_BYTES + 1)] {
+        let text = format!("{PRESET}{}", entry("gateway", &name, ""));
+        let Err(error) = Catalog::parse(&text) else {
+            panic!("a name of {} bytes was accepted", name.len());
+        };
+        assert!(
+            matches!(&error, CatalogError::ModelId { bytes, .. } if *bytes == name.len()),
+            "{error:?}"
+        );
+        assert!(!error.to_string().contains(&"m".repeat(16)), "{error}");
+    }
+}
