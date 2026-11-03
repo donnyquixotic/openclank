@@ -33,7 +33,31 @@ impl Status {
                 RecordBody::Policy(policy) => self.mode = Some(policy.mode),
                 RecordBody::TurnStarted(_) => self.working = true,
                 RecordBody::TurnFinished(_) | RecordBody::Shutdown(_) => self.working = false,
-                _ => {}
+                RecordBody::Header(_)
+                | RecordBody::SegmentClosed(_)
+                | RecordBody::Repair(_)
+                | RecordBody::Resumed(_)
+                | RecordBody::Error(_)
+                | RecordBody::Title(_)
+                | RecordBody::UserInput(_)
+                | RecordBody::Command(_)
+                | RecordBody::RequestReserved(_)
+                | RecordBody::RequestOutcome(_)
+                | RecordBody::ModelOutput(_)
+                | RecordBody::ToolCall(_)
+                | RecordBody::PermissionDecided(_)
+                | RecordBody::ApprovalRequested(_)
+                | RecordBody::ApprovalAnswered(_)
+                | RecordBody::ToolIntent(_)
+                | RecordBody::ProcessStarted(_)
+                | RecordBody::ToolOutcome(_)
+                | RecordBody::Reconciled(_)
+                | RecordBody::Checkpoint(_)
+                | RecordBody::UndoIntent(_)
+                | RecordBody::UndoOutcome(_)
+                | RecordBody::CompactionStarted(_)
+                | RecordBody::Compaction(_)
+                | RecordBody::CompactionFailed(_) => {}
             },
             EventKind::TextDelta { .. } | EventKind::ReasoningDelta { .. } => {}
         }
