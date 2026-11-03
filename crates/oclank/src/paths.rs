@@ -39,8 +39,8 @@ fn resolve(dir: OsString, cwd: impl FnOnce() -> io::Result<PathBuf>) -> Option<P
     Some(cwd().map_or_else(|_| dir.clone(), |cwd| cwd.join(&dir)))
 }
 
-/// `~/.config` on macOS too, where the plan and most terminal tools keep
-/// their configuration.
+/// `~/.config` on macOS too, where most terminal tools keep their
+/// configuration.
 #[cfg(unix)]
 fn platform_config_dir() -> Option<PathBuf> {
     absolute("XDG_CONFIG_HOME").or_else(|| home().map(|home| home.join(".config")))

@@ -168,7 +168,7 @@ fn every_failure() -> Vec<ProviderError> {
     failures
 }
 
-/// Whether D5's table allows another attempt.
+/// Whether the retry table allows another attempt.
 fn table_allows(error: &ProviderError, accepted: bool) -> bool {
     match error {
         ProviderError::Refused { reason } => matches!(

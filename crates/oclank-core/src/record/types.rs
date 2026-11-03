@@ -164,7 +164,8 @@ impl From<Money> for String {
     }
 }
 
-/// Token counts as reported by a provider; D5 defines the categories.
+/// Token counts as reported by a provider: fresh input, output, and the
+/// input read from or written to a cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
     /// Prompt tokens billed at the input price.
