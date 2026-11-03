@@ -480,3 +480,56 @@ fn the_model_flag_wins_over_the_variable() {
         "oclank: OCLANK_MODEL: `echo` is not `endpoint/model`"
     );
 }
+
+/// Runs `oclank exec` on `config`, whose `config.toml` holds `text`, with
+/// `extra` arguments before the prompt and `variable` as the model variable.
+fn exec_configured(name: &str, text: &str, extra: &[&str], variable: Option<&str>) -> Output {
+    let data = data_dir(name);
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oclank"));
+    command
+        .arg("exec")
+        .args(extra)
+        .arg("Hello.")
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", &config)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .stdin(Stdio::null());
+    match variable {
+        Some(model) => command.env("OCLANK_MODEL", model),
+        None => command.env_remove("OCLANK_MODEL"),
+    };
+    command.output().unwrap()
+}
+
+#[test]
+fn a_configured_echo_runs_without_an_endpoint() {
+    let output = exec_configured("exec-configured-echo", "model = \"echo/echo\"\n", &[], None);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hello.\n");
+}
+
+#[test]
+fn a_chosen_model_passes_over_a_stale_configured_one() {
+    let stale = "model = \"gone/m\"\n\n[endpoints.gw]\nprotocol = \"openai_compatible\"\nbase_url = \"https://gw.example/v1\"\n";
+    let unchosen = exec_configured("exec-stale", stale, &[], None);
+    let stderr = String::from_utf8(unchosen.stderr).unwrap();
+    assert!(
+        stderr.contains("names endpoint `gone`, which is not configured"),
+        "{stderr}"
+    );
+    // Chosen either way, the model gets past the stale one to the catalog,
+    // which does not know it; nothing reaches the network.
+    for output in [
+        exec_configured("exec-stale-flag", stale, &["--model", "gw/m"], None),
+        exec_configured("exec-stale-variable", stale, &[], Some("gw/m")),
+    ] {
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap().trim_end(),
+            "oclank: `gw/m` is not in the catalog: add a [[models]] entry for it"
+        );
+    }
+}

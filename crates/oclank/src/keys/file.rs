@@ -1,16 +1,17 @@
 //! The private key files: one per endpoint in the configuration's `keys`
 //! directory, a regular file readable by its owner alone where the platform
-//! says so with a mode, read through checks on the opened handle.
+//! says so with a mode. A file is opened once, by a call that neither
+//! follows a link nor waits on a FIFO, and every check is made on that open
+//! handle, so nothing can be swapped in between a check and the read.
 
-use std::fs::{self, File, Metadata};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
 /// The largest key file read, in bytes: a key and a line ending.
 const MAX_FILE_BYTES: u64 = 8 * 1024;
 
-/// Why a key file cannot be read or written. No variant carries its
-/// contents.
+/// Why a key file cannot be read. No variant carries its contents.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FileError {
     #[error(transparent)]
@@ -21,26 +22,16 @@ pub(crate) enum FileError {
     Shared(u32),
     #[error("it is larger than {MAX_FILE_BYTES} bytes")]
     TooLarge,
-    #[error("it was replaced while it was being opened")]
-    Replaced,
 }
 
 /// The bytes of the key file at `path`, or `None` when there is none.
 pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, FileError> {
-    let named = match fs::symlink_metadata(path) {
-        Ok(named) => named,
+    let file = match open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.into()),
+        Err(error) => return Err(open_error(error)),
     };
-    // Checked before opening, so that a link is not followed and a FIFO
-    // does not block the open.
-    check(&named)?;
-    let file = File::open(path)?;
-    let opened = file.metadata()?;
-    check(&opened)?;
-    if !same_file(&named, &opened) {
-        return Err(FileError::Replaced);
-    }
+    check(&file.metadata()?)?;
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_FILE_BYTES) {
@@ -67,6 +58,48 @@ fn check(metadata: &Metadata) -> Result<(), FileError> {
     Ok(())
 }
 
+/// Opens `path` for reading without following a final link, and without
+/// waiting for a writer if it is a FIFO.
+#[cfg(unix)]
+fn open(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+}
+
+/// Opens `path` for reading, a reparse point such as a link as itself
+/// rather than its target. Windows has no FIFO a path can name.
+#[cfg(windows)]
+fn open(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // `FILE_FLAG_OPEN_REPARSE_POINT` from the Windows API.
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)
+}
+
+/// What a failed open means: a no-follow open that met a link fails with
+/// `ELOOP` on Unix.
+#[cfg(unix)]
+fn open_error(error: io::Error) -> FileError {
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        FileError::NotRegular("a symbolic link")
+    } else {
+        FileError::Io(error)
+    }
+}
+
+/// What a failed open means: Windows opens a link as itself, and the
+/// handle check refuses it.
+#[cfg(windows)]
+const fn open_error(error: io::Error) -> FileError {
+    FileError::Io(error)
+}
+
 #[cfg(unix)]
 fn private(metadata: &Metadata) -> Result<(), FileError> {
     use std::os::unix::fs::PermissionsExt;
@@ -86,17 +119,4 @@ fn private(metadata: &Metadata) -> Result<(), FileError> {
 )]
 const fn private(_metadata: &Metadata) -> Result<(), FileError> {
     Ok(())
-}
-
-#[cfg(unix)]
-fn same_file(named: &Metadata, opened: &Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    named.dev() == opened.dev() && named.ino() == opened.ino()
-}
-
-/// The checks before and after the open stand for this on Windows, whose
-/// file identity is not in the stable library.
-#[cfg(windows)]
-const fn same_file(_named: &Metadata, _opened: &Metadata) -> bool {
-    true
 }

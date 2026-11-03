@@ -9,7 +9,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use oclank_core::provider::{EndpointId, Protocol};
+use oclank_core::provider::{EndpointId, ModelRef, Protocol};
 use oclank_core::redact::Redactor;
 use oclank_providers::catalog::Catalog;
 use oclank_providers::openai::Endpoint;
@@ -92,14 +92,12 @@ fn print(out: &mut impl Write, checks: &[Check]) -> io::Result<()> {
 fn checks(
     config_dir: Option<&Path>,
     data_dir: Option<&Path>,
-    model_variable: Result<Option<String>, ConfigError>,
+    model_variable: Result<Option<ModelRef>, ConfigError>,
     keychain: &dyn Keychain,
     variable: &dyn Fn(&str) -> Option<OsString>,
 ) -> Vec<Check> {
     let mut checks = match model_variable {
-        Ok(model_variable) => {
-            configuration(config_dir, model_variable.as_deref(), keychain, variable)
-        }
+        Ok(model_variable) => configuration(config_dir, model_variable, keychain, variable),
         Err(error) => vec![Check::new(Status::Fail, "configuration", error.to_string())],
     };
     checks.push(match keychain.unavailable() {
@@ -167,7 +165,7 @@ fn creatable(dir: &Path) -> Check {
 
 fn configuration(
     dir: Option<&Path>,
-    model_variable: Option<&str>,
+    model_variable: Option<ModelRef>,
     keychain: &dyn Keychain,
     variable: &dyn Fn(&str) -> Option<OsString>,
 ) -> Vec<Check> {

@@ -54,7 +54,7 @@ fn report(text: Option<&str>, model_variable: Option<&str>) -> Vec<Check> {
     checks(
         Some(&dir),
         Some(&data),
-        Ok(model_variable.map(str::to_owned)),
+        Ok(model_variable.map(|text| config::parse_model_ref(text).unwrap())),
         &FakeKeychain::with("openrouter", KEY),
         &no_variables,
     )
@@ -209,7 +209,16 @@ fn printed_lines_are_screened() {
     let text = format!(
         "{ENDPOINTS}\n[endpoints.leaky]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1?key={key}\"\n"
     );
-    for checks in [report(Some(&text), None), report(Some(&text), Some(key))] {
+    let malformed_variable = checks(
+        Some(&config_dir(Some(&text))),
+        None,
+        Err(ConfigError::ModelVariable(
+            config::parse_model_ref(key).unwrap_err(),
+        )),
+        &FakeKeychain::default(),
+        &no_variables,
+    );
+    for checks in [report(Some(&text), None), malformed_variable] {
         let all: Vec<_> = checks.iter().map(|check| check.detail.as_str()).collect();
         assert!(all.iter().any(|detail| detail.contains(key)), "{all:?}");
         let shown = printed(&checks);

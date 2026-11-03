@@ -236,6 +236,7 @@ fn a_key_file_others_can_read_or_a_link_is_refused() {
             ..
         }
     ));
+    // A FIFO with no writer would block an ordinary open for good.
     let fifo = dir.join(KEYS_DIR).join("fifo");
     let made = std::process::Command::new("mkfifo").arg(&fifo).status();
     if made.is_ok_and(|status| status.success()) {
@@ -260,4 +261,26 @@ fn places_read_as_messages_say_them() {
         keys.file(&endpoint("gw")),
         Path::new("/config").join("keys").join("gw")
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_linked_key_file_is_refused_where_links_can_be_made() {
+    let dir = scratch();
+    let keychain = FakeKeychain::default();
+    let keys = KeyStore::new(&keychain, &dir, &no_variables);
+    let target = key_file(&dir, "target", KEY.as_bytes());
+    // Making a link needs a privilege or developer mode on Windows.
+    if std::os::windows::fs::symlink_file(&target, dir.join(KEYS_DIR).join("linked")).is_ok() {
+        let error = keys
+            .read(&endpoint("linked"), &KeySource::File)
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            KeyError::File {
+                source: file::FileError::NotRegular("a symbolic link"),
+                ..
+            }
+        ));
+    }
 }

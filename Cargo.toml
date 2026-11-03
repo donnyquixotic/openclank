@@ -47,6 +47,9 @@ serde_json = "1.0.154"
 # Endpoint keys in the OS keychain: Keychain Services, the Windows
 # Credential Manager, or the Secret Service.
 keyring = "4.2.0"
+# The open flags that keep a key file read from following a link or
+# blocking on a FIFO.
+libc = "0.2.191"
 # The catalog's data and the configuration files.
 toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
 # Typed errors in library crates.

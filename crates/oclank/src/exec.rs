@@ -223,9 +223,7 @@ const fn submission(text: String, source: InputSource) -> Command {
 fn connection(flag: Option<&str>) -> Result<Connection, ExecError> {
     let chosen = match flag {
         Some(text) => Some(config::parse_model_ref(text).map_err(ExecError::ModelArg)?),
-        None => config::model_variable()?
-            .map(|text| config::parse_model_ref(&text).map_err(ConfigError::ModelVariable))
-            .transpose()?,
+        None => config::model_variable()?,
     };
     if let Some(model) = chosen.as_ref().filter(|model| connect::is_echo(model)) {
         return Ok(connect::echo(model)?);
@@ -233,11 +231,11 @@ fn connection(flag: Option<&str>) -> Result<Connection, ExecError> {
     let dir = paths::config_dir().ok_or(ExecError::NoConfigDir)?;
     let file = dir.join(config::FILE);
     let mut config =
-        config::load(&dir, None)?.ok_or_else(|| ExecError::NotConfigured(file.clone()))?;
-    let model = match chosen {
-        Some(model) => model,
-        None => config.model.take().ok_or(ExecError::NoModel(file))?,
-    };
+        config::load(&dir, chosen)?.ok_or_else(|| ExecError::NotConfigured(file.clone()))?;
+    let model = config.model.take().ok_or(ExecError::NoModel(file))?;
+    if connect::is_echo(&model) {
+        return Ok(connect::echo(&model)?);
+    }
     let variable = |name: &str| env::var_os(name);
     let keychain = keys::os_keychain();
     let keys = KeyStore::new(keychain.as_ref(), &dir, &variable);
