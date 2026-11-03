@@ -12,11 +12,10 @@ use std::process::ExitCode;
 use oclank_core::provider::{EndpointId, ModelRef, Protocol};
 use oclank_core::redact::{RedactError, Redactor, WITHHELD_MESSAGE};
 use oclank_providers::catalog::Catalog;
-use oclank_providers::openai::Endpoint;
 
 use crate::config::{self, Config, ConfigError, EndpointConfig};
 use crate::connect::{self, ConnectError};
-use crate::keys::{self, KeyError, KeyStore, Keychain};
+use crate::keys::{self, KeyStore, Keychain};
 use crate::paths;
 
 /// How a check came out.
@@ -305,12 +304,7 @@ fn endpoint(
                 format!("key in {}", keys.place(id, source))
             }
             Err(error) => {
-                if let KeyError::Unusable {
-                    value: Some(value), ..
-                } = &error
-                {
-                    value.withhold(redactor)?;
-                }
+                error.withhold_value(redactor)?;
                 return Ok(Check::new(Status::Fail, subject, error.to_string()));
             }
         },
@@ -323,13 +317,7 @@ fn endpoint(
             "the anthropic_messages protocol is not in this build",
         ));
     }
-    let described = Endpoint {
-        id: id.clone(),
-        base_url: endpoint.base_url.clone(),
-        credential: None,
-        allow_local: endpoint.allow_local,
-        dialect: endpoint.dialect,
-    };
+    let described = endpoint.endpoint(id.clone(), None);
     Ok(match described.check() {
         Ok(()) => Check::new(Status::Ok, subject, format!("{}, {key}", endpoint.base_url)),
         Err(error) => Check::new(Status::Fail, subject, error.to_string()),

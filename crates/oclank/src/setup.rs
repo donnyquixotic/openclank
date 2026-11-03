@@ -11,12 +11,12 @@ mod probe;
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use oclank_core::provider::{EndpointId, ModelId, ModelRef};
-use oclank_core::redact::{RedactError, Redactor, WITHHELD_MESSAGE};
+use oclank_core::redact::{RedactError, Redactor};
 use oclank_providers::catalog::{
     Catalog, CatalogEntry, CatalogError, KeyNeed, MAX_MODEL_ID_BYTES, Preset, is_endpoint_id,
     is_model_id,
@@ -28,7 +28,7 @@ use crate::config::{
 };
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, Key, KeyError, KeyStore, Keychain, KeychainError};
-use crate::paths;
+use crate::{paths, report};
 
 pub(crate) use console::{Console, Terminal};
 
@@ -164,15 +164,11 @@ pub(crate) enum Then {
 /// Reports `error`, screened by `redactor`, and returns the exit code. It
 /// is best effort, since stderr may be closed.
 fn failed(error: &SetupError, redactor: &Redactor) -> ExitCode {
-    // A value that could not be held stops setup with nothing that could
-    // quote it.
-    let line = match error {
-        SetupError::Redact(_) | SetupError::Key(KeyError::Redact(_)) => {
-            format!("{WITHHELD_MESSAGE}\n")
-        }
-        error => redactor.screen_line(&format!("oclank: setup: {error}")),
-    };
-    let _ = io::stderr().lock().write_all(line.as_bytes());
+    let unscreenable = matches!(
+        error,
+        SetupError::Redact(_) | SetupError::Key(KeyError::Redact(_))
+    );
+    report::failure(&format_args!("setup: {error}"), unscreenable, redactor);
     ExitCode::FAILURE
 }
 
@@ -363,12 +359,7 @@ fn key(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<KeyAnsw
                 return Ok(KeyAnswer::Variable(variable));
             }
             Err(error) => {
-                if let KeyError::Unusable {
-                    value: Some(value), ..
-                } = &error
-                {
-                    value.withhold(&mut cx.redactor)?;
-                }
+                error.withhold_value(&mut cx.redactor)?;
                 cx.say(&format!("{error}."))?;
             }
         }
