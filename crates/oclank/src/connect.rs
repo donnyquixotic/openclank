@@ -190,8 +190,9 @@ impl Switchable {
         }
         let entry = catalog
             .entry(model)
-            .ok_or_else(|| ConnectError::NotInCatalog(screen(&name(model))))?;
-        let prices = prices(entry).ok_or_else(|| ConnectError::Unpriced(screen(&name(model))))?;
+            .ok_or_else(|| ConnectError::NotInCatalog(screen(&model.to_string())))?;
+        let prices =
+            prices(entry).ok_or_else(|| ConnectError::Unpriced(screen(&model.to_string())))?;
         let described = Endpoint {
             id: model.endpoint.clone(),
             base_url: endpoint.base_url.clone(),
@@ -228,7 +229,7 @@ impl Switchable {
             .chain(others)
             .flat_map(|endpoint| catalog.shortlist(endpoint))
             .filter(|entry| prices(entry).is_some())
-            .map(|entry| name(&entry.model))
+            .map(|entry| entry.model.to_string())
             .chain(iter::once(format!("{}/{}", Echo::ENDPOINT, Echo::MODEL)))
             .collect()
     }
@@ -301,11 +302,6 @@ fn binding(model: &ModelRef) -> Binding {
         model: model.model.0.clone(),
         effort: None,
     }
-}
-
-/// `model` as `endpoint/model`.
-pub(crate) fn name(model: &ModelRef) -> String {
-    format!("{}/{}", model.endpoint.0, model.model.0)
 }
 
 #[cfg(test)]

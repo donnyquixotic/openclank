@@ -2,12 +2,14 @@
 //! system and conversation content, the tools, and the limits. One request
 //! is one attempt of a request operation, under the operation's id.
 
+use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::Message;
-use crate::record::{Effort, JsonObject, Op, SessionId};
+use crate::record::{Binding, Effort, JsonObject, Op, SessionId};
 
 /// An endpoint's short lowercase identifier in the catalog, such as
 /// `openrouter` or `local-llama`.
@@ -20,11 +22,49 @@ pub struct EndpointId(pub String);
 #[serde(transparent)]
 pub struct ModelId(pub String);
 
-/// The key of every catalog entry and every role binding.
+/// The key of every catalog entry and every role binding, written as
+/// `endpoint/model`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ModelRef {
     pub endpoint: EndpointId,
     pub model: ModelId,
+}
+
+/// Text that is not `endpoint/model`.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is not `endpoint/model`")]
+pub struct NotModelRef(pub String);
+
+impl fmt::Display for ModelRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.endpoint.0, self.model.0)
+    }
+}
+
+impl FromStr for ModelRef {
+    type Err = NotModelRef;
+
+    /// Splits `text` at its first slash, so the model may itself hold
+    /// slashes, as gateway model names do. Whether the endpoint is a valid
+    /// identifier is for the catalog to say.
+    fn from_str(text: &str) -> Result<Self, NotModelRef> {
+        match text.split_once('/') {
+            Some((endpoint, model)) if !endpoint.is_empty() && !model.is_empty() => Ok(Self {
+                endpoint: EndpointId(endpoint.to_owned()),
+                model: ModelId(model.to_owned()),
+            }),
+            _ => Err(NotModelRef(text.to_owned())),
+        }
+    }
+}
+
+impl From<&Binding> for ModelRef {
+    fn from(binding: &Binding) -> Self {
+        Self {
+            endpoint: EndpointId(binding.endpoint.clone()),
+            model: ModelId(binding.model.clone()),
+        }
+    }
 }
 
 /// One request to a model.
@@ -90,4 +130,30 @@ pub struct Tags {
     pub op: Op,
     /// From 1.
     pub attempt: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_ref_reads_and_writes_as_endpoint_slash_model() {
+        let model: ModelRef = "openrouter/z-ai/glm-5.3".parse().unwrap();
+        assert_eq!(model.endpoint, EndpointId("openrouter".to_owned()));
+        assert_eq!(model.model, ModelId("z-ai/glm-5.3".to_owned()));
+        assert_eq!(model.to_string(), "openrouter/z-ai/glm-5.3");
+        for text in ["", "openrouter", "openrouter/", "/model"] {
+            assert_eq!(
+                text.parse::<ModelRef>(),
+                Err(NotModelRef(text.to_owned())),
+                "{text}"
+            );
+        }
+        let binding = Binding {
+            endpoint: "local".to_owned(),
+            model: "qwen".to_owned(),
+            effort: None,
+        };
+        assert_eq!(ModelRef::from(&binding).to_string(), "local/qwen");
+    }
 }
