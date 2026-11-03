@@ -4,6 +4,7 @@ use super::*;
 use crate::provider::{Disposition, PendingUsage, Protocol, RejectReason};
 use crate::record::JsonObject;
 
+mod blocks;
 mod bound;
 mod limits;
 mod screening;

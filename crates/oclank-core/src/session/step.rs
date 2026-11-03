@@ -15,13 +15,14 @@ use crate::frontend::EventKind;
 use crate::provider::{
     Assembler, Cache, Capabilities, Completion, Limits, Message, ModelRequest, Outcome,
     ProviderError, Reasoning, Shown, StopReason as WireStop, StreamEvent, Tags, ToolChoice,
-    bounded,
+    bounded, screened_cut,
 };
 use crate::record::{
     Accounting, Cost, EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, Purpose,
     RecordBody, RequestOutcome, RequestReserved, RequestStatus, Role, Seq, StopReason, TurnEnd,
     Usage,
 };
+use crate::redact::Redactor;
 
 /// The longest error message a request outcome holds, in bytes.
 const MAX_ERROR_BYTES: usize = 4 * 1024;
@@ -58,7 +59,7 @@ struct Settled {
 }
 
 impl Settled {
-    fn of(outcome: Outcome) -> Self {
+    fn of(outcome: Outcome, redactor: &Redactor) -> Self {
         let (mut settled, opaque_refused) = match outcome {
             Outcome::Done {
                 completion,
@@ -69,7 +70,7 @@ impl Settled {
                 partial,
                 error,
                 opaque_refused,
-            } => (Self::failed(partial, &error), opaque_refused),
+            } => (Self::failed(partial, &error, redactor), opaque_refused),
         };
         if opaque_refused {
             // However the stream ended, the refusal is what the turn ends
@@ -100,7 +101,7 @@ impl Settled {
         }
     }
 
-    fn failed(partial: Option<Completion>, error: &ProviderError) -> Self {
+    fn failed(partial: Option<Completion>, error: &ProviderError, redactor: &Redactor) -> Self {
         let cancelled = matches!(error, ProviderError::Cancelled { .. });
         let class = match error {
             ProviderError::Unsupported { .. } => ErrorClass::Unsupported,
@@ -113,9 +114,10 @@ impl Settled {
             } else {
                 RequestStatus::Error
             },
-            error: (!cancelled).then(|| ErrorInfo {
-                class,
-                message: bounded(&error.to_string(), MAX_ERROR_BYTES).to_owned(),
+            error: (!cancelled).then(|| {
+                let message = error.to_string();
+                let message = screened_cut(redactor, &message, bounded(&message, MAX_ERROR_BYTES));
+                ErrorInfo { class, message }
             }),
             usage: error.usage().settled(),
             accounting: error.accounting(),
@@ -226,7 +228,8 @@ impl Session {
             output_limit,
         }))?;
         totals.steps += 1;
-        let settled = Settled::of(self.stream(request, cancel).await);
+        let outcome = self.stream(request, cancel).await;
+        let settled = Settled::of(outcome, &self.redactor);
         self.record_outcome(op, settled, reservation, totals, spent)
     }
 

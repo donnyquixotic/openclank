@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::super::{ContentBlock, Disposition, InvalidReason, RejectReason};
 use serde_json::Value;
 
-use super::bounded;
-use super::screen::{carries_credential, hides_credential, presentable};
+use super::screen::{carries_credential, hides_credential, presentable, screened_cut};
+use super::{encoded_len, encoded_prefix};
 use crate::record::JsonObject;
 use crate::redact::Redactor;
 
@@ -17,10 +17,11 @@ pub const MAX_CALLS: usize = 32;
 /// The most bytes one call's argument text may reach.
 pub const MAX_ARGS_BYTES: usize = 256 * 1024;
 
-/// The longest id or name a call may carry, in bytes.
+/// The longest id or name a call may carry, encoded on the line.
 const MAX_IDENTITY_BYTES: usize = 256;
 
-/// The longest presentation copy of a rejected call's arguments, in bytes.
+/// The longest presentation copy of a rejected call's arguments, encoded on
+/// the line.
 const MAX_DISPLAY_BYTES: usize = 4 * 1024;
 
 /// One occurrence of a call.
@@ -71,7 +72,7 @@ impl Calls {
         }
         let screened = if hides_credential(redactor, &id) || hides_credential(redactor, &name) {
             Some(RejectReason::Credential)
-        } else if id.len() > MAX_IDENTITY_BYTES || name.len() > MAX_IDENTITY_BYTES {
+        } else if encoded_len(&id) > MAX_IDENTITY_BYTES || encoded_len(&name) > MAX_IDENTITY_BYTES {
             Some(RejectReason::Unparsed)
         } else {
             None
@@ -179,8 +180,7 @@ impl Calls {
                             }
                             rejected @ Disposition::NotExecutable(_) => rejected,
                         };
-                        let shown = presentable(redactor, &call.args);
-                        let display = bounded(&shown, MAX_DISPLAY_BYTES).to_owned();
+                        let display = display(redactor, &call.args);
                         (disposition, JsonObject::new(), Some(display))
                     }
                 };
@@ -202,4 +202,12 @@ impl Calls {
         let position = *self.newest.get(&index).ok_or(InvalidReason::Protocol)?;
         Ok(&mut self.started[position])
     }
+}
+
+/// The presentation copy of a rejected call's arguments: withheld whole when
+/// any form of them carries a credential, and otherwise cut to its encoded
+/// bound, the cut screened again.
+fn display(redactor: &Redactor, raw: &str) -> String {
+    let shown = presentable(redactor, raw);
+    screened_cut(redactor, &shown, encoded_prefix(&shown, MAX_DISPLAY_BYTES))
 }

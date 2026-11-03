@@ -14,6 +14,7 @@ use super::{ContentBlock, InvalidReason, ProviderError};
 use crate::redact::{Redactor, StreamRedactor};
 use calls::Calls;
 pub use calls::{MAX_ARGS_BYTES, MAX_CALLS};
+pub(crate) use screen::screened_cut;
 
 /// The most text and reasoning one completion may hold, in bytes as they
 /// arrived.
@@ -21,6 +22,10 @@ pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
 /// The most one opaque block may hold, serialized.
 pub const MAX_OPAQUE_BYTES: usize = 256 * 1024;
+
+/// The most content blocks one completion may hold: text and reasoning runs,
+/// opaque blocks and call occurrences, so that its record fits its line.
+pub const MAX_BLOCKS: usize = 256;
 
 /// The longest response id or named stop reason kept, in bytes.
 const MAX_LABEL_BYTES: usize = 256;
@@ -226,6 +231,9 @@ impl<'r> Assembler<'r> {
         match event {
             StreamEvent::TextDelta(text) => self.text(&text, false),
             StreamEvent::ReasoningDelta(text) => self.text(&text, true),
+            StreamEvent::ToolCallStart { .. } | StreamEvent::Opaque(_) if self.is_full() => {
+                self.invalid(InvalidReason::Oversized)
+            }
             StreamEvent::ToolCallStart { index, id, name } => {
                 let mut shown = self.close_run();
                 match self.calls.start(index, id, name, self.redactor) {
@@ -270,16 +278,16 @@ impl<'r> Assembler<'r> {
     /// Appends text or reasoning, within the completion's bound, and
     /// returns what the redactor released.
     fn text(&mut self, text: &str, reasoning: bool) -> Vec<Shown> {
-        if self.text_bytes + text.len() > MAX_TEXT_BYTES {
+        let starts_block = self
+            .run
+            .as_ref()
+            .is_none_or(|run| run.reasoning != reasoning);
+        if self.text_bytes + text.len() > MAX_TEXT_BYTES || (starts_block && self.is_full()) {
             return self.invalid(InvalidReason::Oversized);
         }
         self.text_bytes += text.len();
         let mut shown = Vec::new();
-        if self
-            .run
-            .as_ref()
-            .is_some_and(|run| run.reasoning != reasoning)
-        {
+        if starts_block {
             shown = self.close_run();
         }
         let redactor = self.redactor;
@@ -294,6 +302,12 @@ impl<'r> Assembler<'r> {
             shown.push(shown_as(reasoning, released));
         }
         shown
+    }
+
+    /// Whether the completion holds as many blocks as it may, the run still
+    /// arriving included.
+    fn is_full(&self) -> bool {
+        self.parts.len() + usize::from(self.run.is_some()) >= MAX_BLOCKS
     }
 
     /// Ends the text or reasoning still arriving, releasing what the
@@ -351,9 +365,11 @@ impl<'r> Assembler<'r> {
             StopReason::Other(named) if screen::hides_credential(self.redactor, &named) => {
                 StopReason::Other(screen::WITHHELD.to_owned())
             }
-            StopReason::Other(named) => {
-                StopReason::Other(bounded(&named, MAX_LABEL_BYTES).to_owned())
-            }
+            StopReason::Other(named) => StopReason::Other(screened_cut(
+                self.redactor,
+                &named,
+                bounded(&named, MAX_LABEL_BYTES),
+            )),
             known => known,
         }
     }
@@ -410,6 +426,34 @@ const fn shown_as(reasoning: bool, text: String) -> Shown {
     } else {
         Shown::Text(text)
     }
+}
+
+/// How many bytes `text` takes between its quotes as JSON on a record's
+/// line: a quote, a backslash and the five short escapes take two, any other
+/// control character six, and every other byte one.
+pub(crate) fn encoded_len(text: &str) -> usize {
+    text.chars().map(encoded_char_len).sum()
+}
+
+const fn encoded_char_len(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\u{8}' | '\t' | '\n' | '\u{c}' | '\r' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => c.len_utf8(),
+    }
+}
+
+/// The longest prefix of `text`, ending at a character boundary, whose
+/// encoded length is at most `max`.
+fn encoded_prefix(text: &str, max: usize) -> &str {
+    let mut used = 0;
+    for (at, c) in text.char_indices() {
+        used += encoded_char_len(c);
+        if used > max {
+            return &text[..at];
+        }
+    }
+    text
 }
 
 /// `text` cut to at most `max` bytes at a character boundary.
