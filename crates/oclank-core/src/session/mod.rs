@@ -26,6 +26,7 @@ use crate::record::{
 };
 use crate::redact::Redactor;
 pub use calls::Registry;
+pub use commands::Ending;
 
 /// Receives every event the session emits, in order.
 pub type EventSink = Box<dyn FnMut(Event) + Send>;
@@ -120,6 +121,9 @@ pub struct Session {
     inbox: Option<Receiver<Command>>,
     /// Set by a quit: no further turn starts.
     quitting: bool,
+    ending: Ending,
+    /// Whether this run recorded any input yet.
+    received_input: bool,
 }
 
 /// What a turn spent, for its `turn_finished`.
@@ -202,6 +206,8 @@ impl Session {
             bindings: Seq(0),
             inbox: None,
             quitting: false,
+            ending: Ending::Interactive,
+            received_input: false,
         };
         session.policy = session.append(RecordBody::Policy(setup.policy))?;
         session.bindings = session.append(RecordBody::Bindings(setup.bindings))?;

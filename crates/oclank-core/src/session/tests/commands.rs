@@ -113,7 +113,7 @@ fn drive(responses: Vec<Vec<Scripted>>, initial: Vec<Command>, react: Option<Rea
         }
     });
     let session = Session::start(writer(&fs), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
-    block_on(session.run(commands)).unwrap();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
     Ran { fs, provider }
 }
 
@@ -318,7 +318,8 @@ fn input_whose_record_cannot_be_written_stops_the_session_with_its_request_open(
         }
     });
     let session = Session::start(writer(&fs), setup(provider, &PLAIN), sink).unwrap();
-    let error = block_on(session.run(commands)).unwrap_err();
+    let error =
+        block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap_err();
     assert!(matches!(error, SessionError::Write(_)));
 
     let records: Vec<Record> = lines_of(&fs)
@@ -333,4 +334,74 @@ fn input_whose_record_cannot_be_written_stops_the_session_with_its_request_open(
     let replay = Replay::fold(&records, &crate::record::Payloads::new(&fs, &layout)).unwrap();
     assert_eq!(replay.open_turn, Some(1));
     assert_eq!(replay.ledger.uncertain, "0.06444".parse().unwrap());
+}
+
+#[test]
+fn in_exec_the_end_of_input_cancels_nothing_and_delivers_every_queued_input() {
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::new(vec![reply("First."), reply("Second.")]));
+    let (sender, commands) = mpsc::channel(64);
+    sender.try_send(say("One.")).unwrap();
+    // The input ends while the first answer streams, right after its last line.
+    let mut sender = Some(sender);
+    let sink: EventSink = Box::new(move |event| {
+        if is_text(&event)
+            && let Some(sender) = sender.take()
+        {
+            sender.try_send(say("Two.")).unwrap();
+        }
+    });
+    let session = Session::start(writer(&fs), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
+    let last = block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    assert_eq!(last, Some(TurnEnd::Completed));
+    let ran = Ran { fs, provider };
+    let states: Vec<InputState> = ran.inputs().iter().map(|(_, input)| input.state).collect();
+    assert_eq!(states, [InputState::Immediate, InputState::Queued]);
+    let ends: Vec<TurnEnd> = ran.turns().into_iter().map(|(_, end)| end).collect();
+    assert_eq!(ends, [TurnEnd::Completed, TurnEnd::Completed]);
+    assert!(matches!(
+        ran.bodies().last(),
+        Some(RecordBody::Shutdown(shutdown)) if shutdown.reason == ShutdownReason::ExecDone
+    ));
+}
+
+#[test]
+fn a_quit_signalled_after_the_input_ended_still_cancels_the_running_turn() {
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::new(vec![reply("Never finished.")]));
+    let (sender, commands) = mpsc::channel(64);
+    sender.try_send(say("One.")).unwrap();
+    drop(sender);
+    let quit = CancellationToken::new();
+    let signal = quit.clone();
+    let sink: EventSink = Box::new(move |event| {
+        if is_text(&event) {
+            signal.cancel();
+        }
+    });
+    let session = Session::start(writer(&fs), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
+    let last = block_on(session.run(commands, Ending::Exec, quit)).unwrap();
+    assert_eq!(last, Some(TurnEnd::Cancelled));
+    let ran = Ran { fs, provider };
+    assert!(ran.ends_with_shutdown());
+}
+
+#[test]
+fn a_quit_signalled_between_turns_ends_the_session() {
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::new(Vec::new()));
+    let (_sender, commands) = mpsc::channel(64);
+    let quit = CancellationToken::new();
+    quit.cancel();
+    let session = Session::start(
+        writer(&fs),
+        setup(Arc::clone(&provider), &PLAIN),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    assert_eq!(
+        block_on(session.run(commands, Ending::Interactive, quit)).unwrap(),
+        None
+    );
+    assert!(Ran { fs, provider }.ends_with_shutdown());
 }

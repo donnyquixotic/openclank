@@ -12,6 +12,10 @@ homepage = "https://openclank.ai"
 publish = false
 
 [workspace.dependencies]
+# The engine, which every other crate builds on.
+oclank-core = { path = "crates/oclank-core" }
+# The model provider adapters.
+oclank-providers = { path = "crates/oclank-providers" }
 # The `Stream` trait a provider's response is, without the rest of `futures`.
 futures-core = "0.3.34"
 # The cancellation token every await and every provider stream honors.
