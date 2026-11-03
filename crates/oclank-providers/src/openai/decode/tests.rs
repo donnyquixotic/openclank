@@ -269,11 +269,12 @@ fn finish_reasons_map_and_an_empty_one_is_none() {
 }
 
 #[test]
-fn a_second_finish_reason_or_content_after_one_breaks_the_protocol() {
+fn a_different_finish_reason_or_content_after_one_breaks_the_protocol() {
     for second in [
-        finish("stop"),
         finish("length"),
+        finish("tool_calls"),
         delta(&json!({"content": "more"})),
+        delta(&json!({"refusal": ""})),
     ] {
         assert_eq!(
             decode(vec![finish("stop"), second, Frame::Done]),
@@ -283,6 +284,49 @@ fn a_second_finish_reason_or_content_after_one_breaks_the_protocol() {
     // The usage chunk after the finish reason is the protocol's own order.
     let usage_json = json!({"prompt_tokens": 1, "completion_tokens": 1});
     assert!(decode(vec![finish("stop"), usage(&usage_json), Frame::Done]).is_ok());
+}
+
+#[test]
+fn the_same_finish_reason_again_changes_nothing() {
+    // As OpenRouter ends a stream: the finish reason, then the usage chunk
+    // carrying it again with an empty delta.
+    let repeated = chunk(&json!({
+        "id": "resp-1",
+        "choices": [{"index": 0, "delta": {"content": "", "role": "assistant"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 20, "completion_tokens": 6},
+    }));
+    let once = decode(vec![
+        delta(&json!({"content": "sign of life"})),
+        finish("stop"),
+        usage(&json!({"prompt_tokens": 20, "completion_tokens": 6})),
+        Frame::Done,
+    ])
+    .unwrap();
+    let twice = decode(vec![
+        delta(&json!({"content": "sign of life"})),
+        finish("stop"),
+        repeated,
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(twice, once);
+    let stops = twice
+        .iter()
+        .filter(|event| matches!(event, StreamEvent::Stop(_)))
+        .count();
+    assert_eq!(stops, 1);
+    let calls = decode(vec![
+        calls(&json!([{"index": 0, "id": "a", "function": {"name": "read", "arguments": "{}"}}])),
+        finish("tool_calls"),
+        finish("tool_calls"),
+        Frame::Done,
+    ])
+    .unwrap();
+    let ends = calls
+        .iter()
+        .filter(|event| matches!(event, StreamEvent::ToolCallEnd { .. }))
+        .count();
+    assert_eq!(ends, 1);
 }
 
 #[test]

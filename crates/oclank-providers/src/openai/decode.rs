@@ -147,6 +147,8 @@ pub struct Decoder {
     started: bool,
     /// Set by the first `finish_reason`.
     stop: Option<StopReason>,
+    /// The first `finish_reason` as it arrived.
+    finish_reason: Option<String>,
     refusal: bool,
     done: bool,
     calls: BTreeMap<u32, Call>,
@@ -161,6 +163,7 @@ impl Decoder {
             reasoning_field,
             started: false,
             stop: None,
+            finish_reason: None,
             refusal: false,
             done: false,
             calls: BTreeMap::new(),
@@ -184,7 +187,8 @@ impl Decoder {
     ///
     /// Returns why the stream broke the protocol: a frame after `[DONE]`, a
     /// chunk that is not JSON or carries an error, content after the finish
-    /// reason, a second finish reason, a call that never named itself, or
+    /// reason, a second finish reason that differs from the first, a call
+    /// that never named itself, or
     /// argument text past its bound before its call could start.
     pub fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, InvalidReason> {
         if self.done {
@@ -286,6 +290,9 @@ impl Decoder {
             self.call(call, events)?;
         }
         match choice.finish_reason.filter(|reason| !reason.is_empty()) {
+            // OpenRouter repeats the finish reason on its usage chunk; the
+            // same reason again, with nothing else, changes nothing.
+            Some(reason) if self.finish_reason.as_ref() == Some(&reason) => Ok(()),
             Some(_) if self.stop.is_some() => Err(InvalidReason::Protocol),
             Some(reason) => self.finish(&reason, events),
             None => Ok(()),
@@ -350,6 +357,7 @@ impl Decoder {
 
     /// Records the stop and closes every call, in index order.
     fn finish(&mut self, reason: &str, events: &mut Vec<StreamEvent>) -> Result<(), InvalidReason> {
+        self.finish_reason = Some(reason.to_owned());
         self.stop = Some(if self.refusal {
             StopReason::Refusal
         } else {
