@@ -7,12 +7,13 @@
 
 use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::pin::Pin;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::{Limits, SystemBlock};
@@ -21,7 +22,7 @@ use oclank_core::record::{
     Policy, RecordBody, SandboxKind, SandboxState, SessionId, TurnEnd, WriteError, Writer,
 };
 use oclank_core::redact::Redactor;
-use oclank_core::session::{Ending, EventSink, Registry, Session, SessionError, Setup};
+use oclank_core::session::{Ending, EventSink, Pause, Registry, Session, SessionError, Setup};
 use oclank_providers::Echo;
 use tokio::sync::mpsc::{self, Sender};
 use tokio_util::sync::CancellationToken;
@@ -253,6 +254,25 @@ fn setup() -> Setup {
         },
         max_steps: 32,
         tools: Registry::default(),
+        pause: Arc::new(Clock),
+    }
+}
+
+/// Waits on the runtime's clock.
+struct Clock;
+
+impl Pause for Clock {
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(tokio::time::sleep(duration))
+    }
+
+    /// From the clock's nanoseconds: spreading retries needs no stronger
+    /// randomness.
+    fn jitter(&self) -> f64 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos());
+        f64::from(nanos % 2001) / 1000.0 - 1.0
     }
 }
 

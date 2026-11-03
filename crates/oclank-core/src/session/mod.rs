@@ -12,7 +12,9 @@ mod calls;
 mod commands;
 mod step;
 
+use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
@@ -30,6 +32,17 @@ pub use commands::Ending;
 
 /// Receives every event the session emits, in order.
 pub type EventSink = Box<dyn FnMut(Event) + Send>;
+
+/// How the session waits before retrying a request: the binary waits on its
+/// runtime's clock, and a test waits no time at all.
+pub trait Pause: Send + Sync {
+    /// A future that completes after `duration`.
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+
+    /// A value uniform in −1 to 1, which moves a backoff by up to thirty
+    /// percent.
+    fn jitter(&self) -> f64;
+}
 
 /// What a session starts with.
 pub struct Setup {
@@ -51,6 +64,8 @@ pub struct Setup {
     pub max_steps: u32,
     /// The tools this build has, which a call's answer names.
     pub tools: Registry,
+    /// How a retry waits.
+    pub pause: Arc<dyn Pause>,
 }
 
 /// Why the session could not go on.
@@ -112,6 +127,7 @@ pub struct Session {
     limits: Limits,
     max_steps: u32,
     tools: Registry,
+    pause: Arc<dyn Pause>,
     /// The `policy` record every turn runs under.
     policy: Seq,
     /// The `bindings` record every turn runs under.
@@ -202,6 +218,7 @@ impl Session {
             limits: setup.limits,
             max_steps: setup.max_steps,
             tools: setup.tools,
+            pause: setup.pause,
             policy: Seq(0),
             bindings: Seq(0),
             inbox: None,

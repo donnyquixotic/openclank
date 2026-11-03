@@ -132,14 +132,18 @@ fn a_failed_request_ends_the_turn_by_what_its_failure_proves() {
         body_excerpt: String::new(),
         usage: UsageSeen::default(),
     };
-    let mut h = harness(vec![failing(transmitted)]);
+    // Retried as far as the policy allows, every attempt failing alike.
+    let mut h = harness((0..3).map(|_| failing(transmitted.clone())).collect());
     let finished = h.say("Go.");
     assert_eq!(finished.reason, TurnEnd::Error);
-    let [outcome] = outcomes(&h).try_into().unwrap();
-    assert_eq!(outcome.status, RequestStatus::Error);
-    assert_eq!(outcome.error.unwrap().class, ErrorClass::Retryable);
-    assert_eq!(outcome.accounting, Accounting::Uncertain);
-    assert_eq!(outcome.cost_usd.uncertain, money(RESERVATION));
+    let attempts = outcomes(&h);
+    assert_eq!(attempts.len(), 3);
+    for outcome in attempts {
+        assert_eq!(outcome.status, RequestStatus::Error);
+        assert_eq!(outcome.error.unwrap().class, ErrorClass::Retryable);
+        assert_eq!(outcome.accounting, Accounting::Uncertain);
+        assert_eq!(outcome.cost_usd.uncertain, money(RESERVATION));
+    }
     assert!(
         !h.bodies()
             .iter()
