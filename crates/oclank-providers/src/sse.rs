@@ -49,20 +49,21 @@ impl Framer {
         Self::default()
     }
 
-    /// Takes one read of at most [`MAX_CHUNK_BYTES`] and returns the frames
-    /// it completes, in order.
+    /// Takes one read of at most [`MAX_CHUNK_BYTES`] and adds the frames it
+    /// completes to `frames`, in order. On an error the frames the read
+    /// completed before it are there too, so what is delivered never
+    /// depends on how the stream was cut into reads.
     ///
     /// # Errors
     ///
     /// Returns `OversizedStream` when the stream passes its cap,
     /// `OversizedFrame` when a frame would pass its cap, and `Protocol` when a
     /// frame's data is not UTF-8; the stream is then over.
-    pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<Frame>, InvalidReason> {
+    pub fn push(&mut self, chunk: &[u8], frames: &mut Vec<Frame>) -> Result<(), InvalidReason> {
         self.stream_bytes = self.stream_bytes.saturating_add(chunk.len());
         if self.stream_bytes > MAX_STREAM_BYTES {
             return Err(InvalidReason::OversizedStream);
         }
-        let mut frames = Vec::new();
         let mut rest = chunk;
         if self.after_cr && !rest.is_empty() {
             self.after_cr = false;
@@ -89,7 +90,7 @@ impl Framer {
                 frames.push(frame);
             }
         }
-        Ok(frames)
+        Ok(())
     }
 
     /// Ends the stream: a final frame with data but no blank line after it

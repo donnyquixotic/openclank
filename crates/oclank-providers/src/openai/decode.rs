@@ -86,6 +86,22 @@ struct PromptDetails {
 }
 
 impl WireUsage {
+    /// These counts with each one `later` reports replacing it: the counts
+    /// are cumulative, and a chunk may report only some of them.
+    fn updated(self, later: Self) -> Self {
+        let cached = |usage: Self| usage.prompt_tokens_details.and_then(|d| d.cached_tokens);
+        Self {
+            prompt_tokens: later.prompt_tokens.or(self.prompt_tokens),
+            completion_tokens: later.completion_tokens.or(self.completion_tokens),
+            total_tokens: later.total_tokens.or(self.total_tokens),
+            prompt_tokens_details: cached(later).or_else(|| cached(self)).map(|cached_tokens| {
+                PromptDetails {
+                    cached_tokens: Some(cached_tokens),
+                }
+            }),
+        }
+    }
+
     /// The counts in D5's categories. Input and output are left unknown when
     /// a reported total disagrees with them, or the cached part exceeds the
     /// prompt, so such usage settles nothing.
@@ -209,9 +225,10 @@ impl Decoder {
             self.choice(choice, events)?;
         }
         if let Some(usage) = chunk.usage {
-            self.usage = Some(usage);
+            let merged = self.usage.map_or(usage, |seen| seen.updated(usage));
+            self.usage = Some(merged);
             events.push(StreamEvent::Usage {
-                usage: usage.pending(),
+                usage: merged.pending(),
                 is_final: false,
             });
         }
@@ -250,7 +267,6 @@ impl Decoder {
             events.push(StreamEvent::TextDelta(text));
         }
         if let Some(text) = delta.refusal {
-            // A refusal is shown as the text it is, and stops as one.
             self.refusal = true;
             if !text.is_empty() {
                 events.push(StreamEvent::TextDelta(text));

@@ -156,6 +156,11 @@ pub fn body(
     output_limit: u32,
     redactor: &Redactor,
 ) -> Result<Vec<u8>, RequestError> {
+    let mut budget = Budget {
+        left: MAX_REQUEST_BYTES,
+    };
+    let system_len = request.system.iter().map(|block| block.text.len()).sum();
+    budget.take(system_len)?;
     let system: String = request
         .system
         .iter()
@@ -171,7 +176,7 @@ pub fn body(
         });
     }
     for message in &request.messages {
-        wire_messages(message, &mut messages)?;
+        wire_messages(message, &mut messages, &mut budget)?;
     }
     let effort = request.effort.map(effort_name);
     let tools = request.tools.iter().map(|tool| WireTool {
@@ -199,7 +204,7 @@ pub fn body(
             .filter(|_| dialect.reasoning_param == ReasoningParam::ReasoningObject)
             .map(|effort| ReasoningObject { effort }),
     };
-    let mut writer = Bounded::default();
+    let mut writer = Bounded::new(MAX_REQUEST_BYTES);
     // Borrowed strings and maps serialize without fail; the writer's bound is
     // the one failure left.
     serde_json::to_writer(&mut writer, &body)
@@ -244,6 +249,7 @@ fn choice(choice: &ToolChoice) -> WireChoice<'_> {
 fn wire_messages<'a>(
     message: &'a Message,
     out: &mut Vec<WireMessage<'a>>,
+    budget: &mut Budget,
 ) -> Result<(), RequestError> {
     let mut texts = Vec::new();
     let mut calls = Vec::new();
@@ -261,8 +267,7 @@ fn wire_messages<'a>(
                 function: WireFunctionCall {
                     name,
                     // A map with string keys always serializes.
-                    arguments: serde_json::to_string(args)
-                        .map_err(|_| RequestError::Unsupported("tool arguments that serialize"))?,
+                    arguments: budget.arguments(args)?,
                 },
             }),
             ContentBlock::ToolResult {
@@ -286,8 +291,11 @@ fn wire_messages<'a>(
     }
     let content = match (role, &texts[..]) {
         ("assistant", []) => None,
-        ("assistant", _) => Some(Content::Text(Cow::Owned(texts.concat()))),
         (_, [text]) => Some(Content::Text(Cow::Borrowed(text))),
+        ("assistant", _) => {
+            budget.take(texts.iter().map(|text| text.len()).sum())?;
+            Some(Content::Text(Cow::Owned(texts.concat())))
+        }
         _ => Some(Content::Parts(
             texts
                 .iter()
@@ -304,15 +312,52 @@ fn wire_messages<'a>(
     Ok(())
 }
 
-/// A writer that refuses to grow past [`MAX_REQUEST_BYTES`].
-#[derive(Default)]
+/// What the strings a body is built from may still allocate, so preparing a
+/// request cannot take much more memory than the body itself may.
+struct Budget {
+    left: usize,
+}
+
+impl Budget {
+    fn take(&mut self, bytes: usize) -> Result<(), RequestError> {
+        self.left = self
+            .left
+            .checked_sub(bytes)
+            .ok_or(RequestError::Refused(RefusedReason::RequestTooLarge))?;
+        Ok(())
+    }
+
+    /// A call's arguments as the JSON string the protocol carries, written
+    /// within what is left.
+    fn arguments(&mut self, args: &JsonObject) -> Result<String, RequestError> {
+        let mut writer = Bounded::new(self.left);
+        // Only the bound can fail a map with string keys.
+        serde_json::to_writer(&mut writer, args)
+            .map_err(|_| RequestError::Refused(RefusedReason::RequestTooLarge))?;
+        self.take(writer.bytes.len())?;
+        String::from_utf8(writer.bytes)
+            .map_err(|_| RequestError::Refused(RefusedReason::RequestTooLarge))
+    }
+}
+
+/// A writer that refuses to grow past its limit.
 struct Bounded {
     bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Bounded {
+    const fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+        }
+    }
 }
 
 impl io::Write for Bounded {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.bytes.len() + buf.len() > MAX_REQUEST_BYTES {
+        if self.bytes.len() + buf.len() > self.limit {
             return Err(io::Error::other("the request passes its bound"));
         }
         self.bytes.extend_from_slice(buf);

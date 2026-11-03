@@ -423,8 +423,9 @@ fn a_whole_stream_through_the_framer_and_the_assembler_settles() {
     let bytes = stream.as_bytes();
     let split = stream.find('ö').unwrap() + 1;
     let mut framer = Framer::new();
-    let mut read = framer.push(&bytes[..split]).unwrap();
-    read.extend(framer.push(&bytes[split..]).unwrap());
+    let mut read = Vec::new();
+    framer.push(&bytes[..split], &mut read).unwrap();
+    framer.push(&bytes[split..], &mut read).unwrap();
     let Outcome::Done { completion, .. } = assembled(read) else {
         panic!("the stream failed");
     };
@@ -436,4 +437,23 @@ fn a_whole_stream_through_the_framer_and_the_assembler_settles() {
     );
     assert!(completion.usage.reported);
     assert_eq!((completion.usage.input, completion.usage.output), (4, 2));
+}
+
+#[test]
+fn each_usage_count_is_replaced_only_by_a_later_report_of_it() {
+    let events = decode(vec![
+        finish("stop"),
+        usage(&json!({"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 30}})),
+        usage(&json!({"completion_tokens": 5})),
+        usage(&json!({"completion_tokens": 7, "total_tokens": 107})),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(
+        events[events.len() - 2],
+        StreamEvent::Usage {
+            usage: reported(70, 7, 30),
+            is_final: true
+        }
+    );
 }

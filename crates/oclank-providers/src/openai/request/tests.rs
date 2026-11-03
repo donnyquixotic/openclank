@@ -237,3 +237,58 @@ fn an_image_is_not_sent_yet() {
         Err(RequestError::Unsupported(_))
     ));
 }
+
+#[test]
+fn parts_too_large_for_any_body_are_refused_before_they_are_built() {
+    let too_large = Err(RequestError::Refused(RefusedReason::RequestTooLarge));
+    let half = "x".repeat(MAX_REQUEST_BYTES / 2 + 1);
+    let call = |id: &str| ContentBlock::ToolUse {
+        id: id.to_owned(),
+        name: "write".to_owned(),
+        disposition: Disposition::Executable,
+        args: serde_json::from_value(json!({ "text": half })).unwrap(),
+        display: None,
+    };
+    let two_calls = request(vec![message(
+        MessageRole::Assistant,
+        vec![call("a"), call("b")],
+    )]);
+    assert_eq!(
+        body(&two_calls, Dialect::default(), 1000, &Redactor::new()),
+        too_large
+    );
+    let two_texts = request(vec![message(
+        MessageRole::Assistant,
+        vec![text(&half), text(&half)],
+    )]);
+    assert_eq!(
+        body(&two_texts, Dialect::default(), 1000, &Redactor::new()),
+        too_large
+    );
+    let mut long_system = request(Vec::new());
+    long_system.system[0].text = "x".repeat(MAX_REQUEST_BYTES + 1);
+    assert_eq!(
+        body(&long_system, Dialect::default(), 1000, &Redactor::new()),
+        too_large
+    );
+}
+
+#[test]
+fn the_budget_refuses_what_it_cannot_hold_before_it_is_built() {
+    let mut budget = Budget { left: 10 };
+    budget.take(4).unwrap();
+    assert_eq!(budget.left, 6);
+    assert_eq!(
+        budget.take(7),
+        Err(RequestError::Refused(RefusedReason::RequestTooLarge))
+    );
+    let args: JsonObject = serde_json::from_value(json!({"k": "v"})).unwrap();
+    let mut budget = Budget { left: 9 };
+    assert_eq!(budget.arguments(&args).unwrap(), r#"{"k":"v"}"#);
+    assert_eq!(budget.left, 0);
+    let mut budget = Budget { left: 8 };
+    assert_eq!(
+        budget.arguments(&args),
+        Err(RequestError::Refused(RefusedReason::RequestTooLarge))
+    );
+}
