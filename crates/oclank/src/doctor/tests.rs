@@ -309,6 +309,26 @@ fn a_line_redaction_cannot_clear_is_withheld_whole() {
 }
 
 #[test]
+fn a_refused_spelling_ending_in_a_line_feed_is_not_recreated_by_one() {
+    let text = format!(
+        "{ENDPOINTS}\n[endpoints.short]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1\"\nkey = {{ env = \"SHORT_KEY\" }}\n"
+    );
+    let dir = config_dir(Some(&text));
+    let variable = |name: &str| (name == "SHORT_KEY").then(|| OsString::from("8 bytes\n"));
+    let report = checks(
+        Some(&dir),
+        None,
+        Ok(None),
+        &FakeKeychain::default(),
+        &variable,
+    );
+    let short = line(&report.checks, "endpoint short");
+    assert!(short.detail.ends_with("shorter than 8 bytes"), "{short:?}");
+    let shown = printed(&report);
+    assert!(!shown.contains("8 bytes\n"), "{shown}");
+}
+
+#[test]
 fn a_key_read_is_withheld_from_every_printed_line() {
     // The key matches no pattern; only having read it can withhold it, on
     // its own endpoint's line and on any other.

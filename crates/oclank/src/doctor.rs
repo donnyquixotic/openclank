@@ -97,7 +97,7 @@ fn print(out: &mut impl Write, report: &Report) -> io::Result<()> {
         return writeln!(out, "{WITHHELD_MESSAGE}");
     }
     for check in &report.checks {
-        writeln!(out, "{}", report.redactor.screen(&check.to_string()))?;
+        out.write_all(report.redactor.screen_line(&check.to_string()).as_bytes())?;
     }
     Ok(())
 }

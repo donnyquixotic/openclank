@@ -520,3 +520,27 @@ fn every_marker_is_listed() {
     assert!(MARKERS.contains(&WITHHELD));
     assert!(WITHHELD_MESSAGE.len() < MIN_KNOWN_VALUE_BYTES);
 }
+
+#[test]
+fn a_line_is_screened_with_its_line_ending() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_spelling("8 bytes\n").unwrap();
+    assert_eq!(
+        redactor.screen_line("it is shorter than 8 bytes"),
+        "it is shorter than [REDACTED:credential]\n"
+    );
+    assert_eq!(redactor.screen_line("plain"), "plain\n");
+    // A line feed put back after a redaction cannot complete a value.
+    let mut tail = Redactor::new();
+    tail.add_known_spelling("hunter2-hunter2").unwrap();
+    tail.add_known_spelling("credential]\n").unwrap();
+    assert_eq!(tail.screen_line("x hunter2-hunter2"), "[!]\n");
+    redactor.add_known_spelling("credential").unwrap();
+    assert_eq!(redactor.screen_line("a credential"), "[!]\n");
+    // The redaction took the line feed, and putting it back would spell a
+    // held value.
+    let mut taken = Redactor::new();
+    taken.add_known_spelling("8 bytes\n").unwrap();
+    taken.add_known_spelling("[REDACTED:credential]\n").unwrap();
+    assert_eq!(taken.screen_line("x 8 bytes"), "[!]\n");
+}

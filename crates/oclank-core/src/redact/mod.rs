@@ -143,15 +143,34 @@ impl Redactor {
     #[must_use]
     pub fn screen<'a>(&self, message: &'a str) -> Cow<'a, str> {
         let redacted = self.redact(message);
-        let remains = self
-            .known
-            .iter()
-            .any(|value| memmem::find(redacted.as_bytes(), value).is_some());
-        if remains {
+        if self.holds_known(&redacted) {
             Cow::Borrowed(WITHHELD_MESSAGE)
         } else {
             redacted
         }
+    }
+
+    /// One line as it may be written, its line ending part of what is
+    /// screened, since a held spelling can end with one: the screened line
+    /// ending in a line feed, or [`WITHHELD_MESSAGE`] and a line feed.
+    #[must_use]
+    pub fn screen_line(&self, line: &str) -> String {
+        let mut screened = self.screen(&format!("{line}\n")).into_owned();
+        // Redaction can take the line feed with a value that ended in one;
+        // the one put back is checked like the rest.
+        if !screened.ends_with('\n') {
+            screened.push('\n');
+            if self.holds_known(&screened) {
+                screened = WITHHELD_MESSAGE.to_owned() + "\n";
+            }
+        }
+        screened
+    }
+
+    fn holds_known(&self, text: &str) -> bool {
+        self.known
+            .iter()
+            .any(|value| memmem::find(text.as_bytes(), value).is_some())
     }
 
     /// Replaces every credential in `text`, borrowing when there is none.

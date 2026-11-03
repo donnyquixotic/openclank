@@ -641,3 +641,30 @@ fn exec_starts_no_session_in_a_directory_shaped_like_a_credential() {
     );
     assert!(!data.join("sessions").exists());
 }
+
+#[test]
+fn exec_does_not_recreate_a_refused_spelling_with_its_line_ending() {
+    let text = "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"https://fixture.example/v1\"\nkey = { env = \"OCLANK_TEST_KEY\" }\n";
+    let data = data_dir("exec-line-feed");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", &config)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .env("OCLANK_TEST_KEY", "8 bytes\n")
+        .env_remove("OCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("cannot be used: it is shorter than"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("8 bytes\n"), "{stderr:?}");
+    assert!(stderr.ends_with('\n'), "{stderr:?}");
+}

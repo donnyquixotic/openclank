@@ -107,10 +107,10 @@ pub(crate) fn main(args: &Args) -> ExitCode {
             // that could quote it; and printing is best effort, since stderr
             // may be closed and the code says it anyway.
             let line = match error {
-                ExecError::Connect(ConnectError::Redact(_)) => WITHHELD_MESSAGE.to_owned(),
-                error => redactor.screen(&format!("oclank: {error}")).into_owned(),
+                ExecError::Connect(ConnectError::Redact(_)) => format!("{WITHHELD_MESSAGE}\n"),
+                error => redactor.screen_line(&format!("oclank: {error}")),
             };
-            let _ = writeln!(io::stderr().lock(), "{line}");
+            let _ = io::stderr().lock().write_all(line.as_bytes());
             ExitCode::from(ERROR)
         }
     }
@@ -123,7 +123,11 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     }
     let connection = connection(args.model.as_deref(), redactor)?;
     let output = Output::default();
-    let session = start(connection, printer(args.json, args.stream, output.clone()))?;
+    let lines = Arc::clone(&connection.redactor);
+    let session = start(
+        connection,
+        printer(args.json, args.stream, output.clone(), lines),
+    )?;
     // The interrupt listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C from being seen.
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -356,16 +360,17 @@ impl Output {
 }
 
 /// Prints what the session emits: every record, and the transient events
-/// with `stream`, as JSON lines; otherwise the answers as text and the
-/// errors on standard error.
-fn printer(json: bool, stream: bool, output: Output) -> EventSink {
+/// with `stream`, as JSON lines, exactly as the session file holds them;
+/// otherwise the answers as text and the errors on standard error, each
+/// error line screened whole by `redactor`, the session's.
+fn printer(json: bool, stream: bool, output: Output, redactor: Arc<Redactor>) -> EventSink {
     Box::new(move |event: Event| {
         // The screen is a view of the session file: a failed print stops no
         // record, and `exec` reports it once the session ends.
         let printed = if json {
             print_json(&event, stream)
         } else {
-            print_text(&event)
+            print_text(&event, &redactor)
         };
         if let Err(error) = printed {
             output.fail(error);
@@ -381,7 +386,11 @@ fn print_json(event: &Event, stream: bool) -> io::Result<()> {
     writeln!(io::stdout().lock(), "{line}")
 }
 
-fn print_text(event: &Event) -> io::Result<()> {
+fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
+    let error_line = |message: &str| {
+        let line = redactor.screen_line(&format!("oclank: {message}"));
+        io::stderr().lock().write_all(line.as_bytes())
+    };
     match &event.kind {
         EventKind::TextDelta { text, .. } => {
             let mut out = io::stdout().lock();
@@ -390,9 +399,9 @@ fn print_text(event: &Event) -> io::Result<()> {
         }
         EventKind::Record(appended) => match &appended.record.body {
             RecordBody::TurnFinished(_) => writeln!(io::stdout().lock()),
-            RecordBody::Error(error) => writeln!(io::stderr().lock(), "oclank: {}", error.message),
+            RecordBody::Error(error) => error_line(&error.message),
             RecordBody::RequestOutcome(outcome) => match &outcome.error {
-                Some(error) => writeln!(io::stderr().lock(), "oclank: {}", error.message),
+                Some(error) => error_line(&error.message),
                 None => Ok(()),
             },
             _ => Ok(()),
