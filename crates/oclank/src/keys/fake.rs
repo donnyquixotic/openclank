@@ -12,8 +12,8 @@ pub(crate) struct FakeKeychain {
     broken: bool,
     /// Writes are accepted and not kept.
     discards: bool,
-    /// What a read gives once a write was discarded.
-    gives_back: Option<String>,
+    /// What the next write stores in place of the key it was given.
+    tamper: RefCell<Option<String>>,
 }
 
 impl FakeKeychain {
@@ -34,13 +34,14 @@ impl FakeKeychain {
         }
     }
 
-    /// A keychain that accepts a key and then gives `other` for it.
-    pub(crate) fn stale(other: &str) -> Self {
-        Self {
-            discards: true,
-            gives_back: Some(other.to_owned()),
-            ..Self::default()
-        }
+    /// A keychain holding `previous` for `account`, whose next write keeps
+    /// `other` in place of the key it is given, and whose later writes are
+    /// kept as given.
+    pub(crate) fn tampering(account: &str, previous: Option<&str>, other: &str) -> Self {
+        let keychain =
+            previous.map_or_else(Self::default, |previous| Self::with(account, previous));
+        keychain.tamper.replace(Some(other.to_owned()));
+        keychain
     }
 
     /// The key filed under `account`.
@@ -63,7 +64,7 @@ impl Keychain for FakeKeychain {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
         }
         if self.discards {
-            return Ok(self.gives_back.clone());
+            return Ok(None);
         }
         Ok(self.keys.borrow().get(account).cloned())
     }
@@ -73,9 +74,8 @@ impl Keychain for FakeKeychain {
             return Err(KeychainError::Unavailable("no session bus".to_owned()));
         }
         if !self.discards {
-            self.keys
-                .borrow_mut()
-                .insert(account.to_owned(), key.to_owned());
+            let kept = self.tamper.take().unwrap_or_else(|| key.to_owned());
+            self.keys.borrow_mut().insert(account.to_owned(), kept);
         }
         Ok(())
     }

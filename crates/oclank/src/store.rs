@@ -121,7 +121,9 @@ impl Effects for FileSystem {
 
 /// Replaces the file at `path` with `bytes`, whole: they are written to a
 /// file beside it that this process alone owns, made by `create`, which
-/// must fail if the file exists, then synced and renamed over `path`.
+/// must fail if the file exists, then synced and renamed over `path`. An
+/// error can come after the rename, from the directory's sync, so a caller
+/// that must leave the old file on failure puts it back itself.
 pub(crate) fn replace_whole(
     path: &Path,
     bytes: &[u8],
@@ -164,15 +166,24 @@ fn staged(path: &Path, create: impl Fn(&Path) -> io::Result<File>) -> io::Result
     Err(io::Error::other("no name beside the file is free"))
 }
 
-#[cfg(unix)]
+/// Makes `dir`'s entries durable.
 pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if faults::sync_fails() {
+        return Err(io::Error::other("an injected directory sync failure"));
+    }
+    sync_dir_entries(dir)
+}
+
+#[cfg(unix)]
+fn sync_dir_entries(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
 /// A directory opens on Windows only with backup semantics, and its entries
 /// are flushed like a file's contents.
 #[cfg(windows)]
-pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+fn sync_dir_entries(dir: &Path) -> io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     // `FILE_FLAG_BACKUP_SEMANTICS` from the Windows API.
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -213,6 +224,37 @@ const fn civil_from_days(days: u64) -> (u64, u64, u64) {
     };
     let year = year_of_era + era * 400 + (month <= 2) as u64;
     (year, month, day)
+}
+
+/// A fault point for tests: the directory syncs that are to fail.
+#[cfg(test)]
+pub(crate) mod faults {
+    use std::cell::Cell;
+
+    thread_local! {
+        static SYNCS_BEFORE_FAILURE: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    /// Lets `succeed` more directory syncs pass on this thread, then fails
+    /// the next one, once.
+    pub(crate) fn fail_sync_after(succeed: u32) {
+        SYNCS_BEFORE_FAILURE.set(Some(succeed));
+    }
+
+    /// Whether this sync is the one to fail.
+    pub(super) fn sync_fails() -> bool {
+        match SYNCS_BEFORE_FAILURE.get() {
+            Some(0) => {
+                SYNCS_BEFORE_FAILURE.set(None);
+                true
+            }
+            Some(left) => {
+                SYNCS_BEFORE_FAILURE.set(Some(left - 1));
+                false
+            }
+            None => false,
+        }
+    }
 }
 
 #[cfg(test)]

@@ -87,6 +87,12 @@ pub(crate) enum ConfigError {
     Edit { path: PathBuf, reason: &'static str },
     #[error("writing {}: {source}", path.display())]
     Write { path: PathBuf, source: io::Error },
+    #[error("writing {}: {source}; and what it held could not be put back: {restore}", path.display())]
+    Unrestored {
+        path: PathBuf,
+        source: io::Error,
+        restore: io::Error,
+    },
     #[error("another oclank is changing the configuration ({} is held); try again when it is done", path.display())]
     Busy { path: PathBuf },
 }

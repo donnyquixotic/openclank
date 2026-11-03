@@ -61,12 +61,32 @@ impl NewEntry {
 /// As [`edited`], and when the file cannot be written.
 pub(crate) fn write(dir: &Path, change: &Change<'_>) -> Result<PathBuf, ConfigError> {
     let path = dir.join(FILE);
-    let edited = edited(dir, change)?;
-    replace(dir, &path, &edited).map_err(|source| ConfigError::Write {
-        path: path.clone(),
-        source,
-    })?;
+    let before = read(&path)?;
+    let edited = edit(&path, before.as_deref().unwrap_or_default(), change)?;
+    if let Err(source) = replace(dir, &path, &edited) {
+        // The write may have replaced the file before it failed, so what
+        // was there goes back, or the new file goes.
+        let restored = match &before {
+            Some(text) => replace(dir, &path, text),
+            None => remove(&path),
+        };
+        return Err(match restored {
+            Ok(()) => ConfigError::Write { path, source },
+            Err(restore) => ConfigError::Unrestored {
+                path,
+                source,
+                restore,
+            },
+        });
+    }
     Ok(path)
+}
+
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
 }
 
 /// The text the configuration in `dir` would hold with `change` made.
@@ -79,8 +99,15 @@ pub(crate) fn write(dir: &Path, change: &Change<'_>) -> Result<PathBuf, ConfigEr
 pub(crate) fn edited(dir: &Path, change: &Change<'_>) -> Result<String, ConfigError> {
     let path = dir.join(FILE);
     let text = read(&path)?.unwrap_or_default();
+    edit(&path, &text, change)
+}
+
+/// `text`, the file at `path`, with `change` made, checked as it would be
+/// read.
+fn edit(path: &Path, text: &str, change: &Change<'_>) -> Result<String, ConfigError> {
+    let path = path.to_owned();
     let mut document: DocumentMut = text.parse().map_err(|error: toml_edit::TomlError| {
-        parse_error(&path, &text, error.message(), error.span())
+        parse_error(&path, text, error.message(), error.span())
     })?;
     apply(&mut document, change).map_err(|reason| ConfigError::Edit {
         path: path.clone(),

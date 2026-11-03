@@ -479,19 +479,21 @@ fn a_save_to_the_file_can_be_taken_back() {
 }
 
 #[test]
-fn a_keychain_that_gives_back_something_else_is_put_back_and_the_value_withheld() {
-    let dir = scratch();
-    let keychain = FakeKeychain::stale("other-key-0123456789");
-    let store = store_with(&keychain, &dir);
-    let mut redactor = Redactor::new();
-    let key = Key::new(KEY.to_owned()).unwrap();
-    let saved = store.save(&endpoint("gw"), &key, &mut redactor).unwrap();
-    assert_eq!(saved.source, KeySource::File);
-    assert!(matches!(saved.keychain_error, Some(KeychainError::Lost)));
-    assert_eq!(
-        redactor.redact("other-key-0123456789"),
-        "[REDACTED:credential]"
-    );
+fn a_keychain_that_keeps_something_else_is_put_back_and_the_value_withheld() {
+    let old = "old-key-0123456789";
+    let other = "other-key-0123456789";
+    for previous in [Some(old), None] {
+        let dir = scratch();
+        let keychain = FakeKeychain::tampering("gw", previous, other);
+        let store = store_with(&keychain, &dir);
+        let mut redactor = Redactor::new();
+        let key = Key::new(KEY.to_owned()).unwrap();
+        let saved = store.save(&endpoint("gw"), &key, &mut redactor).unwrap();
+        assert_eq!(saved.source, KeySource::File);
+        assert!(matches!(saved.keychain_error, Some(KeychainError::Lost)));
+        assert_eq!(keychain.held("gw").as_deref(), previous);
+        assert_eq!(redactor.redact(other), "[REDACTED:credential]");
+    }
 }
 
 #[test]
@@ -528,4 +530,28 @@ fn a_keys_directory_others_can_enter_is_refused() {
         }
     ));
     assert!(!dir.join(KEYS_DIR).join("gw").exists());
+}
+
+#[test]
+fn a_key_file_whose_save_fails_after_its_rename_keeps_what_it_held() {
+    let old = "old-key-0123456789";
+    for previous in [Some(old), None] {
+        let dir = scratch();
+        let file = dir.join(KEYS_DIR).join("gw");
+        if let Some(old) = previous {
+            key_file(&dir, "gw", format!("{old}\n").as_bytes());
+        }
+        let keychain = FakeKeychain::unreachable();
+        let store = store_with(&keychain, &dir);
+        let key = Key::new(KEY.to_owned()).unwrap();
+        crate::store::faults::fail_sync_after(0);
+        let error = store
+            .save(&endpoint("gw"), &key, &mut Redactor::new())
+            .unwrap_err();
+        assert!(matches!(error, KeyError::File { .. }), "{error:?}");
+        match previous {
+            Some(old) => assert_eq!(fs::read_to_string(&file).unwrap(), format!("{old}\n")),
+            None => assert!(!file.exists()),
+        }
+    }
 }

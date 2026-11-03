@@ -202,6 +202,17 @@ pub(crate) enum KeyError {
     },
     #[error("a value read could not be withheld: {0}")]
     Redact(#[from] RedactError),
+    #[error(
+        "endpoint `{}`: {}: {source}; and what it held could not be put back: {restore}",
+        endpoint.0,
+        path.display()
+    )]
+    Unrestored {
+        endpoint: EndpointId,
+        path: PathBuf,
+        source: file::FileError,
+        restore: file::FileError,
+    },
 }
 
 /// Where a saved key went, and how to take it back.
@@ -338,7 +349,23 @@ impl<'a> KeyStore<'a> {
         {
             hold(text, redactor)?;
         }
-        file::write(&path, format!("{}\n", key.0).as_bytes()).map_err(failed)?;
+        if let Err(source) = file::write(&path, format!("{}\n", key.0).as_bytes()) {
+            // The write may have replaced the file before it failed, so what
+            // the file held goes back.
+            let restored = match &previous {
+                Some(bytes) => file::write(&path, bytes),
+                None => file::remove(&path),
+            };
+            return Err(match restored {
+                Ok(()) => failed(source),
+                Err(restore) => KeyError::Unrestored {
+                    endpoint: endpoint.clone(),
+                    path,
+                    source,
+                    restore,
+                },
+            });
+        }
         Ok(Saved {
             source: KeySource::File,
             keychain_error: Some(keychain_error),

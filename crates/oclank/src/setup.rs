@@ -94,10 +94,12 @@ impl Context<'_> {
         self.console.ask(&screened)?.ok_or(SetupError::Ended)
     }
 
-    /// As [`Context::ask`], for an answer that may be a key.
+    /// As [`Context::ask`], for an answer that may be a key; the prompt is
+    /// screened with the line ending written after the answer, since that
+    /// is the line the terminal shows.
     fn ask_secret(&mut self, prompt: &str) -> Result<String, SetupError> {
-        let screened = self.redactor.screen(prompt).into_owned();
-        self.console.ask_secret(&screened)?.ok_or(SetupError::Ended)
+        let line = self.redactor.screen_line(prompt);
+        self.console.ask_secret(&line)?.ok_or(SetupError::Ended)
     }
 }
 

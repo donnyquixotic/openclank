@@ -54,8 +54,9 @@ impl Console for Script {
         Ok(self.answers.pop_front())
     }
 
-    fn ask_secret(&mut self, prompt: &str) -> io::Result<Option<String>> {
-        self.secret.push(prompt.to_owned());
+    fn ask_secret(&mut self, line: &str) -> io::Result<Option<String>> {
+        assert!(line.ends_with('\n'), "{line:?}");
+        self.secret.push(line.to_owned());
         Ok(self.answers.pop_front())
     }
 }
@@ -113,7 +114,11 @@ fn run_hooked(
 ) -> Run {
     let catalog = Catalog::seed().unwrap();
     let mut script = Script::new(answers);
-    let variable = |name: &str| (name == "MY_KEY").then(|| OsString::from(KEY));
+    let variable = |name: &str| match name {
+        "MY_KEY" => Some(OsString::from(KEY)),
+        "BAD" => Some(OsString::from(" none: \n")),
+        _ => None,
+    };
     let tried = RefCell::new(Vec::new());
     let probe_fn = |model: &ModelRef, connection: &Connection| {
         let withheld = connection.redactor.redact(KEY) != KEY;
@@ -175,7 +180,6 @@ fn a_pasted_key_goes_to_the_keychain_and_the_recommended_model_is_the_default() 
             .iter()
             .any(|line| line == "The key is in the keychain.")
     );
-    // The key was asked for without showing it, and withheld from then on.
     assert_eq!(run.script.secret.len(), 1);
     assert!(run.withholds(KEY));
 }
@@ -497,7 +501,7 @@ fn another_setup_holding_the_lock_stops_this_one_before_it_saves() {
 #[test]
 fn what_the_keychain_gave_back_instead_is_withheld_from_the_report() {
     let other = "keychain";
-    let keychain = FakeKeychain::stale(other);
+    let keychain = FakeKeychain::tampering("openrouter", None, other);
     let run = run_with(&["1", KEY, ""], &keychain);
     run.result.as_ref().unwrap();
     assert!(run.withholds(other));
@@ -527,5 +531,69 @@ fn saving_leaves_no_staged_file_and_another_writers_untouched() {
             })
             .count();
         assert_eq!(staged, 0, "{}", place.display());
+    }
+}
+
+#[test]
+fn a_secret_prompt_is_screened_with_its_line_ending() {
+    // Eight bytes as read; both trimmed spellings are too short to hold.
+    let run = run_with(&["3", "", "$BAD", "", "small"], &FakeKeychain::default());
+    run.result.as_ref().unwrap();
+    assert!(run.withholds(" none: \n"));
+    let retry = &run.script.secret[1];
+    assert!(!retry.contains(" none: \n"), "{retry:?}");
+    assert!(retry.ends_with('\n'), "{retry:?}");
+}
+
+#[test]
+fn a_key_file_save_that_fails_after_its_rename_saves_nothing() {
+    let dir = scratch();
+    let keys = dir.join("keys");
+    fs::create_dir_all(&keys).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&keys, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    crate::store::faults::fail_sync_after(0);
+    let run = run_in(dir, &["1", KEY, ""], &FakeKeychain::unreachable(), &Ok(()));
+    assert!(
+        matches!(run.result, Err(SetupError::Key(KeyError::File { .. }))),
+        "{:?}",
+        run.result
+    );
+    assert!(!keys.join("openrouter").exists());
+    assert!(!run.dir.join(config::FILE).exists());
+}
+
+#[test]
+fn a_configuration_write_that_fails_after_its_rename_leaves_both_as_they_were() {
+    let before = "# Mine.\n";
+    let old = "old-key-0123456789";
+    // The keychain takes the key without a sync; the configuration's is the
+    // first. With the key in a file, its sync comes first.
+    for (keychain, syncs_before) in [
+        (FakeKeychain::with("openrouter", old), 0),
+        (FakeKeychain::unreachable(), 1),
+    ] {
+        let dir = scratch();
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(config::FILE), before).unwrap();
+        crate::store::faults::fail_sync_after(syncs_before);
+        let run = run_in(dir, &["1", KEY, ""], &keychain, &Ok(()));
+        assert!(
+            matches!(
+                run.result,
+                Err(SetupError::Config(ConfigError::Write { .. }))
+            ),
+            "{:?}",
+            run.result
+        );
+        assert_eq!(run.file(), before);
+        if syncs_before == 0 {
+            assert_eq!(keychain.held("openrouter").as_deref(), Some(old));
+        } else {
+            assert!(!run.dir.join("keys").join("openrouter").exists());
+        }
     }
 }
