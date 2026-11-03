@@ -14,7 +14,8 @@ use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened};
 use oclank_providers::Echo;
 use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
-use oclank_providers::openai::{EndpointError, OpenAiCompatible};
+use oclank_providers::http::EndpointError;
+use oclank_providers::openai::OpenAiCompatible;
 
 use crate::config::{Config, EndpointConfig};
 use crate::keys::{Key, KeyError, KeyStore};

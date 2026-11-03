@@ -18,7 +18,7 @@ use oclank_core::provider::EndpointId;
 use oclank_core::redact::{
     MARKERS, MAX_KNOWN_VALUE_BYTES, MIN_KNOWN_VALUE_BYTES, RedactError, Redactor,
 };
-use oclank_providers::openai::Credential;
+use oclank_providers::http::Credential;
 
 use crate::config::KeySource;
 

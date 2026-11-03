@@ -9,7 +9,7 @@ mod provider;
 mod request;
 
 pub use decode::Decoder;
-pub use provider::{Credential, Endpoint, EndpointError, OpenAiCompatible};
+pub use provider::{Endpoint, OpenAiCompatible};
 pub use request::{MAX_REQUEST_BYTES, RequestError, body};
 use serde::Deserialize;
 
