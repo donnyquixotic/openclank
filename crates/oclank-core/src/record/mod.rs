@@ -11,6 +11,7 @@ mod durable;
 mod effects;
 mod fields;
 mod layout;
+mod offering;
 mod reader;
 mod repair;
 mod replay;
@@ -33,6 +34,9 @@ mod writer;
 pub use compaction::*;
 pub use effects::*;
 pub use layout::Layout;
+pub use offering::{
+    MAX_OFFERED_TOOL_NAME_BYTES, MAX_OFFERED_TOOLS_BYTES, OfferedTools, OfferedToolsError,
+};
 pub use reader::{OpenError, Opened, open};
 pub use replay::{
     Attempt, CompactionOperation, Ledger, LedgerOverflow, Operations, Payloads, Replay,

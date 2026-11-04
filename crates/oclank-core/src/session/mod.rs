@@ -329,6 +329,7 @@ impl Session {
     /// by the request the turn's first step will send.
     fn start_turn(&mut self, turn: u32, inputs: Vec<Seq>) -> Result<(), SessionError> {
         let mut started = TurnStarted {
+            tools: Some(crate::record::OfferedTools::default()),
             turn,
             inputs,
             policy: self.policy,

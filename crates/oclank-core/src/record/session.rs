@@ -3,10 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-use super::Record;
 use super::types::{
     ContentHash, Cost, Money, Op, PathRef, PayloadRef, Rule, Seq, SessionId, SessionSeq, Usage,
 };
+use super::{OfferedTools, Record};
 
 /// The first line of every segment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +272,13 @@ pub struct TurnStarted {
     pub turn: u32,
     /// The inputs this turn consumes, in order.
     pub inputs: Vec<Seq>,
+    /// Exact historical offering; absence means unknown, not empty.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::offering::present"
+    )]
+    pub tools: Option<OfferedTools>,
     /// The `policy` record in force.
     pub policy: Seq,
     /// The `bindings` record in force.

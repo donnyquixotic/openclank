@@ -34,6 +34,7 @@ fn lists_too_long_for_one_record_are_cut_and_counted_and_resume_still_succeeds()
         .map(|_| input_with_missing_attachments(&mut builder, 1000))
         .collect();
     builder.append(RecordBody::TurnStarted(TurnStarted {
+        tools: None,
         turn: 1,
         inputs,
         policy: Seq(2),

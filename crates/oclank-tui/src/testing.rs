@@ -69,6 +69,7 @@ pub(crate) fn delta(attempt: u32, text: &str) -> Event {
 /// The first turn starting.
 pub(crate) fn turn_started() -> Event {
     record(RecordBody::TurnStarted(TurnStarted {
+        tools: None,
         turn: 1,
         inputs: Vec::new(),
         policy: Seq(1),

@@ -15,6 +15,7 @@ use crate::redact::{
     Redactor, StreamRedactor, WITHHELD, bounded, carries_credential, hides_credential, screened_cut,
 };
 use calls::Calls;
+pub(crate) use calls::MAX_IDENTITY_BYTES;
 pub use calls::{MAX_ARGS_BYTES, MAX_CALLS};
 
 /// The most text and reasoning one completion may hold, in bytes as they

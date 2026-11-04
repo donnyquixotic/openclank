@@ -130,6 +130,7 @@ fn session_bodies() -> Vec<RecordBody> {
             source: ConfigSource::Initial,
         }),
         RecordBody::TurnStarted(TurnStarted {
+            tools: None,
             turn: 1,
             inputs: vec![Seq(2)],
             policy: Seq(3),
