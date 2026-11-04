@@ -61,7 +61,15 @@ fn full_report(text: Option<&str>, model_variable: Option<&str>) -> Report {
 }
 
 fn report(text: Option<&str>, model_variable: Option<&str>) -> Vec<Check> {
-    full_report(text, model_variable).checks
+    checks_of(full_report(text, model_variable))
+}
+
+/// The checks `report` made, none when it is unscreenable.
+fn checks_of(report: Report) -> Vec<Check> {
+    match report {
+        Report::Checks { checks, .. } => checks,
+        Report::Unscreenable => Vec::new(),
+    }
 }
 
 fn printed(report: &Report) -> String {
@@ -137,14 +145,13 @@ fn missing_or_broken_configuration_fails() {
     assert_eq!(line(&broken, "configuration").status, Status::Fail);
     let unchosen = report(Some(ENDPOINTS), None);
     assert_eq!(line(&unchosen, "model").status, Status::Fail);
-    let nowhere = checks(
+    let nowhere = checks_of(checks(
         None,
         None,
         Ok(None),
         &FakeKeychain::default(),
         &no_variables,
-    )
-    .checks;
+    ));
     assert_eq!(line(&nowhere, "configuration").status, Status::Fail);
     assert_eq!(line(&nowhere, "data").status, Status::Fail);
 }
@@ -172,14 +179,13 @@ base_url = "https://api.anthropic.com"
 #[test]
 fn a_variable_that_is_not_text_fails_the_configuration() {
     let dir = config_dir(Some(ENDPOINTS));
-    let checks = checks(
+    let checks = checks_of(checks(
         Some(&dir),
         None,
         Err(ConfigError::ModelVariableNotText),
         &FakeKeychain::default(),
         &no_variables,
-    )
-    .checks;
+    ));
     let configuration = line(&checks, "configuration");
     assert_eq!(configuration.status, Status::Fail);
     assert_eq!(configuration.detail, "OCLANK_MODEL is not text");
@@ -226,7 +232,7 @@ fn printed_lines_are_screened() {
     );
     for report in [full_report(Some(&text), None), malformed_variable] {
         let all: Vec<_> = report
-            .checks
+            .checks()
             .iter()
             .map(|check| check.detail.as_str())
             .collect();
@@ -251,7 +257,7 @@ fn a_key_is_read_before_a_check_that_could_quote_it() {
         &FakeKeychain::default(),
         &variable,
     );
-    let scheme = line(&report.checks, "endpoint scheme");
+    let scheme = line(report.checks(), "endpoint scheme");
     assert_eq!(scheme.status, Status::Fail);
     assert!(scheme.detail.contains(KEY), "{scheme:?}");
     let shown = printed(&report);
@@ -273,10 +279,10 @@ fn a_value_refused_as_a_key_is_withheld_too() {
         &variable,
     );
     assert_eq!(
-        line(&report.checks, "endpoint refused").status,
+        line(report.checks(), "endpoint refused").status,
         Status::Fail
     );
-    let mirror = line(&report.checks, "endpoint mirror");
+    let mirror = line(report.checks(), "endpoint mirror");
     assert!(mirror.detail.contains(KEY), "{mirror:?}");
     let shown = printed(&report);
     assert!(!shown.contains(KEY), "{shown}");
@@ -298,7 +304,7 @@ fn a_line_redaction_cannot_clear_is_withheld_whole() {
         &FakeKeychain::default(),
         &variable,
     );
-    let model = line(&report.checks, "model");
+    let model = line(report.checks(), "model");
     assert!(model.detail.contains(marker), "{model:?}");
     let shown = printed(&report);
     assert!(
@@ -322,7 +328,7 @@ fn a_refused_spelling_ending_in_a_line_feed_is_not_recreated_by_one() {
         &FakeKeychain::default(),
         &variable,
     );
-    let short = line(&report.checks, "endpoint short");
+    let short = line(report.checks(), "endpoint short");
     assert!(short.detail.ends_with("shorter than 8 bytes"), "{short:?}");
     let shown = printed(&report);
     assert!(!shown.contains("8 bytes\n"), "{shown}");
@@ -336,7 +342,7 @@ fn a_key_read_is_withheld_from_every_printed_line() {
         "{ENDPOINTS}\n[endpoints.mirror]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/{KEY}/v1\"\n"
     );
     let report = full_report(Some(&text), None);
-    let mirror = line(&report.checks, "endpoint mirror");
+    let mirror = line(report.checks(), "endpoint mirror");
     assert!(mirror.detail.contains(KEY), "{mirror:?}");
     let shown = printed(&report);
     assert!(!shown.contains(KEY), "{shown}");
@@ -366,7 +372,7 @@ base_url = "https://work.example/v1"
 key = "file"
 "#;
     let dir = config_dir(Some(text));
-    checks(Some(&dir), None, Ok(None), keychain, variable).checks
+    checks_of(checks(Some(&dir), None, Ok(None), keychain, variable))
 }
 
 #[test]

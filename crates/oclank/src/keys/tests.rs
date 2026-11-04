@@ -415,7 +415,7 @@ fn the_bound_leaves_encodings_and_unread_values_alone() {
     assert_eq!(Redactor::new().screen(KEY), KEY);
 }
 
-fn store_with<'a>(keychain: &'a FakeKeychain, dir: &Path) -> KeyStore<'a> {
+fn store_with<'a>(keychain: &'a FakeKeychain, dir: &'a Path) -> KeyStore<'a> {
     KeyStore::new(keychain, dir, &no_variables)
 }
 

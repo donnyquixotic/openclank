@@ -27,13 +27,26 @@ enum Status {
     Note,
 }
 
-/// The checks, and the redactor that screens them: the patterns, and every
-/// key a check read.
-struct Report {
-    checks: Vec<Check>,
-    redactor: Redactor,
+/// What doctor found.
+enum Report {
+    /// The checks, and the redactor that screens them: the patterns, and
+    /// every key a check read.
+    Checks {
+        checks: Vec<Check>,
+        redactor: Redactor,
+    },
     /// A value read could not be held, so nothing may be printed.
-    unscreenable: bool,
+    Unscreenable,
+}
+
+impl Report {
+    /// The checks made, none when nothing may be printed.
+    fn checks(&self) -> &[Check] {
+        match self {
+            Self::Checks { checks, .. } => checks,
+            Self::Unscreenable => &[],
+        }
+    }
 }
 
 /// One line of the report.
@@ -76,9 +89,9 @@ pub(crate) fn main() -> ExitCode {
         keychain.as_ref(),
         &variable,
     );
-    let failed = report.unscreenable
+    let failed = matches!(report, Report::Unscreenable)
         || report
-            .checks
+            .checks()
             .iter()
             .any(|check| check.status == Status::Fail);
     if print(&mut io::stdout().lock(), &report).is_err() || failed {
@@ -92,11 +105,11 @@ pub(crate) fn main() -> ExitCode {
 /// redactor, since a line can quote a URL or a value from the
 /// configuration, and any of those can hold a key.
 fn print(out: &mut impl Write, report: &Report) -> io::Result<()> {
-    if report.unscreenable {
+    let Report::Checks { checks, redactor } = report else {
         return writeln!(out, "{WITHHELD_MESSAGE}");
-    }
-    for check in &report.checks {
-        out.write_all(report.redactor.screen_line(&check.to_string()).as_bytes())?;
+    };
+    for check in checks {
+        out.write_all(redactor.screen_line(&check.to_string()).as_bytes())?;
     }
     Ok(())
 }
@@ -125,11 +138,7 @@ fn checks(
         )]),
     };
     let Ok(mut checks) = configured else {
-        return Report {
-            checks: Vec::new(),
-            redactor,
-            unscreenable: true,
-        };
+        return Report::Unscreenable;
     };
     checks.push(match keychain.unavailable() {
         None => Check::new(Status::Note, "keychain", "available"),
@@ -141,11 +150,7 @@ fn checks(
         "sandbox",
         format!("unavailable: {}", launch::NO_SANDBOX_PROBE),
     ));
-    Report {
-        checks,
-        redactor,
-        unscreenable: false,
-    }
+    Report::Checks { checks, redactor }
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,
