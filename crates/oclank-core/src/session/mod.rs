@@ -179,29 +179,10 @@ struct Totals {
 
 impl Totals {
     fn add(&mut self, usage: Usage, cost: Cost) -> Result<(), SessionError> {
-        self.usage = Usage {
-            input: self.usage.input.saturating_add(usage.input),
-            output: self.usage.output.saturating_add(usage.output),
-            cache_read: self.usage.cache_read.saturating_add(usage.cache_read),
-            cache_write: self.usage.cache_write.saturating_add(usage.cache_write),
-            reported: self.usage.reported || usage.reported,
-        };
-        self.cost = add_cost(self.cost, cost)?;
+        self.usage = self.usage.saturating_add(usage);
+        self.cost = self.cost.checked_add(cost).ok_or(SessionError::Money)?;
         Ok(())
     }
-}
-
-fn add_cost(total: Cost, more: Cost) -> Result<Cost, SessionError> {
-    Ok(Cost {
-        charged: total
-            .charged
-            .checked_add(more.charged)
-            .ok_or(SessionError::Money)?,
-        uncertain: total
-            .uncertain
-            .checked_add(more.uncertain)
-            .ok_or(SessionError::Money)?,
-    })
 }
 
 impl Session {

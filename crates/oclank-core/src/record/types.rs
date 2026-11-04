@@ -187,6 +187,33 @@ pub struct Cost {
     pub uncertain: Money,
 }
 
+impl Usage {
+    /// The sum of two usages, each count saturating; reported when either
+    /// was.
+    #[must_use]
+    pub const fn saturating_add(self, more: Self) -> Self {
+        Self {
+            input: self.input.saturating_add(more.input),
+            output: self.output.saturating_add(more.output),
+            cache_read: self.cache_read.saturating_add(more.cache_read),
+            cache_write: self.cache_write.saturating_add(more.cache_write),
+            reported: self.reported || more.reported,
+        }
+    }
+}
+
+impl Cost {
+    /// The sum of two costs, or `None` when either part passes the range of
+    /// money.
+    #[must_use]
+    pub fn checked_add(self, more: Self) -> Option<Self> {
+        Some(Self {
+            charged: self.charged.checked_add(more.charged)?,
+            uncertain: self.uncertain.checked_add(more.uncertain)?,
+        })
+    }
+}
+
 /// The class of a tool or request failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

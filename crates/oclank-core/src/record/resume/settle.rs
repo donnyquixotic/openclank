@@ -93,7 +93,7 @@ pub(super) fn operations(
         }
         if let Some((op, kind)) = settle(session, operation, inspector, declined)? {
             reconcile.push(ReconcileEntry {
-                session: session.id,
+                session: session.id(),
                 op: Some(op),
                 kind,
             });

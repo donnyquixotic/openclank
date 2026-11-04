@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use super::calls::tool_uses;
 use super::commands::Refusal;
 use super::inbox::Woke;
-use super::{Session, SessionError, Totals, add_cost, error_message};
+use super::{Session, SessionError, Totals, error_message};
 use crate::frontend::EventKind;
 use crate::provider::{
     Assembler, Cache, Capabilities, Completion, Limits, Message, ModelRequest, Outcome,
@@ -278,10 +278,7 @@ impl Session {
             prefix_hash: self.prefix_hash(),
             output_limit,
         }))?;
-        Ok(Some(Cost {
-            charged: ledger.charged,
-            uncertain: ledger.uncertain,
-        }))
+        Ok(Some(ledger.into()))
     }
 
     /// Waits `delay` before a retry, acting on commands meanwhile; says
@@ -379,7 +376,9 @@ impl Session {
             stop_reason: settled.stop.as_ref().map(StopReason::from),
         }))?;
         totals.add(settled.usage, cost)?;
-        self.emit(EventKind::Meter(add_cost(spent, cost)?));
+        self.emit(EventKind::Meter(
+            spent.checked_add(cost).ok_or(SessionError::Money)?,
+        ));
         let called = !uses.is_empty();
         if let Some(output) = output {
             self.answer(output, uses)?;
