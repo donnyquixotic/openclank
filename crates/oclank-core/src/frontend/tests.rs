@@ -75,7 +75,7 @@ fn transients() -> [Event; 3] {
 fn transient_events_have_a_pinned_shape() {
     let lines: Vec<String> = transients()
         .iter()
-        .map(|event| event.json_line().unwrap())
+        .map(|event| event.json_line().unwrap().into_owned())
         .collect();
     insta::assert_snapshot!(lines.join("\n"));
 }
