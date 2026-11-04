@@ -96,6 +96,7 @@ impl From<PolicyDenial> for DenyReason {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionDecided {
     pub op: Op,
+    #[serde(deserialize_with = "super::decode::string")]
     pub decision: Decision,
     /// Outer None is omitted evidence; inner None is an explicit null.
     #[serde(
@@ -156,18 +157,38 @@ pub struct Preimage {
 }
 
 /// The confinement a tool runs under.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct AppliedSandbox {
     pub applied: SandboxKind,
     pub network: bool,
     /// Signals stayed in the command's tree (Landlock ABI 6 or Seatbelt).
     /// Missing remains unscoped and is not explicit false evidence for a read.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "super::present_value"
-    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub signals_scoped: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SandboxFields {
+    #[serde(deserialize_with = "super::decode::string")]
+    applied: SandboxKind,
+    network: bool,
+    #[serde(default, deserialize_with = "super::present_value")]
+    signals_scoped: Option<bool>,
+}
+
+impl<'de> Deserialize<'de> for AppliedSandbox {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let SandboxFields {
+            applied,
+            network,
+            signals_scoped,
+        } = super::decode::object(deserializer)?;
+        Ok(Self {
+            applied,
+            network,
+            signals_scoped,
+        })
+    }
 }
 
 /// What is about to happen, durable before it does.
@@ -176,6 +197,7 @@ pub struct ToolIntent {
     pub op: Op,
     pub tool: String,
     /// Verbatim: executable text is never altered.
+    #[serde(deserialize_with = "super::decode::object")]
     pub args: Spill<JsonObject>,
     /// Binds this intent to its approval.
     pub intent_hash: ContentHash,

@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 
+pub(crate) mod canonical;
 mod presence;
 mod samples;
 
