@@ -23,6 +23,9 @@ use super::{
 };
 use crate::redact::Redactor;
 
+mod capture;
+pub use capture::{CapturePublishError, OutputStream, ReservedCapture};
+
 /// The longest header line, leaving room for the closing record that
 /// carries it whole.
 const MAX_HEADER_BYTES: usize = MAX_LINE_BYTES / 2;
@@ -95,6 +98,7 @@ pub struct Writer {
     segment_bytes: u64,
     unsynced: bool,
     damage: Option<String>,
+    captures: capture::Publications,
     _lock: LockGuard,
 }
 
@@ -165,12 +169,13 @@ impl Writer {
             segment_bytes: line.len() as u64,
             unsynced: false,
             damage: None,
+            captures: capture::Publications::default(),
             _lock: lock,
         })
     }
 
     /// Continues a session the reader has validated and repaired.
-    pub(super) fn resume(parts: ResumedWriter) -> io::Result<Self> {
+    pub(super) fn resume(parts: ResumedWriter, records: &[Record]) -> io::Result<Self> {
         let file = parts
             .effects
             .open_append(&parts.layout.segment(parts.header.segment))?;
@@ -184,6 +189,7 @@ impl Writer {
             segment_bytes: parts.segment_bytes,
             unsynced: false,
             damage: None,
+            captures: capture::Publications::resumed(records),
             _lock: parts.lock,
         })
     }
@@ -203,12 +209,6 @@ impl Writer {
     /// The redactor every presentation field passes through.
     pub(crate) const fn redactor(&self) -> &Arc<Redactor> {
         &self.redactor
-    }
-
-    /// Shares screening rules without borrowing the mutable record writer.
-    #[must_use]
-    pub fn capture_context(&self) -> crate::capture::CaptureContext {
-        crate::capture::CaptureContext::new(Arc::clone(&self.redactor))
     }
 
     /// Reads this session's payloads, so what was written can be folded.
@@ -281,6 +281,9 @@ impl Writer {
             .encode(seq, body, redacted)
             .map_err(|reason| self.damaged(reason))?;
         self.write_line(&line, synced)?;
+        if let RecordBody::ToolOutcome(outcome) = &record.body {
+            self.captures.settle(outcome.op);
+        }
         self.next_seq = Seq(seq.0 + 1);
         line.pop();
         Ok(Appended { seq, line, record })
