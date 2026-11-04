@@ -1,16 +1,11 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
-
-use oclank_core::record::SessionId;
+use std::path::Path;
 
 use super::*;
+use crate::fixture::{KEY, Scratch};
 use crate::keys::fake::FakeKeychain;
-
-/// A key the redactor knows as a value; it matches no credential pattern.
-const KEY: &str = "fixture-key-0123456789";
 
 /// A conversation from a script: its answers in order, and everything said
 /// and asked, kept.
@@ -69,7 +64,7 @@ impl Console for Script {
 struct Run {
     result: Result<(), SetupError>,
     script: Script,
-    dir: PathBuf,
+    dir: Scratch,
     /// Each model tried, and whether its connection withheld the key.
     tried: Vec<(String, bool)>,
     /// Setup's own redactor, as it was when setup was done.
@@ -93,14 +88,14 @@ impl Run {
     }
 }
 
-fn scratch() -> PathBuf {
-    env::temp_dir().join(format!("oclank-setup-{}", SessionId::generate()))
+fn scratch() -> Scratch {
+    Scratch::named("setup")
 }
 
 /// Runs setup on `answers` in `dir`, with `keychain`, the variable `MY_KEY`
 /// set to the fixture key, and a probe that comes out as `probe`.
 fn run_in(
-    dir: PathBuf,
+    dir: Scratch,
     answers: &[&str],
     keychain: &FakeKeychain,
     probe: &Result<(), String>,
@@ -111,7 +106,7 @@ fn run_in(
 /// As [`run_in`], with `during` run as the probe, given the configuration
 /// directory, so that a test can change it between the try and the save.
 fn run_hooked(
-    dir: PathBuf,
+    dir: Scratch,
     answers: &[&str],
     keychain: &FakeKeychain,
     during: &dyn Fn(&Path) -> Result<(), String>,
@@ -120,7 +115,7 @@ fn run_hooked(
 }
 
 fn run_scripted(
-    dir: PathBuf,
+    dir: Scratch,
     mut script: Script,
     keychain: &FakeKeychain,
     during: &dyn Fn(&Path) -> Result<(), String>,
@@ -397,8 +392,7 @@ fn the_input_ending_saves_nothing() {
 
 #[test]
 fn a_rerun_keeps_what_else_the_file_holds() {
-    let dir = scratch();
-    fs::create_dir_all(&dir).unwrap();
+    let dir = Scratch::created("setup");
     fs::write(
         dir.join(config::FILE),
         "# Mine.\n[endpoints.work]\nprotocol = \"openai_compatible\"\nbase_url = \"https://work.example/v1\"\n",
@@ -423,8 +417,7 @@ fn a_rerun_keeps_what_else_the_file_holds() {
 
 #[test]
 fn a_file_setup_cannot_change_stops_it_before_the_try() {
-    let dir = scratch();
-    fs::create_dir_all(&dir).unwrap();
+    let dir = Scratch::created("setup");
     fs::write(dir.join(config::FILE), "endpoints = 3\n").unwrap();
     let keychain = FakeKeychain::default();
     let run = run_in(dir, &["1", KEY, ""], &keychain, &Ok(()));

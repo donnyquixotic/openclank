@@ -1,14 +1,8 @@
-use std::env;
 use std::fs;
-use std::path::PathBuf;
-
-use oclank_core::record::SessionId;
 
 use super::*;
+use crate::fixture::{KEY, Scratch};
 use crate::keys::fake::FakeKeychain;
-
-/// A key the redactor knows as a value; it matches no credential pattern.
-const KEY: &str = "fixture-key-0123456789";
 
 fn no_variables(_: &str) -> Option<OsString> {
     None
@@ -38,9 +32,8 @@ tools = true
 reasoning = "none"
 "#;
 
-fn config_dir(text: Option<&str>) -> PathBuf {
-    let dir = env::temp_dir().join(format!("oclank-doctor-{}", SessionId::generate()));
-    fs::create_dir_all(&dir).unwrap();
+fn config_dir(text: Option<&str>) -> Scratch {
+    let dir = Scratch::created("doctor");
     if let Some(text) = text {
         fs::write(dir.join(config::FILE), text).unwrap();
     }

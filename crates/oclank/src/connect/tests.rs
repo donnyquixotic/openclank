@@ -1,17 +1,12 @@
-use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
 
 use oclank_core::provider::{EndpointId, ModelId};
-use oclank_core::record::SessionId;
 
 use super::*;
 use crate::config;
+use crate::fixture::{KEY, Scratch};
 use crate::keys::fake::FakeKeychain;
-
-/// A key the redactor knows as a value; it matches no credential pattern.
-const KEY: &str = "fixture-key-0123456789";
 
 const CONFIG: &str = r#"
 [endpoints.openrouter]
@@ -92,9 +87,8 @@ tools = true
 reasoning = "none"
 "#;
 
-fn scratch() -> PathBuf {
-    let dir = env::temp_dir().join(format!("oclank-connect-{}", SessionId::generate()));
-    fs::create_dir_all(&dir).unwrap();
+fn scratch() -> Scratch {
+    let dir = Scratch::created("connect");
     fs::write(dir.join(config::FILE), CONFIG).unwrap();
     dir
 }

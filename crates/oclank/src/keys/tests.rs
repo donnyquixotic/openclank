@@ -1,16 +1,11 @@
-use std::env;
 use std::fs;
-
-use oclank_core::record::SessionId;
 
 use super::fake::FakeKeychain;
 use super::*;
+use crate::fixture::{KEY, Scratch};
 
-/// A key the redactor knows as a value; it matches no credential pattern.
-const KEY: &str = "fixture-key-0123456789";
-
-fn scratch() -> PathBuf {
-    let dir = env::temp_dir().join(format!("oclank-keys-{}", SessionId::generate()));
+fn scratch() -> Scratch {
+    let dir = Scratch::named("keys");
     fs::create_dir_all(dir.join(KEYS_DIR)).unwrap();
     #[cfg(unix)]
     {
