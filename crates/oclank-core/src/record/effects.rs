@@ -60,6 +60,11 @@ pub trait Effects: Send + Sync {
     /// Reads a whole file.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
 
+    /// Opens a regular file without following a final symbolic link or
+    /// waiting for a FIFO. Reads stay on the opened file if its name changes.
+    /// Content limits belong to the caller.
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>>;
+
     /// Lists the names in a directory.
     fn list(&self, dir: &Path) -> io::Result<Vec<OsString>>;
 

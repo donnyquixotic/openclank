@@ -10,6 +10,7 @@ mod ledger;
 mod operations;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 
 use blocks::{attachment_text, image_block, stored_block, user_text};
 pub use ledger::{Ledger, LedgerOverflow};
@@ -43,11 +44,25 @@ impl<'a> Payloads<'a> {
     /// The payload's bytes, if they are there and still what was recorded.
     /// Altered bytes are no more usable than absent ones.
     fn read(&self, reference: &PayloadRef) -> Option<Vec<u8>> {
-        let bytes = self
+        let limit = reference.bytes.checked_add(1)?;
+        let mut reader = self
             .effects
-            .read(&self.layout.payload(&reference.payload))
-            .ok()?;
-        (ContentHash::of(&bytes) == reference.hash).then_some(bytes)
+            .open_read(&self.layout.payload(&reference.payload))
+            .ok()?
+            .take(limit);
+        let mut chunk = [0; 8 * 1024];
+        let mut bytes = Vec::new();
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+        (u64::try_from(bytes.len()).ok()? == reference.bytes
+            && ContentHash::of(&bytes) == reference.hash)
+            .then_some(bytes)
     }
 }
 

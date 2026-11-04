@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::effects::{Effects, LockAttempt, StoreFile};
 
+mod reading;
+
 type Inode = usize;
 
 #[derive(Clone, Debug, Default)]
@@ -26,6 +28,8 @@ struct Contents {
 pub(crate) enum Fault {
     /// That step returns an error and everything after it works.
     Fail,
+    /// That step returns `Interrupted`; the next attempt can proceed.
+    Interrupt,
     /// That step and all after it fail, as if the process died.
     Stop,
     /// A write persists this many bytes, then the process dies.
@@ -76,6 +80,7 @@ impl State {
         self.steps += 1;
         match self.fault {
             Some((at, Fault::Fail)) if at == step => Err(io::Error::other("injected failure")),
+            Some((at, Fault::Interrupt)) if at == step => Err(io::ErrorKind::Interrupted.into()),
             Some((at, Fault::Stop)) if at == step => {
                 self.stopped = true;
                 Err(stopped())
@@ -308,6 +313,10 @@ impl Effects for SimFs {
         let mut state = self.state();
         state.step()?;
         Ok(state.inodes[state.inode(path)?].live.clone())
+    }
+
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+        reading::open(self, path)
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {
