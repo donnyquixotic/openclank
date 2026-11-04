@@ -247,6 +247,7 @@ pub fn open(
     drop_pending_tail(&mut segments, &pending);
     let (mut validated, completion) = validate(&mut segments)?;
     check_pending(&pending, &validated, &completion)?;
+    super::git_identity::validate_chain(&validated.records)?;
     read_identity::validate(&validated.records)?;
 
     let repaired = completion.torn.is_some() || !matches!(pending, PendingRepair::Clean);

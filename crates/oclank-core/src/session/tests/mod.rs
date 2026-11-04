@@ -112,6 +112,7 @@ fn writer_knowing(fs: &SimFs, known: &[&str]) -> Writer {
         id: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
         repository: "/work/proj".to_owned(),
         worktree: "/work/proj".to_owned(),
+        git: None,
         branch: None,
         parent: None,
     };

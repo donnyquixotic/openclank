@@ -11,6 +11,7 @@ mod decode;
 mod durable;
 mod effects;
 mod fields;
+mod git_identity;
 mod layout;
 mod offering;
 mod policy;
@@ -41,6 +42,7 @@ mod writer;
 
 pub use compaction::*;
 pub use effects::*;
+pub use git_identity::{GitDirectories, IdentityPathError, MAX_IDENTITY_PATH_BYTES};
 pub use layout::Layout;
 pub use offering::{
     MAX_OFFERED_TOOL_NAME_BYTES, MAX_OFFERED_TOOLS_BYTES, OfferedTools, OfferedToolsError,

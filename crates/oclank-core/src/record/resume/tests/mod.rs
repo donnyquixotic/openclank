@@ -152,6 +152,7 @@ impl Builder {
                 id,
                 repository: "/work/proj".to_owned(),
                 worktree: "/work/proj".to_owned(),
+                git: None,
                 branch: None,
                 parent,
             },

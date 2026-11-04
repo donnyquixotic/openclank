@@ -23,9 +23,31 @@ pub struct NewSession {
     pub id: SessionId,
     pub repository: String,
     pub worktree: String,
+    /// Set only after current Git-directory selection has been validated.
+    pub git: Option<super::super::GitDirectories>,
     pub branch: Option<String>,
     /// Set for a child session.
     pub parent: Option<ParentRef>,
+}
+
+impl NewSession {
+    fn validate_identity(&self, redactor: &Redactor) -> Result<(), WriteError> {
+        let Some(git) = &self.git else { return Ok(()) };
+        super::super::git_identity::validate_path(&self.repository)?;
+        super::super::git_identity::validate_path(&self.worktree)?;
+        if [
+            self.repository.as_str(),
+            self.worktree.as_str(),
+            git.git_dir(),
+            git.common_dir(),
+        ]
+        .into_iter()
+        .any(|path| redactor.finds_credential(path))
+        {
+            return Err(WriteError::CredentialInExecutable);
+        }
+        Ok(())
+    }
 }
 
 impl Writer {
@@ -36,7 +58,9 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// Returns [`WriteError::InUse`] when the lock is held,
+    /// Returns [`WriteError::InvalidIdentityPath`] or
+    /// [`WriteError::CredentialInExecutable`] before I/O for invalid bound identity,
+    /// [`WriteError::InUse`] when the lock is held,
     /// [`WriteError::Exists`] when a segment is already there, and
     /// [`WriteError::Create`] for a failed system call.
     pub fn create(
@@ -45,6 +69,7 @@ impl Writer {
         layout: Layout,
         session: NewSession,
     ) -> Result<Self, WriteError> {
+        session.validate_identity(&redactor)?;
         let created_at = effects.now();
         create_dir_durably(effects.as_ref(), &layout.payloads()).map_err(WriteError::Create)?;
         let lock = take_lock(effects.as_ref(), &layout, &created_at)?;
@@ -59,6 +84,7 @@ impl Writer {
             oclank: crate::VERSION.to_owned(),
             repository: session.repository,
             worktree: session.worktree,
+            git: session.git,
             branch: session.branch,
             parent: session.parent,
             title: None,
