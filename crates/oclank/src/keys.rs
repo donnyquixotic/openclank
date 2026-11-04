@@ -235,10 +235,26 @@ impl KeyError {
 /// Where a saved key went, and how to take it back.
 #[derive(Debug)]
 pub(crate) struct Saved {
-    pub(crate) source: KeySource,
-    /// Why the keychain was passed over for the private file.
-    pub(crate) keychain_error: Option<KeychainError>,
+    pub(crate) kept: Kept,
     pub(crate) undo: Undo,
+}
+
+/// Where a saved key went.
+#[derive(Debug)]
+pub(crate) enum Kept {
+    Keychain,
+    /// The private file, and why the keychain was passed over.
+    File(KeychainError),
+}
+
+impl Kept {
+    /// Where the configuration says the key is kept.
+    pub(crate) const fn source(&self) -> KeySource {
+        match self {
+            Self::Keychain => KeySource::Keychain,
+            Self::File(_) => KeySource::File,
+        }
+    }
 }
 
 /// The keychain, the private key files, and the environment.
@@ -346,8 +362,7 @@ impl<'a> KeyStore<'a> {
         let keychain_error = match self.save_in_keychain(endpoint, key, redactor)? {
             Ok(undo) => {
                 return Ok(Saved {
-                    source: KeySource::Keychain,
-                    keychain_error: None,
+                    kept: Kept::Keychain,
                     undo,
                 });
             }
@@ -384,8 +399,7 @@ impl<'a> KeyStore<'a> {
             });
         }
         Ok(Saved {
-            source: KeySource::File,
-            keychain_error: Some(keychain_error),
+            kept: Kept::File(keychain_error),
             undo: Undo::File(previous),
         })
     }

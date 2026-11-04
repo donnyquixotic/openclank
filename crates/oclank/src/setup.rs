@@ -5,6 +5,7 @@
 //! model per endpoint as recommended. Run again, it changes only the
 //! endpoint and the model it sets up.
 
+mod commit;
 mod console;
 mod probe;
 
@@ -12,7 +13,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 
 use oclank_core::provider::{EndpointId, ModelId, ModelRef};
@@ -27,7 +28,7 @@ use crate::config::{
     self, BUILT_IN, Change, Config, ConfigError, EndpointConfig, KeySource, NewEntry,
 };
 use crate::connect::{self, ConnectError, Connection};
-use crate::keys::{self, Key, KeyError, KeyStore, Keychain, KeychainError};
+use crate::keys::{self, Kept, Key, KeyError, KeyStore, Keychain};
 use crate::{paths, report};
 
 pub(crate) use console::{Console, Terminal};
@@ -208,7 +209,7 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
     // Whatever stops the file taking the change stops setup before the try.
     config::edited(cx.dir, &change)?;
     try_model(cx, &model, &endpoint, entry.as_ref(), &answer)?;
-    let committed = commit(cx, &id, answer, &model, endpoint, entry.as_ref())?;
+    let committed = commit::commit(cx, &id, answer, &model, endpoint, entry.as_ref())?;
     // Said only once everything is saved, so that a failure to say it
     // cannot leave a key saved behind a configuration that was not.
     if let Some(saved) = committed.key {
@@ -472,63 +473,6 @@ fn try_model(
                 Err(SetupError::NotSaved)
             }
         }
-    }
-}
-
-/// What a commit left: the configuration's path, and where a pasted key
-/// went.
-struct Committed {
-    path: PathBuf,
-    key: Option<Kept>,
-}
-
-/// Where a pasted key went.
-enum Kept {
-    Keychain,
-    /// The private file, and why the keychain was passed over.
-    File(KeychainError),
-}
-
-/// Saves the key and writes the configuration, one process at a time; if
-/// the configuration cannot be written, the key the endpoint had before
-/// goes back, so that nothing is half saved.
-fn commit(
-    cx: &mut Context<'_>,
-    id: &EndpointId,
-    answer: KeyAnswer,
-    model: &ModelRef,
-    mut endpoint: EndpointConfig,
-    entry: Option<&NewEntry>,
-) -> Result<Committed, SetupError> {
-    let _lock = config::lock(cx.dir)?;
-    let store = KeyStore::new(cx.keychain, cx.dir, cx.variable);
-    let saved = match answer {
-        KeyAnswer::Pasted(key) => Some(store.save(id, &key, &mut cx.redactor)?),
-        KeyAnswer::Variable(_) | KeyAnswer::None => None,
-    };
-    if let Some(saved) = &saved {
-        endpoint.key = Some(saved.source.clone());
-    }
-    let change = Change {
-        model,
-        endpoint: &endpoint,
-        entry,
-    };
-    match config::write(cx.dir, &change) {
-        Ok(path) => Ok(Committed {
-            path,
-            key: saved.map(|saved| saved.keychain_error.map_or(Kept::Keychain, Kept::File)),
-        }),
-        Err(config) => match saved {
-            Some(saved) => match store.undo(id, saved.undo) {
-                Ok(()) => Err(SetupError::Config(config)),
-                Err(key) => Err(SetupError::Restore {
-                    config: Box::new(config),
-                    key: Box::new(key),
-                }),
-            },
-            None => Err(SetupError::Config(config)),
-        },
     }
 }
 
