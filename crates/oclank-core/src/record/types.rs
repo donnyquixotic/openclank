@@ -324,14 +324,15 @@ pub struct Touched {
     pub mode_after: Option<Mode>,
 }
 
-/// How much of one output stream was retained.
+/// Retention of screened presentation, independent of the operation's status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureState {
+    /// All screened presentation was retained.
     Complete,
     /// The first and last parts were retained and the middle dropped.
     Sampled,
-    /// An input or output failure stopped retention; what was written stays.
+    /// An input or publication failure; safely published text may remain.
     Failed,
 }
 
@@ -339,9 +340,9 @@ pub enum CaptureState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureStream {
     pub state: CaptureState,
-    /// What the command wrote.
+    /// Raw source bytes accepted before UTF-8 conversion and screening.
     pub bytes_total: u64,
-    /// What is in the payload file.
+    /// Committed UTF-8 payload bytes, including any omission marker.
     pub bytes_retained: u64,
 }
 

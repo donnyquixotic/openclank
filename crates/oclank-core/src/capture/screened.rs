@@ -100,6 +100,10 @@ pub struct PreparedCapture {
 }
 
 impl PreparedCapture {
+    pub(crate) fn into_info(self) -> PreparedInfo {
+        self.info
+    }
+
     /// Borrows the prepared text without permitting mutation before publication.
     #[must_use]
     pub const fn info(&self) -> &PreparedInfo {
