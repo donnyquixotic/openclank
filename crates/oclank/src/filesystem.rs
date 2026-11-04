@@ -8,6 +8,15 @@ use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
 
+#[cfg_attr(
+    any(not(test), not(any(target_os = "linux", target_os = "macos"))),
+    expect(
+        dead_code,
+        reason = "Unbound or unsupported native identity cannot establish session authority"
+    )
+)]
+pub(crate) mod identity;
+
 /// A caller-selected root; obtaining a handle does not grant tool permission.
 pub(crate) struct Directory(Dir);
 
