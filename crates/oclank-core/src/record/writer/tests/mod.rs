@@ -114,18 +114,18 @@ fn intent(args: Value, cwd: &str) -> RecordBody {
         args: Spill::Inline(args),
         intent_hash: hash.clone(),
         cwd: cwd.to_owned(),
-        preimage: None,
+        preimage: Some(None),
         observed_absent: Vec::new(),
         sandbox: AppliedSandbox {
             applied: SandboxKind::None,
             network: false,
-            signals_scoped: false,
+            signals_scoped: Some(false),
         },
         env_policy: hash,
         timeout_ms: 1000,
         policy: Seq(1),
-        child: None,
-        child_budget_usd: None,
+        child: Some(None),
+        child_budget_usd: Some(None),
     })
 }
 

@@ -63,7 +63,7 @@ impl Ledger {
             let cap = tool
                 .intent
                 .as_ref()
-                .and_then(|intent| intent.child_budget_usd);
+                .and_then(|intent| intent.child_budget_usd.flatten());
             let envelope = tool
                 .outcome
                 .as_ref()

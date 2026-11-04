@@ -279,9 +279,9 @@ impl Builder {
         self.append(RecordBody::PermissionDecided(PermissionDecided {
             op,
             decision,
-            rule: None,
+            rule: Some(None),
             reason: "because".to_owned(),
-            deny_reason,
+            deny_reason: Some(deny_reason),
             policy: Seq(2),
             live_policy: SessionSeq {
                 session: session_id(),
@@ -320,14 +320,14 @@ impl Builder {
             args: Spill::Inline(JsonObject::new()),
             intent_hash: hash(),
             cwd: "/work/proj".to_owned(),
-            preimage: None,
+            preimage: Some(None),
             observed_absent: Vec::new(),
             sandbox,
             env_policy: hash(),
             timeout_ms: 10,
             policy: Seq(2),
-            child: None,
-            child_budget_usd: None,
+            child: Some(None),
+            child_budget_usd: Some(None),
         }));
     }
 
@@ -406,14 +406,14 @@ fn sandboxed(network: bool) -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::Landlock,
         network,
-        signals_scoped: true,
+        signals_scoped: Some(true),
     }
 }
 
 /// Landlock below ABI 6, which cannot keep signals inside the command tree.
 fn unscoped() -> AppliedSandbox {
     AppliedSandbox {
-        signals_scoped: false,
+        signals_scoped: Some(false),
         ..sandboxed(false)
     }
 }
@@ -422,7 +422,7 @@ fn unsandboxed() -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::None,
         network: false,
-        signals_scoped: false,
+        signals_scoped: Some(false),
     }
 }
 

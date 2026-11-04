@@ -97,11 +97,21 @@ impl From<PolicyDenial> for DenyReason {
 pub struct PermissionDecided {
     pub op: Op,
     pub decision: Decision,
-    pub rule: Option<RuleRef>,
+    /// Outer None is omitted evidence; inner None is an explicit null.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub rule: Option<Option<RuleRef>>,
     pub reason: String,
-    /// Set on every deny; optional, so older records still read.
-    #[serde(default)]
-    pub deny_reason: Option<PolicyDenial>,
+    /// Outer None is omitted evidence; inner None is an explicit null.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub deny_reason: Option<Option<PolicyDenial>>,
     /// The turn's snapshot, consulted for allow and ask.
     pub policy: Seq,
     /// Consulted for denies, which always win.
@@ -150,11 +160,14 @@ pub struct Preimage {
 pub struct AppliedSandbox {
     pub applied: SandboxKind,
     pub network: bool,
-    /// Whether the command could signal only its own tree: Landlock ABI 6
-    /// scoping or Seatbelt. Absent reads as false, which counts as
-    /// unconfined.
-    #[serde(default)]
-    pub signals_scoped: bool,
+    /// Signals stayed in the command's tree (Landlock ABI 6 or Seatbelt).
+    /// Missing remains unscoped and is not explicit false evidence for a read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub signals_scoped: Option<bool>,
 }
 
 /// What is about to happen, durable before it does.
@@ -167,7 +180,13 @@ pub struct ToolIntent {
     /// Binds this intent to its approval.
     pub intent_hash: ContentHash,
     pub cwd: PathRef,
-    pub preimage: Option<Preimage>,
+    /// Outer None is omitted evidence; inner None is an explicit null.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub preimage: Option<Option<Preimage>>,
     /// Intended file contents and mode; absent on in-process reads.
     #[serde(
         default,
@@ -189,9 +208,21 @@ pub struct ToolIntent {
     /// The `policy` record in force.
     pub policy: Seq,
     /// Set for `delegate`.
-    pub child: Option<SessionId>,
+    /// Outer None is omitted evidence; inner None is an explicit null.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub child: Option<Option<SessionId>>,
     /// Set for `delegate`.
-    pub child_budget_usd: Option<Money>,
+    /// Outer None is omitted evidence; inner None is an explicit null.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub child_budget_usd: Option<Option<Money>>,
 }
 
 /// The supervisor reported its spawn.

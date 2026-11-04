@@ -222,3 +222,32 @@ fn malformed_read_markers_or_intended_state_refuse_before_mutation() {
         assert_refused_unchanged(&fs, is_corrupt);
     }
 }
+
+#[test]
+fn present_null_signal_evidence_refuses_before_repairs_or_gc() {
+    for marker in [None, Some(ReadExecution::InProcess)] {
+        let fs = session(1);
+        let header = String::from_utf8(file(&fs, 1)).unwrap();
+        let header = header.lines().next().unwrap();
+        let mut intent = read_intent::tests::intent();
+        intent.read_execution = marker;
+        let mut record = serde_json::to_value(Record {
+            seq: Seq(2),
+            at: "t".to_owned(),
+            body: RecordBody::ToolIntent(intent),
+            redacted: false,
+        })
+        .unwrap();
+        record["sandbox"]["signals_scoped"] = json!(null);
+        fs.put(
+            &layout().segment(1),
+            format!("{header}\n{record}\n").as_bytes(),
+        );
+        fs.put(&layout().repair_marker_tmp(), b"leftover");
+        fs.put(
+            &layout().payload(&PayloadKey::try_from("99-result".to_owned()).unwrap()),
+            b"orphan",
+        );
+        assert_refused_unchanged(&fs, is_corrupt);
+    }
+}

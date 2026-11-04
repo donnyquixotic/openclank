@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::*;
 
+mod presence;
 mod samples;
 
 use samples::{from_json, header, money, sample_records};
@@ -92,7 +93,7 @@ fn a_decision_without_a_deny_reason_still_reads() {
     let RecordBody::PermissionDecided(decided) = parse(&with_reason).unwrap().body else {
         panic!("not a decision");
     };
-    assert_eq!(decided.deny_reason, Some(PolicyDenial::ProtectedPath));
+    assert_eq!(decided.deny_reason, Some(Some(PolicyDenial::ProtectedPath)));
 }
 
 #[test]
@@ -284,7 +285,7 @@ fn every_record_type_has_its_durability_class() {
 fn a_sandbox_recorded_without_signal_scoping_reads_as_unscoped() {
     let applied: AppliedSandbox =
         serde_json::from_value(json!({"applied": "landlock", "network": false})).unwrap();
-    assert!(!applied.signals_scoped);
+    assert_eq!(applied.signals_scoped, None);
 }
 
 #[test]

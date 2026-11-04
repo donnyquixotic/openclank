@@ -25,14 +25,14 @@ fn delegating() -> (Builder, Seq) {
         args: Spill::Inline(JsonObject::new()),
         intent_hash: hash(),
         cwd: "/work/proj".to_owned(),
-        preimage: None,
+        preimage: Some(None),
         observed_absent: Vec::new(),
         sandbox: unsandboxed(),
         env_policy: hash(),
         timeout_ms: 10,
         policy: Seq(2),
-        child: Some(child_id()),
-        child_budget_usd: Some(money("1")),
+        child: Some(Some(child_id())),
+        child_budget_usd: Some(Some(money("1"))),
     }));
     (root, op)
 }

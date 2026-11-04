@@ -183,7 +183,7 @@ impl ResumedSession {
         let cap = tool
             .intent
             .as_ref()
-            .and_then(|intent| intent.child_budget_usd)
+            .and_then(|intent| intent.child_budget_usd.flatten())
             .unwrap_or(Money::ZERO);
         let outcome = settle::unreadable(op, entry.session, cap, note);
         self.session.push(RecordBody::ToolOutcome(outcome))?;
