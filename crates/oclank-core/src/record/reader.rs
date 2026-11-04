@@ -18,7 +18,10 @@ use super::repair::{
 };
 use super::segments::{Completion, Segment, Torn, Validated, load_segments, validate};
 use super::writer::ResumedWriter;
-use super::{Effects, Header, Layout, Record, RecordBody, SCHEMA, WriteError, Writer, fields};
+use super::{
+    Effects, Header, Layout, Op, ReadIdentityErrorKind, Record, RecordBody, SCHEMA, SessionId,
+    WriteError, Writer, fields, read_identity,
+};
 use crate::redact::Redactor;
 
 /// Why a session could not be opened.
@@ -42,6 +45,13 @@ pub enum OpenError {
         /// Counted from 1.
         line: Option<usize>,
         reason: String,
+    },
+    /// Read evidence has no unambiguous opening identity; nothing was changed.
+    #[error("corrupt session {session}: read operation {} is inconsistent ({kind})", op.0)]
+    InconsistentRead {
+        session: SessionId,
+        op: Op,
+        kind: ReadIdentityErrorKind,
     },
     /// A system call failed.
     #[error("opening the session: {0}")]
@@ -237,6 +247,7 @@ pub fn open(
     drop_pending_tail(&mut segments, &pending);
     let (mut validated, completion) = validate(&mut segments)?;
     check_pending(&pending, &validated, &completion)?;
+    read_identity::validate(&validated.records)?;
 
     let repaired = completion.torn.is_some() || !matches!(pending, PendingRepair::Clean);
     let segment_bytes = complete(
