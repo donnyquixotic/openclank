@@ -7,9 +7,14 @@ use std::collections::VecDeque;
 use std::fmt;
 
 mod decode;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod prepared;
+mod screened;
 mod text;
 
 pub use decode::Utf8Decoder;
+pub use prepared::{PreparedInfo, TextSample};
+pub use screened::{CaptureCollector, CaptureContext, PreparedCapture};
 pub use text::{Utf8CaptureBuffer, Utf8Sample};
 
 /// The default number of bytes kept at each end of an inline output sample.

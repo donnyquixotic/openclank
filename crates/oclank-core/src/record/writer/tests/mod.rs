@@ -50,6 +50,29 @@ fn create(fs: &SimFs) -> Writer {
     try_create(fs).unwrap()
 }
 
+#[test]
+fn capture_context_does_not_block_queued_input_records() {
+    let mut writer = create(&new_fs());
+    let context = writer.capture_context();
+    let mut collector = context.collector().unwrap();
+    collector.push(KNOWN.as_bytes()).unwrap();
+    let RecordBody::UserInput(mut queued) = input("arriving input") else {
+        panic!("input fixture");
+    };
+    queued.state = InputState::Queued;
+    let appended = writer.append(RecordBody::UserInput(queued)).unwrap();
+    assert!(matches!(
+        appended.record.body,
+        RecordBody::UserInput(UserInput {
+            state: InputState::Queued,
+            ..
+        })
+    ));
+    let prepared = collector.finish().unwrap();
+    assert!(prepared.matches_context(&writer.capture_context()));
+    assert!(!prepared.info().retained.text.contains(KNOWN));
+}
+
 fn title(text: &str) -> RecordBody {
     RecordBody::Title(Title {
         text: text.to_owned(),

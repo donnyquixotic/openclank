@@ -205,6 +205,12 @@ impl Writer {
         &self.redactor
     }
 
+    /// Shares screening rules without borrowing the mutable record writer.
+    #[must_use]
+    pub fn capture_context(&self) -> crate::capture::CaptureContext {
+        crate::capture::CaptureContext::new(Arc::clone(&self.redactor))
+    }
+
     /// Reads this session's payloads, so what was written can be folded.
     #[must_use]
     pub fn payloads(&self) -> Payloads<'_> {

@@ -1,6 +1,12 @@
 use super::Utf8CaptureBuffer;
 use proptest::prelude::*;
 
+impl Utf8CaptureBuffer {
+    pub(crate) fn seed_total(&mut self, total: u64) {
+        self.0.total = total;
+    }
+}
+
 fn sample(head: usize, tail: usize, chunks: &[&str]) -> (String, u64) {
     let mut buffer = Utf8CaptureBuffer::new(head, tail).expect("valid bounds");
     let mut total = 0;

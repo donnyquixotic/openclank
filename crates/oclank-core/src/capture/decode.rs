@@ -23,6 +23,10 @@ impl fmt::Debug for Utf8Decoder {
 }
 
 impl Utf8Decoder {
+    pub(super) const fn replaced(&self) -> bool {
+        self.replaced
+    }
+
     /// Starts with no pending bytes or replacements.
     #[must_use]
     pub const fn new() -> Self {
