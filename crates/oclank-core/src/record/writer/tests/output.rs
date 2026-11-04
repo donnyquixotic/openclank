@@ -328,18 +328,28 @@ fn control_before_and_during_reads_discards_the_pending_view() {
 
 #[test]
 fn result_framing_is_screened_whole_and_remains_bounded() {
-    let fs = new_fs();
-    let mut redactor = Redactor::new();
-    redactor
-        .add_known_spelling("view lines 1\nsafe-body")
-        .unwrap();
-    let mut writer =
-        Writer::create(Arc::new(fs), Arc::new(redactor), layout(), new_session()).unwrap();
-    let original = source(&mut writer, b"safe-body", CaptureState::Complete);
-    let result = read(reader(&mut writer, original.op), 1, 1)
-        .unwrap()
-        .into_result();
-    assert!(!result.contains("safe-body"));
+    for withhold in [false, true] {
+        let fs = new_fs();
+        let mut redactor = Redactor::new();
+        redactor
+            .add_known_spelling("view lines 1\nsafe-body")
+            .unwrap();
+        if withhold {
+            redactor
+                .add_known_spelling("view; [REDACTED:credential]")
+                .unwrap();
+        }
+        let mut writer =
+            Writer::create(Arc::new(fs), Arc::new(redactor), layout(), new_session()).unwrap();
+        let original = source(&mut writer, b"safe-body", CaptureState::Complete);
+        let result = read(reader(&mut writer, original.op), 1, 1)
+            .unwrap()
+            .into_result();
+        assert!(!result.contains("safe-body"));
+        if withhold {
+            assert_eq!(result, "[!]");
+        }
+    }
     let fs = new_fs();
     let mut writer = create(&fs);
     let original = source(

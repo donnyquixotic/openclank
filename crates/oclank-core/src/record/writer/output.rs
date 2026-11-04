@@ -201,8 +201,8 @@ fn format_result(context: &CaptureContext, info: OutputInfo, text: &str) -> Stri
         context.redactor().screen(WITHHELD_MESSAGE).into_owned()
     } else {
         match screened {
-            Cow::Borrowed(_) => result,
-            Cow::Owned(screened) => screened,
+            Cow::Borrowed(text) if text == result => result,
+            screened => screened.into_owned(),
         }
     }
 }
