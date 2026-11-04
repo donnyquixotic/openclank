@@ -105,8 +105,8 @@ fn no_variables(_: &str) -> Option<OsString> {
 
 fn model(endpoint: &str, model: &str) -> ModelRef {
     ModelRef {
-        endpoint: EndpointId(endpoint.to_owned()),
-        model: ModelId(model.to_owned()),
+        endpoint: endpoint.parse::<EndpointId>().unwrap(),
+        model: model.parse::<ModelId>().unwrap(),
     }
 }
 
@@ -149,7 +149,7 @@ fn a_catalog_model_connects_with_its_key_withheld() {
         connection.redactor.redact(&format!("key {KEY}")),
         "key [REDACTED:credential]"
     );
-    assert_eq!(connection.provider.endpoint().0, "openrouter");
+    assert_eq!(connection.provider.endpoint().as_str(), "openrouter");
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn a_session_switches_on_its_endpoint_with_its_key_and_to_endpoints_without_one(
     let haiku = models
         .opened(&model("openrouter", "anthropic/claude-haiku-5.5"))
         .unwrap();
-    assert_eq!(haiku.provider.endpoint().0, "openrouter");
+    assert_eq!(haiku.provider.endpoint().as_str(), "openrouter");
     assert_ne!(haiku.prices, connection.prices);
     let free = models.opened(&model("local", "free")).unwrap();
     assert_eq!(free.prices.output, Money::ZERO);

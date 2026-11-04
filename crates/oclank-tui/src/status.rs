@@ -3,7 +3,6 @@
 //! from the records and the meter as they arrive.
 
 use oclank_core::frontend::{Event, EventKind};
-use oclank_core::provider::ModelRef;
 use oclank_core::record::{Cost, Money, PermissionMode, RecordBody};
 use oclank_core::redact::Redactor;
 use ratatui::style::{Modifier, Style};
@@ -28,7 +27,7 @@ impl Status {
             EventKind::Meter(cost) => self.spent = *cost,
             EventKind::Record(appended) => match &appended.record.body {
                 RecordBody::Bindings(bindings) => {
-                    self.model = Some(ModelRef::from(&bindings.session_model).to_string());
+                    self.model = Some(bindings.session_model.to_string());
                 }
                 RecordBody::Policy(policy) => self.mode = Some(policy.mode),
                 RecordBody::TurnStarted(_) => self.working = true,

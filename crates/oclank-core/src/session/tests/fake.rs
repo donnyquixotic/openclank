@@ -46,7 +46,7 @@ pub(super) struct FakeProvider {
 impl FakeProvider {
     pub(super) fn new(responses: Vec<Vec<Scripted>>) -> Self {
         Self {
-            endpoint: EndpointId("fake".to_owned()),
+            endpoint: "fake".parse::<EndpointId>().unwrap(),
             max_output: MAX_OUTPUT,
             limit_extra: 0,
             responses: Mutex::new(responses.into()),
@@ -263,12 +263,12 @@ impl Models for FakeModels {
         let (_, provider) = self
             .models
             .iter()
-            .find(|(name, _)| *name == model.model.0)
+            .find(|(name, _)| *name == model.model.as_str())
             .ok_or_else(|| {
                 ModelUnavailable(
                     self.refusal
                         .clone()
-                        .unwrap_or_else(|| format!("`{}` is not in the catalog", model.model.0)),
+                        .unwrap_or_else(|| format!("`{}` is not in the catalog", model.model)),
                 )
             })?;
         Ok(Opened {

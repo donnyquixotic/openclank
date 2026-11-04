@@ -25,7 +25,7 @@ fn no_variables(_: &str) -> Option<OsString> {
 }
 
 fn endpoint(name: &str) -> EndpointId {
-    EndpointId(name.to_owned())
+    name.parse::<EndpointId>().unwrap()
 }
 
 /// Writes `bytes` as `endpoint`'s key file, readable by its owner alone.

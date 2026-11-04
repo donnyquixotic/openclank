@@ -179,9 +179,9 @@ impl fmt::Display for Place {
 /// the place, never the key.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum KeyError {
-    #[error("endpoint `{}` has no key in {place}", endpoint.0)]
+    #[error("endpoint `{endpoint}` has no key in {place}")]
     Missing { endpoint: EndpointId, place: Place },
-    #[error("endpoint `{}`: the key in {place} cannot be used: {problem}", endpoint.0)]
+    #[error("endpoint `{endpoint}`: the key in {place} cannot be used: {problem}")]
     Unusable {
         endpoint: EndpointId,
         place: Place,
@@ -189,12 +189,12 @@ pub(crate) enum KeyError {
         /// `None` for a value that is not text.
         value: Option<Rejected>,
     },
-    #[error("endpoint `{}`: the keychain: {source}", endpoint.0)]
+    #[error("endpoint `{endpoint}`: the keychain: {source}")]
     Keychain {
         endpoint: EndpointId,
         source: KeychainError,
     },
-    #[error("endpoint `{}`: {}: {source}", endpoint.0, path.display())]
+    #[error("endpoint `{endpoint}`: {}: {source}", path.display())]
     File {
         endpoint: EndpointId,
         path: PathBuf,
@@ -203,8 +203,7 @@ pub(crate) enum KeyError {
     #[error("a value read could not be withheld: {0}")]
     Redact(#[from] RedactError),
     #[error(
-        "endpoint `{}`: {}: {source}; and what it held could not be put back: {restore}",
-        endpoint.0,
+        "endpoint `{endpoint}`: {}: {source}; and what it held could not be put back: {restore}",
         path.display()
     )]
     Unrestored {
@@ -266,7 +265,7 @@ impl<'a> KeyStore<'a> {
 
     /// The private file that holds `endpoint`'s key.
     pub(crate) fn file(&self, endpoint: &EndpointId) -> PathBuf {
-        self.dir.join(KEYS_DIR).join(&endpoint.0)
+        self.dir.join(KEYS_DIR).join(endpoint.as_str())
     }
 
     /// Where `source` keeps `endpoint`'s key.
@@ -295,7 +294,7 @@ impl<'a> KeyStore<'a> {
         let text = match source {
             KeySource::Keychain => {
                 self.keychain
-                    .read(&endpoint.0)
+                    .read(endpoint.as_str())
                     .map_err(|source| KeyError::Keychain {
                         endpoint: endpoint.clone(),
                         source,
@@ -398,7 +397,7 @@ impl<'a> KeyStore<'a> {
         key: &Key,
         redactor: &mut Redactor,
     ) -> Result<Result<Undo, KeychainError>, KeyError> {
-        let account = &endpoint.0;
+        let account = endpoint.as_str();
         let previous = match self.keychain.read(account) {
             Ok(previous) => previous,
             Err(error) => return Ok(Err(error)),
@@ -435,7 +434,7 @@ impl<'a> KeyStore<'a> {
     /// Returns [`KeyError`] when the keychain or the file cannot be
     /// changed back.
     pub(crate) fn undo(&self, endpoint: &EndpointId, undo: Undo) -> Result<(), KeyError> {
-        let account = &endpoint.0;
+        let account = endpoint.as_str();
         let keychain_failed = |source| KeyError::Keychain {
             endpoint: endpoint.clone(),
             source,

@@ -6,9 +6,9 @@
 use std::sync::Arc;
 
 use super::commands::Refusal;
-use super::{Session, SessionError, recorded_len};
+use super::{Session, SessionError};
 use crate::provider::{ModelRef, Prices, Provider};
-use crate::record::{Binding, Bindings, ConfigSource, Effort, MAX_INLINE_BYTES, RecordBody};
+use crate::record::{Binding, Bindings, ConfigSource, Effort, RecordBody};
 
 /// Makes a model usable: the binary opens one from its catalog and
 /// configuration, and a test from its doubles.
@@ -66,17 +66,18 @@ impl Session {
                 "the model's name holds a key or a credential's shape",
             );
         }
+        // Identifiers are bounded, so the `bindings` record, which cannot
+        // spill, stays far under the line bound; a name past them is refused
+        // without being quoted.
+        let model = match ModelRef::try_from(&binding) {
+            Ok(model) => model,
+            Err(error) => return self.refuse(Refusal::Model, &error.to_string()),
+        };
         let switched = Bindings {
             session_model: binding,
             source: ConfigSource::Command,
             ..current
         };
-        // A `bindings` record cannot spill; a switch past the inline bound
-        // is refused before the name reaches anything that would quote it.
-        if recorded_len(&switched) > MAX_INLINE_BYTES {
-            return self.refuse(Refusal::Model, "the model's name is too long to record");
-        }
-        let model = ModelRef::from(&switched.session_model);
         let opened = match self.models.open(&model) {
             Ok(opened) => opened,
             Err(error) => return self.refuse(Refusal::Model, &error.to_string()),
@@ -84,8 +85,8 @@ impl Session {
         let served = opened.provider.endpoint();
         if *served != model.endpoint {
             let wrong = SessionError::WrongEndpoint {
-                served: served.0.clone(),
-                bound: model.endpoint.0,
+                served: served.to_string(),
+                bound: model.endpoint.to_string(),
             };
             return self.refuse(Refusal::Model, &wrong.to_string());
         }

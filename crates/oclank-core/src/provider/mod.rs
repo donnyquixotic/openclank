@@ -7,6 +7,7 @@
 mod assembler;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod contract;
+mod id;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod request;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
@@ -25,9 +26,11 @@ pub use contract::{
     BoxStream, Cache, Capabilities, InvalidReason, MAX_ATTEMPTS, Provider, ProviderError,
     Reasoning, RefusedReason, TokenEstimate,
 };
+pub use id::{
+    ENDPOINT_ID_RULE, EndpointId, IdError, MAX_ENDPOINT_ID_BYTES, MAX_MODEL_ID_BYTES, ModelId,
+};
 pub use request::{
-    EndpointId, Limits, ModelId, ModelRef, ModelRequest, NotModelRef, SystemBlock, Tags,
-    ToolChoice, ToolSpec,
+    Limits, ModelRef, ModelRefError, ModelRequest, SystemBlock, Tags, ToolChoice, ToolSpec,
 };
 pub use stream::{Completion, StopReason, StreamEvent};
 pub use usage::{PendingUsage, Prices, UsageSeen};

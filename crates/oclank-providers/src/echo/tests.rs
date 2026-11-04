@@ -14,8 +14,8 @@ fn request(messages: Vec<Message>) -> ModelRequest {
 fn limited(messages: Vec<Message>, max_output_tokens: u32) -> ModelRequest {
     ModelRequest {
         model: ModelRef {
-            endpoint: EndpointId(Echo::ENDPOINT.to_owned()),
-            model: ModelId(Echo::MODEL.to_owned()),
+            endpoint: Echo::ENDPOINT.parse::<EndpointId>().unwrap(),
+            model: Echo::MODEL.parse::<ModelId>().unwrap(),
         },
         system: Vec::new(),
         messages,
@@ -46,7 +46,7 @@ fn said(role: MessageRole, text: &str) -> Message {
 
 /// Runs the echo's stream through the engine's assembler.
 fn assembled(request: ModelRequest, cancel: CancellationToken) -> Outcome {
-    let echo = Echo::new();
+    let echo = Echo::new().unwrap();
     let redactor = Redactor::new();
     let mut assembler = Assembler::new(&redactor);
     let mut stream = echo.stream(request, cancel);

@@ -16,14 +16,6 @@ use crate::openai::Dialect;
 /// The seed as it ships.
 const SEED: &str = include_str!("catalog/seed.toml");
 
-/// The longest endpoint identifier, in bytes.
-pub const MAX_ENDPOINT_ID_BYTES: usize = 32;
-
-/// The longest model name, in bytes: far past any real one, and short
-/// enough that a `bindings` record, which holds a name for each role, stays
-/// well under the record's line bound.
-pub const MAX_MODEL_ID_BYTES: usize = 256;
-
 /// The endpoints setup offers and the models the catalog describes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Catalog {
@@ -93,27 +85,16 @@ pub struct CatalogEntry {
 pub enum CatalogError {
     #[error("the catalog does not parse: {0}")]
     Parse(#[from] toml::de::Error),
-    #[error(
-        "`{}` is not an endpoint identifier: use up to {MAX_ENDPOINT_ID_BYTES} lowercase letters, digits and hyphens, starting with a letter",
-        .0.0
-    )]
-    EndpointId(EndpointId),
-    #[error("the catalog lists endpoint `{}` twice", .0.0)]
+    #[error("the catalog lists endpoint `{0}` twice")]
     DuplicatePreset(EndpointId),
-    #[error("the catalog lists `{}` on `{}` twice", .0.model.0, .0.endpoint.0)]
+    #[error("the catalog lists `{}` on `{}` twice", .0.model, .0.endpoint)]
     DuplicateModel(ModelRef),
-    #[error("the catalog lists `{}` on `{}`, an endpoint it does not offer", .0.model.0, .0.endpoint.0)]
+    #[error("the catalog lists `{}` on `{}`, an endpoint it does not offer", .0.model, .0.endpoint)]
     UnknownEndpoint(ModelRef),
-    #[error("the catalog recommends more than one model on `{}`", .0.0)]
+    #[error("the catalog recommends more than one model on `{0}`")]
     Recommended(EndpointId),
-    #[error("the catalog gives `{}` on `{}` a negative price", .0.model.0, .0.endpoint.0)]
+    #[error("the catalog gives `{}` on `{}` a negative price", .0.model, .0.endpoint)]
     NegativePrice(ModelRef),
-    /// Not quoted, since it may be far too long to show.
-    #[error(
-        "a model name on `{}` is {bytes} bytes: use 1 to {MAX_MODEL_ID_BYTES}",
-        endpoint.0
-    )]
-    ModelId { endpoint: EndpointId, bytes: usize },
 }
 
 impl Catalog {
@@ -145,9 +126,6 @@ impl Catalog {
     fn check(&self) -> Result<(), CatalogError> {
         let mut endpoints = BTreeSet::new();
         for preset in &self.presets {
-            if !is_endpoint_id(&preset.id.0) {
-                return Err(CatalogError::EndpointId(preset.id.clone()));
-            }
             if !endpoints.insert(&preset.id) {
                 return Err(CatalogError::DuplicatePreset(preset.id.clone()));
             }
@@ -212,36 +190,6 @@ impl Catalog {
     }
 }
 
-/// Whether `name` can name a model: 1 to [`MAX_MODEL_ID_BYTES`] bytes.
-#[must_use]
-pub const fn is_model_id(name: &str) -> bool {
-    !name.is_empty() && name.len() <= MAX_MODEL_ID_BYTES
-}
-
-/// Whether `id` can name an endpoint: up to [`MAX_ENDPOINT_ID_BYTES`]
-/// lowercase ASCII letters, digits and hyphens, starting with a letter, and
-/// none of the names Windows reserves for devices, so that it is safe as a
-/// file name and a keychain entry on every platform.
-#[must_use]
-pub fn is_endpoint_id(id: &str) -> bool {
-    id.len() <= MAX_ENDPOINT_ID_BYTES
-        && id.starts_with(|first: char| first.is_ascii_lowercase())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        && !is_device_name(id)
-}
-
-/// Whether Windows opens a device for a file named `id`, whatever its
-/// directory.
-const fn is_device_name(id: &str) -> bool {
-    match id.as_bytes() {
-        b"con" | b"prn" | b"aux" | b"nul" => true,
-        [b'c', b'o', b'm', digit] | [b'l', b'p', b't', digit] => digit.is_ascii_digit(),
-        _ => false,
-    }
-}
-
 fn negative(prices: &Prices) -> bool {
     [prices.input, prices.output]
         .into_iter()
@@ -255,16 +203,8 @@ impl CatalogEntry {
     ///
     /// # Errors
     ///
-    /// Returns [`CatalogError::ModelId`] for a model name that is empty or
-    /// longer than [`MAX_MODEL_ID_BYTES`], and
-    /// [`CatalogError::NegativePrice`] for a price below zero.
+    /// Returns [`CatalogError::NegativePrice`] for a price below zero.
     pub fn check(&self) -> Result<(), CatalogError> {
-        if !is_model_id(&self.model.model.0) {
-            return Err(CatalogError::ModelId {
-                endpoint: self.model.endpoint.clone(),
-                bytes: self.model.model.0.len(),
-            });
-        }
         if self.prices.is_some_and(|prices| negative(&prices)) {
             return Err(CatalogError::NegativePrice(self.model.clone()));
         }

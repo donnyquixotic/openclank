@@ -10,10 +10,10 @@ use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use oclank_core::provider::{EndpointId, ModelRef, NotModelRef, Protocol};
+use oclank_core::provider::{EndpointId, IdError, ModelRef, ModelRefError, Protocol};
 use oclank_core::redact::Redactor;
 use oclank_providers::Echo;
-use oclank_providers::catalog::{CatalogEntry, CatalogError, is_endpoint_id};
+use oclank_providers::catalog::{CatalogEntry, CatalogError};
 use oclank_providers::http::Credential;
 use oclank_providers::openai::{Dialect, Endpoint};
 use serde::Deserialize;
@@ -115,10 +115,8 @@ pub(crate) enum ConfigError {
 /// What is wrong with a configuration that parses.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Problem {
-    #[error(
-        "`{0}` is not an endpoint identifier: use lowercase letters, digits and hyphens, starting with a letter"
-    )]
-    EndpointId(String),
+    #[error(transparent)]
+    EndpointId(IdError),
     #[error("`{BUILT_IN}` is built in and cannot be configured")]
     BuiltIn,
     #[error("`model`: {0}")]
@@ -127,23 +125,12 @@ pub(crate) enum Problem {
     ModelEndpoint(String),
     #[error("a model entry names endpoint `{0}`, which is not configured")]
     EntryEndpoint(String),
-    #[error("`{}` on `{}` has two model entries", .0.model.0, .0.endpoint.0)]
+    #[error("`{}` on `{}` has two model entries", .0.model, .0.endpoint)]
     DuplicateEntry(ModelRef),
     #[error(transparent)]
     Entry(CatalogError),
     #[error("endpoint `{0}` takes its key from an empty or malformed variable name")]
     KeyVariable(String),
-}
-
-/// Why `endpoint/model` text names no model.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum ModelRefError {
-    #[error("`{0}` is not `endpoint/model`")]
-    Shape(String),
-    #[error(
-        "`{0}` is not an endpoint identifier: use lowercase letters, digits and hyphens, starting with a letter"
-    )]
-    EndpointId(String),
 }
 
 /// The file as it is spelled.
@@ -203,9 +190,7 @@ pub(crate) fn lock(dir: &Path) -> Result<Lock, ConfigError> {
 /// [`ConfigError::ModelVariable`] when it is not `endpoint/model`.
 pub(crate) fn model_variable() -> Result<Option<ModelRef>, ConfigError> {
     match env::var("OCLANK_MODEL") {
-        Ok(text) => parse_model_ref(&text)
-            .map(Some)
-            .map_err(ConfigError::ModelVariable),
+        Ok(text) => text.parse().map(Some).map_err(ConfigError::ModelVariable),
         Err(env::VarError::NotPresent) => Ok(None),
         Err(env::VarError::NotUnicode(_)) => Err(ConfigError::ModelVariableNotText),
     }
@@ -241,10 +226,10 @@ fn parse(path: &Path, text: &str, chosen: Option<ModelRef>) -> Result<Config, Co
         config.model = chosen;
     }
     if let Some(model) = &config.model
-        && model.endpoint.0 != BUILT_IN
+        && model.endpoint.as_str() != BUILT_IN
         && !config.endpoints.contains_key(&model.endpoint)
     {
-        return Err(invalid(Problem::ModelEndpoint(model.endpoint.0.clone())));
+        return Err(invalid(Problem::ModelEndpoint(model.endpoint.to_string())));
     }
     Ok(config)
 }
@@ -290,23 +275,21 @@ fn parse_error(path: &Path, text: &str, message: &str, span: Option<Range<usize>
 fn check(raw: RawConfig) -> Result<Config, Problem> {
     let mut endpoints = BTreeMap::new();
     for (name, endpoint) in raw.endpoints {
-        if !is_endpoint_id(&name) {
-            return Err(Problem::EndpointId(name));
-        }
-        if name == BUILT_IN {
+        let id = EndpointId::try_from(name).map_err(Problem::EndpointId)?;
+        if id.as_str() == BUILT_IN {
             return Err(Problem::BuiltIn);
         }
         if let Some(KeySource::Env(variable)) = &endpoint.key
             && !is_variable_name(variable)
         {
-            return Err(Problem::KeyVariable(name));
+            return Err(Problem::KeyVariable(id.to_string()));
         }
-        endpoints.insert(EndpointId(name), endpoint);
+        endpoints.insert(id, endpoint);
     }
     let mut seen = BTreeSet::new();
     for entry in &raw.models {
         if !endpoints.contains_key(&entry.model.endpoint) {
-            return Err(Problem::EntryEndpoint(entry.model.endpoint.0.clone()));
+            return Err(Problem::EntryEndpoint(entry.model.endpoint.to_string()));
         }
         if !seen.insert(&entry.model) {
             return Err(Problem::DuplicateEntry(entry.model.clone()));
@@ -316,7 +299,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
     let model = raw
         .model
         .as_deref()
-        .map(parse_model_ref)
+        .map(str::parse)
         .transpose()
         .map_err(Problem::Model)?;
     Ok(Config {
@@ -329,18 +312,6 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
 /// Whether `name` can name an environment variable on every platform.
 fn is_variable_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['=', '\0'])
-}
-
-/// The model `text` names as `endpoint/model`; the model part may itself
-/// hold slashes, as gateway model names do.
-pub(crate) fn parse_model_ref(text: &str) -> Result<ModelRef, ModelRefError> {
-    let model: ModelRef = text
-        .parse()
-        .map_err(|NotModelRef(text)| ModelRefError::Shape(text))?;
-    if !is_endpoint_id(&model.endpoint.0) {
-        return Err(ModelRefError::EndpointId(model.endpoint.0));
-    }
-    Ok(model)
 }
 
 mod edit;

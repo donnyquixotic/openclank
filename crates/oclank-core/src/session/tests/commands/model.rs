@@ -118,7 +118,10 @@ fn a_switch_between_turns_is_recorded_and_the_next_turn_runs_on_the_new_model() 
     assert_eq!(reserved[1].reservation_usd, "0.02148".parse().unwrap());
     assert_eq!(ran.provider.requests().len(), 1);
     let sent = other.requests();
-    assert_eq!(sent[0].model.model, ModelId("vendor/other".to_owned()));
+    assert_eq!(
+        sent[0].model.model,
+        "vendor/other".parse::<ModelId>().unwrap()
+    );
     assert_eq!(
         sent[0].messages,
         [
@@ -247,8 +250,6 @@ fn the_next_turn_asks_for_what_the_new_model_can_produce() {
 fn an_oversized_switch_is_refused_and_every_turn_completes() {
     let other = Arc::new(FakeProvider::new(Vec::new()));
     let huge = format!("vendor/{}", "m".repeat(256 * 1024));
-    // Under the record's bound, so the opener's refusal, which quotes it, is
-    // what has to be cut.
     let long = format!("vendor/{}", "m".repeat(60 * 1024));
     let ran = drive_switching(
         vec![reply("First."), reply("Second.")],
@@ -264,16 +265,13 @@ fn an_oversized_switch_is_refused_and_every_turn_completes() {
         )),
     );
     let errors = ran.errors();
-    assert_eq!(
-        errors[0],
+    let refused = |bytes: usize| {
         (
             "model".to_owned(),
-            "the model's name is too long to record".to_owned()
+            format!("a model name is {bytes} bytes: use 1 to 256"),
         )
-    );
-    assert_eq!(errors[1].0, "model");
-    assert_eq!(errors[1].1.len(), 4 * 1024);
-    assert!(errors[1].1.starts_with("`vendor/mmm"));
+    };
+    assert_eq!(errors, [refused(huge.len()), refused(long.len())]);
     assert_eq!(ran.bindings().len(), 1);
     let ends: Vec<TurnEnd> = ran.turns().into_iter().map(|(_, end)| end).collect();
     assert_eq!(ends, [TurnEnd::Completed, TurnEnd::Completed]);

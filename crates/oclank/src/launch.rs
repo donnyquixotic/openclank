@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oclank_core::provider::{Limits, SystemBlock};
+use oclank_core::provider::{Limits, ModelRefError, SystemBlock};
 use oclank_core::record::{
     Bindings, Budgets, ConfigSource, Layout, NewSession, PermissionMode, Policy, SandboxKind,
     SandboxState, SessionId, WriteError, Writer,
@@ -17,7 +17,7 @@ use oclank_core::record::{
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Registry, Session, SessionError, Setup};
 
-use crate::config::{self, ConfigError, ModelRefError};
+use crate::config::{self, ConfigError};
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, KeyStore};
 use crate::paths;
@@ -80,7 +80,7 @@ pub(crate) fn connection(
     redactor: &mut Redactor,
 ) -> Result<Connection, LaunchError> {
     let chosen = match flag {
-        Some(text) => Some(config::parse_model_ref(text).map_err(LaunchError::ModelArg)?),
+        Some(text) => Some(text.parse().map_err(LaunchError::ModelArg)?),
         None => config::model_variable()?,
     };
     if let Some(model) = chosen.as_ref().filter(|model| connect::is_echo(model)) {

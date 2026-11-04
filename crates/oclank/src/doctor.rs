@@ -296,7 +296,7 @@ fn endpoint(
     keys: &KeyStore<'_>,
     redactor: &mut Redactor,
 ) -> Result<Check, RedactError> {
-    let subject = format!("endpoint {}", id.0);
+    let subject = format!("endpoint {id}");
     let key = match &endpoint.key {
         Some(source) => match keys.read(id, source) {
             Ok(key) => {

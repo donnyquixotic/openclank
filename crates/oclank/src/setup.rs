@@ -15,12 +15,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use oclank_core::provider::{EndpointId, ModelId, ModelRef};
+use oclank_core::provider::{ENDPOINT_ID_RULE, EndpointId, MAX_MODEL_ID_BYTES, ModelId, ModelRef};
 use oclank_core::redact::{RedactError, Redactor};
-use oclank_providers::catalog::{
-    Catalog, CatalogEntry, CatalogError, KeyNeed, MAX_MODEL_ID_BYTES, Preset, is_endpoint_id,
-    is_model_id,
-};
+use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError, KeyNeed, Preset};
 use oclank_providers::openai::Endpoint;
 
 use crate::config::{
@@ -267,19 +264,19 @@ fn endpoint_id(cx: &mut Context<'_>, preset: &Preset) -> Result<EndpointId, Setu
         return Ok(preset.id.clone());
     }
     loop {
-        let prompt = format!("Name for this endpoint [{}]: ", preset.id.0);
+        let prompt = format!("Name for this endpoint [{}]: ", preset.id);
         let answer = ask(cx, &prompt)?;
         let name = if answer.is_empty() {
-            preset.id.0.clone()
+            preset.id.to_string()
         } else {
             answer
         };
-        if is_endpoint_id(&name) && name != BUILT_IN {
-            return Ok(EndpointId(name));
+        if let Ok(id) = EndpointId::try_from(name)
+            && id.as_str() != BUILT_IN
+        {
+            return Ok(id);
         }
-        cx.say(&format!(
-            "Use up to 32 lowercase letters, digits and hyphens, starting with a letter; `{BUILT_IN}` is taken."
-        ))?;
+        cx.say(&format!("Use {ENDPOINT_ID_RULE}; `{BUILT_IN}` is taken."))?;
     }
 }
 
@@ -375,10 +372,10 @@ fn choose_model(
 ) -> Result<(ModelRef, Option<NewEntry>), SetupError> {
     let shortlist: Vec<&CatalogEntry> = cx.catalog.shortlist(&preset.id).collect();
     if shortlist.is_empty() {
-        let name = loop {
+        let (name, model_id) = loop {
             let answer = ask(cx, "Model, as the endpoint names it: ")?;
-            if is_model_id(&answer) {
-                break answer;
+            if let Ok(model_id) = answer.parse::<ModelId>() {
+                break (answer, model_id);
             }
             if !answer.is_empty() {
                 cx.say(&format!(
@@ -392,7 +389,7 @@ fn choose_model(
         ))?;
         let model = ModelRef {
             endpoint: id.clone(),
-            model: ModelId(name.clone()),
+            model: model_id,
         };
         let entry = NewEntry {
             name,
