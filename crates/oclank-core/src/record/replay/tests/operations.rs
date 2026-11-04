@@ -36,6 +36,8 @@ fn answered(session: &mut Session, op: Seq, answer: Answer) {
 
 fn intent(session: &mut Session, op: Seq, tool: &str, sandbox: AppliedSandbox) {
     session.append(RecordBody::ToolIntent(ToolIntent {
+        after: None,
+        read_execution: None,
         op,
         tool: tool.to_owned(),
         args: Spill::Inline(JsonObject::new()),

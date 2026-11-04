@@ -14,6 +14,7 @@ mod content;
 mod offering;
 mod outcome;
 mod output;
+mod read_intent;
 mod result;
 
 const KNOWN: &str = "canary-9f8e7d6c5b4a";
@@ -106,6 +107,8 @@ fn intent(args: Value, cwd: &str) -> RecordBody {
     };
     let hash = ContentHash::of(b"intent");
     RecordBody::ToolIntent(ToolIntent {
+        after: None,
+        read_execution: None,
         op: Seq(2),
         tool: "shell".to_owned(),
         args: Spill::Inline(args),

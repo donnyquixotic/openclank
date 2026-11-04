@@ -178,3 +178,41 @@ fn malformed_present_offerings_are_corrupt_before_repairs_or_gc() {
         assert_refused_unchanged(&fs, is_corrupt);
     }
 }
+
+#[test]
+fn malformed_read_markers_or_intended_state_refuse_before_mutation() {
+    use crate::record::read_intent::tests::intent;
+    for (field, value) in [
+        ("read_execution", json!(null)),
+        ("read_execution", json!("unknown")),
+        ("after", json!(null)),
+        ("after", json!({})),
+        ("after", json!({"hash":"a".repeat(64),"mode":"unsupported"})),
+    ] {
+        let fs = session(1);
+        let header = String::from_utf8(file(&fs, 1))
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned();
+        let mut record = serde_json::to_value(Record {
+            seq: Seq(2),
+            at: "t".to_owned(),
+            body: RecordBody::ToolIntent(intent()),
+            redacted: false,
+        })
+        .unwrap();
+        record[field] = value;
+        fs.put(
+            &layout().segment(1),
+            format!("{header}\n{record}\n").as_bytes(),
+        );
+        fs.put(&layout().repair_marker_tmp(), b"leftover");
+        fs.put(
+            &layout().payload(&PayloadKey::try_from("99-result".to_owned()).unwrap()),
+            b"orphan",
+        );
+        assert_refused_unchanged(&fs, is_corrupt);
+    }
+}

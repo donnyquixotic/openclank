@@ -313,6 +313,8 @@ impl Builder {
 
     fn intent(&mut self, op: Seq, tool: &str, sandbox: AppliedSandbox) {
         self.append(RecordBody::ToolIntent(ToolIntent {
+            after: None,
+            read_execution: None,
             op,
             tool: tool.to_owned(),
             args: Spill::Inline(JsonObject::new()),

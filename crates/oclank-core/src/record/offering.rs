@@ -83,11 +83,5 @@ impl<'de> Deserialize<'de> for OfferedTools {
     }
 }
 
-pub(super) fn present<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<OfferedTools>, D::Error> {
-    OfferedTools::deserialize(deserializer).map(Some)
-}
-
 #[cfg(test)]
 mod tests;

@@ -92,6 +92,8 @@ fn an_open_reservation_counts_as_uncertain() {
 fn delegate(session: &mut Session, cap: &str) -> Seq {
     let op = session.call("", "delegate", Origin::User, "review");
     session.append(RecordBody::ToolIntent(ToolIntent {
+        after: None,
+        read_execution: None,
         op,
         tool: "delegate".to_owned(),
         args: Spill::Inline(JsonObject::new()),
