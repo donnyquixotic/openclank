@@ -6,6 +6,10 @@
 use std::collections::VecDeque;
 use std::fmt;
 
+mod decode;
+
+pub use decode::Utf8Decoder;
+
 /// The default number of bytes kept at each end of an inline output sample.
 pub const INLINE_END_BYTES: usize = 4 * 1024;
 
