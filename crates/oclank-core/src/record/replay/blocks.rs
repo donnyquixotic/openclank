@@ -198,12 +198,12 @@ pub(super) fn capture_notices(
             let available = crate::record::PayloadKey::try_from(key.clone())
                 .is_ok_and(|key| payloads.capture_available(&key, stream));
             if !available {
-                if stream.bytes_retained > 0 {
-                    missing.insert(key.clone());
-                }
                 notices.push_str("\n[output no longer retained: ");
                 notices.push_str(&key);
                 notices.push(']');
+                if stream.bytes_retained > 0 {
+                    missing.insert(key);
+                }
             }
         }
     }
