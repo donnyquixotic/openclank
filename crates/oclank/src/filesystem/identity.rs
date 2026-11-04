@@ -95,7 +95,7 @@ impl DirectoryIdentity {
             return Err(IdentityError::Changed);
         }
         let named = Directory::open(canonical)?;
-        if !same_directory(selected, &named)? {
+        if canonical_name(&named)? != canonical || !same_directory(selected, &named)? {
             return Err(IdentityError::Changed);
         }
         self.selection.check_parent()
@@ -116,7 +116,7 @@ impl DirectoryIdentity {
             return Err(IdentityError::Unrepresentable);
         }
         let named = Directory::open(&canonical)?;
-        if !same_directory(&directory, &named)? {
+        if canonical_name(&named)? != canonical || !same_directory(&directory, &named)? {
             return Err(IdentityError::Changed);
         }
         let canonical = canonical
@@ -157,8 +157,7 @@ fn canonical_name(directory: &Directory) -> io::Result<PathBuf> {
 fn canonical_name(directory: &Directory) -> io::Result<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
 
-    let file = directory.0.try_clone()?.into_std_file();
-    let name = rustix::fs::getpath(&file)?;
+    let name = rustix::fs::getpath(&directory.0)?;
     Ok(PathBuf::from(OsString::from_vec(name.into_bytes())))
 }
 
@@ -180,7 +179,7 @@ fn same_directory(first: &Directory, second: &Directory) -> Result<bool, Identit
 }
 
 #[cfg(windows)]
-fn same_directory(_first: &Directory, _second: &Directory) -> Result<bool, IdentityError> {
+const fn same_directory(_first: &Directory, _second: &Directory) -> Result<bool, IdentityError> {
     Err(IdentityError::UnsupportedNativeIdentity)
 }
 

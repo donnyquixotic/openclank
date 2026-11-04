@@ -162,33 +162,51 @@ fn native_directory_identity_refuses_non_unicode_root_without_substitution() {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn native_directory_identity_refuses_a_name_swapped_before_binding_validation() {
-    let fixture = Scratch::created("directory-identity-bind-race");
-    let root = fixture.join("root");
-    fs::create_dir(&root).unwrap();
-    let selection = Selection::Ambient(root.clone());
-    let directory = selection.open().unwrap();
-    let canonical = canonical_name(&directory).unwrap();
-    fs::rename(&root, fixture.join("moved")).unwrap();
-    fs::create_dir(&root).unwrap();
-    assert!(matches!(
-        DirectoryIdentity::bind_named(selection, directory, canonical),
-        Err(IdentityError::Changed)
-    ));
+    use std::os::unix::fs::symlink;
+
+    for alias_back in [false, true] {
+        let fixture = Scratch::created("directory-identity-bind-race");
+        let root = fixture.join("root");
+        let moved = fixture.join("moved");
+        fs::create_dir(&root).unwrap();
+        let selection = Selection::Ambient(root.clone());
+        let directory = selection.open().unwrap();
+        let canonical = canonical_name(&directory).unwrap();
+        fs::rename(&root, &moved).unwrap();
+        if alias_back {
+            symlink(&moved, &root).unwrap();
+        } else {
+            fs::create_dir(&root).unwrap();
+        }
+        assert!(matches!(
+            DirectoryIdentity::bind_named(selection, directory, canonical),
+            Err(IdentityError::Changed)
+        ));
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn native_directory_identity_refuses_a_name_swapped_during_recheck() {
-    let fixture = Scratch::created("directory-identity-check-race");
-    let root = fixture.join("root");
-    fs::create_dir(&root).unwrap();
-    let held = DirectoryIdentity::open(&root).unwrap();
-    let selected = held.selection.open().unwrap();
-    let canonical = canonical_name(&selected).unwrap();
-    fs::rename(&root, fixture.join("moved")).unwrap();
-    fs::create_dir(&root).unwrap();
-    assert!(matches!(
-        held.recheck_named(&selected, &canonical),
-        Err(IdentityError::Changed)
-    ));
+    use std::os::unix::fs::symlink;
+
+    for alias_back in [false, true] {
+        let fixture = Scratch::created("directory-identity-check-race");
+        let root = fixture.join("root");
+        let moved = fixture.join("moved");
+        fs::create_dir(&root).unwrap();
+        let held = DirectoryIdentity::open(&root).unwrap();
+        let selected = held.selection.open().unwrap();
+        let canonical = canonical_name(&selected).unwrap();
+        fs::rename(&root, &moved).unwrap();
+        if alias_back {
+            symlink(&moved, &root).unwrap();
+        } else {
+            fs::create_dir(&root).unwrap();
+        }
+        assert!(matches!(
+            held.recheck_named(&selected, &canonical),
+            Err(IdentityError::Changed)
+        ));
+    }
 }
