@@ -1,7 +1,7 @@
 //! The transition table: what resume writes for each operation a crash left
 //! open, and which ones it leaves to the user.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::children::Child;
 use super::grants::declined_text;
@@ -82,9 +82,17 @@ pub(super) fn operations(
     inspector: &dyn Inspector,
     declined: &BTreeMap<Op, GrantDecline>,
     mut children: BTreeMap<Op, Child>,
+    proven_reads: &BTreeSet<Op>,
 ) -> Result<Vec<ReconcileEntry>, WriteError> {
     let mut reconcile = Vec::new();
     for operation in open_operations(operations) {
+        if let Open::Tool(tool) = operation
+            && tool.state() == ToolState::Uncertain
+            && proven_reads.contains(&tool.call.op)
+        {
+            session.append(RecordBody::ToolOutcome(interrupted_read(tool.call.op)))?;
+            continue;
+        }
         if let Open::Tool(tool) = operation
             && let Some(child) = children.remove(&tool.call.op)
         {
@@ -266,6 +274,17 @@ const fn not_executed(op: Op, reason: DenyReason) -> ToolOutcome {
         process: None,
         edit: None,
         envelope: None,
+    }
+}
+
+fn interrupted_read(op: Op) -> ToolOutcome {
+    ToolOutcome {
+        status: ToolStatus::Interrupted,
+        reason: Some(DenyReason::Resumed),
+        result: Spill::Inline(
+            "Read interrupted; no result was recorded and nothing was rerun.".to_owned(),
+        ),
+        ..not_executed(op, DenyReason::Resumed)
     }
 }
 
