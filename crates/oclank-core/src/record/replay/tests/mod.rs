@@ -8,6 +8,7 @@ use crate::record::sim::SimFs;
 use crate::record::*;
 use crate::redact::Redactor;
 
+mod captures;
 mod ledger;
 mod operations;
 mod payloads;
