@@ -32,6 +32,7 @@ pub struct RequestReserved {
     pub op: Op,
     /// From 1.
     pub attempt: u32,
+    #[serde(deserialize_with = "super::decode::string")]
     pub purpose: Purpose,
     pub role: Role,
     pub endpoint: String,
@@ -72,6 +73,7 @@ pub enum StopReason {
 pub struct RequestOutcome {
     pub op: Op,
     pub attempt: u32,
+    #[serde(deserialize_with = "super::decode::string")]
     pub status: RequestStatus,
     pub error: Option<ErrorInfo>,
     pub usage: Usage,
@@ -97,8 +99,10 @@ pub enum StoredBlock {
         /// The provider's call id.
         id: String,
         name: String,
+        #[serde(deserialize_with = "super::decode::disposition")]
         disposition: Disposition,
         /// Empty for a rejected call.
+        #[serde(deserialize_with = "super::decode::object")]
         args: Spill<JsonObject>,
         /// The redacted copy of a rejected call's arguments.
         display: Option<String>,

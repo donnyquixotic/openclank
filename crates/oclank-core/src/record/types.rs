@@ -434,8 +434,21 @@ pub struct ProcessIdentity {
 pub struct Rule(pub JsonObject);
 
 /// A record in some session, used where a reference crosses sessions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct SessionSeq {
     pub session: SessionId,
     pub seq: Seq,
+}
+
+#[derive(Deserialize)]
+struct SessionSeqFields {
+    session: SessionId,
+    seq: Seq,
+}
+
+impl<'de> Deserialize<'de> for SessionSeq {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let SessionSeqFields { session, seq } = super::decode::object(deserializer)?;
+        Ok(Self { session, seq })
+    }
 }

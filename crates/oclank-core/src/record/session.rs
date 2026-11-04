@@ -33,10 +33,23 @@ pub struct Header {
 }
 
 /// The operation that spawned a child session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ParentRef {
     pub session: SessionId,
     pub op: Op,
+}
+
+#[derive(Deserialize)]
+struct ParentFields {
+    session: SessionId,
+    op: Op,
+}
+
+impl<'de> Deserialize<'de> for ParentRef {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let ParentFields { session, op } = super::decode::object(deserializer)?;
+        Ok(Self { session, op })
+    }
 }
 
 /// The last line of a segment before rotation.
@@ -160,6 +173,7 @@ pub enum SandboxKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxState {
     pub available: bool,
+    #[serde(deserialize_with = "super::decode::string")]
     pub kind: SandboxKind,
     /// Why it is unavailable.
     pub reason: Option<String>,
@@ -183,14 +197,17 @@ pub enum ConfigSource {
 /// A full snapshot of the permission policy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
+    #[serde(deserialize_with = "super::decode::string")]
     pub mode: PermissionMode,
     /// The allow and ask rules.
     pub rules: Vec<Rule>,
     pub deny_rules: Vec<Rule>,
     pub protected_paths: Vec<String>,
+    #[serde(deserialize_with = "super::decode::object")]
     pub sandbox: SandboxState,
     /// History only: the exemption always comes from the current invocation.
     pub no_sandbox_flag: bool,
+    #[serde(deserialize_with = "super::decode::string")]
     pub source: ConfigSource,
     /// The `always` answer this snapshot completes.
     pub from_answer: Option<SessionSeq>,

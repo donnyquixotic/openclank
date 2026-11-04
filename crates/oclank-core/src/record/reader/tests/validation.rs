@@ -251,3 +251,26 @@ fn present_null_signal_evidence_refuses_before_repairs_or_gc() {
         assert_refused_unchanged(&fs, is_corrupt);
     }
 }
+
+#[test]
+fn alternate_evidence_shapes_refuse_before_repairs_or_gc() {
+    for raw in tests::canonical::malformed_evidence() {
+        let fs = session(1);
+        let header = String::from_utf8(file(&fs, 1)).unwrap();
+        let header = header.lines().next().unwrap();
+        let raw = String::from_utf8(raw).unwrap();
+        let content =
+            if serde_json::from_str::<serde_json::Value>(&raw).unwrap()["type"] == "header" {
+                format!("{raw}\n")
+            } else {
+                format!("{header}\n{raw}\n")
+            };
+        fs.put(&layout().segment(1), content.as_bytes());
+        fs.put(&layout().repair_marker_tmp(), b"leftover");
+        fs.put(
+            &layout().payload(&PayloadKey::try_from("99-result".to_owned()).unwrap()),
+            b"orphan",
+        );
+        assert_refused_unchanged(&fs, is_corrupt);
+    }
+}
