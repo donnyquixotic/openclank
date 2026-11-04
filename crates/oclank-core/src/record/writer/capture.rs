@@ -64,6 +64,7 @@ impl fmt::Debug for ReservedCapture<'_> {
 
 #[derive(Default)]
 pub(super) struct Publications {
+    epoch: Arc<()>,
     attempted: BTreeSet<(Op, OutputStream)>,
     settled: BTreeSet<Op>,
 }
@@ -71,6 +72,7 @@ pub(super) struct Publications {
 impl Publications {
     pub(super) fn resumed(records: &[Record]) -> Self {
         Self {
+            epoch: Arc::new(()),
             attempted: BTreeSet::new(),
             settled: records
                 .iter()
@@ -84,6 +86,10 @@ impl Publications {
 
     pub(super) fn settle(&mut self, op: Op) {
         self.settled.insert(op);
+    }
+
+    pub(super) fn is_settled(&self, op: Op) -> bool {
+        self.settled.contains(&op)
     }
 
     fn begin(&mut self, op: Op, stream: OutputStream) -> Result<(), CapturePublishError> {
