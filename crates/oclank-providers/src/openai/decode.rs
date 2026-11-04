@@ -16,11 +16,14 @@ use crate::sse::Frame;
 /// One streamed chunk; every field the decoder does not read is ignored.
 #[derive(Deserialize)]
 struct Chunk {
+    #[serde(default)]
     id: Option<String>,
     #[serde(default)]
     choices: Vec<Choice>,
+    #[serde(default)]
     usage: Option<WireUsage>,
     /// An error inside a successful response, which breaks the stream.
+    #[serde(default)]
     error: Option<serde_json::Value>,
 }
 
@@ -30,14 +33,19 @@ struct Choice {
     index: u32,
     #[serde(default)]
     delta: Delta,
+    #[serde(default)]
     finish_reason: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
 struct Delta {
+    #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
     refusal: Option<String>,
+    #[serde(default)]
     reasoning: Option<String>,
+    #[serde(default)]
     reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Vec<CallDelta>,
@@ -46,6 +54,7 @@ struct Delta {
 #[derive(Deserialize)]
 struct CallDelta {
     index: u32,
+    #[serde(default)]
     id: Option<String>,
     #[serde(default)]
     function: FunctionDelta,
@@ -53,20 +62,27 @@ struct CallDelta {
 
 #[derive(Default, Deserialize)]
 struct FunctionDelta {
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     arguments: Option<String>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
 struct WireUsage {
+    #[serde(default)]
     prompt_tokens: Option<u64>,
+    #[serde(default)]
     completion_tokens: Option<u64>,
+    #[serde(default)]
     total_tokens: Option<u64>,
+    #[serde(default)]
     prompt_tokens_details: Option<PromptDetails>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
 struct PromptDetails {
+    #[serde(default)]
     cached_tokens: Option<u64>,
 }
 
