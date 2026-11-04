@@ -1,4 +1,4 @@
-use super::{CaptureBuffer, CaptureError, INLINE_END_BYTES, RETAINED_END_BYTES};
+use super::{CaptureBuffer, CaptureError, INLINE_END_BYTES, MAX_MARKER_BYTES, RETAINED_END_BYTES};
 use proptest::prelude::*;
 
 fn collect(head: usize, tail: usize, chunks: &[&[u8]]) -> CaptureBuffer {
@@ -89,6 +89,35 @@ fn bounds_and_counter_overflow_are_refused_without_mutation() {
     assert_eq!(capture.bytes_total(), u64::MAX);
     assert_eq!(capture.head, b"a");
     assert_eq!(capture.tail.iter().copied().collect::<Vec<_>>(), b"b");
+}
+
+#[test]
+fn constructor_reserves_marker_space_within_the_vector_limit_without_allocating() {
+    let marker = format!("\n[oclank: {} bytes omitted]\n", u64::MAX);
+    assert_eq!(MAX_MARKER_BYTES, marker.len());
+    let limit = isize::MAX as usize - MAX_MARKER_BYTES;
+    for (head, tail) in [
+        (limit - 1, 0),
+        (limit, 0),
+        (0, limit),
+        (limit / 2, limit - limit / 2),
+    ] {
+        let capture = CaptureBuffer::new(head, tail).expect("representable final capacity");
+        assert_eq!(capture.head.capacity(), 0);
+        assert_eq!(capture.tail.capacity(), 0);
+        assert_eq!(capture.bytes_total(), 0);
+    }
+    for (head, tail) in [
+        (limit + 1, 0),
+        (limit, 1),
+        (0, isize::MAX as usize),
+        (usize::MAX, 1),
+    ] {
+        assert!(matches!(
+            CaptureBuffer::new(head, tail),
+            Err(CaptureError::BoundOverflow)
+        ));
+    }
 }
 
 proptest! {

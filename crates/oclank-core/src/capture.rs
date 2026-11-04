@@ -12,11 +12,14 @@ pub const INLINE_END_BYTES: usize = 4 * 1024;
 /// The default number of bytes kept at each end of a retained output stream.
 pub const RETAINED_END_BYTES: usize = 8 * 1024 * 1024;
 
+/// The longest omission marker includes twenty decimal digits for `u64`.
+const MAX_MARKER_BYTES: usize = 46;
+
 /// Why a capture bound or byte count could not be represented.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CaptureError {
-    /// The sum of the two bounds exceeds the platform's address range.
-    #[error("the capture head and tail bounds exceed the address range")]
+    /// The bounds and omission marker exceed the vector capacity limit.
+    #[error("the capture bounds and omission marker exceed the vector capacity limit")]
     BoundOverflow,
     /// The input would exceed the range of the stream's byte counter.
     #[error("the capture stream exceeds the byte counter range")]
@@ -55,9 +58,13 @@ impl CaptureBuffer {
     /// # Errors
     ///
     /// Returns [`CaptureError::BoundOverflow`] when the bounds cannot be
-    /// added on this platform.
+    /// added or their sum plus the longest omission marker exceeds
+    /// `isize::MAX`, the capacity limit of a byte vector.
     pub const fn new(head: usize, tail: usize) -> Result<Self, CaptureError> {
-        if head.checked_add(tail).is_none() {
+        let Some(bytes) = head.checked_add(tail) else {
+            return Err(CaptureError::BoundOverflow);
+        };
+        if bytes > isize::MAX as usize - MAX_MARKER_BYTES {
             return Err(CaptureError::BoundOverflow);
         }
         Ok(Self {
