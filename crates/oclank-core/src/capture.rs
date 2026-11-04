@@ -7,8 +7,10 @@ use std::collections::VecDeque;
 use std::fmt;
 
 mod decode;
+mod text;
 
 pub use decode::Utf8Decoder;
+pub use text::{Utf8CaptureBuffer, Utf8Sample};
 
 /// The default number of bytes kept at each end of an inline output sample.
 pub const INLINE_END_BYTES: usize = 4 * 1024;
@@ -19,7 +21,7 @@ pub const RETAINED_END_BYTES: usize = 8 * 1024 * 1024;
 /// The longest omission marker includes twenty decimal digits for `u64`.
 const MAX_MARKER_BYTES: usize = 46;
 
-/// Why a capture bound or byte count could not be represented.
+/// Why capture bounds, byte counting or UTF-8 validation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CaptureError {
     /// The bounds and omission marker exceed the vector capacity limit.
@@ -28,6 +30,9 @@ pub enum CaptureError {
     /// The input would exceed the range of the stream's byte counter.
     #[error("the capture stream exceeds the byte counter range")]
     CountOverflow,
+    /// A sample violated the UTF-8 input invariant.
+    #[error("capture text is not valid UTF-8")]
+    InvalidText,
 }
 
 /// An in-memory head and rolling tail of one byte stream.
