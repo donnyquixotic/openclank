@@ -4,6 +4,7 @@
 //! three views of one stream; the transient events (text and reasoning as
 //! they stream, and the spending meter) are never persisted.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -113,10 +114,10 @@ impl Event {
     /// # Errors
     ///
     /// Returns the failure to serialize a transient event.
-    pub fn json_line(&self) -> Result<String, serde_json::Error> {
+    pub fn json_line(&self) -> Result<Cow<'_, str>, serde_json::Error> {
         let (session, depth) = (self.session, self.depth);
         let transient = match &self.kind {
-            EventKind::Record(appended) => return Ok(appended.line.clone()),
+            EventKind::Record(appended) => return Ok(Cow::Borrowed(&appended.line)),
             EventKind::TextDelta { op, attempt, text } => Transient::TextDelta {
                 session,
                 depth,
@@ -137,7 +138,7 @@ impl Event {
                 cost_usd: *cost_usd,
             },
         };
-        serde_json::to_string(&transient)
+        serde_json::to_string(&transient).map(Cow::Owned)
     }
 }
 
