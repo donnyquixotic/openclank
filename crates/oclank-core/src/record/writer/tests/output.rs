@@ -327,6 +327,32 @@ fn control_before_and_during_reads_discards_the_pending_view() {
 }
 
 #[test]
+fn control_at_final_empty_capture_boundary_discards_the_completed_result() {
+    let fs = new_fs();
+    let mut writer = create(&fs);
+    let original = source(&mut writer, b"", CaptureState::Complete);
+    for timeout in [false, true] {
+        let owned = reader(&mut writer, original.op);
+        let before = fs.steps();
+        let mut checks = 0;
+        let result = owned.read_checked(LineRange::new(1, 1).unwrap(), || {
+            checks += 1;
+            match checks {
+                1..=4 => Ok(()),
+                _ if timeout => Err(OutputReadError::TimedOut),
+                _ => Err(OutputReadError::Cancelled),
+            }
+        });
+        assert_eq!(checks, 5, "last check follows complete result framing");
+        assert!(matches!(
+            (timeout, result),
+            (true, Err(OutputReadError::TimedOut)) | (false, Err(OutputReadError::Cancelled))
+        ));
+        assert_eq!(fs.steps(), before, "empty capture opens no file");
+    }
+}
+
+#[test]
 fn result_framing_is_screened_whole_and_remains_bounded() {
     for withhold in [false, true] {
         let fs = new_fs();
