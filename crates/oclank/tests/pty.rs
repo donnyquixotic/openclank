@@ -177,25 +177,19 @@ impl Terminal {
         );
     }
 
-    /// Whether the latest status line for `model` shows no turn running.
-    fn idle(&self, model: &str) -> bool {
-        let shown = self.shown();
-        let marker = format!("{model} · ");
-        shown.rfind(&marker).is_some_and(|at| {
-            let line: String = shown[at + marker.len()..].chars().take(40).collect();
-            !line.contains("working")
-        })
-    }
-
     /// Whether the terminal is in its line-by-line mode with echo.
     fn cooked(&self) -> bool {
         let termios: libc::termios = self.master.get_termios().unwrap().into();
         termios.c_lflag & libc::ICANON != 0 && termios.c_lflag & libc::ECHO != 0
     }
 
-    /// Waits for the process to end and says whether it succeeded.
-    fn exit(&mut self) -> bool {
+    /// Quits with Ctrl+C and says whether the process ended in success.
+    /// Ctrl+C quits only once the interface has seen the turn end; until
+    /// then it asks for a cancel, which with no turn running does nothing,
+    /// so it is sent again until the process ends.
+    fn quit(&mut self) -> bool {
         let deadline = Instant::now() + PATIENCE;
+        let mut sent: Option<Instant> = None;
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 return status.success();
@@ -205,6 +199,10 @@ impl Terminal {
                 "the session did not end: {}",
                 self.shown()
             );
+            if sent.is_none_or(|at| at.elapsed() >= Duration::from_millis(500)) {
+                self.send(b"\x03");
+                sent = Some(Instant::now());
+            }
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -323,15 +321,7 @@ fn a_configured_session_answers_and_leaves_the_terminal_as_it_found_it() {
             && record["content"].to_string().contains("ping from the test")
     });
     assert!(answered, "the echo's answer is recorded");
-    // Once the status line has drawn the turn's end, Ctrl+C with nothing
-    // typed quits rather than cancelling.
-    until(
-        || terminal.idle("echo/echo"),
-        "the status line to go idle",
-        || terminal.shown(),
-    );
-    terminal.send(b"\x03");
-    assert!(terminal.exit(), "the session ends cleanly");
+    assert!(terminal.quit(), "the session ends cleanly");
     assert!(
         terminal.cooked(),
         "the terminal is back in its line mode with echo"
@@ -364,12 +354,9 @@ fn the_first_oclank_sets_up_and_then_opens_the_session_it_set_up() {
         "the session to start",
         || terminal.shown(),
     );
-    until(
-        || terminal.idle("local/qwen3-coder"),
-        "the session's status line",
-        || terminal.shown(),
-    );
-    terminal.send(b"\x03");
-    assert!(terminal.exit(), "the session ends cleanly");
+    // Only the status line puts the mode after the model.
+    terminal.wait_for("local/qwen3-coder · ask");
+    assert!(terminal.quit(), "the session ends cleanly");
     assert!(terminal.cooked());
+    assert!(has(&records(&dir), "shutdown", "reason", &json!("quit")));
 }
