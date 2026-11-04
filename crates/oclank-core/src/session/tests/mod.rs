@@ -41,6 +41,7 @@ fn policy() -> Policy {
         rules: Vec::new(),
         deny_rules: Vec::new(),
         protected_paths: Vec::new(),
+        secret_exclusions: None,
         sandbox: SandboxState {
             available: false,
             kind: SandboxKind::None,

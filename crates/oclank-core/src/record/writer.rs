@@ -53,6 +53,9 @@ pub enum WriteError {
     /// Fixed read fields were refused before I/O; the writer stays usable.
     #[error("invalid in-process read intent")]
     InvalidReadIntent,
+    /// Policy lists were refused before I/O; the writer stays usable.
+    #[error(transparent)]
+    InvalidPolicy(#[from] super::PolicyTooLarge),
     /// Another process holds the session.
     #[error("session in use by {owner}")]
     InUse {
@@ -248,11 +251,14 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// Returns [`WriteError::CredentialInExecutable`] or
-    /// [`WriteError::InvalidReadIntent`] with nothing written and the writer
-    /// intact, and [`WriteError::Damaged`] when it is damaged.
+    /// Returns [`WriteError::CredentialInExecutable`], [`WriteError::InvalidReadIntent`]
+    /// or [`WriteError::InvalidPolicy`] without writing or damaging the writer,
+    /// and [`WriteError::Damaged`] when it is damaged.
     pub fn append(&mut self, body: RecordBody) -> Result<Appended, WriteError> {
         self.check_usable()?;
+        if let RecordBody::Policy(policy) = &body {
+            policy.validate_size()?;
+        }
         if let RecordBody::ToolIntent(intent) = &body
             && intent.read_execution.is_some()
             && !intent.has_read_shape()
@@ -286,6 +292,7 @@ impl Writer {
         source: ConfigSource,
     ) -> Result<Appended, WriteError> {
         self.check_usable()?;
+        recorded.validate_size()?;
         self.write_body(RecordBody::Policy(Policy {
             source,
             ..recorded.clone()

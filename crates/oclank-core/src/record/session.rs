@@ -195,25 +195,25 @@ pub enum ConfigSource {
 }
 
 /// A full snapshot of the permission policy.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Policy {
-    #[serde(deserialize_with = "super::decode::string")]
     pub mode: PermissionMode,
     /// The allow and ask rules.
     pub rules: Vec<Rule>,
     pub deny_rules: Vec<Rule>,
     pub protected_paths: Vec<String>,
-    #[serde(deserialize_with = "super::decode::object")]
+    /// Absence preserves historical records; built-in exclusions are separate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secret_exclusions: Option<crate::permissions::SecretExclusions>,
     pub sandbox: SandboxState,
     /// History only: the exemption always comes from the current invocation.
     pub no_sandbox_flag: bool,
-    #[serde(deserialize_with = "super::decode::string")]
     pub source: ConfigSource,
     /// The `always` answer this snapshot completes.
     pub from_answer: Option<SessionSeq>,
     /// Set only with `from_answer`, when the answer was closed without
     /// storing its rule.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub declined: Option<GrantDecline>,
 }
 

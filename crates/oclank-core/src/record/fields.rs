@@ -374,6 +374,12 @@ fn policy_text(policy: &Policy, visit: &mut dyn FnMut(&str)) {
         object_text(&rule.0, visit);
     }
     policy.protected_paths.iter().for_each(|path| visit(path));
+    if let Some(exclusions) = &policy.secret_exclusions {
+        exclusions
+            .as_slice()
+            .iter()
+            .for_each(|pattern| visit(pattern.as_str()));
+    }
 }
 
 fn binding_text(binding: &Binding, visit: &mut dyn FnMut(&str)) {

@@ -238,6 +238,7 @@ fn every_diagnostic_string_is_redacted_and_flagged() {
             rules: Vec::new(),
             deny_rules: Vec::new(),
             protected_paths: Vec::new(),
+            secret_exclusions: None,
             sandbox: SandboxState {
                 available: false,
                 kind: SandboxKind::None,
@@ -313,6 +314,7 @@ fn a_credential_in_executable_text_is_refused_and_nothing_changes() {
             rules: vec![rule],
             deny_rules: Vec::new(),
             protected_paths: Vec::new(),
+            secret_exclusions: None,
             sandbox: SandboxState {
                 available: false,
                 kind: SandboxKind::None,

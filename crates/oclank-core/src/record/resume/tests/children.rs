@@ -118,6 +118,7 @@ fn closure(answer: Seq, declined: Option<GrantDecline>, rules: Vec<Rule>) -> Rec
         rules,
         deny_rules: Vec::new(),
         protected_paths: vec![".env".to_owned()],
+        secret_exclusions: None,
         sandbox: sandbox(true),
         no_sandbox_flag: false,
         source: ConfigSource::AlwaysAnswer,
@@ -385,7 +386,14 @@ fn a_root_closure_without_its_child_copy_is_copied_then_the_delegate_settles() {
         let (mut root, op) = delegating();
         let mut child = root.child(op);
         let answer = always_in_child(&mut child);
-        let closure_seq = root.append(closure(answer, declined, vec![rule()]));
+        let RecordBody::Policy(mut original) = closure(answer, declined, vec![rule()]) else {
+            unreachable!();
+        };
+        original.secret_exclusions =
+            Some(crate::permissions::SecretExclusions::new(["private/**"
+                .parse()
+                .unwrap()]));
+        let closure_seq = root.append(RecordBody::Policy(original));
         let fs = crash_both(root, child);
         let rules = Rules::default();
         let effects: Arc<dyn Effects> = Arc::new(fs.clone());

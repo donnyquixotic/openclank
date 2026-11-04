@@ -404,6 +404,7 @@ fn the_latest_policy_and_bindings_win() {
         rules: Vec::new(),
         deny_rules: Vec::new(),
         protected_paths: Vec::new(),
+        secret_exclusions: None,
         sandbox: SandboxState {
             available: false,
             kind: SandboxKind::None,
