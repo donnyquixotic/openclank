@@ -133,7 +133,10 @@ fn apply(document: &mut DocumentMut, change: &Change<'_>) -> Result<(), &'static
         })
         .as_table_mut()
         .ok_or("`endpoints` is not a table")?;
-    endpoints.insert(&model.endpoint.0, Item::Table(endpoint(change.endpoint)));
+    endpoints.insert(
+        model.endpoint.as_str(),
+        Item::Table(endpoint(change.endpoint)),
+    );
     let Some(entry) = change.entry else {
         return Ok(());
     };
@@ -143,8 +146,8 @@ fn apply(document: &mut DocumentMut, change: &Change<'_>) -> Result<(), &'static
         .as_array_of_tables_mut()
         .ok_or("`models` is not written as [[models]] tables")?;
     models.retain(|table| {
-        table.get("endpoint").and_then(Item::as_str) != Some(model.endpoint.0.as_str())
-            || table.get("model").and_then(Item::as_str) != Some(model.model.0.as_str())
+        table.get("endpoint").and_then(Item::as_str) != Some(model.endpoint.as_str())
+            || table.get("model").and_then(Item::as_str) != Some(model.model.as_str())
     });
     models.push(new_entry(model, entry));
     Ok(())
@@ -226,8 +229,8 @@ fn new_entry(model: &ModelRef, entry: &NewEntry) -> Table {
         ..
     } = entry.entry(model);
     let mut table = Table::new();
-    table["endpoint"] = value(model.endpoint.0);
-    table["model"] = value(model.model.0);
+    table["endpoint"] = value(model.endpoint.as_str());
+    table["model"] = value(model.model.as_str());
     table["name"] = value(name);
     table["context"] = value(i64::from(context));
     table["max_output"] = value(i64::from(max_output));

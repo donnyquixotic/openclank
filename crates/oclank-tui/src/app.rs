@@ -113,8 +113,8 @@ impl App {
                 source: InputSource::Tui,
             })),
             Typed::Model(ModelCommand::Switch(model)) => Some(Command::SetModel(Binding {
-                endpoint: model.endpoint.0,
-                model: model.model.0,
+                endpoint: model.endpoint.into(),
+                model: model.model.into(),
                 effort: None,
             })),
             Typed::Model(ModelCommand::List) => {
