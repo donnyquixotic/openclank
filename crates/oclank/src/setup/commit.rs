@@ -8,7 +8,7 @@ use oclank_core::provider::{EndpointId, ModelRef};
 
 use super::{Context, KeyAnswer, SetupError};
 use crate::config::{self, Change, EndpointConfig, NewEntry};
-use crate::keys::{Kept, KeyStore};
+use crate::keys::Kept;
 
 /// What a commit left: the configuration's path, and where a pasted key
 /// went.
@@ -29,7 +29,7 @@ pub(super) fn commit(
     entry: Option<&NewEntry>,
 ) -> Result<Committed, SetupError> {
     let _lock = config::lock(cx.dir)?;
-    let store = KeyStore::new(cx.keychain, cx.dir, cx.variable);
+    let store = cx.keys();
     let saved = match answer {
         KeyAnswer::Pasted(key) => Some(store.save(id, &key, &mut cx.redactor)?),
         KeyAnswer::Variable(_) | KeyAnswer::None => None,

@@ -90,8 +90,8 @@ impl Session {
         let served = opened.provider.endpoint();
         if *served != model.endpoint {
             let wrong = SessionError::WrongEndpoint {
-                served: served.to_string(),
-                bound: model.endpoint.to_string(),
+                served: served.clone(),
+                bound: model.endpoint,
             };
             return self.refuse(Refusal::Model, &wrong.to_string());
         }
