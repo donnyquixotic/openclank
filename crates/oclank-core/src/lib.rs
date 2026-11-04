@@ -9,6 +9,7 @@
 pub mod capture;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 pub mod frontend;
+pub mod permissions;
 pub mod provider;
 pub mod record;
 pub mod redact;
