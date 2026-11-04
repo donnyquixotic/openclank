@@ -168,8 +168,22 @@ pub struct ToolIntent {
     pub intent_hash: ContentHash,
     pub cwd: PathRef,
     pub preimage: Option<Preimage>,
+    /// Intended file contents and mode; absent on in-process reads.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub after: Option<super::AfterImage>,
     pub observed_absent: Vec<PathRef>,
     pub sandbox: AppliedSandbox,
+    /// Absence supplies no evidence of in-process read execution.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub read_execution: Option<super::ReadExecution>,
     pub env_policy: ContentHash,
     pub timeout_ms: u64,
     /// The `policy` record in force.

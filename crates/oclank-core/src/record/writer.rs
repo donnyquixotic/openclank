@@ -50,6 +50,9 @@ pub enum WriteError {
     /// Executable text carried a credential; nothing was written.
     #[error("a credential in executable text refused this record")]
     CredentialInExecutable,
+    /// Fixed read fields were refused before I/O; the writer stays usable.
+    #[error("invalid in-process read intent")]
+    InvalidReadIntent,
     /// Another process holds the session.
     #[error("session in use by {owner}")]
     InUse {
@@ -245,10 +248,17 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// Returns [`WriteError::CredentialInExecutable`] with nothing written
-    /// and the writer intact, and [`WriteError::Damaged`] when it is damaged.
+    /// Returns [`WriteError::CredentialInExecutable`] or
+    /// [`WriteError::InvalidReadIntent`] with nothing written and the writer
+    /// intact, and [`WriteError::Damaged`] when it is damaged.
     pub fn append(&mut self, body: RecordBody) -> Result<Appended, WriteError> {
         self.check_usable()?;
+        if let RecordBody::ToolIntent(intent) = &body
+            && intent.read_execution.is_some()
+            && !intent.has_read_shape()
+        {
+            return Err(WriteError::InvalidReadIntent);
+        }
         let mut found = false;
         fields::executable(&body, &mut |text| {
             found = found || self.redactor.finds_credential(text);

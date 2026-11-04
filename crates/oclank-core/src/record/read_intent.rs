@@ -1,0 +1,85 @@
+//! Fixed record evidence for in-process reads; admission relationships are separate.
+
+use super::{ContentHash, Mode, SandboxKind, ToolIntent};
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+
+/// The intended contents and mode recorded before a file write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AfterImage {
+    pub hash: ContentHash,
+    pub mode: Mode,
+}
+
+/// A recorded execution mechanism, insufficient alone to prove confinement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadExecution {
+    /// Only built-in read handlers; recovery also needs matching admission evidence.
+    InProcess,
+}
+
+/// Fields reached only after the intended-state object boundary is checked.
+#[derive(Deserialize)]
+struct AfterFields {
+    hash: ContentHash,
+    mode: Mode,
+}
+
+/// Refuses positional sequences while retaining unknown-field compatibility.
+struct AfterObject;
+
+impl<'de> Visitor<'de> for AfterObject {
+    type Value = AfterImage;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("an intended file state object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+        let AfterFields { hash, mode } = AfterFields::deserialize(MapAccessDeserializer::new(map))?;
+        Ok(AfterImage { hash, mode })
+    }
+}
+
+impl<'de> Deserialize<'de> for AfterImage {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(AfterObject)
+    }
+}
+
+impl<'de> Deserialize<'de> for ReadExecution {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let marker = String::deserialize(deserializer)?;
+        match marker.as_str() {
+            "in_process" => Ok(Self::InProcess),
+            _ => Err(serde::de::Error::custom("invalid read execution marker")),
+        }
+    }
+}
+
+impl ToolIntent {
+    /// Checks fixed read fields; call, turn and permission links remain unproven.
+    pub(crate) fn has_read_shape(&self) -> bool {
+        match self.read_execution {
+            Some(ReadExecution::InProcess) => {
+                matches!(self.tool.as_str(), "read_output" | "read" | "list" | "grep")
+                    && self.preimage.is_none()
+                    && self.after.is_none()
+                    && self.observed_absent.is_empty()
+                    && self.sandbox.applied == SandboxKind::None
+                    && !self.sandbox.network
+                    && !self.sandbox.signals_scoped
+                    && self.env_policy == ContentHash::of(b"{}")
+                    && self.timeout_ms > 0
+                    && self.child.is_none()
+                    && self.child_budget_usd.is_none()
+            }
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests;

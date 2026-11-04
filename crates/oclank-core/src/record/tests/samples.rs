@@ -372,6 +372,8 @@ fn tool_bodies() -> Vec<RecordBody> {
             rule: Some(Rule(from_json(json!({"executable": "/usr/bin/cargo"})))),
         }),
         RecordBody::ToolIntent(ToolIntent {
+            after: None,
+            read_execution: None,
             op: Seq(7),
             tool: "shell".to_owned(),
             args: Spill::Inline(from_json(json!({"command": "cargo test"}))),

@@ -276,7 +276,7 @@ pub struct TurnStarted {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "super::offering::present"
+        deserialize_with = "super::present_value"
     )]
     pub tools: Option<OfferedTools>,
     /// The `policy` record in force.

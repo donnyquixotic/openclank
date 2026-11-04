@@ -12,6 +12,11 @@ mod effects;
 mod fields;
 mod layout;
 mod offering;
+#[expect(
+    missing_docs,
+    reason = "plain file-state fields: names carry the meaning"
+)]
+mod read_intent;
 mod reader;
 mod repair;
 mod replay;
@@ -37,6 +42,7 @@ pub use layout::Layout;
 pub use offering::{
     MAX_OFFERED_TOOL_NAME_BYTES, MAX_OFFERED_TOOLS_BYTES, OfferedTools, OfferedToolsError,
 };
+pub use read_intent::{AfterImage, ReadExecution};
 pub use reader::{OpenError, Opened, open};
 pub use replay::{
     Attempt, CompactionOperation, Ledger, LedgerOverflow, Operations, Payloads, Replay,
@@ -88,6 +94,15 @@ pub(crate) fn fitting<T: Serialize>(items: &[T]) -> usize {
             used <= LIST_BUDGET
         })
         .count()
+}
+
+/// A present optional value cannot use null as another spelling of absence.
+fn present_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// One line of a session segment.

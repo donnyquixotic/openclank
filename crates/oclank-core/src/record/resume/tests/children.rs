@@ -18,6 +18,8 @@ fn delegating() -> (Builder, Seq) {
     let op = root.call(output, 0, "d", "delegate");
     root.decide(op, Decision::Allow, None);
     root.append(RecordBody::ToolIntent(ToolIntent {
+        after: None,
+        read_execution: None,
         op,
         tool: "delegate".to_owned(),
         args: Spill::Inline(JsonObject::new()),
