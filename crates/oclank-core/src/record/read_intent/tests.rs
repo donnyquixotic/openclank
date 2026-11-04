@@ -49,6 +49,7 @@ fn marker_is_exact_and_historical_absence_stays_absent() {
         Value::Null,
         json!("InProcess"),
         json!("subprocess"),
+        json!({"in_process":null}),
         json!(true),
         json!({}),
     ] {
@@ -68,7 +69,8 @@ fn intended_file_state_is_typed_and_never_erased_by_roundtrip() {
             hash: ContentHash::of(b"after"),
             mode,
         });
-        let value = serde_json::to_value(&original).unwrap();
+        let mut value = serde_json::to_value(&original).unwrap();
+        value["after"]["future_field"] = json!(true);
         assert_eq!(value["after"]["mode"], serde_json::to_value(mode).unwrap());
         let decoded: ToolIntent = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, original);
@@ -86,6 +88,8 @@ fn intended_file_state_is_typed_and_never_erased_by_roundtrip() {
         json!({"hash":"a".repeat(64)}),
         json!({"hash":"short","mode":"100644"}),
         json!({"hash":"a".repeat(64),"mode":"100600"}),
+        json!(["a".repeat(64), "100644"]),
+        json!({"hash":"a".repeat(64),"mode":{"100644":null}}),
     ] {
         let mut changed = serde_json::to_value(intent()).unwrap();
         changed["after"] = after;

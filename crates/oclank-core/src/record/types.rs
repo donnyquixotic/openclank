@@ -304,7 +304,7 @@ pub enum Spill<T> {
 }
 
 /// A file's git mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Mode {
     #[serde(rename = "100644")]
     Regular,
@@ -312,6 +312,18 @@ pub enum Mode {
     Executable,
     #[serde(rename = "120000")]
     Symlink,
+}
+
+impl<'de> Deserialize<'de> for Mode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mode = String::deserialize(deserializer)?;
+        match mode.as_str() {
+            "100644" => Ok(Self::Regular),
+            "100755" => Ok(Self::Executable),
+            "120000" => Ok(Self::Symlink),
+            _ => Err(serde::de::Error::custom("invalid file mode")),
+        }
+    }
 }
 
 /// A path an edit changed, with its state on either side; null means absent.

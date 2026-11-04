@@ -185,9 +185,15 @@ fn malformed_read_markers_or_intended_state_refuse_before_mutation() {
     for (field, value) in [
         ("read_execution", json!(null)),
         ("read_execution", json!("unknown")),
+        ("read_execution", json!({"in_process":null})),
         ("after", json!(null)),
         ("after", json!({})),
         ("after", json!({"hash":"a".repeat(64),"mode":"unsupported"})),
+        ("after", json!(["a".repeat(64), "100644"])),
+        (
+            "after",
+            json!({"hash":"a".repeat(64),"mode":{"100644":null}}),
+        ),
     ] {
         let fs = session(1);
         let header = String::from_utf8(file(&fs, 1))
