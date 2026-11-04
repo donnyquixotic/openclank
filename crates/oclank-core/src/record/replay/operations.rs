@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::read_state::OriginalReadState;
+
 use super::super::{
     Answer, CompactionStarted, ContentHash, Decision, Op, Origin, Ownership, PermissionDecided,
     ProcessStarted, Reconciled, RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq,
@@ -21,6 +23,7 @@ const COMMAND_TOOLS: [&str; 2] = ["shell", "user_shell"];
 /// What the records hold for one tool operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolOperation {
+    read_state: Option<OriginalReadState>,
     pub call: ToolCall,
     pub decision: Option<PermissionDecided>,
     /// The intent hash the approval prompt showed, once one was shown.
@@ -67,6 +70,7 @@ pub enum ToolState {
 impl ToolOperation {
     const fn new(call: ToolCall) -> Self {
         Self {
+            read_state: None,
             call,
             decision: None,
             prompted: None,
@@ -90,6 +94,9 @@ impl ToolOperation {
     /// The row of the transition table this operation is in.
     #[must_use]
     pub fn state(&self) -> ToolState {
+        if let Some(state) = self.read_state {
+            return state.tool_state();
+        }
         if let Some(outcome) = &self.outcome {
             let unknown = outcome
                 .process
@@ -131,6 +138,9 @@ impl ToolOperation {
     /// record cannot establish counts as unconfined.
     #[must_use]
     pub fn is_confined(&self) -> bool {
+        if self.is_read_candidate() {
+            return false;
+        }
         let Some(intent) = &self.intent else {
             return true;
         };
@@ -162,6 +172,15 @@ impl ToolOperation {
         self.intent
             .as_ref()
             .and_then(|intent| intent.child.flatten())
+    }
+
+    /// Original read evidence controls recovery independently of this projection.
+    pub(in crate::record) const fn is_read_candidate(&self) -> bool {
+        self.read_state.is_some()
+    }
+
+    pub(super) const fn set_read_state(&mut self, state: OriginalReadState) {
+        self.read_state = Some(state);
     }
 }
 

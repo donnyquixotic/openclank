@@ -9,6 +9,7 @@ mod ledger;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod operations;
 mod payloads;
+mod read_state;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -260,6 +261,7 @@ impl Replay {
         for record in records {
             fold.record(record, payloads);
         }
+        read_state::apply(&mut fold.state.operations, records);
         fold.finish()
     }
 }
