@@ -66,6 +66,8 @@ fn install_panic_hook(known: Arc<OnceLock<Redactor>>) {
             .map_or_else(String::new, ToString::to_string);
         let message = info.payload_as_str().unwrap_or("a panic without a message");
         let line = panic_line(known.get(), &location, message);
+        #[cfg(all(test, unix))]
+        process_tests::before_diagnostic(&location);
         // Best effort: nothing is left to report a failed write to.
         let _ = io::stderr().lock().write_all(line.as_bytes());
     }));
@@ -81,8 +83,12 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 
 fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<(), InteractiveError> {
     let connection = launch::connection(None, redactor)?;
+    #[cfg(all(test, unix))]
+    process_tests::at(process_tests::Point::Unpublished);
     // No key is read after this, so the hook's copy holds every one.
     let _ = known.set(redactor.clone());
+    #[cfg(all(test, unix))]
+    process_tests::at(process_tests::Point::Published);
     let mut app = App::new(Arc::clone(&connection.redactor)).with_models(connection.models.names());
     let (sink, events) = std_mpsc::channel();
     // The interface may be gone when an event comes; the record holds it.
@@ -132,3 +138,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[cfg(unix)]
+mod process_tests;

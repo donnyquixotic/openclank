@@ -37,6 +37,7 @@ serde_json = { workspace = true }
 
 # Drives the binary at a terminal: the interactive session needs one.
 [target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true }
 portable-pty = { workspace = true }
 
 [lints]
