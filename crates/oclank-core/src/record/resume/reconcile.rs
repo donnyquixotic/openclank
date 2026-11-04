@@ -116,6 +116,9 @@ impl ResumedSession {
             &self.children.get(&entry.session)?.replay
         };
         let tool = replay.operations.tools.get(&entry.op?)?;
+        if tool.is_read_candidate() {
+            return None;
+        }
         let started = tool.process.as_ref()?;
         (tool.state() == ToolState::Uncertain).then(|| probe(processes, &started.supervisor))
     }
@@ -229,6 +232,9 @@ fn give_verdict(
         .tools
         .get(&op)
         .ok_or(ReconcileError::NotFound)?;
+    if tool.is_read_candidate() && stop.is_some() {
+        return Err(ReconcileError::WrongAction(ReconcileKind::UncertainEffect));
+    }
     let outcome = match tool.state() {
         ToolState::Uncertain => {
             let written = session.push(RecordBody::Reconciled(Reconciled {
