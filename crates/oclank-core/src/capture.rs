@@ -21,7 +21,7 @@ pub const RETAINED_END_BYTES: usize = 8 * 1024 * 1024;
 /// The longest omission marker includes twenty decimal digits for `u64`.
 const MAX_MARKER_BYTES: usize = 46;
 
-/// Why a capture bound or byte count could not be represented.
+/// Why capture bounds, byte counting or UTF-8 validation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CaptureError {
     /// The bounds and omission marker exceed the vector capacity limit.
