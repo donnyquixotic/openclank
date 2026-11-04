@@ -11,11 +11,15 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 
 use super::{CHILD_CASE, CHILD_KEY, CHILD_SOCKET, PATIENCE, Point, has};
 
+const QUERY: &[u8] = b"\x1b[6n";
+
 pub(super) struct Terminal {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     output: Vec<u8>,
     reader: Box<dyn Read + Send>,
+    writer: Box<dyn Write + Send>,
+    query_tail: Vec<u8>,
     baseline: libc::tcflag_t,
 }
 
@@ -35,6 +39,7 @@ impl Terminal {
         fcntl(descriptor, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK)).unwrap();
         let baseline: libc::termios = pty.master.get_termios().unwrap().into();
         let reader = pty.master.try_clone_reader().unwrap();
+        let writer = pty.master.take_writer().unwrap();
         let mut command = CommandBuilder::new(std::env::current_exe().unwrap());
         command.args([
             "--exact",
@@ -60,6 +65,8 @@ impl Terminal {
             child,
             output: Vec::new(),
             reader,
+            writer,
+            query_tail: Vec::new(),
             baseline: baseline.c_lflag,
         }
     }
@@ -82,9 +89,32 @@ impl Terminal {
     }
 
     pub(super) fn wait_for(&mut self, bytes: &[u8]) {
+        self.wait_for_after(bytes, 0);
+    }
+
+    pub(super) fn wait_for_after(&mut self, bytes: &[u8], offset: usize) {
         until(|| {
             self.drain().unwrap();
-            has(&self.output, bytes)
+            has(&self.output[offset..], bytes)
+        });
+    }
+
+    pub(super) fn send(&mut self, mut bytes: &[u8]) {
+        until(|| match self.writer.write(bytes) {
+            Ok(0) => panic!("terminal accepted no input"),
+            Ok(count) => {
+                bytes = &bytes[count..];
+                bytes.is_empty()
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) =>
+            {
+                false
+            }
+            Err(error) => panic!("writing terminal input: {error}"),
         });
     }
 
@@ -115,7 +145,25 @@ impl Terminal {
                 return Err(io::Error::other("child output exceeded its bound"));
             }
             self.output.extend_from_slice(&buffer[..read]);
+            self.answer_queries(&buffer[..read]);
         }
+    }
+
+    fn answer_queries(&mut self, chunk: &[u8]) {
+        self.query_tail.extend_from_slice(chunk);
+        let count = self
+            .query_tail
+            .windows(QUERY.len())
+            .filter(|part| *part == QUERY)
+            .count();
+        for _ in 0..count {
+            self.send(b"\x1b[25;1R");
+        }
+        let keep = (1..QUERY.len())
+            .rev()
+            .find(|&len| self.query_tail.ends_with(&QUERY[..len]))
+            .unwrap_or(0);
+        self.query_tail.drain(..self.query_tail.len() - keep);
     }
 
     fn stop(&mut self) -> io::Result<()> {
