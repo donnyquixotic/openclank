@@ -313,3 +313,36 @@ fn a_known_value_across_the_refusals_cut_is_redacted_before_the_cut() {
             .all(|line| !line.contains(&KNOWN[..6]))
     );
 }
+
+#[test]
+fn a_refusal_redacted_before_the_writer_is_recorded_as_the_writer_left_it() {
+    let provider = Arc::new(FakeProvider::new(Vec::new()));
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.models = Arc::new(FakeModels {
+        refusal: Some(format!("the endpoint said {KNOWN} was wrong")),
+        ..FakeModels::default()
+    });
+    let ran = drive_on(
+        setup,
+        provider,
+        vec![switch_to("fake", "vendor/missing"), Command::Quit],
+        None,
+    );
+    let errors: Vec<Record> = ran
+        .records()
+        .into_iter()
+        .filter(|record| matches!(record.body, RecordBody::Error(_)))
+        .collect();
+    let [error] = &errors[..] else {
+        panic!("expected one error record, got {errors:?}");
+    };
+    let RecordBody::Error(body) = &error.body else {
+        unreachable!();
+    };
+    assert_eq!(
+        body.message,
+        "the endpoint said [REDACTED:credential] was wrong"
+    );
+    // The flag reports the writer's own pass, which found nothing left.
+    assert!(!error.redacted);
+}
