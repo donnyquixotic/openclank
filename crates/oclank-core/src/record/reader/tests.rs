@@ -8,6 +8,7 @@ use crate::record::sim::{Fault, SimFs};
 use crate::record::*;
 use crate::redact::Redactor;
 
+mod capture;
 mod failures;
 mod recovery;
 mod validation;
@@ -401,42 +402,6 @@ fn unreferenced_payloads_are_deleted_and_referenced_ones_kept() {
         !fs.crash(0).snapshot().contains_key(&orphan),
         "a deleted payload stays deleted through a crash"
     );
-}
-
-#[test]
-fn captured_output_survives_while_its_outcome_exists() {
-    let fs = new_fs();
-    let mut writer = start(&fs).unwrap();
-    let stream = CaptureStream {
-        state: CaptureState::Complete,
-        bytes_total: 1,
-        bytes_retained: 1,
-    };
-    writer
-        .append(RecordBody::ToolOutcome(ToolOutcome {
-            op: Seq(9),
-            status: ToolStatus::Ok,
-            reason: None,
-            error: None,
-            exit: None,
-            duration_ms: 0,
-            result: Spill::Inline(String::new()),
-            capture: Some(Capture {
-                stdout: stream,
-                stderr: stream,
-            }),
-            touched: None,
-            process: None,
-            edit: None,
-            envelope: None,
-        }))
-        .unwrap();
-    writer.sync_pending().unwrap();
-    drop(writer);
-    let stdout = layout().payloads().join("9-stdout");
-    fs.put(&stdout, b"x");
-    reopen(&fs);
-    assert!(fs.snapshot().contains_key(&stdout));
 }
 
 #[test]

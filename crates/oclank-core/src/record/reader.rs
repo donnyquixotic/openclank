@@ -18,9 +18,7 @@ use super::repair::{
 };
 use super::segments::{Completion, Segment, Torn, Validated, load_segments, validate};
 use super::writer::ResumedWriter;
-use super::{
-    Effects, Header, Layout, Record, RecordBody, SCHEMA, ToolOutcome, WriteError, Writer, fields,
-};
+use super::{Effects, Header, Layout, Record, RecordBody, SCHEMA, WriteError, Writer, fields};
 use crate::redact::Redactor;
 
 /// Why a session could not be opened.
@@ -65,11 +63,6 @@ pub struct Opened {
     pub writer: Writer,
 }
 
-fn capture_keys(outcome: &ToolOutcome) -> [String; 2] {
-    let op = outcome.op.0;
-    [format!("{op}-stdout"), format!("{op}-stderr")]
-}
-
 /// Deletes payload files no record references, which a crash left behind.
 fn collect_garbage(
     effects: &dyn Effects,
@@ -82,9 +75,13 @@ fn collect_garbage(
             referenced.insert(Cow::Borrowed(reference.payload.as_str()));
         }
         if let RecordBody::ToolOutcome(outcome) = &record.body
-            && outcome.capture.is_some()
+            && let Some(capture) = outcome.capture
         {
-            referenced.extend(capture_keys(outcome).map(Cow::Owned));
+            for (name, stream) in [("stdout", capture.stdout), ("stderr", capture.stderr)] {
+                if stream.bytes_retained > 0 {
+                    referenced.insert(Cow::Owned(format!("{}-{name}", outcome.op.0)));
+                }
+            }
         }
     }
     let payloads = layout.payloads();
