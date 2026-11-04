@@ -64,7 +64,7 @@ impl ToolIntent {
     pub(crate) fn has_read_shape(&self) -> bool {
         match self.read_execution {
             Some(ReadExecution::InProcess) => {
-                matches!(self.tool.as_str(), "read_output" | "read" | "list" | "grep")
+                is_read_name(&self.tool)
                     && matches!(self.preimage, Some(None))
                     && self.after.is_none()
                     && self.observed_absent.is_empty()
@@ -83,3 +83,7 @@ impl ToolIntent {
 
 #[cfg(test)]
 pub(super) mod tests;
+
+pub(super) fn is_read_name(name: &str) -> bool {
+    matches!(name, "read_output" | "read" | "list" | "grep")
+}

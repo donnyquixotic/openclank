@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+mod read_identity;
+
 fn rule() -> Rule {
     Rule(serde_json::from_value(json!({"executable": "/usr/bin/cargo"})).unwrap())
 }

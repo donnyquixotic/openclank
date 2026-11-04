@@ -10,6 +10,7 @@ use crate::redact::Redactor;
 
 mod capture;
 mod failures;
+mod read_identity;
 mod recovery;
 mod validation;
 

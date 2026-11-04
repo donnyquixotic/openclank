@@ -13,6 +13,7 @@ mod effects;
 mod fields;
 mod layout;
 mod offering;
+mod read_identity;
 #[expect(
     missing_docs,
     reason = "plain file-state fields: names carry the meaning"
@@ -43,6 +44,7 @@ pub use layout::Layout;
 pub use offering::{
     MAX_OFFERED_TOOL_NAME_BYTES, MAX_OFFERED_TOOLS_BYTES, OfferedTools, OfferedToolsError,
 };
+pub use read_identity::ReadIdentityErrorKind;
 pub use read_intent::{AfterImage, ReadExecution};
 pub use reader::{OpenError, Opened, open};
 pub use replay::{
