@@ -74,16 +74,17 @@ impl Status {
     /// change it.
     #[must_use]
     pub(crate) fn line(&self, redactor: &Redactor, width: u16) -> Line<'static> {
+        let spent = spent(self.spent);
         let mut parts = Vec::new();
         if let Some(model) = &self.model {
-            parts.push(model.clone());
+            parts.push(model.as_str());
         }
         if let Some(mode) = self.mode {
-            parts.push(mode_name(mode).to_owned());
+            parts.push(mode_name(mode));
         }
-        parts.push(spent(self.spent));
+        parts.push(&spent);
         if self.working {
-            parts.push("working, Esc to stop".to_owned());
+            parts.push("working, Esc to stop");
         }
         // Screened as ratatui will draw it, which drops what it cannot show
         // and would skip a grapheme wider than the line.
@@ -91,7 +92,7 @@ impl Status {
         let screened = redactor.screen(&text);
         let fitting = screen::fitting_prefix(&screened, width);
         if redactor.screen(fitting) != fitting {
-            return screen::withheld(width).pop().unwrap_or_default();
+            return screen::withheld_line(width);
         }
         Line::from(Span::styled(
             fitting.to_owned(),

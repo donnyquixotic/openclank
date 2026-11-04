@@ -122,7 +122,7 @@ impl App {
                 None
             }
             Typed::Model(ModelCommand::Usage) => {
-                self.transcript.notice(&[MODEL_USAGE.to_owned()]);
+                self.transcript.notice(&[MODEL_USAGE]);
                 None
             }
         }
