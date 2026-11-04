@@ -1,14 +1,12 @@
 //! Bounded traversal validates stored bytes before a replay field is used.
-//! Capture checks keep only a UTF-8 decoder's incomplete suffix, never a
-//! whole capture, and do not change historical retention metadata.
-
-use std::convert::Infallible;
-use std::io::{ErrorKind, Read};
+//! Text visits remain provisional until exact-length and strict UTF-8
+//! validation completes; callers discard pending text on any failure.
 
 use crate::capture::Utf8Decoder;
 use crate::record::{
     CaptureState, CaptureStream, ContentHash, Effects, Layout, PayloadKey, PayloadRef,
 };
+use std::io::{self, ErrorKind, Read};
 
 /// Reads and validates the session's payload files for replay.
 pub struct Payloads<'a> {
@@ -26,56 +24,89 @@ impl<'a> Payloads<'a> {
     /// The payload's bytes, if exact length and hash still match the record.
     pub(super) fn read(&self, reference: &PayloadRef) -> Option<Vec<u8>> {
         let mut bytes = Vec::new();
-        self.walk(&reference.payload, reference.bytes, |chunk| {
-            bytes.extend_from_slice(chunk);
-            Some(())
-        })?;
-        (ContentHash::of(&bytes) == reference.hash).then_some(bytes)
+        let valid = self
+            .walk::<io::Error>(
+                &reference.payload,
+                reference.bytes,
+                || Ok(()),
+                |chunk| {
+                    bytes.extend_from_slice(chunk);
+                    Ok(())
+                },
+            )
+            .ok()?;
+        (valid && ContentHash::of(&bytes) == reference.hash).then_some(bytes)
     }
 
     /// Empty complete capture needs no file; positive capture must be exact
     /// UTF-8. Invalid stored bytes are unavailable, never lossy presentation.
     pub(super) fn capture_available(&self, key: &PayloadKey, capture: CaptureStream) -> bool {
-        if capture.bytes_retained == 0 {
-            return capture.state == CaptureState::Complete;
-        }
-        let mut decoder = Utf8Decoder::new();
-        if self
-            .walk(key, capture.bytes_retained, |chunk| {
-                decoder.push::<Infallible>(chunk, |_| Ok(())).ok()
-            })
-            .is_none()
-        {
-            return false;
-        }
-        decoder
-            .finish::<Infallible>(|_| Ok(()))
-            .is_ok_and(|replaced| !replaced)
+        self.scan_capture::<io::Error>(key, capture, || Ok(()), |_| Ok(()))
+            .unwrap_or(false)
     }
 
-    /// Visits at most one byte beyond the recorded length in fixed chunks.
-    /// Callbacks must keep their work pending until traversal succeeds.
-    fn walk(
+    /// Feeds provisional text, retaining typed I/O/control errors. `false`
+    /// means unretained or invalid bytes; visitor text commits only after
+    /// `true`. Earlier visits are not rolled back on an error. A native fatal
+    /// error precedes later checkpoints; post-success checkpoints precede
+    /// visits. Only native interrupted reads retry, never callback errors.
+    pub(crate) fn scan_capture<E: From<io::Error>>(
+        &self,
+        key: &PayloadKey,
+        capture: CaptureStream,
+        mut checkpoint: impl FnMut() -> Result<(), E>,
+        mut visit: impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        checkpoint()?;
+        if capture.bytes_retained == 0 {
+            return Ok(capture.state == CaptureState::Complete);
+        }
+        let mut decoder = Utf8Decoder::new();
+        if !self.walk(key, capture.bytes_retained, &mut checkpoint, |chunk| {
+            decoder.push(chunk, &mut visit)
+        })? {
+            return Ok(false);
+        }
+        checkpoint()?;
+        let replaced = decoder.finish(&mut visit)?;
+        checkpoint()?;
+        Ok(!replaced)
+    }
+
+    /// Visits at most one extra byte in fixed chunks, with checkpoints on
+    /// both sides of I/O and after each bounded scan callback.
+    fn walk<E: From<io::Error>>(
         &self,
         key: &PayloadKey,
         expected: u64,
-        mut visit: impl FnMut(&[u8]) -> Option<()>,
-    ) -> Option<()> {
-        let limit = expected.checked_add(1)?;
+        mut checkpoint: impl FnMut() -> Result<(), E>,
+        mut visit: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let Some(limit) = expected.checked_add(1) else {
+            return Ok(false);
+        };
+        checkpoint()?;
         let mut reader = self
             .effects
             .open_read(&self.layout.payload(key))
-            .ok()?
+            .map_err(E::from)?
             .take(limit);
+        checkpoint()?;
         let mut chunk = [0; 8 * 1024];
         loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => visit(&chunk[..count])?,
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(_) => return None,
+            checkpoint()?;
+            let count = match reader.read(&mut chunk) {
+                Ok(count) => count,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(E::from(error)),
+            };
+            checkpoint()?;
+            if count == 0 {
+                break;
             }
+            visit(&chunk[..count])?;
+            checkpoint()?;
         }
-        (reader.limit() == 1).then_some(())
+        Ok(reader.limit() == 1)
     }
 }
