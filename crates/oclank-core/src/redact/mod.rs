@@ -162,7 +162,8 @@ impl Redactor {
         screened
     }
 
-    fn holds_known(&self, text: &str) -> bool {
+    /// Checks literal accepted spellings after a presentation transformation.
+    pub(crate) fn holds_known(&self, text: &str) -> bool {
         self.known
             .iter()
             .any(|value| memmem::find(text.as_bytes(), value).is_some())

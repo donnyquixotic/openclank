@@ -1,7 +1,8 @@
 //! Bounded tool-output sampling, from raw bytes to deferred screened UTF-8
 //! samples. Raw samplers require presentation screening before use;
 //! [`CaptureCollector`] applies the writer's rules before exposing samples.
-//! Publication and durable capture state belong to the caller.
+//! Line ranges are selected from whole screened views. Publication and
+//! durable capture state belong to the caller.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -9,11 +10,16 @@ use std::fmt;
 mod decode;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod prepared;
+mod range;
 mod screened;
 mod text;
 
 pub use decode::Utf8Decoder;
 pub use prepared::{PreparedInfo, TextSample};
+pub use range::{
+    InvalidLineRange, LineCountOverflow, LineRange, MAX_OUTPUT_LINES, MAX_OUTPUT_TEXT_BYTES,
+    RangeCollector, RangeInfo, ScreenedRange,
+};
 pub use screened::{CaptureCollector, CaptureContext, PreparedCapture};
 pub use text::{Utf8CaptureBuffer, Utf8Sample};
 

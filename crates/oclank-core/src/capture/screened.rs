@@ -9,8 +9,8 @@ use super::{
 };
 use crate::redact::{Redactor, StreamRedactor, WITHHELD_MESSAGE};
 
-const CHUNK_BYTES: usize = 64 * 1024;
-const PENDING_BYTES: usize = 128 * 1024;
+pub(super) const CHUNK_BYTES: usize = 64 * 1024;
+pub(super) const PENDING_BYTES: usize = 128 * 1024;
 
 /// An owned snapshot of the writer's screening rules, independent of its
 /// mutable record handle. Only a writer can supply this context.
@@ -20,6 +20,11 @@ pub struct CaptureContext(Arc<Redactor>);
 impl CaptureContext {
     pub(crate) const fn new(redactor: Arc<Redactor>) -> Self {
         Self(redactor)
+    }
+
+    /// Borrows the exact accepted-key rules captured from the writer.
+    pub(super) fn redactor(&self) -> &Redactor {
+        &self.0
     }
 
     /// Collects with the default inline and retained head/tail bounds.
