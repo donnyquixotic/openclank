@@ -72,7 +72,7 @@ impl ResumedSession {
         {
             return Err(ReconcileError::NoteTooLong);
         }
-        if entry.session == self.session.id {
+        if entry.session == self.session.id() {
             act(&mut self.session, &self.replay, entry, action)?;
         } else if entry.kind == ReconcileKind::Unreadable {
             let Action::Acknowledge { note } = action else {
@@ -87,7 +87,7 @@ impl ResumedSession {
                 .reconcile
                 .iter()
                 .any(|other| other != entry && other.session == entry.session);
-            if child.settle_if_clean(&mut self.session, listed, self.effects.as_ref())? {
+            if child.settle_if_clean(&mut self.session, listed)? {
                 self.children.remove(&entry.session);
             }
         } else if self
@@ -110,7 +110,7 @@ impl ResumedSession {
         if entry.kind != ReconcileKind::UncertainEffect {
             return None;
         }
-        let replay = if entry.session == self.session.id {
+        let replay = if entry.session == self.session.id() {
             &self.replay
         } else {
             &self.children.get(&entry.session)?.replay
