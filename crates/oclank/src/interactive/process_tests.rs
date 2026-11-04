@@ -12,7 +12,7 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use oclank_core::frontend::{Command, Event, EventKind};
-use oclank_core::record::{self, Layout, Payloads, RecordBody, Replay};
+use oclank_core::record::{self, Layout, RecordBody, Replay};
 use oclank_core::redact::Redactor;
 
 use crate::fixture::{KEY, Scratch};
@@ -194,12 +194,14 @@ fn exercise(point: Point, key: &str) {
     stream.set_read_timeout(Some(PATIENCE)).unwrap();
     stream.set_write_timeout(Some(PATIENCE)).unwrap();
     let mut control = BufReader::new(stream);
+    let mut restore_start = 0;
     if point.running() {
         terminal.wait_for(b"fixture/small");
         assert!(
             !terminal.cooked(),
             "the running interface must be in raw mode"
         );
+        restore_start = terminal.output().len();
         terminal.send(b"check\r");
     }
     assert_eq!(line(&mut control), "I\n", "the intended injection must run");
@@ -213,16 +215,17 @@ fn exercise(point: Point, key: &str) {
         .strip_prefix(&format!("H:{role}:"))
         .unwrap()
         .trim_end();
-    terminal.wait_for(b"\x1b[?25h");
+    terminal.wait_for_after(b"\x1b[?25h", restore_start);
     assert!(terminal.cooked(), "the hook must restore before writing");
     assert_eq!(terminal.flags(), terminal.baseline());
     let before = terminal.output();
-    assert!(has(before, b"\x1b[?2004l"));
+    assert!(has(&before[restore_start..], b"\x1b[?2004l"));
     assert!(!has(before, b"injected") && !has(before, b"[!]"));
+    let diagnostic_start = before.len();
     control.get_mut().write_all(b"R").unwrap();
     assert_eq!(terminal.wait(), EXPECTED_EXIT);
     let output = terminal.output();
-    check_output(output, point, key, location);
+    check_output(output, diagnostic_start, point, key, location);
     check_record(&scratch, point);
 }
 
@@ -240,7 +243,7 @@ fn has(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|part| part == needle)
 }
 
-fn check_output(output: &[u8], point: Point, key: &str, location: &str) {
+fn check_output(output: &[u8], diagnostic_start: usize, point: Point, key: &str, location: &str) {
     let diagnostic = if point == Point::Unpublished {
         "[!]\r\n".to_owned()
     } else {
@@ -251,6 +254,9 @@ fn check_output(output: &[u8], point: Point, key: &str, location: &str) {
         };
         format!("oclank: {verb} at {location}: injected [REDACTED:credential]\r\n")
     };
+    if !point.running() {
+        assert_eq!(&output[diagnostic_start..], diagnostic.as_bytes());
+    }
     assert_eq!(
         output
             .windows(diagnostic.len())
@@ -286,15 +292,16 @@ fn check_output(output: &[u8], point: Point, key: &str, location: &str) {
         "unexpectedly"
     };
     let joined = format!("oclank: the session stopped {ending}\r\n");
-    let errors: Vec<_> = output
+    let mut errors = output
         .windows(joined.len())
         .enumerate()
-        .filter_map(|(position, part)| (part == joined.as_bytes()).then_some(position))
-        .collect();
-    assert_eq!(errors.len(), usize::from(point == Point::Engine));
-    if let Some(&position) = errors.first() {
+        .filter_map(|(position, part)| (part == joined.as_bytes()).then_some(position));
+    let first = errors.next();
+    assert_eq!(first.is_some(), point == Point::Engine);
+    if let Some(position) = first {
         assert!(position > written);
     }
+    assert!(errors.next().is_none());
 }
 
 fn check_record(scratch: &std::path::Path, point: Point) {
@@ -303,25 +310,17 @@ fn check_record(scratch: &std::path::Path, point: Point) {
         assert!(!sessions.exists());
         return;
     }
-    let directories: Vec<_> = fs::read_dir(sessions)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(directories.len(), 1);
-    let layout = Layout::new(directories.into_iter().next().unwrap());
-    let opened = record::open(
-        Arc::new(FileSystem),
-        Arc::new(Redactor::new()),
-        layout.clone(),
-    )
-    .unwrap();
+    let mut directories = fs::read_dir(sessions).unwrap();
+    let layout = Layout::new(directories.next().unwrap().unwrap().path());
+    assert!(directories.next().is_none());
+    let opened = record::open(Arc::new(FileSystem), Arc::new(Redactor::new()), layout).unwrap();
     if point == Point::Engine {
         assert!(!opened.repaired);
     }
     for (expected, record) in (1..).zip(&opened.records) {
         assert_eq!(record.seq.0, expected);
     }
-    let replay = Replay::fold(&opened.records, &Payloads::new(&FileSystem, &layout)).unwrap();
+    let replay = Replay::fold(&opened.records, &opened.writer.payloads()).unwrap();
     assert_eq!(replay.open_turn, (point == Point::Engine).then_some(1));
     if point == Point::Engine {
         assert!(matches!(

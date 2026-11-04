@@ -89,9 +89,13 @@ impl Terminal {
     }
 
     pub(super) fn wait_for(&mut self, bytes: &[u8]) {
+        self.wait_for_after(bytes, 0);
+    }
+
+    pub(super) fn wait_for_after(&mut self, bytes: &[u8], offset: usize) {
         until(|| {
             self.drain().unwrap();
-            has(&self.output, bytes)
+            has(&self.output[offset..], bytes)
         });
     }
 
