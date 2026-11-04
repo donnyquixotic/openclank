@@ -138,7 +138,9 @@ impl ToolOperation {
             tool if CONFINED_TOOLS.contains(&tool) => true,
             tool if COMMAND_TOOLS.contains(&tool) => {
                 let sandbox = intent.sandbox;
-                sandbox.applied != SandboxKind::None && !sandbox.network && sandbox.signals_scoped
+                sandbox.applied != SandboxKind::None
+                    && !sandbox.network
+                    && sandbox.signals_scoped == Some(true)
             }
             _ => false,
         }
@@ -157,7 +159,9 @@ impl ToolOperation {
     /// The child session a `delegate` intent spawned.
     #[must_use]
     pub fn child(&self) -> Option<SessionId> {
-        self.intent.as_ref().and_then(|intent| intent.child)
+        self.intent
+            .as_ref()
+            .and_then(|intent| intent.child.flatten())
     }
 }
 

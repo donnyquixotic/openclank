@@ -34,11 +34,15 @@ fn only_fixed_builtin_read_intents_are_published() {
 fn every_invalid_fixed_read_field_refuses_before_io() {
     let changes: &[fn(&mut ToolIntent)] = &[
         |value| value.tool = "shell".to_owned(),
+        |value| value.preimage = None,
+        |value| value.child = None,
+        |value| value.child_budget_usd = None,
+        |value| value.sandbox.signals_scoped = None,
         |value| {
-            value.preimage = Some(Preimage {
+            value.preimage = Some(Some(Preimage {
                 path: "/work/proj/f".to_owned(),
                 hash: ContentHash::of(b"before"),
-            });
+            }));
         },
         |value| {
             value.after = Some(AfterImage {
@@ -49,11 +53,11 @@ fn every_invalid_fixed_read_field_refuses_before_io() {
         |value| value.observed_absent.push("/work/proj/f".to_owned()),
         |value| value.sandbox.applied = SandboxKind::Landlock,
         |value| value.sandbox.network = true,
-        |value| value.sandbox.signals_scoped = true,
+        |value| value.sandbox.signals_scoped = Some(true),
         |value| value.env_policy = ContentHash::of(b"wrong environment"),
         |value| value.timeout_ms = 0,
-        |value| value.child = Some(new_session().id),
-        |value| value.child_budget_usd = Some("0.1".parse().unwrap()),
+        |value| value.child = Some(Some(new_session().id)),
+        |value| value.child_budget_usd = Some(Some("0.1".parse().unwrap())),
     ];
     for change in changes {
         let fs = new_fs();

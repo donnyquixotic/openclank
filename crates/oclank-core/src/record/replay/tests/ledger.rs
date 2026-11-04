@@ -99,18 +99,20 @@ fn delegate(session: &mut Session, cap: &str) -> Seq {
         args: Spill::Inline(JsonObject::new()),
         intent_hash: hash(),
         cwd: "/work/proj".to_owned(),
-        preimage: None,
+        preimage: Some(None),
         observed_absent: Vec::new(),
         sandbox: AppliedSandbox {
             applied: SandboxKind::None,
             network: false,
-            signals_scoped: false,
+            signals_scoped: Some(false),
         },
         env_policy: hash(),
         timeout_ms: 10,
         policy: Seq(1),
-        child: Some(serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000002")).unwrap()),
-        child_budget_usd: Some(money(cap)),
+        child: Some(Some(
+            serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000002")).unwrap(),
+        )),
+        child_budget_usd: Some(Some(money(cap))),
     }));
     op
 }

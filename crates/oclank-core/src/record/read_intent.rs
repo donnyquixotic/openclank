@@ -65,16 +65,16 @@ impl ToolIntent {
         match self.read_execution {
             Some(ReadExecution::InProcess) => {
                 matches!(self.tool.as_str(), "read_output" | "read" | "list" | "grep")
-                    && self.preimage.is_none()
+                    && matches!(self.preimage, Some(None))
                     && self.after.is_none()
                     && self.observed_absent.is_empty()
                     && self.sandbox.applied == SandboxKind::None
                     && !self.sandbox.network
-                    && !self.sandbox.signals_scoped
+                    && self.sandbox.signals_scoped == Some(false)
                     && self.env_policy == ContentHash::of(b"{}")
                     && self.timeout_ms > 0
-                    && self.child.is_none()
-                    && self.child_budget_usd.is_none()
+                    && matches!(self.child, Some(None))
+                    && matches!(self.child_budget_usd, Some(None))
             }
             None => false,
         }

@@ -12,20 +12,20 @@ pub(crate) fn intent() -> ToolIntent {
         ),
         intent_hash: ContentHash::of(b"intent"),
         cwd: "/work/proj".to_owned(),
-        preimage: None,
+        preimage: Some(None),
         after: None,
         observed_absent: Vec::new(),
         sandbox: AppliedSandbox {
             applied: SandboxKind::None,
             network: false,
-            signals_scoped: false,
+            signals_scoped: Some(false),
         },
         read_execution: Some(ReadExecution::InProcess),
         env_policy: ContentHash::of(b"{}"),
         timeout_ms: 30_000,
         policy: Seq(1),
-        child: None,
-        child_budget_usd: None,
+        child: Some(None),
+        child_budget_usd: Some(None),
     }
 }
 

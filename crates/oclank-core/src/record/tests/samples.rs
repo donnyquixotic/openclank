@@ -348,12 +348,12 @@ fn tool_bodies() -> Vec<RecordBody> {
         RecordBody::PermissionDecided(PermissionDecided {
             op: Seq(7),
             decision: Decision::Ask,
-            rule: Some(RuleRef {
+            rule: Some(Some(RuleRef {
                 policy: Seq(3),
                 index: 0,
-            }),
+            })),
             reason: "shell text".to_owned(),
-            deny_reason: None,
+            deny_reason: Some(None),
             policy: Seq(3),
             live_policy: SessionSeq {
                 session: session(),
@@ -379,21 +379,21 @@ fn tool_bodies() -> Vec<RecordBody> {
             args: Spill::Inline(from_json(json!({"command": "cargo test"}))),
             intent_hash: hash('d'),
             cwd: "/work/proj".to_owned(),
-            preimage: Some(Preimage {
+            preimage: Some(Some(Preimage {
                 path: "src/lib.rs".to_owned(),
                 hash: hash('a'),
-            }),
+            })),
             observed_absent: vec!["src/new.rs".to_owned()],
             sandbox: AppliedSandbox {
                 applied: SandboxKind::Landlock,
                 network: false,
-                signals_scoped: true,
+                signals_scoped: Some(true),
             },
             env_policy: hash('e'),
             timeout_ms: 120_000,
             policy: Seq(3),
-            child: Some(session()),
-            child_budget_usd: Some(money("1.5")),
+            child: Some(Some(session())),
+            child_budget_usd: Some(Some(money("1.5"))),
         }),
         RecordBody::ProcessStarted(ProcessStarted {
             op: Seq(7),

@@ -96,7 +96,7 @@ pub(crate) fn fitting<T: Serialize>(items: &[T]) -> usize {
         .count()
 }
 
-/// A present optional value cannot use null as another spelling of absence.
+/// Retains presence while `T` determines whether null is a valid value.
 fn present_value<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,

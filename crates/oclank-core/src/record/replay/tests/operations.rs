@@ -6,9 +6,9 @@ fn decided(session: &mut Session, op: Seq, decision: Decision) {
     session.append(RecordBody::PermissionDecided(PermissionDecided {
         op,
         decision,
-        rule: None,
+        rule: Some(None),
         reason: "because".to_owned(),
-        deny_reason: (decision == Decision::Deny).then_some(PolicyDenial::Rule),
+        deny_reason: Some((decision == Decision::Deny).then_some(PolicyDenial::Rule)),
         policy: Seq(1),
         live_policy: SessionSeq {
             session: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
@@ -43,14 +43,14 @@ fn intent(session: &mut Session, op: Seq, tool: &str, sandbox: AppliedSandbox) {
         args: Spill::Inline(JsonObject::new()),
         intent_hash: hash(),
         cwd: "/work/proj".to_owned(),
-        preimage: None,
+        preimage: Some(None),
         observed_absent: Vec::new(),
         sandbox,
         env_policy: hash(),
         timeout_ms: 10,
         policy: Seq(1),
-        child: None,
-        child_budget_usd: None,
+        child: Some(None),
+        child_budget_usd: Some(None),
     }));
 }
 
@@ -58,14 +58,14 @@ fn sandboxed(network: bool) -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::Landlock,
         network,
-        signals_scoped: true,
+        signals_scoped: Some(true),
     }
 }
 
 /// Landlock below ABI 6, which cannot keep signals inside the command tree.
 fn unscoped() -> AppliedSandbox {
     AppliedSandbox {
-        signals_scoped: false,
+        signals_scoped: Some(false),
         ..sandboxed(false)
     }
 }
@@ -74,7 +74,7 @@ fn unsandboxed() -> AppliedSandbox {
     AppliedSandbox {
         applied: SandboxKind::None,
         network: false,
-        signals_scoped: false,
+        signals_scoped: Some(false),
     }
 }
 
@@ -220,6 +220,13 @@ fn only_what_the_record_can_prove_stayed_inside_is_confined() {
         !confinement("shell", unscoped()),
         "signals could reach outside the tree"
     );
+    assert!(!confinement(
+        "shell",
+        AppliedSandbox {
+            signals_scoped: None,
+            ..sandboxed(false)
+        }
+    ));
     assert!(
         !confinement("git", sandboxed(false)),
         "a remote is not provable"

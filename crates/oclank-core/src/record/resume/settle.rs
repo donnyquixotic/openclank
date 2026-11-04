@@ -188,7 +188,7 @@ fn settle_tool(
             },
             None => not_executed(op, DenyReason::Resumed),
         },
-        ToolState::Denied => match tool.decision.as_ref().and_then(|d| d.deny_reason) {
+        ToolState::Denied => match tool.decision.as_ref().and_then(|d| d.deny_reason.flatten()) {
             Some(reason) => denied(op, Some(reason.into())),
             // A decision recorded without its reason is not given a guessed one.
             None => ToolOutcome {
