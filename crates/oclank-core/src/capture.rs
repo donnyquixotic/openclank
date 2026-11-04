@@ -118,10 +118,13 @@ impl CaptureBuffer {
     #[must_use]
     pub fn into_bytes(mut self) -> Vec<u8> {
         let omitted = self.bytes_omitted();
-        if omitted != 0 {
-            self.head
-                .extend_from_slice(format!("\n[oclank: {omitted} bytes omitted]\n").as_bytes());
-        }
+        let marker = if omitted != 0 {
+            format!("\n[oclank: {omitted} bytes omitted]\n")
+        } else {
+            String::new()
+        };
+        self.head.reserve_exact(marker.len() + self.tail.len());
+        self.head.extend_from_slice(marker.as_bytes());
         self.head.extend(self.tail);
         self.head
     }
