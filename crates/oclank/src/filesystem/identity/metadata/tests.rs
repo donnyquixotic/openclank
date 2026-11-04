@@ -154,3 +154,15 @@ fn native_metadata_identity_rechecks_parent_even_for_unchanged_file_objects() {
     assert!(LocatorFile::open(&root, LocatorKind::Worktree).is_err());
     assert_eq!(locator.bytes(), b"locator");
 }
+
+#[test]
+fn git_locator_grammar_exposes_only_the_original_captured_target() {
+    let fixture = Scratch::created("locator-target-snapshot");
+    let root = DirectoryIdentity::open(&fixture).unwrap();
+    fs::write(fixture.join(".git"), b"gitdir: ../original\r\n").unwrap();
+    let mut held = LocatorFile::open(&root, LocatorKind::Worktree).unwrap();
+    assert_eq!(held.target().unwrap(), Path::new("../original"));
+    fs::write(fixture.join(".git"), b"gitdir: ../replacement\n").unwrap();
+    assert!(held.recheck().is_err());
+    assert_eq!(held.target().unwrap(), Path::new("../original"));
+}
