@@ -51,8 +51,8 @@ pub use undo::*;
 pub use writer::{
     Appended, CaptureFailures, CaptureOutcomeError, CaptureOutcomeErrorKind,
     CapturePublicationFailure, CapturePublicationStage, CapturePublishError, CaptureResultError,
-    CapturedAppended, NewSession, OutputStream, PublishedCapture, PublishedInfo, ReservedCapture,
-    WriteError, Writer,
+    CapturedAppended, NewSession, OutputInfo, OutputReadError, OutputReader, OutputStream,
+    OutputView, PublishedCapture, PublishedInfo, ReservedCapture, WriteError, Writer,
 };
 
 use serde::{Deserialize, Serialize};

@@ -35,7 +35,8 @@ impl PublishedCapture {
 }
 
 impl OutputStream {
-    const fn name(self) -> &'static str {
+    /// The engine-generated suffix used by capture payload keys.
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Stdout => "stdout",
             Self::Stderr => "stderr",
