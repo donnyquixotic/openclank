@@ -63,8 +63,6 @@ pub struct ResumedSession {
     /// The children of open delegates, held under their locks until each
     /// delegate's outcome exists.
     children: BTreeMap<SessionId, OpenChild>,
-    effects: Arc<dyn Effects>,
-    layout: Layout,
 }
 
 impl ResumedSession {
@@ -107,8 +105,7 @@ impl ResumedSession {
     }
 
     fn refold(&mut self) -> Result<(), LedgerOverflow> {
-        let payloads = Payloads::new(self.effects.as_ref(), &self.layout);
-        self.replay = Replay::fold(&self.session.records, &payloads)?;
+        self.replay = Replay::fold(&self.session.records, &self.session.writer.payloads())?;
         Ok(())
     }
 }
@@ -132,10 +129,13 @@ pub enum ResumeError {
 struct Session {
     writer: Writer,
     records: Vec<Record>,
-    id: SessionId,
 }
 
 impl Session {
+    const fn id(&self) -> SessionId {
+        self.writer.session()
+    }
+
     fn append(&mut self, body: RecordBody) -> Result<Seq, WriteError> {
         Ok(self.push(body)?.seq)
     }
@@ -169,19 +169,9 @@ pub fn resume(
     let payloads = Payloads::new(effects.as_ref(), layout);
     let found = Replay::fold(&records, &payloads)?;
     let from_seq = records.last().map_or(Seq(0), |record| record.seq);
-    let id = records
-        .iter()
-        .find_map(|record| match &record.body {
-            RecordBody::Header(header) => Some(header.session),
-            _ => None,
-        })
-        .ok_or(OpenError::NoSession)?;
-    let mut session = Session {
-        writer,
-        records,
-        id,
-    };
-    let mut stored = grants::store_unclosed(&session.records, id, &session.records, grants);
+    let mut session = Session { writer, records };
+    let mut stored =
+        grants::store_unclosed(&session.records, session.id(), &session.records, grants);
     let recovery = Recovery {
         effects,
         redactor,
@@ -210,8 +200,6 @@ pub fn resume(
         grants: stored.closures,
         pending_grants: stored.pending,
         children: children.open,
-        effects: Arc::clone(effects),
-        layout: layout.clone(),
     })
 }
 
@@ -276,7 +264,7 @@ fn finish_open_turn(session: &mut Session, found: &Replay) -> Result<(), ResumeE
         if attempt.reserved.attempt == 1 && attempt.reserved.purpose == Purpose::Turn {
             steps += 1;
         }
-        let spent = attempt.outcome.as_ref().map_or_else(
+        let (spent_usage, spent_cost) = attempt.outcome.as_ref().map_or_else(
             || {
                 (
                     Usage::default(),
@@ -285,8 +273,8 @@ fn finish_open_turn(session: &mut Session, found: &Replay) -> Result<(), ResumeE
             },
             |outcome| (outcome.usage, outcome.cost_usd),
         );
-        usage = add_usage(usage, spent.0);
-        cost = add_cost(cost, spent.1).ok_or(LedgerOverflow)?;
+        usage = usage.saturating_add(spent_usage);
+        cost = cost.checked_add(spent_cost).ok_or(LedgerOverflow)?;
     }
     session.append(RecordBody::TurnFinished(TurnFinished {
         turn,
@@ -296,24 +284,6 @@ fn finish_open_turn(session: &mut Session, found: &Replay) -> Result<(), ResumeE
         cost_usd: cost,
     }))?;
     Ok(())
-}
-
-/// The sum of two usages, each count saturating.
-const fn add_usage(total: Usage, more: Usage) -> Usage {
-    Usage {
-        input: total.input.saturating_add(more.input),
-        output: total.output.saturating_add(more.output),
-        cache_read: total.cache_read.saturating_add(more.cache_read),
-        cache_write: total.cache_write.saturating_add(more.cache_write),
-        reported: total.reported || more.reported,
-    }
-}
-
-fn add_cost(total: Cost, more: Cost) -> Option<Cost> {
-    Some(Cost {
-        charged: total.charged.checked_add(more.charged)?,
-        uncertain: total.uncertain.checked_add(more.uncertain)?,
-    })
 }
 
 #[cfg(test)]

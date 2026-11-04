@@ -13,6 +13,15 @@ pub struct Ledger {
     pub uncertain: Money,
 }
 
+impl From<Ledger> for Cost {
+    fn from(ledger: Ledger) -> Self {
+        Self {
+            charged: ledger.charged,
+            uncertain: ledger.uncertain,
+        }
+    }
+}
+
 /// The ledger would pass the range money can hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the session's spending exceeds the range of money")]
@@ -20,14 +29,8 @@ pub struct LedgerOverflow;
 
 impl Ledger {
     fn add(&mut self, cost: Cost) -> Result<(), LedgerOverflow> {
-        self.charged = self
-            .charged
-            .checked_add(cost.charged)
-            .ok_or(LedgerOverflow)?;
-        self.uncertain = self
-            .uncertain
-            .checked_add(cost.uncertain)
-            .ok_or(LedgerOverflow)?;
+        let total = Cost::from(*self).checked_add(cost).ok_or(LedgerOverflow)?;
+        (self.charged, self.uncertain) = (total.charged, total.uncertain);
         Ok(())
     }
 

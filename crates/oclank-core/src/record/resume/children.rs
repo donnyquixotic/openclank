@@ -18,9 +18,9 @@ use super::{Grants, Inspector, ResumeError, Session, bound, finish_open_turn, se
 use crate::provider::{ContentBlock, Message, MessageRole};
 use crate::record::replay::Payloads;
 use crate::record::{
-    ConfigSource, Cost, Effects, Envelope, EnvelopeStatus, Layout, Op, Opened, Operations,
-    ParentRef, PathRef, ReconcileEntry, Record, RecordBody, Replay, SessionId, Spill, ToolState,
-    Usage, WriteError, open,
+    ConfigSource, Effects, Envelope, EnvelopeStatus, Layout, Op, Opened, Operations, ParentRef,
+    PathRef, ReconcileEntry, Record, RecordBody, Replay, SessionId, Spill, ToolState, Usage,
+    WriteError, open,
 };
 use crate::redact::Redactor;
 
@@ -62,7 +62,6 @@ pub(super) struct Children {
 pub(super) struct OpenChild {
     pub(super) session: Session,
     pub(super) replay: Replay,
-    layout: Layout,
     /// The delegate's op in the root.
     delegate: Op,
 }
@@ -89,17 +88,16 @@ impl OpenChild {
         &mut self,
         root: &mut Session,
         listed: bool,
-        effects: &dyn Effects,
     ) -> Result<bool, ReconcileError> {
         copy_closures(&mut self.session, &root.records)?;
-        self.replay = Replay::fold(&self.session.records, &Payloads::new(effects, &self.layout))?;
-        if listed || grants::has_unclosed(&self.session.records, self.session.id, &root.records) {
+        self.replay = Replay::fold(&self.session.records, &self.session.writer.payloads())?;
+        if listed || grants::has_unclosed(&self.session.records, self.session.id(), &root.records) {
             return Ok(false);
         }
         // Once the outcome exists the child is never read again, so every
         // record in it must be durable first.
         self.session.writer.sync_pending()?;
-        let envelope = envelope(self.session.id, &self.replay);
+        let envelope = envelope(self.session.id(), &self.replay);
         root.append(RecordBody::ToolOutcome(settle::delegated(
             self.delegate,
             envelope,
@@ -130,7 +128,7 @@ pub(super) fn recover(
             continue;
         }
         let spawned = ParentRef {
-            session: root.id,
+            session: root.id(),
             op: tool.call.op,
         };
         let recovered = match layout.sibling(id) {
@@ -182,11 +180,7 @@ fn recover_child(
     let Ok(found) = Replay::fold(&records, &payloads) else {
         return Ok(None);
     };
-    let mut child = Session {
-        writer,
-        records,
-        id,
-    };
+    let mut child = Session { writer, records };
     let stored = grants::store_unclosed(&child.records, id, &root.records, recovery.grants);
     copy_closures(&mut child, &root.records)?;
     let entries = settle::operations(
@@ -216,7 +210,6 @@ fn recover_child(
         open: Some(OpenChild {
             session: child,
             replay: settled,
-            layout: layout.clone(),
             delegate: spawned.op,
         }),
     }))
@@ -226,12 +219,15 @@ fn recover_child(
 /// parent, so a directory that belongs to another session is never settled
 /// as this delegate's child.
 fn spawned_by(records: &[Record], session: SessionId, spawned: ParentRef) -> bool {
-    records.iter().find_map(|record| match &record.body {
-        RecordBody::Header(header) => {
-            Some(header.session == session && header.parent == Some(spawned))
-        }
-        _ => None,
-    }) == Some(true)
+    records
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::Header(header) => {
+                Some(header.session == session && header.parent == Some(spawned))
+            }
+            _ => None,
+        })
+        .is_some_and(|matches| matches)
 }
 
 /// Copies into the child each root closure of one of its answers that no
@@ -247,7 +243,7 @@ fn copy_closures(child: &mut Session, root: &[Record]) -> Result<(), WriteError>
             }
             _ => None,
         })
-        .filter(|answer| answer.session == child.id)
+        .filter(|answer| answer.session == child.id())
         .map(|answer| answer.seq)
         .collect();
     for record in root {
@@ -257,7 +253,7 @@ fn copy_closures(child: &mut Session, root: &[Record]) -> Result<(), WriteError>
         let Some(answer) = closure.from_answer else {
             continue;
         };
-        if answer.session != child.id || !copied.insert(answer.seq) {
+        if answer.session != child.id() || !copied.insert(answer.seq) {
             continue;
         }
         let copy = child
@@ -281,10 +277,7 @@ fn envelope(id: SessionId, child: &Replay) -> Envelope {
         paths_omitted,
         transcript: id,
         usage: total_usage(&child.operations),
-        cost_usd: Cost {
-            charged: child.ledger.charged,
-            uncertain: child.ledger.uncertain,
-        },
+        cost_usd: child.ledger.into(),
     }
 }
 
@@ -330,6 +323,6 @@ fn total_usage(operations: &Operations) -> Usage {
         .flat_map(BTreeMap::values)
         .filter_map(|attempt| attempt.outcome.as_ref())
         .fold(Usage::default(), |total, outcome| {
-            super::add_usage(total, outcome.usage)
+            total.saturating_add(outcome.usage)
         })
 }
