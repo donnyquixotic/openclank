@@ -8,63 +8,26 @@ mod blocks;
 mod ledger;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod operations;
+mod payloads;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 
-use blocks::{attachment_text, image_block, stored_block, user_text};
+use blocks::{attachment_text, capture_notices, image_block, stored_block, user_text};
 pub use ledger::{Ledger, LedgerOverflow};
 pub use operations::{
     Attempt, CompactionOperation, Operations, ToolOperation, ToolState, UncalledToolUse,
     UndoOperation,
 };
+pub use payloads::Payloads;
 
 use super::{
-    Bindings, Compaction, ContentHash, Effects, Layout, ModelOutput, Origin, PayloadRef, Policy,
-    Purpose, Record, RecordBody, Seq, ToolCall, ToolOutcome, ToolStatus, UserInput,
+    Bindings, Compaction, ModelOutput, Origin, Policy, Purpose, Record, RecordBody, Seq, ToolCall,
+    ToolOutcome, ToolStatus, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
 /// What a tool result says when its call's arguments can no longer be read.
 const ARGUMENTS_UNAVAILABLE: &str = "arguments unavailable after resume";
-
-/// Reads payload files for the fold.
-pub struct Payloads<'a> {
-    effects: &'a dyn Effects,
-    layout: &'a Layout,
-}
-
-impl<'a> Payloads<'a> {
-    /// A reader over the session in `layout`.
-    #[must_use]
-    pub const fn new(effects: &'a dyn Effects, layout: &'a Layout) -> Self {
-        Self { effects, layout }
-    }
-
-    /// The payload's bytes, if they are there and still what was recorded.
-    /// Altered bytes are no more usable than absent ones.
-    fn read(&self, reference: &PayloadRef) -> Option<Vec<u8>> {
-        let limit = reference.bytes.checked_add(1)?;
-        let mut reader = self
-            .effects
-            .open_read(&self.layout.payload(&reference.payload))
-            .ok()?
-            .take(limit);
-        let mut chunk = [0; 8 * 1024];
-        let mut bytes = Vec::new();
-        loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => return None,
-            }
-        }
-        (u64::try_from(bytes.len()).ok()? == reference.bytes
-            && ContentHash::of(&bytes) == reference.hash)
-            .then_some(bytes)
-    }
-}
 
 /// The state the records rebuild.
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
@@ -159,10 +122,12 @@ impl<'r> Fold<'r> {
     }
 
     fn tool_outcome(&mut self, seq: Seq, outcome: &ToolOutcome, payloads: &Payloads<'_>) {
+        let notices = capture_notices(outcome, payloads, &mut self.missing);
         let Some(call) = self.calls.get(&outcome.op).copied() else {
             return;
         };
-        let text = user_text(&outcome.result, payloads, &mut self.missing);
+        let mut text = user_text(&outcome.result, payloads, &mut self.missing);
+        text.push_str(&notices);
         match call.origin {
             Origin::User => {
                 let ran = ContentBlock::Text {
@@ -182,7 +147,7 @@ impl<'r> Fold<'r> {
                 let result = ContentBlock::ToolResult {
                     tool_use_id: call.call_id.clone(),
                     text: if unavailable {
-                        ARGUMENTS_UNAVAILABLE.to_owned()
+                        format!("{ARGUMENTS_UNAVAILABLE}{notices}")
                     } else {
                         text
                     },

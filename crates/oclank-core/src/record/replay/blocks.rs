@@ -184,3 +184,28 @@ pub(super) fn stored_block(
         },
     })
 }
+
+/// Capture availability is a replay notice, independent of execution status.
+pub(super) fn capture_notices(
+    outcome: &crate::record::ToolOutcome,
+    payloads: &Payloads<'_>,
+    missing: &mut BTreeSet<String>,
+) -> String {
+    let mut notices = String::new();
+    if let Some(capture) = outcome.capture {
+        for (name, stream) in [("stdout", capture.stdout), ("stderr", capture.stderr)] {
+            let key = format!("{}-{name}", outcome.op.0);
+            let available = crate::record::PayloadKey::try_from(key.clone())
+                .is_ok_and(|key| payloads.capture_available(&key, stream));
+            if !available {
+                notices.push_str("\n[output no longer retained: ");
+                notices.push_str(&key);
+                notices.push(']');
+                if stream.bytes_retained > 0 {
+                    missing.insert(key);
+                }
+            }
+        }
+    }
+    notices
+}
