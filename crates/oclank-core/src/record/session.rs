@@ -1,6 +1,7 @@
 //! Records of the session's life: segments, configuration, turns and input.
 
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 use super::Record;
 use super::types::{
@@ -228,6 +229,13 @@ pub struct Binding {
     /// As the endpoint names it.
     pub model: String,
     pub effort: Option<Effort>,
+}
+
+impl fmt::Display for Binding {
+    /// As `endpoint/model`, the names as recorded.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.endpoint, self.model)
+    }
 }
 
 /// Spending limits; null means no limit is set.

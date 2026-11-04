@@ -51,7 +51,7 @@ fn adapter_for(base_url: String, allow_local: bool) -> Result<OpenAiCompatible, 
     redactor.add_known_value(KEY).unwrap();
     OpenAiCompatible::new(
         Endpoint {
-            id: EndpointId("fixture".to_owned()),
+            id: "fixture".parse::<EndpointId>().unwrap(),
             base_url,
             credential: Some(Credential::new(KEY.to_owned())),
             allow_local,
@@ -72,8 +72,8 @@ fn adapter(fixture: &Fixture) -> OpenAiCompatible {
 fn request(text: &str, idle: Duration) -> ModelRequest {
     ModelRequest {
         model: ModelRef {
-            endpoint: EndpointId("fixture".to_owned()),
-            model: ModelId("fixture-model".to_owned()),
+            endpoint: "fixture".parse::<EndpointId>().unwrap(),
+            model: "fixture-model".parse::<ModelId>().unwrap(),
         },
         system: Vec::new(),
         messages: vec![Message {

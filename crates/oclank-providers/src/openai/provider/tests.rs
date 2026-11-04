@@ -31,7 +31,7 @@ fn a_ready_operation_past_its_deadline_times_out() {
 fn adapter() -> OpenAiCompatible {
     OpenAiCompatible::new(
         Endpoint {
-            id: EndpointId("e".to_owned()),
+            id: "e".parse::<EndpointId>().unwrap(),
             base_url: "https://example.com/v1".to_owned(),
             credential: None,
             allow_local: false,
@@ -53,8 +53,8 @@ fn adapter() -> OpenAiCompatible {
 fn request(tools: Vec<ToolSpec>) -> ModelRequest {
     ModelRequest {
         model: ModelRef {
-            endpoint: EndpointId("e".to_owned()),
-            model: ModelId("m".to_owned()),
+            endpoint: "e".parse::<EndpointId>().unwrap(),
+            model: "m".parse::<ModelId>().unwrap(),
         },
         system: Vec::new(),
         messages: vec![Message {

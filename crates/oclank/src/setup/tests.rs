@@ -162,7 +162,7 @@ fn run_with(answers: &[&str], keychain: &FakeKeychain) -> Run {
 }
 
 fn id(name: &str) -> EndpointId {
-    EndpointId(name.to_owned())
+    name.parse::<EndpointId>().unwrap()
 }
 
 #[test]
