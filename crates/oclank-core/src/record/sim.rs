@@ -28,6 +28,8 @@ struct Contents {
 pub(crate) enum Fault {
     /// That step returns an error and everything after it works.
     Fail,
+    /// That step returns `Interrupted`; the next attempt can proceed.
+    Interrupt,
     /// That step and all after it fail, as if the process died.
     Stop,
     /// A write persists this many bytes, then the process dies.
@@ -78,6 +80,7 @@ impl State {
         self.steps += 1;
         match self.fault {
             Some((at, Fault::Fail)) if at == step => Err(io::Error::other("injected failure")),
+            Some((at, Fault::Interrupt)) if at == step => Err(io::ErrorKind::Interrupted.into()),
             Some((at, Fault::Stop)) if at == step => {
                 self.stopped = true;
                 Err(stopped())

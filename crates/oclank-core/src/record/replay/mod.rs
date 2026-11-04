@@ -53,11 +53,12 @@ impl<'a> Payloads<'a> {
         let mut chunk = [0; 8 * 1024];
         let mut bytes = Vec::new();
         loop {
-            let count = reader.read(&mut chunk).ok()?;
-            if count == 0 {
-                break;
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
             }
-            bytes.extend_from_slice(&chunk[..count]);
         }
         (u64::try_from(bytes.len()).ok()? == reference.bytes
             && ContentHash::of(&bytes) == reference.hash)

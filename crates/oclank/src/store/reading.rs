@@ -114,8 +114,10 @@ mod tests {
         let target = dir.join("target");
         fs::write(&target, b"text").unwrap();
         let linked = dir.join("linked");
-        if std::os::windows::fs::symlink_file(&target, &linked).is_ok() {
-            assert!(FileSystem.open_read(&linked).is_err());
+        const PRIVILEGE_NOT_HELD: i32 = 1314;
+        match std::os::windows::fs::symlink_file(&target, &linked) {
+            Ok(()) => assert!(FileSystem.open_read(&linked).is_err()),
+            Err(error) => assert_eq!(error.raw_os_error(), Some(PRIVILEGE_NOT_HELD)),
         }
     }
 }

@@ -196,5 +196,9 @@ fn payload_reads_stop_at_one_extra_byte_and_discard_partial_failures() {
         fs.plan(at, Fault::Fail);
         assert_eq!(payloads.read(&reference), None, "step {at}");
     }
+    for at in [1, 2, 5] {
+        fs.plan(at, Fault::Interrupt);
+        assert_eq!(payloads.read(&reference).as_deref(), Some(text.as_slice()));
+    }
     assert_eq!(payloads.read(&reference), Some(text));
 }
