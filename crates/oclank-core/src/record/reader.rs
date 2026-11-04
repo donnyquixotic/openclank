@@ -252,15 +252,18 @@ pub fn open(
     let header = current_header(&validated.records).ok_or(OpenError::NoSession)?;
     let upgrade = header.schema < SCHEMA;
     let next_seq = validated.next_seq();
-    let mut writer = Writer::resume(ResumedWriter {
-        effects,
-        redactor,
-        layout,
-        lock,
-        header,
-        next_seq,
-        segment_bytes,
-    })?;
+    let mut writer = Writer::resume(
+        ResumedWriter {
+            effects,
+            redactor,
+            layout,
+            lock,
+            header,
+            next_seq,
+            segment_bytes,
+        },
+        &validated.records,
+    )?;
     if upgrade {
         writer.rotate()?;
     }

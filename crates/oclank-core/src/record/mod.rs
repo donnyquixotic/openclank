@@ -48,7 +48,9 @@ pub use session::*;
 pub use tool::*;
 pub use types::*;
 pub use undo::*;
-pub use writer::{Appended, NewSession, WriteError, Writer};
+pub use writer::{
+    Appended, CapturePublishError, NewSession, OutputStream, ReservedCapture, WriteError, Writer,
+};
 
 use serde::{Deserialize, Serialize};
 
