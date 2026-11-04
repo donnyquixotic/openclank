@@ -187,7 +187,7 @@ pub fn body(
         },
     });
     let body = Body {
-        model: &request.model.model.0,
+        model: request.model.model.as_str(),
         messages,
         tool_choice: (!request.tools.is_empty()).then(|| choice(&request.tool_choice)),
         tools: tools.collect(),

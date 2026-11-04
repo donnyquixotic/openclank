@@ -11,8 +11,8 @@ use super::*;
 fn request(messages: Vec<Message>) -> ModelRequest {
     ModelRequest {
         model: ModelRef {
-            endpoint: EndpointId("openrouter".to_owned()),
-            model: ModelId("vendor/model".to_owned()),
+            endpoint: "openrouter".parse::<EndpointId>().unwrap(),
+            model: "vendor/model".parse::<ModelId>().unwrap(),
         },
         system: vec![
             SystemBlock {

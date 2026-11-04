@@ -8,9 +8,9 @@ use std::task::{Context, Poll};
 
 use futures_core::Stream;
 use oclank_core::provider::{
-    BoxStream, Cache, Capabilities, ContentBlock, EndpointId, MessageRole, ModelId, ModelRequest,
-    PendingUsage, Prices, Protocol, Provider, ProviderError, Reasoning, StopReason, StreamEvent,
-    TokenEstimate, UsageSeen,
+    BoxStream, Cache, Capabilities, ContentBlock, EndpointId, IdError, MessageRole, ModelId,
+    ModelRequest, PendingUsage, Prices, Protocol, Provider, ProviderError, Reasoning, StopReason,
+    StreamEvent, TokenEstimate, UsageSeen,
 };
 use oclank_core::record::Money;
 use tokio_util::sync::CancellationToken;
@@ -32,11 +32,15 @@ impl Echo {
     pub const MODEL: &str = "echo";
 
     /// The echo endpoint.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            endpoint: EndpointId(Self::ENDPOINT.to_owned()),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IdError`] only if [`Echo::ENDPOINT`] were not an endpoint
+    /// identifier, which a test of the crate rules out.
+    pub fn new() -> Result<Self, IdError> {
+        Ok(Self {
+            endpoint: Self::ENDPOINT.parse()?,
+        })
     }
 
     /// What it charges: nothing.
@@ -48,12 +52,6 @@ impl Echo {
             cache_read: None,
             cache_write: None,
         }
-    }
-}
-
-impl Default for Echo {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

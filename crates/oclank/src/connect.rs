@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::iter;
 use std::sync::Arc;
 
-use oclank_core::provider::{EndpointId, ModelId, ModelRef, Prices, Protocol, Provider};
+use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Protocol, Provider};
 use oclank_core::record::{Binding, Money};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened};
@@ -50,6 +50,8 @@ pub(crate) enum ConnectError {
     #[error("the built-in echo endpoint serves only `echo/echo`")]
     Echo,
     #[error(transparent)]
+    Id(#[from] IdError),
+    #[error(transparent)]
     Key(#[from] KeyError),
     #[error(transparent)]
     Endpoint(EndpointError),
@@ -59,7 +61,7 @@ pub(crate) enum ConnectError {
 
 /// Whether `model` is on the built-in echo endpoint.
 pub(crate) fn is_echo(model: &ModelRef) -> bool {
-    model.endpoint.0 == Echo::ENDPOINT
+    model.endpoint.as_str() == Echo::ENDPOINT
 }
 
 /// The connection to `model`, configured by `config` with keys from `keys`.
@@ -108,7 +110,7 @@ pub(crate) fn connect_with(
     let endpoint = config
         .endpoints
         .get(&model.endpoint)
-        .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.0.clone()))?;
+        .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.to_string()))?;
     let key = match key(endpoint) {
         Ok(key) => key,
         Err(error) => {
@@ -129,6 +131,7 @@ pub(crate) fn connect_with(
         endpoint: model.endpoint.clone(),
         key,
         redactor,
+        echo: echo_ref()?,
     };
     let opened = models.opened(model)?;
     Ok(Connection {
@@ -154,6 +157,8 @@ pub(crate) struct Switchable {
     key: Option<Key>,
     /// The session's, holding its key.
     redactor: Arc<Redactor>,
+    /// The built-in echo, which a switch can always name.
+    echo: ModelRef,
 }
 
 impl Switchable {
@@ -163,7 +168,7 @@ impl Switchable {
             return echo_opened(model);
         }
         let screen = |text: &str| self.redactor.redact(text).into_owned();
-        let not_configured = || ConnectError::NotConfigured(screen(&model.endpoint.0));
+        let not_configured = || ConnectError::NotConfigured(screen(model.endpoint.as_str()));
         let catalog = self.catalog.as_ref().ok_or_else(not_configured)?;
         let endpoint = self
             .endpoints
@@ -174,10 +179,10 @@ impl Switchable {
         } else if endpoint.key.is_none() {
             None
         } else {
-            return Err(ConnectError::KeyAtStart(screen(&model.endpoint.0)));
+            return Err(ConnectError::KeyAtStart(screen(model.endpoint.as_str())));
         };
         if endpoint.protocol == Protocol::AnthropicMessages {
-            return Err(ConnectError::Protocol(screen(&model.endpoint.0)));
+            return Err(ConnectError::Protocol(screen(model.endpoint.as_str())));
         }
         let entry = catalog
             .entry(model)
@@ -215,10 +220,7 @@ impl Switchable {
             .flat_map(|endpoint| catalog.shortlist(endpoint))
             .filter(|entry| prices(entry).is_some())
             .map(|entry| entry.model.clone())
-            .chain(iter::once(ModelRef {
-                endpoint: EndpointId(Echo::ENDPOINT.to_owned()),
-                model: ModelId(Echo::MODEL.to_owned()),
-            }))
+            .chain(iter::once(self.echo.clone()))
             .collect()
     }
 }
@@ -270,24 +272,33 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
             endpoint: model.endpoint.clone(),
             key: None,
             redactor,
+            echo: echo_ref()?,
         },
     })
 }
 
+/// The built-in echo's model reference.
+fn echo_ref() -> Result<ModelRef, IdError> {
+    Ok(ModelRef {
+        endpoint: Echo::ENDPOINT.parse()?,
+        model: Echo::MODEL.parse()?,
+    })
+}
+
 fn echo_opened(model: &ModelRef) -> Result<Opened, ConnectError> {
-    if model.model.0 != Echo::MODEL {
+    if model.model.as_str() != Echo::MODEL {
         return Err(ConnectError::Echo);
     }
     Ok(Opened {
-        provider: Arc::new(Echo::new()),
+        provider: Arc::new(Echo::new()?),
         prices: Echo::prices(),
     })
 }
 
 fn binding(model: &ModelRef) -> Binding {
     Binding {
-        endpoint: model.endpoint.0.clone(),
-        model: model.model.0.clone(),
+        endpoint: model.endpoint.to_string(),
+        model: model.model.to_string(),
         effort: None,
     }
 }

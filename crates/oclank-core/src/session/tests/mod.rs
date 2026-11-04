@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::frontend::EventKind;
-use crate::provider::{ContentBlock, Message, MessageRole, Prices};
+use crate::provider::{ContentBlock, IdError, Message, MessageRole, Prices};
 use crate::record::sim::SimFs;
 use crate::record::{
     Binding, Budgets, ConfigSource, Layout, MAX_LINE_BYTES, NewSession, PermissionMode,
@@ -450,4 +450,20 @@ fn a_session_starts_only_on_a_new_writer() {
         panic!("a session started on a used writer");
     };
     assert!(matches!(error, SessionError::NotFresh));
+}
+
+#[test]
+fn a_binding_that_names_no_usable_model_starts_no_session() {
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::new(Vec::new()));
+    let mut setup = setup(provider, &PLAIN);
+    setup.bindings.session_model.endpoint = "Fake".to_owned();
+    let Err(error) = Session::start(writer(&fs), setup, Box::new(|_| {})) else {
+        panic!("a session started on an invalid binding");
+    };
+    assert!(
+        matches!(error, SessionError::Binding(IdError::Endpoint(ref id)) if id == "Fake"),
+        "{error:?}"
+    );
+    assert_eq!(lines_of(&fs).len(), 1, "only the header");
 }

@@ -23,7 +23,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
-use crate::provider::{Limits, ModelRef, Prices, Provider, SystemBlock};
+use crate::provider::{IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Bindings, ContentHash, ContextSummary, Cost, InputSource, InputState, LedgerOverflow,
     MAX_INLINE_BYTES, Money, Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished,
@@ -127,6 +127,9 @@ pub enum SessionError {
         /// What the bindings name.
         bound: String,
     },
+    /// The session model's binding names no model this build can use.
+    #[error("the session model: {0}")]
+    Binding(#[from] IdError),
     /// A cost, a reservation or the ledger passes the range of money.
     #[error("the amount exceeds the range of money")]
     Money,
@@ -193,8 +196,9 @@ impl Session {
     /// # Errors
     ///
     /// Returns [`SessionError::NotFresh`] for a writer that holds records past
-    /// its header and [`SessionError::WrongEndpoint`] when the provider is not
-    /// the session model's, each with nothing written, and
+    /// its header, [`SessionError::Binding`] when the session model's names
+    /// are not identifiers, and [`SessionError::WrongEndpoint`] when the
+    /// provider is not the session model's, each with nothing written, and
     /// [`SessionError::Write`] when a record cannot be written.
     pub fn start(writer: Writer, setup: Setup, events: EventSink) -> Result<Self, SessionError> {
         // Every decision folds the records this process wrote, so a session
@@ -203,10 +207,11 @@ impl Session {
             return Err(SessionError::NotFresh);
         }
         let model = &setup.bindings.session_model;
+        let model_ref = ModelRef::try_from(model)?;
         let served = setup.provider.endpoint();
-        if served.0 != model.endpoint {
+        if *served != model_ref.endpoint {
             return Err(SessionError::WrongEndpoint {
-                served: served.0.clone(),
+                served: served.to_string(),
                 bound: model.endpoint.clone(),
             });
         }
@@ -216,7 +221,7 @@ impl Session {
             records: Vec::new(),
             events,
             active: Active {
-                model: ModelRef::from(model),
+                model: model_ref,
                 effort: model.effort,
                 provider: setup.provider,
                 prices: setup.prices,

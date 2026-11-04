@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::{iter, mem};
 
 use oclank_core::frontend::{Event, EventKind};
-use oclank_core::provider::ModelRef;
 use oclank_core::record::{ConfigSource, InputState, Op, RecordBody, TurnEnd, UserInput};
 use oclank_core::redact::Redactor;
 use ratatui::style::{Color, Modifier, Style};
@@ -139,7 +138,7 @@ impl Transcript {
                 self.show(rows);
             }
             RecordBody::Bindings(bindings) if bindings.source == ConfigSource::Command => {
-                let model = ModelRef::from(&bindings.session_model);
+                let model = &bindings.session_model;
                 self.notice(&[format!("switched to {model}, from the next turn")]);
             }
             RecordBody::TurnStarted(_) => self.running = true,
