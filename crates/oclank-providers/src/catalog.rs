@@ -19,6 +19,11 @@ const SEED: &str = include_str!("catalog/seed.toml");
 /// The longest endpoint identifier, in bytes.
 pub const MAX_ENDPOINT_ID_BYTES: usize = 32;
 
+/// What [`is_endpoint_id`] accepts, as every message that refuses an
+/// identifier says it.
+pub const ENDPOINT_ID_RULE: &str =
+    "up to 32 lowercase letters, digits and hyphens, starting with a letter";
+
 /// The longest model name, in bytes: far past any real one, and short
 /// enough that a `bindings` record, which holds a name for each role, stays
 /// well under the record's line bound.
@@ -94,7 +99,7 @@ pub enum CatalogError {
     #[error("the catalog does not parse: {0}")]
     Parse(#[from] toml::de::Error),
     #[error(
-        "`{}` is not an endpoint identifier: use up to {MAX_ENDPOINT_ID_BYTES} lowercase letters, digits and hyphens, starting with a letter",
+        "`{}` is not an endpoint identifier: use {ENDPOINT_ID_RULE}",
         .0.0
     )]
     EndpointId(EndpointId),
