@@ -11,19 +11,17 @@ use std::borrow::Cow;
 use std::io;
 use std::sync::Arc;
 
-use super::durable::{
-    containing_dir, create_dir_durably, encode_line, publish, publish_segment, take_lock,
-};
+use super::durable::{encode_line, publish, publish_segment};
 use super::fields::{self, Slot};
 use super::replay::Payloads;
 use super::{
-    ConfigSource, Effects, Header, Layout, LockGuard, MAX_INLINE_BYTES, MAX_LINE_BYTES, ParentRef,
-    PayloadKey, PayloadRef, Policy, Record, RecordBody, SCHEMA, SegmentClosed, Seq, SessionId,
-    StoreFile,
+    ConfigSource, Effects, Header, Layout, LockGuard, MAX_INLINE_BYTES, MAX_LINE_BYTES, PayloadKey,
+    PayloadRef, Policy, Record, RecordBody, SCHEMA, SegmentClosed, Seq, SessionId, StoreFile,
 };
 use crate::redact::Redactor;
 
 mod capture;
+mod create;
 mod outcome;
 mod output;
 mod result;
@@ -31,15 +29,12 @@ pub use capture::{
     CapturePublicationFailure, CapturePublicationStage, CapturePublishError, OutputStream,
     PublishedCapture, PublishedInfo, ReservedCapture,
 };
+pub use create::NewSession;
 pub use outcome::{
     CaptureFailures, CaptureOutcomeError, CaptureOutcomeErrorKind, CapturedAppended,
 };
 pub use output::{OutputInfo, OutputReadError, OutputReader, OutputView};
 pub use result::CaptureResultError;
-
-/// The longest header line, leaving room for the closing record that
-/// carries it whole.
-const MAX_HEADER_BYTES: usize = MAX_LINE_BYTES / 2;
 
 /// Why a record was not written.
 #[derive(Debug, thiserror::Error)]
@@ -68,18 +63,6 @@ pub enum WriteError {
     /// The session could not be created.
     #[error("creating the session: {0}")]
     Create(#[source] io::Error),
-}
-
-/// What creating a session needs to know.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
-#[derive(Clone, Debug)]
-pub struct NewSession {
-    pub id: SessionId,
-    pub repository: String,
-    pub worktree: String,
-    pub branch: Option<String>,
-    /// Set for a child session.
-    pub parent: Option<ParentRef>,
 }
 
 /// A record that was written.
@@ -124,73 +107,6 @@ fn io_damage(what: &str, error: &io::Error) -> String {
 }
 
 impl Writer {
-    /// Creates the session directory and its first segment.
-    ///
-    /// The first segment appears under its name only with a complete, synced
-    /// header, so a crash here leaves no session rather than a broken one.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WriteError::InUse`] when the lock is held,
-    /// [`WriteError::Exists`] when a segment is already there, and
-    /// [`WriteError::Create`] for a failed system call.
-    pub fn create(
-        effects: Arc<dyn Effects>,
-        redactor: Arc<Redactor>,
-        layout: Layout,
-        session: NewSession,
-    ) -> Result<Self, WriteError> {
-        let created_at = effects.now();
-        create_dir_durably(effects.as_ref(), &layout.payloads()).map_err(WriteError::Create)?;
-        let lock = take_lock(effects.as_ref(), &layout, &created_at)?;
-        refuse_existing(effects.as_ref(), &layout)?;
-        let header = Header {
-            schema: SCHEMA,
-            session: session.id,
-            segment: 1,
-            previous: None,
-            first_seq: Seq(1),
-            created_at: created_at.clone(),
-            oclank: crate::VERSION.to_owned(),
-            repository: session.repository,
-            worktree: session.worktree,
-            branch: session.branch,
-            parent: session.parent,
-            title: None,
-        };
-        let line = encode_line(&Record {
-            seq: header.first_seq,
-            at: created_at,
-            body: RecordBody::Header(header.clone()),
-            redacted: false,
-        })
-        .map_err(|error| WriteError::Create(error.into()))?;
-        if line.len() > MAX_HEADER_BYTES {
-            let error = io::Error::new(io::ErrorKind::InvalidInput, "the header is too large");
-            return Err(WriteError::Create(error));
-        }
-        publish_segment(effects.as_ref(), &layout, 1, &line).map_err(WriteError::Create)?;
-        if let Some(sessions) = containing_dir(layout.dir()) {
-            effects.sync_dir(sessions).map_err(WriteError::Create)?;
-        }
-        let file = effects
-            .open_append(&layout.segment(1))
-            .map_err(WriteError::Create)?;
-        Ok(Self {
-            effects,
-            redactor,
-            layout,
-            file,
-            header,
-            next_seq: Seq(2),
-            segment_bytes: line.len() as u64,
-            unsynced: false,
-            damage: None,
-            captures: capture::Publications::default(),
-            _lock: lock,
-        })
-    }
-
     /// Continues a session the reader has validated and repaired.
     pub(super) fn resume(parts: ResumedWriter, records: &[Record]) -> io::Result<Self> {
         let file = parts
@@ -521,20 +437,6 @@ fn field_bytes<'a>(slot: &'a Slot<'_>) -> Result<Option<Cow<'a, [u8]>>, String> 
 
 fn inline_len(slot: &Slot<'_>) -> Result<Option<usize>, String> {
     Ok(field_bytes(slot)?.map(|bytes| bytes.len()))
-}
-
-fn refuse_existing(effects: &dyn Effects, layout: &Layout) -> Result<(), WriteError> {
-    let names = effects.list(layout.dir()).map_err(WriteError::Create)?;
-    let is_segment = |name: &std::ffi::OsString| {
-        name.to_str()
-            .and_then(Layout::parse_segment_name)
-            .is_some_and(|(_, temporary)| !temporary)
-    };
-    if names.iter().any(is_segment) {
-        Err(WriteError::Exists)
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(test)]
