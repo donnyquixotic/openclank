@@ -97,8 +97,16 @@ mod tests {
                 assert_eq!(contents(&directory, Path::new("file")), "changed");
             }
             Err(error) => {
-                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-                assert_eq!(contents(&directory, Path::new("file")), "original");
+                #[cfg(windows)]
+                assert!(matches!(error.raw_os_error(), Some(5 | 32)), "{error}");
+                #[cfg(not(windows))]
+                panic!("root rename unexpectedly failed: {error}");
+                #[cfg(windows)]
+                {
+                    assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "original");
+                    assert!(!moved.exists());
+                    assert_eq!(contents(&directory, Path::new("file")), "original");
+                }
             }
         }
     }
@@ -111,9 +119,15 @@ mod tests {
 
         let fixture = Scratch::created("confined-native-name");
         let name = OsString::from_vec(b"file-\xff".to_vec());
-        fs::write(fixture.join(&name), "opaque name").unwrap();
+        fs::write(fixture.join("file-�"), "must not be substituted").unwrap();
         let directory = Directory::open(&fixture).unwrap();
-        assert_eq!(contents(&directory, Path::new(&name)), "opaque name");
+        match fs::write(fixture.join(&name), "opaque name") {
+            Ok(()) => assert_eq!(contents(&directory, Path::new(&name)), "opaque name"),
+            Err(error) => {
+                assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
+                assert!(directory.open_regular(Path::new(&name)).is_err());
+            }
+        }
     }
 
     #[cfg(unix)]
