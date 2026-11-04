@@ -1,13 +1,17 @@
-//! Original root admission evidence permits only interrupted-read settlement.
+//! Original admission evidence permits only interrupted-read settlement.
 
+mod child;
 mod request;
+
+pub(super) use child::child;
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::record::replay::Payloads;
 use crate::record::{
-    Decision, Header, JsonObject, Op, Operations, Policy, Record, RecordBody, Seq, Spill, ToolState,
+    Decision, Header, JsonObject, Op, Operations, PermissionDecided, Policy, Record, RecordBody,
+    Seq, Spill, ToolState,
 };
 
 fn one<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
@@ -57,7 +61,13 @@ fn owned_object<'a>(
     payloads.object(field)
 }
 
-fn proven(records: &[Record], payloads: &Payloads<'_>, header: &Header, op: Op) -> Option<()> {
+fn proven(
+    records: &[Record],
+    payloads: &Payloads<'_>,
+    header: &Header,
+    op: Op,
+    live_policy: impl FnOnce(&PermissionDecided, Seq) -> Option<()>,
+) -> Option<()> {
     let (intent_seq, intent) = one(records.iter().filter_map(|record| match &record.body {
         RecordBody::ToolIntent(intent) if intent.op == op => Some((record.seq, intent)),
         _ => None,
@@ -95,12 +105,9 @@ fn proven(records: &[Record], payloads: &Payloads<'_>, header: &Header, op: Op) 
     }
     let origin = request::original(records, call_seq, call, intent_seq)?;
     let (snapshot_seq, _) = latest_policy(records, origin.turn_seq)?;
-    let (live_seq, _) = latest_policy(records, decision_seq)?;
     if origin.turn.policy != snapshot_seq
         || decision.policy != snapshot_seq
         || intent.policy != snapshot_seq
-        || decision.live_policy.session != header.session
-        || decision.live_policy.seq != live_seq
         || !origin
             .turn
             .tools
@@ -110,6 +117,7 @@ fn proven(records: &[Record], payloads: &Payloads<'_>, header: &Header, op: Op) 
     {
         return None;
     }
+    live_policy(decision, decision_seq)?;
     let args = owned_object(&intent.args, &format!("{}-args", intent_seq.0), payloads)?;
     let block_args = owned_object(
         origin.args,
@@ -134,13 +142,27 @@ pub(super) fn root(
     if header.parent.is_some() || !worktree_agrees(records, &header.worktree) {
         return BTreeSet::new();
     }
+    reads(records, payloads, operations, header, |decision, seq| {
+        let (live_seq, _) = latest_policy(records, seq)?;
+        (decision.live_policy.session == header.session && decision.live_policy.seq == live_seq)
+            .then_some(())
+    })
+}
+
+fn reads(
+    records: &[Record],
+    payloads: &Payloads<'_>,
+    operations: &Operations,
+    header: &Header,
+    live_policy: impl Fn(&PermissionDecided, Seq) -> Option<()>,
+) -> BTreeSet<Op> {
     operations
         .tools
         .iter()
         .filter_map(|(op, tool)| {
             (tool.is_read_candidate()
                 && tool.state() == ToolState::Uncertain
-                && proven(records, payloads, header, *op).is_some())
+                && proven(records, payloads, header, *op, &live_policy).is_some())
             .then_some(*op)
         })
         .collect()

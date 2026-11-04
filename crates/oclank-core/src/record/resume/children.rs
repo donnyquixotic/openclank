@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use super::grants::{self, StoredGrants};
 use super::reconcile::ReconcileError;
-use super::{Grants, Inspector, ResumeError, Session, bound, finish_open_turn, settle};
+use super::{Grants, Inspector, ResumeError, Session, bound, finish_open_turn, read_proof, settle};
 use crate::provider::{ContentBlock, Message, MessageRole};
 use crate::record::replay::Payloads;
 use crate::record::{
@@ -180,6 +180,13 @@ fn recover_child(
     let Ok(found) = Replay::fold(&records, &payloads) else {
         return Ok(None);
     };
+    let proven_reads = read_proof::child(
+        &records,
+        &payloads,
+        &found.operations,
+        &root.records,
+        spawned,
+    );
     let mut child = Session { writer, records };
     let stored = grants::store_unclosed(&child.records, id, &root.records, recovery.grants);
     copy_closures(&mut child, &root.records)?;
@@ -189,7 +196,7 @@ fn recover_child(
         recovery.inspector,
         &stored.declined_calls,
         BTreeMap::new(),
-        &BTreeSet::new(),
+        &proven_reads,
     )?;
     finish_open_turn(&mut child, &found)?;
     let Ok(settled) = Replay::fold(&child.records, &payloads) else {

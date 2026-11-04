@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::*;
 
 mod read_identity;
+mod read_proof;
 mod read_state;
 
 fn rule() -> Rule {

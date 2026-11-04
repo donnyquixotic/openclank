@@ -9,6 +9,11 @@ mod sweeps;
 
 fn prepared(name: &str) -> (Builder, Seq) {
     let mut b = Builder::new(PermissionMode::Ask);
+    let op = append_read(&mut b, name, 0);
+    (b, op)
+}
+
+pub(super) fn append_read(b: &mut Builder, name: &str, depth: u8) -> Seq {
     let input = b.input("go", InputState::Immediate);
     b.append(RecordBody::TurnStarted(TurnStarted {
         turn: 1,
@@ -16,7 +21,7 @@ fn prepared(name: &str) -> (Builder, Seq) {
         tools: Some(OfferedTools::new(vec![name.to_owned()]).unwrap()),
         policy: Seq(2),
         bindings: Seq(2),
-        depth: 0,
+        depth,
         context: ContextSummary {
             prefix_hash: hash(),
             estimated_tokens: 0,
@@ -45,7 +50,7 @@ fn prepared(name: &str) -> (Builder, Seq) {
     intent.tool = name.to_owned();
     intent.policy = Seq(2);
     b.append(RecordBody::ToolIntent(intent));
-    (b, op)
+    op
 }
 
 fn values(fs: &SimFs) -> Vec<serde_json::Value> {
