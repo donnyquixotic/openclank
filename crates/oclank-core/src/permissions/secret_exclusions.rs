@@ -1,5 +1,10 @@
 //! Canonical configured additions retain their exact record spelling and ordering.
 
+mod source;
+pub use source::SecretExclusionSourceError;
+
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
 
@@ -23,6 +28,25 @@ impl SecretExclusions {
     #[must_use]
     pub fn as_slice(&self) -> &[SecretPattern] {
         &self.0
+    }
+
+    /// Retains every exact pattern from either already validated set.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        let patterns: BTreeSet<_> = self.0.iter().chain(&other.0).collect();
+        Self(patterns.into_iter().cloned().collect())
+    }
+
+    /// Returns entries absent from `other`, without inferring glob coverage.
+    #[must_use]
+    pub fn difference(&self, other: &Self) -> Self {
+        Self(
+            self.0
+                .iter()
+                .filter(|pattern| other.0.binary_search(pattern).is_err())
+                .cloned()
+                .collect(),
+        )
     }
 }
 
@@ -64,3 +88,6 @@ impl<'de> Deserialize<'de> for SecretExclusions {
         Ok(Self(patterns))
     }
 }
+
+#[cfg(test)]
+mod tests;
