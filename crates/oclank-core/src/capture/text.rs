@@ -56,6 +56,16 @@ impl Utf8Sample {
 }
 
 impl Utf8CaptureBuffer {
+    pub(super) const fn composed_bound(&self) -> usize {
+        self.0.head_bound + self.0.tail_bound + super::MAX_MARKER_BYTES
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.head.clear();
+        self.0.tail.clear();
+        self.0.total = 0;
+    }
+
     /// Sets byte bounds for both ends, excluding the omission marker.
     ///
     /// # Errors

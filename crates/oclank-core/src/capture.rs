@@ -1,15 +1,20 @@
-//! Bounded byte collection for tool output. Collection keeps the beginning
-//! and end independently of a tool's outcome; publishing, redaction and the
-//! durable capture state belong to the caller. These raw bytes must never
-//! be persisted, displayed or sent without presentation screening.
+//! Bounded tool-output sampling, from raw bytes to deferred screened UTF-8
+//! samples. Raw samplers require presentation screening before use;
+//! [`CaptureCollector`] applies the writer's rules before exposing samples.
+//! Publication and durable capture state belong to the caller.
 
 use std::collections::VecDeque;
 use std::fmt;
 
 mod decode;
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+mod prepared;
+mod screened;
 mod text;
 
 pub use decode::Utf8Decoder;
+pub use prepared::{PreparedInfo, TextSample};
+pub use screened::{CaptureCollector, CaptureContext, PreparedCapture};
 pub use text::{Utf8CaptureBuffer, Utf8Sample};
 
 /// The default number of bytes kept at each end of an inline output sample.

@@ -27,6 +27,10 @@ impl fmt::Debug for StreamRedactor<'_> {
 }
 
 impl<'a> StreamRedactor<'a> {
+    pub(crate) const fn held_bytes(&self) -> usize {
+        self.held.len()
+    }
+
     pub(super) const fn new(redactor: &'a Redactor) -> Self {
         Self {
             redactor,
