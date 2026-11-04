@@ -41,7 +41,9 @@ mod undo;
 mod writer;
 
 pub use compaction::*;
+pub(crate) use decode::object as decode_object;
 pub use effects::*;
+pub(crate) use git_identity::validate_path as validate_identity_path;
 pub use git_identity::{GitDirectories, IdentityPathError, MAX_IDENTITY_PATH_BYTES};
 pub use layout::Layout;
 pub use offering::{

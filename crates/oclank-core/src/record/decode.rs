@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 use crate::provider::{Disposition, RejectReason};
 
 /// Refuses positional spellings without losing duplicate or unknown fields.
-pub(super) fn object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn object<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
     T: Deserialize<'de>,
