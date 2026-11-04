@@ -51,6 +51,9 @@ pub enum WriteError {
     /// Policy lists were refused before I/O; the writer stays usable.
     #[error(transparent)]
     InvalidPolicy(#[from] super::PolicyTooLarge),
+    /// Fresh bound identity paths were refused before any session I/O.
+    #[error(transparent)]
+    InvalidIdentityPath(#[from] super::IdentityPathError),
     /// Another process holds the session.
     #[error("session in use by {owner}")]
     InUse {

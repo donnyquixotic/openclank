@@ -131,6 +131,7 @@ pub(crate) fn start(connection: Connection, events: EventSink) -> Result<Session
         id,
         repository: worktree.clone(),
         worktree,
+        git: None,
         branch: None,
         parent: None,
     };

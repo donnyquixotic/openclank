@@ -59,6 +59,7 @@ pub(super) fn header(seq: u64, segment: u32) -> Record {
             oclank: "0.1.0".to_owned(),
             repository: "/work/proj".to_owned(),
             worktree: "/work/proj".to_owned(),
+            git: None,
             branch: None,
             parent: None,
             title: None,

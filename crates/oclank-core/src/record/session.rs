@@ -26,6 +26,13 @@ pub struct Header {
     pub oclank: String,
     pub repository: PathRef,
     pub worktree: PathRef,
+    /// Absence preserves historical records and supplies no Git-directory identity.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub git: Option<super::GitDirectories>,
     pub branch: Option<String>,
     /// Set for a child session.
     pub parent: Option<ParentRef>,
