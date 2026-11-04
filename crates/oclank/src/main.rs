@@ -4,6 +4,8 @@ mod config;
 mod connect;
 mod doctor;
 mod exec;
+#[cfg(test)]
+mod fixture;
 mod interactive;
 mod keys;
 mod launch;

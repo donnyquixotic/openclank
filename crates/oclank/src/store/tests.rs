@@ -1,9 +1,7 @@
-use std::env;
 use std::time::Duration;
 
-use oclank_core::record::SessionId;
-
 use super::*;
+use crate::fixture::Scratch;
 
 fn at(millis: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(millis)
@@ -21,11 +19,8 @@ fn timestamps_are_rfc_3339_utc_with_milliseconds() {
     );
 }
 
-/// A fresh directory under the system's temporary directory.
-fn scratch() -> PathBuf {
-    let dir = env::temp_dir().join(format!("oclank-store-{}", SessionId::generate()));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch() -> Scratch {
+    Scratch::created("store")
 }
 
 #[test]
@@ -69,7 +64,6 @@ fn files_are_created_appended_cut_renamed_listed_and_removed() {
         effects.read(&renamed).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -93,5 +87,4 @@ fn a_held_lock_reports_its_owner_and_frees_when_dropped() {
         effects.try_lock(&path, "pid 2").unwrap(),
         LockAttempt::Held(_)
     ));
-    fs::remove_dir_all(dir).unwrap();
 }

@@ -77,14 +77,13 @@ fn what_the_keychain_gave_back_instead_is_withheld_from_the_report() {
 
 #[test]
 fn saving_leaves_no_staged_file_and_another_writers_untouched() {
-    let dir = scratch();
-    fs::create_dir_all(&dir).unwrap();
+    let dir = Scratch::created("setup");
     let foreign = dir.join("config.toml.1-0.new");
     fs::write(&foreign, "theirs").unwrap();
     let run = run_in(dir, &["1", KEY, ""], &FakeKeychain::unreachable(), &Ok(()));
     run.result.as_ref().unwrap();
     assert_eq!(fs::read_to_string(&foreign).unwrap(), "theirs");
-    for place in [run.dir.clone(), run.dir.join("keys")] {
+    for place in [run.dir.to_path_buf(), run.dir.join("keys")] {
         let staged = fs::read_dir(&place)
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -130,8 +129,7 @@ fn a_configuration_write_that_fails_after_its_rename_leaves_both_as_they_were() 
         (FakeKeychain::with("openrouter", old), 0),
         (FakeKeychain::unreachable(), 1),
     ] {
-        let dir = scratch();
-        fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::created("setup");
         fs::write(dir.join(config::FILE), before).unwrap();
         crate::store::faults::fail_sync_after(syncs_before);
         let run = run_in(dir, &["1", KEY, ""], &keychain, &Ok(()));

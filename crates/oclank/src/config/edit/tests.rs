@@ -1,13 +1,11 @@
-use std::env;
-
 use oclank_core::provider::{EndpointId, ModelId};
-use oclank_core::record::SessionId;
 
 use super::super::load;
 use super::*;
+use crate::fixture::Scratch;
 
-fn scratch(text: Option<&str>) -> PathBuf {
-    let dir = env::temp_dir().join(format!("oclank-edit-{}", SessionId::generate()));
+fn scratch(text: Option<&str>) -> Scratch {
+    let dir = Scratch::named("edit");
     if let Some(text) = text {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(FILE), text).unwrap();

@@ -1,11 +1,10 @@
-use std::env;
 use std::fs;
 
 use oclank_core::provider::ModelId;
-use oclank_core::record::SessionId;
 use oclank_providers::openai::{ReasoningField, ReasoningParam};
 
 use super::*;
+use crate::fixture::Scratch;
 
 const FULL: &str = r#"
 model = "openrouter/anthropic/claude-sonnet-5.5"
@@ -45,9 +44,8 @@ unmetered = true
 
 /// A fresh directory under the system's temporary directory, holding `text`
 /// as the configuration.
-fn config_dir(text: Option<&str>) -> PathBuf {
-    let dir = env::temp_dir().join(format!("oclank-config-{}", SessionId::generate()));
-    fs::create_dir_all(&dir).unwrap();
+fn config_dir(text: Option<&str>) -> Scratch {
+    let dir = Scratch::created("config");
     if let Some(text) = text {
         fs::write(dir.join(FILE), text).unwrap();
     }
