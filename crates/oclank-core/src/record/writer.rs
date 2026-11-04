@@ -24,7 +24,10 @@ use super::{
 use crate::redact::Redactor;
 
 mod capture;
-pub use capture::{CapturePublishError, OutputStream, ReservedCapture};
+pub use capture::{
+    CapturePublicationFailure, CapturePublicationStage, CapturePublishError, OutputStream,
+    PublishedCapture, PublishedInfo, ReservedCapture,
+};
 
 /// The longest header line, leaving room for the closing record that
 /// carries it whole.
@@ -292,8 +295,8 @@ impl Writer {
     /// Publishes bytes as a payload before the record referencing them.
     ///
     /// The bytes are stored as given, unredacted and unchecked, so this is
-    /// for image bytes and for captured output that already passed the
-    /// redactor. Text that needs either belongs in a record field.
+    /// for image bytes and other opaque content. Captured output uses
+    /// [`ReservedCapture::publish`]; presentation text belongs in a record field.
     ///
     /// # Errors
     ///

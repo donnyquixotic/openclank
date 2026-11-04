@@ -9,6 +9,11 @@ use super::{WriteError, Writer};
 use crate::capture::PreparedCapture;
 use crate::record::{Op, Record, RecordBody};
 
+mod publication;
+pub use publication::{
+    CapturePublicationFailure, CapturePublicationStage, PublishedCapture, PublishedInfo,
+};
+
 /// One of the two engine-named capture payloads for an operation.
 #[expect(missing_docs, reason = "plain variants: names carry the meaning")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
