@@ -122,9 +122,10 @@ pub enum SessionError {
     /// The provider serves a different endpoint than the bindings name.
     #[error("the provider serves {served}, and the session model is on {bound}")]
     WrongEndpoint {
-        /// The endpoint the provider serves.
+        /// From [`Provider::endpoint`].
         served: EndpointId,
-        /// The session model's endpoint.
+        /// From the session model the bindings name, or would name after a
+        /// switch.
         bound: EndpointId,
     },
     /// The session model's binding names no model this build can use.

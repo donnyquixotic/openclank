@@ -64,12 +64,11 @@ fn report(text: Option<&str>, model_variable: Option<&str>) -> Vec<Check> {
     checks_of(full_report(text, model_variable))
 }
 
-/// The checks `report` made, none when it is unscreenable.
 fn checks_of(report: Report) -> Vec<Check> {
-    match report {
-        Report::Checks { checks, .. } => checks,
-        Report::Unscreenable => Vec::new(),
-    }
+    let Report::Checks { checks, .. } = report else {
+        panic!("the report is unscreenable");
+    };
+    checks
 }
 
 fn printed(report: &Report) -> String {
@@ -213,6 +212,14 @@ fn the_data_directory_must_be_a_directory_or_nothing_yet() {
             format!("{} is not a directory", file.display())
         );
     }
+}
+
+#[test]
+fn an_unscreenable_report_prints_only_the_withheld_message() {
+    assert_eq!(
+        printed(&Report::Unscreenable),
+        format!("{WITHHELD_MESSAGE}\n")
+    );
 }
 
 #[test]
