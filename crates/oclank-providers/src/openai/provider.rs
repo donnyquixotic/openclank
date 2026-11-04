@@ -274,7 +274,8 @@ impl Exchange<'_> {
         let failure = match race(reading.response.chunk(), &self.cancel, idle, deadline).await {
             Raced::Done(Ok(Some(bytes))) => bytes
                 .chunks(MAX_CHUNK_BYTES)
-                .find_map(|piece| self.decode(&mut reading, piece).err())
+                .try_for_each(|piece| self.decode(&mut reading, piece))
+                .err()
                 .map(|reason| invalid(reason, &reading.decoder)),
             Raced::Done(Ok(None)) => self
                 .finish(&mut reading)
