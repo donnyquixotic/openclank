@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use oclank_core::record::{Effects, LockAttempt, StoreFile};
 
+mod reading;
+
 /// Who holds a lock whose note cannot be read.
 const UNREADABLE_OWNER: &str = "another process, whose note cannot be read while it holds the lock";
 
@@ -61,6 +63,10 @@ impl Effects for FileSystem {
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         fs::read(path)
+    }
+
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+        Ok(Box::new(reading::open(path)?))
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {

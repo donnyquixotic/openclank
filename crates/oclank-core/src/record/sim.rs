@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::effects::{Effects, LockAttempt, StoreFile};
 
+mod reading;
+
 type Inode = usize;
 
 #[derive(Clone, Debug, Default)]
@@ -308,6 +310,10 @@ impl Effects for SimFs {
         let mut state = self.state();
         state.step()?;
         Ok(state.inodes[state.inode(path)?].live.clone())
+    }
+
+    fn open_read(&self, path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
+        reading::open(self, path)
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<OsString>> {

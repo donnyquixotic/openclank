@@ -146,3 +146,55 @@ fn a_payload_missing_twice_is_marked_twice_and_listed_once() {
     assert_eq!(texts(&replay), [marker.clone(), marker]);
     assert_eq!(replay.payloads_missing, [key]);
 }
+
+#[test]
+fn payload_reads_require_the_recorded_length_and_hash() {
+    let fs = SimFs::new();
+    let layout = layout();
+    let key = PayloadKey::try_from("9-result".to_owned()).unwrap();
+    fs.put(&layout.payload(&key), b"text");
+    let mut reference = PayloadRef {
+        payload: key,
+        bytes: 4,
+        hash: ContentHash::of(b"text"),
+    };
+    let payloads = Payloads::new(&fs, &layout);
+    assert_eq!(payloads.read(&reference), Some(b"text".to_vec()));
+    for bytes in [0, 3, 5, u64::MAX - 1] {
+        reference.bytes = bytes;
+        assert_eq!(payloads.read(&reference), None, "{bytes}");
+    }
+    reference.bytes = u64::MAX;
+    let before = fs.steps();
+    assert_eq!(payloads.read(&reference), None);
+    assert_eq!(fs.steps(), before, "overflow refuses before opening");
+    reference.bytes = 4;
+    reference.hash = ContentHash::of(b"other");
+    assert_eq!(payloads.read(&reference), None);
+}
+
+#[test]
+fn payload_reads_stop_at_one_extra_byte_and_discard_partial_failures() {
+    use crate::record::sim::Fault;
+
+    let fs = SimFs::new();
+    let layout = layout();
+    let key = PayloadKey::try_from("9-result".to_owned()).unwrap();
+    let text = vec![b'x'; 32 * 1024];
+    fs.put(&layout.payload(&key), &text);
+    let mut reference = PayloadRef {
+        payload: key,
+        bytes: 1,
+        hash: ContentHash::of(&text),
+    };
+    let payloads = Payloads::new(&fs, &layout);
+    fs.plan(usize::MAX, Fault::Fail);
+    assert_eq!(payloads.read(&reference), None);
+    assert_eq!(fs.steps(), 2, "open and one bounded read");
+    reference.bytes = u64::try_from(text.len()).unwrap();
+    for at in [0, 1, 2, 5] {
+        fs.plan(at, Fault::Fail);
+        assert_eq!(payloads.read(&reference), None, "step {at}");
+    }
+    assert_eq!(payloads.read(&reference), Some(text));
+}
