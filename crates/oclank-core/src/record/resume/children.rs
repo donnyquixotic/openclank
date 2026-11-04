@@ -189,6 +189,7 @@ fn recover_child(
         recovery.inspector,
         &stored.declined_calls,
         BTreeMap::new(),
+        &BTreeSet::new(),
     )?;
     finish_open_turn(&mut child, &found)?;
     let Ok(settled) = Replay::fold(&child.records, &payloads) else {

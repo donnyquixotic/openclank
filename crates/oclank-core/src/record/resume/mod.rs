@@ -11,6 +11,7 @@
 mod children;
 mod grants;
 mod probe;
+mod read_proof;
 mod reconcile;
 mod settle;
 
@@ -168,6 +169,7 @@ pub fn resume(
     } = open(Arc::clone(effects), Arc::clone(redactor), layout.clone())?;
     let payloads = Payloads::new(effects.as_ref(), layout);
     let found = Replay::fold(&records, &payloads)?;
+    let proven_reads = read_proof::root(&records, &payloads, &found.operations);
     let from_seq = records.last().map_or(Seq(0), |record| record.seq);
     let mut session = Session { writer, records };
     let mut stored =
@@ -185,6 +187,7 @@ pub fn resume(
         inspector,
         &stored.declined_calls,
         children.delegates,
+        &proven_reads,
     )?;
     stored.extend(children.grants);
     finish_open_turn(&mut session, &found)?;
