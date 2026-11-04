@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::{DirectoryIdentity, IdentityError};
 
 mod locator;
+pub(crate) mod target;
 
 pub(crate) use locator::LocatorError;
 
