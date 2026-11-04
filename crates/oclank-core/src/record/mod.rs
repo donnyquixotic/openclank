@@ -49,8 +49,9 @@ pub use tool::*;
 pub use types::*;
 pub use undo::*;
 pub use writer::{
-    Appended, CapturePublicationFailure, CapturePublicationStage, CapturePublishError, NewSession,
-    OutputStream, PublishedCapture, PublishedInfo, ReservedCapture, WriteError, Writer,
+    Appended, CapturePublicationFailure, CapturePublicationStage, CapturePublishError,
+    CaptureResultError, NewSession, OutputStream, PublishedCapture, PublishedInfo, ReservedCapture,
+    WriteError, Writer,
 };
 
 use serde::{Deserialize, Serialize};
