@@ -10,6 +10,7 @@ use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
 
 use super::Directory;
 
+pub(crate) mod layout;
 pub(crate) mod metadata;
 
 /// Why a directory cannot provide a current native identity proof.
