@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use oclank_core::provider::{EndpointId, ModelRef, NotModelRef, Protocol};
 use oclank_core::redact::Redactor;
 use oclank_providers::Echo;
-use oclank_providers::catalog::{CatalogEntry, CatalogError, is_endpoint_id};
+use oclank_providers::catalog::{CatalogEntry, CatalogError, ENDPOINT_ID_RULE, is_endpoint_id};
 use oclank_providers::http::Credential;
 use oclank_providers::openai::{Dialect, Endpoint};
 use serde::Deserialize;
@@ -115,9 +115,7 @@ pub(crate) enum ConfigError {
 /// What is wrong with a configuration that parses.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Problem {
-    #[error(
-        "`{0}` is not an endpoint identifier: use lowercase letters, digits and hyphens, starting with a letter"
-    )]
+    #[error("`{0}` is not an endpoint identifier: use {ENDPOINT_ID_RULE}")]
     EndpointId(String),
     #[error("`{BUILT_IN}` is built in and cannot be configured")]
     BuiltIn,
@@ -140,9 +138,7 @@ pub(crate) enum Problem {
 pub(crate) enum ModelRefError {
     #[error("`{0}` is not `endpoint/model`")]
     Shape(String),
-    #[error(
-        "`{0}` is not an endpoint identifier: use lowercase letters, digits and hyphens, starting with a letter"
-    )]
+    #[error("`{0}` is not an endpoint identifier: use {ENDPOINT_ID_RULE}")]
     EndpointId(String),
 }
 
