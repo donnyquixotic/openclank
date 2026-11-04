@@ -8,7 +8,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 /// The longest endpoint identifier, in bytes.
 pub const MAX_ENDPOINT_ID_BYTES: usize = 32;
@@ -24,9 +24,13 @@ pub const ENDPOINT_ID_RULE: &str =
 /// Why a name is not an identifier.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum IdError {
-    /// Quoted as given, being short or refused for its characters.
+    /// At most [`MAX_ENDPOINT_ID_BYTES`], refused for its characters, and
+    /// quoted as given.
     #[error("`{0}` is not an endpoint identifier: use {ENDPOINT_ID_RULE}")]
     Endpoint(String),
+    /// Longer than any identifier, so not quoted.
+    #[error("an endpoint identifier is {0} bytes: use {ENDPOINT_ID_RULE}")]
+    EndpointLength(usize),
     /// Not quoted, since it may be far too long to show.
     #[error("a model name is {0} bytes: use 1 to {MAX_MODEL_ID_BYTES}")]
     Model(usize),
@@ -36,14 +40,14 @@ pub enum IdError {
 /// `local-llama`: up to [`MAX_ENDPOINT_ID_BYTES`] lowercase ASCII letters,
 /// digits and hyphens, starting with a letter, and none of the names Windows
 /// reserves for devices.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub struct EndpointId(String);
 
 /// A model's name as its endpoint expects it, slashes and all: 1 to
 /// [`MAX_MODEL_ID_BYTES`] bytes.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub struct ModelId(String);
 
 impl EndpointId {
@@ -88,6 +92,8 @@ impl TryFrom<String> for EndpointId {
     fn try_from(id: String) -> Result<Self, IdError> {
         if is_endpoint_id(&id) {
             Ok(Self(id))
+        } else if id.len() > MAX_ENDPOINT_ID_BYTES {
+            Err(IdError::EndpointLength(id.len()))
         } else {
             Err(IdError::Endpoint(id))
         }
@@ -134,6 +140,18 @@ impl From<ModelId> for String {
     }
 }
 
+impl Serialize for EndpointId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl Serialize for ModelId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
 impl fmt::Display for EndpointId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -167,7 +185,6 @@ mod tests {
             "a_b",
             "a.b",
             "é",
-            &"a".repeat(33),
             "con",
             "nul",
             "com1",
@@ -185,6 +202,16 @@ mod tests {
                 "{id}"
             );
         }
+        let long = "a".repeat(20_000);
+        assert_eq!(
+            long.parse::<EndpointId>(),
+            Err(IdError::EndpointLength(20_000))
+        );
+        assert!(!IdError::EndpointLength(20_000).to_string().contains("aaaa"));
+        assert_eq!(
+            "a".repeat(33).parse::<EndpointId>(),
+            Err(IdError::EndpointLength(33))
+        );
         assert!("com".parse::<EndpointId>().is_ok());
         assert!("com10".parse::<EndpointId>().is_ok());
         assert!(ENDPOINT_ID_RULE.starts_with(&format!("up to {MAX_ENDPOINT_ID_BYTES} ")));

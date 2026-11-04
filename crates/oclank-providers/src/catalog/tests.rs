@@ -235,7 +235,7 @@ fn malformed_data_does_not_parse() {
         format!("{PRESET}dialect = {{ app_magic = true }}\n"),
     ] {
         assert!(
-            matches!(Catalog::parse(&bad), Err(CatalogError::Parse(_))),
+            matches!(Catalog::parse(&bad), Err(CatalogError::Parse { .. })),
             "{bad}"
         );
     }
@@ -278,8 +278,9 @@ fn a_model_name_past_the_bound_does_not_parse() {
         };
         let said = format!("a model name is {} bytes", name.len());
         assert!(
-            matches!(&error, CatalogError::Parse(_)) && error.to_string().contains(&said),
+            matches!(&error, CatalogError::Parse { .. }) && error.to_string().contains(&said),
             "{error}"
         );
+        assert!(!error.to_string().contains(&"m".repeat(16)), "{error}");
     }
 }

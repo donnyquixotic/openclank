@@ -83,8 +83,10 @@ pub struct CatalogEntry {
 /// Why the catalog cannot be read.
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogError {
-    #[error("the catalog does not parse: {0}")]
-    Parse(#[from] toml::de::Error),
+    /// The parser's own message, without the source text it would show,
+    /// which may hold a name far too long to.
+    #[error("the catalog does not parse, line {line}: {message}")]
+    Parse { line: usize, message: String },
     #[error("the catalog lists endpoint `{0}` twice")]
     DuplicatePreset(EndpointId),
     #[error("the catalog lists `{}` on `{}` twice", .0.model, .0.endpoint)]
@@ -117,7 +119,13 @@ impl Catalog {
             #[serde(default)]
             models: Vec<CatalogEntry>,
         }
-        let File { presets, models } = toml::from_str(text)?;
+        let File { presets, models } =
+            toml::from_str(text).map_err(|error: toml::de::Error| CatalogError::Parse {
+                line: error
+                    .span()
+                    .map_or(1, |span| text[..span.start].matches('\n').count() + 1),
+                message: error.message().to_owned(),
+            })?;
         let catalog = Self { presets, models };
         catalog.check()?;
         Ok(catalog)

@@ -131,6 +131,7 @@ pub(crate) fn connect_with(
         endpoint: model.endpoint.clone(),
         key,
         redactor,
+        echo: echo_ref()?,
     };
     let opened = models.opened(model)?;
     Ok(Connection {
@@ -156,6 +157,8 @@ pub(crate) struct Switchable {
     key: Option<Key>,
     /// The session's, holding its key.
     redactor: Arc<Redactor>,
+    /// The built-in echo, which a switch can always name.
+    echo: ModelRef,
 }
 
 impl Switchable {
@@ -217,7 +220,7 @@ impl Switchable {
             .flat_map(|endpoint| catalog.shortlist(endpoint))
             .filter(|entry| prices(entry).is_some())
             .map(|entry| entry.model.clone())
-            .chain(format!("{}/{}", Echo::ENDPOINT, Echo::MODEL).parse().ok())
+            .chain(iter::once(self.echo.clone()))
             .collect()
     }
 }
@@ -269,7 +272,16 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
             endpoint: model.endpoint.clone(),
             key: None,
             redactor,
+            echo: echo_ref()?,
         },
+    })
+}
+
+/// The built-in echo's model reference.
+fn echo_ref() -> Result<ModelRef, IdError> {
+    Ok(ModelRef {
+        endpoint: Echo::ENDPOINT.parse()?,
+        model: Echo::MODEL.parse()?,
     })
 }
 

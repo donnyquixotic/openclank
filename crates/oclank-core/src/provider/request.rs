@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::Message;
-use super::id::{EndpointId, IdError, ModelId};
+use super::id::{EndpointId, IdError, MAX_ENDPOINT_ID_BYTES, MAX_MODEL_ID_BYTES, ModelId};
 use crate::record::{Binding, Effort, JsonObject, Op, SessionId};
 
 /// The key of every catalog entry and every role binding, written as
@@ -20,11 +20,19 @@ pub struct ModelRef {
     pub model: ModelId,
 }
 
+/// The longest `endpoint/model` text quoted in an error: the longest valid
+/// reference.
+const MAX_QUOTED_REF_BYTES: usize = MAX_ENDPOINT_ID_BYTES + 1 + MAX_MODEL_ID_BYTES;
+
 /// Why text names no model.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ModelRefError {
+    /// Quoted as given, being no longer than a valid reference.
     #[error("`{0}` is not `endpoint/model`")]
     Shape(String),
+    /// Longer than any valid reference, so not quoted.
+    #[error("the model reference is {0} bytes, longer than any `endpoint/model`")]
+    Long(usize),
     #[error(transparent)]
     Id(#[from] IdError),
 }
@@ -44,7 +52,13 @@ impl FromStr for ModelRef {
         let (endpoint, model) = text
             .split_once('/')
             .filter(|(endpoint, model)| !endpoint.is_empty() && !model.is_empty())
-            .ok_or_else(|| ModelRefError::Shape(text.to_owned()))?;
+            .ok_or_else(|| {
+                if text.len() > MAX_QUOTED_REF_BYTES {
+                    ModelRefError::Long(text.len())
+                } else {
+                    ModelRefError::Shape(text.to_owned())
+                }
+            })?;
         Ok(Self {
             endpoint: endpoint.parse()?,
             model: model.parse()?,
@@ -156,5 +170,8 @@ mod tests {
             ModelRef::try_from(&binding).unwrap().to_string(),
             "local/qwen"
         );
+        let long = "x".repeat(20_000);
+        assert_eq!(long.parse::<ModelRef>(), Err(ModelRefError::Long(20_000)));
+        assert!(!ModelRefError::Long(20_000).to_string().contains("xxxx"));
     }
 }

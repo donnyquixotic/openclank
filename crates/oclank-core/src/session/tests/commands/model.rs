@@ -342,3 +342,34 @@ fn a_refusal_redacted_before_the_writer_is_recorded_as_the_writer_left_it() {
     // The flag reports the writer's own pass, which found nothing left.
     assert!(!error.redacted);
 }
+
+#[test]
+fn a_switch_whose_bindings_would_pass_the_bound_is_refused_and_the_session_goes_on() {
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let provider = Arc::new(FakeProvider::new(vec![reply("Still here.")]));
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    // Under the line bound as the session starts, over the inline bound
+    // with any switch.
+    setup.bindings.style = "s".repeat(MAX_INLINE_BYTES);
+    setup.models = Arc::new(FakeModels {
+        models: vec![("vendor/other".to_owned(), Arc::clone(&other))],
+        prices: Some(other_prices()),
+        refusal: None,
+    });
+    let ran = drive_on(
+        setup,
+        provider,
+        vec![switch_to("fake", "vendor/other"), say("One.")],
+        Some(Box::new(quit_after(1))),
+    );
+    assert_eq!(
+        ran.errors(),
+        [(
+            "model".to_owned(),
+            "the bindings would be too long to record".to_owned()
+        )]
+    );
+    assert_eq!(ran.bindings().len(), 1);
+    assert_eq!(other.requests().len(), 0);
+    assert_eq!(ran.turns()[0].1, TurnEnd::Completed);
+}
