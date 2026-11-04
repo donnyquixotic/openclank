@@ -1,48 +1,26 @@
 //! Regular, no-follow payload handles; content limits belong to the reader.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
 use std::path::Path;
 
+use crate::filesystem::Directory;
+
 /// Opens one handle; later reads never resolve the path again.
 pub(super) fn open(path: &Path) -> io::Result<File> {
-    let file = open_handle(path)?;
-    if !file.metadata()?.file_type().is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "payload is not a regular file",
-        ));
-    }
-    Ok(file)
-}
-
-/// Refuses final links and opens FIFOs without waiting for a writer.
-#[cfg(unix)]
-fn open_handle(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-}
-
-/// Opens reparse points and directories themselves for handle validation.
-#[cfg(windows)]
-fn open_handle(path: &Path) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-
-    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
-        .open(path)
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "payload has no file name"))?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    Directory::open(parent)?.open_regular(Path::new(name))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, OpenOptions};
     use std::io::{Read, Write};
 
     use super::*;

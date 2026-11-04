@@ -22,7 +22,18 @@ confidence-threshold = 0.9
 # adapters brings ISC (ring, rustls-webpki, untrusted), BSD-3-Clause (subtle)
 # and CDLA-Permissive-2.0 (webpki-root-certs, the root certificate data); the
 # interface's layout tables bring Zlib (foldhash, through hashbrown).
-allow = ["Apache-2.0", "BSD-3-Clause", "CDLA-Permissive-2.0", "ISC", "MIT", "Unicode-3.0", "Zlib"]
+# Directory handles bring Apache-2.0 WITH LLVM-exception through winx, the
+# Windows adapter used by cap-primitives.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Zlib",
+]
 
 [bans]
 multiple-versions = "warn"

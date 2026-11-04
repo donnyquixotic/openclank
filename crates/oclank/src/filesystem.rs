@@ -1,0 +1,137 @@
+//! Directory handles anchor relative file opens while names can change.
+
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+use cap_std::ambient_authority;
+use cap_std::fs::{Dir, OpenOptions};
+
+/// A caller-selected root; obtaining a handle does not grant tool permission.
+pub(crate) struct Directory(Dir);
+
+impl Directory {
+    /// Opens the selected root once; later operations use its held handle.
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        Dir::open_ambient_dir(path, ambient_authority()).map(Self)
+    }
+
+    /// Opens a regular file for reading beneath this root, refusing a final symlink.
+    pub(crate) fn open_regular(&self, relative: &Path) -> io::Result<File> {
+        let mut options = OpenOptions::new();
+        options.read(true).follow(FollowSymlinks::No);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+
+            // A FIFO must not wait for a writer before its kind is checked.
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = self.0.open_with(relative, &options)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        Ok(file.into_std())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::{Read, Write};
+
+    use super::*;
+    use crate::fixture::Scratch;
+
+    fn contents(directory: &Directory, path: &Path) -> String {
+        let mut text = String::new();
+        directory
+            .open_regular(path)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    }
+
+    #[test]
+    fn confined_file_handles_refuse_parent_and_absolute_escape() {
+        let fixture = Scratch::created("confined-files");
+        let root = fixture.join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("inside"), "inside").unwrap();
+        fs::write(fixture.join("outside"), "outside").unwrap();
+        let directory = Directory::open(&root).unwrap();
+        assert_eq!(contents(&directory, Path::new("inside")), "inside");
+        let mut file = directory.open_regular(Path::new("inside")).unwrap();
+        assert!(file.write_all(b"changed").is_err());
+        assert_eq!(contents(&directory, Path::new("inside")), "inside");
+        for path in [
+            Path::new("../outside"),
+            fixture.as_ref(),
+            fixture.join("outside").as_path(),
+        ] {
+            assert!(directory.open_regular(path).is_err());
+        }
+        assert!(directory.open_regular(Path::new(".")).is_err());
+        assert!(directory.open_regular(Path::new("missing")).is_err());
+    }
+
+    #[test]
+    fn confined_file_handles_keep_the_opened_root_when_its_name_changes() {
+        let fixture = Scratch::created("confined-root");
+        let root = fixture.join("root");
+        let moved = fixture.join("moved");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("file"), "original").unwrap();
+        let directory = Directory::open(&root).unwrap();
+        match fs::rename(&root, &moved) {
+            Ok(()) => {
+                fs::create_dir(&root).unwrap();
+                fs::write(root.join("file"), "replacement").unwrap();
+                assert_eq!(contents(&directory, Path::new("file")), "original");
+                fs::write(moved.join("file"), "changed").unwrap();
+                assert_eq!(contents(&directory, Path::new("file")), "changed");
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(contents(&directory, Path::new("file")), "original");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_file_handles_preserve_non_unicode_component_bytes() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let fixture = Scratch::created("confined-native-name");
+        let name = OsString::from_vec(b"file-\xff".to_vec());
+        fs::write(fixture.join(&name), "opaque name").unwrap();
+        let directory = Directory::open(&fixture).unwrap();
+        assert_eq!(contents(&directory, Path::new(&name)), "opaque name");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_file_handles_refuse_final_links_and_intermediate_escape() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = Scratch::created("confined-links");
+        let root = fixture.join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("inside"), "inside").unwrap();
+        fs::write(fixture.join("outside"), "outside").unwrap();
+        symlink("inside", root.join("final")).unwrap();
+        symlink("missing", root.join("dangling")).unwrap();
+        symlink(&fixture, root.join("escape")).unwrap();
+        let directory = Directory::open(&root).unwrap();
+        for path in ["final", "dangling", "escape/outside"] {
+            assert!(directory.open_regular(Path::new(path)).is_err());
+        }
+    }
+}
