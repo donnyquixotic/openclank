@@ -3,15 +3,36 @@
 
 use std::ffi::OsString;
 use std::io;
+use std::sync::Arc;
 
 use super::{OutputStream, ReservedCapture};
-use crate::record::{CaptureState, CaptureStream, Effects, Layout, Op};
+use crate::record::{CaptureState, CaptureStream, Effects, Layout, Op, Writer};
 
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod types;
 pub use types::{
     CapturePublicationFailure, CapturePublicationStage, PublishedCapture, PublishedInfo,
 };
+
+#[derive(Debug)]
+struct Origin {
+    epoch: Arc<()>,
+    op: Op,
+    stream: OutputStream,
+}
+
+impl PublishedCapture {
+    pub(in crate::record::writer) fn belongs_to(
+        &self,
+        writer: &Writer,
+        op: Op,
+        stream: OutputStream,
+    ) -> bool {
+        self.origin.op == op
+            && self.origin.stream == stream
+            && Arc::ptr_eq(&self.origin.epoch, &writer.captures.epoch)
+    }
+}
 
 impl OutputStream {
     const fn name(self) -> &'static str {
@@ -49,6 +70,11 @@ impl ReservedCapture<'_> {
             0
         };
         PublishedCapture {
+            origin: Origin {
+                epoch: Arc::clone(&self.writer.captures.epoch),
+                op: self.op,
+                stream: self.stream,
+            },
             info: PublishedInfo {
                 capture: CaptureStream {
                     state,

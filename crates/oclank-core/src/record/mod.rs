@@ -49,8 +49,9 @@ pub use tool::*;
 pub use types::*;
 pub use undo::*;
 pub use writer::{
-    Appended, CapturePublicationFailure, CapturePublicationStage, CapturePublishError,
-    CaptureResultError, NewSession, OutputStream, PublishedCapture, PublishedInfo, ReservedCapture,
+    Appended, CaptureFailures, CaptureOutcomeError, CaptureOutcomeErrorKind,
+    CapturePublicationFailure, CapturePublicationStage, CapturePublishError, CaptureResultError,
+    CapturedAppended, NewSession, OutputStream, PublishedCapture, PublishedInfo, ReservedCapture,
     WriteError, Writer,
 };
 

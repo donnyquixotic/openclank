@@ -65,10 +65,15 @@ impl CapturePublicationFailure {
 #[must_use = "publication facts and failures belong in the tool outcome"]
 #[derive(Debug)]
 pub struct PublishedCapture {
+    pub(super) origin: super::Origin,
     pub(super) info: PublishedInfo,
 }
 
 impl PublishedCapture {
+    pub(in crate::record::writer) fn into_info(self) -> PublishedInfo {
+        self.info
+    }
+
     /// Borrows publication facts without permitting mutation before outcome use.
     #[must_use]
     pub const fn info(&self) -> &PublishedInfo {

@@ -24,10 +24,14 @@ use super::{
 use crate::redact::Redactor;
 
 mod capture;
+mod outcome;
 mod result;
 pub use capture::{
     CapturePublicationFailure, CapturePublicationStage, CapturePublishError, OutputStream,
     PublishedCapture, PublishedInfo, ReservedCapture,
+};
+pub use outcome::{
+    CaptureFailures, CaptureOutcomeError, CaptureOutcomeErrorKind, CapturedAppended,
 };
 pub use result::CaptureResultError;
 
