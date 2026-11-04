@@ -7,6 +7,7 @@ use std::io;
 use super::{OutputStream, ReservedCapture};
 use crate::record::{CaptureState, CaptureStream, Effects, Layout, Op};
 
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 mod types;
 pub use types::{
     CapturePublicationFailure, CapturePublicationStage, PublishedCapture, PublishedInfo,

@@ -7,7 +7,6 @@ use crate::capture::TextSample;
 use crate::record::CaptureStream;
 
 /// The file-system boundary at which publication failed.
-#[expect(missing_docs, reason = "plain variants: names carry the meaning")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapturePublicationStage {
     Inspect,
@@ -78,7 +77,6 @@ impl PublishedCapture {
 }
 
 /// Independent raw-source, committed-payload and inline-result facts.
-#[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Debug)]
 pub struct PublishedInfo {
     pub capture: CaptureStream,
