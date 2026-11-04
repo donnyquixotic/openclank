@@ -11,6 +11,14 @@ use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
 use super::Directory;
 
 pub(crate) mod layout;
+#[cfg_attr(
+    all(test, target_os = "macos"),
+    expect(
+        dead_code,
+        reason = "Linked layouts require an unavailable exact backlink name proof"
+    )
+)]
+pub(crate) mod linked;
 pub(crate) mod metadata;
 
 /// Why a directory cannot provide a current native identity proof.
