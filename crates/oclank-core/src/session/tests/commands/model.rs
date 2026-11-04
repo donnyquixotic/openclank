@@ -293,7 +293,9 @@ fn a_known_value_across_the_refusals_cut_is_redacted_before_the_cut() {
         provider,
         vec![switch_to("fake", "vendor/missing"), Command::Quit],
         Some(Box::new(move |event| {
-            seen.lock().unwrap().push(event.json_line().unwrap());
+            seen.lock()
+                .unwrap()
+                .push(event.json_line().unwrap().into_owned());
             Vec::new()
         })),
     );

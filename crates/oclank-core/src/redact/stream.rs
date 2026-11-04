@@ -15,7 +15,6 @@ pub struct StreamRedactor<'a> {
     held: String,
     /// The last byte released, because a pattern depends on what precedes it.
     before: Option<u8>,
-    changed: bool,
 }
 
 // Held text is exactly what may be a credential, so it is never shown.
@@ -23,7 +22,6 @@ impl fmt::Debug for StreamRedactor<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreamRedactor")
             .field("held_bytes", &self.held.len())
-            .field("changed", &self.changed)
             .finish_non_exhaustive()
     }
 }
@@ -34,7 +32,6 @@ impl<'a> StreamRedactor<'a> {
             redactor,
             held: String::new(),
             before: None,
-            changed: false,
         }
     }
 
@@ -58,7 +55,6 @@ impl<'a> StreamRedactor<'a> {
         let released = found.spans.partition_point(|span| span.end <= cut);
         let released = &found.spans[..released];
         let out = replace(&self.held[..cut], released);
-        self.changed |= !released.is_empty();
         self.before = self.held.as_bytes()[..cut].last().copied().or(self.before);
         self.held.drain(..cut);
         out
@@ -68,15 +64,7 @@ impl<'a> StreamRedactor<'a> {
     pub fn finish(&mut self) -> String {
         let found = self.redactor.scan(&self.held, self.before);
         let out = replace(&self.held, &found.spans);
-        self.changed |= !found.spans.is_empty();
         self.held.clear();
         out
-    }
-
-    /// Whether any released text differs from its input, which a record
-    /// has to say.
-    #[must_use]
-    pub const fn changed(&self) -> bool {
-        self.changed
     }
 }
