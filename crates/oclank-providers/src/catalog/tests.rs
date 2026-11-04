@@ -316,3 +316,10 @@ fn a_model_name_is_one_to_the_bound_in_bytes() {
         assert!(!error.to_string().contains(&"m".repeat(16)), "{error}");
     }
 }
+
+#[test]
+fn the_endpoint_rule_states_the_bound_it_enforces() {
+    assert!(ENDPOINT_ID_RULE.starts_with(&format!("up to {MAX_ENDPOINT_ID_BYTES} ")));
+    assert!(is_endpoint_id(&"a".repeat(MAX_ENDPOINT_ID_BYTES)));
+    assert!(!is_endpoint_id(&"a".repeat(MAX_ENDPOINT_ID_BYTES + 1)));
+}

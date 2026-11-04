@@ -9,7 +9,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oclank_core::provider::{Limits, SystemBlock};
+use oclank_core::provider::Limits;
 use oclank_core::record::{
     Bindings, Budgets, ConfigSource, Layout, NewSession, PermissionMode, Policy, SandboxKind,
     SandboxState, SessionId, WriteError, Writer,
@@ -25,6 +25,19 @@ use crate::store::FileSystem;
 
 /// The most output a request asks for; a model that allows less lowers it.
 const MAX_OUTPUT_TOKENS: u32 = 16_384;
+
+/// The longest a response may go silent before its request fails.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The longest one request may take from start to end.
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The most model requests one turn makes.
+const MAX_STEPS: u32 = 32;
+
+/// Why the sandbox is unavailable in this build, as the policy and doctor
+/// say it.
+pub(crate) const NO_SANDBOX_PROBE: &str = "this build does not probe the sandbox";
 
 /// Why a session could not start.
 #[derive(Debug, thiserror::Error)]
@@ -137,7 +150,7 @@ fn setup(connection: Connection) -> Setup {
             sandbox: SandboxState {
                 available: false,
                 kind: SandboxKind::None,
-                reason: Some("this build does not probe the sandbox".to_owned()),
+                reason: Some(NO_SANDBOX_PROBE.to_owned()),
             },
             no_sandbox_flag: false,
             source: ConfigSource::Initial,
@@ -159,13 +172,13 @@ fn setup(connection: Connection) -> Setup {
         provider: connection.provider,
         prices: connection.prices,
         models: Arc::new(connection.models),
-        system: Vec::<SystemBlock>::new(),
+        system: Vec::new(),
         limits: Limits {
             max_output_tokens: MAX_OUTPUT_TOKENS,
-            idle_timeout: Duration::from_secs(120),
-            total_timeout: Duration::from_secs(600),
+            idle_timeout: IDLE_TIMEOUT,
+            total_timeout: TOTAL_TIMEOUT,
         },
-        max_steps: 32,
+        max_steps: MAX_STEPS,
         tools: Registry::default(),
         pause: Arc::new(Clock),
     }

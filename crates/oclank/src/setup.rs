@@ -18,8 +18,8 @@ use std::process::ExitCode;
 use oclank_core::provider::{EndpointId, ModelId, ModelRef};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_providers::catalog::{
-    Catalog, CatalogEntry, CatalogError, KeyNeed, MAX_MODEL_ID_BYTES, Preset, is_endpoint_id,
-    is_model_id,
+    Catalog, CatalogEntry, CatalogError, ENDPOINT_ID_RULE, KeyNeed, MAX_MODEL_ID_BYTES, Preset,
+    is_endpoint_id, is_model_id,
 };
 use oclank_providers::openai::Endpoint;
 
@@ -277,9 +277,7 @@ fn endpoint_id(cx: &mut Context<'_>, preset: &Preset) -> Result<EndpointId, Setu
         if is_endpoint_id(&name) && name != BUILT_IN {
             return Ok(EndpointId(name));
         }
-        cx.say(&format!(
-            "Use up to 32 lowercase letters, digits and hyphens, starting with a letter; `{BUILT_IN}` is taken."
-        ))?;
+        cx.say(&format!("Use {ENDPOINT_ID_RULE}; `{BUILT_IN}` is taken."))?;
     }
 }
 
