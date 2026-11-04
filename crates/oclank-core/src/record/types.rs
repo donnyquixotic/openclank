@@ -254,9 +254,7 @@ impl PayloadKey {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-}
 
-impl PayloadKey {
     /// The key of a field of the record `seq`, such as `12-block-3`.
     ///
     /// # Errors
