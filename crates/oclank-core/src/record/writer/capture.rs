@@ -1,13 +1,13 @@
 //! One-attempt capture reservations under the session writer's lock. A
 //! reservation owns the screened value and excludes other writer access.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
 use super::{WriteError, Writer};
 use crate::capture::PreparedCapture;
-use crate::record::{Op, Record, RecordBody};
+use crate::record::{Capture, CaptureStream, Op, Record, RecordBody};
 
 mod publication;
 pub use publication::{
@@ -66,7 +66,7 @@ impl fmt::Debug for ReservedCapture<'_> {
 pub(super) struct Publications {
     epoch: Arc<()>,
     attempted: BTreeSet<(Op, OutputStream)>,
-    settled: BTreeSet<Op>,
+    settled: BTreeMap<Op, Option<Capture>>,
 }
 
 impl Publications {
@@ -77,23 +77,34 @@ impl Publications {
             settled: records
                 .iter()
                 .filter_map(|record| match &record.body {
-                    RecordBody::ToolOutcome(outcome) => Some(outcome.op),
+                    RecordBody::ToolOutcome(outcome) => Some((outcome.op, outcome.capture)),
                     _ => None,
                 })
                 .collect(),
         }
     }
 
-    pub(super) fn settle(&mut self, op: Op) {
-        self.settled.insert(op);
+    pub(super) fn settle(&mut self, op: Op, capture: Option<Capture>) {
+        self.settled.insert(op, capture);
+    }
+
+    pub(super) fn stream(&self, op: Op, stream: OutputStream) -> Option<CaptureStream> {
+        self.settled
+            .get(&op)
+            .copied()
+            .flatten()
+            .map(|capture| match stream {
+                OutputStream::Stdout => capture.stdout,
+                OutputStream::Stderr => capture.stderr,
+            })
     }
 
     pub(super) fn is_settled(&self, op: Op) -> bool {
-        self.settled.contains(&op)
+        self.settled.contains_key(&op)
     }
 
     fn begin(&mut self, op: Op, stream: OutputStream) -> Result<(), CapturePublishError> {
-        if self.settled.contains(&op) {
+        if self.settled.contains_key(&op) {
             return Err(CapturePublishError::AlreadySettled);
         }
         if !self.attempted.insert((op, stream)) {

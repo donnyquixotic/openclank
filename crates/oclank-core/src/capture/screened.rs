@@ -23,7 +23,7 @@ impl CaptureContext {
     }
 
     /// Borrows the exact accepted-key rules captured from the writer.
-    pub(super) fn redactor(&self) -> &Redactor {
+    pub(crate) fn redactor(&self) -> &Redactor {
         &self.0
     }
 

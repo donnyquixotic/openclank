@@ -25,6 +25,7 @@ use crate::redact::Redactor;
 
 mod capture;
 mod outcome;
+mod output;
 mod result;
 pub use capture::{
     CapturePublicationFailure, CapturePublicationStage, CapturePublishError, OutputStream,
@@ -33,6 +34,7 @@ pub use capture::{
 pub use outcome::{
     CaptureFailures, CaptureOutcomeError, CaptureOutcomeErrorKind, CapturedAppended,
 };
+pub use output::{OutputInfo, OutputReadError, OutputReader, OutputView};
 pub use result::CaptureResultError;
 
 /// The longest header line, leaving room for the closing record that
@@ -291,7 +293,7 @@ impl Writer {
             .map_err(|reason| self.damaged(reason))?;
         self.write_line(&line, synced)?;
         if let RecordBody::ToolOutcome(outcome) = &record.body {
-            self.captures.settle(outcome.op);
+            self.captures.settle(outcome.op, outcome.capture);
         }
         self.next_seq = Seq(seq.0 + 1);
         line.pop();
