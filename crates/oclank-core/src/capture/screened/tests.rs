@@ -134,6 +134,45 @@ fn source_and_presentation_overflow_withhold_and_fail() {
 }
 
 #[test]
+fn finalization_recovery_withholds_and_preserves_source_counts() {
+    let first = "a".repeat(4093);
+    let second = "a".repeat(4091);
+    let context = with_keys(&[&first, &second]);
+    let mut collector = context.with_bounds(32, 32, 32, 32).expect("bounds");
+    collector
+        .push(&vec![b'a'; 131_073])
+        .expect("bounded pushes");
+    assert!(!collector.withheld);
+    let prepared = collector.finish().expect("whole withholding");
+    assert_eq!(prepared.info.bytes_total, 131_073);
+    assert!(!prepared.info.failed);
+    for sample in [&prepared.info.inline, &prepared.info.retained] {
+        assert_eq!(sample.text, WITHHELD_MESSAGE);
+        assert!(sample.withheld);
+    }
+
+    for (values, input) in [(&[][..], b"x".as_slice()), (&["secretxx"][..], b"secr")] {
+        let context = with_keys(values);
+        for retained in [false, true] {
+            let mut collector = context.with_bounds(32, 32, 32, 32).expect("bounds");
+            collector.push(input).expect("small source");
+            if retained {
+                collector.retained.seed_total(u64::MAX);
+            } else {
+                collector.inline.seed_total(u64::MAX);
+            }
+            let prepared = collector.finish().expect("overflow recovery");
+            assert_eq!(prepared.info.bytes_total, input.len() as u64);
+            assert!(prepared.info.failed);
+            for sample in [&prepared.info.inline, &prepared.info.retained] {
+                assert_eq!(sample.text, WITHHELD_MESSAGE);
+                assert!(sample.withheld);
+            }
+        }
+    }
+}
+
+#[test]
 fn composed_samples_are_screened_whole_without_unsafe_recut() {
     for values in [&["a\n[oclan", "mitted]\nz"][..], &["a\n[oclan", "REDACTED"]] {
         let context = with_keys(values);

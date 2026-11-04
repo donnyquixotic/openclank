@@ -1,7 +1,7 @@
-//! Bounded byte collection for tool output. Collection keeps the beginning
-//! and end independently of a tool's outcome; publishing, redaction and the
-//! durable capture state belong to the caller. These raw bytes must never
-//! be persisted, displayed or sent without presentation screening.
+//! Bounded tool-output sampling, from raw bytes to deferred screened UTF-8
+//! samples. Raw samplers require presentation screening before use;
+//! [`CaptureCollector`] applies the writer's rules before exposing samples.
+//! Publication and durable capture state belong to the caller.
 
 use std::collections::VecDeque;
 use std::fmt;
