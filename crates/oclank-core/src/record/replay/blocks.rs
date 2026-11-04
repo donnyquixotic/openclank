@@ -1,6 +1,7 @@
 //! Stored fields back into message content, with the typed projection of a
 //! payload that cannot be read.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use super::Payloads;
@@ -84,18 +85,16 @@ fn tool_args(
     unavailable: &mut BTreeSet<String>,
     missing: &mut BTreeSet<String>,
 ) -> JsonObject {
-    let reference = match args {
-        Spill::Inline(args) => return args.clone(),
-        Spill::Spilled(reference) => reference,
-    };
-    let parsed = payloads
-        .read(reference)
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    parsed.unwrap_or_else(|| {
-        note_missing(reference, missing);
-        unavailable.insert(id.to_owned());
-        JsonObject::new()
-    })
+    payloads.object(args).map_or_else(
+        || {
+            if let Spill::Spilled(reference) = args {
+                note_missing(reference, missing);
+            }
+            unavailable.insert(id.to_owned());
+            JsonObject::new()
+        },
+        Cow::into_owned,
+    )
 }
 
 /// A stored block as content. Among calls that share an id only the first

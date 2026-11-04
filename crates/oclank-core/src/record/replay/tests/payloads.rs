@@ -1,6 +1,109 @@
 //! Payloads read back, and what stands in for one that cannot be.
 
 use super::*;
+use std::borrow::Cow;
+
+fn stored_object(fs: &SimFs, bytes: &[u8]) -> Spill<JsonObject> {
+    let key = PayloadKey::try_from("9-args".to_owned()).unwrap();
+    fs.put(&layout().payload(&key), bytes);
+    Spill::Spilled(PayloadRef {
+        payload: key,
+        bytes: u64::try_from(bytes.len()).unwrap(),
+        hash: ContentHash::of(bytes),
+    })
+}
+
+#[test]
+fn original_inline_objects_borrow_without_io_or_rewriting() {
+    let fs = SimFs::new();
+    let layout = layout();
+    let payloads = Payloads::new(&fs, &layout);
+    for value in [
+        json!({}),
+        json!({"text":"unaltered","nested":{"x":[1,null]}}),
+    ] {
+        let field = Spill::Inline(serde_json::from_value::<JsonObject>(value).unwrap());
+        let before = fs.steps();
+        let Some(Cow::Borrowed(object)) = payloads.object(&field) else {
+            panic!("inline object must be borrowed");
+        };
+        let Spill::Inline(original) = &field else {
+            panic!("expected inline fixture");
+        };
+        assert!(std::ptr::eq(object, original));
+        assert_eq!(fs.steps(), before);
+    }
+}
+
+#[test]
+fn original_spilled_empty_is_distinct_from_missing() {
+    let fs = SimFs::new();
+    let layout = layout();
+    let field = stored_object(&fs, b"{}");
+    let payloads = Payloads::new(&fs, &layout);
+    assert!(matches!(payloads.object(&field), Some(Cow::Owned(object)) if object.is_empty()));
+    let Spill::Spilled(reference) = &field else {
+        panic!("expected spilled fixture");
+    };
+    fs.remove(&layout.payload(&reference.payload)).unwrap();
+    assert_eq!(payloads.object(&field), None);
+}
+
+#[test]
+fn original_spilled_objects_are_not_recursive_references_or_redacted() {
+    let fs = SimFs::new();
+    let layout = layout();
+    for value in [
+        json!({"credential":"canary-9f8e7d6c5b4a","nested":{"x":[1,null]}}),
+        json!({"payload":"2-args","bytes":2,"hash":"a".repeat(64)}),
+    ] {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        let field = stored_object(&fs, &bytes);
+        let before = fs.snapshot();
+        let payloads = Payloads::new(&fs, &layout);
+        let Some(Cow::Owned(object)) = payloads.object(&field) else {
+            panic!("valid stored object must resolve");
+        };
+        assert_eq!(Value::Object(object), value);
+        assert_eq!(fs.snapshot(), before);
+    }
+}
+
+#[test]
+fn original_argument_failures_never_supply_an_empty_object() {
+    use crate::record::sim::Fault;
+
+    let fs = SimFs::new();
+    let layout = layout();
+    let payloads = Payloads::new(&fs, &layout);
+    for bytes in [
+        b"[]".as_slice(),
+        b"null",
+        b"true",
+        b"\"text\"",
+        b"{",
+        b"{\"x\":\"\xff\"}",
+    ] {
+        let field = stored_object(&fs, bytes);
+        assert_eq!(payloads.object(&field), None);
+    }
+    let field = stored_object(&fs, b"{}");
+    let Spill::Spilled(reference) = &field else {
+        panic!("expected spilled fixture");
+    };
+    for bytes in [0, 1, 3, u64::MAX] {
+        let mut changed = reference.clone();
+        changed.bytes = bytes;
+        assert_eq!(payloads.object(&Spill::Spilled(changed)), None);
+    }
+    let mut changed = reference.clone();
+    changed.hash = ContentHash::of(b"different");
+    assert_eq!(payloads.object(&Spill::Spilled(changed)), None);
+    for at in [0, 1, 2] {
+        fs.plan(at, Fault::Fail);
+        assert_eq!(payloads.object(&field), None);
+    }
+}
 
 #[test]
 fn spilled_fields_read_back_from_their_payloads() {

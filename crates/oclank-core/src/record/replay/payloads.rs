@@ -4,8 +4,10 @@
 
 use crate::capture::Utf8Decoder;
 use crate::record::{
-    CaptureState, CaptureStream, ContentHash, Effects, Layout, PayloadKey, PayloadRef,
+    CaptureState, CaptureStream, ContentHash, Effects, JsonObject, Layout, PayloadKey, PayloadRef,
+    Spill,
 };
+use std::borrow::Cow;
 use std::io::{self, ErrorKind, Read};
 
 /// Reads and validates the session's payload files for replay.
@@ -19,6 +21,20 @@ impl<'a> Payloads<'a> {
     #[must_use]
     pub const fn new(effects: &'a dyn Effects, layout: &'a Layout) -> Self {
         Self { effects, layout }
+    }
+
+    /// Original argument data; an unavailable payload is distinct from `{}`.
+    pub(in crate::record) fn object<'f>(
+        &self,
+        field: &'f Spill<JsonObject>,
+    ) -> Option<Cow<'f, JsonObject>> {
+        match field {
+            Spill::Inline(object) => Some(Cow::Borrowed(object)),
+            Spill::Spilled(reference) => self
+                .read(reference)
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .map(Cow::Owned),
+        }
     }
 
     /// The payload's bytes, if exact length and hash still match the record.
