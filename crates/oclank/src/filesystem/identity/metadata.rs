@@ -7,6 +7,10 @@ use std::sync::Arc;
 
 use super::{DirectoryIdentity, IdentityError};
 
+mod locator;
+
+pub(crate) use locator::LocatorError;
+
 const MAX_LOCATOR_BYTES: u64 = 8192;
 
 /// Why selected metadata cannot provide its original proof.
@@ -95,6 +99,7 @@ impl MetadataFile {
 /// Original locator bytes tied to a retained regular-file identity.
 pub(crate) struct LocatorFile {
     metadata: MetadataFile,
+    kind: LocatorKind,
     bytes: Vec<u8>,
 }
 
@@ -107,12 +112,21 @@ impl LocatorFile {
         let mut metadata = MetadataFile::open_named(parent, kind.name())?;
         let bytes = read_locator(&mut metadata.file)?;
         metadata.recheck()?;
-        Ok(Self { metadata, bytes })
+        Ok(Self {
+            metadata,
+            kind,
+            bytes,
+        })
     }
 
     /// Borrows the original bytes; parsing does not change their identity.
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Decodes the original locator spelling without expansion or normalization.
+    pub(crate) fn target(&self) -> Result<&Path, LocatorError> {
+        locator::target(self.kind, &self.bytes)
     }
 
     /// Rechecks object selection and rereads the bounded original file.
