@@ -12,6 +12,7 @@ mod captures;
 mod ledger;
 mod operations;
 mod payloads;
+mod traversal;
 
 const OVER_INLINE: usize = MAX_INLINE_BYTES + 1;
 
