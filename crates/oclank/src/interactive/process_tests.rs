@@ -191,6 +191,8 @@ fn exercise(point: Point, key: &str) {
         Err(error) => panic!("accepting control: {error}"),
     });
     let stream = connected.unwrap();
+    // On BSD, accepted sockets inherit the listener's nonblocking flag.
+    stream.set_nonblocking(false).unwrap();
     stream.set_read_timeout(Some(PATIENCE)).unwrap();
     stream.set_write_timeout(Some(PATIENCE)).unwrap();
     let mut control = BufReader::new(stream);
