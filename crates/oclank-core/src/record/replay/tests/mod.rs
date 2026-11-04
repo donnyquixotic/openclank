@@ -473,3 +473,29 @@ fn replay_reads_the_same_across_a_rotation() {
     assert_eq!(texts(&replay), ["one", "two"]);
     assert_eq!(replay.turn, 2);
 }
+
+#[test]
+fn bindings_another_build_recorded_replay_whatever_names_they_hold() {
+    // Names this build refuses as identifiers are history in a record: they
+    // read and replay, and are refused only when put to use.
+    let binding = Binding {
+        endpoint: "Not An Endpoint".to_owned(),
+        model: String::new(),
+        effort: None,
+    };
+    let bindings = Bindings {
+        planner: binding.clone(),
+        implementer: binding.clone(),
+        reviewer: binding.clone(),
+        session_model: binding,
+        budgets: Budgets {
+            session_usd: None,
+            task_usd: None,
+        },
+        style: "default".to_owned(),
+        source: ConfigSource::Initial,
+    };
+    let mut session = Session::new();
+    let seq = session.append(RecordBody::Bindings(bindings.clone()));
+    assert_eq!(session.replay().bindings, Some((seq, bindings)));
+}

@@ -1,4 +1,5 @@
 use super::*;
+use oclank_core::provider::MAX_MODEL_ID_BYTES;
 
 const PRESET: &str = r#"
 [[presets]]
@@ -29,8 +30,8 @@ reasoning = "none"
 
 fn model(endpoint: &str, model: &str) -> ModelRef {
     ModelRef {
-        endpoint: EndpointId(endpoint.to_owned()),
-        model: ModelId(model.to_owned()),
+        endpoint: endpoint.parse::<EndpointId>().unwrap(),
+        model: model.parse::<ModelId>().unwrap(),
     }
 }
 
@@ -39,7 +40,7 @@ fn the_seed_is_consistent() {
     let catalog = Catalog::seed().unwrap();
     assert_ne!(catalog.presets(), []);
     for preset in catalog.presets() {
-        let id = &preset.id.0;
+        let id = preset.id.as_str();
         let shortlist: Vec<_> = catalog.shortlist(&preset.id).collect();
         if !shortlist.is_empty() {
             let recommended = shortlist.iter().filter(|entry| entry.recommended).count();
@@ -49,7 +50,7 @@ fn the_seed_is_consistent() {
             assert!(
                 entry.prices.is_some(),
                 "`{}` is unpriced",
-                entry.model.model.0
+                entry.model.model.as_str()
             );
             assert!(entry.max_output > 0 && entry.context > 0);
             assert!(!entry.unmetered, "the user alone waives metering");
@@ -69,7 +70,7 @@ fn a_local_preset_alone_admits_local_destinations_and_needs_no_key() {
         assert!(
             https || preset.allow_local,
             "`{}` is plaintext",
-            preset.id.0
+            preset.id.as_str()
         );
     }
 }
@@ -82,19 +83,23 @@ fn entries_are_found_by_endpoint_and_model() {
         entry("gateway", "b", "")
     );
     let catalog = Catalog::parse(&text).unwrap();
-    let preset = catalog.preset(&EndpointId("gateway".to_owned())).unwrap();
+    let preset = catalog
+        .preset(&"gateway".parse::<EndpointId>().unwrap())
+        .unwrap();
     assert_eq!(preset.key, KeyNeed::Required);
     assert_eq!(preset.dialect, Dialect::default());
     let names: Vec<_> = catalog
         .shortlist(&preset.id)
-        .map(|entry| entry.model.model.0.as_str())
+        .map(|entry| entry.model.model.as_str())
         .collect();
     assert_eq!(names, ["a", "b"]);
     assert!(catalog.entry(&model("gateway", "a")).unwrap().recommended);
     assert!(catalog.entry(&model("gateway", "c")).is_none());
     assert!(catalog.entry(&model("other", "a")).is_none());
     assert_eq!(
-        catalog.shortlist(&EndpointId("other".to_owned())).count(),
+        catalog
+            .shortlist(&"other".parse::<EndpointId>().unwrap())
+            .count(),
         0
     );
 }
@@ -166,7 +171,7 @@ fn inconsistent_catalogs_are_refused() {
     let twice = format!("{PRESET}{PRESET}");
     assert!(matches!(
         Catalog::parse(&twice),
-        Err(CatalogError::DuplicatePreset(id)) if id.0 == "gateway"
+        Err(CatalogError::DuplicatePreset(id)) if id.as_str() == "gateway"
     ));
     let duplicate = format!(
         "{PRESET}{}{}",
@@ -189,7 +194,7 @@ fn inconsistent_catalogs_are_refused() {
     );
     assert!(matches!(
         Catalog::parse(&recommended),
-        Err(CatalogError::Recommended(id)) if id.0 == "gateway"
+        Err(CatalogError::Recommended(id)) if id.as_str() == "gateway"
     ));
 }
 
@@ -230,48 +235,10 @@ fn malformed_data_does_not_parse() {
         format!("{PRESET}dialect = {{ app_magic = true }}\n"),
     ] {
         assert!(
-            matches!(Catalog::parse(&bad), Err(CatalogError::Parse(_))),
+            matches!(Catalog::parse(&bad), Err(CatalogError::Parse { .. })),
             "{bad}"
         );
     }
-}
-
-#[test]
-fn endpoint_identifiers_are_short_lowercase_names() {
-    for id in [
-        "openrouter",
-        "local-llama",
-        "a",
-        "x2",
-        &"a".repeat(MAX_ENDPOINT_ID_BYTES),
-    ] {
-        assert!(is_endpoint_id(id), "{id}");
-    }
-    for id in [
-        "",
-        "OpenRouter",
-        "-local",
-        "2x",
-        "local_llama",
-        "local/llama",
-        "../keys",
-        "café",
-        &"a".repeat(MAX_ENDPOINT_ID_BYTES + 1),
-        "con",
-        "prn",
-        "aux",
-        "nul",
-        "com1",
-        "com0",
-        "lpt9",
-    ] {
-        assert!(!is_endpoint_id(id), "{id}");
-    }
-    let bad = PRESET.replace(r#"id = "gateway""#, r#"id = "Gate/way""#);
-    assert!(matches!(
-        Catalog::parse(&bad),
-        Err(CatalogError::EndpointId(id)) if id.0 == "Gate/way"
-    ));
 }
 
 #[test]
@@ -290,8 +257,8 @@ fn user_entries_replace_the_seed_and_extend_it() {
     .unwrap();
     let merged = catalog.with_entries(user.models);
     let names: Vec<_> = merged
-        .shortlist(&EndpointId("gateway".to_owned()))
-        .map(|entry| (entry.model.model.0.as_str(), entry.context, entry.unmetered))
+        .shortlist(&"gateway".parse::<EndpointId>().unwrap())
+        .map(|entry| (entry.model.model.as_str(), entry.context, entry.unmetered))
         .collect();
     assert_eq!(
         names,
@@ -300,7 +267,7 @@ fn user_entries_replace_the_seed_and_extend_it() {
 }
 
 #[test]
-fn a_model_name_is_one_to_the_bound_in_bytes() {
+fn a_model_name_past_the_bound_does_not_parse() {
     let longest = "m".repeat(MAX_MODEL_ID_BYTES);
     let text = format!("{PRESET}{}", entry("gateway", &longest, ""));
     assert!(Catalog::parse(&text).is_ok());
@@ -309,17 +276,11 @@ fn a_model_name_is_one_to_the_bound_in_bytes() {
         let Err(error) = Catalog::parse(&text) else {
             panic!("a name of {} bytes was accepted", name.len());
         };
+        let said = format!("a model name is {} bytes", name.len());
         assert!(
-            matches!(&error, CatalogError::ModelId { bytes, .. } if *bytes == name.len()),
-            "{error:?}"
+            matches!(&error, CatalogError::Parse { .. }) && error.to_string().contains(&said),
+            "{error}"
         );
         assert!(!error.to_string().contains(&"m".repeat(16)), "{error}");
     }
-}
-
-#[test]
-fn the_endpoint_rule_states_the_bound_it_enforces() {
-    assert!(ENDPOINT_ID_RULE.starts_with(&format!("up to {MAX_ENDPOINT_ID_BYTES} ")));
-    assert!(is_endpoint_id(&"a".repeat(MAX_ENDPOINT_ID_BYTES)));
-    assert!(!is_endpoint_id(&"a".repeat(MAX_ENDPOINT_ID_BYTES + 1)));
 }

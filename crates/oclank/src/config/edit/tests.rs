@@ -17,8 +17,8 @@ fn scratch(text: Option<&str>) -> PathBuf {
 
 fn model(endpoint: &str, model: &str) -> ModelRef {
     ModelRef {
-        endpoint: EndpointId(endpoint.to_owned()),
-        model: ModelId(model.to_owned()),
+        endpoint: endpoint.parse::<EndpointId>().unwrap(),
+        model: model.parse::<ModelId>().unwrap(),
     }
 }
 
@@ -60,7 +60,10 @@ fn a_first_configuration_reads_back_as_chosen() {
     assert_eq!(path, dir.join(FILE));
     let config = load(&dir, None).unwrap().unwrap();
     assert_eq!(config.model, Some(chosen));
-    assert_eq!(config.endpoints[&EndpointId("gw".to_owned())], endpoint);
+    assert_eq!(
+        config.endpoints[&"gw".parse::<EndpointId>().unwrap()],
+        endpoint
+    );
     assert_eq!(config.models.len(), 0);
     assert!(!dir.join("config.toml.new").exists());
 }
@@ -86,7 +89,10 @@ fn every_key_source_and_the_plain_dialect_read_back() {
         )
         .unwrap();
         let config = load(&dir, None).unwrap().unwrap();
-        assert_eq!(config.endpoints[&EndpointId("gw".to_owned())], endpoint);
+        assert_eq!(
+            config.endpoints[&"gw".parse::<EndpointId>().unwrap()],
+            endpoint
+        );
     }
 }
 
@@ -139,7 +145,10 @@ unmetered = true
     let config = load(&dir, None).unwrap().unwrap();
     assert_eq!(config.model, Some(chosen));
     assert_eq!(config.endpoints.len(), 2);
-    assert_eq!(config.endpoints[&EndpointId("gw".to_owned())], endpoint);
+    assert_eq!(
+        config.endpoints[&"gw".parse::<EndpointId>().unwrap()],
+        endpoint
+    );
     assert_eq!(config.models.len(), 1);
 }
 
@@ -202,7 +211,7 @@ unmetered = true
         .iter()
         .map(|entry| {
             (
-                entry.model.model.0.as_str(),
+                entry.model.model.as_str(),
                 entry.name.as_str(),
                 entry.context,
             )

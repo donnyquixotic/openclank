@@ -54,7 +54,7 @@ fn full_report(text: Option<&str>, model_variable: Option<&str>) -> Report {
     checks(
         Some(&dir),
         Some(&data),
-        Ok(model_variable.map(|text| config::parse_model_ref(text).unwrap())),
+        Ok(model_variable.map(|text| text.parse::<ModelRef>().unwrap())),
         &FakeKeychain::with("openrouter", KEY),
         &no_variables,
     )
@@ -219,7 +219,7 @@ fn printed_lines_are_screened() {
         Some(&config_dir(Some(&text))),
         None,
         Err(ConfigError::ModelVariable(
-            config::parse_model_ref(key).unwrap_err(),
+            key.parse::<ModelRef>().unwrap_err(),
         )),
         &FakeKeychain::default(),
         &no_variables,

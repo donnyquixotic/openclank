@@ -55,7 +55,7 @@ fn config_dir(text: Option<&str>) -> PathBuf {
 }
 
 fn load_text(text: &str, chosen: Option<&str>) -> Result<Option<Config>, ConfigError> {
-    let chosen = chosen.map(|text| parse_model_ref(text).unwrap());
+    let chosen = chosen.map(|text| text.parse::<ModelRef>().unwrap());
     load(&config_dir(Some(text)), chosen)
 }
 
@@ -68,8 +68,8 @@ fn problem(text: &str) -> Problem {
 
 fn model(endpoint: &str, model: &str) -> ModelRef {
     ModelRef {
-        endpoint: EndpointId(endpoint.to_owned()),
-        model: ModelId(model.to_owned()),
+        endpoint: endpoint.parse::<EndpointId>().unwrap(),
+        model: model.parse::<ModelId>().unwrap(),
     }
 }
 
@@ -87,9 +87,9 @@ fn a_full_configuration_reads_as_written() {
         config.model,
         Some(model("openrouter", "anthropic/claude-sonnet-5.5"))
     );
-    let names: Vec<_> = config.endpoints.keys().map(|id| id.0.as_str()).collect();
+    let names: Vec<_> = config.endpoints.keys().map(EndpointId::as_str).collect();
     assert_eq!(names, ["ci", "local", "openrouter", "work"]);
-    let openrouter = &config.endpoints[&EndpointId("openrouter".to_owned())];
+    let openrouter = &config.endpoints[&"openrouter".parse::<EndpointId>().unwrap()];
     assert_eq!(openrouter.protocol, Protocol::OpenAiCompatible);
     assert_eq!(openrouter.key, Some(KeySource::Keychain));
     assert!(!openrouter.allow_local);
@@ -101,11 +101,11 @@ fn a_full_configuration_reads_as_written() {
         openrouter.dialect.reasoning_delta_field,
         ReasoningField::Reasoning
     );
-    let key = |name: &str| &config.endpoints[&EndpointId(name.to_owned())].key;
+    let key = |name: &str| &config.endpoints[&name.parse::<EndpointId>().unwrap()].key;
     assert_eq!(key("work"), &Some(KeySource::File));
     assert_eq!(key("ci"), &Some(KeySource::Env("CI_LLM_KEY".to_owned())));
     assert_eq!(key("local"), &None);
-    assert!(config.endpoints[&EndpointId("local".to_owned())].allow_local);
+    assert!(config.endpoints[&"local".parse::<EndpointId>().unwrap()].allow_local);
     assert_eq!(config.models.len(), 1);
     assert_eq!(config.models[0].model, model("local", "qwen3-coder"));
     assert!(config.models[0].unmetered);
@@ -132,19 +132,19 @@ fn a_chosen_model_overrides_the_configured_one() {
 #[test]
 fn model_names_split_at_the_first_slash() {
     assert_eq!(
-        parse_model_ref("openrouter/z-ai/glm-5.3"),
+        "openrouter/z-ai/glm-5.3".parse::<ModelRef>(),
         Ok(model("openrouter", "z-ai/glm-5.3"))
     );
     for shape in ["", "openrouter", "openrouter/", "/model"] {
         assert_eq!(
-            parse_model_ref(shape),
+            shape.parse::<ModelRef>(),
             Err(ModelRefError::Shape(shape.to_owned())),
             "{shape}"
         );
     }
     assert_eq!(
-        parse_model_ref("Open/model"),
-        Err(ModelRefError::EndpointId("Open".to_owned()))
+        "Open/model".parse::<ModelRef>(),
+        Err(ModelRefError::Id(IdError::Endpoint("Open".to_owned())))
     );
 }
 
@@ -164,7 +164,7 @@ fn entry(endpoint: &str, prices: &str) -> String {
 fn inconsistent_endpoints_are_refused() {
     assert!(matches!(
         problem(&endpoint("\"../keys\"")),
-        Problem::EndpointId(name) if name == "../keys"
+        Problem::EndpointId(IdError::Endpoint(name)) if name == "../keys"
     ));
     assert!(matches!(
         problem(&format!("model = \"other/m\"\n{}", endpoint("gw"))),

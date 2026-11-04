@@ -11,7 +11,8 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::Protocol;
-use super::request::{EndpointId, ModelId, ModelRequest};
+use super::id::{EndpointId, ModelId};
+use super::request::ModelRequest;
 use super::stream::StreamEvent;
 use super::usage::UsageSeen;
 use crate::record::Accounting;
