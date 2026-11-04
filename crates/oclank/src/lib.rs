@@ -6,6 +6,7 @@ mod config;
 mod connect;
 mod doctor;
 mod exec;
+mod filesystem;
 #[cfg(test)]
 mod fixture;
 mod interactive;
