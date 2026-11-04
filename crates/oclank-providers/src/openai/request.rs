@@ -206,18 +206,22 @@ pub fn body(
     let mut writer = Bounded::new(MAX_REQUEST_BYTES);
     // Borrowed strings and maps serialize without fail; the writer's bound is
     // the one failure left.
-    serde_json::to_writer(&mut writer, &body)
-        .map_err(|_| refused(RefusedReason::RequestTooLarge))?;
-    let text =
-        std::str::from_utf8(&writer.bytes).map_err(|_| refused(RefusedReason::RequestTooLarge))?;
-    if hides_credential(redactor, text) {
-        return Err(refused(RefusedReason::CredentialInRequest));
-    }
+    serde_json::to_writer(&mut writer, &body).map_err(|_| TOO_LARGE)?;
+    let text = std::str::from_utf8(&writer.bytes).map_err(|_| TOO_LARGE)?;
+    screen(redactor, text)?;
     Ok(writer.bytes)
 }
 
-const fn refused(reason: RefusedReason) -> RequestError {
-    RequestError::Refused(reason)
+/// A body past the bound, or one the bound cut short.
+const TOO_LARGE: RequestError = RequestError::Refused(RefusedReason::RequestTooLarge);
+
+/// Refuses `text`, the whole body or a part of it, when it carries a known
+/// credential value or a credential pattern in either checked form.
+fn screen(redactor: &Redactor, text: &str) -> Result<(), RequestError> {
+    if hides_credential(redactor, text) {
+        return Err(RequestError::Refused(RefusedReason::CredentialInRequest));
+    }
+    Ok(())
 }
 
 /// `Max` asks for the most the protocol names.
@@ -266,7 +270,6 @@ fn wire_messages<'a>(
                 kind: "function",
                 function: WireFunctionCall {
                     name,
-                    // A map with string keys always serializes.
                     arguments: screened_arguments(budget.arguments(args)?, redactor)?,
                 },
             }),
@@ -289,10 +292,10 @@ fn wire_messages<'a>(
     if texts.is_empty() && calls.is_empty() {
         return Ok(());
     }
-    let content = match (role, &texts[..]) {
-        ("assistant", []) => None,
+    let content = match (message.role, &texts[..]) {
+        (MessageRole::Assistant, []) => None,
         (_, [text]) => Some(Content::Text(Cow::Borrowed(text))),
-        ("assistant", _) => {
+        (MessageRole::Assistant, _) => {
             budget.take(texts.iter().map(|text| text.len()).sum())?;
             Some(Content::Text(Cow::Owned(texts.concat())))
         }
@@ -316,9 +319,7 @@ fn wire_messages<'a>(
 /// body escapes them once more, which can hide a known value from a check of
 /// the whole body.
 fn screened_arguments(arguments: String, redactor: &Redactor) -> Result<String, RequestError> {
-    if hides_credential(redactor, &arguments) {
-        return Err(refused(RefusedReason::CredentialInRequest));
-    }
+    screen(redactor, &arguments)?;
     Ok(arguments)
 }
 
@@ -330,10 +331,7 @@ struct Budget {
 
 impl Budget {
     fn take(&mut self, bytes: usize) -> Result<(), RequestError> {
-        self.left = self
-            .left
-            .checked_sub(bytes)
-            .ok_or(RequestError::Refused(RefusedReason::RequestTooLarge))?;
+        self.left = self.left.checked_sub(bytes).ok_or(TOO_LARGE)?;
         Ok(())
     }
 
@@ -342,11 +340,9 @@ impl Budget {
     fn arguments(&mut self, args: &JsonObject) -> Result<String, RequestError> {
         let mut writer = Bounded::new(self.left);
         // Only the bound can fail a map with string keys.
-        serde_json::to_writer(&mut writer, args)
-            .map_err(|_| RequestError::Refused(RefusedReason::RequestTooLarge))?;
+        serde_json::to_writer(&mut writer, args).map_err(|_| TOO_LARGE)?;
         self.take(writer.bytes.len())?;
-        String::from_utf8(writer.bytes)
-            .map_err(|_| RequestError::Refused(RefusedReason::RequestTooLarge))
+        String::from_utf8(writer.bytes).map_err(|_| TOO_LARGE)
     }
 }
 
