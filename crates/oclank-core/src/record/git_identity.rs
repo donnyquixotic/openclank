@@ -64,7 +64,7 @@ impl<'de> Deserialize<'de> for GitDirectories {
     }
 }
 
-pub(super) fn validate_path(text: &str) -> Result<(), IdentityPathError> {
+pub(crate) fn validate_path(text: &str) -> Result<(), IdentityPathError> {
     if text.is_empty() || text.len() > MAX_IDENTITY_PATH_BYTES || text.contains(['\0', '\r', '\n'])
     {
         Err(IdentityPathError)
