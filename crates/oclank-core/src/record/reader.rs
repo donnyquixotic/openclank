@@ -167,7 +167,7 @@ fn complete(
     let mut segment_bytes = last.bytes.len() as u64;
     remove_marker_tmp(effects, layout)?;
     match pending {
-        PendingRepair::None => {}
+        PendingRepair::Clean => {}
         PendingRepair::Finished(marker) => finish_marker(effects, layout, marker)?,
         PendingRepair::Unfinished(marker) => {
             // The marker may exist only until a crash, if the attempt that
@@ -241,7 +241,7 @@ pub fn open(
     let (mut validated, completion) = validate(&mut segments)?;
     check_pending(&pending, &validated, &completion)?;
 
-    let repaired = completion.torn.is_some() || !matches!(pending, PendingRepair::None);
+    let repaired = completion.torn.is_some() || !matches!(pending, PendingRepair::Clean);
     let segment_bytes = complete(
         effects.as_ref(),
         &layout,

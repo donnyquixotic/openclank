@@ -32,7 +32,8 @@ pub(super) struct Marker {
 
 /// What a marker left by a crash asks of the session.
 pub(super) enum PendingRepair {
-    None,
+    /// No marker: nothing was left half repaired.
+    Clean,
     /// The `repair` record is in the file; only the marker remains.
     Finished(Marker),
     /// The file still has to be cut at the marker's offset.
@@ -114,7 +115,7 @@ pub(super) fn inspect_marker(
 ) -> Result<PendingRepair, OpenError> {
     let bytes = match effects.read(&layout.repair_marker()) {
         Ok(bytes) => bytes,
-        Err(error) if is_missing(&error) => return Ok(PendingRepair::None),
+        Err(error) if is_missing(&error) => return Ok(PendingRepair::Clean),
         Err(error) => return Err(error.into()),
     };
     let marker: Marker =
