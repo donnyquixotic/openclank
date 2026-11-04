@@ -41,6 +41,10 @@ fn grammar_validates_before_ascii_normalization_without_expansion() {
             .is_ok()
     );
     assert_eq!(
+        ("é".repeat(MAX_SECRET_PATTERN_BYTES / 2) + "x").parse::<SecretPattern>(),
+        Err(SecretPatternError::TooLong)
+    );
+    assert_eq!(
         "x".repeat(MAX_SECRET_PATTERN_BYTES + 1)
             .parse::<SecretPattern>(),
         Err(SecretPatternError::TooLong)
