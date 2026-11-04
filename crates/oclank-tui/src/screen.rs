@@ -30,10 +30,20 @@ pub(crate) fn fit_unit(unit: &[Row], width: u16, redactor: &Redactor) -> Vec<Lin
 /// The whole of a withheld unit at `width`: `[!]`, or `!` where that does
 /// not fit, or nothing in no width at all.
 pub(crate) fn withheld(width: u16) -> Vec<Line<'static>> {
+    if width == 0 {
+        Vec::new()
+    } else {
+        vec![withheld_line(width)]
+    }
+}
+
+/// The one line a withheld unit is drawn as at `width`, empty when no cell
+/// can hold it.
+pub(crate) fn withheld_line(width: u16) -> Line<'static> {
     match width {
-        0 => Vec::new(),
-        1 | 2 => vec![Line::raw("!")],
-        _ => vec![Line::raw(WITHHELD_MESSAGE)],
+        0 => Line::default(),
+        1 | 2 => Line::raw("!"),
+        _ => Line::raw(WITHHELD_MESSAGE),
     }
 }
 
