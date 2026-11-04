@@ -260,7 +260,7 @@ impl Kept {
 pub(crate) struct KeyStore<'a> {
     keychain: &'a dyn Keychain,
     /// The configuration directory, whose `keys` directory holds the files.
-    dir: PathBuf,
+    dir: &'a Path,
     variable: &'a dyn Fn(&str) -> Option<OsString>,
 }
 
@@ -269,12 +269,12 @@ impl<'a> KeyStore<'a> {
     /// variables looked up with `variable`.
     pub(crate) fn new(
         keychain: &'a dyn Keychain,
-        dir: &Path,
+        dir: &'a Path,
         variable: &'a dyn Fn(&str) -> Option<OsString>,
     ) -> Self {
         Self {
             keychain,
-            dir: dir.to_owned(),
+            dir,
             variable,
         }
     }

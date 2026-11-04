@@ -23,7 +23,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
-use crate::provider::{IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
+use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Bindings, ContentHash, ContextSummary, Cost, InputSource, InputState, LedgerOverflow,
     MAX_INLINE_BYTES, Money, Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished,
@@ -122,10 +122,11 @@ pub enum SessionError {
     /// The provider serves a different endpoint than the bindings name.
     #[error("the provider serves {served}, and the session model is on {bound}")]
     WrongEndpoint {
-        /// What the provider serves.
-        served: String,
-        /// What the bindings name.
-        bound: String,
+        /// From [`Provider::endpoint`].
+        served: EndpointId,
+        /// From the session model the bindings name, or would name after a
+        /// switch.
+        bound: EndpointId,
     },
     /// The session model's binding names no model this build can use.
     #[error("the session model: {0}")]
@@ -211,8 +212,8 @@ impl Session {
         let served = setup.provider.endpoint();
         if *served != model_ref.endpoint {
             return Err(SessionError::WrongEndpoint {
-                served: served.to_string(),
-                bound: model.endpoint.clone(),
+                served: served.clone(),
+                bound: model_ref.endpoint,
             });
         }
         let mut session = Self {

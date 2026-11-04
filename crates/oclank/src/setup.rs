@@ -79,6 +79,13 @@ pub(crate) struct Context<'a> {
     pub(crate) redactor: Redactor,
 }
 
+impl<'a> Context<'a> {
+    /// The key store over this setup's keychain, directory and variables.
+    fn keys(&self) -> KeyStore<'a> {
+        KeyStore::new(self.keychain, self.dir, self.variable)
+    }
+}
+
 impl Context<'_> {
     /// Shows `text`, screened.
     fn say(&mut self, text: &str) -> io::Result<()> {
@@ -214,7 +221,7 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
             Kept::Keychain => "The key is in the keychain.".to_owned(),
             Kept::File(error) => format!(
                 "The keychain could not take the key ({error}); it is in {}, readable by you alone.",
-                KeyStore::new(cx.keychain, cx.dir, cx.variable).file(&id).display()
+                cx.keys().file(&id).display()
             ),
         })?;
     }
@@ -350,7 +357,7 @@ fn key(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<KeyAnsw
                 }
             }
         };
-        let store = KeyStore::new(cx.keychain, cx.dir, cx.variable);
+        let store = cx.keys();
         match store.read(id, &KeySource::Env(variable.clone())) {
             Ok(key) => {
                 key.register(&mut cx.redactor)?;
@@ -444,7 +451,7 @@ fn try_model(
         endpoints: BTreeMap::from([(model.endpoint.clone(), endpoint.clone())]),
         models: entry.map(|entry| entry.entry(model)).into_iter().collect(),
     };
-    let store = KeyStore::new(cx.keychain, cx.dir, cx.variable);
+    let store = cx.keys();
     let connection = connect::connect_with(
         model,
         config,
