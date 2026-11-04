@@ -91,6 +91,7 @@ fn an_answer_its_root_policy_closes_is_left_alone() {
             rules: vec![rule()],
             deny_rules: Vec::new(),
             protected_paths: Vec::new(),
+            secret_exclusions: None,
             sandbox: sandbox(true),
             no_sandbox_flag: false,
             source: ConfigSource::AlwaysAnswer,

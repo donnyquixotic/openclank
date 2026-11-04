@@ -147,6 +147,7 @@ fn setup(connection: Connection) -> Setup {
             rules: Vec::new(),
             deny_rules: Vec::new(),
             protected_paths: Vec::new(),
+            secret_exclusions: Some(oclank_core::permissions::SecretExclusions::default()),
             sandbox: SandboxState {
                 available: false,
                 kind: SandboxKind::None,

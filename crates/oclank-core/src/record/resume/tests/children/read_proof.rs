@@ -92,6 +92,7 @@ fn policy_mutations() -> Vec<(&'static str, serde_json::Value)> {
         ("rules", json!([rule()])),
         ("deny_rules", json!([rule()])),
         ("protected_paths", json!(["other"])),
+        ("secret_exclusions", json!(["private/**"])),
         (
             "sandbox",
             json!({"available":false,"kind":"none","reason":null}),

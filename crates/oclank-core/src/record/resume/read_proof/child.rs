@@ -55,6 +55,7 @@ fn same_policy(copy: &Policy, root: &Policy) -> bool {
         rules,
         deny_rules,
         protected_paths,
+        secret_exclusions,
         sandbox,
         no_sandbox_flag,
         source: _,
@@ -65,6 +66,7 @@ fn same_policy(copy: &Policy, root: &Policy) -> bool {
         && *rules == root.rules
         && *deny_rules == root.deny_rules
         && *protected_paths == root.protected_paths
+        && *secret_exclusions == root.secret_exclusions
         && *sandbox == root.sandbox
         && *no_sandbox_flag == root.no_sandbox_flag
         && *from_answer == root.from_answer

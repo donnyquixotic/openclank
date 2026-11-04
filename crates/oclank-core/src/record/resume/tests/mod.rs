@@ -163,6 +163,7 @@ impl Builder {
             rules: Vec::new(),
             deny_rules: Vec::new(),
             protected_paths: vec![".env".to_owned()],
+            secret_exclusions: None,
             sandbox: sandbox(true),
             no_sandbox_flag: true,
             source,

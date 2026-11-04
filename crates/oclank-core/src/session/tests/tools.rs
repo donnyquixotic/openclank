@@ -4,6 +4,82 @@ use super::*;
 use crate::provider::{Disposition, RejectReason};
 use crate::record::{DenyReason, Op, Origin, Spill, ToolCall, ToolOutcome, ToolStatus};
 
+struct NoRecoveryEffects;
+
+impl crate::record::Inspector for NoRecoveryEffects {
+    fn inspect(&self, _: &crate::record::ToolIntent) -> String {
+        panic!("a non-offered call must not be inspected");
+    }
+}
+
+impl crate::record::Grants for NoRecoveryEffects {
+    fn store(&self, _: &crate::record::Rule) -> std::io::Result<crate::record::Stored> {
+        panic!("a non-offered call must not store a grant");
+    }
+}
+
+#[test]
+fn recorded_exclusions_do_not_enable_tools_in_the_empty_offering_path() {
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::new(vec![
+        calls(&[
+            ("r", "read", r#"{"path":"private/data"}"#),
+            ("l", "list", "{}"),
+            ("g", "grep", "{}"),
+            ("o", "read_output", "{}"),
+        ]),
+        reply("done"),
+    ]));
+    let mut setup = setup(
+        Arc::clone(&provider),
+        &Options {
+            registered: &["read", "list", "grep", "read_output"],
+            ..PLAIN
+        },
+    );
+    setup.policy.secret_exclusions = Some(crate::permissions::SecretExclusions::new(["**"
+        .parse()
+        .unwrap()]));
+    let mut session = Session::start(writer(&fs), setup, Box::new(|_| {})).unwrap();
+    session
+        .submit("go".to_owned(), InputSource::ExecArg)
+        .unwrap();
+    block_on(session.run_turn(&CancellationToken::new())).unwrap();
+    assert!(
+        provider
+            .requests()
+            .iter()
+            .all(|request| request.tools.is_empty())
+    );
+    drop(session);
+    let effects: Arc<dyn crate::record::Effects> = Arc::new(fs.clone());
+    let resumed = crate::record::resume(
+        &effects,
+        &Arc::new(Redactor::new()),
+        &Layout::new(PathBuf::from("/data/sessions/s")),
+        &NoRecoveryEffects,
+        &NoRecoveryEffects,
+    )
+    .unwrap();
+    assert_eq!(resumed.reconcile, []);
+    let bodies: Vec<RecordBody> = lines_of(&fs)
+        .iter()
+        .map(|line| serde_json::from_str::<Record>(line).unwrap().body)
+        .collect();
+    let calls = operations(&bodies);
+    assert_eq!(calls.len(), 4);
+    for (_, records) in calls {
+        let (_, outcome) = answer(&records);
+        assert_eq!(outcome.reason, Some(DenyReason::NotOffered));
+    }
+    assert!(!bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::PermissionDecided(_)
+            | RecordBody::ToolIntent(_)
+            | RecordBody::ProcessStarted(_)
+    )));
+}
+
 /// The records of every tool operation, by op.
 fn operations(bodies: &[RecordBody]) -> Vec<(Op, Vec<&RecordBody>)> {
     let calls: Vec<Op> = bodies

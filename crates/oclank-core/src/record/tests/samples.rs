@@ -108,6 +108,7 @@ fn session_bodies() -> Vec<RecordBody> {
             rules: vec![Rule(from_json(json!({"executable": "/usr/bin/cargo"})))],
             deny_rules: Vec::new(),
             protected_paths: vec![".git/**".to_owned()],
+            secret_exclusions: None,
             sandbox: sandbox_off(),
             no_sandbox_flag: false,
             source: ConfigSource::AlwaysAnswer,
