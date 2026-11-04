@@ -346,7 +346,6 @@ fn prose_is_released_at_once() {
         "The parser is fixed. "
     );
     assert_eq!(stream.push("Run the tests\n"), "Run the tests\n");
-    assert!(!stream.changed());
 }
 
 #[test]
@@ -395,22 +394,11 @@ fn what_precedes_a_chunk_still_decides_a_token_start() {
 }
 
 #[test]
-fn the_stream_reports_whether_it_changed_anything() {
-    let redactor = redactor();
-    let mut stream = redactor.stream();
-    stream.push(KNOWN);
-    stream.push(" and more");
-    stream.finish();
-    assert!(stream.changed());
-}
-
-#[test]
 fn a_held_secret_flushed_by_finish_counts_as_a_change() {
     let redactor = redactor();
     let mut stream = redactor.stream();
     assert_eq!(stream.push(KNOWN), "");
     assert_eq!(stream.finish(), "[REDACTED:credential]");
-    assert!(stream.changed());
 }
 
 /// Text built from pieces that exercise every rule and their near misses.

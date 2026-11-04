@@ -58,10 +58,12 @@ impl Settled {
     /// and `jitter` the uniform value in −1 to 1 its backoff moves by.
     fn of(outcome: Outcome, redactor: &Redactor, next: u32, jitter: f64) -> Self {
         let (mut settled, opaque_refused) = match outcome {
+            // Nothing after `Done` reaches the assembler from here, since
+            // the stream is not read past it, so `after_done` is empty.
             Outcome::Done {
                 completion,
                 opaque_refused,
-                ..
+                after_done: _,
             } => (Self::done(completion), opaque_refused),
             Outcome::Failed {
                 partial,
