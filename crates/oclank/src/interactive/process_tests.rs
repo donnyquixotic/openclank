@@ -152,10 +152,11 @@ fn exercise(point: Point, key: &str) {
     let before = terminal.output();
     assert!(has(before, b"\x1b[?2004l"));
     assert!(!has(before, b"injected") && !has(before, b"[!]"));
+    let diagnostic_start = before.len();
     control.get_mut().write_all(b"R").unwrap();
     assert_eq!(terminal.wait(), EXPECTED_EXIT);
     let output = terminal.output();
-    check_output(output, point, key, location);
+    check_output(output, diagnostic_start, point, key, location);
     assert!(!scratch.join("data/sessions").exists());
 }
 
@@ -173,7 +174,7 @@ fn has(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|part| part == needle)
 }
 
-fn check_output(output: &[u8], point: Point, key: &str, location: &str) {
+fn check_output(output: &[u8], diagnostic_start: usize, point: Point, key: &str, location: &str) {
     let diagnostic = if point == Point::Unpublished {
         "[!]\r\n".to_owned()
     } else {
@@ -184,13 +185,7 @@ fn check_output(output: &[u8], point: Point, key: &str, location: &str) {
         };
         format!("oclank: {verb} at {location}: injected [REDACTED:credential]\r\n")
     };
-    assert_eq!(
-        output
-            .windows(diagnostic.len())
-            .filter(|part| *part == diagnostic.as_bytes())
-            .count(),
-        1
-    );
+    assert_eq!(&output[diagnostic_start..], diagnostic.as_bytes());
     for forbidden in [
         key,
         PREVIOUS,
