@@ -167,13 +167,13 @@ fn setup(connection: Connection) -> Setup {
                 session_usd: None,
                 task_usd: None,
             },
-            style: "default".to_owned(),
+            style: "normal".to_owned(),
             source: ConfigSource::Initial,
         },
         provider: connection.provider,
         prices: connection.prices,
         models: Arc::new(connection.models),
-        system: Vec::new(),
+        system: oclank_core::behavior::implementer_prefix(),
         limits: Limits {
             max_output_tokens: MAX_OUTPUT_TOKENS,
             idle_timeout: IDLE_TIMEOUT,
@@ -200,5 +200,18 @@ impl Pause for Clock {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.subsec_nanos());
         f64::from(nanos % 2001) / 1000.0 - 1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_startup_supplies_the_literal_behavior_and_records_normal_style() {
+        let connection = connect::echo(&"echo/echo".parse().unwrap()).unwrap();
+        let setup = setup(connection);
+        assert_eq!(setup.system, oclank_core::behavior::implementer_prefix());
+        assert_eq!(setup.bindings.style, "normal");
     }
 }

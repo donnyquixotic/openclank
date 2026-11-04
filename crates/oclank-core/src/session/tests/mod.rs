@@ -15,6 +15,7 @@ use crate::record::{
 };
 use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, reply};
 
+mod behavior;
 mod bound;
 mod commands;
 mod fake;
