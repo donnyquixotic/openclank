@@ -23,8 +23,11 @@ pub const INLINE_END_BYTES: usize = 4 * 1024;
 /// The default number of bytes kept at each end of a retained output stream.
 pub const RETAINED_END_BYTES: usize = 8 * 1024 * 1024;
 
+/// The maximum UTF-8 length of a composed tool-result field, including framing and markers.
+pub const MAX_RESULT_BYTES: usize = 128 * 1024;
+
 /// The longest omission marker includes twenty decimal digits for `u64`.
-const MAX_MARKER_BYTES: usize = 46;
+pub(crate) const MAX_MARKER_BYTES: usize = 46;
 
 /// Why capture bounds, byte counting or UTF-8 validation failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

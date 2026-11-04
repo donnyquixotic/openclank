@@ -24,10 +24,12 @@ use super::{
 use crate::redact::Redactor;
 
 mod capture;
+mod result;
 pub use capture::{
     CapturePublicationFailure, CapturePublicationStage, CapturePublishError, OutputStream,
     PublishedCapture, PublishedInfo, ReservedCapture,
 };
+pub use result::CaptureResultError;
 
 /// The longest header line, leaving room for the closing record that
 /// carries it whole.
