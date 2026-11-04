@@ -93,15 +93,21 @@ fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<(), Intera
     let (sink, events) = std_mpsc::channel();
     // The interface may be gone when an event comes; the record holds it.
     let events_sink: EventSink = Box::new(move |event| {
+        #[cfg(all(test, unix))]
+        process_tests::on_event(&event);
         let _ = sink.send(event);
     });
     let session = launch::start(connection, events_sink)?;
     let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let (sender, commands) = mpsc::channel(64);
     let engine = thread::spawn(move || {
+        #[cfg(all(test, unix))]
+        process_tests::register_engine();
         runtime.block_on(session.run(commands, Ending::Interactive, CancellationToken::new()))
     });
     let mut send = |command: Command| {
+        #[cfg(all(test, unix))]
+        process_tests::on_command(&command);
         // A session that stopped takes no more commands; its events say so.
         let _ = sender.blocking_send(command);
     };

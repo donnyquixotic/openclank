@@ -6,11 +6,17 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic;
-use std::sync::{Mutex, OnceLock};
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
+use oclank_core::frontend::{Command, Event, EventKind};
+use oclank_core::record::{self, Layout, Payloads, RecordBody, Replay};
+use oclank_core::redact::Redactor;
+
 use crate::fixture::{KEY, Scratch};
+use crate::store::FileSystem;
 
 mod terminal;
 
@@ -28,6 +34,8 @@ const EXPECTED_EXIT: u32 = 77;
 pub(super) enum Point {
     Unpublished,
     Published,
+    Foreground,
+    Engine,
 }
 
 impl Point {
@@ -35,7 +43,13 @@ impl Point {
         match self {
             Self::Unpublished => "unpublished",
             Self::Published => "published",
+            Self::Foreground => "foreground",
+            Self::Engine => "engine",
         }
+    }
+
+    const fn running(self) -> bool {
+        matches!(self, Self::Foreground | Self::Engine)
     }
 }
 
@@ -43,16 +57,42 @@ struct Injection {
     point: Point,
     key: String,
     foreground: ThreadId,
+    engine: OnceLock<ThreadId>,
     control: Mutex<UnixStream>,
 }
 
 static INJECTION: OnceLock<Injection> = OnceLock::new();
 
+pub(super) fn register_engine() {
+    if let Some(injection) = INJECTION.get() {
+        injection.engine.set(thread::current().id()).unwrap();
+    }
+}
+
+pub(super) fn on_event(event: &Event) {
+    if matches!(&event.kind, EventKind::Record(appended)
+        if matches!(appended.record.body, RecordBody::TurnStarted(_)))
+    {
+        at(Point::Engine);
+    }
+}
+
+pub(super) fn on_command(command: &Command) {
+    if matches!(command, Command::Submit(_)) {
+        at(Point::Foreground);
+    }
+}
+
 pub(super) fn at(point: Point) {
     let Some(injection) = INJECTION.get().filter(|i| i.point == point) else {
         return;
     };
-    assert_eq!(thread::current().id(), injection.foreground);
+    let expected = if point == Point::Engine {
+        *injection.engine.get().unwrap()
+    } else {
+        injection.foreground
+    };
+    assert_eq!(thread::current().id(), expected);
     injection.control.lock().unwrap().write_all(b"I\n").unwrap();
     panic!("injected {}", injection.key);
 }
@@ -67,7 +107,9 @@ pub(super) fn before_diagnostic(location: &str) {
 
 fn checkpoint(injection: &Injection, location: &str) -> io::Result<()> {
     let current = thread::current().id();
-    let role = if current == injection.foreground {
+    let role = if Some(&current) == injection.engine.get() {
+        "engine"
+    } else if current == injection.foreground {
         "foreground"
     } else {
         "unexpected"
@@ -98,10 +140,15 @@ fn child() {
     let Ok(selected) = std::env::var(CHILD_CASE) else {
         return;
     };
-    let point = [Point::Unpublished, Point::Published]
-        .into_iter()
-        .find(|point| point.name() == selected)
-        .unwrap();
+    let point = [
+        Point::Unpublished,
+        Point::Published,
+        Point::Foreground,
+        Point::Engine,
+    ]
+    .into_iter()
+    .find(|point| point.name() == selected)
+    .unwrap();
     let control = UnixStream::connect(std::env::var_os(CHILD_SOCKET).unwrap()).unwrap();
     control.set_read_timeout(Some(PATIENCE)).unwrap();
     control.set_write_timeout(Some(PATIENCE)).unwrap();
@@ -111,6 +158,7 @@ fn child() {
                 point,
                 key: std::env::var(CHILD_KEY).unwrap(),
                 foreground: thread::current().id(),
+                engine: OnceLock::new(),
                 control: Mutex::new(control),
             })
             .is_ok()
@@ -119,7 +167,10 @@ fn child() {
         let _ = writeln!(io::stderr().lock(), "{PREVIOUS}");
     }));
     let result = panic::catch_unwind(super::main);
-    let expected = result.is_err();
+    let expected = match result {
+        Ok(code) => point == Point::Engine && code == ExitCode::FAILURE,
+        Err(_) => point != Point::Engine,
+    };
     finish(if expected { 77 } else { 78 });
 }
 
@@ -143,9 +194,25 @@ fn exercise(point: Point, key: &str) {
     stream.set_read_timeout(Some(PATIENCE)).unwrap();
     stream.set_write_timeout(Some(PATIENCE)).unwrap();
     let mut control = BufReader::new(stream);
+    if point.running() {
+        terminal.wait_for(b"fixture/small");
+        assert!(
+            !terminal.cooked(),
+            "the running interface must be in raw mode"
+        );
+        terminal.send(b"check\r");
+    }
     assert_eq!(line(&mut control), "I\n", "the intended injection must run");
     let checkpoint = line(&mut control);
-    let location = checkpoint.strip_prefix("H:foreground:").unwrap().trim_end();
+    let role = if point == Point::Engine {
+        "engine"
+    } else {
+        "foreground"
+    };
+    let location = checkpoint
+        .strip_prefix(&format!("H:{role}:"))
+        .unwrap()
+        .trim_end();
     terminal.wait_for(b"\x1b[?25h");
     assert!(terminal.cooked(), "the hook must restore before writing");
     assert_eq!(terminal.flags(), terminal.baseline());
@@ -156,7 +223,7 @@ fn exercise(point: Point, key: &str) {
     assert_eq!(terminal.wait(), EXPECTED_EXIT);
     let output = terminal.output();
     check_output(output, point, key, location);
-    assert!(!scratch.join("data/sessions").exists());
+    check_record(&scratch, point);
 }
 
 fn line(control: &mut BufReader<UnixStream>) -> String {
@@ -213,8 +280,55 @@ fn check_output(output: &[u8], point: Point, key: &str, location: &str) {
         .position(|part| part == diagnostic.as_bytes())
         .unwrap();
     assert!(restore < written);
-    let joined = "oclank: the session stopped unexpectedly\r\n";
-    assert!(!has(output, joined.as_bytes()));
+    let ending = if key == "unexpectedly" {
+        "[REDACTED:credential]"
+    } else {
+        "unexpectedly"
+    };
+    let joined = format!("oclank: the session stopped {ending}\r\n");
+    let errors: Vec<_> = output
+        .windows(joined.len())
+        .enumerate()
+        .filter_map(|(position, part)| (part == joined.as_bytes()).then_some(position))
+        .collect();
+    assert_eq!(errors.len(), usize::from(point == Point::Engine));
+    if let Some(&position) = errors.first() {
+        assert!(position > written);
+    }
+}
+
+fn check_record(scratch: &std::path::Path, point: Point) {
+    let sessions = scratch.join("data/sessions");
+    if !point.running() {
+        assert!(!sessions.exists());
+        return;
+    }
+    let directories: Vec<_> = fs::read_dir(sessions)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(directories.len(), 1);
+    let layout = Layout::new(directories.into_iter().next().unwrap());
+    let opened = record::open(
+        Arc::new(FileSystem),
+        Arc::new(Redactor::new()),
+        layout.clone(),
+    )
+    .unwrap();
+    if point == Point::Engine {
+        assert!(!opened.repaired);
+    }
+    for (expected, record) in (1..).zip(&opened.records) {
+        assert_eq!(record.seq.0, expected);
+    }
+    let replay = Replay::fold(&opened.records, &Payloads::new(&FileSystem, &layout)).unwrap();
+    assert_eq!(replay.open_turn, (point == Point::Engine).then_some(1));
+    if point == Point::Engine {
+        assert!(matches!(
+            opened.records.last().unwrap().body,
+            RecordBody::TurnStarted(_)
+        ));
+    }
 }
 
 #[test]
@@ -226,5 +340,19 @@ fn unpublished_startup_withholds_the_diagnostic() {
 fn published_startup_screens_the_diagnostic() {
     for key in [KEY, "panicked"] {
         exercise(Point::Published, key);
+    }
+}
+
+#[test]
+fn foreground_restores_before_the_screened_diagnostic() {
+    for key in [KEY, "panicked"] {
+        exercise(Point::Foreground, key);
+    }
+}
+
+#[test]
+fn engine_restores_before_the_screened_diagnostic() {
+    for key in [KEY, "panicked", "unexpectedly"] {
+        exercise(Point::Engine, key);
     }
 }
