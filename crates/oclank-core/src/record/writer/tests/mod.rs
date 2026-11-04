@@ -11,6 +11,7 @@ use crate::record::*;
 
 mod capture;
 mod content;
+mod offering;
 mod outcome;
 mod output;
 mod result;

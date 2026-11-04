@@ -414,6 +414,11 @@ pub(super) fn executable(body: &RecordBody, visit: &mut dyn FnMut(&str)) {
     match body {
         RecordBody::Policy(policy) => policy_text(policy, visit),
         RecordBody::Bindings(bindings) => bindings_text(bindings, visit),
+        RecordBody::TurnStarted(started) => {
+            if let Some(tools) = &started.tools {
+                tools.as_slice().iter().for_each(|name| visit(name));
+            }
+        }
         RecordBody::ToolIntent(intent) => {
             visit(&intent.cwd);
             if let Spill::Inline(args) = &intent.args {
@@ -437,7 +442,6 @@ pub(super) fn executable(body: &RecordBody, visit: &mut dyn FnMut(&str)) {
         | RecordBody::Shutdown(_)
         | RecordBody::Error(_)
         | RecordBody::Title(_)
-        | RecordBody::TurnStarted(_)
         | RecordBody::TurnFinished(_)
         | RecordBody::UserInput(_)
         | RecordBody::Command(_)

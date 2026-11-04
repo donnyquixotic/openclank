@@ -22,6 +22,7 @@ pub use assembler::{
     Assembler, MAX_ARGS_BYTES, MAX_BLOCKS, MAX_CALLS, MAX_OPAQUE_BYTES, MAX_TEXT_BYTES, Outcome,
     Shown,
 };
+pub(crate) use assembler::{MAX_IDENTITY_BYTES, encoded_len};
 pub use contract::{
     BoxStream, Cache, Capabilities, InvalidReason, MAX_ATTEMPTS, Provider, ProviderError,
     Reasoning, RefusedReason, TokenEstimate,

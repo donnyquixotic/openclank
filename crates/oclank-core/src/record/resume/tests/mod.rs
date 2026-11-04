@@ -177,6 +177,7 @@ impl Builder {
     fn turn(&mut self, number: u32) -> Seq {
         let input = self.input("go", InputState::Immediate);
         self.append(RecordBody::TurnStarted(TurnStarted {
+            tools: None,
             turn: number,
             inputs: vec![input],
             policy: Seq(2),

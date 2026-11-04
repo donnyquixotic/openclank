@@ -140,3 +140,41 @@ fn a_closing_record_that_describes_another_segment_is_refused() {
         assert_refused_unchanged(&fs, is_corrupt);
     }
 }
+
+#[test]
+fn malformed_present_offerings_are_corrupt_before_repairs_or_gc() {
+    for tools in [
+        json!(null),
+        json!(true),
+        json!([3]),
+        json!([""]),
+        json!(["read", "read"]),
+        json!(["read", "list"]),
+        json!(["user_shell"]),
+        json!(["x".repeat(257)]),
+        json!(
+            (0..1000)
+                .map(|n| format!("{n:04}{}", "x".repeat(252)))
+                .collect::<Vec<_>>()
+        ),
+    ] {
+        let fs = session(1);
+        let header = String::from_utf8(file(&fs, 1))
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned();
+        let turn = json!({"seq":2,"at":"t","type":"turn_started","turn":1,"inputs":[],"tools":tools,"policy":1,"bindings":1,"depth":0,"context":{"prefix_hash":"a".repeat(64),"estimated_tokens":0}});
+        fs.put(
+            &layout().segment(1),
+            format!("{header}\n{turn}\n").as_bytes(),
+        );
+        fs.put(&layout().repair_marker_tmp(), b"leftover");
+        fs.put(
+            &layout().payload(&PayloadKey::try_from("99-result".to_owned()).unwrap()),
+            b"orphan",
+        );
+        assert_refused_unchanged(&fs, is_corrupt);
+    }
+}

@@ -18,7 +18,7 @@ pub const MAX_CALLS: usize = 32;
 pub const MAX_ARGS_BYTES: usize = 256 * 1024;
 
 /// The longest id or name a call may carry, encoded on the line.
-const MAX_IDENTITY_BYTES: usize = 256;
+pub(crate) const MAX_IDENTITY_BYTES: usize = 256;
 
 /// The longest presentation copy of a rejected call's arguments, encoded on
 /// the line.

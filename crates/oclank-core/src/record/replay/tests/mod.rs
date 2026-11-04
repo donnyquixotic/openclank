@@ -71,6 +71,7 @@ impl Session {
 
     fn turn(&mut self, number: u32, inputs: Vec<Seq>) -> Seq {
         self.append(RecordBody::TurnStarted(TurnStarted {
+            tools: None,
             turn: number,
             inputs,
             policy: Seq(1),
