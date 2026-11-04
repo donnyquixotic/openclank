@@ -30,7 +30,7 @@ fn completed(prefix: String) -> ToolOutcome {
     ToolOutcome {
         op: Seq(9),
         status: ToolStatus::Error,
-        reason: None,
+        reason: Some(DenyReason::Resumed),
         error: Some(ErrorInfo {
             class: ErrorClass::Execution,
             message: "tool-specific failure".to_owned(),
@@ -39,12 +39,30 @@ fn completed(prefix: String) -> ToolOutcome {
         duration_ms: 27,
         result: Spill::Inline(prefix),
         capture: None,
-        touched: Some(Vec::new()),
-        process: None,
+        touched: Some(vec![Touched {
+            path: "src/lib.rs".to_owned(),
+            before: Some(ContentHash::of(b"before")),
+            after: None,
+            mode_before: Some(Mode::Regular),
+            mode_after: None,
+        }]),
+        process: Some(ProcessOutcome {
+            pgid: Some(42),
+            reaped: false,
+            ownership: Ownership::Unknown,
+        }),
         edit: Some(EditOutcome {
             class: EditClass::NoMatch,
         }),
-        envelope: None,
+        envelope: Some(Envelope {
+            status: EnvelopeStatus::Unreadable,
+            findings: Spill::Inline("child findings".to_owned()),
+            paths: vec!["src/lib.rs".to_owned()],
+            paths_omitted: 0,
+            transcript: new_session().id,
+            usage: Usage::default(),
+            cost_usd: Cost::default(),
+        }),
     }
 }
 
@@ -107,8 +125,14 @@ fn swapped_foreign_operation_and_foreign_writer_receipts_never_append() {
         Streams,
         Operation,
         Writer,
+        Stderr,
     }
-    for case in [Mismatch::Streams, Mismatch::Operation, Mismatch::Writer] {
+    for case in [
+        Mismatch::Streams,
+        Mismatch::Operation,
+        Mismatch::Writer,
+        Mismatch::Stderr,
+    ] {
         let fs = new_fs();
         let mut writer = create(&fs);
         let (stdout, stderr) = match case {
@@ -117,7 +141,7 @@ fn swapped_foreign_operation_and_foreign_writer_receipts_never_append() {
                 (stderr, stdout)
             }
             Mismatch::Operation => pair(&mut writer, Seq(8)),
-            Mismatch::Writer => {
+            Mismatch::Writer | Mismatch::Stderr => {
                 let mut other = Writer::create(
                     Arc::new(new_fs()),
                     Arc::clone(writer.redactor()),
@@ -125,16 +149,29 @@ fn swapped_foreign_operation_and_foreign_writer_receipts_never_append() {
                     new_session(),
                 )
                 .unwrap();
-                pair(&mut other, Seq(9))
+                let (stdout, stderr) = pair(&mut other, Seq(9));
+                if matches!(case, Mismatch::Stderr) {
+                    (
+                        receipt(&mut writer, Seq(9), OutputStream::Stdout, b"valid", 2),
+                        stderr,
+                    )
+                } else {
+                    (stdout, stderr)
+                }
             }
         };
         let before = fs.steps();
         let error = writer
-            .append_captured_outcome(completed(String::new()), stdout, stderr)
+            .append_captured_outcome(completed("x".repeat(MAX_RESULT_BYTES + 1)), stdout, stderr)
             .unwrap_err();
+        let expected = if matches!(case, Mismatch::Stderr) {
+            OutputStream::Stderr
+        } else {
+            OutputStream::Stdout
+        };
         assert!(matches!(
             error.kind,
-            CaptureOutcomeErrorKind::ForeignReceipt(_)
+            CaptureOutcomeErrorKind::ForeignReceipt(stream) if stream == expected
         ));
         assert_eq!(fs.steps(), before);
         assert_eq!(writer.next_seq(), Seq(2));
