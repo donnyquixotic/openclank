@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::super::{IdentityError, supported};
+use super::super::IdentityError;
 use super::{LocatorFile, LocatorKind, MetadataError, same_file};
 
 /// Why a backlink target cannot identify the retained worktree locator.
@@ -31,7 +31,7 @@ pub(crate) struct BacklinkTarget {
 impl BacklinkTarget {
     /// Proves an absolute target resolves to the selected worktree locator slot and object.
     pub(crate) fn open(locator: &LocatorFile, path: &Path) -> Result<Self, BacklinkError> {
-        supported()?;
+        target_proof_supported()?;
         if !path.is_absolute() || !matches!(locator.kind, LocatorKind::Worktree) {
             return Err(BacklinkError::InvalidTarget);
         }
@@ -46,7 +46,7 @@ impl BacklinkTarget {
 
     /// Rechecks the original alias and retained object against the real locator slot.
     pub(crate) fn recheck(&self, locator: &LocatorFile) -> Result<(), BacklinkError> {
-        supported()?;
+        target_proof_supported()?;
         if !matches!(locator.kind, LocatorKind::Worktree) {
             return Err(BacklinkError::InvalidTarget);
         }
@@ -112,16 +112,7 @@ fn canonical_name(file: &File) -> io::Result<PathBuf> {
     std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
-#[cfg(target_os = "macos")]
-fn canonical_name(file: &File) -> io::Result<PathBuf> {
-    use std::ffi::OsString;
-    use std::os::unix::ffi::OsStringExt;
-
-    let name = rustix::fs::getpath(file)?;
-    Ok(PathBuf::from(OsString::from_vec(name.into_bytes())))
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(target_os = "linux"))]
 fn canonical_name(_file: &File) -> io::Result<PathBuf> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -129,5 +120,16 @@ fn canonical_name(_file: &File) -> io::Result<PathBuf> {
     ))
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+const fn target_proof_supported() -> Result<(), IdentityError> {
+    if cfg!(target_os = "linux") {
+        Ok(())
+    } else {
+        Err(IdentityError::UnsupportedNativeIdentity)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod unsupported;
