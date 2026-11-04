@@ -19,6 +19,7 @@ pub(crate) mod layout;
     )
 )]
 pub(crate) mod linked;
+pub(crate) mod marker;
 pub(crate) mod metadata;
 
 /// Why a directory cannot provide a current native identity proof.
