@@ -394,7 +394,7 @@ fn what_precedes_a_chunk_still_decides_a_token_start() {
 }
 
 #[test]
-fn a_held_secret_flushed_by_finish_counts_as_a_change() {
+fn a_held_secret_is_redacted_by_finish() {
     let redactor = redactor();
     let mut stream = redactor.stream();
     assert_eq!(stream.push(KNOWN), "");
