@@ -247,6 +247,21 @@ fn a_refusal_is_shown_as_text_and_stops_as_a_refusal() {
 }
 
 #[test]
+fn a_refusal_that_ends_without_a_finish_still_stops_as_a_refusal() {
+    let events = decode(vec![delta(&json!({"refusal": "No."})), Frame::Done]).unwrap();
+    assert_eq!(events[1], text("No."));
+    assert_eq!(events[2], StreamEvent::Stop(StopReason::Refusal));
+}
+
+#[test]
+fn a_chunk_in_array_form_reads_its_missing_fields_as_absent() {
+    // Serde reads a struct from a JSON array too; absent trailing elements
+    // take their defaults only where the field says so.
+    let events = decode(vec![Frame::Data("[]".to_owned()), Frame::Done]).unwrap();
+    assert_eq!(events[0], StreamEvent::Started { response_id: None });
+}
+
+#[test]
 fn finish_reasons_map_and_an_empty_one_is_none() {
     for (reason, stop) in [
         ("stop", StopReason::End),

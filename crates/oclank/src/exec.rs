@@ -22,9 +22,15 @@ use tokio_util::sync::CancellationToken;
 use crate::launch::{self, LaunchError};
 use crate::report;
 
-/// The exit codes of headless mode.
+/// Headless mode's exit code for a failure, and for a turn that ended at
+/// its step limit or was interrupted.
 const ERROR: u8 = 1;
+
+/// Headless mode's exit code when the budget stopped the turn.
 const BUDGET: u8 = 4;
+
+/// Headless mode's exit code when the turn was cancelled, as a shell
+/// reports an interrupt.
 const CANCELLED: u8 = 130;
 
 /// Runs a prompt without the interface and prints what happens.

@@ -24,7 +24,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::markdown;
-use crate::row::Row;
+use crate::row::{self, Row};
 
 /// The transcript of one session, fed its events in order.
 pub(crate) struct Transcript {
@@ -238,8 +238,8 @@ impl Transcript {
 
     /// Shows a note of `lines` made outside a turn's own course, placed as
     /// [`Self::show`] places it, so a reply is never split by it.
-    pub(crate) fn notice(&mut self, lines: &[String]) {
-        let rows = self.composed(lines.iter().map(|line| note_row(line)).collect());
+    pub(crate) fn notice(&mut self, lines: &[impl AsRef<str>]) {
+        let rows = self.composed(lines.iter().map(|line| note_row(line.as_ref())).collect());
         self.show(rows);
     }
 
@@ -321,14 +321,14 @@ fn unit_text(rows: &[Row]) -> String {
 }
 
 fn input_rows(input: &UserInput) -> Vec<Row> {
-    let prompt = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+    let prompt = row::PROMPT_STYLE;
     let mut rows: Vec<Row> = input
         .text
         .lines()
         .enumerate()
         .map(|(index, line)| {
-            let lead = if index == 0 { "› " } else { "  " };
-            let mut row = Row::new(vec![Span::styled(lead, prompt)], vec![Span::raw("  ")]);
+            let lead = if index == 0 { row::PROMPT } else { row::HANG };
+            let mut row = Row::new(vec![Span::styled(lead, prompt)], vec![Span::raw(row::HANG)]);
             row.push(line, Style::new());
             row
         })

@@ -430,7 +430,7 @@ fn a_save_to_the_keychain_can_be_taken_back() {
         let mut redactor = Redactor::new();
         let key = Key::new(KEY.to_owned()).unwrap();
         let saved = store.save(&endpoint("gw"), &key, &mut redactor).unwrap();
-        assert_eq!(saved.source, KeySource::Keychain);
+        assert_eq!(saved.kept.source(), KeySource::Keychain);
         assert_eq!(keychain.held("gw").as_deref(), Some(KEY));
         if previous.is_some() {
             // What the keychain held was read, so it is withheld too.
@@ -455,7 +455,7 @@ fn a_save_to_the_file_can_be_taken_back() {
         let mut redactor = Redactor::new();
         let key = Key::new(KEY.to_owned()).unwrap();
         let saved = store.save(&endpoint("gw"), &key, &mut redactor).unwrap();
-        assert_eq!(saved.source, KeySource::File);
+        assert_eq!(saved.kept.source(), KeySource::File);
         assert_eq!(fs::read_to_string(&file).unwrap(), format!("{KEY}\n"));
         store.undo(&endpoint("gw"), saved.undo).unwrap();
         match previous {
@@ -489,8 +489,8 @@ fn a_keychain_that_keeps_something_else_is_put_back_and_the_value_withheld() {
         let mut redactor = Redactor::new();
         let key = Key::new(KEY.to_owned()).unwrap();
         let saved = store.save(&endpoint("gw"), &key, &mut redactor).unwrap();
-        assert_eq!(saved.source, KeySource::File);
-        assert!(matches!(saved.keychain_error, Some(KeychainError::Lost)));
+        assert_eq!(saved.kept.source(), KeySource::File);
+        assert!(matches!(saved.kept, Kept::File(KeychainError::Lost)));
         assert_eq!(keychain.held("gw").as_deref(), previous);
         assert_eq!(redactor.redact(other), "[REDACTED:credential]");
     }
@@ -599,11 +599,8 @@ fn a_keychain_write_that_fails_after_taking_effect_is_put_back() {
         let saved = store
             .save(&endpoint("gw"), &key, &mut Redactor::new())
             .unwrap();
-        assert_eq!(saved.source, KeySource::File);
-        assert!(matches!(
-            saved.keychain_error,
-            Some(KeychainError::Failed(_))
-        ));
+        assert_eq!(saved.kept.source(), KeySource::File);
+        assert!(matches!(saved.kept, Kept::File(KeychainError::Failed(_))));
         assert_eq!(keychain.held("gw").as_deref(), previous);
         assert_eq!(
             fs::read_to_string(dir.join(KEYS_DIR).join("gw")).unwrap(),

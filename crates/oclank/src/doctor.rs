@@ -16,7 +16,7 @@ use oclank_providers::catalog::Catalog;
 use crate::config::{self, Config, ConfigError, EndpointConfig};
 use crate::connect::{self, ConnectError};
 use crate::keys::{self, KeyStore, Keychain};
-use crate::paths;
+use crate::{launch, paths};
 
 /// How a check came out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,7 +139,7 @@ fn checks(
     checks.push(Check::new(
         Status::Note,
         "sandbox",
-        "unavailable: this build does not probe the sandbox",
+        format!("unavailable: {}", launch::NO_SANDBOX_PROBE),
     ));
     Report {
         checks,

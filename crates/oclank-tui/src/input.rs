@@ -12,11 +12,11 @@ use oclank_core::redact::Redactor;
 use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{row, screen};
+use crate::row::{self, HANG, PROMPT};
+use crate::screen;
 
 /// The text being written, the cursor in it, and what was submitted before.
 #[derive(Debug, Default)]
@@ -41,8 +41,6 @@ pub(crate) enum Edit {
     Ignored,
 }
 
-const PROMPT: &str = "› ";
-const HANG: &str = "  ";
 /// What a character of a masked input is shown as.
 const MASK: char = '•';
 
@@ -365,7 +363,7 @@ impl Laid {
     }
 
     fn into_parts(self) -> (Vec<Line<'static>>, Option<Position>) {
-        let style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+        let style = row::PROMPT_STYLE;
         let (prompt, hang) = (self.prompt, self.hang);
         let lines = self
             .lines
