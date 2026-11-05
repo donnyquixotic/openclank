@@ -136,3 +136,9 @@ unimplemented = "deny"
 unwrap_used = "deny"
 # Pedantic lints that cost more than they return.
 module_name_repetitions = "allow"
+
+# The tests spend their time in exhaustive crash, durability and bound sweeps,
+# which run several times faster with light optimization; debug assertions and
+# overflow checks stay on.
+[profile.test]
+opt-level = 1
