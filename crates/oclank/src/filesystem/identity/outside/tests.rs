@@ -320,3 +320,27 @@ fn checked_directory_sync_preserves_outside_repository_and_worktree_bindings() {
     fs::create_dir(&alias).unwrap();
     assert!(selected.sync_all().is_err());
 }
+
+#[test]
+fn checked_directory_sync_rechecks_repository_and_worktree_after_sync_io() {
+    for changed in ["repository-alias", "worktree-alias"] {
+        let fixture = Scratch::created("outside-checked-directory-after-sync");
+        for name in ["repository", "worktree", "data"] {
+            fs::create_dir(fixture.join(name)).unwrap();
+            symlink(name, fixture.join(format!("{name}-alias"))).unwrap();
+        }
+        let repository = DirectoryIdentity::open(&fixture.join("repository-alias")).unwrap();
+        let worktree = DirectoryIdentity::open(&fixture.join("worktree-alias")).unwrap();
+        let selected =
+            OutsideDirectory::open_existing(&fixture.join("data"), &repository, &worktree).unwrap();
+        let alias = fixture.join(changed);
+        let result = selected.sync_with(|native| {
+            native.sync_all()?;
+            fs::remove_file(&alias)?;
+            fs::create_dir(&alias)?;
+            Ok(())
+        });
+        assert!(result.is_err(), "{changed}");
+        assert!(alias.is_dir());
+    }
+}

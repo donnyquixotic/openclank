@@ -222,3 +222,16 @@ fn checked_directory_sync_refuses_a_different_object_even_when_it_is_a_directory
         Err(IdentityError::Changed)
     ));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn checked_directory_sync_propagates_an_actual_path_only_descriptor_sync_failure() {
+    let fixture = Scratch::created("checked-directory-path-only-sync");
+    let native = NativeDirectory::open(&fixture).unwrap();
+    let path_only =
+        cap_std::fs::File::from_std(native.directory().0.try_clone().unwrap().into_std_file());
+    assert!(matches!(
+        sync_directory_file(native.directory(), &path_only),
+        Err(IdentityError::Io(error)) if error.raw_os_error() == Some(libc::EBADF)
+    ));
+}
