@@ -1,11 +1,12 @@
 //! User-authority directories must remain natively outside the selected repository roots.
 
 use std::ffi::OsStr;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::native::NativeDirectory;
-use super::{DirectoryIdentity, IdentityError};
+use super::native::{NativeDirectory, require_child_name};
+use super::{Directory, DirectoryIdentity, IdentityError};
 
 /// Why an existing directory cannot provide the required outside-root proof.
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +46,30 @@ impl OutsideDirectory {
         )
     }
 
+    /// Creates a private child or reuses a real child after checking containment.
+    ///
+    /// The caller synchronizes the child and its ancestors before publication.
+    pub(crate) fn create_private_child(&self, name: &OsStr) -> Result<Self, OutsideError> {
+        self.create_private_child_with(name, create_private_directory)
+    }
+
+    fn create_private_child_with(
+        &self,
+        name: &OsStr,
+        create: impl FnOnce(&Directory, &OsStr) -> io::Result<()>,
+    ) -> Result<Self, OutsideError> {
+        require_child_name(name)?;
+        self.recheck()?;
+        let proposed = self.native.canonical_path().join(name);
+        require_outside(&proposed, &self.repository, &self.worktree)?;
+        if let Err(error) = create(self.native.directory(), name)
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(IdentityError::Io(error).into());
+        }
+        self.open_child(name)
+    }
+
     /// Borrows the exact native canonical path without a record or display conversion.
     pub(crate) fn canonical_path(&self) -> &Path {
         self.native.canonical_path()
@@ -76,6 +101,19 @@ impl OutsideDirectory {
         selected.recheck()?;
         Ok(selected)
     }
+}
+
+fn create_private_directory(directory: &Directory, name: &OsStr) -> io::Result<()> {
+    let builder = cap_std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use cap_std::fs::DirBuilderExt;
+
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    directory.0.create_dir_with(name, &builder)
 }
 
 fn require_outside(

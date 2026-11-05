@@ -52,9 +52,7 @@ impl NativeDirectory {
     /// Selects one real child directory without following its final link.
     pub(crate) fn open_child(self: &Arc<Self>, name: &OsStr) -> Result<Arc<Self>, IdentityError> {
         supported()?;
-        if Path::new(name).file_name() != Some(name) {
-            return Err(IdentityError::InvalidName);
-        }
+        require_child_name(name)?;
         Self::bind(Selection::Child {
             parent: Arc::clone(self),
             name: name.to_owned(),
@@ -121,6 +119,13 @@ impl NativeDirectory {
             selection,
         }))
     }
+}
+
+pub(super) fn require_child_name(name: &OsStr) -> Result<(), IdentityError> {
+    if Path::new(name).file_name() != Some(name) {
+        return Err(IdentityError::InvalidName);
+    }
+    Ok(())
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
