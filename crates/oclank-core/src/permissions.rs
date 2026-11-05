@@ -1,6 +1,7 @@
 //! Permission-policy building blocks. File access decisions combine fixed
 //! secret-name exclusions with configured restrictions and confined access.
 
+mod command_options;
 mod protected_pattern;
 mod repository_binding;
 mod secret_exclusions;
@@ -12,6 +13,10 @@ mod source_rule;
 #[cfg(test)]
 mod test_process;
 
+pub use command_options::{
+    CommandOptionArity, CommandOptionConstraint, CommandOptions, OptionDeclarationError,
+    OptionDeclarationList, OptionDeclarationProblem,
+};
 pub use protected_pattern::{
     MAX_PROTECTED_PATTERN_BYTES, ProtectedLocation, ProtectedPattern, ProtectedPatternError,
 };
