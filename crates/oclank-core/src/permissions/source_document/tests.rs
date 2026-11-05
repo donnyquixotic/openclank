@@ -1,6 +1,82 @@
 use super::*;
 use std::error::Error;
 
+#[test]
+fn source_envelopes_guard_tree_construction_and_cleanup_in_a_subprocess() {
+    const CHILD: &str = "OPENCLANK_SOURCE_NESTING_FIXTURE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        for text in deep_sources() {
+            let called = std::cell::Cell::new(false);
+            assert!(
+                syntax::parse_after_nesting(&text, || {
+                    called.set(true);
+                    Ok(())
+                })
+                .is_err()
+            );
+            assert!(!called.get());
+            for kind in KINDS {
+                let error = rejected(kind, text.as_bytes());
+                assert_eq!(error.kind, kind);
+                assert!(matches!(
+                    error.problem,
+                    SourceEnvelopeProblem::Syntax { .. }
+                ));
+                assert!(!format!("{error:?} {error}").contains("private-deep-canary"));
+                assert!(error.source().is_none());
+            }
+        }
+        let boundary = format!("version=1\ndeny={}0{}", "{a=".repeat(79), "}".repeat(79));
+        let called = std::cell::Cell::new(false);
+        syntax::parse_after_nesting(&boundary, || {
+            called.set(true);
+            Ok(())
+        })
+        .unwrap();
+        assert!(called.get());
+        for kind in KINDS {
+            assert!(SourceEnvelope::parse(kind, Some(boundary.as_bytes())).is_ok());
+        }
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "permissions::source_document::tests::source_envelopes_guard_tree_construction_and_cleanup_in_a_subprocess", "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+}
+
+fn deep_sources() -> Vec<String> {
+    let body = format!(
+        "{}0{}",
+        format!("{{{}a=", "a.".repeat(79)).repeat(80),
+        "}".repeat(80)
+    );
+    let mut sources = Vec::new();
+    for key in ["deny", "private-deep-canary"] {
+        let text = format!("version=1\n{key}={body}");
+        for suffix in ["", "\nmalformed=[", "\nversion=1", "}"] {
+            sources.push(text.clone() + suffix);
+        }
+        sources.push(text[..text.len() - 1].to_owned());
+    }
+    let inherited = format!(
+        "[[a.b]]\n[[a.b.c]]\n[[a.b.c.d]]\n[a]\nb.c.d.e.f={}0{}",
+        "{x=".repeat(72),
+        "}".repeat(72)
+    );
+    for suffix in ["", "\n[[a.b]]", "\nmalformed=["] {
+        sources.push(inherited.clone() + suffix);
+    }
+    sources
+}
+
 const KINDS: [SourceKind; 4] = [
     SourceKind::Global,
     SourceKind::Repository,

@@ -27,6 +27,8 @@ impl SourceEnvelope {
     ///
     /// Absence returns `None`, preserving its distinction from present empty input.
     /// Global, Repository and Baseline require explicit version 1; Project permits omission.
+    /// Structural score-80 preflight runs before recursive parsing, including ignored values.
+    /// Well-formed deep input may therefore refuse for resources.
     ///
     /// # Errors
     ///
