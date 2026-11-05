@@ -126,5 +126,7 @@ fn write_body(file: &PrivateFile, bytes: &[u8]) -> io::Result<()> {
     writer.write_all(bytes)
 }
 
+mod installation;
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

@@ -57,6 +57,11 @@ impl PrivateFile {
         &self.file
     }
 
+    /// Borrows the original native child name for a deliberate installation transition.
+    pub(crate) fn name(&self) -> &OsStr {
+        &self.name
+    }
+
     /// Borrows the retained namespace chain for checked directory durability.
     pub(crate) const fn parent(&self) -> &Arc<PrivateDirectory> {
         &self.parent
