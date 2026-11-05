@@ -173,17 +173,36 @@ impl SourceSet<'_, '_, '_> {
         project: impl FnOnce(&mut ProjectSource) -> Result<(), ProjectSourceError>,
     ) -> Result<(), SourcesError> {
         let mut observations = self.observations.take().ok_or(SourcesError::Invalidated)?;
+        observations.recheck_with(self.lock, trusted, project)?;
+        self.observations = Some(observations);
+        Ok(())
+    }
+}
+
+impl Observations {
+    fn recheck(&mut self, lock: &mut RulesLock<'_, '_>) -> Result<(), SourcesError> {
+        self.recheck_with(lock, check_collected, ProjectSource::recheck)
+    }
+
+    fn recheck_with(
+        &mut self,
+        lock: &mut RulesLock<'_, '_>,
+        trusted: impl FnOnce(
+            &mut RulesLock<'_, '_>,
+            &mut [(SourceKind, &mut SourceSnapshot)],
+        ) -> Result<(), SourcesError>,
+        project: impl FnOnce(&mut ProjectSource) -> Result<(), ProjectSourceError>,
+    ) -> Result<(), SourcesError> {
         trusted(
-            self.lock,
+            lock,
             &mut [
-                (SourceKind::Global, &mut observations.global),
-                (SourceKind::Repository, &mut observations.repository),
-                (SourceKind::Baseline, &mut observations.baseline),
+                (SourceKind::Global, &mut self.global),
+                (SourceKind::Repository, &mut self.repository),
+                (SourceKind::Baseline, &mut self.baseline),
             ],
         )?;
-        project(&mut observations.project)?;
-        self.lock.recheck()?;
-        self.observations = Some(observations);
+        project(&mut self.project)?;
+        lock.recheck()?;
         Ok(())
     }
 }
@@ -210,6 +229,8 @@ fn check_collected_with(
     }
     Ok(())
 }
+
+mod durability;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

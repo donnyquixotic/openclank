@@ -13,7 +13,11 @@ use oclank_core::permissions::RepositoryBinding;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn source_path(fixture: &Fixture, binding: &RepositoryBinding, kind: SourceKind) -> PathBuf {
+pub(super) fn source_path(
+    fixture: &Fixture,
+    binding: &RepositoryBinding,
+    kind: SourceKind,
+) -> PathBuf {
     let rules = fixture.scratch.join("data/rules");
     let key = binding.repository_key();
     match kind {
@@ -24,7 +28,7 @@ fn source_path(fixture: &Fixture, binding: &RepositoryBinding, kind: SourceKind)
     }
 }
 
-fn seed(rules: &mut RulesLock<'_, '_>) -> TestResult<()> {
+pub(super) fn seed(rules: &mut RulesLock<'_, '_>) -> TestResult<()> {
     let key = rules.scope.binding.repository_key();
     for (name, bytes) in [
         ("global.toml".to_owned(), b"global".as_slice()),
@@ -41,7 +45,7 @@ fn seed(rules: &mut RulesLock<'_, '_>) -> TestResult<()> {
     Ok(())
 }
 
-fn project(binding: &RepositoryBinding, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn project(binding: &RepositoryBinding, bytes: &[u8]) -> io::Result<()> {
     let directory = PathBuf::from(binding.worktree()).join(".oclank");
     fs::create_dir_all(&directory)?;
     fs::write(directory.join("config.toml"), bytes)
