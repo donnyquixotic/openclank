@@ -162,5 +162,7 @@ fn read_bytes(reader: &mut (impl Read + Seek)) -> Result<Vec<u8>, SourceSnapshot
     Ok(bytes)
 }
 
+pub(crate) mod pending;
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

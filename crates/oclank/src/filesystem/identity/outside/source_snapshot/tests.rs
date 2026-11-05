@@ -12,7 +12,7 @@ use crate::fixture::Scratch;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-fn parent(fixture: &Scratch) -> TestResult<Option<Arc<PrivateDirectory>>> {
+pub(super) fn parent(fixture: &Scratch) -> TestResult<Option<Arc<PrivateDirectory>>> {
     for name in ["repository", "worktree", "data"] {
         fs::create_dir(fixture.join(name))?;
         symlink(name, fixture.join(format!("{name}-alias")))?;
