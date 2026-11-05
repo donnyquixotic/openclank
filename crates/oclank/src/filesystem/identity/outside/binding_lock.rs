@@ -10,6 +10,7 @@ use super::private::{PrivateDirectory, PrivateError};
 use super::private_file::{PrivateFile, PrivateFileError};
 use super::{DirectoryIdentity, OutsideDirectory};
 use crate::filesystem::identity::protection::InvocationUser;
+use crate::filesystem::identity::same_directory;
 
 /// Why the original global binding lock cannot support a transaction.
 #[derive(Debug, thiserror::Error)]
@@ -22,6 +23,8 @@ pub(crate) enum BindingLockError {
     Io(#[from] io::Error),
     #[error("global binding lock is busy")]
     LockBusy,
+    #[error("binding lock was selected for different repository roots")]
+    WrongRoots,
 }
 
 /// An exclusive lock on the original named file, released by closing its descriptor.
@@ -81,6 +84,30 @@ impl BindingLock {
     /// Borrows the original checked association namespace while this lock remains held.
     pub(crate) const fn worktrees(&self) -> &Arc<PrivateDirectory> {
         &self.worktrees
+    }
+
+    /// Requires the same named and held roots that established this lock's outside proof.
+    pub(crate) fn require_roots(
+        &self,
+        repository: &DirectoryIdentity,
+        worktree: &DirectoryIdentity,
+    ) -> Result<(), BindingLockError> {
+        self.recheck()?;
+        repository.recheck().map_err(PrivateFileError::from)?;
+        worktree.recheck().map_err(PrivateFileError::from)?;
+        let outside = self.file.parent().outside();
+        if outside.repository.recorded_path() != repository.recorded_path()
+            || outside.worktree.recorded_path() != worktree.recorded_path()
+            || !same_directory(outside.repository.directory(), repository.directory())
+                .map_err(PrivateFileError::from)?
+            || !same_directory(outside.worktree.directory(), worktree.directory())
+                .map_err(PrivateFileError::from)?
+        {
+            return Err(BindingLockError::WrongRoots);
+        }
+        repository.recheck().map_err(PrivateFileError::from)?;
+        worktree.recheck().map_err(PrivateFileError::from)?;
+        self.recheck()
     }
 
     /// Rechecks the original lock name/object, private namespaces and outside roots.
