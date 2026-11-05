@@ -532,3 +532,5 @@ fn a_line_is_screened_with_its_line_ending() {
     taken.add_known_spelling("[REDACTED:credential]\n").unwrap();
     assert_eq!(taken.screen_line("x 8 bytes"), "[!]\n");
 }
+
+mod native;

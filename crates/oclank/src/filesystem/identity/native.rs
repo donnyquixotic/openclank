@@ -99,6 +99,14 @@ impl NativeDirectory {
         &self.canonical
     }
 
+    /// Borrows a supplied ambient spelling; descriptor-relative selections have no separate input path.
+    pub(super) fn input_path(&self) -> Option<&Path> {
+        match &self.selection {
+            Selection::Ambient(path) => Some(path),
+            Selection::Parent { .. } | Selection::Child { .. } => None,
+        }
+    }
+
     /// Rechecks the original selection, canonical name and parent chain.
     pub(crate) fn recheck(&self) -> Result<(), IdentityError> {
         supported()?;

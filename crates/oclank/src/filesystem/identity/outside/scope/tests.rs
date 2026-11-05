@@ -294,3 +294,5 @@ fn binding_scope_candidate_refuses_mismatched_original_repository_and_worktree_r
 
 mod durability;
 mod retained;
+
+mod assertion;
