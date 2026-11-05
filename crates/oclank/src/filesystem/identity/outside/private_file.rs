@@ -62,6 +62,20 @@ impl PrivateFile {
         &self.parent
     }
 
+    /// Requires this exact retained parent proof and native child name without selecting a new file.
+    pub(crate) fn require_location(
+        &self,
+        parent: &Arc<PrivateDirectory>,
+        name: &OsStr,
+    ) -> Result<(), PrivateFileError> {
+        self.recheck()?;
+        parent.recheck()?;
+        if !Arc::ptr_eq(&self.parent, parent) || self.name != name {
+            return Err(PrivateFileError::Changed);
+        }
+        self.recheck()
+    }
+
     /// Rechecks the original name, file object, private properties and namespace chain.
     pub(crate) fn recheck(&self) -> Result<(), PrivateFileError> {
         self.recheck_with(open_regular)
