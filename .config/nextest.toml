@@ -1,0 +1,5 @@
+# The sweeps take tens of seconds each; started first, they overlap the rest of
+# the suite instead of trailing it.
+[[profile.default.overrides]]
+filter = 'test(/record::resume::tests/) | test(/rules_lock::sources/) | test(/session::tests::bound/) | test(/sse::tests/)'
+priority = 50
