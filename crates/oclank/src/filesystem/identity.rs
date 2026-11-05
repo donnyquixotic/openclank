@@ -15,6 +15,14 @@ pub(crate) mod layout;
 pub(crate) mod linked;
 pub(crate) mod marker;
 pub(crate) mod metadata;
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Unsupported name profiles cannot produce native mount identities or query facts"
+    )
+)]
+pub(crate) mod name_profile;
 pub(crate) mod native;
 pub(crate) mod outside;
 pub(crate) mod project_source;
