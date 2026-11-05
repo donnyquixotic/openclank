@@ -65,7 +65,13 @@ impl PrivateFile {
         let selected = checked_open(
             &self.parent,
             open(self.parent.outside().native.directory(), &self.name),
-        )?;
+        )
+        .map_err(|error| match error {
+            PrivateFileError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+                PrivateFileError::Changed
+            }
+            error => error,
+        })?;
         if !same_file(&self.file, &selected)? {
             return Err(PrivateFileError::Changed);
         }

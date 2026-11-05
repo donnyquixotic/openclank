@@ -376,3 +376,32 @@ fn private_file_selection_rechecks_a_parent_after_missing_during_the_acquisition
         }
     }
 }
+
+#[test]
+fn private_file_selection_never_reports_a_retained_objects_disappearance_as_initial_absence() {
+    for acquiring in [false, true] {
+        let fixture = Scratch::created("private-file-retained-missing");
+        let base = outside_base(&fixture).unwrap();
+        let Some(parent) = namespace(&base).unwrap() else {
+            return;
+        };
+        let selected = fixture_file(&parent, OsStr::new("binding")).unwrap();
+        let path = parent.outside().canonical_path().join("binding");
+        if acquiring {
+            let result = PrivateFile::select(&parent, OsStr::new("binding"), |directory, name| {
+                let file = open_regular(directory, name)?;
+                fs::remove_file(&path)?;
+                Ok(file)
+            });
+            assert!(matches!(result, Err(PrivateFileError::Changed)));
+        } else {
+            fs::remove_file(&path).unwrap();
+            assert!(matches!(selected.recheck(), Err(PrivateFileError::Changed)));
+        }
+        parent.recheck().unwrap();
+        assert!(
+            matches!(PrivateFile::open(&parent, OsStr::new("binding")), Err(PrivateFileError::Io(error)) if error.kind() == io::ErrorKind::NotFound)
+        );
+        assert_eq!(selected.file().stream_position().unwrap(), 0);
+    }
+}
