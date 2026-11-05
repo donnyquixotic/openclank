@@ -34,3 +34,5 @@ pub use source_document::{
     DecodedSource, RestrictionSourceFields, SourceFields, SourceFieldsError, SourceFieldsProblem,
     UserSourceFields,
 };
+
+pub use source_document::{ScreenedSource, SourceScreenError};
