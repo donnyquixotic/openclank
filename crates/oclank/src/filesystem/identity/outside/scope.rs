@@ -1,6 +1,7 @@
 //! Stored associations must agree with discovery and preserve established inner roots.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use oclank_core::permissions::RepositoryBinding;
 use oclank_core::record::{GitDirectories, IdentityPathError};
@@ -30,6 +31,117 @@ pub(crate) enum ScopeError {
     SkippedWorktree,
     #[error("an established inner worktree has no Git marker at its own root")]
     MissingEstablishedLayout,
+    #[error("an association appeared after initial absence")]
+    AssociationAppeared,
+}
+
+enum Observation<'lock> {
+    Present(StoredAssociation<'lock>),
+    Absent(Arc<DirectoryIdentity>),
+}
+
+/// Retained scope evidence; first assertion, creation and current-source activation remain required.
+pub(crate) struct BindingScope<'lock> {
+    lock: &'lock BindingLock,
+    discovery: RepositoryDiscovery,
+    binding: RepositoryBinding,
+    observations: Vec<Observation<'lock>>,
+    established: bool,
+}
+
+impl<'lock> BindingScope<'lock> {
+    /// Inspects the invocation itself and every physical ancestor without changing the store.
+    pub(crate) fn select(
+        lock: &'lock BindingLock,
+        discovery: RepositoryDiscovery,
+    ) -> Result<Self, ScopeError> {
+        Self::select_with(lock, discovery, StoredAssociation::open)
+    }
+
+    fn select_with(
+        lock: &'lock BindingLock,
+        mut discovery: RepositoryDiscovery,
+        mut lookup: impl FnMut(
+            &'lock BindingLock,
+            &Arc<DirectoryIdentity>,
+        ) -> Result<Option<StoredAssociation<'lock>>, AssociationError>,
+    ) -> Result<Self, ScopeError> {
+        let binding = candidate(lock, &mut discovery)?;
+        let mut observations = Vec::new();
+        let mut established = false;
+        for directory in discovery.ancestor_directories() {
+            let observation = if let Some(mut association) = lookup(lock, directory)? {
+                require_scope(&binding, &mut association)?;
+                established |= directory.recorded_path() == binding.worktree();
+                Observation::Present(association)
+            } else {
+                Observation::Absent(Arc::clone(directory))
+            };
+            observations.push(observation);
+        }
+        let mut selected = Self {
+            lock,
+            discovery,
+            binding,
+            observations,
+            established,
+        };
+        selected.recheck()?;
+        Ok(selected)
+    }
+
+    /// Borrows the current represented candidate after rechecking every retained observation.
+    pub(crate) fn binding(&mut self) -> Result<&RepositoryBinding, ScopeError> {
+        self.recheck()?;
+        Ok(&self.binding)
+    }
+
+    /// Reports whether the exact selected worktree already has its matching association.
+    pub(crate) fn is_established(&mut self) -> Result<bool, ScopeError> {
+        self.recheck()?;
+        Ok(self.established)
+    }
+
+    /// Rechecks original discovery, immutable associations and every observed absence.
+    pub(crate) fn recheck(&mut self) -> Result<(), ScopeError> {
+        self.lock
+            .require_roots(self.discovery.repository(), self.discovery.worktree())?;
+        self.discovery.recheck()?;
+        for observation in &mut self.observations {
+            match observation {
+                Observation::Present(association) => association.recheck()?,
+                Observation::Absent(directory) => {
+                    if StoredAssociation::open(self.lock, directory)?.is_some() {
+                        return Err(ScopeError::AssociationAppeared);
+                    }
+                }
+            }
+        }
+        self.discovery.recheck()?;
+        self.lock.recheck()?;
+        Ok(())
+    }
+
+    /// Repeats complete durability for every participating association and the original lock.
+    pub(crate) fn sync_durable(&mut self) -> Result<(), ScopeError> {
+        self.sync_with(StoredAssociation::sync_durable, BindingLock::sync_durable)
+    }
+
+    fn sync_with(
+        &mut self,
+        mut synchronize: impl FnMut(&mut StoredAssociation<'lock>) -> Result<(), AssociationError>,
+        synchronize_lock: impl FnOnce(&BindingLock) -> Result<(), BindingLockError>,
+    ) -> Result<(), ScopeError> {
+        self.recheck()?;
+        for index in 0..self.observations.len() {
+            if let Observation::Present(association) = &mut self.observations[index] {
+                synchronize(association)?;
+                self.recheck()?;
+            }
+        }
+        synchronize_lock(self.lock)?;
+        self.recheck()
+    }
 }
 
 /// Checks the lock's original roots and represents the current discovery without activating authority.

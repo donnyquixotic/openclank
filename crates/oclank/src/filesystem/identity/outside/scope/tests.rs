@@ -90,6 +90,13 @@ impl Fixture {
     }
 }
 
+fn path(lock: &BindingLock, binding: &RepositoryBinding) -> PathBuf {
+    lock.worktrees()
+        .outside()
+        .canonical_path()
+        .join(format!("{}.json", binding.worktree_key().as_str()))
+}
+
 fn store(lock: &BindingLock, binding: &RepositoryBinding) -> TestResult<()> {
     let name = format!("{}.json", binding.worktree_key().as_str());
     let selected = PrivateFile::create_new(lock.worktrees(), std::ffi::OsStr::new(&name))?;
@@ -284,3 +291,6 @@ fn binding_scope_candidate_refuses_mismatched_original_repository_and_worktree_r
         ));
     }
 }
+
+mod durability;
+mod retained;
