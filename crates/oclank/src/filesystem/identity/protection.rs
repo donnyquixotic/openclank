@@ -34,6 +34,8 @@ pub(crate) enum ProtectionError {
     InsecureAccess,
     #[error("binding file requires exactly one native hard link")]
     MultipleLinks,
+    #[error("retired authority file still has native hard links")]
+    RetiredFileLinked,
     #[error("native binding protection is unsupported")]
     UnsupportedProtection,
     #[error(transparent)]

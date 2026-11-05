@@ -1,6 +1,6 @@
 //! The initial Linux profile requires ext-family POSIX access semantics on each object.
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 
@@ -56,6 +56,24 @@ impl InvocationUser {
     ///
     /// The caller separately proves its no-follow name, outside parent and original bytes.
     pub(crate) fn check_file(self, file: &File) -> Result<(), ProtectionError> {
+        if self.private_regular_file(file)?.nlink() != 1 {
+            return Err(ProtectionError::MultipleLinks);
+        }
+        Ok(())
+    }
+
+    /// Checks a detached replacement target's owner, private access and zero links.
+    ///
+    /// The replacement caller separately proves its original bytes and private parent;
+    /// this profile does not prove a final name or establish source authority.
+    pub(crate) fn check_retired_file(self, file: &File) -> Result<(), ProtectionError> {
+        if self.private_regular_file(file)?.nlink() != 0 {
+            return Err(ProtectionError::RetiredFileLinked);
+        }
+        Ok(())
+    }
+
+    fn private_regular_file(self, file: &File) -> Result<Metadata, ProtectionError> {
         require_filesystem(
             rustix::fs::fstatfs(file)
                 .map(|metadata| metadata.f_type)
@@ -66,10 +84,7 @@ impl InvocationUser {
             return Err(ProtectionError::WrongKind);
         }
         require_access(self.uid, metadata.uid(), metadata.mode(), Kind::File)?;
-        if metadata.nlink() != 1 {
-            return Err(ProtectionError::MultipleLinks);
-        }
-        Ok(())
+        Ok(metadata)
     }
 }
 
@@ -99,5 +114,7 @@ const fn require_access(
     Ok(())
 }
 
+#[cfg(test)]
+mod retired_tests;
 #[cfg(test)]
 mod tests;

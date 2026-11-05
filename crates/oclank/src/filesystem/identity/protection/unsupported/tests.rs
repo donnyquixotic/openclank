@@ -27,3 +27,16 @@ fn native_binding_protection_refuses_directories_without_enforcement_and_acl_pro
         Err(ProtectionError::UnsupportedProtection)
     ));
 }
+
+#[test]
+fn retired_file_protection_remains_unsupported_without_complete_native_proof() {
+    let fixture = Scratch::created("unsupported-retired-protection");
+    let path = fixture.join("old");
+    std::fs::write(&path, b"original").unwrap();
+    let file = File::open(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(matches!(
+        InvocationUser::capture().check_retired_file(&file),
+        Err(ProtectionError::UnsupportedProtection)
+    ));
+}
