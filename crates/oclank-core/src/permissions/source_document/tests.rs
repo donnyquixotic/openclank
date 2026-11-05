@@ -4,7 +4,11 @@ use std::error::Error;
 #[test]
 fn source_envelopes_guard_tree_construction_and_cleanup_in_a_subprocess() {
     const CHILD: &str = "OPENCLANK_SOURCE_NESTING_FIXTURE_CHILD";
-    if std::env::var_os(CHILD).is_some() {
+    if let Some(mode) = std::env::var_os(CHILD) {
+        if mode == "hang" {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            return;
+        }
         for text in deep_sources() {
             let called = std::cell::Cell::new(false);
             assert!(
@@ -39,17 +43,25 @@ fn source_envelopes_guard_tree_construction_and_cleanup_in_a_subprocess() {
         }
         return;
     }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = crate::permissions::test_process::output_before(
+        std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "permissions::source_document::tests::source_envelopes_guard_tree_construction_and_cleanup_in_a_subprocess", "--nocapture"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
+        .env(CHILD, "1"),
+        std::time::Duration::from_secs(10),
+    ).unwrap();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    let expired = crate::permissions::test_process::output_before(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "permissions::source_document::tests::source_envelopes_guard_tree_construction_and_cleanup_in_a_subprocess"])
+            .env(CHILD, "hang"),
+        std::time::Duration::from_millis(100),
+    ).unwrap_err();
+    assert_eq!(expired.kind(), std::io::ErrorKind::TimedOut);
 }
 
 fn deep_sources() -> Vec<String> {
