@@ -15,7 +15,13 @@ fn fixture() -> (Scratch, Arc<DirectoryIdentity>) {
 }
 
 fn observed(root: &Arc<DirectoryIdentity>) -> Option<MountAncestors> {
-    match MountAncestors::observe(Arc::clone(root), deadline(), &CancellationToken::new()) {
+    let result = MountAncestors::observe(Arc::clone(root), deadline(), &CancellationToken::new());
+    if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_some() {
+        return Some(
+            result.unwrap_or_else(|error| panic!("required supported fixture refused: {error}")),
+        );
+    }
+    match result {
         Ok(observation) => Some(observation),
         Err(
             MountAncestorError::Name(NameProfileError::Unsupported)
