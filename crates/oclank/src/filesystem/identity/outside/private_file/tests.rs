@@ -8,7 +8,7 @@ use crate::filesystem::identity::DirectoryIdentity;
 use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
 use crate::fixture::Scratch;
 
-fn outside_base(
+pub(super) fn outside_base(
     fixture: &Scratch,
 ) -> Result<super::super::OutsideDirectory, super::super::OutsideError> {
     for name in ["repository", "worktree", "data"] {
@@ -24,7 +24,7 @@ fn outside_base(
     )
 }
 
-fn namespace(
+pub(super) fn namespace(
     base: &super::super::OutsideDirectory,
 ) -> Result<Option<Arc<PrivateDirectory>>, PrivateFileError> {
     let result = PrivateDirectory::create(base, OsStr::new("bindings"), InvocationUser::capture());
