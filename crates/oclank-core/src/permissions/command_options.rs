@@ -66,21 +66,18 @@ impl<'a> CommandOptions<'a> {
             if name == "--" && value.is_some() {
                 return Err(check(OptionDeclarationProblem::TerminatorValue));
             }
-            let arity = match value {
-                Some(value) => CommandOptionArity::Value(vec![constraint(value).map_err(check)?]),
-                None => CommandOptionArity::Flag,
-            };
+            let value = value.map(constraint).transpose().map_err(check)?;
             match result.allowed.entry(name) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(arity);
+                    entry.insert(match value {
+                        Some(value) => CommandOptionArity::Value(vec![value]),
+                        None => CommandOptionArity::Flag,
+                    });
                 }
                 std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    match (entry.get_mut(), arity) {
-                        (CommandOptionArity::Flag, CommandOptionArity::Flag) => {}
-                        (
-                            CommandOptionArity::Value(values),
-                            CommandOptionArity::Value(mut next),
-                        ) => values.append(&mut next),
+                    match (entry.get_mut(), value) {
+                        (CommandOptionArity::Flag, None) => {}
+                        (CommandOptionArity::Value(values), Some(next)) => values.push(next),
                         _ => return Err(check(OptionDeclarationProblem::ConflictingArity)),
                     }
                 }
