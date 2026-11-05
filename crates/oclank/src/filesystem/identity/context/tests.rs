@@ -128,6 +128,15 @@ fn root_context_excludes_actual_ancestor_data_before_requiring_a_negative_mount_
     let Some(origins) = fixture.origins(Path::new("")).unwrap() else {
         return;
     };
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(matches!(
+        RootContext::observe(origins, deadline(), &cancel),
+        Err(ContextError::Cancelled)
+    ));
+    let Some(origins) = fixture.origins(Path::new("")).unwrap() else {
+        return;
+    };
     assert!(matches!(
         RootContext::observe(origins, deadline(), &CancellationToken::new()).unwrap(),
         RootContext::Excluded
@@ -245,6 +254,24 @@ fn root_context_requires_the_original_namespace_root_and_honors_cancellation() {
     assert!(matches!(
         observation.recheck(deadline(), &cancel),
         Err(ContextError::Cancelled)
+    ));
+    assert!(matches!(
+        classify(
+            &observation.origins,
+            &observation.ancestors,
+            deadline(),
+            &cancel
+        ),
+        Err(ContextError::Cancelled)
+    ));
+    assert!(matches!(
+        classify(
+            &observation.origins,
+            &observation.ancestors,
+            Instant::now(),
+            &CancellationToken::new()
+        ),
+        Err(ContextError::TimedOut)
     ));
     assert!(matches!(
         observation.recheck(Instant::now(), &CancellationToken::new()),

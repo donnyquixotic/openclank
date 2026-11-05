@@ -44,6 +44,7 @@ impl RootContext {
         origins.recheck()?;
         let data = data_ancestor(&origins.worktree().native, origins.data(), deadline, cancel)?;
         origins.recheck()?;
+        checkpoint(deadline, cancel)?;
         let namespace_root = match data {
             ControlFlow::Break(()) => return Ok(Self::Excluded),
             ControlFlow::Continue(root) => root,
@@ -51,7 +52,7 @@ impl RootContext {
         let ancestors =
             NamespaceAncestors::observe(Arc::clone(origins.worktree()), deadline, cancel)?;
         require_namespace_root(&namespace_root, &ancestors)?;
-        let classification = classify(&origins, &ancestors)?;
+        let classification = classify(&origins, &ancestors, deadline, cancel)?;
         recheck_metadata(&origins, &namespace_root, &ancestors, deadline, cancel)?;
         Ok(match classification {
             ControlFlow::Break(()) => Self::Excluded,
@@ -126,15 +127,19 @@ fn data_ancestor(
 fn classify(
     origins: &ContextOrigins,
     ancestors: &NamespaceAncestors,
+    deadline: Instant,
+    cancel: &CancellationToken,
 ) -> Result<ControlFlow<(), bool>, ContextError> {
     let mut repository = None;
     for (index, held) in ancestors.directories().enumerate() {
+        checkpoint(deadline, cancel)?;
         if same_directory(held.directory(), origins.repository().directory())? {
             repository = Some(index);
             break;
         }
     }
     for (index, held) in ancestors.directories().enumerate() {
+        checkpoint(deadline, cancel)?;
         if same_directory(held.directory(), origins.data().directory())?
             || (repository.is_none_or(|root| index > root)
                 && held
