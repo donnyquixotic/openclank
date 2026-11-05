@@ -159,6 +159,14 @@ pub(crate) mod binding_file;
     )
 )]
 pub(crate) mod binding_lock;
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Unsupported native protection cannot retain binding-selected context origins"
+    )
+)]
+pub(crate) mod context_origins;
 mod creation;
 #[cfg_attr(
     not(target_os = "linux"),
