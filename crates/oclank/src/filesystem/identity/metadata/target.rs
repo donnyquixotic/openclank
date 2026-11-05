@@ -74,7 +74,7 @@ impl BacklinkTarget {
         let named = locator
             .metadata
             .parent
-            .directory
+            .directory()
             .open_regular(Path::new(".git"))?;
         if canonical_name(&named)?.as_os_str() != expected.as_os_str()
             || !same_file(selected, &named)?

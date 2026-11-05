@@ -130,7 +130,7 @@ fn private_slot(
 
 fn require_same(first: &DirectoryIdentity, second: &DirectoryIdentity) -> Result<(), LinkedError> {
     if first.recorded_path() != second.recorded_path()
-        || !same_directory(&first.directory, &second.directory)?
+        || !same_directory(first.directory(), second.directory())?
     {
         return Err(LinkedError::Unsupported);
     }

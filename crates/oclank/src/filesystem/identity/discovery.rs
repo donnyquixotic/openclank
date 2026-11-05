@@ -48,8 +48,8 @@ impl SelectedRoots {
     fn require_shared(&self, roots: &RootView<'_>) -> Result<(), DiscoveryError> {
         if self.repository.recorded_path() != roots.repository.recorded_path()
             || self.common.recorded_path() != roots.common.recorded_path()
-            || !same_directory(&self.repository.directory, &roots.repository.directory)?
-            || !same_directory(&self.common.directory, &roots.common.directory)?
+            || !same_directory(self.repository.directory(), roots.repository.directory())?
+            || !same_directory(self.common.directory(), roots.common.directory())?
         {
             return Err(DiscoveryError::ScopeConflict);
         }
