@@ -108,3 +108,6 @@ pub use fields::DecodedSource;
 
 mod credentials;
 pub use credentials::{ScreenedSource, SourceScreenError};
+
+mod protected;
+pub use protected::SourceProtectionError;
