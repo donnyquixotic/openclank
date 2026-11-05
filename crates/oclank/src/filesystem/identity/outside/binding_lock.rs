@@ -1,0 +1,118 @@
+//! One named private lock serializes binding transactions before repository rules locks.
+
+use std::ffi::OsStr;
+use std::fs::{File, TryLockError};
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use super::private::{PrivateDirectory, PrivateError};
+use super::private_file::{PrivateFile, PrivateFileError};
+use super::{DirectoryIdentity, OutsideDirectory};
+use crate::filesystem::identity::protection::InvocationUser;
+
+/// Why the original global binding lock cannot support a transaction.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BindingLockError {
+    #[error(transparent)]
+    File(#[from] PrivateFileError),
+    #[error(transparent)]
+    Directory(#[from] PrivateError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    #[error("global binding lock is busy")]
+    LockBusy,
+}
+
+/// An exclusive lock on the original named file, released by closing its descriptor.
+pub(crate) struct BindingLock {
+    file: PrivateFile,
+    worktrees: Arc<PrivateDirectory>,
+}
+
+impl BindingLock {
+    /// Checks or creates the private namespaces and acquires their global lock.
+    ///
+    /// Acquire this before any repository rules lock. Contents are never read or written;
+    /// callers must establish durability before publication and recheck at each later use.
+    pub(crate) fn acquire(
+        data: &Path,
+        repository: &Arc<DirectoryIdentity>,
+        worktree: &Arc<DirectoryIdentity>,
+        user: InvocationUser,
+    ) -> Result<Self, BindingLockError> {
+        Self::acquire_with(data, repository, worktree, user, File::try_lock)
+    }
+
+    fn acquire_with(
+        data: &Path,
+        repository: &Arc<DirectoryIdentity>,
+        worktree: &Arc<DirectoryIdentity>,
+        user: InvocationUser,
+        lock: impl FnOnce(&File) -> Result<(), TryLockError>,
+    ) -> Result<Self, BindingLockError> {
+        let data = OutsideDirectory::create_private_path(data, repository, worktree)
+            .map_err(PrivateError::from)?;
+        let bindings = PrivateDirectory::create(&data, OsStr::new("bindings"), user)?;
+        let worktrees = bindings.create_private_child(OsStr::new("worktrees"))?;
+        worktrees.recheck()?;
+        let file = match PrivateFile::open(&bindings, OsStr::new("lock")) {
+            Err(PrivateFileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                PrivateFile::create_new(&bindings, OsStr::new("lock"))?
+            }
+            result => result?,
+        };
+        Self { file, worktrees }.lock_with(lock)
+    }
+
+    fn lock_with(
+        self,
+        lock: impl FnOnce(&File) -> Result<(), TryLockError>,
+    ) -> Result<Self, BindingLockError> {
+        self.recheck()?;
+        lock(self.file.file()).map_err(|error| match error {
+            TryLockError::WouldBlock => BindingLockError::LockBusy,
+            TryLockError::Error(error) => BindingLockError::Io(error),
+        })?;
+        self.recheck()?;
+        Ok(self)
+    }
+
+    /// Borrows the original checked association namespace while this lock remains held.
+    pub(crate) const fn worktrees(&self) -> &Arc<PrivateDirectory> {
+        &self.worktrees
+    }
+
+    /// Rechecks the original lock name/object, private namespaces and outside roots.
+    pub(crate) fn recheck(&self) -> Result<(), BindingLockError> {
+        self.worktrees.recheck()?;
+        self.file.recheck()?;
+        Ok(())
+    }
+
+    /// Synchronizes the lock and both complete namespace ancestor chains on every call.
+    ///
+    /// This also applies to reused visible locks; acquisition alone proves no durability.
+    pub(crate) fn sync_durable(&self) -> Result<(), BindingLockError> {
+        self.sync_with(PrivateFile::sync_all, PrivateDirectory::sync_ancestors)
+    }
+
+    fn sync_with(
+        &self,
+        synchronize_file: impl FnOnce(&PrivateFile) -> Result<(), PrivateFileError>,
+        mut synchronize_parents: impl FnMut(&PrivateDirectory) -> Result<(), PrivateError>,
+    ) -> Result<(), BindingLockError> {
+        self.recheck()?;
+        synchronize_file(&self.file)?;
+        self.recheck()?;
+        synchronize_parents(self.file.parent())?;
+        self.recheck()?;
+        synchronize_parents(&self.worktrees)?;
+        self.recheck()
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+#[cfg(all(test, target_os = "macos"))]
+mod unsupported;

@@ -143,6 +143,14 @@ fn require_outside(
 
 mod ancestors;
 pub(crate) mod binding_file;
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Unsupported native protection cannot acquire a binding lock"
+    )
+)]
+pub(crate) mod binding_lock;
 mod creation;
 #[cfg_attr(
     not(target_os = "linux"),
