@@ -94,7 +94,8 @@ impl<'lock> BindingScope<'lock> {
     }
 }
 
-fn pending_name_with(
+/// Encodes a complete 128-bit random pending name without inspecting existing entries.
+pub(super) fn pending_name_with(
     fill: impl FnOnce(&mut [u8]) -> Result<(), getrandom::Error>,
 ) -> Result<String, getrandom::Error> {
     let mut bytes = [0; 16];
