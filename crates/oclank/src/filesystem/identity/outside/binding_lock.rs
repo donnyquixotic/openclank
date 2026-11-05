@@ -29,6 +29,7 @@ pub(crate) enum BindingLockError {
 
 /// An exclusive lock on the original named file, released by closing its descriptor.
 pub(crate) struct BindingLock {
+    data: OutsideDirectory,
     file: PrivateFile,
     worktrees: Arc<PrivateDirectory>,
 }
@@ -65,7 +66,12 @@ impl BindingLock {
             }
             result => result?,
         };
-        Self { file, worktrees }.lock_with(lock)
+        Self {
+            data,
+            file,
+            worktrees,
+        }
+        .lock_with(lock)
     }
 
     fn lock_with(
@@ -79,6 +85,11 @@ impl BindingLock {
         })?;
         self.recheck()?;
         Ok(self)
+    }
+
+    /// Borrows the original outside data-root selection without reopening its path.
+    pub(super) const fn data(&self) -> &OutsideDirectory {
+        &self.data
     }
 
     /// Borrows the original checked association namespace while this lock remains held.
@@ -112,6 +123,7 @@ impl BindingLock {
 
     /// Rechecks the original lock name/object, private namespaces and outside roots.
     pub(crate) fn recheck(&self) -> Result<(), BindingLockError> {
+        self.data.recheck().map_err(PrivateError::from)?;
         self.worktrees.recheck()?;
         self.file.recheck()?;
         Ok(())

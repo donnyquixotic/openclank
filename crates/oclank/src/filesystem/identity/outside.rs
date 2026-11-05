@@ -185,5 +185,14 @@ pub(crate) mod private_file;
 )]
 pub(crate) mod scope;
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Unsupported native protection cannot select sources under a binding lock"
+    )
+)]
+pub(crate) mod source_names;
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
