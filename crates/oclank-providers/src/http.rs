@@ -176,14 +176,15 @@ pub(crate) async fn race<F: Future>(
 ) -> Raced<F::Output> {
     let mut future = pin!(future);
     let mut cancelled = pin!(cancel.cancelled());
-    let mut limit = pin!(sleep_until(deadline.min(Instant::now() + idle)));
+    let expires_at = deadline.min(Instant::now() + idle);
+    let mut limit = pin!(sleep_until(expires_at));
     // The limit is checked before the operation, so one that is ready at
     // once cannot carry a response past its deadline.
     poll_fn(|cx| {
         if cancelled.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Raced::Cancelled);
         }
-        if limit.as_mut().poll(cx).is_ready() {
+        if Instant::now() >= expires_at || limit.as_mut().poll(cx).is_ready() {
             return Poll::Ready(Raced::TimedOut);
         }
         future.as_mut().poll(cx).map(Raced::Done)
