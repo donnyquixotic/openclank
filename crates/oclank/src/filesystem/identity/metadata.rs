@@ -5,7 +5,7 @@ use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{DirectoryIdentity, IdentityError};
+use super::{DirectoryIdentity, IdentityError, same_file};
 
 mod locator;
 pub(crate) mod target;
@@ -148,22 +148,6 @@ fn read_locator(file: &mut File) -> Result<Vec<u8>, MetadataError> {
         return Err(MetadataError::TooLarge);
     }
     Ok(bytes)
-}
-
-#[cfg(unix)]
-fn same_file(first: &File, second: &File) -> Result<bool, MetadataError> {
-    use std::os::unix::fs::MetadataExt;
-
-    let first = first.metadata()?;
-    let second = second.metadata()?;
-    Ok(first.dev() == second.dev() && first.ino() == second.ino())
-}
-
-#[cfg(windows)]
-const fn same_file(_first: &File, _second: &File) -> Result<bool, MetadataError> {
-    Err(MetadataError::Identity(
-        IdentityError::UnsupportedNativeIdentity,
-    ))
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
