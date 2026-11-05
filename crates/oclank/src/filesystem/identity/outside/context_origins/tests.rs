@@ -165,6 +165,19 @@ fn context_origins_refuse_rediscovered_or_different_root_selections() {
             Err(BindingLockError::WrongRoots)
         ));
     }
+    let lock = BindingLock::acquire(
+        &fixture.scratch.join("data"),
+        other.repository(),
+        other.worktree(),
+        InvocationUser::capture(),
+    )
+    .unwrap();
+    let ordinary = ContextOrigins::retain(&other, &lock).unwrap();
+    assert!(Arc::ptr_eq(ordinary.repository(), ordinary.worktree()));
+    drop(lock);
+    fs::remove_file(fixture.scratch.join("main-alias")).unwrap();
+    symlink("branch", fixture.scratch.join("main-alias")).unwrap();
+    assert!(ordinary.recheck().is_err());
 }
 
 #[test]
