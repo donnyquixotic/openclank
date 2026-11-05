@@ -12,4 +12,6 @@ pub use secret_exclusions::{SecretExclusionSourceError, SecretExclusions};
 pub use secret_names::matches_builtin_secret_name;
 pub use secret_pattern::{MAX_SECRET_PATTERN_BYTES, SecretPattern, SecretPatternError};
 
-pub use source_rule::{ParsedDenyRule, RuleSchemaError, RuleSchemaField, RuleSchemaProblem};
+pub use source_rule::{
+    ParsedAllowRule, ParsedDenyRule, RuleSchemaError, RuleSchemaField, RuleSchemaProblem,
+};
