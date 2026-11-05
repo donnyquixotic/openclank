@@ -142,6 +142,14 @@ fn require_outside(
 }
 
 mod ancestors;
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Unsupported native protection cannot select a stored association"
+    )
+)]
+pub(crate) mod association;
 pub(crate) mod binding_file;
 #[cfg_attr(
     not(target_os = "linux"),
