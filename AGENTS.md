@@ -11,6 +11,7 @@ The conventions every contributor and every agent follows in this repository. Th
 | `crates/oclank-tui` | The terminal user interface |
 | `crates/oclank` | The `oclank` binary: argument parsing, setup, headless mode, process entry points |
 | `ci/` | Scripts the CI workflows run; each one also runs locally |
+| `.config/` | The nextest configuration |
 | `.github/` | Workflows, templates, Dependabot, code owners |
 
 Dependencies point inward: the binary depends on everything, the providers and the interface depend on the core, and the core depends on no other workspace crate. Platform-specific code sits behind small adapters in the crate that owns the boundary; `cfg(unix)` and `cfg(windows)` never appear in the engine, the providers, the skills or the session store.
