@@ -150,4 +150,8 @@ fn kernel_mount_table_latches_errors_and_never_returns_a_selected_prefix() {
     for len in 0..SELECTED.len() {
         assert!(query(&SELECTED[..len], 1).is_err());
     }
+    let tail = b"1 0 0:1 / / rw - proc proc rw\n";
+    for len in 1..tail.len() {
+        assert!(query(&[SELECTED, &tail[..len]].concat(), 1).is_err());
+    }
 }
