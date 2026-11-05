@@ -51,7 +51,7 @@ impl PendingFile {
         .map_err(PrivateError::from)?;
         rename(outside.native.directory(), &self.0.name, name)?;
         let mut installed = self.0;
-        installed.name = name.to_owned();
+        name.clone_into(&mut installed.name);
         installed.recheck()?;
         Ok(installed)
     }
