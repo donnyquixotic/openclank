@@ -140,9 +140,13 @@ impl RepositoryDiscovery {
 
     /// Visits canonical ancestors from invocation through root, including absent markers.
     pub(crate) fn ancestor_paths(&self) -> impl Iterator<Item = &str> {
-        self.markers
-            .iter()
-            .map(|marker| marker_directory(marker).recorded_path())
+        self.ancestor_directories()
+            .map(|directory| directory.recorded_path())
+    }
+
+    /// Borrows the original invocation and physical ancestor directory selections.
+    pub(crate) fn ancestor_directories(&self) -> impl Iterator<Item = &Arc<DirectoryIdentity>> {
+        self.markers.iter().map(marker_directory)
     }
 
     /// Rechecks every marker and absence before the selected roots can be used.
@@ -160,7 +164,7 @@ impl RepositoryDiscovery {
     }
 }
 
-fn marker_directory(marker: &GitMarker) -> &DirectoryIdentity {
+fn marker_directory(marker: &GitMarker) -> &Arc<DirectoryIdentity> {
     match marker {
         GitMarker::Absent(directory) => directory,
         GitMarker::Ordinary(selected) => selected.repository(),
