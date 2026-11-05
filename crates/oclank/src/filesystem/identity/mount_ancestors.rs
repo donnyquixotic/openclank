@@ -15,6 +15,8 @@ use super::native::NativeDirectory;
 use super::procfs::{Procfs, ProcfsError};
 use super::{DirectoryIdentity, IdentityError, same_directory};
 
+pub(crate) mod namespace;
+
 /// Why original worktree-to-mount-root facts cannot be established or reused.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum MountAncestorError {
