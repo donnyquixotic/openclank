@@ -14,6 +14,11 @@ fn directory_name_profile_requires_ext_and_the_actual_raw_case_flag() {
         ));
     }
     require_flags(0).unwrap();
+    assert!(matches!(
+        require_flags(0x4000_0000),
+        Err(NameProfileError::Unsupported)
+    ));
+    require_flags(0x2000_0000).unwrap();
     for shift in 0..32 {
         let flags = 1_u32 << shift;
         assert_eq!(require_flags(flags).is_ok(), flags & CASE_FOLD == 0);
