@@ -1,5 +1,6 @@
 //! Atomic replacement retains the new named file and the original detached target separately.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::sync::Arc;
 
@@ -37,6 +38,7 @@ impl RetiredFile {
 pub(crate) struct ReplacedFile {
     installed: PrivateFile,
     retired: RetiredFile,
+    pending_name: OsString,
 }
 
 impl ReplacedFile {
@@ -44,6 +46,7 @@ impl ReplacedFile {
     pub(crate) fn recheck(&self) -> Result<(), PrivateFileError> {
         self.installed.recheck()?;
         self.retired.recheck()?;
+        require_absent(&self.installed.parent, &self.pending_name)?;
         self.installed.recheck()
     }
 
@@ -85,14 +88,41 @@ impl PendingFile {
         )?;
         let PrivateFile { file, parent, name } = original;
         let mut installed = self.0;
-        installed.name = name;
+        let pending_name = std::mem::replace(&mut installed.name, name);
         let selected = ReplacedFile {
             installed,
             retired: RetiredFile { file, parent },
+            pending_name,
         };
         selected.recheck()?;
         Ok(selected)
     }
+}
+
+fn require_absent(parent: &PrivateDirectory, name: &OsStr) -> Result<(), PrivateFileError> {
+    require_absent_with(parent, || {
+        parent
+            .outside()
+            .native
+            .directory()
+            .0
+            .symlink_metadata(name)
+            .map(|_| ())
+    })
+}
+
+fn require_absent_with(
+    parent: &PrivateDirectory,
+    lookup: impl FnOnce() -> io::Result<()>,
+) -> Result<(), PrivateFileError> {
+    parent.recheck()?;
+    match lookup() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(()) => return Err(PrivateFileError::Changed),
+    }
+    parent.recheck()?;
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
