@@ -33,6 +33,8 @@ pub(crate) mod outside;
 pub(crate) mod procfs;
 pub(crate) mod project_source;
 pub(crate) mod protection;
+#[cfg(target_os = "linux")]
+pub(crate) mod regular_file;
 
 /// Why a directory cannot provide a current native identity proof.
 #[derive(Debug, thiserror::Error)]
