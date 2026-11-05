@@ -45,6 +45,17 @@ impl ProtectedBindingSnapshot {
         &self.bytes
     }
 
+    /// Requires the original namespace proof and exact final name while retaining original bytes.
+    pub(crate) fn require_location(
+        &mut self,
+        parent: &Arc<PrivateDirectory>,
+        name: &OsStr,
+    ) -> Result<(), ProtectedSnapshotError> {
+        self.recheck()?;
+        self.file.require_location(parent, name)?;
+        self.recheck()
+    }
+
     /// Rechecks native protection and exact bounded original bytes together.
     #[expect(
         clippy::needless_pass_by_ref_mut,

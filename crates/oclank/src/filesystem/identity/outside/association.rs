@@ -70,8 +70,22 @@ impl<'lock> StoredAssociation<'lock> {
             }
             Err(error) => return Err(error.into()),
         };
+        Self::from_snapshot(lock, worktree, snapshot).map(Some)
+    }
+
+    /// Validates an original snapshot at its full-key slot without reopening another candidate.
+    ///
+    /// This does not assert the repository scope or establish complete durability.
+    pub(crate) fn from_snapshot(
+        lock: &'lock BindingLock,
+        worktree: &Arc<DirectoryIdentity>,
+        mut snapshot: ProtectedBindingSnapshot,
+    ) -> Result<Self, AssociationError> {
         lock.recheck()?;
         worktree.recheck()?;
+        let key = ContentHash::of(worktree.recorded_path().as_bytes());
+        let name = format!("{}.json", key.as_str());
+        snapshot.require_location(lock.worktrees(), OsStr::new(&name))?;
         let binding = RepositoryBinding::decode(snapshot.bytes())?;
         if binding.worktree() != worktree.recorded_path() {
             return Err(AssociationError::InvalidBinding);
@@ -83,7 +97,7 @@ impl<'lock> StoredAssociation<'lock> {
             binding,
         };
         selected.recheck()?;
-        Ok(Some(selected))
+        Ok(selected)
     }
 
     /// Borrows the original worktree anchor for bounded layout checks at that root.
