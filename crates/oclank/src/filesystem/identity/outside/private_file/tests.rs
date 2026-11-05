@@ -405,3 +405,5 @@ fn private_file_selection_never_reports_a_retained_objects_disappearance_as_init
         assert_eq!(selected.file().stream_position().unwrap(), 0);
     }
 }
+
+mod operations;
