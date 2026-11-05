@@ -2,6 +2,8 @@
 
 use toml::{Table, Value};
 
+use super::MAX_POLICY_SOURCE_BYTES;
+
 mod syntax;
 #[expect(
     missing_docs,
@@ -9,9 +11,6 @@ mod syntax;
 )]
 mod types;
 pub use types::{SourceEnvelopeError, SourceEnvelopeProblem, SourceField, SourceKind};
-
-/// Raw bytes per current source, including comments and whitespace.
-pub const MAX_POLICY_SOURCE_BYTES: usize = 1_048_576;
 
 /// A checked document envelope whose root values still require complete field and semantic validation.
 ///
