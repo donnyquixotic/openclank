@@ -166,6 +166,8 @@ fn create_private(directory: &Directory, name: &OsStr) -> Result<File, PrivateFi
     Ok(directory.0.open_with(name, &options)?.into_std())
 }
 
+pub(crate) mod pending;
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
