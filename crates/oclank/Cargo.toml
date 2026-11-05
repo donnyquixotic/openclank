@@ -17,12 +17,14 @@ path = "src/main.rs"
 cap-std = { workspace = true }
 cap-fs-ext = { workspace = true }
 clap = { workspace = true }
+getrandom = { workspace = true }
 keyring = { workspace = true }
 oclank-core = { workspace = true }
 oclank-providers = { workspace = true }
 oclank-tui = { workspace = true }
 rpassword = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 # The runtime the engine task runs on, and Ctrl-C.
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time"] }
@@ -41,7 +43,6 @@ rustix = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }
-serde_json = { workspace = true }
 
 # Drives the binary at a terminal: the interactive session needs one.
 [target.'cfg(unix)'.dev-dependencies]

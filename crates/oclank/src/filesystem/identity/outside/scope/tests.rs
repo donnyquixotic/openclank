@@ -10,13 +10,13 @@ use crate::fixture::Scratch;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-struct Fixture {
-    scratch: Scratch,
-    main: PathBuf,
+pub(super) struct Fixture {
+    pub(super) scratch: Scratch,
+    pub(super) main: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> TestResult<Option<Self>> {
+    pub(super) fn new() -> TestResult<Option<Self>> {
         let scratch = Scratch::created("association-scope");
         let main = scratch.join("main");
         fs::create_dir_all(main.join(".git/objects"))?;
@@ -37,11 +37,14 @@ impl Fixture {
         Ok(Some(fixture))
     }
 
-    fn discover(&self, relative: &str) -> Result<RepositoryDiscovery, DiscoveryError> {
+    pub(super) fn discover(&self, relative: &str) -> Result<RepositoryDiscovery, DiscoveryError> {
         RepositoryDiscovery::within_fixture(&self.main.join(relative), &self.scratch)
     }
 
-    fn lock(&self, discovery: &RepositoryDiscovery) -> Result<BindingLock, BindingLockError> {
+    pub(super) fn lock(
+        &self,
+        discovery: &RepositoryDiscovery,
+    ) -> Result<BindingLock, BindingLockError> {
         BindingLock::acquire(
             &self.scratch.join("data"),
             discovery.repository(),
@@ -50,7 +53,7 @@ impl Fixture {
         )
     }
 
-    fn linked(&self) -> TestResult<RepositoryBinding> {
+    pub(super) fn linked(&self) -> TestResult<RepositoryBinding> {
         let branch = self.main.join("branch");
         let private = self.main.join(".git/worktrees/branch");
         fs::create_dir_all(branch.join("deep"))?;
@@ -79,7 +82,7 @@ impl Fixture {
         )?)
     }
 
-    fn ordinary(&self) -> TestResult<RepositoryBinding> {
+    pub(super) fn ordinary(&self) -> TestResult<RepositoryBinding> {
         let discovery = self.discover(".")?;
         Ok(represented(
             discovery.repository(),
@@ -90,14 +93,14 @@ impl Fixture {
     }
 }
 
-fn path(lock: &BindingLock, binding: &RepositoryBinding) -> PathBuf {
+pub(super) fn path(lock: &BindingLock, binding: &RepositoryBinding) -> PathBuf {
     lock.worktrees()
         .outside()
         .canonical_path()
         .join(format!("{}.json", binding.worktree_key().as_str()))
 }
 
-fn store(lock: &BindingLock, binding: &RepositoryBinding) -> TestResult<()> {
+pub(super) fn store(lock: &BindingLock, binding: &RepositoryBinding) -> TestResult<()> {
     let name = format!("{}.json", binding.worktree_key().as_str());
     let selected = PrivateFile::create_new(lock.worktrees(), std::ffi::OsStr::new(&name))?;
     let mut file = selected.file();
