@@ -1,7 +1,12 @@
 //! Bounded event preflight refuses unsafe structural nesting before TOML tree construction.
 
-use toml_parser::parser::{Event, EventKind, RecursionGuard, ValidateWhitespace, parse_document};
-use toml_parser::{ParseError, Source};
+use std::cell::Cell;
+
+use toml_parser::decoder::Encoding;
+use toml_parser::parser::{
+    EventKind, EventReceiver, RecursionGuard, ValidateWhitespace, parse_document,
+};
+use toml_parser::{ErrorSink, ParseError, Source, Span};
 
 /// Raw bytes per current source, including ignored content, comments and whitespace.
 pub const MAX_POLICY_SOURCE_BYTES: usize = 1_048_576;
@@ -43,17 +48,31 @@ pub fn check_source_nesting(text: &str) -> Result<(), SourceNestingError> {
     }
     let source = Source::new(text);
     let tokens = source.lex().into_vec();
-    let mut state = Preflight::new();
-    let mut receive = |event| state.receive(event);
-    let mut receiver = ValidateWhitespace::new(&mut receive, source);
+    let parser_failure = Cell::new(None);
+    let mut state = Preflight::new(&parser_failure);
+    let mut receiver = ValidateWhitespace::new(&mut state, source);
     let mut receiver = RecursionGuard::new(&mut receiver, 80);
-    let mut parser_failure = None;
     let mut errors = |error: ParseError| {
-        parser_failure.get_or_insert_with(|| error.unexpected().map(|span| span.start()));
+        if parser_failure.get().is_none() {
+            parser_failure.set(Some(SourceNestingError::Syntax {
+                offset: error.unexpected().map(|span| span.start()),
+            }));
+        }
     };
     parse_document(&tokens, &mut receiver, &mut errors);
-    if let Some(offset) = state.failure.map(Some).or(parser_failure) {
-        return Err(SourceNestingError::Syntax { offset });
+    if let Some(error) = state
+        .failure
+        .map(|offset| SourceNestingError::Syntax {
+            offset: Some(offset),
+        })
+        .or_else(|| parser_failure.get())
+    {
+        return Err(error);
+    }
+    if state.count != 0 {
+        return Err(SourceNestingError::Syntax {
+            offset: Some(text.len()),
+        });
     }
     Ok(())
 }
@@ -85,7 +104,8 @@ impl Frame {
     }
 }
 
-struct Preflight {
+struct Preflight<'a> {
+    parser_failure: &'a Cell<Option<SourceNestingError>>,
     current: Frame,
     parents: [Frame; MAX_STRUCTURE_SCORE],
     count: usize,
@@ -94,9 +114,10 @@ struct Preflight {
     failure: Option<usize>,
 }
 
-impl Preflight {
-    const fn new() -> Self {
+impl<'a> Preflight<'a> {
+    const fn new(parser_failure: &'a Cell<Option<SourceNestingError>>) -> Self {
         Self {
+            parser_failure,
             current: Frame::ROOT,
             parents: [Frame::ROOT; MAX_STRUCTURE_SCORE],
             count: 0,
@@ -106,12 +127,11 @@ impl Preflight {
         }
     }
 
-    fn receive(&mut self, event: Event) {
-        if self.failure.is_some() {
+    fn receive(&mut self, kind: EventKind, offset: usize) {
+        if self.failed() {
             return;
         }
-        let offset = event.span().start();
-        match event.kind() {
+        match kind {
             EventKind::StdTableOpen | EventKind::ArrayTableOpen => self.keys = 0,
             EventKind::StdTableClose | EventKind::ArrayTableClose => {
                 self.current = Frame {
@@ -145,11 +165,9 @@ impl Preflight {
             }
             EventKind::Scalar => self.check(offset),
             EventKind::ValueSep => self.value = self.current.next_value(),
-            EventKind::KeySep
-            | EventKind::Whitespace
-            | EventKind::Comment
-            | EventKind::Newline
-            | EventKind::Error => {}
+            EventKind::KeySep | EventKind::Whitespace | EventKind::Comment | EventKind::Newline => {
+            }
+            EventKind::Error => self.failure = Some(offset),
         }
     }
 
@@ -159,9 +177,13 @@ impl Preflight {
         }
     }
 
+    const fn failed(&self) -> bool {
+        self.failure.is_some() || self.parser_failure.get().is_some()
+    }
+
     fn open(&mut self, container: Container, offset: usize) {
         self.check(offset);
-        if self.failure.is_some() {
+        if self.failed() {
             return;
         }
         let Some(parent) = self.parents.get_mut(self.count) else {
@@ -175,6 +197,62 @@ impl Preflight {
             container,
         };
         self.value = self.current.next_value();
+    }
+}
+
+impl EventReceiver for Preflight<'_> {
+    fn std_table_open(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::StdTableOpen, span.start());
+    }
+
+    fn std_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::StdTableClose, span.start());
+    }
+
+    fn array_table_open(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::ArrayTableOpen, span.start());
+    }
+
+    fn array_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::ArrayTableClose, span.start());
+    }
+
+    fn inline_table_open(&mut self, span: Span, _error: &mut dyn ErrorSink) -> bool {
+        self.receive(EventKind::InlineTableOpen, span.start());
+        !self.failed()
+    }
+
+    fn inline_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::InlineTableClose, span.start());
+    }
+
+    fn array_open(&mut self, span: Span, _error: &mut dyn ErrorSink) -> bool {
+        self.receive(EventKind::ArrayOpen, span.start());
+        !self.failed()
+    }
+
+    fn array_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::ArrayClose, span.start());
+    }
+
+    fn simple_key(&mut self, span: Span, _encoding: Option<Encoding>, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::SimpleKey, span.start());
+    }
+
+    fn key_val_sep(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::KeyValSep, span.start());
+    }
+
+    fn scalar(&mut self, span: Span, _encoding: Option<Encoding>, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::Scalar, span.start());
+    }
+
+    fn value_sep(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::ValueSep, span.start());
+    }
+
+    fn error(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+        self.receive(EventKind::Error, span.start());
     }
 }
 

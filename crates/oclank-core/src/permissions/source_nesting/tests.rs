@@ -39,6 +39,10 @@ fn source_nesting_preflight_accumulates_keys_inline_tables_and_array_elements() 
 #[test]
 fn source_nesting_preflight_charges_absolute_headers_for_possible_array_ancestors() {
     let path = format!("{}a", "a.".repeat(39));
+    assert!(check_source_nesting(&format!("{path}=0")).is_ok());
+    assert!(check_source_nesting(&format!("{path}.a=0")).is_err());
+    assert!(check_source_nesting(&format!("{path}={}", nested(1, 0))).is_ok());
+    assert!(check_source_nesting(&format!("{path}={}", nested(2, 0))).is_err());
     for header in [format!("[{path}]"), format!("[[{path}]]")] {
         assert!(check_source_nesting(&header).is_ok());
         assert!(check_source_nesting(&(header + "\nx=0")).is_err());
@@ -68,6 +72,10 @@ fn source_nesting_preflight_resets_sibling_and_completed_container_state() {
     assert!(check_source_nesting(&array).is_ok());
     let siblings = format!("x={{left={},right={},last=0}}", nested(6, 8), nested(6, 8));
     assert!(check_source_nesting(&siblings).is_ok());
+    let too_deep = format!("x={{left={},right={}}}", nested(70, 0), nested(79, 0));
+    assert!(check_source_nesting(&too_deep).is_err());
+    let too_deep = format!("x=[{},{}]", nested(70, 0), nested(79, 0));
+    assert!(check_source_nesting(&too_deep).is_err());
 }
 
 #[test]
@@ -78,6 +86,7 @@ fn source_nesting_preflight_treats_strings_and_comments_as_opaque_parser_tokens(
     );
     assert!(check_source_nesting(&text).is_ok());
     assert!(check_source_nesting("'a.b'.\"c.d\"={\"a.b\"=[{x=0},1]}\n").is_ok());
+    assert!(check_source_nesting("\"a\\u002Eb\"={\"x\\u002Ey\"=1}").is_ok());
 }
 
 #[test]
@@ -88,6 +97,17 @@ fn source_nesting_preflight_errors_retain_only_safe_numeric_offsets() {
         assert!(!format!("{error:?} {error}").contains("private-canary"));
         assert!(error.source().is_none());
     }
+    let failure = Cell::new(Some(SourceNestingError::Syntax { offset: Some(0) }));
+    let mut state = Preflight::new(&failure);
+    let span = Source::new("x={}").lex().into_vec()[0].span();
+    assert!(!state.inline_table_open(span, &mut ()));
+    assert!(!state.array_open(span, &mut ()));
+    state.std_table_open(span, &mut ());
+    state.simple_key(span, None, &mut ());
+    state.inline_table_close(span, &mut ());
+    assert_eq!(state.count, 0);
+    assert_eq!(state.keys, 0);
+    assert_eq!(state.failure, None);
 }
 
 #[test]
