@@ -15,6 +15,7 @@ pub(crate) mod linked;
 pub(crate) mod marker;
 pub(crate) mod metadata;
 pub(crate) mod native;
+pub(crate) mod outside;
 
 /// Why a directory cannot provide a current native identity proof.
 #[derive(Debug, thiserror::Error)]
