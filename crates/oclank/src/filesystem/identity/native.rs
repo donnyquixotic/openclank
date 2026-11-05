@@ -6,11 +6,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cap_fs_ext::DirExt;
+use cap_std::ambient_authority;
 
 use super::{Directory, IdentityError, canonical_name, same_directory, supported};
 
 enum Selection {
     Ambient(PathBuf),
+    Parent {
+        child: Arc<NativeDirectory>,
+    },
     Child {
         parent: Arc<NativeDirectory>,
         name: OsString,
@@ -21,15 +25,21 @@ impl Selection {
     fn open(&self) -> io::Result<Directory> {
         match self {
             Self::Ambient(path) => Directory::open(path),
+            Self::Parent { child } => child
+                .directory
+                .0
+                .open_parent_dir(ambient_authority())
+                .map(Directory),
             Self::Child { parent, name } => {
                 parent.directory.0.open_dir_nofollow(name).map(Directory)
             }
         }
     }
 
-    fn check_parent(&self) -> Result<(), IdentityError> {
+    fn recheck_anchor(&self) -> Result<(), IdentityError> {
         match self {
             Self::Ambient(_) => Ok(()),
+            Self::Parent { child } => child.recheck(),
             Self::Child { parent, .. } => parent.recheck(),
         }
     }
@@ -57,6 +67,26 @@ impl NativeDirectory {
             parent: Arc::clone(self),
             name: name.to_owned(),
         })
+    }
+
+    /// Retains the physical parent, preserving an existing child-parent selection.
+    pub(crate) fn parent(self: &Arc<Self>) -> Result<Option<Arc<Self>>, IdentityError> {
+        self.recheck()?;
+        let Some(expected) = self.canonical.parent() else {
+            return Ok(None);
+        };
+        let parent = match &self.selection {
+            Selection::Child { parent, .. } => Arc::clone(parent),
+            Selection::Ambient(_) | Selection::Parent { .. } => Self::bind(Selection::Parent {
+                child: Arc::clone(self),
+            })?,
+        };
+        if parent.canonical_path().as_os_str() != expected.as_os_str() {
+            return Err(IdentityError::Changed);
+        }
+        parent.recheck()?;
+        self.recheck()?;
+        Ok(Some(parent))
     }
 
     /// Borrows the held directory for confined relative I/O.
@@ -103,7 +133,7 @@ impl NativeDirectory {
         {
             return Err(IdentityError::Changed);
         }
-        self.selection.check_parent()
+        self.selection.recheck_anchor()
     }
 
     fn bind(selection: Selection) -> Result<Arc<Self>, IdentityError> {
@@ -126,7 +156,7 @@ impl NativeDirectory {
         {
             return Err(IdentityError::Changed);
         }
-        selection.check_parent()?;
+        selection.recheck_anchor()?;
         Ok(Arc::new(Self {
             directory,
             canonical,

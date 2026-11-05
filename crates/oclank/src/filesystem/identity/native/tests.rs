@@ -223,6 +223,122 @@ fn checked_directory_sync_refuses_a_different_object_even_when_it_is_a_directory
     ));
 }
 
+#[test]
+fn native_parent_anchors_keep_the_parent_used_to_select_a_real_child() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Scratch::created("native-parent-child-selection");
+    fs::create_dir_all(fixture.join("original/child")).unwrap();
+    fs::create_dir(fixture.join("other")).unwrap();
+    let alias = fixture.join("alias");
+    symlink("original", &alias).unwrap();
+    let original = NativeDirectory::open(&alias).unwrap();
+    let child = original.open_child(OsStr::new("child")).unwrap();
+    let parent = child.parent().unwrap().unwrap();
+    assert!(Arc::ptr_eq(&parent, &original));
+    parent.sync_all().unwrap();
+    fs::remove_file(&alias).unwrap();
+    symlink("other", &alias).unwrap();
+    assert!(parent.recheck().is_err());
+    assert!(child.parent().is_err());
+}
+
+#[test]
+fn native_parent_anchors_bind_the_original_alias_of_an_ambient_child() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Scratch::created("native-parent-ambient-selection");
+    for name in ["original", "other"] {
+        fs::create_dir(fixture.join(name)).unwrap();
+    }
+    let alias = fixture.join("alias");
+    symlink("original", &alias).unwrap();
+    let child = NativeDirectory::open(&alias).unwrap();
+    let parent = child.parent().unwrap().unwrap();
+    assert_eq!(
+        parent.canonical_path(),
+        child.canonical_path().parent().unwrap()
+    );
+    fs::remove_file(&alias).unwrap();
+    symlink("other", &alias).unwrap();
+    assert!(parent.recheck().is_err());
+}
+
+#[test]
+fn native_parent_anchors_refuse_a_child_moved_after_parent_lookup() {
+    let fixture = Scratch::created("native-parent-lookup-race");
+    fs::create_dir(fixture.join("child")).unwrap();
+    fs::create_dir(fixture.join("other")).unwrap();
+    let child = NativeDirectory::open(&fixture.join("child")).unwrap();
+    let selection = Selection::Parent {
+        child: Arc::clone(&child),
+    };
+    let directory = selection.open().unwrap();
+    let canonical = canonical_name(&directory).unwrap();
+    fs::rename(fixture.join("child"), fixture.join("other/moved")).unwrap();
+    assert!(NativeDirectory::bind_named(selection, directory, canonical).is_err());
+}
+
+#[test]
+fn native_parent_anchors_preserve_opaque_names_and_stop_at_filesystem_root() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let fixture = Scratch::created("native-parent-byte-name");
+    let name = OsString::from_vec(b"child-\xff".to_vec());
+    fs::create_dir(fixture.join("child-�")).unwrap();
+    match fs::create_dir(fixture.join(&name)) {
+        Ok(()) => {
+            let child = NativeDirectory::open(&fixture.join(&name)).unwrap();
+            let parent = child.parent().unwrap().unwrap();
+            assert_eq!(
+                parent.canonical_path(),
+                child.canonical_path().parent().unwrap()
+            );
+            parent.sync_all().unwrap();
+        }
+        Err(error) => {
+            assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
+            assert!(NativeDirectory::open(&fixture.join(&name)).is_err());
+        }
+    }
+    assert!(
+        NativeDirectory::open(Path::new("/"))
+            .unwrap()
+            .parent()
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn native_parent_anchors_keep_intermediate_relationships_during_nested_traversal() {
+    let fixture = Scratch::created("native-parent-nested");
+    fs::create_dir_all(fixture.join("first/second/third")).unwrap();
+    let child = NativeDirectory::open(&fixture.join("first/second/third")).unwrap();
+    let parent = child.parent().unwrap().unwrap();
+    let grandparent = parent.parent().unwrap().unwrap();
+    grandparent.recheck().unwrap();
+    fs::rename(
+        fixture.join("first/second/third"),
+        fixture.join("first/second/moved"),
+    )
+    .unwrap();
+    assert!(parent.recheck().is_err());
+    assert!(grandparent.recheck().is_err());
+}
+
+#[test]
+fn native_parent_anchors_lookup_the_parent_of_the_held_child_after_name_replacement() {
+    let fixture = Scratch::created("native-parent-held-lookup");
+    fs::create_dir_all(fixture.join("original/child")).unwrap();
+    let original = NativeDirectory::open(&fixture.join("original")).unwrap();
+    let child = NativeDirectory::open(&fixture.join("original/child")).unwrap();
+    fs::rename(fixture.join("original"), fixture.join("moved")).unwrap();
+    fs::create_dir_all(fixture.join("original/child")).unwrap();
+    let selected = Selection::Parent { child }.open().unwrap();
+    assert!(same_directory(&selected, original.directory()).unwrap());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn checked_directory_sync_propagates_an_actual_path_only_descriptor_sync_failure() {
