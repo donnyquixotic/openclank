@@ -129,3 +129,6 @@ pub use decoded::{
     RestrictionSourceFields, SourceFields, SourceFieldsError, SourceFieldsProblem, UserSourceFields,
 };
 pub use fields::DecodedSource;
+
+mod credentials;
+pub use credentials::{ScreenedSource, SourceScreenError};
