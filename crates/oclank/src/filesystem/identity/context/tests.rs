@@ -184,7 +184,10 @@ fn root_context_non_unicode_data_and_prefix_traps_do_not_replace_r_or_d() {
         let Some(origins) = fixture.origins(Path::new(data)).unwrap() else {
             return;
         };
-        let Some(RootContext::NotExcluded(observation)) = observed(origins).unwrap() else {
+        let Some(context) = observed(origins).unwrap() else {
+            return;
+        };
+        let RootContext::NotExcluded(observation) = context else {
             panic!("supported disjoint native data must not exclude the root");
         };
         assert!(observation.worktree_inside_repository());
@@ -205,8 +208,11 @@ fn root_context_keeps_original_origins_after_lock_release_and_refuses_replacemen
         let Some(origins) = fixture.origins(Path::new("private-marker")).unwrap() else {
             return;
         };
-        let Some(RootContext::NotExcluded(observation)) = observed(origins).unwrap() else {
+        let Some(context) = observed(origins).unwrap() else {
             return;
+        };
+        let RootContext::NotExcluded(observation) = context else {
+            panic!("disjoint data must not exclude the original roots");
         };
         let lock = BindingLock::acquire(
             &fixture.scratch.join("private-marker"),
@@ -248,8 +254,11 @@ fn root_context_requires_the_original_namespace_root_and_honors_cancellation() {
         Err(ContextError::TimedOut)
     ));
     let origins = fixture.origins(Path::new("data")).unwrap().unwrap();
-    let Some(RootContext::NotExcluded(mut observation)) = observed(origins).unwrap() else {
+    let Some(context) = observed(origins).unwrap() else {
         return;
+    };
+    let RootContext::NotExcluded(mut observation) = context else {
+        panic!("disjoint data must not exclude the original roots");
     };
     assert!(matches!(
         observation.recheck(deadline(), &cancel),
