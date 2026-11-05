@@ -36,7 +36,7 @@ impl SyncedPendingSourceSnapshot {
     ) -> Result<SourceSnapshot, SourceSnapshotError> {
         self.0.recheck()?;
         original.recheck()?;
-        let pending_parent = Arc::clone(self.0.file.checked().parent());
+        let pending_parent = self.0.file.checked().parent();
         let pending_name = self.0.file.checked().name().to_owned();
         let (parent, name) = match &original.0 {
             Observation::Present { file, .. } => {
@@ -44,7 +44,7 @@ impl SyncedPendingSourceSnapshot {
             }
             Observation::Absent { parent, name } => (Arc::clone(parent), name.clone()),
         };
-        if !Arc::ptr_eq(&parent, &pending_parent) {
+        if !Arc::ptr_eq(&parent, pending_parent) {
             return Err(SourceSnapshotError::Changed);
         }
         let (file, retired) = match original.0 {
