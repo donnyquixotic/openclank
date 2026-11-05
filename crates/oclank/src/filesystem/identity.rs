@@ -16,6 +16,7 @@ pub(crate) mod linked;
 pub(crate) mod marker;
 pub(crate) mod metadata;
 pub(crate) mod mount_path;
+pub(crate) mod mount_table;
 #[cfg_attr(
     not(target_os = "linux"),
     expect(

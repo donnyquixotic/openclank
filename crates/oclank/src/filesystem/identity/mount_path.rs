@@ -24,7 +24,13 @@ pub(crate) enum MountPathError {
 #[derive(Clone, Copy)]
 enum PathKind {
     Root,
-    Descendant,
+    Other,
+}
+
+#[derive(Clone, Copy)]
+enum FieldKind {
+    AbsolutePath,
+    FilesystemRoot,
 }
 
 enum Capture {
@@ -41,7 +47,7 @@ enum Escape {
     Failed,
 }
 
-/// Complete absolute path data; filesystem origin and actual object binding remain separate.
+/// Complete decoded field data; filesystem origin and actual object binding remain separate.
 pub(crate) struct DecodedMountPath {
     kind: PathKind,
     capture: Capture,
@@ -64,6 +70,7 @@ impl DecodedMountPath {
 
 /// Decodes one complete space-delimited kernel field without interpreting display text.
 pub(crate) struct MountPathDecoder {
+    field: FieldKind,
     kind: Option<PathKind>,
     capture: Capture,
     escape: Escape,
@@ -73,6 +80,7 @@ impl MountPathDecoder {
     /// Validates an unselected path with constant storage, regardless of its length.
     pub(crate) const fn discarding() -> Self {
         Self {
+            field: FieldKind::AbsolutePath,
             kind: None,
             capture: Capture::Discard,
             escape: Escape::Plain,
@@ -82,8 +90,20 @@ impl MountPathDecoder {
     /// Retains at most the existing native identity-path bound in decoded bytes.
     pub(crate) const fn retaining() -> Self {
         Self {
+            field: FieldKind::AbsolutePath,
             kind: None,
             capture: Capture::Retain(Vec::new()),
+            escape: Escape::Plain,
+        }
+    }
+
+    /// Validates an opaque filesystem root word for table classification, retaining no bytes.
+    /// Named paths must use the absolute-path constructors instead.
+    pub(super) const fn filesystem_root() -> Self {
+        Self {
+            field: FieldKind::FilesystemRoot,
+            kind: None,
+            capture: Capture::Discard,
             escape: Escape::Plain,
         }
     }
@@ -152,8 +172,9 @@ impl MountPathDecoder {
     fn emit(&mut self, byte: u8) -> Result<(), MountPathError> {
         self.kind = Some(match self.kind {
             None if byte == b'/' => PathKind::Root,
+            None if matches!(self.field, FieldKind::FilesystemRoot) => PathKind::Other,
             None => return Err(MountPathError::Absolute),
-            Some(PathKind::Root | PathKind::Descendant) => PathKind::Descendant,
+            Some(PathKind::Root | PathKind::Other) => PathKind::Other,
         });
         if let Capture::Retain(bytes) = &mut self.capture {
             if bytes.len() >= MAX_IDENTITY_PATH_BYTES {
