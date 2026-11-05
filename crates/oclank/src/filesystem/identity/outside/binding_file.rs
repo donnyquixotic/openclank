@@ -99,7 +99,7 @@ impl BindingFile {
     }
 }
 
-fn read_bytes(file: &mut File) -> Result<Vec<u8>, BindingFileError> {
+fn read_bytes<R: Read + Seek>(file: &mut R) -> Result<Vec<u8>, BindingFileError> {
     file.rewind()?;
     let mut bytes = Vec::new();
     file.take(MAX_REPOSITORY_BINDING_BYTES as u64 + 1)
@@ -109,6 +109,15 @@ fn read_bytes(file: &mut File) -> Result<Vec<u8>, BindingFileError> {
     }
     Ok(bytes)
 }
+
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Unsupported native protection cannot construct a protected snapshot"
+    )
+)]
+pub(crate) mod protected;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
