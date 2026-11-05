@@ -2,6 +2,7 @@
 
 use toml::{Table, Value};
 
+mod syntax;
 #[expect(
     missing_docs,
     reason = "Source, field and failure variants name plain data; types and methods are documented"
@@ -43,38 +44,12 @@ impl SourceEnvelope {
             return Err(fail(SourceEnvelopeProblem::TooLarge));
         }
         let text = std::str::from_utf8(bytes).map_err(|_| fail(SourceEnvelopeProblem::Encoding))?;
-        let fields: Table = toml::from_str(text).map_err(|error: toml::de::Error| {
-            fail(SourceEnvelopeProblem::Syntax {
-                offset: error.span().map(|span| span.start),
-            })
-        })?;
-        if matches!(kind, SourceKind::Global | SourceKind::Repository)
-            && fields
-                .keys()
-                .any(|key| matches!(key.as_str(), "git" | "user_shell"))
-        {
-            return Err(fail(SourceEnvelopeProblem::UnsupportedSetting));
-        }
-        if kind != SourceKind::Project && fields.keys().any(|key| !allowed(kind, key)) {
-            return Err(fail(SourceEnvelopeProblem::UnknownField));
-        }
+        let (fields, ignored_project_keys) = syntax::fields(text, kind).map_err(fail)?;
         match fields.get("version") {
             Some(Value::Integer(1)) => {}
             None if kind == SourceKind::Project => {}
             _ => return Err(fail(SourceEnvelopeProblem::Version)),
         }
-        let mut ignored_project_keys = Vec::new();
-        let fields = fields
-            .into_iter()
-            .filter_map(|(key, value)| {
-                if allowed(kind, &key) {
-                    Some((key, value))
-                } else {
-                    ignored_project_keys.push(key);
-                    None
-                }
-            })
-            .collect();
         Ok(Some(Self {
             kind,
             fields,

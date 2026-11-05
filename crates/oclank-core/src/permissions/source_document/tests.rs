@@ -179,3 +179,39 @@ fn source_envelopes_enforce_raw_bound_including_comments_and_ignored_project_val
         SourceEnvelopeProblem::TooLarge
     );
 }
+
+#[test]
+fn source_envelopes_preserve_valid_tables_with_internal_datetime_marker_keys() {
+    let marker = "$__toml_private_datetime";
+    for value in ["0", "'1979-05-27'", "{nested=[1,2,3]}"] {
+        let project = SourceEnvelope::parse(
+            SourceKind::Project,
+            Some(format!("ignored={{'{marker}'={value}}}").as_bytes()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(project.ignored_project_keys(), ["ignored"]);
+        let source = SourceEnvelope::parse(SourceKind::Global, Some(format!("version=1\nrule=[{{'{marker}'={value}}}]\ndeny={{nested={{'{marker}'={value}}}}}").as_bytes())).unwrap().unwrap();
+        let rules = source.get(SourceField::Rule).unwrap().as_array().unwrap();
+        assert!(rules[0].is_table());
+        assert_eq!(rules[0].as_table().unwrap().len(), 1);
+        assert!(rules[0].get(marker).is_some());
+        assert!(
+            source
+                .get(SourceField::Deny)
+                .unwrap()
+                .get("nested")
+                .unwrap()
+                .is_table()
+        );
+    }
+    let source = SourceEnvelope::parse(
+        SourceKind::Global,
+        Some(b"version=1\ndeny=[1979-05-27,{value=1979-05-27}]"),
+    )
+    .unwrap()
+    .unwrap();
+    let values = source.get(SourceField::Deny).unwrap().as_array().unwrap();
+    assert!(values[0].is_datetime());
+    assert!(values[1].get("value").unwrap().is_datetime());
+}
