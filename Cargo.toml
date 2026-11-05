@@ -61,6 +61,7 @@ libc = "0.2.191"
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 # The catalog's data and the configuration files.
 toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
+toml_parser = { version = "1.1.5", default-features = false, features = ["std"] }
 # Setup's edits to the configuration, which keep the user's comments.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
 # A key typed at setup without showing it.
