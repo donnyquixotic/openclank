@@ -87,6 +87,20 @@ impl OutsideDirectory {
         )
     }
 
+    /// Synchronizes this held directory while rechecking the outside-root selections.
+    pub(crate) fn sync_all(&self) -> Result<(), OutsideError> {
+        self.sync_with(NativeDirectory::sync_all)
+    }
+
+    fn sync_with(
+        &self,
+        synchronize: impl FnOnce(&NativeDirectory) -> Result<(), IdentityError>,
+    ) -> Result<(), OutsideError> {
+        self.recheck()?;
+        synchronize(&self.native)?;
+        self.recheck()
+    }
+
     fn bind(
         native: Arc<NativeDirectory>,
         repository: &Arc<DirectoryIdentity>,

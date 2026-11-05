@@ -86,6 +86,7 @@ fn outside_authority_directories_preserve_native_byte_names() {
                 Some(name.as_os_str())
             );
             selected.recheck().unwrap();
+            selected.sync_all().unwrap();
         }
         Err(error) => {
             assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
@@ -300,4 +301,46 @@ fn private_authority_children_propagate_creation_errors_instead_of_reusing() {
     assert!(
         matches!(result, Err(OutsideError::Identity(IdentityError::Io(error))) if error.kind() == io::ErrorKind::PermissionDenied)
     );
+}
+
+#[test]
+fn checked_directory_sync_preserves_outside_repository_and_worktree_bindings() {
+    let fixture = Scratch::created("outside-checked-directory-sync");
+    for name in ["repository", "worktree", "data"] {
+        fs::create_dir(fixture.join(name)).unwrap();
+    }
+    let alias = fixture.join("worktree-alias");
+    symlink("worktree", &alias).unwrap();
+    let repository = DirectoryIdentity::open(&fixture.join("repository")).unwrap();
+    let worktree = DirectoryIdentity::open(&alias).unwrap();
+    let selected =
+        OutsideDirectory::open_existing(&fixture.join("data"), &repository, &worktree).unwrap();
+    selected.sync_all().unwrap();
+    fs::remove_file(&alias).unwrap();
+    fs::create_dir(&alias).unwrap();
+    assert!(selected.sync_all().is_err());
+}
+
+#[test]
+fn checked_directory_sync_rechecks_repository_and_worktree_after_sync_io() {
+    for changed in ["repository-alias", "worktree-alias"] {
+        let fixture = Scratch::created("outside-checked-directory-after-sync");
+        for name in ["repository", "worktree", "data"] {
+            fs::create_dir(fixture.join(name)).unwrap();
+            symlink(name, fixture.join(format!("{name}-alias"))).unwrap();
+        }
+        let repository = DirectoryIdentity::open(&fixture.join("repository-alias")).unwrap();
+        let worktree = DirectoryIdentity::open(&fixture.join("worktree-alias")).unwrap();
+        let selected =
+            OutsideDirectory::open_existing(&fixture.join("data"), &repository, &worktree).unwrap();
+        let alias = fixture.join(changed);
+        let result = selected.sync_with(|native| {
+            native.sync_all()?;
+            fs::remove_file(&alias)?;
+            fs::create_dir(&alias)?;
+            Ok(())
+        });
+        assert!(result.is_err(), "{changed}");
+        assert!(alias.is_dir());
+    }
 }

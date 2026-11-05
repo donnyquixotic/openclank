@@ -71,6 +71,7 @@ fn native_directory_anchor_preserves_non_unicode_root_names_without_substitution
                 Some(name.as_os_str())
             );
             selected.recheck().unwrap();
+            selected.sync_all().unwrap();
             assert!(matches!(
                 super::super::DirectoryIdentity::open(&path),
                 Err(IdentityError::Unrepresentable)
@@ -121,5 +122,116 @@ fn native_directory_anchor_keeps_record_restrictions_in_the_representable_wrappe
     assert!(matches!(
         super::super::DirectoryIdentity::open(&path),
         Err(IdentityError::Unrepresentable)
+    ));
+}
+
+#[test]
+fn checked_directory_sync_synchronizes_existing_and_created_native_objects() {
+    let fixture = Scratch::created("checked-directory-sync");
+    let native = NativeDirectory::open(&fixture).unwrap();
+    fs::write(
+        fixture.join("entry"),
+        b"file contents are synchronized separately",
+    )
+    .unwrap();
+    native.sync_all().unwrap();
+    fs::create_dir(fixture.join("child")).unwrap();
+    native
+        .open_child(OsStr::new("child"))
+        .unwrap()
+        .sync_all()
+        .unwrap();
+}
+
+#[test]
+fn checked_directory_sync_refuses_stale_aliases_before_sync_io() {
+    use std::cell::Cell;
+    use std::os::unix::fs::symlink;
+
+    let fixture = Scratch::created("checked-directory-before-sync");
+    fs::create_dir(fixture.join("original")).unwrap();
+    fs::create_dir(fixture.join("other")).unwrap();
+    let alias = fixture.join("alias");
+    symlink("original", &alias).unwrap();
+    let native = NativeDirectory::open(&alias).unwrap();
+    fs::remove_file(&alias).unwrap();
+    symlink("other", &alias).unwrap();
+    let attempted = Cell::new(false);
+    assert!(
+        native
+            .sync_with(|_| {
+                attempted.set(true);
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(!attempted.get());
+}
+
+#[test]
+fn checked_directory_sync_rechecks_after_io_and_preserves_native_sync_errors() {
+    use std::os::unix::fs::symlink;
+
+    for fail_sync in [false, true] {
+        let fixture = Scratch::created("checked-directory-after-sync");
+        fs::create_dir(fixture.join("original")).unwrap();
+        fs::create_dir(fixture.join("other")).unwrap();
+        let alias = fixture.join("alias");
+        symlink("original", &alias).unwrap();
+        let native = NativeDirectory::open(&alias).unwrap();
+        let result = native.sync_with(|_| {
+            fs::remove_file(&alias)?;
+            symlink("other", &alias)?;
+            if fail_sync {
+                Err(IdentityError::Io(io::ErrorKind::PermissionDenied.into()))
+            } else {
+                Ok(())
+            }
+        });
+        if fail_sync {
+            assert!(
+                matches!(result, Err(IdentityError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+            );
+        } else {
+            assert!(matches!(result, Err(IdentityError::Changed)));
+        }
+    }
+}
+
+#[test]
+fn checked_directory_sync_refuses_a_different_object_even_when_it_is_a_directory() {
+    let fixture = Scratch::created("checked-directory-object");
+    fs::create_dir(fixture.join("first")).unwrap();
+    fs::create_dir(fixture.join("second")).unwrap();
+    let first = NativeDirectory::open(&fixture.join("first")).unwrap();
+    let second = NativeDirectory::open(&fixture.join("second")).unwrap();
+    let different = second.directory().0.open(".").unwrap();
+    assert!(matches!(
+        sync_directory_file(first.directory(), &different),
+        Err(IdentityError::Changed)
+    ));
+    fs::write(fixture.join("file"), b"not a directory").unwrap();
+    let file = NativeDirectory::open(&fixture)
+        .unwrap()
+        .directory()
+        .0
+        .open("file")
+        .unwrap();
+    assert!(matches!(
+        sync_directory_file(first.directory(), &file),
+        Err(IdentityError::Changed)
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn checked_directory_sync_propagates_an_actual_path_only_descriptor_sync_failure() {
+    let fixture = Scratch::created("checked-directory-path-only-sync");
+    let native = NativeDirectory::open(&fixture).unwrap();
+    let path_only =
+        cap_std::fs::File::from_std(native.directory().0.try_clone().unwrap().into_std_file());
+    assert!(matches!(
+        sync_directory_file(native.directory(), &path_only),
+        Err(IdentityError::Io(error)) if error.raw_os_error() == Some(libc::EBADF)
     ));
 }
