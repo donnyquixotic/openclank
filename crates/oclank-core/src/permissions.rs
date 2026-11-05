@@ -5,6 +5,7 @@ mod repository_binding;
 mod secret_exclusions;
 mod secret_names;
 mod secret_pattern;
+mod source_document;
 mod source_rule;
 
 pub use repository_binding::{BindingDecodeError, MAX_REPOSITORY_BINDING_BYTES, RepositoryBinding};
@@ -14,4 +15,9 @@ pub use secret_pattern::{MAX_SECRET_PATTERN_BYTES, SecretPattern, SecretPatternE
 
 pub use source_rule::{
     ParsedAllowRule, ParsedDenyRule, RuleSchemaError, RuleSchemaField, RuleSchemaProblem,
+};
+
+pub use source_document::{
+    MAX_POLICY_SOURCE_BYTES, SourceEnvelope, SourceEnvelopeError, SourceEnvelopeProblem,
+    SourceField, SourceKind,
 };

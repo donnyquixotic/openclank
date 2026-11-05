@@ -1,0 +1,181 @@
+use super::*;
+use std::error::Error;
+
+const KINDS: [SourceKind; 4] = [
+    SourceKind::Global,
+    SourceKind::Repository,
+    SourceKind::Baseline,
+    SourceKind::Project,
+];
+
+fn rejected(kind: SourceKind, text: &[u8]) -> SourceEnvelopeError {
+    SourceEnvelope::parse(kind, Some(text)).err().unwrap()
+}
+
+#[test]
+fn source_envelopes_distinguish_missing_empty_and_explicit_empty_versioned_documents() {
+    for kind in KINDS {
+        assert!(SourceEnvelope::parse(kind, None).unwrap().is_none());
+        for text in [b"".as_slice(), b" # comment\n", b"version = 1\n"] {
+            let result = SourceEnvelope::parse(kind, Some(text));
+            if kind == SourceKind::Project || text.starts_with(b"version") {
+                let envelope = result.unwrap().unwrap();
+                assert_eq!(envelope.kind(), kind);
+                assert_eq!(envelope.ignored_project_keys(), Vec::<String>::new());
+            } else {
+                assert_eq!(
+                    result.err().unwrap().problem,
+                    SourceEnvelopeProblem::Version
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn source_envelopes_require_exact_integer_version_without_coercion() {
+    for kind in KINDS {
+        for value in [
+            "\"1\"",
+            "1.0",
+            "true",
+            "false",
+            "0",
+            "2",
+            "[]",
+            "{}",
+            "1979-05-27",
+        ] {
+            let error = rejected(kind, format!("version = {value}\n").as_bytes());
+            assert_eq!(error.kind, kind);
+            assert_eq!(error.problem, SourceEnvelopeProblem::Version, "{value}");
+        }
+        for value in ["1", "+1", "0x1", "0o1", "0b1"] {
+            assert!(
+                SourceEnvelope::parse(kind, Some(format!("version={value}").as_bytes())).is_ok()
+            );
+        }
+    }
+}
+
+#[test]
+fn source_envelopes_reject_unknown_trusted_keys_and_reserve_unimplemented_user_settings() {
+    for kind in [
+        SourceKind::Global,
+        SourceKind::Repository,
+        SourceKind::Baseline,
+    ] {
+        let error = rejected(kind, b"version=1\n\"private-key\"='private-value'\n");
+        assert_eq!(error.problem, SourceEnvelopeProblem::UnknownField);
+        assert!(!format!("{error:?} {error}").contains("private-"));
+        assert!(error.source().is_none());
+        for key in ["git", "user_shell"] {
+            let error = rejected(kind, format!("version=1\n[{key}]\n").as_bytes());
+            assert_eq!(
+                error.problem,
+                if kind == SourceKind::Baseline {
+                    SourceEnvelopeProblem::UnknownField
+                } else {
+                    SourceEnvelopeProblem::UnsupportedSetting
+                }
+            );
+        }
+    }
+    for (kind, key) in [
+        (SourceKind::Global, "max_mode"),
+        (SourceKind::Repository, "max_mode"),
+        (SourceKind::Baseline, "rule"),
+        (SourceKind::Baseline, "secret_exclusions"),
+    ] {
+        assert_eq!(
+            rejected(kind, format!("version=1\n{key}=[]\n").as_bytes()).problem,
+            SourceEnvelopeProblem::UnknownField
+        );
+    }
+}
+
+#[test]
+fn source_envelopes_project_extraction_discards_complete_ignored_values_but_retains_known_fields() {
+    let text = b"rule=17\nsecret_exclusions=['private-value']\nunknown={nested={value=1979-05-27}}\ndeny=[]\nprotected_paths=['Exact/Path']\nmax_mode='ask'\n[git]\nsetting='private-value'\n";
+    let envelope = SourceEnvelope::parse(SourceKind::Project, Some(text))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        envelope.ignored_project_keys(),
+        ["git", "rule", "secret_exclusions", "unknown"]
+    );
+    assert!(envelope.get(SourceField::Rule).is_none());
+    assert!(envelope.get(SourceField::SecretExclusions).is_none());
+    assert_eq!(
+        envelope.get(SourceField::Deny),
+        Some(&Value::Array(Vec::new()))
+    );
+    assert_eq!(
+        envelope.get(SourceField::MaxMode).and_then(Value::as_str),
+        Some("ask")
+    );
+    assert_eq!(
+        envelope
+            .get(SourceField::ProtectedPaths)
+            .unwrap()
+            .as_array()
+            .unwrap()[0]
+            .as_str(),
+        Some("Exact/Path")
+    );
+    assert!(envelope.get(SourceField::Version).is_none());
+    assert!(matches!(
+        rejected(SourceKind::Project, b"ignored='unterminated").problem,
+        SourceEnvelopeProblem::Syntax { .. }
+    ));
+}
+
+#[test]
+fn source_envelopes_validate_all_syntax_and_encoding_without_parser_snippet_or_value_leakage() {
+    for text in [
+        b"version=1\nprivate-key='private-value\n".as_slice(),
+        b"version=1\nversion=2\n# private-value\n",
+        b"version=1\n[private-key\n",
+    ] {
+        for kind in KINDS {
+            let error = rejected(kind, text);
+            assert!(
+                matches!(error.problem, SourceEnvelopeProblem::Syntax { offset: Some(offset) } if offset <= text.len())
+            );
+            assert!(!format!("{error:?} {error}").contains("private-"));
+            assert!(error.source().is_none());
+        }
+    }
+    for kind in KINDS {
+        assert_eq!(
+            rejected(kind, &[0xff]).problem,
+            SourceEnvelopeProblem::Encoding
+        );
+        assert_eq!(
+            rejected(kind, &vec![0xff; MAX_POLICY_SOURCE_BYTES + 1]).problem,
+            SourceEnvelopeProblem::TooLarge
+        );
+    }
+}
+
+#[test]
+fn source_envelopes_enforce_raw_bound_including_comments_and_ignored_project_values() {
+    let mut bytes = b"version=1\n#".to_vec();
+    bytes.resize(MAX_POLICY_SOURCE_BYTES, b'x');
+    for kind in KINDS {
+        assert!(SourceEnvelope::parse(kind, Some(&bytes)).is_ok());
+        let mut oversized = bytes.clone();
+        oversized.push(b'x');
+        assert_eq!(
+            rejected(kind, &oversized).problem,
+            SourceEnvelopeProblem::TooLarge
+        );
+    }
+    let mut bytes = b"ignored='".to_vec();
+    bytes.resize(MAX_POLICY_SOURCE_BYTES, b'x');
+    bytes.push(b'\'');
+    assert_eq!(
+        rejected(SourceKind::Project, &bytes).problem,
+        SourceEnvelopeProblem::TooLarge
+    );
+}
