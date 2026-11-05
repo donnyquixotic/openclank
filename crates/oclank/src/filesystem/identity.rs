@@ -15,6 +15,7 @@ pub(crate) mod layout;
 pub(crate) mod linked;
 pub(crate) mod marker;
 pub(crate) mod metadata;
+pub(crate) mod name_profile;
 pub(crate) mod native;
 pub(crate) mod outside;
 pub(crate) mod project_source;

@@ -1,0 +1,46 @@
+//! Held-directory queries establish name and mount facts without granting repository access.
+
+use std::io;
+
+use super::{IdentityError, native::NativeDirectory};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+/// Observes supported name and mount facts on the original held directory.
+pub(crate) fn directory_mount(
+    directory: &NativeDirectory,
+) -> Result<MountIdentity, NameProfileError> {
+    linux::directory_mount(directory)
+}
+
+/// Native mount identity observed on one actual held object.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct MountIdentity {
+    pub(crate) id: u64,
+    pub(crate) major: u32,
+    pub(crate) minor: u32,
+}
+
+/// Why an actual directory cannot supply the required native name facts.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NameProfileError {
+    #[error("native directory name profile is unsupported")]
+    Unsupported,
+    #[error("native directory query selected a different object or mount")]
+    Changed,
+    #[error("native directory query requires a directory")]
+    WrongKind,
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// Refuses systems without a reviewed native name and mount query profile.
+#[cfg(not(target_os = "linux"))]
+pub(crate) const fn directory_mount(
+    _directory: &NativeDirectory,
+) -> Result<MountIdentity, NameProfileError> {
+    Err(NameProfileError::Unsupported)
+}
