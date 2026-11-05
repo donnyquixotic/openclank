@@ -288,10 +288,14 @@ fn observed_source_installation_refuses_changed_final_bytes_and_reappearing_pend
                     Ok(installed)
                 },
             );
-            assert!(
-                matches!(result, Err(SourceSnapshotError::Changed)),
-                "{present} {change_bytes}"
-            );
+            if present && !change_bytes {
+                assert!(matches!(
+                    result,
+                    Err(SourceSnapshotError::File(PrivateFileError::Changed))
+                ));
+            } else {
+                assert!(matches!(result, Err(SourceSnapshotError::Changed)));
+            }
         }
     }
 }
