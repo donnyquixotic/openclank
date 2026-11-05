@@ -142,6 +142,7 @@ fn require_outside(
 }
 
 mod ancestors;
+pub(crate) mod binding_file;
 mod creation;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
