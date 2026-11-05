@@ -32,7 +32,7 @@ ci/hygiene_test.sh
 ci/hygiene.sh
 ```
 
-CI runs the format, lint, test and documentation gates on Linux, macOS and Windows, the dependency, spelling and TOML gates on Linux, and the hygiene gate on the tracked files, the commit messages, and the pull request title and body, again whenever the title or body is edited.
+A pull request runs the format, lint, test and documentation gates on Linux and Windows once it leaves draft, the dependency, spelling and TOML gates on Linux, and the hygiene gate on the tracked files, the commit messages, and the pull request title and body, again whenever the title or body is edited. A nightly run on main covers all three platforms and refreshes the build cache; `gh workflow run ci.yml --ref <branch>` runs the same three-platform matrix on a branch on demand.
 
 ## Polish
 
@@ -57,7 +57,7 @@ CI runs the format, lint, test and documentation gates on Linux, macOS and Windo
 
 | Tier | Covers | Required before merge |
 | --- | --- | --- |
-| A, independent review | Anything touching an authority or trust boundary: permissions, rules, the sandbox, secrets, shell and git execution, the session record format, provider request and billing paths, the release workflow, and dependency updates to crates on those paths | Tests for the change, green CI on all three platforms, and an independent review in a fresh context by a reviewer who did not write the change |
+| A, independent review | Anything touching an authority or trust boundary: permissions, rules, the sandbox, secrets, shell and git execution, the session record format, provider request and billing paths, the release workflow, and dependency updates to crates on those paths | Tests for the change, green CI on all three platforms (`gh workflow run ci.yml --ref <branch>` on the branch), and an independent review in a fresh context by a reviewer who did not write the change |
 | B, self-review | Features, the interface, skills, adapter happy paths, catalog data, other dependency updates | Tests, green CI, and the author's self-review against the polish list above |
 | C, CI only | Documentation and chores | Green CI |
 
