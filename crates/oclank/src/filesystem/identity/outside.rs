@@ -144,6 +144,14 @@ fn require_outside(
 mod ancestors;
 pub(crate) mod binding_file;
 mod creation;
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Unsupported native protection cannot construct a private namespace witness"
+    )
+)]
+pub(crate) mod private;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;

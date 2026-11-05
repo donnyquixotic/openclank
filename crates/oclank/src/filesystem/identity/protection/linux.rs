@@ -19,6 +19,7 @@ enum Kind {
 }
 
 /// The effective user captured for one invocation's native protection checks.
+#[derive(Clone, Copy)]
 pub(crate) struct InvocationUser {
     uid: u32,
 }
@@ -33,7 +34,7 @@ impl InvocationUser {
 
     /// Rechecks a held directory and its native ownership and private access.
     pub(crate) fn check_directory(
-        &self,
+        self,
         directory: &NativeDirectory,
     ) -> Result<(), ProtectionError> {
         directory.recheck()?;
@@ -54,7 +55,7 @@ impl InvocationUser {
     /// Checks a held regular file's owner, private access and single link.
     ///
     /// The caller separately proves its no-follow name, outside parent and original bytes.
-    pub(crate) fn check_file(&self, file: &File) -> Result<(), ProtectionError> {
+    pub(crate) fn check_file(self, file: &File) -> Result<(), ProtectionError> {
         require_filesystem(
             rustix::fs::fstatfs(file)
                 .map(|metadata| metadata.f_type)
