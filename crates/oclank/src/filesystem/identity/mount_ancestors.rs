@@ -161,7 +161,10 @@ fn require_same(first: &NativeDirectory, next: &NativeDirectory) -> Result<(), M
     Ok(())
 }
 
-fn checkpoint(deadline: Instant, cancel: &CancellationToken) -> Result<(), MountAncestorError> {
+pub(super) fn checkpoint(
+    deadline: Instant,
+    cancel: &CancellationToken,
+) -> Result<(), MountAncestorError> {
     if cancel.is_cancelled() {
         Err(MountAncestorError::Cancelled)
     } else if Instant::now() >= deadline {
