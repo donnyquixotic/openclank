@@ -334,3 +334,45 @@ fn private_file_selection_preserve_native_filename_bytes() {
         .recheck()
         .unwrap();
 }
+
+#[test]
+fn private_file_selection_rechecks_a_parent_after_missing_during_the_acquisition_recheck() {
+    for changed in ["mode", "data-alias", "repository-alias", "worktree-alias"] {
+        for missing in [false, true] {
+            let fixture = Scratch::created("private-file-recheck-missing");
+            let base = outside_base(&fixture).unwrap();
+            let Some(parent) = namespace(&base).unwrap() else {
+                return;
+            };
+            let selected = fixture_file(&parent, OsStr::new("binding")).unwrap();
+            let called = Cell::new(false);
+            let result = selected.recheck_with(|_, _| {
+                called.set(true);
+                if changed == "mode" {
+                    fs::set_permissions(
+                        parent.outside().canonical_path(),
+                        fs::Permissions::from_mode(0o755),
+                    )?;
+                } else {
+                    fs::remove_file(fixture.join(changed))?;
+                    fs::create_dir(fixture.join(changed))?;
+                }
+                let kind = if missing {
+                    io::ErrorKind::NotFound
+                } else {
+                    io::ErrorKind::PermissionDenied
+                };
+                Err(PrivateFileError::Io(kind.into()))
+            });
+            assert!(called.get());
+            if missing {
+                assert!(matches!(result, Err(PrivateFileError::Private(_))));
+            } else {
+                assert!(
+                    matches!(result, Err(PrivateFileError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+                );
+            }
+            assert_eq!(selected.file().stream_position().unwrap(), 0);
+        }
+    }
+}

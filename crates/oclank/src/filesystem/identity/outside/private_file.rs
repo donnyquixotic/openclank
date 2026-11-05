@@ -54,8 +54,18 @@ impl PrivateFile {
 
     /// Rechecks the original name, file object, private properties and namespace chain.
     pub(crate) fn recheck(&self) -> Result<(), PrivateFileError> {
+        self.recheck_with(open_regular)
+    }
+
+    fn recheck_with(
+        &self,
+        open: impl FnOnce(&Directory, &OsStr) -> Result<File, PrivateFileError>,
+    ) -> Result<(), PrivateFileError> {
         self.parent.recheck()?;
-        let selected = open_regular(self.parent.outside().native.directory(), &self.name)?;
+        let selected = checked_open(
+            &self.parent,
+            open(self.parent.outside().native.directory(), &self.name),
+        )?;
         if !same_file(&self.file, &selected)? {
             return Err(PrivateFileError::Changed);
         }
@@ -78,13 +88,7 @@ impl PrivateFile {
             &outside.worktree,
         )
         .map_err(PrivateError::from)?;
-        let file = match open(outside.native.directory(), name) {
-            Err(PrivateFileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                parent.recheck()?;
-                return Err(PrivateFileError::Io(error));
-            }
-            result => result?,
-        };
+        let file = checked_open(parent, open(outside.native.directory(), name))?;
         let selected = Self {
             file,
             parent: Arc::clone(parent),
@@ -92,6 +96,19 @@ impl PrivateFile {
         };
         selected.recheck()?;
         Ok(selected)
+    }
+}
+
+fn checked_open(
+    parent: &PrivateDirectory,
+    opened: Result<File, PrivateFileError>,
+) -> Result<File, PrivateFileError> {
+    match opened {
+        Err(PrivateFileError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            parent.recheck()?;
+            Err(PrivateFileError::Io(error))
+        }
+        result => result,
     }
 }
 
