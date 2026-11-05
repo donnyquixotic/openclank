@@ -6,6 +6,7 @@ use super::ProtectionError;
 use crate::filesystem::identity::native::NativeDirectory;
 
 /// A native principal whose protection backend cannot establish binding authority.
+#[derive(Clone, Copy)]
 pub(crate) struct InvocationUser;
 
 #[expect(
@@ -20,14 +21,14 @@ impl InvocationUser {
 
     /// Refuses directory protection without a complete reviewed native backend.
     pub(crate) const fn check_directory(
-        &self,
+        self,
         _directory: &NativeDirectory,
     ) -> Result<(), ProtectionError> {
         Err(ProtectionError::UnsupportedProtection)
     }
 
     /// Refuses file protection without a complete reviewed native backend.
-    pub(crate) const fn check_file(&self, _file: &File) -> Result<(), ProtectionError> {
+    pub(crate) const fn check_file(self, _file: &File) -> Result<(), ProtectionError> {
         Err(ProtectionError::UnsupportedProtection)
     }
 }
