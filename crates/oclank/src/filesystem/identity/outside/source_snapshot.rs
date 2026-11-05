@@ -9,7 +9,7 @@ use super::private::{PrivateDirectory, PrivateError};
 use super::private_file::{PrivateFile, PrivateFileError};
 
 /// The raw input bound, independent of the effective policy's encoded size limit.
-pub(crate) const MAX_SOURCE_BYTES: usize = 1_048_576;
+pub(crate) use oclank_core::permissions::MAX_POLICY_SOURCE_BYTES as MAX_SOURCE_BYTES;
 
 /// Why a trusted source cannot retain its original observation.
 #[derive(Debug, thiserror::Error)]

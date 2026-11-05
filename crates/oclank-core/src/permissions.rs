@@ -6,8 +6,11 @@ mod repository_binding;
 mod secret_exclusions;
 mod secret_names;
 mod secret_pattern;
+mod source_document;
 mod source_nesting;
 mod source_rule;
+#[cfg(test)]
+mod test_process;
 
 pub use protected_pattern::{
     MAX_PROTECTED_PATTERN_BYTES, ProtectedLocation, ProtectedPattern, ProtectedPatternError,
@@ -22,3 +25,14 @@ pub use secret_pattern::{MAX_SECRET_PATTERN_BYTES, SecretPattern, SecretPatternE
 pub use source_rule::{
     ParsedAllowRule, ParsedDenyRule, RuleSchemaError, RuleSchemaField, RuleSchemaProblem,
 };
+
+pub use source_document::{
+    SourceEnvelope, SourceEnvelopeError, SourceEnvelopeProblem, SourceField, SourceKind,
+};
+
+pub use source_document::{
+    DecodedSource, RestrictionSourceFields, SourceFields, SourceFieldsError, SourceFieldsProblem,
+    UserSourceFields,
+};
+
+pub use source_document::{ScreenedSource, SourceProtectionError, SourceScreenError};
