@@ -224,6 +224,7 @@ fn check_collected_with(
 }
 
 mod durability;
+pub(crate) mod replacement;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
