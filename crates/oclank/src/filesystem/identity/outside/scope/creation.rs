@@ -133,3 +133,5 @@ mod names {
         assert_eq!(error, getrandom::Error::UNSUPPORTED);
     }
 }
+
+pub(crate) mod installation;
