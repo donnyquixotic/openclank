@@ -44,3 +44,19 @@ pub(crate) const fn directory_mount(
 ) -> Result<MountIdentity, NameProfileError> {
     Err(NameProfileError::Unsupported)
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::fixture::Scratch;
+
+    #[test]
+    fn directory_name_profile_refuses_unsupported_native_queries() {
+        let fixture = Scratch::created("unsupported-name-profile");
+        let directory = NativeDirectory::open(fixture.as_ref()).unwrap();
+        assert!(matches!(
+            directory_mount(&directory),
+            Err(NameProfileError::Unsupported)
+        ));
+    }
+}
