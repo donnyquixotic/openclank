@@ -119,5 +119,7 @@ impl<'sources, 'scope, 'binding> SourceSet<'sources, 'scope, 'binding> {
     }
 }
 
+mod installation;
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
