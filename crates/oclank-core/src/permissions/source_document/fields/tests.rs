@@ -165,6 +165,26 @@ fn source_fields_never_coerce_toml_dates_floats_or_deeply_invalid_values_into_ru
 }
 
 #[test]
+fn source_fields_accept_full_depth_options_and_environment_without_reordering() {
+    let source = decode(SourceKind::Global, "version=1\nrule=[{name='read',executable='missing',effect='read',options={allow=['--z','--a','--z'],deny=['--b','--a']},env={pass=['Z','A','Z']}}]").unwrap();
+    let SourceFields::User(fields) = source.fields() else {
+        panic!("expected user source");
+    };
+    assert_eq!(
+        fields.rules[0].fields()["options"]["allow"],
+        serde_json::json!(["--z", "--a", "--z"])
+    );
+    assert_eq!(
+        fields.rules[0].fields()["options"]["deny"],
+        serde_json::json!(["--b", "--a"])
+    );
+    assert_eq!(
+        fields.rules[0].fields()["env"]["pass"],
+        serde_json::json!(["Z", "A", "Z"])
+    );
+}
+
+#[test]
 fn source_fields_validate_decoded_path_and_exclusion_text_without_normalizing_or_deduplicating() {
     for key in ["protected_paths", "secret_exclusions"] {
         for bad in ["''", "'private-value'", "'é'"] {
