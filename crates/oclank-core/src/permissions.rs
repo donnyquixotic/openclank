@@ -5,8 +5,11 @@ mod repository_binding;
 mod secret_exclusions;
 mod secret_names;
 mod secret_pattern;
+mod source_rule;
 
 pub use repository_binding::{BindingDecodeError, MAX_REPOSITORY_BINDING_BYTES, RepositoryBinding};
 pub use secret_exclusions::{SecretExclusionSourceError, SecretExclusions};
 pub use secret_names::matches_builtin_secret_name;
 pub use secret_pattern::{MAX_SECRET_PATTERN_BYTES, SecretPattern, SecretPatternError};
+
+pub use source_rule::{ParsedDenyRule, RuleSchemaError, RuleSchemaField, RuleSchemaProblem};
