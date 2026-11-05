@@ -5,7 +5,10 @@ mod repository_binding;
 mod secret_exclusions;
 mod secret_names;
 mod secret_pattern;
+mod source_nesting;
 mod source_rule;
+
+pub use source_nesting::{MAX_POLICY_SOURCE_BYTES, SourceNestingError, check_source_nesting};
 
 pub use repository_binding::{BindingDecodeError, MAX_REPOSITORY_BINDING_BYTES, RepositoryBinding};
 pub use secret_exclusions::{SecretExclusionSourceError, SecretExclusions};
