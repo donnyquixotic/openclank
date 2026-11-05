@@ -38,6 +38,18 @@ pub(super) fn text(
     Ok(value)
 }
 
+pub(super) fn object<'a>(
+    fields: &'a mut JsonObject,
+    key: &str,
+    field: Field,
+) -> Result<&'a mut JsonObject, RuleSchemaError> {
+    fields
+        .entry(key)
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| RuleSchemaError::new(Some(field), Problem::Type))
+}
+
 pub(super) fn list(
     fields: &mut JsonObject,
     key: &str,
@@ -55,4 +67,36 @@ pub(super) fn list(
             .map_err(|error| error.at(index))?;
     }
     Ok(())
+}
+
+pub(super) fn integer(
+    fields: &mut JsonObject,
+    key: &str,
+    field: Field,
+    default: u32,
+    min: u32,
+) -> Result<(), RuleSchemaError> {
+    let value = fields.entry(key).or_insert_with(|| json!(default));
+    if !value.is_i64() && !value.is_u64() {
+        return Err(RuleSchemaError::new(Some(field), Problem::Type));
+    }
+    if !value
+        .as_u64()
+        .is_some_and(|number| number >= u64::from(min) && u32::try_from(number).is_ok())
+    {
+        return Err(RuleSchemaError::new(Some(field), Problem::Range));
+    }
+    Ok(())
+}
+
+pub(super) fn boolean(
+    fields: &mut JsonObject,
+    key: &str,
+    field: Field,
+) -> Result<bool, RuleSchemaError> {
+    fields
+        .entry(key)
+        .or_insert(Value::Bool(false))
+        .as_bool()
+        .ok_or_else(|| RuleSchemaError::new(Some(field), Problem::Type))
 }

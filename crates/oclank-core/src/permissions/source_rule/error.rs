@@ -5,7 +5,20 @@
 pub enum RuleSchemaField {
     Name,
     Executable,
+    Effect,
     Subcommands,
+    Options,
+    OptionsAllow,
+    OptionsDeny,
+    Positionals,
+    PositionalMax,
+    PositionalPaths,
+    Network,
+    LocalIpc,
+    CacheRoots,
+    Env,
+    EnvPass,
+    Timeout,
     AnyArg,
 }
 
@@ -17,6 +30,8 @@ pub enum RuleSchemaProblem {
     Type,
     Range,
     Text,
+    ForbiddenField,
+    InvalidCombination,
 }
 
 /// A safe structural failure without source text, arbitrary keys or chained parser errors.
