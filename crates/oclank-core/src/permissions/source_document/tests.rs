@@ -215,3 +215,42 @@ fn source_envelopes_preserve_valid_tables_with_internal_datetime_marker_keys() {
     assert!(values[0].is_datetime());
     assert!(values[1].get("value").unwrap().is_datetime());
 }
+
+#[test]
+fn source_envelopes_preserve_numeric_boundaries_and_refuse_retained_overflow_safely() {
+    let source = SourceEnvelope::parse(SourceKind::Global, Some(b"version=1\ndeny=[-9_223_372_036_854_775_808,9_223_372_036_854_775_807,0b1010_1010,0o7_7,0x7_f,1_0.5]")).unwrap().unwrap();
+    let values = source.get(SourceField::Deny).unwrap().as_array().unwrap();
+    for (index, expected) in [i64::MIN, i64::MAX, 170, 63, 127].into_iter().enumerate() {
+        assert_eq!(values[index].as_integer(), Some(expected));
+    }
+    assert_eq!(values[5].as_float(), Some(10.5));
+    for value in ["inf", "+inf", "-inf", "nan", "+nan", "-nan"] {
+        let source = SourceEnvelope::parse(
+            SourceKind::Global,
+            Some(format!("version=1\ndeny=[{value}]").as_bytes()),
+        )
+        .unwrap()
+        .unwrap();
+        let number = source.get(SourceField::Deny).unwrap().as_array().unwrap()[0]
+            .as_float()
+            .unwrap();
+        assert_eq!(number.is_nan(), value.ends_with("nan"));
+        assert_eq!(number.is_infinite(), value.ends_with("inf"));
+        assert_eq!(number.is_sign_negative(), value.starts_with('-'));
+    }
+    for value in [
+        "9223372036854775808",
+        "-9223372036854775809",
+        "0x8000000000000000",
+        "1e999",
+        "-1e999",
+    ] {
+        let text = format!("version=1\ndeny=[{value}]");
+        let error = rejected(SourceKind::Global, text.as_bytes());
+        assert!(
+            matches!(error.problem, SourceEnvelopeProblem::Syntax { offset: Some(offset) } if offset <= text.len())
+        );
+        assert!(error.source().is_none());
+        assert!(!format!("{error:?} {error}").contains(value));
+    }
+}
