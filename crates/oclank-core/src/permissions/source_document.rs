@@ -118,3 +118,14 @@ fn allowed(kind: SourceKind, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[expect(
+    missing_docs,
+    reason = "Decoded source fields name plain data; types are documented"
+)]
+mod decoded;
+mod fields;
+pub use decoded::{
+    RestrictionSourceFields, SourceFields, SourceFieldsError, SourceFieldsProblem, UserSourceFields,
+};
+pub use fields::DecodedSource;

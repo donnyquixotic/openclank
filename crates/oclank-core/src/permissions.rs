@@ -21,3 +21,8 @@ pub use source_document::{
     MAX_POLICY_SOURCE_BYTES, SourceEnvelope, SourceEnvelopeError, SourceEnvelopeProblem,
     SourceField, SourceKind,
 };
+
+pub use source_document::{
+    DecodedSource, RestrictionSourceFields, SourceFields, SourceFieldsError, SourceFieldsProblem,
+    UserSourceFields,
+};
