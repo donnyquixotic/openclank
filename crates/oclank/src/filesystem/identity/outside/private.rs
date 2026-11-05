@@ -65,6 +65,11 @@ impl PrivateDirectory {
         )
     }
 
+    /// Returns the invocation principal captured for this namespace's private profile.
+    pub(super) const fn principal(&self) -> InvocationUser {
+        self.user
+    }
+
     /// Borrows the retained outside selection without weakening its original bindings.
     pub(crate) const fn outside(&self) -> &Arc<OutsideDirectory> {
         &self.outside
