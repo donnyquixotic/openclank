@@ -29,3 +29,8 @@ pub use source_rule::{
 pub use source_document::{
     SourceEnvelope, SourceEnvelopeError, SourceEnvelopeProblem, SourceField, SourceKind,
 };
+
+pub use source_document::{
+    DecodedSource, RestrictionSourceFields, SourceFields, SourceFieldsError, SourceFieldsProblem,
+    UserSourceFields,
+};
