@@ -152,6 +152,14 @@ mod creation;
     )
 )]
 pub(crate) mod private;
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "Unsupported protection cannot establish a held private file"
+    )
+)]
+pub(crate) mod private_file;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
