@@ -27,6 +27,8 @@ pub(crate) mod mount_table;
 pub(crate) mod name_profile;
 pub(crate) mod native;
 pub(crate) mod outside;
+#[cfg(target_os = "linux")]
+pub(crate) mod procfs;
 pub(crate) mod project_source;
 pub(crate) mod protection;
 
