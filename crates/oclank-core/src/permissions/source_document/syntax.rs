@@ -1,17 +1,19 @@
 //! Direct syntax conversion preserves ordinary tables without Serde's private datetime marker.
 
 use super::{SourceEnvelopeProblem, SourceKind, Table, Value, allowed};
+use crate::permissions::{SourceNestingError, check_source_nesting};
 use toml::de::{DeTable, DeValue};
 
 pub(super) fn fields(
     text: &str,
     kind: SourceKind,
 ) -> Result<(Table, Vec<String>), SourceEnvelopeProblem> {
-    let parsed = DeTable::parse(text)
-        .map_err(|error| SourceEnvelopeProblem::Syntax {
+    let parsed = parse_after_nesting(text, || {
+        DeTable::parse(text).map_err(|error| SourceEnvelopeProblem::Syntax {
             offset: error.span().map(|span| span.start),
-        })?
-        .into_inner();
+        })
+    })?
+    .into_inner();
     if matches!(kind, SourceKind::Global | SourceKind::Repository)
         && parsed
             .keys()
@@ -38,6 +40,17 @@ pub(super) fn fields(
         }
     }
     Ok((fields, ignored))
+}
+
+pub(super) fn parse_after_nesting<T>(
+    text: &str,
+    parse: impl FnOnce() -> Result<T, SourceEnvelopeProblem>,
+) -> Result<T, SourceEnvelopeProblem> {
+    check_source_nesting(text).map_err(|error| match error {
+        SourceNestingError::TooLarge => SourceEnvelopeProblem::TooLarge,
+        SourceNestingError::Syntax { offset } => SourceEnvelopeProblem::Syntax { offset },
+    })?;
+    parse()
 }
 
 fn owned_table(parsed: DeTable<'_>) -> Result<Table, SourceEnvelopeProblem> {

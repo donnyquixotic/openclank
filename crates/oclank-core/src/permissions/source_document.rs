@@ -2,6 +2,8 @@
 
 use toml::{Table, Value};
 
+use super::MAX_POLICY_SOURCE_BYTES;
+
 mod syntax;
 #[expect(
     missing_docs,
@@ -9,9 +11,6 @@ mod syntax;
 )]
 mod types;
 pub use types::{SourceEnvelopeError, SourceEnvelopeProblem, SourceField, SourceKind};
-
-/// Raw bytes per current source, including comments and whitespace.
-pub const MAX_POLICY_SOURCE_BYTES: usize = 1_048_576;
 
 /// A checked document envelope whose root values still require complete field and semantic validation.
 ///
@@ -28,6 +27,8 @@ impl SourceEnvelope {
     ///
     /// Absence returns `None`, preserving its distinction from present empty input.
     /// Global, Repository and Baseline require explicit version 1; Project permits omission.
+    /// Structural score-80 preflight runs before recursive parsing, including ignored values.
+    /// Well-formed deep input may therefore refuse for resources.
     ///
     /// # Errors
     ///
