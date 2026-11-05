@@ -183,7 +183,13 @@ impl Redactor {
     /// Whether `text` holds a known value or matches a credential pattern.
     #[must_use]
     pub fn finds_credential(&self, text: &str) -> bool {
-        !self.scan(text, None).spans.is_empty()
+        self.finds_credential_bytes(text.as_bytes())
+    }
+
+    /// Whether native bytes hold a known value or match a credential pattern without text conversion.
+    #[must_use]
+    pub fn finds_credential_bytes(&self, bytes: &[u8]) -> bool {
+        !scan::scan(bytes, None, &self.known).spans.is_empty()
     }
 
     /// Starts redacting a sequence of chunks.
