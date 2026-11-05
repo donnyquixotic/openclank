@@ -35,4 +35,4 @@ pub use source_document::{
     UserSourceFields,
 };
 
-pub use source_document::{ScreenedSource, SourceScreenError};
+pub use source_document::{ScreenedSource, SourceProtectionError, SourceScreenError};
