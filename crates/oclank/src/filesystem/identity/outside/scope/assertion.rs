@@ -7,6 +7,7 @@ use oclank_core::permissions::RepositoryBinding;
 use oclank_core::redact::Redactor;
 
 use super::{BindingScope, ScopeError};
+use crate::filesystem::identity::metadata::LocatorError;
 use crate::filesystem::identity::outside::binding_lock::BindingLockError;
 use crate::filesystem::identity::outside::source_names::SourceNames;
 use crate::filesystem::identity::{DirectoryIdentity, IdentityError, same_directory};
@@ -20,6 +21,8 @@ pub(crate) enum AssertionError {
     Identity(#[from] IdentityError),
     #[error(transparent)]
     Lock(#[from] BindingLockError),
+    #[error(transparent)]
+    Locator(#[from] LocatorError),
     #[error("asserted main root does not match discovery")]
     WrongRoot,
     #[error("a fresh identity spelling contains a credential")]
@@ -111,6 +114,11 @@ fn require_clear(
                 redactor.finds_credential_bytes(path.as_os_str().as_encoded_bytes())
             })
         {
+            return Err(AssertionError::CredentialPath);
+        }
+    }
+    for locator in scope.discovery.locators() {
+        if redactor.finds_credential_bytes(locator.target()?.as_os_str().as_encoded_bytes()) {
             return Err(AssertionError::CredentialPath);
         }
     }

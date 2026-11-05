@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::marker::{GitMarker, MarkerError};
+use super::metadata::LocatorFile;
 use super::{DirectoryIdentity, IdentityError, same_directory};
 
 /// Why an invocation cannot select a supported existing repository scope.
@@ -111,6 +112,17 @@ impl RepositoryDiscovery {
         };
         selected.recheck()?;
         Ok(selected)
+    }
+
+    /// Borrows original linked locators from every retained invocation ancestor.
+    pub(crate) fn locators(&self) -> impl Iterator<Item = &LocatorFile> {
+        self.markers
+            .iter()
+            .filter_map(|marker| match marker {
+                GitMarker::Linked(selected) => Some(selected.locators()),
+                GitMarker::Absent(_) | GitMarker::Ordinary(_) => None,
+            })
+            .flatten()
     }
 
     /// Borrows the original canonical invocation selection.

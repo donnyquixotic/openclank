@@ -97,6 +97,11 @@ impl LinkedGitLayout {
         self.common.git()
     }
 
+    /// Borrows every original locator for screening its unnormalized target spelling.
+    pub(super) const fn locators(&self) -> [&LocatorFile; 3] {
+        [&self.pointer, &self.commondir, &self.backlink]
+    }
+
     /// Rechecks original bytes, all native selections, structure and backlink identity.
     pub(crate) fn recheck(&mut self) -> Result<(), LinkedError> {
         self.pointer.recheck()?;

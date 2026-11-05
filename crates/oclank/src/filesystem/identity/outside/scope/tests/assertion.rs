@@ -140,7 +140,12 @@ fn first_binding_assertion_rechecks_the_original_asserted_alias_and_current_scop
         };
         let alias = fixture.scratch.join("alias");
         symlink(&fixture.main, &alias).unwrap();
-        let discovery = RepositoryDiscovery::within_fixture(&alias, &fixture.scratch).unwrap();
+        let invocation = if changed == "invocation-alias" {
+            &alias
+        } else {
+            &fixture.main
+        };
+        let discovery = RepositoryDiscovery::within_fixture(invocation, &fixture.scratch).unwrap();
         let lock = fixture.lock(&discovery).unwrap();
         let mut scope = BindingScope::select(&lock, discovery).unwrap();
         let assertion = scope
@@ -273,6 +278,117 @@ fn first_binding_assertion_screens_canonical_identities_and_repeats_credential_c
                 matches!(result, Err(AssertionError::CredentialPath)),
                 "{spelling}"
             );
+        }
+    }
+}
+
+#[test]
+fn first_binding_assertion_screens_each_original_linked_locator_and_new_known_values() {
+    for locator in ["pointer", "commondir", "backlink"] {
+        for known_before in [false, true] {
+            let Some(fixture) = Fixture::new().unwrap() else {
+                return;
+            };
+            fixture.linked().unwrap();
+            let private = fixture.main.join(".git/worktrees/branch");
+            let alias = fixture.scratch.join(KNOWN);
+            let (target, file, prefix) = match locator {
+                "pointer" => (
+                    private.clone(),
+                    fixture.main.join("branch/.git"),
+                    "gitdir: ",
+                ),
+                "commondir" => (fixture.main.join(".git"), private.join("commondir"), ""),
+                _ => (fixture.main.join("branch"), private.join("gitdir"), ""),
+            };
+            symlink(&target, &alias).unwrap();
+            let spelling = if locator == "backlink" {
+                alias.join(".git")
+            } else {
+                alias
+            };
+            fs::write(file, format!("{prefix}{}", spelling.to_str().unwrap())).unwrap();
+            let discovery = fixture.discover("branch/deep").unwrap();
+            let lock = fixture.lock(&discovery).unwrap();
+            let mut scope = BindingScope::select(&lock, discovery).unwrap();
+            let mut redactor = Redactor::new();
+            if known_before {
+                redactor.add_known_value(KNOWN).unwrap();
+            }
+            let result = scope.assert_repository(&fixture.main, &redactor);
+            if known_before {
+                assert!(
+                    matches!(result, Err(AssertionError::CredentialPath)),
+                    "{locator}"
+                );
+            } else {
+                let assertion = result.unwrap();
+                redactor.add_known_value(KNOWN).unwrap();
+                assert!(
+                    matches!(
+                        assertion.require_current(&mut scope, &redactor),
+                        Err(AssertionError::CredentialPath)
+                    ),
+                    "{locator}"
+                );
+            }
+            assert!(
+                fs::read_dir(lock.worktrees().outside().canonical_path())
+                    .unwrap()
+                    .next()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn first_binding_assertion_screens_locators_on_retained_enclosing_worktrees() {
+    for known_before in [false, true] {
+        let Some(fixture) = Fixture::new().unwrap() else {
+            return;
+        };
+        fixture.linked().unwrap();
+        let alias = fixture.scratch.join(KNOWN);
+        symlink(fixture.main.join(".git"), &alias).unwrap();
+        fs::write(
+            fixture.main.join(".git/worktrees/branch/commondir"),
+            alias.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        let inner = fixture.main.join("branch/inner");
+        let private = fixture.main.join(".git/worktrees/inner");
+        fs::create_dir_all(inner.join("deep")).unwrap();
+        fs::create_dir_all(&private).unwrap();
+        fs::write(
+            inner.join(".git"),
+            format!("gitdir: {}", private.to_str().unwrap()),
+        )
+        .unwrap();
+        fs::write(private.join("HEAD"), b"head").unwrap();
+        fs::write(private.join("commondir"), b"../..").unwrap();
+        fs::write(
+            private.join("gitdir"),
+            inner.join(".git").as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        let discovery = fixture.discover("branch/inner/deep").unwrap();
+        let lock = fixture.lock(&discovery).unwrap();
+        let mut scope = BindingScope::select(&lock, discovery).unwrap();
+        let mut redactor = Redactor::new();
+        if known_before {
+            redactor.add_known_value(KNOWN).unwrap();
+        }
+        let result = scope.assert_repository(&fixture.main, &redactor);
+        if known_before {
+            assert!(matches!(result, Err(AssertionError::CredentialPath)));
+        } else {
+            let assertion = result.unwrap();
+            redactor.add_known_value(KNOWN).unwrap();
+            assert!(matches!(
+                assertion.require_current(&mut scope, &redactor),
+                Err(AssertionError::CredentialPath)
+            ));
         }
     }
 }
