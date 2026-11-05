@@ -9,7 +9,9 @@ use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
 use crate::filesystem::identity::{DirectoryIdentity, IdentityError};
 use crate::fixture::Scratch;
 
-fn parent(fixture: &Scratch) -> Result<Option<Arc<PrivateDirectory>>, ProtectedSnapshotError> {
+pub(super) fn parent(
+    fixture: &Scratch,
+) -> Result<Option<Arc<PrivateDirectory>>, ProtectedSnapshotError> {
     for name in ["repository", "worktree", "data"] {
         fs::create_dir(fixture.join(name)).map_err(BindingFileError::from)?;
         symlink(name, fixture.join(format!("{name}-alias"))).map_err(BindingFileError::from)?;

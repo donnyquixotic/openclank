@@ -92,6 +92,8 @@ fn read_body(file: &File) -> Result<Vec<u8>, BindingFileError> {
     read_bytes(&mut borrowed)
 }
 
+pub(crate) mod pending;
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
