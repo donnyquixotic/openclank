@@ -120,6 +120,22 @@ fn pending_association_preparation_refuses_existing_bindings_and_changed_asserti
             ));
         }
         assert!(!called.get());
+        let discovery = fixture
+            .discover(if established { "." } else { "branch" })
+            .unwrap();
+        let scope = BindingScope::select(&lock, discovery).unwrap();
+        let public_result = scope.prepare_association(&assertion, &redactor);
+        if established {
+            assert!(matches!(
+                public_result,
+                Err(PreparationError::AlreadyEstablished)
+            ));
+        } else {
+            assert!(matches!(
+                public_result,
+                Err(PreparationError::Assertion(AssertionError::Changed))
+            ));
+        }
         assert_eq!(
             fs::read_dir(lock.worktrees().outside().canonical_path())
                 .unwrap()
