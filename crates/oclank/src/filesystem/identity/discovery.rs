@@ -73,6 +73,20 @@ impl RepositoryDiscovery {
         Self::collect(invocation, parents)
     }
 
+    /// Limits test discovery to owned fixtures instead of ambient Git metadata.
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    pub(crate) fn within_fixture(path: &Path, boundary: &Path) -> Result<Self, DiscoveryError> {
+        let boundary = std::fs::canonicalize(boundary).map_err(IdentityError::from)?;
+        let invocation = DirectoryIdentity::open(path)?;
+        let canonical = PathBuf::from(invocation.recorded_path());
+        let parents = canonical
+            .ancestors()
+            .skip(1)
+            .take_while(|path| path.starts_with(&boundary))
+            .map(DirectoryIdentity::open);
+        Self::collect(invocation, parents)
+    }
+
     fn collect(
         invocation: Arc<DirectoryIdentity>,
         parents: impl Iterator<Item = Result<Arc<DirectoryIdentity>, IdentityError>>,

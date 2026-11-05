@@ -19,15 +19,7 @@ fn ordinary(root: &Path) -> io::Result<()> {
 }
 
 fn within(root: &Path, path: &Path) -> Result<RepositoryDiscovery, DiscoveryError> {
-    let boundary = fs::canonicalize(root).map_err(IdentityError::from)?;
-    let invocation = DirectoryIdentity::open(path)?;
-    let canonical = PathBuf::from(invocation.recorded_path());
-    let parents = canonical
-        .ancestors()
-        .skip(1)
-        .take_while(|path| path.starts_with(&boundary))
-        .map(DirectoryIdentity::open);
-    RepositoryDiscovery::collect(invocation, parents)
+    RepositoryDiscovery::within_fixture(path, root)
 }
 
 #[test]
