@@ -1705,6 +1705,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "clap",
+ "getrandom 0.4.3",
  "insta",
  "keyring",
  "libc",

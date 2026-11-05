@@ -99,7 +99,7 @@ fn pending_binding_snapshot_checks_write_guards_readback_and_native_failure_prec
         let file = PendingFile::create_new(&parent, OsStr::new("binding")).unwrap();
         mutate(&fixture, &parent, "binding", change).unwrap();
         let called = Cell::new(false);
-        let result = PendingSnapshot::write_new(file, b"original".to_vec(), |_, _| {
+        let result = PendingSnapshot::write_with(file, b"original".to_vec(), |_, _| {
             called.set(true);
             Ok(())
         });
@@ -283,5 +283,24 @@ fn pending_binding_snapshot_never_adopts_or_replaces_an_existing_final_candidate
     assert_eq!(
         fs::read(parent.outside().canonical_path().join("binding")).unwrap(),
         b"original"
+    );
+}
+
+#[test]
+fn pending_binding_snapshot_rejects_oversized_bytes_before_writing_a_separately_created_file() {
+    let fixture = Scratch::created("pending-binding-write-bound");
+    let Some(parent) = parent(&fixture).unwrap() else {
+        return;
+    };
+    let file = PendingFile::create_new(&parent, OsStr::new("pending")).unwrap();
+    assert!(matches!(
+        PendingSnapshot::write_new(file, vec![b' '; MAX_REPOSITORY_BINDING_BYTES + 1]),
+        Err(ProtectedSnapshotError::Read(BindingFileError::TooLarge))
+    ));
+    assert_eq!(
+        fs::metadata(parent.outside().canonical_path().join("pending"))
+            .unwrap()
+            .len(),
+        0
     );
 }

@@ -41,14 +41,25 @@ impl PendingSnapshot {
             return Err(BindingFileError::TooLarge.into());
         }
         let file = PendingFile::create_new(parent, name)?;
-        Self::write_new(file, bytes, write)
+        Self::write_with(file, bytes, write)
     }
 
-    fn write_new(
+    /// Writes a fresh exclusive file after the caller rechecks its surrounding transaction.
+    pub(crate) fn write_new(
+        file: PendingFile,
+        bytes: Vec<u8>,
+    ) -> Result<Self, ProtectedSnapshotError> {
+        Self::write_with(file, bytes, write_body)
+    }
+
+    fn write_with(
         file: PendingFile,
         bytes: Vec<u8>,
         write: impl FnOnce(&PrivateFile, &[u8]) -> io::Result<()>,
     ) -> Result<Self, ProtectedSnapshotError> {
+        if bytes.len() > MAX_REPOSITORY_BINDING_BYTES {
+            return Err(BindingFileError::TooLarge.into());
+        }
         file.checked().recheck()?;
         write(file.checked(), &bytes).map_err(PrivateFileError::from)?;
         let mut selected = Self { file, bytes };
