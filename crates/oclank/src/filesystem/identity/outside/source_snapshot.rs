@@ -75,10 +75,6 @@ impl SourceSnapshot {
     }
 
     /// Repeats the original name, protection and exact-byte or missing-component proof.
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        reason = "Exclusive snapshot access serializes descriptor cursor rewinds during validation"
-    )]
     pub(crate) fn recheck(&mut self) -> Result<(), SourceSnapshotError> {
         match &self.0 {
             Observation::Present { file, bytes } => {

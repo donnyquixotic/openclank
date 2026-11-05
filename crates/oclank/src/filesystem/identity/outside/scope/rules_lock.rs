@@ -139,5 +139,7 @@ impl<'binding> RulesLock<'_, 'binding> {
     }
 }
 
+pub(crate) mod sources;
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
