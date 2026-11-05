@@ -1,0 +1,102 @@
+//! The initial Linux profile requires ext-family POSIX access semantics on each object.
+
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::MetadataExt as _;
+
+use cap_std::fs::MetadataExt as _;
+use rustix::fs::FsWord;
+
+use super::ProtectionError;
+use crate::filesystem::identity::native::NativeDirectory;
+
+const EXT_FAMILY: FsWord = 0xef53;
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Directory,
+    File,
+}
+
+/// The effective user captured for one invocation's native protection checks.
+pub(crate) struct InvocationUser {
+    uid: u32,
+}
+
+impl InvocationUser {
+    /// Captures the operating system's current effective user without storing it on disk.
+    pub(crate) fn capture() -> Self {
+        Self {
+            uid: rustix::process::geteuid().as_raw(),
+        }
+    }
+
+    /// Rechecks a held directory and its native ownership and private access.
+    pub(crate) fn check_directory(
+        &self,
+        directory: &NativeDirectory,
+    ) -> Result<(), ProtectionError> {
+        directory.recheck()?;
+        require_filesystem(
+            rustix::fs::fstatfs(&directory.directory().0)
+                .map(|metadata| metadata.f_type)
+                .map_err(io::Error::from),
+        )?;
+        let metadata = directory.directory().0.dir_metadata()?;
+        if !metadata.is_dir() {
+            return Err(ProtectionError::WrongKind);
+        }
+        require_access(self.uid, metadata.uid(), metadata.mode(), Kind::Directory)?;
+        directory.recheck()?;
+        Ok(())
+    }
+
+    /// Checks a held regular file's owner, private access and single link.
+    ///
+    /// The caller separately proves its no-follow name, outside parent and original bytes.
+    pub(crate) fn check_file(&self, file: &File) -> Result<(), ProtectionError> {
+        require_filesystem(
+            rustix::fs::fstatfs(file)
+                .map(|metadata| metadata.f_type)
+                .map_err(io::Error::from),
+        )?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(ProtectionError::WrongKind);
+        }
+        require_access(self.uid, metadata.uid(), metadata.mode(), Kind::File)?;
+        if metadata.nlink() != 1 {
+            return Err(ProtectionError::MultipleLinks);
+        }
+        Ok(())
+    }
+}
+
+fn require_filesystem(queried: io::Result<FsWord>) -> Result<(), ProtectionError> {
+    if queried? != EXT_FAMILY {
+        return Err(ProtectionError::UnsupportedProtection);
+    }
+    Ok(())
+}
+
+const fn require_access(
+    expected: u32,
+    owner: u32,
+    mode: u32,
+    kind: Kind,
+) -> Result<(), ProtectionError> {
+    if owner != expected {
+        return Err(ProtectionError::WrongOwner);
+    }
+    let private = match kind {
+        Kind::Directory => matches!(mode & 0o7777, 0o500 | 0o700),
+        Kind::File => matches!(mode & 0o7777, 0o400 | 0o600),
+    };
+    if !private {
+        return Err(ProtectionError::InsecureAccess);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
