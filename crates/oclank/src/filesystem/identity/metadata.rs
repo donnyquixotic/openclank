@@ -76,7 +76,7 @@ impl MetadataFile {
         parent: &Arc<DirectoryIdentity>,
         name: &'static str,
     ) -> Result<Self, MetadataError> {
-        let file = parent.directory.open_regular(Path::new(name))?;
+        let file = parent.directory().open_regular(Path::new(name))?;
         let selected = Self {
             file,
             parent: Arc::clone(parent),
@@ -88,7 +88,7 @@ impl MetadataFile {
 
     /// Verifies the same regular object and the parent's original selection.
     pub(crate) fn recheck(&self) -> Result<(), MetadataError> {
-        let selected = self.parent.directory.open_regular(Path::new(self.name))?;
+        let selected = self.parent.directory().open_regular(Path::new(self.name))?;
         if !same_file(&self.file, &selected)? {
             return Err(MetadataError::Changed);
         }

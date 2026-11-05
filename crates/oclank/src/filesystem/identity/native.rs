@@ -1,0 +1,127 @@
+//! Native directory anchors preserve names without imposing a record representation.
+
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use cap_fs_ext::DirExt;
+
+use super::{Directory, IdentityError, canonical_name, same_directory, supported};
+
+enum Selection {
+    Ambient(PathBuf),
+    Child {
+        parent: Arc<NativeDirectory>,
+        name: OsString,
+    },
+}
+
+impl Selection {
+    fn open(&self) -> io::Result<Directory> {
+        match self {
+            Self::Ambient(path) => Directory::open(path),
+            Self::Child { parent, name } => {
+                parent.directory.0.open_dir_nofollow(name).map(Directory)
+            }
+        }
+    }
+
+    fn check_parent(&self) -> Result<(), IdentityError> {
+        match self {
+            Self::Ambient(_) => Ok(()),
+            Self::Child { parent, .. } => parent.recheck(),
+        }
+    }
+}
+
+/// A lossless native canonical name and its retained directory object.
+pub(crate) struct NativeDirectory {
+    directory: Directory,
+    canonical: PathBuf,
+    selection: Selection,
+}
+
+impl NativeDirectory {
+    /// Opens an invocation or locator target; canonical aliases are allowed.
+    pub(crate) fn open(path: &Path) -> Result<Arc<Self>, IdentityError> {
+        supported()?;
+        Self::bind(Selection::Ambient(path.to_owned()))
+    }
+
+    /// Selects one real child directory without following its final link.
+    pub(crate) fn open_child(self: &Arc<Self>, name: &OsStr) -> Result<Arc<Self>, IdentityError> {
+        supported()?;
+        if Path::new(name).file_name() != Some(name) {
+            return Err(IdentityError::InvalidName);
+        }
+        Self::bind(Selection::Child {
+            parent: Arc::clone(self),
+            name: name.to_owned(),
+        })
+    }
+
+    /// Borrows the held directory for confined relative I/O.
+    pub(crate) const fn directory(&self) -> &Directory {
+        &self.directory
+    }
+
+    /// Borrows the exact canonical native path selected by this proof.
+    pub(crate) fn canonical_path(&self) -> &Path {
+        &self.canonical
+    }
+
+    /// Rechecks the original selection, canonical name and parent chain.
+    pub(crate) fn recheck(&self) -> Result<(), IdentityError> {
+        supported()?;
+        let selected = self.selection.open()?;
+        let canonical = canonical_name(&selected)?;
+        self.recheck_named(&selected, &canonical)
+    }
+
+    fn recheck_named(&self, selected: &Directory, canonical: &Path) -> Result<(), IdentityError> {
+        if canonical.as_os_str() != self.canonical.as_os_str()
+            || !same_directory(&self.directory, selected)?
+        {
+            return Err(IdentityError::Changed);
+        }
+        let named = Directory::open(canonical)?;
+        if canonical_name(&named)?.as_os_str() != canonical.as_os_str()
+            || !same_directory(selected, &named)?
+        {
+            return Err(IdentityError::Changed);
+        }
+        self.selection.check_parent()
+    }
+
+    fn bind(selection: Selection) -> Result<Arc<Self>, IdentityError> {
+        let directory = selection.open()?;
+        let canonical = canonical_name(&directory)?;
+        Self::bind_named(selection, directory, canonical)
+    }
+
+    fn bind_named(
+        selection: Selection,
+        directory: Directory,
+        canonical: PathBuf,
+    ) -> Result<Arc<Self>, IdentityError> {
+        if !canonical.is_absolute() {
+            return Err(IdentityError::Unrepresentable);
+        }
+        let named = Directory::open(&canonical)?;
+        if canonical_name(&named)?.as_os_str() != canonical.as_os_str()
+            || !same_directory(&directory, &named)?
+        {
+            return Err(IdentityError::Changed);
+        }
+        selection.check_parent()?;
+        Ok(Arc::new(Self {
+            directory,
+            canonical,
+            selection,
+        }))
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests;

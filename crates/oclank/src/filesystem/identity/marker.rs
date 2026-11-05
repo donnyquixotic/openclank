@@ -34,7 +34,7 @@ pub(crate) enum GitMarker {
 impl GitMarker {
     /// Selects a supported layout; broken and wrong-kind markers never mean absence.
     pub(crate) fn open(directory: &Arc<DirectoryIdentity>) -> Result<Self, MarkerError> {
-        match directory.directory.0.symlink_metadata(".git") {
+        match directory.directory().0.symlink_metadata(".git") {
             Ok(metadata) if metadata.is_dir() => CommonGitLayout::open(directory)
                 .map(Self::Ordinary)
                 .map_err(Into::into),
@@ -56,7 +56,7 @@ impl GitMarker {
         match self {
             Self::Absent(directory) => {
                 directory.recheck()?;
-                match directory.directory.0.symlink_metadata(".git") {
+                match directory.directory().0.symlink_metadata(".git") {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         directory.recheck()?;
                         Ok(())

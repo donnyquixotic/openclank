@@ -67,7 +67,7 @@ impl CommonGitLayout {
         self.objects.recheck()?;
         self.head.recheck()?;
         self.config.recheck()?;
-        match self.git.directory.0.symlink_metadata("commondir") {
+        match self.git.directory().0.symlink_metadata("commondir") {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
             Ok(_) => Err(LayoutError::Unsupported),

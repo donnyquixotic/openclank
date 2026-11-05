@@ -1,0 +1,125 @@
+use std::fs;
+
+use super::*;
+use crate::fixture::Scratch;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn native_directory_anchor_refuses_a_name_swapped_before_binding_validation() {
+    use std::os::unix::fs::symlink;
+
+    for alias_back in [false, true] {
+        let fixture = Scratch::created("directory-identity-bind-race");
+        let root = fixture.join("root");
+        let moved = fixture.join("moved");
+        fs::create_dir(&root).unwrap();
+        let selection = Selection::Ambient(root.clone());
+        let directory = selection.open().unwrap();
+        let canonical = canonical_name(&directory).unwrap();
+        fs::rename(&root, &moved).unwrap();
+        if alias_back {
+            symlink(&moved, &root).unwrap();
+        } else {
+            fs::create_dir(&root).unwrap();
+        }
+        assert!(matches!(
+            NativeDirectory::bind_named(selection, directory, canonical),
+            Err(IdentityError::Changed)
+        ));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn native_directory_anchor_refuses_a_name_swapped_during_recheck() {
+    use std::os::unix::fs::symlink;
+
+    for alias_back in [false, true] {
+        let fixture = Scratch::created("directory-identity-check-race");
+        let root = fixture.join("root");
+        let moved = fixture.join("moved");
+        fs::create_dir(&root).unwrap();
+        let held = NativeDirectory::open(&root).unwrap();
+        let selected = held.selection.open().unwrap();
+        let canonical = canonical_name(&selected).unwrap();
+        fs::rename(&root, &moved).unwrap();
+        if alias_back {
+            symlink(&moved, &root).unwrap();
+        } else {
+            fs::create_dir(&root).unwrap();
+        }
+        assert!(matches!(
+            held.recheck_named(&selected, &canonical),
+            Err(IdentityError::Changed)
+        ));
+    }
+}
+
+#[test]
+fn native_directory_anchor_preserves_non_unicode_root_names_without_substitution() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let fixture = Scratch::created("native-anchor-byte-root");
+    let name = OsString::from_vec(b"root-\xff".to_vec());
+    fs::create_dir(fixture.join("root-�")).unwrap();
+    let path = fixture.join(&name);
+    match fs::create_dir(&path) {
+        Ok(()) => {
+            let selected = NativeDirectory::open(&path).unwrap();
+            assert_eq!(
+                selected.canonical_path().file_name(),
+                Some(name.as_os_str())
+            );
+            selected.recheck().unwrap();
+            assert!(matches!(
+                super::super::DirectoryIdentity::open(&path),
+                Err(IdentityError::Unrepresentable)
+            ));
+        }
+        Err(error) => {
+            assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
+            assert!(NativeDirectory::open(&path).is_err());
+        }
+    }
+}
+
+#[test]
+fn native_directory_anchor_preserves_opaque_child_names_and_refuses_final_links() {
+    use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::symlink;
+
+    let fixture = Scratch::created("native-anchor-byte-child");
+    let selected = NativeDirectory::open(&fixture).unwrap();
+    let name = OsString::from_vec(b"child-\xff".to_vec());
+    fs::create_dir(fixture.join("child-�")).unwrap();
+    match fs::create_dir(fixture.join(&name)) {
+        Ok(()) => {
+            let child = selected.open_child(&name).unwrap();
+            assert_eq!(child.canonical_path().file_name(), Some(name.as_os_str()));
+            child.recheck().unwrap();
+            symlink(&name, fixture.join("alias")).unwrap();
+            assert!(selected.open_child(OsStr::new("alias")).is_err());
+        }
+        Err(error) => {
+            assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
+            assert!(selected.open_child(&name).is_err());
+        }
+    }
+}
+
+#[test]
+fn native_directory_anchor_keeps_record_restrictions_in_the_representable_wrapper() {
+    let fixture = Scratch::created("native-anchor-record-boundary");
+    let path = fixture.join("line\nbreak");
+    fs::create_dir(&path).unwrap();
+    let native = NativeDirectory::open(&path).unwrap();
+    assert_eq!(
+        native.canonical_path().file_name(),
+        Some(OsStr::new("line\nbreak"))
+    );
+    native.recheck().unwrap();
+    assert!(matches!(
+        super::super::DirectoryIdentity::open(&path),
+        Err(IdentityError::Unrepresentable)
+    ));
+}
