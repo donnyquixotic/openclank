@@ -31,6 +31,11 @@ impl InvocationUser {
     pub(crate) const fn check_file(self, _file: &File) -> Result<(), ProtectionError> {
         Err(ProtectionError::UnsupportedProtection)
     }
+
+    /// Refuses retired-file protection without a complete reviewed native backend.
+    pub(crate) const fn check_retired_file(self, _file: &File) -> Result<(), ProtectionError> {
+        Err(ProtectionError::UnsupportedProtection)
+    }
 }
 
 #[cfg(test)]
