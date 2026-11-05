@@ -77,6 +77,8 @@ fn rename_new(_directory: &Directory, _old: &OsStr, _new: &OsStr) -> io::Result<
     ))
 }
 
+pub(crate) mod replacement;
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 #[cfg(all(test, not(target_os = "linux")))]
