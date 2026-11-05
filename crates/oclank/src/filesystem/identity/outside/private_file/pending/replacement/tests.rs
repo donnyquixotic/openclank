@@ -272,3 +272,82 @@ fn atomic_private_replacement_retired_parts_keep_their_original_namespace_proof(
         assert!(retired.recheck().is_err(), "{kind}");
     }
 }
+
+#[test]
+fn atomic_private_replacement_rejects_reappearing_pending_files_and_dangling_links_without_cleanup()
+{
+    for dangling in [false, true] {
+        for during_rename in [false, true] {
+            let fixture = Scratch::created("private-replacement-pending-absence");
+            let base = outside_base(&fixture).unwrap();
+            let Some(parent) = namespace(&base).unwrap() else {
+                return;
+            };
+            let (pending, original) = files(&parent).unwrap();
+            let path = parent.outside().canonical_path().join("pending");
+            let create = || {
+                if dangling {
+                    std::os::unix::fs::symlink("missing", &path).unwrap();
+                } else {
+                    fs::write(&path, b"racer").unwrap();
+                }
+            };
+            let result = pending.replace_with(original, |directory, from, to| {
+                rename_existing(directory, from, to)?;
+                if during_rename {
+                    create();
+                }
+                Ok(())
+            });
+            if during_rename {
+                assert!(matches!(result, Err(PrivateFileError::Changed)));
+            } else {
+                let replaced = result.unwrap();
+                create();
+                assert!(matches!(replaced.recheck(), Err(PrivateFileError::Changed)));
+                assert!(matches!(
+                    replaced.into_parts(),
+                    Err(PrivateFileError::Changed)
+                ));
+            }
+            assert!(fs::symlink_metadata(&path).is_ok());
+            assert_eq!(
+                fs::read(parent.outside().canonical_path().join("target")).unwrap(),
+                b"new"
+            );
+        }
+    }
+}
+
+#[test]
+fn atomic_private_replacement_guards_pending_absence_and_preserves_native_lookup_errors() {
+    for change in ["before", "after", "native"] {
+        let fixture = Scratch::created("private-replacement-absence-guards");
+        let base = outside_base(&fixture).unwrap();
+        let Some(parent) = namespace(&base).unwrap() else {
+            return;
+        };
+        let path = parent.outside().canonical_path();
+        if change == "before" {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let called = Cell::new(false);
+        let result = require_absent_with(&parent, || {
+            called.set(true);
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+            Err(io::Error::from_raw_os_error(if change == "native" {
+                13
+            } else {
+                2
+            }))
+        });
+        assert_eq!(called.get(), change != "before");
+        if change == "native" {
+            assert!(
+                matches!(result, Err(PrivateFileError::Io(error)) if error.raw_os_error() == Some(13))
+            );
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
