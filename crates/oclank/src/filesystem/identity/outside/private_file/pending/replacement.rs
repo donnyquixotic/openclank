@@ -1,0 +1,114 @@
+//! Atomic replacement retains the new named file and the original detached target separately.
+
+use std::fs::File;
+use std::sync::Arc;
+
+use super::{
+    Directory, OsStr, PendingFile, PrivateDirectory, PrivateError, PrivateFile, PrivateFileError,
+    io,
+};
+use crate::filesystem::identity::same_file;
+
+/// The original replaced object, with no remaining named-file claim.
+pub(crate) struct RetiredFile {
+    file: File,
+    parent: Arc<PrivateDirectory>,
+}
+
+impl RetiredFile {
+    /// Borrows the original descriptor; callers guard exact original-byte reads independently.
+    pub(crate) const fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// Repeats private parent, captured-owner, access, kind, filesystem and zero-link checks.
+    pub(crate) fn recheck(&self) -> Result<(), PrivateFileError> {
+        self.parent.recheck()?;
+        self.parent
+            .principal()
+            .check_retired_file(&self.file)
+            .map_err(PrivateError::from)?;
+        self.parent.recheck()?;
+        Ok(())
+    }
+}
+
+/// Both original descriptors after a checked native replacement, without byte or durability proof.
+pub(crate) struct ReplacedFile {
+    installed: PrivateFile,
+    retired: RetiredFile,
+}
+
+impl ReplacedFile {
+    /// Requires the new named single-link object and the original detached zero-link object.
+    pub(crate) fn recheck(&self) -> Result<(), PrivateFileError> {
+        self.installed.recheck()?;
+        self.retired.recheck()?;
+        self.installed.recheck()
+    }
+
+    /// Transfers both checked originals for independent byte validation and transaction completion.
+    pub(crate) fn into_parts(self) -> Result<(PrivateFile, RetiredFile), PrivateFileError> {
+        self.recheck()?;
+        Ok((self.installed, self.retired))
+    }
+}
+
+impl PendingFile {
+    /// Replaces the original target atomically within the same original private namespace.
+    ///
+    /// The caller holds the original binding/exclusive rules locks and separately validates
+    /// source bytes, the permitted target, pending file sync and complete transaction durability.
+    /// Failure performs no cleanup or rollback; no-replace installation remains separate.
+    pub(crate) fn install_replacing(
+        self,
+        original: PrivateFile,
+    ) -> Result<ReplacedFile, PrivateFileError> {
+        self.replace_with(original, rename_existing)
+    }
+
+    fn replace_with(
+        self,
+        original: PrivateFile,
+        rename: impl FnOnce(&Directory, &OsStr, &OsStr) -> io::Result<()>,
+    ) -> Result<ReplacedFile, PrivateFileError> {
+        self.0.recheck()?;
+        original.require_location(&self.0.parent, &original.name)?;
+        if same_file(self.0.file(), original.file())? {
+            return Err(PrivateFileError::Changed);
+        }
+        self.0.recheck()?;
+        rename(
+            self.0.parent.outside().native.directory(),
+            &self.0.name,
+            &original.name,
+        )?;
+        let PrivateFile { file, parent, name } = original;
+        let mut installed = self.0;
+        installed.name = name;
+        let selected = ReplacedFile {
+            installed,
+            retired: RetiredFile { file, parent },
+        };
+        selected.recheck()?;
+        Ok(selected)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn rename_existing(directory: &Directory, old: &OsStr, new: &OsStr) -> io::Result<()> {
+    rustix::fs::renameat(&directory.0, old, &directory.0, new).map_err(io::Error::from)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn rename_existing(_directory: &Directory, _old: &OsStr, _new: &OsStr) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "atomic private replacement is unsupported",
+    ))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+#[cfg(all(test, not(target_os = "linux")))]
+mod unsupported;
