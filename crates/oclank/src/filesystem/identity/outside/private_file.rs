@@ -6,6 +6,8 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+
 use super::private::{PrivateDirectory, PrivateError};
 use super::require_outside;
 use crate::filesystem::Directory;
@@ -40,6 +42,14 @@ impl PrivateFile {
         name: &OsStr,
     ) -> Result<Self, PrivateFileError> {
         Self::select(parent, name, open_regular)
+    }
+
+    /// Exclusively creates an empty private regular file without replacing an entry.
+    pub(crate) fn create_new(
+        parent: &Arc<PrivateDirectory>,
+        name: &OsStr,
+    ) -> Result<Self, PrivateFileError> {
+        Self::select(parent, name, create_private)
     }
 
     /// Borrows the retained descriptor; callers recheck around content I/O.
@@ -78,6 +88,22 @@ impl PrivateFile {
         self.parent.check_file(&self.file)?;
         self.parent.recheck()?;
         Ok(())
+    }
+
+    /// Synchronizes the held object while preserving native failure precedence.
+    ///
+    /// The caller separately checks original bytes and synchronizes directory ancestors.
+    pub(crate) fn sync_all(&self) -> Result<(), PrivateFileError> {
+        self.sync_with(File::sync_all)
+    }
+
+    fn sync_with(
+        &self,
+        synchronize: impl FnOnce(&File) -> io::Result<()>,
+    ) -> Result<(), PrivateFileError> {
+        self.recheck()?;
+        synchronize(&self.file)?;
+        self.recheck()
     }
 
     fn select(
@@ -123,6 +149,21 @@ fn open_regular(directory: &Directory, name: &OsStr) -> Result<File, PrivateFile
         return Err(PrivateFileError::WrongKindOrSymlink);
     }
     Ok(directory.open_regular(Path::new(name))?)
+}
+
+fn create_private(directory: &Directory, name: &OsStr) -> Result<File, PrivateFileError> {
+    let mut options = cap_std::fs::OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    Ok(directory.0.open_with(name, &options)?.into_std())
 }
 
 #[cfg(all(test, target_os = "linux"))]
