@@ -77,6 +77,20 @@ impl NativeDirectory {
         self.recheck_named(&selected, &canonical)
     }
 
+    /// Synchronizes this checked directory's entries, preserving alias failures.
+    pub(crate) fn sync_all(&self) -> Result<(), IdentityError> {
+        self.sync_with(sync_directory)
+    }
+
+    fn sync_with(
+        &self,
+        synchronize: impl FnOnce(&Directory) -> Result<(), IdentityError>,
+    ) -> Result<(), IdentityError> {
+        self.recheck()?;
+        synchronize(&self.directory)?;
+        self.recheck()
+    }
+
     fn recheck_named(&self, selected: &Directory, canonical: &Path) -> Result<(), IdentityError> {
         if canonical.as_os_str() != self.canonical.as_os_str()
             || !same_directory(&self.directory, selected)?
@@ -119,6 +133,34 @@ impl NativeDirectory {
             selection,
         }))
     }
+}
+
+#[cfg(unix)]
+fn sync_directory(directory: &Directory) -> Result<(), IdentityError> {
+    // Directory anchors may be O_PATH handles, which cannot be synchronized.
+    let readable = directory.0.open(".")?;
+    sync_directory_file(directory, &readable)
+}
+
+#[cfg(unix)]
+fn sync_directory_file(
+    directory: &Directory,
+    readable: &cap_std::fs::File,
+) -> Result<(), IdentityError> {
+    use cap_fs_ext::MetadataExt;
+
+    let expected = directory.0.dir_metadata()?;
+    let selected = readable.metadata()?;
+    if !selected.is_dir() || expected.dev() != selected.dev() || expected.ino() != selected.ino() {
+        return Err(IdentityError::Changed);
+    }
+    readable.sync_all()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+const fn sync_directory(_directory: &Directory) -> Result<(), IdentityError> {
+    Err(IdentityError::UnsupportedNativeIdentity)
 }
 
 pub(super) fn require_child_name(name: &OsStr) -> Result<(), IdentityError> {
