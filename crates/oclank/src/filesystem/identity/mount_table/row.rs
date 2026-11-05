@@ -56,7 +56,7 @@ impl Row {
             token: Token::default(),
             id: 0,
             parent: 0,
-            path: MountPathDecoder::discarding(),
+            path: MountPathDecoder::filesystem_root(),
             point: None,
             selected: false,
         }
