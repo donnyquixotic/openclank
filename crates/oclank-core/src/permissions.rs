@@ -9,6 +9,8 @@ mod secret_pattern;
 mod source_document;
 mod source_nesting;
 mod source_rule;
+#[cfg(test)]
+mod test_process;
 
 pub use protected_pattern::{
     MAX_PROTECTED_PATTERN_BYTES, ProtectedLocation, ProtectedPattern, ProtectedPatternError,
