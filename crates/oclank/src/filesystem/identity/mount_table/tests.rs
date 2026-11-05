@@ -80,6 +80,46 @@ fn kernel_mount_table_refuses_subtree_roots_and_preserves_opaque_selected_names(
 }
 
 #[test]
+fn kernel_mount_table_validates_opaque_unrelated_roots_without_path_authority() {
+    let long = vec![b'x'; oclank_core::record::MAX_IDENTITY_PATH_BYTES * 8];
+    for root in [
+        b"mnt:[123]".as_slice(),
+        b"\xff\r",
+        b"x\\040y\\011z\\012w\\134040",
+        &long,
+    ] {
+        let row = [b"9 0 0:7 ", root, b" /other rw - nsfs x rw\n"].concat();
+        for input in [[SELECTED, &row].concat(), [&row, SELECTED].concat()] {
+            for size in [1, 19] {
+                assert_eq!(query(&input, size).unwrap().mount_point, b"/work tree");
+            }
+        }
+        let selected = [b"77 0 8:3 ", root, b" /other rw - nsfs x rw\n"].concat();
+        assert!(matches!(query(&selected, 1), Err(MountTableError::Subtree)));
+        let alias = [b"9 0 8:3 ", root, b" /other rw - nsfs x rw\n"].concat();
+        assert!(matches!(
+            query(&[SELECTED, &alias].concat(), 1),
+            Err(MountTableError::Ambiguous)
+        ));
+    }
+    for root in [
+        b"".as_slice(),
+        b"x\0",
+        b"x\t",
+        b"x y",
+        b"x\ny",
+        b"x\\000",
+        b"x\\04",
+        b"x\\",
+    ] {
+        let row = [b"9 0 0:7 ", root, b" /other rw - nsfs x rw\n"].concat();
+        assert!(query(&[SELECTED, &row].concat(), 1).is_err());
+    }
+    let relative_point = b"9 0 0:7 mnt:[123] relative rw - nsfs x rw\n";
+    assert!(query(&[SELECTED, relative_point].concat(), 1).is_err());
+}
+
+#[test]
 fn kernel_mount_table_refuses_malformed_truncated_and_overflowing_rows() {
     for row in [
         "77 1 8:3 / / rw - ext4 x rw",
