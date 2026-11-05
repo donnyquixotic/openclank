@@ -9,14 +9,7 @@ use crate::filesystem::identity::outside::private::PrivateDirectory;
 use crate::filesystem::identity::outside::source_snapshot::{SourceSnapshot, SourceSnapshotError};
 use crate::filesystem::identity::project_source::{ProjectSource, ProjectSourceError};
 
-/// The four current inputs to policy assembly.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SourceKind {
-    Global,
-    Repository,
-    Baseline,
-    Project,
-}
+pub(crate) use oclank_core::permissions::SourceKind;
 
 /// Why the original locked source observations cannot be used together.
 #[derive(Debug, thiserror::Error)]

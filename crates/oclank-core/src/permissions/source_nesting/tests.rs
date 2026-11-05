@@ -130,11 +130,12 @@ fn source_nesting_preflight_handles_adversarial_input_in_a_subprocess() {
         }
         return;
     }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let output = crate::permissions::test_process::output_before(
+        std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "permissions::source_nesting::tests::source_nesting_preflight_handles_adversarial_input_in_a_subprocess", "--nocapture"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
+        .env(CHILD, "1"),
+        std::time::Duration::from_secs(10),
+    ).unwrap();
     assert!(
         output.status.success(),
         "{}",
