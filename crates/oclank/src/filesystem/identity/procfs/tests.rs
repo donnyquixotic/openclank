@@ -112,7 +112,9 @@ fn procfs_evidence_requires_exact_native_mount_kind_and_object() {
         regular(&procfs.root, procfs.mount),
         Err(ProcfsError::WrongKind)
     ));
-    let source = procfs.select_evidence().unwrap();
+    let source = procfs
+        .select_evidence(VerificationControl::unbounded())
+        .unwrap();
     assert!(matches!(
         directory(&source, procfs.mount),
         Err(ProcfsError::WrongKind)
@@ -129,6 +131,7 @@ fn procfs_evidence_checks_cancellation_and_deadline_before_and_during_acquisitio
     let procfs = Procfs::open().unwrap();
     let cancel = CancellationToken::new();
     cancel.cancel();
+    let scope = directory_open::counter::OpenCountScope::start().unwrap();
     assert!(matches!(
         procfs.read_table(procfs.mount, deadline(), &cancel),
         Err(ProcfsError::Cancelled)
@@ -137,6 +140,7 @@ fn procfs_evidence_checks_cancellation_and_deadline_before_and_during_acquisitio
         procfs.read_table(procfs.mount, Instant::now(), &CancellationToken::new()),
         Err(ProcfsError::TimedOut)
     ));
+    assert_eq!(scope.finish().unwrap(), 0);
     let absent = MountIdentity {
         id: u64::MAX,
         major: u32::MAX,
@@ -356,3 +360,5 @@ fn procfs_directory_opens_reject_other_real_kernel_objects_at_each_original_guar
         assert_eq!(scope.finish().unwrap(), index + 1);
     }
 }
+
+mod controls;
