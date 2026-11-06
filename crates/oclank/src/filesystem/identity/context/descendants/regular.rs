@@ -10,12 +10,15 @@ use rustix::fs::{Mode, OFlags};
 use tokio_util::sync::CancellationToken;
 
 use super::{ContextDirectory, ContextError, checkpoint};
-use crate::filesystem::identity::name_profile::{MountIdentity, NameProfileError, directory_mount};
+use crate::filesystem::identity::name_profile::{
+    MountIdentity, NameProfileError, directory_mount_controlled,
+};
 use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::procfs::{Procfs, ProcfsError};
 use crate::filesystem::identity::regular_file::{
     ChangeStamp, RegularFileError, regular_file_stamp_controlled,
 };
+use crate::filesystem::identity::{IdentityError, VerificationError};
 
 pub(crate) mod content;
 
@@ -27,13 +30,52 @@ pub(crate) enum SelectionError {
     #[error(transparent)]
     Context(#[from] ContextError),
     #[error(transparent)]
-    Name(#[from] NameProfileError),
+    Name(NameProfileError),
     #[error(transparent)]
     Profile(RegularFileError),
     #[error(transparent)]
-    Kernel(#[from] ProcfsError),
+    Kernel(ProcfsError),
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+impl From<IdentityError> for SelectionError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::Io(error) => Self::Io(error),
+            IdentityError::Verification(VerificationError::Cancelled) => {
+                Self::Context(ContextError::Cancelled)
+            }
+            IdentityError::Verification(VerificationError::TimedOut) => {
+                Self::Context(ContextError::TimedOut)
+            }
+            other => Self::Context(ContextError::Identity(other)),
+        }
+    }
+}
+
+impl From<ProcfsError> for SelectionError {
+    fn from(error: ProcfsError) -> Self {
+        match error {
+            ProcfsError::Cancelled => Self::Context(ContextError::Cancelled),
+            ProcfsError::TimedOut => Self::Context(ContextError::TimedOut),
+            other => Self::Kernel(other),
+        }
+    }
+}
+
+impl From<NameProfileError> for SelectionError {
+    fn from(error: NameProfileError) -> Self {
+        match error {
+            NameProfileError::Identity(IdentityError::Verification(
+                VerificationError::Cancelled,
+            )) => Self::Context(ContextError::Cancelled),
+            NameProfileError::Identity(IdentityError::Verification(
+                VerificationError::TimedOut,
+            )) => Self::Context(ContextError::TimedOut),
+            other => Self::Name(other),
+        }
+    }
 }
 
 impl From<RegularFileError> for SelectionError {
@@ -67,8 +109,8 @@ impl<'root> ContextDirectory<'root> {
         if self.excludes_missing_names([name], deadline, cancel)? {
             return Ok(None);
         }
-        let mount = directory_mount(self.native())?;
-        let metadata = select(self, name)?;
+        let mount = directory_mount_controlled(self.native(), control)?;
+        let metadata = control.query(|| select(self, name))?;
         let stamp = regular_file_stamp_controlled(&metadata, mount, control)?;
         let selected = SelectedRegular {
             parent: self,
@@ -96,13 +138,17 @@ impl SelectedRegular<'_, '_> {
     ) -> Result<(), SelectionError> {
         let control = VerificationControl::bounded(deadline, cancel);
         self.parent.recheck(deadline, cancel)?;
-        self.require_stamp(&self.metadata, control)?;
-        let named = select(self.parent, &self.name)?;
-        require_same(&self.metadata, &named)?;
-        self.require_stamp(&named, control)?;
+        self.recheck_local(control)?;
         self.parent.recheck(deadline, cancel)?;
         checkpoint(deadline, cancel)?;
         Ok(())
+    }
+
+    fn recheck_local(&self, control: VerificationControl<'_>) -> Result<(), SelectionError> {
+        self.require_stamp(&self.metadata, control)?;
+        let named = control.query(|| select(self.parent, &self.name))?;
+        require_same(&self.metadata, &named, control)?;
+        self.require_stamp(&named, control)
     }
 
     /// Runs an admitted consumer's acquisition with checks before opening and after its result.
@@ -121,9 +167,9 @@ impl SelectedRegular<'_, '_> {
         checkpoint(deadline, cancel)?;
         let candidate = read(&mut readable)?;
         self.require_stamp(&readable, control)?;
-        require_same(&self.metadata, &readable)?;
+        require_same(&self.metadata, &readable, control)?;
         self.recheck(deadline, cancel)?;
-        kernel.recheck()?;
+        kernel.recheck_controlled(control)?;
         checkpoint(deadline, cancel)?;
         Ok(candidate)
     }
@@ -159,9 +205,10 @@ fn select(parent: &ContextDirectory<'_>, name: &OsStr) -> io::Result<OwnedFd> {
 pub(in crate::filesystem::identity) fn require_same(
     first: &impl std::os::fd::AsFd,
     second: &impl std::os::fd::AsFd,
+    control: VerificationControl<'_>,
 ) -> Result<(), SelectionError> {
-    let first = rustix::fs::fstat(first).map_err(io::Error::from)?;
-    let second = rustix::fs::fstat(second).map_err(io::Error::from)?;
+    let first = control.query(|| rustix::fs::fstat(first).map_err(io::Error::from))?;
+    let second = control.query(|| rustix::fs::fstat(second).map_err(io::Error::from))?;
     if first.st_dev != second.st_dev || first.st_ino != second.st_ino {
         return Err(SelectionError::Changed);
     }
