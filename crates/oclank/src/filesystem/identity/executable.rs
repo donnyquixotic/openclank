@@ -10,6 +10,8 @@ use nix::unistd::AccessFlags;
 use rustix::fs::{FileType, Stat};
 use tokio_util::sync::CancellationToken;
 
+use super::object_metadata::same_metadata;
+
 /// Fixed failures preserve native error kinds without names or library error chains.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum ExecutableMetadataError {
@@ -96,17 +98,7 @@ impl ExecutableMetadata {
 
 impl PartialEq for ExecutableMetadata {
     fn eq(&self, other: &Self) -> bool {
-        self.metadata.st_dev == other.metadata.st_dev
-            && self.metadata.st_ino == other.metadata.st_ino
-            && self.metadata.st_mode == other.metadata.st_mode
-            && self.metadata.st_uid == other.metadata.st_uid
-            && self.metadata.st_gid == other.metadata.st_gid
-            && self.metadata.st_nlink == other.metadata.st_nlink
-            && self.metadata.st_size == other.metadata.st_size
-            && self.metadata.st_mtime == other.metadata.st_mtime
-            && self.metadata.st_mtime_nsec == other.metadata.st_mtime_nsec
-            && self.metadata.st_ctime == other.metadata.st_ctime
-            && self.metadata.st_ctime_nsec == other.metadata.st_ctime_nsec
+        same_metadata(&self.metadata, &other.metadata)
     }
 }
 
