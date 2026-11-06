@@ -28,6 +28,9 @@ pub(crate) enum EntryError {
     InvalidName,
     #[error("native directory continuation requires an original directory entry")]
     WrongKind,
+    /// An initial lookup failure, without a checked absence observation.
+    #[error("initial native child lookup found no entry")]
+    ChildMissing,
     #[error("original native entry selection changed")]
     Changed,
     #[error("native parent selection is unsupported or unrepresentable")]
@@ -91,6 +94,12 @@ pub(crate) struct SelectedEntry<'kernel> {
     metadata: Stat,
 }
 
+#[derive(Clone, Copy)]
+enum LookupStage {
+    Initial,
+    Recheck,
+}
+
 impl NativeDirectory {
     /// Selects one present child without following a final link or opening its body.
     ///
@@ -109,7 +118,8 @@ impl NativeDirectory {
         let name = copy_bytes(name.as_bytes())?;
         self.recheck()?;
         checkpoint(deadline, cancel)?;
-        let descriptor = open_entry(self, &name).map_err(io::Error::from)?;
+        let descriptor =
+            open_entry(self, &name).map_err(|error| lookup_error(error, LookupStage::Initial))?;
         let metadata = rustix::fs::fstat(&descriptor).map_err(io::Error::from)?;
         let selected = SelectedEntry {
             parent: Arc::clone(self),
@@ -187,10 +197,25 @@ impl SelectedEntry<'_> {
         cancel: &CancellationToken,
         after_named: impl FnOnce() -> Result<(), EntryError>,
     ) -> Result<(), EntryError> {
+        self.recheck_with_query(
+            deadline,
+            cancel,
+            || open_entry(&self.parent, &self.name),
+            after_named,
+        )
+    }
+
+    fn recheck_with_query(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        select: impl FnOnce() -> rustix::io::Result<OwnedFd>,
+        after_named: impl FnOnce() -> Result<(), EntryError>,
+    ) -> Result<(), EntryError> {
         checkpoint(deadline, cancel)?;
         self.parent.recheck()?;
         self.check_descriptor(&self.descriptor, deadline, cancel)?;
-        let named = open_entry(&self.parent, &self.name).map_err(io::Error::from)?;
+        let named = select().map_err(|error| lookup_error(error, LookupStage::Recheck))?;
         self.check_descriptor(&named, deadline, cancel)?;
         after_named()?;
         checkpoint(deadline, cancel)?;
@@ -227,6 +252,14 @@ fn open_entry(parent: &NativeDirectory, name: &OsStr) -> rustix::io::Result<Owne
         OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
+}
+
+fn lookup_error(error: rustix::io::Errno, stage: LookupStage) -> EntryError {
+    match (error, stage) {
+        (rustix::io::Errno::NOENT, LookupStage::Initial) => EntryError::ChildMissing,
+        (rustix::io::Errno::NOENT, LookupStage::Recheck) => EntryError::Changed,
+        (error, LookupStage::Initial | LookupStage::Recheck) => io::Error::from(error).into(),
+    }
 }
 
 fn entry_path(parent: &Path, name: &OsStr) -> Result<PathBuf, EntryError> {

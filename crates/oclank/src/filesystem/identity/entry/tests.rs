@@ -4,6 +4,8 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::time::Duration;
 
+mod lookup;
+
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
@@ -68,7 +70,7 @@ fn entry_selection_preserves_raw_names_and_rejects_malformed_or_missing_children
     }
     assert!(matches!(
         parent.select_entry(OsStr::new("missing"), &kernel, deadline(), &cancel),
-        Err(EntryError::Io(io::ErrorKind::NotFound))
+        Err(EntryError::ChildMissing)
     ));
 }
 
