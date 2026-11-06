@@ -2,6 +2,7 @@
 //! secret-name exclusions with configured restrictions and confined access.
 
 mod command_options;
+mod component_pattern;
 mod protected_pattern;
 mod repository_binding;
 mod secret_exclusions;
@@ -12,12 +13,17 @@ mod source_nesting;
 mod source_rule;
 #[cfg(test)]
 mod test_process;
+mod worktree_command_pattern;
 
 pub use command_options::{
     CommandArgument, CommandArgumentError, CommandArgumentProblem, CommandOptionArity,
     CommandOptionConstraint, CommandOptions, OptionDeclarationError, OptionDeclarationList,
     OptionDeclarationProblem,
 };
+pub use worktree_command_pattern::{
+    MAX_WORKTREE_COMMAND_PATTERN_BYTES, WorktreeCommandPattern, WorktreeCommandPatternError,
+};
+
 pub use protected_pattern::{
     MAX_PROTECTED_PATTERN_BYTES, ProtectedLocation, ProtectedPattern, ProtectedPatternError,
 };
