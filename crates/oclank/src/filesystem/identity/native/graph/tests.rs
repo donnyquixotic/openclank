@@ -135,7 +135,7 @@ fn native_graph_failure_stops_at_first_cause_and_releases_no_leaf_result() {
     let scope = OpenCountScope::start().unwrap();
     let result = frame([root.as_ref()])
         .unwrap()
-        .run::<()>(|_| Err(io::Error::from(io::ErrorKind::PermissionDenied).into()));
+        .run::<(), IdentityError>(|_| Err(io::Error::from(io::ErrorKind::PermissionDenied).into()));
     assert!(
         matches!(result, Err(IdentityError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
     );

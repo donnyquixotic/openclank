@@ -1,11 +1,13 @@
 //! The initial directory profile queries ext-family objects and raw case-fold flags.
 
 use std::io;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, BorrowedFd};
 
 use rustix::fs::{AtFlags, FileType, FsWord, Statx, StatxFlags};
 
 use super::{MountIdentity, NameProfileError, NativeDirectory};
+use crate::filesystem::identity::directory_open;
+use crate::filesystem::identity::native::graph::{self, CheckedDirectories};
 
 const EXT_FAMILY: FsWord = 0xef53;
 const CASE_FOLD: u32 = 0x4000_0000;
@@ -18,32 +20,54 @@ const CASE_FOLD: u32 = 0x4000_0000;
 pub(crate) fn directory_mount(
     directory: &NativeDirectory,
 ) -> Result<MountIdentity, NameProfileError> {
-    directory.recheck()?;
+    graph::verify(directory, |checked| {
+        directory_mount_within(&checked, directory)
+    })
+}
+
+fn directory_mount_within(
+    checked: &CheckedDirectories<'_, '_>,
+    directory: &NativeDirectory,
+) -> Result<MountIdentity, NameProfileError> {
+    directory_mount_query(checked, directory, directory_open::readable, flags, |fd| {
+        mount(&fd)
+    })
+}
+
+fn directory_mount_query(
+    checked: &CheckedDirectories<'_, '_>,
+    directory: &NativeDirectory,
+    reopen: impl FnOnce(&crate::filesystem::Directory) -> io::Result<cap_std::fs::File>,
+    query_flags: impl FnOnce(&std::fs::File) -> Result<u32, NameProfileError>,
+    mut query_mount: impl FnMut(BorrowedFd<'_>) -> Result<MountIdentity, NameProfileError>,
+) -> Result<MountIdentity, NameProfileError> {
+    checked.require(directory)?;
     let held = &directory.directory().0;
     require_filesystem(rustix::fs::fstatfs(held).map_err(io::Error::from)?.f_type)?;
     let original = rustix::fs::fstat(held).map_err(io::Error::from)?;
     if FileType::from_raw_mode(original.st_mode) != FileType::Directory {
         return Err(NameProfileError::WrongKind);
     }
-    let original_mount = mount(held)?;
-    let readable = held.open(".")?.into_std();
+    let original_mount = query_mount(held.as_fd())?;
+    let readable = reopen(directory.directory())?.into_std();
     let selected = rustix::fs::fstat(&readable).map_err(io::Error::from)?;
     if original.st_dev != selected.st_dev
         || original.st_ino != selected.st_ino
-        || mount(&readable)? != original_mount
+        || query_mount(readable.as_fd())? != original_mount
     {
         return Err(NameProfileError::Changed);
     }
-    require_flags(
-        rustix::fs::ioctl_getflags(&readable)
-            .map_err(io::Error::from)?
-            .bits(),
-    )?;
-    if mount(held)? != original_mount {
+    require_flags(query_flags(&readable)?)?;
+    if query_mount(held.as_fd())? != original_mount {
         return Err(NameProfileError::Changed);
     }
-    directory.recheck()?;
     Ok(original_mount)
+}
+
+fn flags(readable: &std::fs::File) -> Result<u32, NameProfileError> {
+    Ok(rustix::fs::ioctl_getflags(readable)
+        .map_err(io::Error::from)?
+        .bits())
 }
 
 fn mount(fd: &impl AsFd) -> Result<MountIdentity, NameProfileError> {
