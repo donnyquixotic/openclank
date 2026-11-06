@@ -215,3 +215,12 @@ fn allow_arguments_errors_keep_only_fixed_causes_and_original_tail_positions() {
         assert!(!text.contains("canary"));
     }
 }
+
+#[test]
+fn allow_arguments_storage_errors_discard_library_diagnostics_and_sources() {
+    let error = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
+    let error = CommandArgumentError::from(error);
+    assert_eq!(error.to_string(), "allow argument storage is unavailable");
+    assert!(std::error::Error::source(&error).is_none());
+    assert_eq!(format!("{error:?}"), "Storage");
+}

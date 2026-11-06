@@ -47,7 +47,13 @@ pub enum CommandArgumentError {
         problem: CommandArgumentProblem,
     },
     #[error("allow argument storage is unavailable")]
-    Storage(#[from] TryReserveError),
+    Storage,
+}
+
+impl From<TryReserveError> for CommandArgumentError {
+    fn from(_: TryReserveError) -> Self {
+        Self::Storage
+    }
 }
 
 type Words<'a> = Enumerate<Iter<'a, String>>;
