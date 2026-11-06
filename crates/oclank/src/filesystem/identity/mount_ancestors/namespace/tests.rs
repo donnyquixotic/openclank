@@ -240,3 +240,33 @@ fn namespace_ancestors_obey_cancellation_and_the_existing_finite_deadline() {
 }
 
 mod controls;
+
+#[test]
+fn namespace_within_frame_reads_every_original_kernel_tuple_including_terminal_parent() {
+    let Some(root) = cross_mount().unwrap() else {
+        return;
+    };
+    let Some(mut owner) = observed(&root).unwrap() else {
+        return;
+    };
+    if std::env::var_os("OPENCLANK_TEST_REQUIRE_CROSS_MOUNT_PROFILE").is_some() {
+        assert!(owner.segments.len() >= 2);
+    }
+    for index in 0..owner.segments.len() {
+        owner.segments[index].mount.parent_id ^= 1;
+        assert!(matches!(
+            owner.read_tables(deadline(), &CancellationToken::new()),
+            Err(MountAncestorError::Changed)
+        ));
+        owner.segments[index].mount.parent_id ^= 1;
+    }
+    owner.segments.last_mut().unwrap().mount.parent_id ^= 1;
+    let cancel = CancellationToken::new();
+    let deadline = deadline();
+    let result = crate::filesystem::identity::native::graph::verify_roots_controlled(
+        owner.native_roots(),
+        VerificationControl::bounded(deadline, &cancel),
+        |checked| owner.recheck_within(&checked, deadline, &cancel),
+    );
+    assert!(matches!(result, Err(MountAncestorError::Changed)));
+}

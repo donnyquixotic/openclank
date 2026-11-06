@@ -222,16 +222,10 @@ fn recheck_metadata_controlled(
     cancel: &CancellationToken,
     control: VerificationControl<'_>,
 ) -> Result<(), ContextError> {
-    checkpoint(deadline, cancel)?;
-    control.checkpoint()?;
-    origins.recheck_controlled(control)?;
-    root.recheck_controlled(control)?;
-    ancestors.recheck(deadline, cancel)?;
-    require_namespace_root(root, ancestors, control)?;
-    origins.recheck_controlled(control)?;
-    root.recheck_controlled(control)?;
-    checkpoint(deadline, cancel)
+    checks::recheck(origins, root, ancestors, deadline, cancel, control)
 }
+
+mod checks;
 
 #[cfg(test)]
 mod tests;

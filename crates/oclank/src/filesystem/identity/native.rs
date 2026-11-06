@@ -139,6 +139,12 @@ impl NativeDirectory {
         &self.canonical
     }
 
+    /// Borrows the captured selection dependency for independent native fixture inventories.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::filesystem::identity) fn original_anchor(&self) -> Option<&Self> {
+        self.selection.anchor()
+    }
+
     /// Borrows a supplied ambient spelling; descriptor-relative selections have no separate input path.
     pub(super) fn input_path(&self) -> Option<&Path> {
         match &self.selection {
