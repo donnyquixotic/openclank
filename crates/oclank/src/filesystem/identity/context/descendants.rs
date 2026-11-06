@@ -7,10 +7,10 @@ use std::time::Instant;
 use oclank_core::permissions::{matches_builtin_secret_component, matches_builtin_secret_pair};
 use tokio_util::sync::CancellationToken;
 
-#[cfg(test)]
-use super::directory_mount;
 use super::{ContextError, ContextObservation, checkpoint};
 use crate::filesystem::identity::IdentityError;
+#[cfg(test)]
+use crate::filesystem::identity::name_profile::directory_mount;
 use crate::filesystem::identity::name_profile::{MountIdentity, directory_mount_controlled};
 use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::native::{
