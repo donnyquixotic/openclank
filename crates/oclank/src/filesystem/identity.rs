@@ -57,6 +57,17 @@ pub(crate) mod symlink;
 #[cfg(target_os = "linux")]
 pub(crate) mod system_directory;
 
+/// Fixed failures in the operation's original directory dependency graph.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum VerificationError {
+    #[error("directory verification storage is unavailable")]
+    Storage,
+    #[error("directory verification dependencies contain a cycle")]
+    Cycle,
+    #[error("directory verification dependency is missing")]
+    MissingDependency,
+}
+
 /// Why a directory cannot provide a current native identity proof.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum IdentityError {
@@ -68,6 +79,8 @@ pub(crate) enum IdentityError {
     InvalidName,
     #[error("directory identity changed")]
     Changed,
+    #[error(transparent)]
+    Verification(#[from] VerificationError),
     #[error(transparent)]
     Io(#[from] io::Error),
 }

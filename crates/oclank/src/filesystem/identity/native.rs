@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use super::{Directory, IdentityError, canonical_name, directory_open, same_directory, supported};
 
+mod graph;
+
 enum Selection {
     Ambient(PathBuf),
     Parent {
@@ -24,6 +26,14 @@ impl Selection {
             Self::Ambient(path) => directory_open::ambient(path),
             Self::Parent { child } => directory_open::parent(&child.directory),
             Self::Child { parent, name } => directory_open::child(&parent.directory, name),
+        }
+    }
+
+    fn anchor(&self) -> Option<&NativeDirectory> {
+        match self {
+            Self::Ambient(_) => None,
+            Self::Parent { child } => Some(child),
+            Self::Child { parent, .. } => Some(parent),
         }
     }
 
@@ -101,6 +111,10 @@ impl NativeDirectory {
     /// Rechecks the original selection, canonical name and parent chain.
     pub(crate) fn recheck(&self) -> Result<(), IdentityError> {
         supported()?;
+        graph::recheck(self)
+    }
+
+    fn check_local(&self) -> Result<(), IdentityError> {
         let selected = self.selection.open()?;
         let canonical = canonical_name(&selected)?;
         self.recheck_named(&selected, &canonical)
@@ -132,7 +146,7 @@ impl NativeDirectory {
         {
             return Err(IdentityError::Changed);
         }
-        self.selection.recheck_anchor()
+        Ok(())
     }
 
     fn bind(selection: Selection) -> Result<Arc<Self>, IdentityError> {

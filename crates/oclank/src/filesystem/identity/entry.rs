@@ -64,6 +64,10 @@ impl From<IdentityError> for EntryError {
             }
             IdentityError::InvalidName => Self::InvalidName,
             IdentityError::Changed => Self::Changed,
+            IdentityError::Verification(super::VerificationError::Storage) => Self::Storage,
+            IdentityError::Verification(
+                super::VerificationError::Cycle | super::VerificationError::MissingDependency,
+            ) => Self::Parent,
             IdentityError::Io(error) => Self::from(error),
         }
     }

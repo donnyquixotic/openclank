@@ -278,6 +278,21 @@ fn entry_errors_discard_source_messages_and_error_chains() {
         EntryError::from(IdentityError::InvalidName),
         EntryError::InvalidName
     );
+    for cause in [
+        super::super::VerificationError::Cycle,
+        super::super::VerificationError::MissingDependency,
+    ] {
+        assert_eq!(
+            EntryError::from(IdentityError::Verification(cause)),
+            EntryError::Parent
+        );
+    }
+    assert_eq!(
+        EntryError::from(IdentityError::Verification(
+            super::super::VerificationError::Storage
+        )),
+        EntryError::Storage
+    );
     for error in [
         IdentityError::Unrepresentable,
         IdentityError::UnsupportedNativeIdentity,
