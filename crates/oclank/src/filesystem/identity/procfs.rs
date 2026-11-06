@@ -1,15 +1,17 @@
 //! Verified invocation-owned procfs objects supply fresh complete mount-table data.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
+use std::path::Path;
 use std::time::Instant;
 
-use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
 use rustix::fs::{Mode, OFlags};
 use tokio_util::sync::CancellationToken;
 
+use super::directory_open;
 use super::mount_table::{MountEntry, MountTableError, MountTableQuery};
 use super::name_profile::MountIdentity;
 
@@ -57,18 +59,15 @@ impl Procfs {
     }
 
     fn root() -> Result<Dir, ProcfsError> {
-        Ok(Dir::open_ambient_dir(
-            "/proc",
-            cap_std::ambient_authority(),
-        )?)
+        Ok(directory_open::ambient(Path::new("/proc"))?.0)
     }
 
     fn from_root(root: Dir) -> Result<Self, ProcfsError> {
         let mount = mount(&root)?;
         directory(&root, mount)?;
-        let process = root.open_dir("self")?;
+        let process = directory_open::followed_child(&root, OsStr::new("self"))?;
         directory(&process, mount)?;
-        let descriptors = process.open_dir_nofollow("fd")?;
+        let descriptors = directory_open::nofollow_child(&process, OsStr::new("fd"))?;
         directory(&descriptors, mount)?;
         let result = Self {
             root,
@@ -87,11 +86,11 @@ impl Procfs {
         directory(&root, self.mount)?;
         same_object(&self.root, &root)?;
         directory(&self.process, self.mount)?;
-        let process = self.root.open_dir("self")?;
+        let process = directory_open::followed_child(&self.root, OsStr::new("self"))?;
         directory(&process, self.mount)?;
         same_object(&self.process, &process)?;
         directory(&self.descriptors, self.mount)?;
-        let descriptors = self.process.open_dir_nofollow("fd")?;
+        let descriptors = directory_open::nofollow_child(&self.process, OsStr::new("fd"))?;
         directory(&descriptors, self.mount)?;
         same_object(&self.descriptors, &descriptors)
     }

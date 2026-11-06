@@ -79,8 +79,10 @@ fn procfs_evidence_refuses_lookalike_trees_before_evidence_reads() {
     std::fs::create_dir_all(fixture.join("self/fd")).unwrap();
     std::fs::write(fixture.join("self/mountinfo"), b"private-canary").unwrap();
     let fake = Dir::open_ambient_dir(fixture.as_ref(), cap_std::ambient_authority()).unwrap();
+    let scope = directory_open::counter::OpenCountScope::start().unwrap();
     let error = Procfs::from_root(fake).err().unwrap();
     assert!(matches!(error, ProcfsError::Unsupported));
+    assert_eq!(scope.finish().unwrap(), 0);
     assert!(!format!("{error:?} {error}").contains("private-canary"));
 }
 
@@ -258,5 +260,99 @@ fn procfs_evidence_checks_each_read_before_processing_or_releasing_data() {
         });
         assert!(matches!(result, Err(ProcfsError::Cancelled)));
         assert_eq!(reader.reads, expected_reads);
+    }
+}
+
+#[test]
+fn procfs_directory_opens_count_actual_constructor_and_fresh_original_rechecks() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+
+    let scope = OpenCountScope::start().unwrap();
+    let procfs = Procfs::open().unwrap();
+    assert_eq!(scope.finish().unwrap(), 6);
+    for held in [&procfs.root, &procfs.process, &procfs.descriptors] {
+        assert!(
+            rustix::fs::fcntl_getfl(held)
+                .unwrap()
+                .contains(OFlags::PATH | OFlags::DIRECTORY)
+        );
+        assert!(
+            rustix::io::fcntl_getfd(held)
+                .unwrap()
+                .contains(rustix::io::FdFlags::CLOEXEC)
+        );
+        assert!(rustix::io::read(held, &mut [0]).is_err());
+        directory(held, procfs.mount).unwrap();
+    }
+    for _ in 0..2 {
+        let scope = OpenCountScope::start().unwrap();
+        procfs.recheck().unwrap();
+        assert_eq!(scope.finish().unwrap(), 3);
+    }
+}
+
+#[test]
+fn procfs_directory_opens_preserve_follow_and_nofollow_and_count_failed_native_calls() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::created("procfs-directory-open-modes");
+    std::fs::create_dir_all(scratch.join("target/fd")).unwrap();
+    symlink("target", scratch.join("self")).unwrap();
+    symlink("fd", scratch.join("target/alias")).unwrap();
+    let root = directory_open::ambient(&scratch).unwrap().0;
+    let scope = OpenCountScope::start().unwrap();
+    let process = directory_open::followed_child(&root, OsStr::new("self")).unwrap();
+    let descriptors = directory_open::nofollow_child(&process, OsStr::new("fd")).unwrap();
+    assert!(directory_open::nofollow_child(&root, OsStr::new("self")).is_err());
+    assert!(directory_open::nofollow_child(&process, OsStr::new("alias")).is_err());
+    assert!(directory_open::followed_child(&root, OsStr::new("missing")).is_err());
+    assert!(directory_open::nofollow_child(&root, OsStr::from_bytes(b"bad\0name")).is_err());
+    assert_eq!(scope.finish().unwrap(), 5);
+    assert_eq!(
+        rustix::fs::fstat(&descriptors).unwrap().st_mode & 0o170_000,
+        0o040_000
+    );
+    assert!(matches!(
+        Procfs::from_root(root),
+        Err(ProcfsError::Unsupported)
+    ));
+}
+
+#[test]
+fn procfs_directory_opens_exclude_regular_evidence_selections_and_keep_complete_fresh_reads() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+
+    let procfs = Procfs::open().unwrap();
+    let scope = OpenCountScope::start().unwrap();
+    let source = procfs.open_evidence().unwrap();
+    assert_eq!(scope.finish().unwrap(), 12);
+    let scope = OpenCountScope::start().unwrap();
+    procfs.recheck_evidence(&source).unwrap();
+    assert_eq!(scope.finish().unwrap(), 6);
+    let scope = OpenCountScope::start().unwrap();
+    let entry = procfs
+        .read_table(procfs.mount, deadline(), &CancellationToken::new())
+        .unwrap();
+    assert_eq!(entry.mount, procfs.mount);
+    assert_eq!(scope.finish().unwrap(), 18);
+}
+
+#[test]
+fn procfs_directory_opens_reject_other_real_kernel_objects_at_each_original_guard() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+
+    for index in 0..3 {
+        let mut procfs = Procfs::open().unwrap();
+        match index {
+            0 => procfs.root = procfs.process.try_clone().unwrap(),
+            1 => procfs.process = procfs.descriptors.try_clone().unwrap(),
+            2 => procfs.descriptors = procfs.process.try_clone().unwrap(),
+            _ => unreachable!(),
+        }
+        let scope = OpenCountScope::start().unwrap();
+        assert!(matches!(procfs.recheck(), Err(ProcfsError::Changed)));
+        assert_eq!(scope.finish().unwrap(), index + 1);
     }
 }
