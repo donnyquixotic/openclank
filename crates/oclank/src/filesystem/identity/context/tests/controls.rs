@@ -173,15 +173,7 @@ fn root_metadata_controls_keep_both_origin_root_cuts_and_namespace_relationship(
     let hook = || queries.set(queries.get() + 1);
     let deadline = deadline();
     let control = VerificationControl::with_query_hook(deadline, &cancel, &hook);
-    observation.origins.recheck_controlled(control).unwrap();
-    observation
-        .namespace_root
-        .recheck_controlled(control)
-        .unwrap();
-    let identities = queries.get();
-    require_namespace_root(&observation.namespace_root, &observation.ancestors, control).unwrap();
-    let expected = identities + queries.get();
-    queries.set(0);
+    let expected = checks::tests::inventory(&observation).queries();
     recheck_metadata_controlled(
         &observation.origins,
         &observation.namespace_root,

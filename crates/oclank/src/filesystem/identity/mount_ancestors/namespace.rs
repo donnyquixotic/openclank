@@ -13,6 +13,7 @@ use crate::filesystem::identity::name_profile::directory_mount;
 use crate::filesystem::identity::name_profile::{MountIdentity, directory_mount_controlled};
 use crate::filesystem::identity::native::NativeDirectory;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::graph::CheckedDirectories;
 
 /// Original physical ancestors and participating mount tuples, without an exclusion verdict.
 pub(crate) struct NamespaceAncestors {
@@ -89,6 +90,34 @@ impl NamespaceAncestors {
         control: VerificationControl<'_>,
     ) -> Result<(), MountAncestorError> {
         self.recheck_chain_controlled(control)?;
+        self.read_tables(deadline, cancel)?;
+        self.recheck_chain_controlled(control)
+    }
+
+    /// Borrows every original native dependency for an enclosing metadata owner.
+    pub(in crate::filesystem::identity) fn native_roots(
+        &self,
+    ) -> impl Iterator<Item = &NativeDirectory> {
+        checks::roots(self)
+    }
+
+    /// Brackets the complete current kernel pass with original namespace facts in the same frame.
+    pub(in crate::filesystem::identity) fn recheck_within(
+        &self,
+        checked: &CheckedDirectories<'_, '_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(), MountAncestorError> {
+        checks::facts(self, checked)?;
+        self.read_tables(deadline, cancel)?;
+        checks::facts(self, checked)
+    }
+
+    fn read_tables(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(), MountAncestorError> {
         for segment in &self.segments {
             checkpoint(deadline, cancel)?;
             if segment
@@ -99,7 +128,7 @@ impl NamespaceAncestors {
                 return Err(MountAncestorError::Changed);
             }
         }
-        self.recheck_chain_controlled(control)
+        Ok(())
     }
 
     fn recheck_chain_controlled(

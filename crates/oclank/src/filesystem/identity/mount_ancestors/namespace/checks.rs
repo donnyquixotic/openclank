@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::{MountAncestorError, MountAncestors, NamespaceAncestors};
 use crate::filesystem::identity::mount_ancestors::checks as mount_checks;
+use crate::filesystem::identity::native::NativeDirectory;
 use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::native::graph::{self, CheckedDirectories};
 
@@ -13,15 +14,20 @@ pub(super) fn recheck_chain(
     owner: &NamespaceAncestors,
     control: VerificationControl<'_>,
 ) -> Result<(), MountAncestorError> {
-    let roots = std::iter::once(owner.root.native.as_ref())
-        .chain(owner.segments.iter().flat_map(mount_checks::roots));
-    graph::verify_roots_controlled(roots, control, |checked| {
+    graph::verify_roots_controlled(roots(owner), control, |checked| {
         facts(owner, &checked)?;
         facts(owner, &checked)
     })
 }
 
-fn facts(
+/// Borrows every original segment selection needed by a complete namespace cut.
+pub(super) fn roots(owner: &NamespaceAncestors) -> impl Iterator<Item = &NativeDirectory> {
+    std::iter::once(owner.root.native.as_ref())
+        .chain(owner.segments.iter().flat_map(mount_checks::roots))
+}
+
+/// Repeats all original namespace relationships and demanded profiles within the enclosing frame.
+pub(super) fn facts(
     owner: &NamespaceAncestors,
     checked: &CheckedDirectories<'_, '_>,
 ) -> Result<(), MountAncestorError> {
