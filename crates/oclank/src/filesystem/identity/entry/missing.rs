@@ -10,7 +10,8 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    EntryError, NativeDirectory, checkpoint, copy_bytes, entry_length, open_entry, require_name,
+    EntryError, NativeDirectory, VerificationControl, copy_bytes, entry_length, open_entry,
+    require_name,
 };
 
 /// One originally missing child; no canonical target or explicit-read creation baseline is implied.
@@ -30,14 +31,22 @@ impl NativeDirectory {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<MissingEntry, EntryError> {
-        checkpoint(deadline, cancel)?;
+        self.select_missing_entry_controlled(name, VerificationControl::bounded(deadline, cancel))
+    }
+
+    fn select_missing_entry_controlled(
+        self: &Arc<Self>,
+        name: &OsStr,
+        control: VerificationControl<'_>,
+    ) -> Result<MissingEntry, EntryError> {
+        control.checkpoint()?;
         require_name(name)?;
         entry_length(self.canonical_path().as_os_str().as_bytes(), name)?;
         let selected = MissingEntry {
             parent: Arc::clone(self),
             name: copy_bytes(name.as_bytes())?,
         };
-        selected.recheck(deadline, cancel)?;
+        selected.recheck_controlled(control, || Ok(()))?;
         Ok(selected)
     }
 }
@@ -63,18 +72,29 @@ impl MissingEntry {
         cancel: &CancellationToken,
         between_queries: impl FnOnce() -> Result<(), EntryError>,
     ) -> Result<(), EntryError> {
-        checkpoint(deadline, cancel)?;
-        self.parent.recheck()?;
-        checkpoint(deadline, cancel)?;
-        absence(&open_entry(&self.parent, &self.name))?;
+        self.recheck_controlled(
+            VerificationControl::bounded(deadline, cancel),
+            between_queries,
+        )
+    }
+
+    fn recheck_controlled(
+        &self,
+        control: VerificationControl<'_>,
+        between_queries: impl FnOnce() -> Result<(), EntryError>,
+    ) -> Result<(), EntryError> {
+        control.checkpoint()?;
+        self.parent.recheck_controlled(control)?;
+        control.checkpoint()?;
+        control.query_owner(|| absence(&open_entry(&self.parent, &self.name)))?;
         between_queries()?;
-        checkpoint(deadline, cancel)?;
-        self.parent.recheck()?;
-        checkpoint(deadline, cancel)?;
-        absence(&open_entry(&self.parent, &self.name))?;
-        checkpoint(deadline, cancel)?;
-        self.parent.recheck()?;
-        checkpoint(deadline, cancel)
+        control.checkpoint()?;
+        self.parent.recheck_controlled(control)?;
+        control.checkpoint()?;
+        control.query_owner(|| absence(&open_entry(&self.parent, &self.name)))?;
+        control.checkpoint()?;
+        self.parent.recheck_controlled(control)?;
+        Ok(control.checkpoint()?)
     }
 }
 
