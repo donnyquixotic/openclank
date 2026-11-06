@@ -105,6 +105,7 @@ pub(in crate::filesystem::identity) struct CheckedDirectories<'frame, 'observati
 
 impl CheckedDirectories<'_, '_> {
     /// Applies the frame's original controls to one local native query.
+    #[cfg(target_os = "linux")]
     pub(in crate::filesystem::identity) fn query<T, E: From<IdentityError>>(
         &self,
         query: impl FnOnce() -> Result<T, E>,
