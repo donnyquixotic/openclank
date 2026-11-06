@@ -1,5 +1,7 @@
 //! Common installation path metadata preserves original selections without program or source authority.
 
+pub(crate) mod catalog;
+
 use std::io;
 use std::os::fd::OwnedFd;
 use std::path::Path;
