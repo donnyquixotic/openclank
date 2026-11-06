@@ -14,11 +14,15 @@ use tokio_util::sync::CancellationToken;
 use super::directory_open;
 use super::mount_table::{MountEntry, MountTableError, MountTableQuery};
 use super::name_profile::MountIdentity;
+use super::native::control::VerificationControl;
+use super::{IdentityError, VerificationError};
 
 pub(crate) mod descriptor_name;
 mod native;
 mod repository;
-use native::{directory, mount, regular, same_object};
+use native::{directory, mount};
+#[cfg(test)]
+use native::{regular, same_object};
 
 /// Why current kernel mount evidence cannot be acquired without exposing source data.
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +41,25 @@ pub(crate) enum ProcfsError {
     Io(#[from] io::Error),
     #[error(transparent)]
     Table(#[from] MountTableError),
+}
+
+impl From<IdentityError> for ProcfsError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::Io(error) => Self::Io(error),
+            IdentityError::Changed => Self::Changed,
+            IdentityError::Verification(VerificationError::Cancelled) => Self::Cancelled,
+            IdentityError::Verification(VerificationError::TimedOut) => Self::TimedOut,
+            IdentityError::UnsupportedNativeIdentity
+            | IdentityError::Unrepresentable
+            | IdentityError::InvalidName
+            | IdentityError::Verification(
+                VerificationError::Storage
+                | VerificationError::Cycle
+                | VerificationError::MissingDependency,
+            ) => Self::Unsupported,
+        }
+    }
 }
 
 /// Retained original procfs root, actual invocation directory and owned-descriptor directory.
@@ -81,18 +104,28 @@ impl Procfs {
 
     /// Rechecks each held object against its original fixed kernel selection and mount.
     pub(crate) fn recheck(&self) -> Result<(), ProcfsError> {
-        directory(&self.root, self.mount)?;
-        let root = Self::root()?;
-        directory(&root, self.mount)?;
-        same_object(&self.root, &root)?;
-        directory(&self.process, self.mount)?;
-        let process = directory_open::followed_child(&self.root, OsStr::new("self"))?;
-        directory(&process, self.mount)?;
-        same_object(&self.process, &process)?;
-        directory(&self.descriptors, self.mount)?;
-        let descriptors = directory_open::nofollow_child(&self.process, OsStr::new("fd"))?;
-        directory(&descriptors, self.mount)?;
-        same_object(&self.descriptors, &descriptors)
+        self.recheck_controlled(VerificationControl::unbounded())
+    }
+
+    /// Rechecks every original kernel object using the operation's original controls.
+    pub(super) fn recheck_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<(), ProcfsError> {
+        native::directory_controlled(&self.root, self.mount, control)?;
+        let root = control.query_owner(Self::root)?;
+        native::directory_controlled(&root, self.mount, control)?;
+        native::same_object_controlled(&self.root, &root, control)?;
+        native::directory_controlled(&self.process, self.mount, control)?;
+        let process =
+            control.query(|| directory_open::followed_child(&self.root, OsStr::new("self")))?;
+        native::directory_controlled(&process, self.mount, control)?;
+        native::same_object_controlled(&self.process, &process, control)?;
+        native::directory_controlled(&self.descriptors, self.mount, control)?;
+        let descriptors =
+            control.query(|| directory_open::nofollow_child(&self.process, OsStr::new("fd")))?;
+        native::directory_controlled(&descriptors, self.mount, control)?;
+        native::same_object_controlled(&self.descriptors, &descriptors, control)
     }
 
     /// Opens a fresh kernel view on every call and checks its complete bounded-buffer stream.
@@ -103,71 +136,95 @@ impl Procfs {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<MountEntry, ProcfsError> {
-        self.read_checked(wanted, || {
-            if cancel.is_cancelled() {
-                Err(ProcfsError::Cancelled)
-            } else if Instant::now() >= deadline {
-                Err(ProcfsError::TimedOut)
-            } else {
-                Ok(())
-            }
-        })
+        let control = VerificationControl::bounded(deadline, cancel);
+        self.read_checked_controlled(wanted, control, || Ok(control.checkpoint()?))
     }
 
     fn read_checked(
         &self,
         wanted: MountIdentity,
+        checkpoint: impl FnMut() -> Result<(), ProcfsError>,
+    ) -> Result<MountEntry, ProcfsError> {
+        self.read_checked_controlled(wanted, VerificationControl::unbounded(), checkpoint)
+    }
+
+    fn read_checked_controlled(
+        &self,
+        wanted: MountIdentity,
+        control: VerificationControl<'_>,
         mut checkpoint: impl FnMut() -> Result<(), ProcfsError>,
     ) -> Result<MountEntry, ProcfsError> {
         checkpoint()?;
-        let mut source = self.open_evidence()?;
+        control.checkpoint()?;
+        let mut source = self.open_evidence_controlled(control)?;
         checkpoint()?;
-        let entry = read_complete_table(&mut source.readable, wanted, &mut checkpoint)?;
-        self.recheck_evidence(&source)?;
+        let entry =
+            read_complete_table_controlled(&mut source.readable, wanted, control, &mut checkpoint)?;
+        self.recheck_evidence_controlled(&source, control)?;
         checkpoint()?;
+        control.checkpoint()?;
         Ok(entry)
     }
 
-    fn select_evidence(&self) -> Result<OwnedFd, ProcfsError> {
-        let metadata = rustix::fs::openat(
-            &self.process,
-            "mountinfo",
-            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io::Error::from)?;
-        regular(&metadata, self.mount)?;
+    fn select_evidence(&self, control: VerificationControl<'_>) -> Result<OwnedFd, ProcfsError> {
+        let metadata = control.query(|| {
+            rustix::fs::openat(
+                &self.process,
+                "mountinfo",
+                OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io::Error::from)
+        })?;
+        native::regular_controlled(&metadata, self.mount, control)?;
         Ok(metadata)
     }
 
     fn open_evidence(&self) -> Result<EvidenceFile, ProcfsError> {
-        self.recheck()?;
-        let metadata = self.select_evidence()?;
-        self.recheck()?;
-        let readable = rustix::fs::openat(
-            &self.descriptors,
-            rustix::path::DecInt::from_fd(&metadata).as_str(),
-            OFlags::RDONLY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io::Error::from)?;
-        regular(&readable, self.mount)?;
-        same_object(&metadata, &readable)?;
+        self.open_evidence_controlled(VerificationControl::unbounded())
+    }
+
+    fn open_evidence_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<EvidenceFile, ProcfsError> {
+        self.recheck_controlled(control)?;
+        let metadata = self.select_evidence(control)?;
+        self.recheck_controlled(control)?;
+        let readable = control.query(|| {
+            rustix::fs::openat(
+                &self.descriptors,
+                rustix::path::DecInt::from_fd(&metadata).as_str(),
+                OFlags::RDONLY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io::Error::from)
+        })?;
+        native::regular_controlled(&readable, self.mount, control)?;
+        native::same_object_controlled(&metadata, &readable, control)?;
         let result = EvidenceFile {
             metadata,
             readable: File::from(readable),
         };
-        self.recheck_evidence(&result)?;
+        self.recheck_evidence_controlled(&result, control)?;
         Ok(result)
     }
 
     fn recheck_evidence(&self, source: &EvidenceFile) -> Result<(), ProcfsError> {
-        self.recheck()?;
-        regular(&source.metadata, self.mount)?;
-        regular(&source.readable, self.mount)?;
-        same_object(&source.metadata, &source.readable)?;
-        same_object(&source.metadata, &self.select_evidence()?)?;
-        self.recheck()
+        self.recheck_evidence_controlled(source, VerificationControl::unbounded())
+    }
+
+    fn recheck_evidence_controlled(
+        &self,
+        source: &EvidenceFile,
+        control: VerificationControl<'_>,
+    ) -> Result<(), ProcfsError> {
+        self.recheck_controlled(control)?;
+        native::regular_controlled(&source.metadata, self.mount, control)?;
+        native::regular_controlled(&source.readable, self.mount, control)?;
+        native::same_object_controlled(&source.metadata, &source.readable, control)?;
+        native::same_object_controlled(&source.metadata, &self.select_evidence(control)?, control)?;
+        self.recheck_controlled(control)
     }
 }
 
@@ -176,11 +233,20 @@ fn read_complete_table(
     wanted: MountIdentity,
     checkpoint: &mut impl FnMut() -> Result<(), ProcfsError>,
 ) -> Result<MountEntry, ProcfsError> {
+    read_complete_table_controlled(reader, wanted, VerificationControl::unbounded(), checkpoint)
+}
+
+fn read_complete_table_controlled(
+    reader: &mut impl Read,
+    wanted: MountIdentity,
+    control: VerificationControl<'_>,
+    checkpoint: &mut impl FnMut() -> Result<(), ProcfsError>,
+) -> Result<MountEntry, ProcfsError> {
     let mut query = MountTableQuery::new(wanted);
     let mut buffer = [0; 8192];
     loop {
         checkpoint()?;
-        let len = reader.read(&mut buffer)?;
+        let len = control.query(|| reader.read(&mut buffer))?;
         checkpoint()?;
         if len == 0 {
             break;

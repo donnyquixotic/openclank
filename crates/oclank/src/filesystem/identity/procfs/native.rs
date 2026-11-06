@@ -5,16 +5,25 @@ use std::os::fd::AsFd;
 
 use rustix::fs::{AtFlags, FileType, Statx, StatxFlags};
 
-use super::{MountIdentity, ProcfsError};
+use super::{MountIdentity, ProcfsError, VerificationControl};
 
 pub(super) fn mount(fd: &impl AsFd) -> Result<MountIdentity, ProcfsError> {
-    let metadata = rustix::fs::statx(
-        fd,
-        "",
-        AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW,
-        StatxFlags::MNT_ID,
-    )
-    .map_err(io::Error::from)?;
+    mount_controlled(fd, VerificationControl::unbounded())
+}
+
+pub(super) fn mount_controlled(
+    fd: &impl AsFd,
+    control: VerificationControl<'_>,
+) -> Result<MountIdentity, ProcfsError> {
+    let metadata = control.query(|| {
+        rustix::fs::statx(
+            fd,
+            "",
+            AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW,
+            StatxFlags::MNT_ID,
+        )
+        .map_err(io::Error::from)
+    })?;
     mount_identity(&metadata)
 }
 
@@ -30,29 +39,63 @@ pub(super) const fn mount_identity(metadata: &Statx) -> Result<MountIdentity, Pr
 }
 
 pub(super) fn directory(fd: &impl AsFd, expected: MountIdentity) -> Result<(), ProcfsError> {
-    require(fd, expected, FileType::Directory)
+    directory_controlled(fd, expected, VerificationControl::unbounded())
+}
+
+pub(super) fn directory_controlled(
+    fd: &impl AsFd,
+    expected: MountIdentity,
+    control: VerificationControl<'_>,
+) -> Result<(), ProcfsError> {
+    require(fd, expected, FileType::Directory, control)
 }
 
 pub(super) fn regular(fd: &impl AsFd, expected: MountIdentity) -> Result<(), ProcfsError> {
-    require(fd, expected, FileType::RegularFile)
+    regular_controlled(fd, expected, VerificationControl::unbounded())
 }
 
-fn require(fd: &impl AsFd, expected: MountIdentity, kind: FileType) -> Result<(), ProcfsError> {
-    if rustix::fs::fstatfs(fd).map_err(io::Error::from)?.f_type != 0x9fa0 {
+pub(super) fn regular_controlled(
+    fd: &impl AsFd,
+    expected: MountIdentity,
+    control: VerificationControl<'_>,
+) -> Result<(), ProcfsError> {
+    require(fd, expected, FileType::RegularFile, control)
+}
+
+fn require(
+    fd: &impl AsFd,
+    expected: MountIdentity,
+    kind: FileType,
+    control: VerificationControl<'_>,
+) -> Result<(), ProcfsError> {
+    if control
+        .query(|| rustix::fs::fstatfs(fd).map_err(io::Error::from))?
+        .f_type
+        != 0x9fa0
+    {
         return Err(ProcfsError::Unsupported);
     }
-    if mount(fd)? != expected {
+    if mount_controlled(fd, control)? != expected {
         return Err(ProcfsError::Changed);
     }
-    if FileType::from_raw_mode(rustix::fs::fstat(fd).map_err(io::Error::from)?.st_mode) != kind {
+    let metadata = control.query(|| rustix::fs::fstat(fd).map_err(io::Error::from))?;
+    if FileType::from_raw_mode(metadata.st_mode) != kind {
         return Err(ProcfsError::WrongKind);
     }
     Ok(())
 }
 
 pub(super) fn same_object(first: &impl AsFd, next: &impl AsFd) -> Result<(), ProcfsError> {
-    let first = rustix::fs::fstat(first).map_err(io::Error::from)?;
-    let next = rustix::fs::fstat(next).map_err(io::Error::from)?;
+    same_object_controlled(first, next, VerificationControl::unbounded())
+}
+
+pub(super) fn same_object_controlled(
+    first: &impl AsFd,
+    next: &impl AsFd,
+    control: VerificationControl<'_>,
+) -> Result<(), ProcfsError> {
+    let first = control.query(|| rustix::fs::fstat(first).map_err(io::Error::from))?;
+    let next = control.query(|| rustix::fs::fstat(next).map_err(io::Error::from))?;
     if first.st_dev != next.st_dev || first.st_ino != next.st_ino {
         return Err(ProcfsError::Changed);
     }
