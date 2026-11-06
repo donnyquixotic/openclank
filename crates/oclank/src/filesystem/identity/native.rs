@@ -5,10 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cap_fs_ext::DirExt;
-use cap_std::ambient_authority;
-
-use super::{Directory, IdentityError, canonical_name, same_directory, supported};
+use super::{Directory, IdentityError, canonical_name, directory_open, same_directory, supported};
 
 enum Selection {
     Ambient(PathBuf),
@@ -24,15 +21,9 @@ enum Selection {
 impl Selection {
     fn open(&self) -> io::Result<Directory> {
         match self {
-            Self::Ambient(path) => Directory::open(path),
-            Self::Parent { child } => child
-                .directory
-                .0
-                .open_parent_dir(ambient_authority())
-                .map(Directory),
-            Self::Child { parent, name } => {
-                parent.directory.0.open_dir_nofollow(name).map(Directory)
-            }
+            Self::Ambient(path) => directory_open::ambient(path),
+            Self::Parent { child } => directory_open::parent(&child.directory),
+            Self::Child { parent, name } => directory_open::child(&parent.directory, name),
         }
     }
 
@@ -135,7 +126,7 @@ impl NativeDirectory {
         {
             return Err(IdentityError::Changed);
         }
-        let named = Directory::open(canonical)?;
+        let named = directory_open::ambient(canonical)?;
         if canonical_name(&named)?.as_os_str() != canonical.as_os_str()
             || !same_directory(selected, &named)?
         {
@@ -158,7 +149,7 @@ impl NativeDirectory {
         if !canonical.is_absolute() {
             return Err(IdentityError::Unrepresentable);
         }
-        let named = Directory::open(&canonical)?;
+        let named = directory_open::ambient(&canonical)?;
         if canonical_name(&named)?.as_os_str() != canonical.as_os_str()
             || !same_directory(&directory, &named)?
         {
@@ -176,7 +167,7 @@ impl NativeDirectory {
 #[cfg(unix)]
 fn sync_directory(directory: &Directory) -> Result<(), IdentityError> {
     // Directory anchors may be O_PATH handles, which cannot be synchronized.
-    let readable = directory.0.open(".")?;
+    let readable = directory_open::readable(directory)?;
     sync_directory_file(directory, &readable)
 }
 
