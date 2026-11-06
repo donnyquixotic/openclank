@@ -13,6 +13,8 @@ use super::Directory;
 #[cfg(target_os = "linux")]
 pub(crate) mod context;
 pub(crate) mod discovery;
+#[cfg(target_os = "linux")]
+pub(crate) mod executable;
 pub(crate) mod layout;
 pub(crate) mod linked;
 pub(crate) mod marker;
