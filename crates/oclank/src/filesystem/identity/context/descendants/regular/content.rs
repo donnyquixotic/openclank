@@ -52,6 +52,17 @@ impl SelectedRegular<'_, '_> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<CompleteContent, ContentError> {
+        self.acquire_complete_hashed_by(kernel, limit, deadline, cancel, ContentHash::of)
+    }
+
+    fn acquire_complete_hashed_by(
+        &self,
+        kernel: &Procfs,
+        limit: usize,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        hash: impl FnOnce(&[u8]) -> ContentHash,
+    ) -> Result<CompleteContent, ContentError> {
         self.recheck(deadline, cancel)?;
         let length = usize::try_from(self.byte_len()).map_err(|_| ContentError::TooLarge)?;
         if length > limit {
@@ -66,7 +77,7 @@ impl SelectedRegular<'_, '_> {
         if !complete {
             return Err(ContentError::Changed);
         }
-        let hash = ContentHash::of(&bytes);
+        let hash = hash(&bytes);
         self.recheck(deadline, cancel)?;
         Ok(CompleteContent { bytes, hash })
     }
