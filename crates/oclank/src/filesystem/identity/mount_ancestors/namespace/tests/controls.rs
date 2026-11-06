@@ -20,16 +20,14 @@ fn crossing() -> Result<Option<NamespaceAncestors>, MountAncestorError> {
     Ok(None)
 }
 
-fn ambient_chain_queries(observation: &NamespaceAncestors) -> Result<usize, MountAncestorError> {
-    let cancel = CancellationToken::new();
-    let queries = Cell::new(0);
-    let hook = || queries.set(queries.get() + 1);
-    let control = VerificationControl::with_query_hook(deadline(), &cancel, &hook);
-    for segment in &observation.segments {
-        segment.recheck_chain_controlled(control)?;
-    }
-    // Each ambient mount point's reselected parent retains exactly one child dependency.
-    Ok(32 + queries.get() + 128 * (observation.segments.len() - 1))
+fn ambient_chain_queries(observation: &NamespaceAncestors) -> usize {
+    assert!(observation.root.native.input_path().is_some());
+    let ancestors = observation.directories().count();
+    let segments = observation.segments.len();
+    let identities = ancestors + segments;
+    let profiles = ancestors + segments;
+    let physical_relations = ancestors - 1;
+    16 * identities + 16 * profiles + 10 * physical_relations + 8 * segments
 }
 
 fn ambient_observation_queries(
@@ -115,8 +113,8 @@ fn namespace_observation_controls_all_local_queries_and_withholds_final_candidat
     .unwrap();
     assert!(Arc::ptr_eq(&root, &selected.root));
     assert_eq!(selected.segments.len(), 1);
-    assert_eq!(queries.get(), 504);
-    for stop in 1..=504 {
+    assert_eq!(queries.get(), 440);
+    for stop in 1..=440 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let hook = || {
@@ -147,7 +145,7 @@ fn namespace_observation_controls_all_local_queries_and_withholds_final_candidat
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 504 {
+        if queries.get() == 440 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -160,7 +158,7 @@ fn namespace_observation_controls_all_local_queries_and_withholds_final_candidat
         ),
         Err(MountAncestorError::TimedOut)
     ));
-    assert_eq!(queries.get(), 504);
+    assert_eq!(queries.get(), 440);
 }
 
 #[test]
@@ -169,15 +167,15 @@ fn namespace_root_chain_controls_both_kernel_brackets_and_original_terminal_pare
     let Some(observation) = observed(&root).unwrap() else {
         return;
     };
-    let total = ambient_chain_queries(&observation).unwrap();
-    assert_eq!(total, 104);
+    let total = ambient_chain_queries(&observation);
+    assert_eq!(total, 72);
     verify_chains(&observation, total).unwrap();
     let cancel = CancellationToken::new();
     let deadline = Instant::now() + Duration::from_secs(1);
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 208 {
+        if queries.get() == 144 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -189,7 +187,7 @@ fn namespace_root_chain_controls_both_kernel_brackets_and_original_terminal_pare
         ),
         Err(MountAncestorError::TimedOut)
     ));
-    assert_eq!(queries.get(), 208);
+    assert_eq!(queries.get(), 144);
 }
 
 #[test]
@@ -197,7 +195,7 @@ fn namespace_cross_mount_chain_controls_every_original_upper_relationship() {
     let Some(observation) = crossing().unwrap() else {
         return;
     };
-    let total = ambient_chain_queries(&observation).unwrap();
+    let total = ambient_chain_queries(&observation);
     verify_chains(&observation, total).unwrap();
     let expected = ambient_observation_queries(&observation, total).unwrap();
     let cancel = CancellationToken::new();

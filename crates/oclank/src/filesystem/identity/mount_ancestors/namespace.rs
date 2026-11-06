@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
 
-use super::{MountAncestorError, MountAncestors, checkpoint, require_same_controlled};
+use super::{MountAncestorError, MountAncestors, checkpoint};
 use crate::filesystem::identity::DirectoryIdentity;
 #[cfg(test)]
 use crate::filesystem::identity::name_profile::directory_mount;
@@ -106,33 +106,7 @@ impl NamespaceAncestors {
         &self,
         control: VerificationControl<'_>,
     ) -> Result<(), MountAncestorError> {
-        control.checkpoint()?;
-        self.root.native.recheck_controlled(control)?;
-        let first = self.segments.first().ok_or(MountAncestorError::Changed)?;
-        if !Arc::ptr_eq(&first.root, &self.root) {
-            return Err(MountAncestorError::Changed);
-        }
-        for segment in &self.segments {
-            segment.recheck_chain_controlled(control)?;
-        }
-        for (child, upper) in self.segments.iter().zip(self.segments.iter().skip(1)) {
-            control.checkpoint()?;
-            let parent = child
-                .point
-                .parent_controlled(control)?
-                .ok_or(MountAncestorError::Changed)?;
-            if require_upper_mount_controlled(child, &parent, control)? != upper.mount.mount {
-                return Err(MountAncestorError::Changed);
-            }
-            require_same_controlled(&parent, &upper.root.native, control)?;
-        }
-        let last = self.segments.last().ok_or(MountAncestorError::Changed)?;
-        if last.point.canonical_path() != Path::new("/")
-            || last.point.parent_controlled(control)?.is_some()
-        {
-            return Err(MountAncestorError::Changed);
-        }
-        control.checkpoint().map_err(MountAncestorError::from)
+        checks::recheck_chain(self, control)
     }
 }
 
@@ -155,6 +129,8 @@ fn require_upper_mount_controlled(
     }
     Ok(mount)
 }
+
+mod checks;
 
 #[cfg(test)]
 mod tests;
