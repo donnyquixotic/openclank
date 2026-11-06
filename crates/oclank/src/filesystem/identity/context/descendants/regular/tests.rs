@@ -354,3 +354,5 @@ fn metadata_first_regular_preserves_read_errors_and_honors_cancel_deadline() {
         Err(SelectionError::Context(ContextError::Cancelled))
     ));
 }
+
+mod controls;

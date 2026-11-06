@@ -11,9 +11,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{ContextDirectory, ContextError, checkpoint};
 use crate::filesystem::identity::name_profile::{MountIdentity, NameProfileError, directory_mount};
+use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::procfs::{Procfs, ProcfsError};
 use crate::filesystem::identity::regular_file::{
-    ChangeStamp, RegularFileError, regular_file_stamp,
+    ChangeStamp, RegularFileError, regular_file_stamp_controlled,
 };
 
 pub(crate) mod content;
@@ -28,11 +29,21 @@ pub(crate) enum SelectionError {
     #[error(transparent)]
     Name(#[from] NameProfileError),
     #[error(transparent)]
-    Profile(#[from] RegularFileError),
+    Profile(RegularFileError),
     #[error(transparent)]
     Kernel(#[from] ProcfsError),
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+impl From<RegularFileError> for SelectionError {
+    fn from(error: RegularFileError) -> Self {
+        match error {
+            RegularFileError::Cancelled => Self::Context(ContextError::Cancelled),
+            RegularFileError::TimedOut => Self::Context(ContextError::TimedOut),
+            other => Self::Profile(other),
+        }
+    }
 }
 
 /// An engine-owned metadata descriptor, original parent/name, admitted mount and change stamp.
@@ -52,12 +63,13 @@ impl<'root> ContextDirectory<'root> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Option<SelectedRegular<'_, 'root>>, SelectionError> {
+        let control = VerificationControl::bounded(deadline, cancel);
         if self.excludes_missing_names([name], deadline, cancel)? {
             return Ok(None);
         }
         let mount = directory_mount(self.native())?;
         let metadata = select(self, name)?;
-        let stamp = regular_file_stamp(&metadata, mount)?;
+        let stamp = regular_file_stamp_controlled(&metadata, mount, control)?;
         let selected = SelectedRegular {
             parent: self,
             name: name.to_owned(),
@@ -82,11 +94,12 @@ impl SelectedRegular<'_, '_> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), SelectionError> {
+        let control = VerificationControl::bounded(deadline, cancel);
         self.parent.recheck(deadline, cancel)?;
-        self.require_stamp(&self.metadata)?;
+        self.require_stamp(&self.metadata, control)?;
         let named = select(self.parent, &self.name)?;
         require_same(&self.metadata, &named)?;
-        self.require_stamp(&named)?;
+        self.require_stamp(&named, control)?;
         self.parent.recheck(deadline, cancel)?;
         checkpoint(deadline, cancel)?;
         Ok(())
@@ -103,10 +116,11 @@ impl SelectedRegular<'_, '_> {
         cancel: &CancellationToken,
         read: impl FnOnce(&mut File) -> Result<T, SelectionError>,
     ) -> Result<T, SelectionError> {
+        let control = VerificationControl::bounded(deadline, cancel);
         let mut readable = kernel.reopen_regular(self, deadline, cancel)?;
         checkpoint(deadline, cancel)?;
         let candidate = read(&mut readable)?;
-        self.require_stamp(&readable)?;
+        self.require_stamp(&readable, control)?;
         require_same(&self.metadata, &readable)?;
         self.recheck(deadline, cancel)?;
         kernel.recheck()?;
@@ -123,8 +137,9 @@ impl SelectedRegular<'_, '_> {
     pub(in crate::filesystem::identity) fn require_stamp(
         &self,
         fd: &impl std::os::fd::AsFd,
+        control: VerificationControl<'_>,
     ) -> Result<(), SelectionError> {
-        if regular_file_stamp(fd, self.mount)? != self.stamp {
+        if regular_file_stamp_controlled(fd, self.mount, control)? != self.stamp {
             return Err(SelectionError::Changed);
         }
         Ok(())

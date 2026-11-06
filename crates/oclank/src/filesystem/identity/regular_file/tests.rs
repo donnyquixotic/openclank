@@ -164,3 +164,5 @@ fn regular_file_stamps_keep_full_times_size_mode_and_ignore_only_atime() {
         ));
     }
 }
+
+mod controls;
