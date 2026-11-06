@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use super::mount_table::{MountEntry, MountTableError, MountTableQuery};
 use super::name_profile::MountIdentity;
 
+pub(crate) mod descriptor_name;
 mod native;
 mod repository;
 use native::{directory, mount, regular, same_object};
