@@ -7,10 +7,6 @@ use rustix::fs::{AtFlags, FileType, Statx, StatxFlags};
 
 use super::{MountIdentity, ProcfsError, VerificationControl};
 
-pub(super) fn mount(fd: &impl AsFd) -> Result<MountIdentity, ProcfsError> {
-    mount_controlled(fd, VerificationControl::unbounded())
-}
-
 pub(super) fn mount_controlled(
     fd: &impl AsFd,
     control: VerificationControl<'_>,
@@ -38,6 +34,7 @@ pub(super) const fn mount_identity(metadata: &Statx) -> Result<MountIdentity, Pr
     })
 }
 
+#[cfg(test)]
 pub(super) fn directory(fd: &impl AsFd, expected: MountIdentity) -> Result<(), ProcfsError> {
     directory_controlled(fd, expected, VerificationControl::unbounded())
 }

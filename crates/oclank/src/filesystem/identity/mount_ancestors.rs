@@ -12,6 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::mount_table::MountEntry;
 use super::name_profile::{MountIdentity, NameProfileError, directory_mount};
 use super::native::NativeDirectory;
+use super::native::control::VerificationControl;
 use super::procfs::{Procfs, ProcfsError};
 use super::{DirectoryIdentity, IdentityError, VerificationError, same_directory};
 
@@ -76,12 +77,29 @@ impl MountAncestors {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Self, MountAncestorError> {
+        Self::observe_controlled(
+            root,
+            deadline,
+            cancel,
+            VerificationControl::bounded(deadline, cancel),
+        )
+    }
+
+    fn observe_controlled(
+        root: Arc<DirectoryIdentity>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        control: VerificationControl<'_>,
+    ) -> Result<Self, MountAncestorError> {
         checkpoint(deadline, cancel)?;
         root.recheck()?;
         let wanted = directory_mount(&root.native)?;
-        let kernel = Procfs::open()?;
+        let kernel = Procfs::open_controlled(control)?;
         let mount = kernel.read_table(wanted, deadline, cancel)?;
-        let point = NativeDirectory::open(Path::new(OsStr::from_bytes(&mount.mount_point)))?;
+        let point = NativeDirectory::open_controlled(
+            Path::new(OsStr::from_bytes(&mount.mount_point)),
+            control,
+        )?;
         require_mount(&point, wanted)?;
         if point.canonical_path().as_os_str().as_bytes() != mount.mount_point {
             return Err(MountAncestorError::Changed);

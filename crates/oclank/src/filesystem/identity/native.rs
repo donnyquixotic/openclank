@@ -62,8 +62,17 @@ pub(crate) struct NativeDirectory {
 impl NativeDirectory {
     /// Opens an invocation or locator target; canonical aliases are allowed.
     pub(crate) fn open(path: &Path) -> Result<Arc<Self>, IdentityError> {
+        Self::open_controlled(path, VerificationControl::unbounded())
+    }
+
+    /// Captures an ambient selection under the enclosing operation's original controls.
+    pub(in crate::filesystem::identity) fn open_controlled(
+        path: &Path,
+        control: VerificationControl<'_>,
+    ) -> Result<Arc<Self>, IdentityError> {
+        control.checkpoint()?;
         supported()?;
-        Self::bind(Selection::Ambient(path.to_owned()))
+        Self::bind_controlled(Selection::Ambient(path.to_owned()), control)
     }
 
     /// Selects one real child directory without following its final link.
@@ -196,10 +205,6 @@ impl NativeDirectory {
             return Err(IdentityError::Changed);
         }
         Ok(())
-    }
-
-    fn bind(selection: Selection) -> Result<Arc<Self>, IdentityError> {
-        Self::bind_controlled(selection, VerificationControl::unbounded())
     }
 
     fn bind_controlled(

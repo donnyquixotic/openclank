@@ -20,9 +20,8 @@ use super::{IdentityError, VerificationError};
 pub(crate) mod descriptor_name;
 mod native;
 mod repository;
-use native::{directory, mount};
 #[cfg(test)]
-use native::{regular, same_object};
+use native::{directory, regular, same_object};
 
 /// Why current kernel mount evidence cannot be acquired without exposing source data.
 #[derive(Debug, thiserror::Error)]
@@ -78,27 +77,42 @@ struct EvidenceFile {
 impl Procfs {
     /// Selects only the kernel's current invocation route, without a caller PID/path override.
     pub(crate) fn open() -> Result<Self, ProcfsError> {
-        Self::from_root(Self::root()?)
+        Self::open_controlled(VerificationControl::unbounded())
+    }
+
+    /// Captures the fixed invocation route under the operation's original controls.
+    pub(super) fn open_controlled(control: VerificationControl<'_>) -> Result<Self, ProcfsError> {
+        Self::from_root_controlled(control.query_owner(Self::root)?, control)
     }
 
     fn root() -> Result<Dir, ProcfsError> {
         Ok(directory_open::ambient(Path::new("/proc"))?.0)
     }
 
+    #[cfg(test)]
     fn from_root(root: Dir) -> Result<Self, ProcfsError> {
-        let mount = mount(&root)?;
-        directory(&root, mount)?;
-        let process = directory_open::followed_child(&root, OsStr::new("self"))?;
-        directory(&process, mount)?;
-        let descriptors = directory_open::nofollow_child(&process, OsStr::new("fd"))?;
-        directory(&descriptors, mount)?;
+        Self::from_root_controlled(root, VerificationControl::unbounded())
+    }
+
+    fn from_root_controlled(
+        root: Dir,
+        control: VerificationControl<'_>,
+    ) -> Result<Self, ProcfsError> {
+        let mount = native::mount_controlled(&root, control)?;
+        native::directory_controlled(&root, mount, control)?;
+        let process =
+            control.query(|| directory_open::followed_child(&root, OsStr::new("self")))?;
+        native::directory_controlled(&process, mount, control)?;
+        let descriptors =
+            control.query(|| directory_open::nofollow_child(&process, OsStr::new("fd")))?;
+        native::directory_controlled(&descriptors, mount, control)?;
         let result = Self {
             root,
             process,
             descriptors,
             mount,
         };
-        result.recheck()?;
+        result.recheck_controlled(control)?;
         Ok(result)
     }
 
