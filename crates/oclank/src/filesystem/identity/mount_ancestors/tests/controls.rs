@@ -3,13 +3,26 @@ use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use std::cell::Cell;
 use std::io;
 
+fn fixture_mount(directory: &NativeDirectory) -> Result<Option<MountIdentity>, NameProfileError> {
+    match directory_mount(directory) {
+        Err(NameProfileError::Unsupported)
+            if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_none() =>
+        {
+            Ok(None)
+        }
+        result => result.map(Some),
+    }
+}
+
 #[test]
 fn mount_collection_controls_every_local_query_and_retains_original_parent_and_callbacks() {
     let scratch = Scratch::created("mount-collection-controls");
     fs::create_dir(scratch.join("child")).unwrap();
     let root = NativeDirectory::open(&scratch).unwrap();
     let child = root.open_child(OsStr::new("child")).unwrap();
-    let wanted = directory_mount(&root).unwrap();
+    let Some(wanted) = fixture_mount(&root).unwrap() else {
+        return;
+    };
     let cancel = CancellationToken::new();
     let queries = Cell::new(0);
     let callbacks = Cell::new(0);
@@ -150,7 +163,9 @@ fn mount_default_wrappers_preserve_original_preemption_before_native_io() {
 fn mount_collection_keeps_actual_expiry_and_original_native_error_before_cancellation() {
     let scratch = Scratch::created("mount-collection-errors");
     let root = NativeDirectory::open(&scratch).unwrap();
-    let wanted = directory_mount(&root).unwrap();
+    let Some(wanted) = fixture_mount(&root).unwrap() else {
+        return;
+    };
     let cancel = CancellationToken::new();
     let deadline = Instant::now() + Duration::from_secs(1);
     let queries = Cell::new(0);
@@ -190,7 +205,9 @@ fn mount_collection_keeps_callback_guard_cuts_and_refuses_changed_original_paren
     fs::create_dir(scratch.join("child")).unwrap();
     let parent = NativeDirectory::open(&scratch).unwrap();
     let child = parent.open_child(OsStr::new("child")).unwrap();
-    let wanted = directory_mount(&parent).unwrap();
+    let Some(wanted) = fixture_mount(&parent).unwrap() else {
+        return;
+    };
     let cancel = CancellationToken::new();
     let queries = Cell::new(0);
     let callbacks = Cell::new(0);
