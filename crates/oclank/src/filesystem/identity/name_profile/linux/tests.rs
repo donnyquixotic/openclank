@@ -1,5 +1,7 @@
 use super::*;
-use crate::filesystem::identity::{IdentityError, name_profile::directory_mount};
+use crate::filesystem::identity::{
+    IdentityError, VerificationError, name_profile::directory_mount,
+};
 use crate::fixture::Scratch;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -97,4 +99,175 @@ fn directory_name_profile_refuses_changed_original_names_even_on_the_same_mount(
         directory_mount(&root),
         Err(NameProfileError::Identity(IdentityError::Changed))
     ));
+}
+
+#[test]
+fn directory_name_profile_frame_has_one_pair_of_identity_sweeps_and_one_readable_open() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+
+    for depth in [1_u64, 8] {
+        let scratch = Scratch::created("name-profile-frame-count");
+        let setup = OpenCountScope::start().unwrap();
+        let mut leaf = NativeDirectory::open(&scratch).unwrap();
+        for _ in 1..depth {
+            fs::create_dir(leaf.canonical_path().join("d")).unwrap();
+            leaf = leaf.open_child(std::ffi::OsStr::new("d")).unwrap();
+        }
+        assert!(setup.finish().unwrap() >= 2 * depth);
+        let scope = OpenCountScope::start().unwrap();
+        let observed = directory_mount(&leaf);
+        let count = scope.finish().unwrap();
+        let actual = rustix::fs::fstatfs(&leaf.directory().0).unwrap();
+        if actual.f_type == EXT_FAMILY {
+            assert_eq!(observed.unwrap(), mount(&leaf.directory().0).unwrap());
+            assert_eq!(count, 4 * depth + 1);
+        } else {
+            assert!(matches!(observed, Err(NameProfileError::Unsupported)));
+            assert_eq!(count, 2 * depth);
+            assert_ne!(
+                std::env::var("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").as_deref(),
+                Ok("1")
+            );
+        }
+    }
+}
+
+#[test]
+fn directory_name_profile_frame_discards_real_query_result_after_original_alias_changes() {
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::created("name-profile-frame-closing");
+    fs::create_dir(scratch.join("original")).unwrap();
+    fs::create_dir(scratch.join("other")).unwrap();
+    symlink("original", scratch.join("alias")).unwrap();
+    let root = NativeDirectory::open(&scratch.join("alias")).unwrap();
+    if rustix::fs::fstatfs(&root.directory().0).unwrap().f_type != EXT_FAMILY {
+        assert!(matches!(
+            directory_mount(&root),
+            Err(NameProfileError::Unsupported)
+        ));
+        assert_ne!(
+            std::env::var("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").as_deref(),
+            Ok("1")
+        );
+        return;
+    }
+    let result = graph::verify(&root, |checked| {
+        let observed = directory_mount_within(&checked, &root)?;
+        fs::remove_file(scratch.join("alias")).unwrap();
+        symlink("other", scratch.join("alias")).unwrap();
+        Ok::<_, NameProfileError>(observed)
+    });
+    assert!(matches!(
+        result,
+        Err(NameProfileError::Identity(IdentityError::Changed))
+    ));
+}
+
+#[test]
+fn directory_name_profile_frame_rejects_foreign_readable_handles_and_native_flag_faults() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+
+    let scratch = Scratch::created("name-profile-frame-query");
+    fs::create_dir(scratch.join("original")).unwrap();
+    fs::create_dir(scratch.join("other")).unwrap();
+    let root = NativeDirectory::open(&scratch.join("original")).unwrap();
+    let other = NativeDirectory::open(&scratch.join("other")).unwrap();
+    if rustix::fs::fstatfs(&root.directory().0).unwrap().f_type != EXT_FAMILY {
+        assert!(matches!(
+            directory_mount(&root),
+            Err(NameProfileError::Unsupported)
+        ));
+        assert_ne!(
+            std::env::var("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").as_deref(),
+            Ok("1")
+        );
+        return;
+    }
+    let scope = OpenCountScope::start().unwrap();
+    let result = graph::verify(&root, |checked| directory_mount_within(&checked, &other));
+    assert!(matches!(
+        result,
+        Err(NameProfileError::Identity(IdentityError::Verification(
+            VerificationError::MissingDependency
+        )))
+    ));
+    assert_eq!(scope.finish().unwrap(), 2);
+    let scope = OpenCountScope::start().unwrap();
+    let result = graph::verify(&root, |checked| {
+        directory_mount_query(
+            &checked,
+            &root,
+            |_| directory_open::readable(other.directory()),
+            flags,
+            |fd| mount(&fd),
+        )
+    });
+    assert!(matches!(result, Err(NameProfileError::Changed)));
+    assert_eq!(scope.finish().unwrap(), 3);
+    let scope = OpenCountScope::start().unwrap();
+    let result = graph::verify(&root, |checked| {
+        directory_mount_query(
+            &checked,
+            &root,
+            directory_open::readable,
+            |readable| Ok(flags(readable)? | CASE_FOLD),
+            |fd| mount(&fd),
+        )
+    });
+    assert!(matches!(result, Err(NameProfileError::Unsupported)));
+    assert_eq!(scope.finish().unwrap(), 3);
+    let scope = OpenCountScope::start().unwrap();
+    let result = graph::verify(&root, |checked| {
+        directory_mount_query(
+            &checked,
+            &root,
+            directory_open::readable,
+            |readable| {
+                flags(readable)?;
+                Err(io::Error::from(io::ErrorKind::PermissionDenied).into())
+            },
+            |fd| mount(&fd),
+        )
+    });
+    assert!(
+        matches!(result, Err(NameProfileError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+    );
+    assert_eq!(scope.finish().unwrap(), 3);
+}
+
+#[test]
+fn directory_name_profile_frame_rejects_changed_readable_and_closing_held_mount_queries() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+
+    let scratch = Scratch::created("name-profile-frame-mount");
+    let root = NativeDirectory::open(&scratch).unwrap();
+    if rustix::fs::fstatfs(&root.directory().0).unwrap().f_type != EXT_FAMILY {
+        assert!(matches!(
+            directory_mount(&root),
+            Err(NameProfileError::Unsupported)
+        ));
+        assert_ne!(
+            std::env::var("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").as_deref(),
+            Ok("1")
+        );
+        return;
+    }
+    for changed_query in [2, 3] {
+        let mut calls = 0;
+        let scope = OpenCountScope::start().unwrap();
+        let result = graph::verify(&root, |checked| {
+            directory_mount_query(&checked, &root, directory_open::readable, flags, |fd| {
+                let mut observed = mount(&fd)?;
+                calls += 1;
+                if calls == changed_query {
+                    observed.id ^= 1;
+                }
+                Ok(observed)
+            })
+        });
+        assert!(matches!(result, Err(NameProfileError::Changed)));
+        assert_eq!(calls, changed_query);
+        assert_eq!(scope.finish().unwrap(), 3);
+    }
 }

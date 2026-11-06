@@ -71,22 +71,18 @@ struct CheckFrame<'observations> {
 }
 
 impl<'observations> CheckFrame<'observations> {
-    fn run<T>(
+    fn run<T, E: From<IdentityError>>(
         self,
-        verify: impl for<'frame> FnOnce(
-            CheckedDirectories<'frame, 'observations>,
-        ) -> Result<T, IdentityError>,
-    ) -> Result<T, IdentityError> {
+        verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
+    ) -> Result<T, E> {
         self.run_with(verify, NativeDirectory::check_local)
     }
 
-    fn run_with<T>(
+    fn run_with<T, E: From<IdentityError>>(
         self,
-        verify: impl for<'frame> FnOnce(
-            CheckedDirectories<'frame, 'observations>,
-        ) -> Result<T, IdentityError>,
+        verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
         mut check: impl FnMut(&NativeDirectory) -> Result<(), IdentityError>,
-    ) -> Result<T, IdentityError> {
+    ) -> Result<T, E> {
         for &index in &self.graph.order {
             check(self.graph.nodes[index])?;
         }
@@ -98,12 +94,17 @@ impl<'observations> CheckFrame<'observations> {
     }
 }
 
-struct CheckedDirectories<'frame, 'observations> {
+/// Exact original identity dependencies opened in the current synchronous frame.
+pub(in crate::filesystem::identity) struct CheckedDirectories<'frame, 'observations> {
     frame: &'frame CheckFrame<'observations>,
 }
 
 impl CheckedDirectories<'_, '_> {
-    fn require(&self, directory: &NativeDirectory) -> Result<(), IdentityError> {
+    /// Requires this exact retained selection, independently of any equal object or name.
+    pub(in crate::filesystem::identity) fn require(
+        &self,
+        directory: &NativeDirectory,
+    ) -> Result<(), IdentityError> {
         if self
             .frame
             .graph
@@ -117,12 +118,23 @@ impl CheckedDirectories<'_, '_> {
     }
 }
 
-pub(super) fn recheck(directory: &NativeDirectory) -> Result<(), IdentityError> {
+/// Releases a local verification result only after both original identity sweeps succeed.
+///
+/// The closure performs local verification; effects and external callbacks require separate cuts.
+pub(in crate::filesystem::identity) fn verify<'observations, T, E: From<IdentityError>>(
+    directory: &'observations NativeDirectory,
+    verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
+) -> Result<T, E> {
     CheckFrame {
-        graph: DirectoryGraph::collect([directory])?,
+        graph: DirectoryGraph::collect([directory]).map_err(IdentityError::from)?,
         owner: PhantomData,
     }
-    .run(|checked| checked.require(directory))
+    .run(verify)
+}
+
+/// Rechecks the complete original-selection identity graph without retaining a successful frame.
+pub(super) fn recheck(directory: &NativeDirectory) -> Result<(), IdentityError> {
+    verify(directory, |checked| checked.require(directory))
 }
 
 #[cfg(all(test, target_os = "linux"))]

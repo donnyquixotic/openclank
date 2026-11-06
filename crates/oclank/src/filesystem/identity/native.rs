@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::{Directory, IdentityError, canonical_name, directory_open, same_directory, supported};
 
-mod graph;
+pub(in crate::filesystem::identity) mod graph;
 
 enum Selection {
     Ambient(PathBuf),
