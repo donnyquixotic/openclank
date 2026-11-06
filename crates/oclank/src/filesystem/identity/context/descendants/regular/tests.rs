@@ -10,7 +10,9 @@ use super::*;
 use crate::filesystem::identity::context::tests::{Fixture, deadline, observed};
 use crate::filesystem::identity::context::{ContextObservation, RootContext};
 
-fn root(fixture: &Fixture) -> Result<Option<ContextObservation>, Box<dyn std::error::Error>> {
+pub(super) fn root(
+    fixture: &Fixture,
+) -> Result<Option<ContextObservation>, Box<dyn std::error::Error>> {
     let Some(origins) = fixture.origins(Path::new("data"))? else {
         return Ok(None);
     };
@@ -21,7 +23,7 @@ fn root(fixture: &Fixture) -> Result<Option<ContextObservation>, Box<dyn std::er
     }
 }
 
-fn selected<'parent, 'root>(
+pub(super) fn selected<'parent, 'root>(
     result: Option<SelectedRegular<'parent, 'root>>,
 ) -> io::Result<SelectedRegular<'parent, 'root>> {
     match result {
@@ -332,7 +334,7 @@ fn metadata_first_regular_preserves_read_errors_and_honors_cancel_deadline() {
     let kernel = Procfs::open().unwrap();
     let error = file
         .with_reader(&kernel, deadline(), &cancel, |_| {
-            Err::<(), _>(io::Error::from_raw_os_error(libc::EIO))
+            Err::<(), _>(io::Error::from_raw_os_error(libc::EIO).into())
         })
         .unwrap_err();
     assert!(matches!(error, SelectionError::Io(error) if error.raw_os_error() == Some(libc::EIO)));
