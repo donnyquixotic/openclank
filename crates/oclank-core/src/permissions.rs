@@ -16,9 +16,9 @@ mod test_process;
 mod worktree_command_pattern;
 
 pub use command_options::{
-    CommandArgument, CommandArgumentError, CommandArgumentProblem, CommandOptionArity,
-    CommandOptionConstraint, CommandOptions, OptionDeclarationError, OptionDeclarationList,
-    OptionDeclarationProblem,
+    CommandArgument, CommandArgumentError, CommandArgumentLayout, CommandArgumentProblem,
+    CommandOptionArity, CommandOptionConstraint, CommandOptions, OptionDeclarationError,
+    OptionDeclarationList, OptionDeclarationProblem,
 };
 pub use worktree_command_pattern::{
     MAX_WORKTREE_COMMAND_PATTERN_BYTES, WorktreeCommandPattern, WorktreeCommandPatternError,
