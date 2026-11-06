@@ -66,6 +66,10 @@ pub(crate) enum VerificationError {
     Cycle,
     #[error("directory verification dependency is missing")]
     MissingDependency,
+    #[error("directory verification was cancelled")]
+    Cancelled,
+    #[error("directory verification exceeded its deadline")]
+    TimedOut,
 }
 
 /// Why a directory cannot provide a current native identity proof.

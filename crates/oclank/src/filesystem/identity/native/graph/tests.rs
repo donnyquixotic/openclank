@@ -11,6 +11,7 @@ fn frame<'observations>(
 ) -> Result<CheckFrame<'observations>, VerificationError> {
     Ok(CheckFrame {
         graph: DirectoryGraph::collect(roots)?,
+        control: VerificationControl::unbounded(),
         owner: PhantomData,
     })
 }
@@ -193,8 +194,8 @@ fn native_graph_queries_original_dependencies_in_opening_and_reverse_closing_ord
         .unwrap()
         .run_with(
             |checked| checked.require(&b),
-            |directory| {
-                directory.check_local()?;
+            |directory, control| {
+                directory.check_local(control)?;
                 queries.push(std::ptr::from_ref(directory));
                 Ok(())
             },

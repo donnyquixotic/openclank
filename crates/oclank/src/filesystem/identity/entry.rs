@@ -68,6 +68,8 @@ impl From<IdentityError> for EntryError {
             IdentityError::Verification(
                 super::VerificationError::Cycle | super::VerificationError::MissingDependency,
             ) => Self::Parent,
+            IdentityError::Verification(super::VerificationError::Cancelled) => Self::Cancelled,
+            IdentityError::Verification(super::VerificationError::TimedOut) => Self::TimedOut,
             IdentityError::Io(error) => Self::from(error),
         }
     }
