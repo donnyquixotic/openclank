@@ -7,7 +7,10 @@ use std::sync::Arc;
 
 use super::{Directory, IdentityError, canonical_name, directory_open, same_directory, supported};
 
+pub(in crate::filesystem::identity) mod control;
 pub(in crate::filesystem::identity) mod graph;
+
+use control::VerificationControl;
 
 enum Selection {
     Ambient(PathBuf),
@@ -114,10 +117,19 @@ impl NativeDirectory {
         graph::recheck(self)
     }
 
-    fn check_local(&self) -> Result<(), IdentityError> {
-        let selected = self.selection.open()?;
-        let canonical = canonical_name(&selected)?;
-        self.recheck_named(&selected, &canonical)
+    /// Rechecks with the operation's original controls at every native identity query.
+    pub(in crate::filesystem::identity) fn recheck_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<(), IdentityError> {
+        supported()?;
+        graph::verify_controlled(self, control, |checked| checked.require(self))
+    }
+
+    fn check_local(&self, control: VerificationControl<'_>) -> Result<(), IdentityError> {
+        let selected = control.query(|| self.selection.open())?;
+        let canonical = control.query(|| canonical_name(&selected))?;
+        self.recheck_named_controlled(&selected, &canonical, control)
     }
 
     /// Synchronizes this checked directory's entries, preserving alias failures.
@@ -134,15 +146,25 @@ impl NativeDirectory {
         self.recheck()
     }
 
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     fn recheck_named(&self, selected: &Directory, canonical: &Path) -> Result<(), IdentityError> {
+        self.recheck_named_controlled(selected, canonical, VerificationControl::unbounded())
+    }
+
+    fn recheck_named_controlled(
+        &self,
+        selected: &Directory,
+        canonical: &Path,
+        control: VerificationControl<'_>,
+    ) -> Result<(), IdentityError> {
         if canonical.as_os_str() != self.canonical.as_os_str()
-            || !same_directory(&self.directory, selected)?
+            || !same_directory_controlled(&self.directory, selected, control)?
         {
             return Err(IdentityError::Changed);
         }
-        let named = directory_open::ambient(canonical)?;
-        if canonical_name(&named)?.as_os_str() != canonical.as_os_str()
-            || !same_directory(selected, &named)?
+        let named = control.query(|| directory_open::ambient(canonical))?;
+        if control.query(|| canonical_name(&named))?.as_os_str() != canonical.as_os_str()
+            || !same_directory_controlled(selected, &named, control)?
         {
             return Err(IdentityError::Changed);
         }
@@ -176,6 +198,29 @@ impl NativeDirectory {
             selection,
         }))
     }
+}
+
+#[cfg(unix)]
+fn same_directory_controlled(
+    first: &Directory,
+    second: &Directory,
+    control: VerificationControl<'_>,
+) -> Result<bool, IdentityError> {
+    use cap_fs_ext::MetadataExt;
+
+    let first = control.query(|| first.0.dir_metadata())?;
+    let second = control.query(|| second.0.dir_metadata())?;
+    Ok(first.dev() == second.dev() && first.ino() == second.ino())
+}
+
+#[cfg(windows)]
+fn same_directory_controlled(
+    _first: &Directory,
+    _second: &Directory,
+    control: VerificationControl<'_>,
+) -> Result<bool, IdentityError> {
+    control.checkpoint()?;
+    Err(IdentityError::UnsupportedNativeIdentity)
 }
 
 #[cfg(unix)]

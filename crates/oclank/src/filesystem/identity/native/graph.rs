@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use super::{IdentityError, NativeDirectory};
+use super::{IdentityError, NativeDirectory, VerificationControl};
 use crate::filesystem::identity::VerificationError;
 
 // Borrowing the immutable owning observations keeps every original Arc allocation alive.
@@ -67,6 +67,7 @@ impl<'observations> DirectoryGraph<'observations> {
 
 struct CheckFrame<'observations> {
     graph: DirectoryGraph<'observations>,
+    control: VerificationControl<'observations>,
     owner: PhantomData<Rc<()>>,
 }
 
@@ -81,15 +82,18 @@ impl<'observations> CheckFrame<'observations> {
     fn run_with<T, E: From<IdentityError>>(
         self,
         verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
-        mut check: impl FnMut(&NativeDirectory) -> Result<(), IdentityError>,
+        mut check: impl FnMut(&NativeDirectory, VerificationControl<'_>) -> Result<(), IdentityError>,
     ) -> Result<T, E> {
+        self.control.checkpoint()?;
         for &index in &self.graph.order {
-            check(self.graph.nodes[index])?;
+            check(self.graph.nodes[index], self.control)?;
         }
         let result = verify(CheckedDirectories { frame: &self })?;
+        self.control.checkpoint()?;
         for &index in self.graph.order.iter().rev() {
-            check(self.graph.nodes[index])?;
+            check(self.graph.nodes[index], self.control)?;
         }
+        self.control.checkpoint()?;
         Ok(result)
     }
 }
@@ -125,8 +129,23 @@ pub(in crate::filesystem::identity) fn verify<'observations, T, E: From<Identity
     directory: &'observations NativeDirectory,
     verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
 ) -> Result<T, E> {
+    verify_controlled(directory, VerificationControl::unbounded(), verify)
+}
+
+/// Applies the original operation controls to one complete original-selection graph check.
+pub(in crate::filesystem::identity) fn verify_controlled<
+    'observations,
+    T,
+    E: From<IdentityError>,
+>(
+    directory: &'observations NativeDirectory,
+    control: VerificationControl<'observations>,
+    verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
+) -> Result<T, E> {
+    control.checkpoint()?;
     CheckFrame {
         graph: DirectoryGraph::collect([directory]).map_err(IdentityError::from)?,
+        control,
         owner: PhantomData,
     }
     .run(verify)

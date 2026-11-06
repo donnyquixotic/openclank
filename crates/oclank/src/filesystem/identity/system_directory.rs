@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use super::entry::EntryError;
 use super::name_profile::{MountIdentity, NameProfileError, directory_mount};
 use super::native::NativeDirectory;
+use super::native::control::VerificationControl;
 use super::object_metadata::same_metadata;
 
 /// Fixed failures retain no native names or unscreened library error chains.
@@ -43,7 +44,15 @@ impl From<io::Error> for SystemDirectoryError {
 
 impl From<super::IdentityError> for SystemDirectoryError {
     fn from(error: super::IdentityError) -> Self {
-        Self::Entry(error.into())
+        match error {
+            super::IdentityError::Verification(super::VerificationError::Cancelled) => {
+                Self::Cancelled
+            }
+            super::IdentityError::Verification(super::VerificationError::TimedOut) => {
+                Self::TimedOut
+            }
+            other => Self::Entry(other.into()),
+        }
     }
 }
 
@@ -127,21 +136,35 @@ fn observe_facts_with_metadata(
     deadline: Instant,
     cancel: &CancellationToken,
     query_mount: impl FnOnce(&NativeDirectory) -> Result<MountIdentity, NameProfileError>,
+    read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
+) -> Result<(Stat, MountIdentity), SystemDirectoryError> {
+    observe_facts_controlled(
+        directory,
+        VerificationControl::bounded(deadline, cancel),
+        query_mount,
+        read_metadata,
+    )
+}
+
+fn observe_facts_controlled(
+    directory: &NativeDirectory,
+    control: VerificationControl<'_>,
+    query_mount: impl FnOnce(&NativeDirectory) -> Result<MountIdentity, NameProfileError>,
     mut read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
 ) -> Result<(Stat, MountIdentity), SystemDirectoryError> {
-    checkpoint(deadline, cancel)?;
-    directory.recheck()?;
-    checkpoint(deadline, cancel)?;
+    control.checkpoint()?;
+    directory.recheck_controlled(control)?;
+    control.checkpoint()?;
     let before = read_metadata()?;
     require_metadata(&before)?;
     let mount = query_mount(directory)?;
-    checkpoint(deadline, cancel)?;
+    control.checkpoint()?;
     let after = read_metadata()?;
     if !same_metadata(&before, &after) {
         return Err(SystemDirectoryError::Changed);
     }
-    directory.recheck()?;
-    checkpoint(deadline, cancel)?;
+    directory.recheck_controlled(control)?;
+    control.checkpoint()?;
     Ok((before, mount))
 }
 

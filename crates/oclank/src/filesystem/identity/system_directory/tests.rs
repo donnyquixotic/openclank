@@ -163,3 +163,30 @@ fn system_directory_stops_before_native_queries_and_before_return() {
         Err(SystemDirectoryError::Cancelled)
     ));
 }
+
+#[test]
+fn system_directory_propagates_actual_controls_inside_both_native_identity_guards() {
+    use std::cell::Cell;
+
+    let directory = root();
+    for cancel_at in [1, 16, 17, 32] {
+        let cancel = CancellationToken::new();
+        let queries = Cell::new(0);
+        let reads = Cell::new(0);
+        let hook = || {
+            queries.set(queries.get() + 1);
+            if queries.get() == cancel_at {
+                cancel.cancel();
+            }
+        };
+        let deadline = deadline();
+        let control = VerificationControl::with_query_hook(deadline, &cancel, &hook);
+        let result = observe_facts_controlled(&directory, control, directory_mount, || {
+            reads.set(reads.get() + 1);
+            Ok(rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?)
+        });
+        assert!(matches!(result, Err(SystemDirectoryError::Cancelled)));
+        assert_eq!(queries.get(), cancel_at);
+        assert_eq!(reads.get(), if cancel_at <= 16 { 0 } else { 2 });
+    }
+}
