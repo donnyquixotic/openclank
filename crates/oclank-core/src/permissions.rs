@@ -2,6 +2,7 @@
 //! secret-name exclusions with configured restrictions and confined access.
 
 mod command_options;
+mod command_selector;
 mod component_pattern;
 mod protected_pattern;
 mod repository_binding;
@@ -19,6 +20,9 @@ pub use command_options::{
     CommandArgument, CommandArgumentError, CommandArgumentLayout, CommandArgumentProblem,
     CommandOptionArity, CommandOptionConstraint, CommandOptions, OptionDeclarationError,
     OptionDeclarationList, OptionDeclarationProblem,
+};
+pub use command_selector::{
+    CommandSelector, CommandSelectorError, LiteralCommandSelector, MAX_COMMAND_SELECTOR_BYTES,
 };
 pub use worktree_command_pattern::{
     MAX_WORKTREE_COMMAND_PATTERN_BYTES, WorktreeCommandPattern, WorktreeCommandPatternError,
