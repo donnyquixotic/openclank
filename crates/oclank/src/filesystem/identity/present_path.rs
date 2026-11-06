@@ -19,6 +19,7 @@ use super::procfs::Procfs;
 use super::symlink::{SymlinkMetadata, SymlinkMetadataError};
 
 pub(crate) mod missing;
+pub(crate) mod system;
 
 /// Fixed failures carry no supplied path or unscreened library error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
