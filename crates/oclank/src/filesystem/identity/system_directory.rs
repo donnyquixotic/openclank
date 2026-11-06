@@ -8,9 +8,10 @@ use rustix::fs::{FileType, Stat};
 use tokio_util::sync::CancellationToken;
 
 use super::entry::EntryError;
-use super::name_profile::{MountIdentity, NameProfileError, directory_mount_controlled};
+use super::name_profile::{MountIdentity, NameProfileError, directory_mount_within};
 use super::native::NativeDirectory;
 use super::native::control::VerificationControl;
+use super::native::graph::{self, CheckedDirectories};
 use super::object_metadata::same_metadata;
 
 /// Fixed failures retain no native names or unscreened library error chains.
@@ -96,7 +97,7 @@ impl SystemDirectoryMetadata {
         after_observation: impl FnOnce(),
     ) -> Result<Self, SystemDirectoryError> {
         let (metadata, mount) =
-            observe_facts(&directory, deadline, cancel, directory_mount_controlled)?;
+            observe_facts(&directory, deadline, cancel, directory_mount_within)?;
         let selected = Self {
             directory,
             metadata,
@@ -113,16 +114,53 @@ impl SystemDirectoryMetadata {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), SystemDirectoryError> {
-        let (metadata, mount) = observe_facts(
+        self.recheck_with_query(deadline, cancel, || {
+            Ok(rustix::fs::fstat(&self.directory.directory().0).map_err(io::Error::from)?)
+        })
+    }
+
+    fn recheck_with_query(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        mut read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
+    ) -> Result<(), SystemDirectoryError> {
+        graph::verify_controlled(
             &self.directory,
-            deadline,
-            cancel,
-            directory_mount_controlled,
+            VerificationControl::bounded(deadline, cancel),
+            |checked| {
+                self.recheck_facts(&checked, &mut read_metadata)?;
+                self.recheck_facts(&checked, read_metadata)
+            },
+        )
+    }
+
+    /// Requires the original protected facts using this frame's actual identity dependencies.
+    pub(in crate::filesystem::identity) fn recheck_within(
+        &self,
+        checked: &CheckedDirectories<'_, '_>,
+    ) -> Result<(), SystemDirectoryError> {
+        self.recheck_facts(checked, || {
+            Ok(rustix::fs::fstat(&self.directory.directory().0).map_err(io::Error::from)?)
+        })
+    }
+
+    fn recheck_facts(
+        &self,
+        checked: &CheckedDirectories<'_, '_>,
+        read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
+    ) -> Result<(), SystemDirectoryError> {
+        let (metadata, mount) = observe_facts_within(
+            checked,
+            &self.directory,
+            directory_mount_within,
+            read_metadata,
         )?;
         if !same_metadata(&self.metadata, &metadata) || self.mount != mount {
             return Err(SystemDirectoryError::Changed);
         }
-        checkpoint(deadline, cancel)
+        checked.checkpoint()?;
+        Ok(())
     }
 }
 
@@ -131,8 +169,8 @@ fn observe_facts(
     deadline: Instant,
     cancel: &CancellationToken,
     query_mount: impl FnOnce(
+        &CheckedDirectories<'_, '_>,
         &NativeDirectory,
-        VerificationControl<'_>,
     ) -> Result<MountIdentity, NameProfileError>,
 ) -> Result<(Stat, MountIdentity), SystemDirectoryError> {
     observe_facts_with_metadata(directory, deadline, cancel, query_mount, || {
@@ -145,8 +183,8 @@ fn observe_facts_with_metadata(
     deadline: Instant,
     cancel: &CancellationToken,
     query_mount: impl FnOnce(
+        &CheckedDirectories<'_, '_>,
         &NativeDirectory,
-        VerificationControl<'_>,
     ) -> Result<MountIdentity, NameProfileError>,
     read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
 ) -> Result<(Stat, MountIdentity), SystemDirectoryError> {
@@ -162,24 +200,35 @@ fn observe_facts_controlled(
     directory: &NativeDirectory,
     control: VerificationControl<'_>,
     query_mount: impl FnOnce(
+        &CheckedDirectories<'_, '_>,
         &NativeDirectory,
-        VerificationControl<'_>,
+    ) -> Result<MountIdentity, NameProfileError>,
+    read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
+) -> Result<(Stat, MountIdentity), SystemDirectoryError> {
+    graph::verify_controlled(directory, control, |checked| {
+        observe_facts_within(&checked, directory, query_mount, read_metadata)
+    })
+}
+
+fn observe_facts_within(
+    checked: &CheckedDirectories<'_, '_>,
+    directory: &NativeDirectory,
+    query_mount: impl FnOnce(
+        &CheckedDirectories<'_, '_>,
+        &NativeDirectory,
     ) -> Result<MountIdentity, NameProfileError>,
     mut read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
 ) -> Result<(Stat, MountIdentity), SystemDirectoryError> {
-    control.checkpoint()?;
-    directory.recheck_controlled(control)?;
-    control.checkpoint()?;
-    let before = control.query_owner(&mut read_metadata)?;
+    checked.require(directory)?;
+    let before = checked.query(&mut read_metadata)?;
     require_metadata(&before)?;
-    let mount = query_mount(directory, control)?;
-    control.checkpoint()?;
-    let after = control.query_owner(read_metadata)?;
+    let mount = query_mount(checked, directory)?;
+    checked.checkpoint()?;
+    let after = checked.query(read_metadata)?;
     if !same_metadata(&before, &after) {
         return Err(SystemDirectoryError::Changed);
     }
-    directory.recheck_controlled(control)?;
-    control.checkpoint()?;
+    checked.checkpoint()?;
     Ok((before, mount))
 }
 
@@ -197,16 +246,6 @@ const fn require_metadata(metadata: &Stat) -> Result<(), SystemDirectoryError> {
         return Err(SystemDirectoryError::InsecureAccess);
     }
     Ok(())
-}
-
-fn checkpoint(deadline: Instant, cancel: &CancellationToken) -> Result<(), SystemDirectoryError> {
-    if cancel.is_cancelled() {
-        Err(SystemDirectoryError::Cancelled)
-    } else if Instant::now() >= deadline {
-        Err(SystemDirectoryError::TimedOut)
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

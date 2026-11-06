@@ -34,7 +34,8 @@ pub(super) fn directory_mount_controlled(
     })
 }
 
-fn directory_mount_within(
+/// Queries supported current profile facts using the enclosing original identity frame.
+pub(super) fn directory_mount_within(
     checked: &CheckedDirectories<'_, '_>,
     directory: &NativeDirectory,
 ) -> Result<MountIdentity, NameProfileError> {
