@@ -60,7 +60,9 @@ pub fn matches_builtin_secret_name(path: &Path) -> bool {
                 continue;
             }
         };
-        if matches_name(name) || previous.is_some_and(|parent| matches_pair(parent, name)) {
+        if matches_builtin_secret_component(name)
+            || previous.is_some_and(|parent| matches_builtin_secret_pair(parent, name))
+        {
             return true;
         }
         previous = Some(name);
@@ -68,7 +70,9 @@ pub fn matches_builtin_secret_name(path: &Path) -> bool {
     false
 }
 
-fn matches_name(name: &[u8]) -> bool {
+/// Checks fixed families on one complete normal native component, folding ASCII only.
+#[must_use]
+pub fn matches_builtin_secret_component(name: &[u8]) -> bool {
     EXACT_NAMES
         .iter()
         .any(|exact| name.eq_ignore_ascii_case(exact))
@@ -82,7 +86,9 @@ fn matches_name(name: &[u8]) -> bool {
                 .any(|part| part.eq_ignore_ascii_case(SECRET_WORD)))
 }
 
-fn matches_pair(parent: &[u8], name: &[u8]) -> bool {
+/// Checks fixed families on two adjacent normal native components, folding ASCII only.
+#[must_use]
+pub fn matches_builtin_secret_pair(parent: &[u8], name: &[u8]) -> bool {
     (parent.eq_ignore_ascii_case(b".docker") && name.eq_ignore_ascii_case(b"config.json"))
         || (parent.eq_ignore_ascii_case(b".kube") && name.eq_ignore_ascii_case(b"config"))
         || (parent.eq_ignore_ascii_case(b".config") && name.eq_ignore_ascii_case(b"gh"))
