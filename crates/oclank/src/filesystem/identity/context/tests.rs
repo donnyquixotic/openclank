@@ -167,15 +167,32 @@ fn root_context_data_relations_preserve_native_objects_and_original_aliases() {
     let worktree = NativeDirectory::open(&fixture.join("data")).unwrap();
     let data = NativeDirectory::open(&fixture.join("alias")).unwrap();
     assert!(matches!(
-        data_ancestor(&worktree, &data, deadline(), &CancellationToken::new()).unwrap(),
+        data_ancestor(
+            &worktree,
+            &data,
+            VerificationControl::bounded(deadline(), &CancellationToken::new())
+        )
+        .unwrap(),
         ControlFlow::Break(())
     ));
     fs::remove_file(fixture.join("alias")).unwrap();
     symlink("data-copy", fixture.join("alias")).unwrap();
-    assert!(data_ancestor(&worktree, &data, deadline(), &CancellationToken::new()).is_err());
+    assert!(
+        data_ancestor(
+            &worktree,
+            &data,
+            VerificationControl::bounded(deadline(), &CancellationToken::new())
+        )
+        .is_err()
+    );
     let other = NativeDirectory::open(&fixture.join("data-copy")).unwrap();
     assert!(matches!(
-        data_ancestor(&worktree, &other, deadline(), &CancellationToken::new()).unwrap(),
+        data_ancestor(
+            &worktree,
+            &other,
+            VerificationControl::bounded(deadline(), &CancellationToken::new())
+        )
+        .unwrap(),
         ControlFlow::Continue(_)
     ));
 }
@@ -271,8 +288,7 @@ fn root_context_requires_the_original_namespace_root_and_honors_cancellation() {
         classify(
             &observation.origins,
             &observation.ancestors,
-            deadline(),
-            &cancel
+            VerificationControl::bounded(deadline(), &cancel)
         ),
         Err(ContextError::Cancelled)
     ));
@@ -280,8 +296,7 @@ fn root_context_requires_the_original_namespace_root_and_honors_cancellation() {
         classify(
             &observation.origins,
             &observation.ancestors,
-            Instant::now(),
-            &CancellationToken::new()
+            VerificationControl::bounded(Instant::now(), &CancellationToken::new())
         ),
         Err(ContextError::TimedOut)
     ));
@@ -295,3 +310,5 @@ fn root_context_requires_the_original_namespace_root_and_honors_cancellation() {
         Err(ContextError::Changed)
     ));
 }
+
+mod controls;

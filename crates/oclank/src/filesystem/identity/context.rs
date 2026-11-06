@@ -10,11 +10,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::mount_ancestors::namespace::NamespaceAncestors;
 use super::mount_ancestors::{MountAncestorError, checkpoint};
-use super::name_profile::directory_mount;
+use super::name_profile::directory_mount_controlled;
 use super::native::NativeDirectory;
 use super::native::control::VerificationControl;
+use super::native::same_directory_controlled;
 use super::outside::context_origins::ContextOrigins;
-use super::same_directory;
 
 pub(crate) mod descendants;
 
@@ -43,10 +43,24 @@ impl RootContext {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Self, ContextError> {
+        Self::observe_controlled(
+            origins,
+            deadline,
+            cancel,
+            VerificationControl::bounded(deadline, cancel),
+        )
+    }
+
+    fn observe_controlled(
+        origins: ContextOrigins,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        control: VerificationControl<'_>,
+    ) -> Result<Self, ContextError> {
         checkpoint(deadline, cancel)?;
-        let control = VerificationControl::bounded(deadline, cancel);
+        control.checkpoint()?;
         origins.recheck_controlled(control)?;
-        let data = data_ancestor(&origins.worktree().native, origins.data(), deadline, cancel)?;
+        let data = data_ancestor(&origins.worktree().native, origins.data(), control)?;
         origins.recheck_controlled(control)?;
         checkpoint(deadline, cancel)?;
         let namespace_root = match data {
@@ -55,9 +69,16 @@ impl RootContext {
         };
         let ancestors =
             NamespaceAncestors::observe(Arc::clone(origins.worktree()), deadline, cancel)?;
-        require_namespace_root(&namespace_root, &ancestors)?;
-        let classification = classify(&origins, &ancestors, deadline, cancel)?;
-        recheck_metadata(&origins, &namespace_root, &ancestors, deadline, cancel)?;
+        require_namespace_root(&namespace_root, &ancestors, control)?;
+        let classification = classify(&origins, &ancestors, control)?;
+        recheck_metadata_controlled(
+            &origins,
+            &namespace_root,
+            &ancestors,
+            deadline,
+            cancel,
+            control,
+        )?;
         Ok(match classification {
             ControlFlow::Break(()) => Self::Excluded,
             ControlFlow::Continue(inside_repository) => Self::NotExcluded(ContextObservation {
@@ -100,28 +121,27 @@ impl ContextObservation {
 fn data_ancestor(
     worktree: &Arc<NativeDirectory>,
     data: &NativeDirectory,
-    deadline: Instant,
-    cancel: &CancellationToken,
+    control: VerificationControl<'_>,
 ) -> Result<ControlFlow<(), Arc<NativeDirectory>>, ContextError> {
-    checkpoint(deadline, cancel)?;
-    data.recheck()?;
+    control.checkpoint()?;
+    data.recheck_controlled(control)?;
     let mut current = Arc::clone(worktree);
     loop {
-        checkpoint(deadline, cancel)?;
-        current.recheck()?;
-        if same_directory(current.directory(), data.directory())? {
-            data.recheck()?;
-            current.recheck()?;
-            checkpoint(deadline, cancel)?;
+        control.checkpoint()?;
+        current.recheck_controlled(control)?;
+        if same_directory_controlled(current.directory(), data.directory(), control)? {
+            data.recheck_controlled(control)?;
+            current.recheck_controlled(control)?;
+            control.checkpoint()?;
             return Ok(ControlFlow::Break(()));
         }
-        let Some(parent) = current.parent()? else {
+        let Some(parent) = current.parent_controlled(control)? else {
             if current.canonical_path() != Path::new("/") {
                 return Err(ContextError::Changed);
             }
-            data.recheck()?;
-            current.recheck()?;
-            checkpoint(deadline, cancel)?;
+            data.recheck_controlled(control)?;
+            current.recheck_controlled(control)?;
+            control.checkpoint()?;
             return Ok(ControlFlow::Continue(current));
         };
         current = parent;
@@ -131,20 +151,19 @@ fn data_ancestor(
 fn classify(
     origins: &ContextOrigins,
     ancestors: &NamespaceAncestors,
-    deadline: Instant,
-    cancel: &CancellationToken,
+    control: VerificationControl<'_>,
 ) -> Result<ControlFlow<(), bool>, ContextError> {
     let mut repository = None;
     for (index, held) in ancestors.directories().enumerate() {
-        checkpoint(deadline, cancel)?;
-        if same_directory(held.directory(), origins.repository().directory())? {
+        control.checkpoint()?;
+        if same_directory_controlled(held.directory(), origins.repository().directory(), control)? {
             repository = Some(index);
             break;
         }
     }
     for (index, held) in ancestors.directories().enumerate() {
-        checkpoint(deadline, cancel)?;
-        if same_directory(held.directory(), origins.data().directory())?
+        control.checkpoint()?;
+        if same_directory_controlled(held.directory(), origins.data().directory(), control)?
             || (repository.is_none_or(|root| index > root)
                 && held
                     .canonical_path()
@@ -164,13 +183,14 @@ fn classify(
 fn require_namespace_root(
     root: &NativeDirectory,
     ancestors: &NamespaceAncestors,
+    control: VerificationControl<'_>,
 ) -> Result<(), ContextError> {
     let last = ancestors
         .directories()
         .last()
         .ok_or(ContextError::Changed)?;
-    if !same_directory(root.directory(), last.directory())?
-        || directory_mount(root)? != directory_mount(last)?
+    if !same_directory_controlled(root.directory(), last.directory(), control)?
+        || directory_mount_controlled(root, control)? != directory_mount_controlled(last, control)?
     {
         return Err(ContextError::Changed);
     }
@@ -184,14 +204,32 @@ fn recheck_metadata(
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<(), ContextError> {
+    recheck_metadata_controlled(
+        origins,
+        root,
+        ancestors,
+        deadline,
+        cancel,
+        VerificationControl::bounded(deadline, cancel),
+    )
+}
+
+fn recheck_metadata_controlled(
+    origins: &ContextOrigins,
+    root: &NativeDirectory,
+    ancestors: &NamespaceAncestors,
+    deadline: Instant,
+    cancel: &CancellationToken,
+    control: VerificationControl<'_>,
+) -> Result<(), ContextError> {
     checkpoint(deadline, cancel)?;
-    let control = VerificationControl::bounded(deadline, cancel);
+    control.checkpoint()?;
     origins.recheck_controlled(control)?;
-    root.recheck()?;
+    root.recheck_controlled(control)?;
     ancestors.recheck(deadline, cancel)?;
-    require_namespace_root(root, ancestors)?;
+    require_namespace_root(root, ancestors, control)?;
     origins.recheck_controlled(control)?;
-    root.recheck()?;
+    root.recheck_controlled(control)?;
     checkpoint(deadline, cancel)
 }
 
