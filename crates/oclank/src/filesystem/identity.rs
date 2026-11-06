@@ -51,6 +51,8 @@ pub(crate) mod protection;
 pub(crate) mod regular_file;
 #[cfg(target_os = "linux")]
 pub(crate) mod symlink;
+#[cfg(target_os = "linux")]
+pub(crate) mod system_directory;
 
 /// Why a directory cannot provide a current native identity proof.
 #[derive(Debug, thiserror::Error)]
