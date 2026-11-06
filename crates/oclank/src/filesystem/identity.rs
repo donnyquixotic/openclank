@@ -12,6 +12,7 @@ use super::Directory;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod context;
+pub(crate) mod directory_open;
 pub(crate) mod discovery;
 #[cfg(target_os = "linux")]
 pub(crate) mod entry;
