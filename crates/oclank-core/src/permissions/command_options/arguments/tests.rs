@@ -140,7 +140,7 @@ fn allow_arguments_require_exact_long_names_and_declared_terminators() {
     );
     for word in [
         "-nameVALUE",
-        "-nam",
+        "-n",
         "--Flag",
         "--fl",
         "--flag=value",

@@ -42,7 +42,7 @@ pub enum CommandArgumentProblem {
 pub enum CommandArgumentError {
     #[error("allow argument {index} does not match: {problem:?}")]
     Mismatch {
-        /// From zero, in the supplied tail after argv[0].
+        /// From zero, in the supplied tail after `argv[0]`.
         index: usize,
         problem: CommandArgumentProblem,
     },
@@ -53,7 +53,7 @@ pub enum CommandArgumentError {
 type Words<'a> = Enumerate<Iter<'a, String>>;
 
 impl<'source> CommandOptions<'source> {
-    /// Segments words after argv[0] using only this allow rule's declared option arities.
+    /// Segments words after `argv[0]` using only this allow rule's declared option arities.
     ///
     /// Literal/alternative values, subcommands, positional counts and native paths remain
     /// unchecked. These user declarations never supply independent argument facts for denies.
