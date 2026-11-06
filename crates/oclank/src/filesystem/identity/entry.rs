@@ -19,6 +19,7 @@ use super::object_metadata::same_metadata;
 use super::procfs::Procfs;
 use super::procfs::descriptor_name::DescriptorNameError;
 
+pub(crate) mod component;
 pub(crate) mod missing;
 
 /// Fixed selection failures retain no supplied names or library error chains.
