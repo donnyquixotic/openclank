@@ -6,6 +6,8 @@ use std::os::unix::ffi::OsStrExt;
 
 use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
 
+pub(crate) mod remainders;
+
 /// Fixed failures never retain native input text or an allocation error chain.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum NativePathError {
