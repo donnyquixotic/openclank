@@ -15,6 +15,8 @@ use super::native::NativeDirectory;
 use super::outside::context_origins::ContextOrigins;
 use super::same_directory;
 
+pub(crate) mod descendants;
+
 /// Native identity, ancestry, resource and cancellation failures prevent a contextual verdict.
 pub(crate) type ContextError = MountAncestorError;
 

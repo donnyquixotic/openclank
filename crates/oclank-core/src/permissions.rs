@@ -24,7 +24,9 @@ pub use source_nesting::{MAX_POLICY_SOURCE_BYTES, SourceNestingError, check_sour
 
 pub use repository_binding::{BindingDecodeError, MAX_REPOSITORY_BINDING_BYTES, RepositoryBinding};
 pub use secret_exclusions::{SecretExclusionSourceError, SecretExclusions};
-pub use secret_names::matches_builtin_secret_name;
+pub use secret_names::{
+    matches_builtin_secret_component, matches_builtin_secret_name, matches_builtin_secret_pair,
+};
 pub use secret_pattern::{MAX_SECRET_PATTERN_BYTES, SecretPattern, SecretPatternError};
 
 pub use source_rule::{

@@ -14,13 +14,16 @@ use crate::filesystem::identity::procfs::ProcfsError;
 use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
 use crate::fixture::Scratch;
 
-struct Fixture {
-    scratch: Scratch,
-    discovery: RepositoryDiscovery,
+pub(super) struct Fixture {
+    pub(super) scratch: Scratch,
+    pub(super) discovery: RepositoryDiscovery,
 }
 
 impl Fixture {
-    fn new(repository: &str, worktree: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    pub(super) fn new(
+        repository: &str,
+        worktree: &str,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let scratch = Scratch::created("root-context");
         let repository = scratch.join(repository);
         let worktree = scratch.join(worktree);
@@ -45,7 +48,7 @@ impl Fixture {
         Ok(Self { scratch, discovery })
     }
 
-    fn origins(&self, data: &Path) -> Result<Option<ContextOrigins>, BindingLockError> {
+    pub(super) fn origins(&self, data: &Path) -> Result<Option<ContextOrigins>, BindingLockError> {
         let lock = match BindingLock::acquire(
             &self.scratch.join(data),
             self.discovery.repository(),
@@ -63,11 +66,11 @@ impl Fixture {
     }
 }
 
-fn deadline() -> Instant {
+pub(super) fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
-fn observed(origins: ContextOrigins) -> Result<Option<RootContext>, ContextError> {
+pub(super) fn observed(origins: ContextOrigins) -> Result<Option<RootContext>, ContextError> {
     match RootContext::observe(origins, deadline(), &CancellationToken::new()) {
         Err(
             ContextError::Name(NameProfileError::Unsupported)

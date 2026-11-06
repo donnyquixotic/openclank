@@ -2,6 +2,37 @@ use super::matches_builtin_secret_name;
 use std::path::Path;
 
 #[test]
+fn component_and_pair_predicates_preserve_native_bytes_and_adjacency() {
+    use super::{matches_builtin_secret_component, matches_builtin_secret_pair};
+
+    for name in [
+        b".ENV.\xff".as_slice(),
+        b"native-\xff.PEM",
+        b"CREDENTIALS.json",
+    ] {
+        assert!(matches_builtin_secret_component(name));
+    }
+    for name in [
+        b"ordinary".as_slice(),
+        b".envrc",
+        b".oclank",
+        b"\xff.pem.old",
+    ] {
+        assert!(!matches_builtin_secret_component(name));
+    }
+    for (parent, name, expected) in [
+        (b".CONFIG".as_slice(), b"GH".as_slice(), true),
+        (b".cargo", b"CREDENTIALS-\xff", true),
+        (b".docker", b"config.json", true),
+        (b".config", b"gh-cli", false),
+        (b"other", b"gh", false),
+        (b".docker", b"config.json.old", false),
+    ] {
+        assert_eq!(matches_builtin_secret_pair(parent, name), expected);
+    }
+}
+
+#[test]
 fn every_fixed_name_family_matches_at_any_depth_and_in_either_case() {
     for name in [
         ".env",
