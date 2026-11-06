@@ -32,6 +32,15 @@ pub(in crate::filesystem::identity) fn directory_mount_within(
     linux::directory_mount_within(checked, directory)
 }
 
+/// Queries a transient directory's native mount identity under the enclosing frame controls.
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity) fn opened_directory_mount_within(
+    checked: &super::native::graph::CheckedDirectories<'_, '_>,
+    directory: &crate::filesystem::Directory,
+) -> Result<MountIdentity, NameProfileError> {
+    linux::opened_directory_mount_within(checked, directory)
+}
+
 /// Native mount identity observed on one actual held object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct MountIdentity {

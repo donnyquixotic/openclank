@@ -18,6 +18,7 @@ use super::native::{NativeDirectory, same_directory_controlled};
 use super::procfs::{Procfs, ProcfsError};
 use super::{DirectoryIdentity, IdentityError, VerificationError};
 
+mod checks;
 pub(crate) mod namespace;
 
 /// Why original worktree-to-mount-root facts cannot be established or reused.
@@ -163,30 +164,7 @@ impl MountAncestors {
         &self,
         control: VerificationControl<'_>,
     ) -> Result<(), MountAncestorError> {
-        control.checkpoint()?;
-        self.root.native.recheck_controlled(control)?;
-        self.point.recheck_controlled(control)?;
-        if self.point.canonical_path().as_os_str().as_bytes() != self.mount.mount_point {
-            return Err(MountAncestorError::Changed);
-        }
-        require_mount_controlled(&self.point, self.mount.mount, control)?;
-        let first = self.ancestors.first().ok_or(MountAncestorError::Changed)?;
-        let last = self.ancestors.last().ok_or(MountAncestorError::Changed)?;
-        require_same_controlled(first, &self.root.native, control)?;
-        require_same_controlled(last, &self.point, control)?;
-        for held in &self.ancestors {
-            control.checkpoint()?;
-            require_mount_controlled(held, self.mount.mount, control)?;
-        }
-        for (child, parent) in self.ancestors.iter().zip(self.ancestors.iter().skip(1)) {
-            control.checkpoint()?;
-            let actual = child
-                .parent_controlled(control)?
-                .ok_or(MountAncestorError::Changed)?;
-            require_mount_controlled(&actual, self.mount.mount, control)?;
-            require_same_controlled(&actual, parent, control)?;
-        }
-        control.checkpoint().map_err(MountAncestorError::from)
+        checks::recheck_chain(self, control)
     }
 }
 

@@ -44,6 +44,14 @@ pub(super) fn directory_mount_within(
     })
 }
 
+/// Applies the frame controls to one transient directory mount query.
+pub(super) fn opened_directory_mount_within(
+    checked: &CheckedDirectories<'_, '_>,
+    directory: &crate::filesystem::Directory,
+) -> Result<MountIdentity, NameProfileError> {
+    checked.query(|| mount(&directory.0))
+}
+
 fn directory_mount_query(
     checked: &CheckedDirectories<'_, '_>,
     directory: &NativeDirectory,

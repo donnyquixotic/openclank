@@ -115,8 +115,8 @@ fn namespace_observation_controls_all_local_queries_and_withholds_final_candidat
     .unwrap();
     assert!(Arc::ptr_eq(&root, &selected.root));
     assert_eq!(selected.segments.len(), 1);
-    assert_eq!(queries.get(), 552);
-    for stop in 1..=552 {
+    assert_eq!(queries.get(), 504);
+    for stop in 1..=504 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let hook = || {
@@ -147,7 +147,7 @@ fn namespace_observation_controls_all_local_queries_and_withholds_final_candidat
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 552 {
+        if queries.get() == 504 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -160,7 +160,7 @@ fn namespace_observation_controls_all_local_queries_and_withholds_final_candidat
         ),
         Err(MountAncestorError::TimedOut)
     ));
-    assert_eq!(queries.get(), 552);
+    assert_eq!(queries.get(), 504);
 }
 
 #[test]
@@ -170,14 +170,14 @@ fn namespace_root_chain_controls_both_kernel_brackets_and_original_terminal_pare
         return;
     };
     let total = ambient_chain_queries(&observation).unwrap();
-    assert_eq!(total, 116);
+    assert_eq!(total, 104);
     verify_chains(&observation, total).unwrap();
     let cancel = CancellationToken::new();
     let deadline = Instant::now() + Duration::from_secs(1);
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 232 {
+        if queries.get() == 208 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -189,7 +189,7 @@ fn namespace_root_chain_controls_both_kernel_brackets_and_original_terminal_pare
         ),
         Err(MountAncestorError::TimedOut)
     ));
-    assert_eq!(queries.get(), 232);
+    assert_eq!(queries.get(), 208);
 }
 
 #[test]

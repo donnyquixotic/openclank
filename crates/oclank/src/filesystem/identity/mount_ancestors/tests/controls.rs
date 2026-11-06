@@ -80,9 +80,10 @@ fn mount_chain_and_complete_recheck_keep_original_controls_on_both_sides_of_kern
         return;
     };
     let nodes = observation.ancestors.len();
-    let chain_queries = 60
-        + (1..=nodes).map(|node| 16 * node + 8).sum::<usize>()
-        + (1..nodes).map(|child| 80 * child + 48).sum::<usize>();
+    let identities = nodes + 1;
+    let profiles = nodes + 1;
+    let relations = nodes - 1;
+    let chain_queries = 16 * identities + 16 * profiles + 10 * relations + 8;
     assert!(nodes >= 3);
     for complete in [false, true] {
         let cancel = CancellationToken::new();
