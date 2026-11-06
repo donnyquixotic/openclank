@@ -35,6 +35,8 @@ pub(crate) mod mount_table;
 pub(crate) mod name_profile;
 pub(crate) mod native;
 #[cfg(target_os = "linux")]
+pub(crate) mod native_path;
+#[cfg(target_os = "linux")]
 mod object_metadata;
 pub(crate) mod outside;
 #[cfg(target_os = "linux")]
