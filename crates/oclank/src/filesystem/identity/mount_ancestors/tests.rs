@@ -14,7 +14,7 @@ fn fixture() -> (Scratch, Arc<DirectoryIdentity>) {
     (fixture, root)
 }
 
-fn observed(root: &Arc<DirectoryIdentity>) -> Option<MountAncestors> {
+pub(super) fn observed(root: &Arc<DirectoryIdentity>) -> Option<MountAncestors> {
     let result = MountAncestors::observe(Arc::clone(root), deadline(), &CancellationToken::new());
     if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_some() {
         return Some(
