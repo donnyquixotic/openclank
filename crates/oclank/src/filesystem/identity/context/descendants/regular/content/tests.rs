@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{self, Cursor};
+use std::os::unix::fs::PermissionsExt as _;
 
 use super::*;
 use crate::filesystem::identity::context::ContextError;
@@ -33,6 +34,55 @@ fn complete_content_preserves_every_raw_byte_hash_and_exact_consumer_bound() {
                 Err(ContentError::TooLarge)
             ));
         }
+    }
+}
+
+#[test]
+fn complete_content_discards_the_hash_candidate_when_original_state_changes_before_release() {
+    for change in 0..5 {
+        let fixture = Fixture::new("repo", "repo").unwrap();
+        let Some(root) = root(&fixture).unwrap() else {
+            return;
+        };
+        let cancel = CancellationToken::new();
+        let directory = root.directory(deadline(), &cancel).unwrap();
+        let path = directory.native().canonical_path().join("file");
+        fs::write(&path, b"original").unwrap();
+        let file = selected(
+            directory
+                .select_regular(std::ffi::OsStr::new("file"), deadline(), &cancel)
+                .unwrap(),
+        )
+        .unwrap();
+        let result = file.acquire_complete_hashed_by(
+            &Procfs::open().unwrap(),
+            8,
+            deadline(),
+            &cancel,
+            |bytes| {
+                let hash = ContentHash::of(bytes);
+                match change {
+                    0 => fs::write(&path, b"changed!").unwrap(),
+                    1 => {
+                        fs::rename(&path, path.with_file_name("old")).unwrap();
+                        fs::write(&path, b"original").unwrap();
+                    }
+                    2 => fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap(),
+                    3 => {
+                        fs::rename(
+                            fixture.scratch.join("data"),
+                            fixture.scratch.join("old-data"),
+                        )
+                        .unwrap();
+                        fs::create_dir(fixture.scratch.join("data")).unwrap();
+                    }
+                    4 => cancel.cancel(),
+                    _ => unreachable!(),
+                }
+                hash
+            },
+        );
+        assert!(result.is_err());
     }
 }
 
