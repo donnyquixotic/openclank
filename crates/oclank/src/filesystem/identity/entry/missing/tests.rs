@@ -179,3 +179,5 @@ fn missing_entry_cancellation_and_deadlines_preempt_queries_and_return() {
         Err(EntryError::Cancelled)
     ));
 }
+
+mod controls;
