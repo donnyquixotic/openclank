@@ -40,8 +40,7 @@ fn component_selection_directory_identity_survives_unrelated_content_changes() {
             &open_entry(&parent, OsStr::new("directory")).unwrap(),
             &scratch.join("other"),
             &kernel,
-            deadline(),
-            &cancel
+            VerificationControl::bounded(deadline(), &cancel)
         ),
         Err(EntryError::Changed)
     );
@@ -54,7 +53,11 @@ fn component_selection_directory_identity_survives_unrelated_content_changes() {
         descriptor,
     };
     assert!(matches!(
-        initial.bind_directory(&parent, &kernel, deadline(), &cancel),
+        initial.bind_directory(
+            &parent,
+            &kernel,
+            VerificationControl::bounded(deadline(), &cancel)
+        ),
         Err(EntryError::Changed)
     ));
     for device in [false, true] {
@@ -73,7 +76,11 @@ fn component_selection_directory_identity_survives_unrelated_content_changes() {
             metadata,
         };
         assert!(matches!(
-            initial.bind_directory(&parent, &kernel, deadline(), &cancel),
+            initial.bind_directory(
+                &parent,
+                &kernel,
+                VerificationControl::bounded(deadline(), &cancel)
+            ),
             Err(EntryError::Changed)
         ));
     }
@@ -209,3 +216,5 @@ fn component_selection_loss_after_initial_capture_is_changed_not_initial_missing
         Err(EntryError::Cancelled)
     ));
 }
+
+mod controls;
