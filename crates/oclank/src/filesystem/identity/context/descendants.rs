@@ -12,6 +12,8 @@ use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::name_profile::MountIdentity;
 use crate::filesystem::identity::native::{NativeDirectory, require_child_name};
 
+pub(crate) mod regular;
+
 /// A directory floor result; an excluded ancestor cannot produce a descendant context.
 pub(crate) enum DirectoryContext<'root> {
     Excluded,

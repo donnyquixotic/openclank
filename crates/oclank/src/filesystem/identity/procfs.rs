@@ -14,6 +14,7 @@ use super::mount_table::{MountEntry, MountTableError, MountTableQuery};
 use super::name_profile::MountIdentity;
 
 mod native;
+mod repository;
 use native::{directory, mount, regular, same_object};
 
 /// Why current kernel mount evidence cannot be acquired without exposing source data.

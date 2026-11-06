@@ -1,0 +1,155 @@
+//! Metadata-first regular selections retain their original name and object before readable reopen.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io;
+use std::os::fd::OwnedFd;
+use std::time::Instant;
+
+use rustix::fs::{Mode, OFlags};
+use tokio_util::sync::CancellationToken;
+
+use super::{ContextDirectory, ContextError, checkpoint};
+use crate::filesystem::identity::name_profile::{MountIdentity, NameProfileError, directory_mount};
+use crate::filesystem::identity::procfs::{Procfs, ProcfsError};
+use crate::filesystem::identity::regular_file::{
+    ChangeStamp, RegularFileError, regular_file_stamp,
+};
+
+/// Why an original regular-file selection cannot release candidate data.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum SelectionError {
+    #[error("original regular-file selection changed")]
+    Changed,
+    #[error(transparent)]
+    Context(#[from] ContextError),
+    #[error(transparent)]
+    Name(#[from] NameProfileError),
+    #[error(transparent)]
+    Profile(#[from] RegularFileError),
+    #[error(transparent)]
+    Kernel(#[from] ProcfsError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// An engine-owned metadata descriptor, original parent/name, admitted mount and change stamp.
+pub(crate) struct SelectedRegular<'parent, 'root> {
+    parent: &'parent ContextDirectory<'root>,
+    name: OsString,
+    metadata: OwnedFd,
+    mount: MountIdentity,
+    stamp: ChangeStamp,
+}
+
+impl<'root> ContextDirectory<'root> {
+    /// Selects only metadata; `None` means excluded, while absence or unacceptable kinds fail.
+    pub(crate) fn select_regular(
+        &self,
+        name: &OsStr,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SelectedRegular<'_, 'root>>, SelectionError> {
+        if self.excludes_missing_names([name], deadline, cancel)? {
+            return Ok(None);
+        }
+        let mount = directory_mount(self.native())?;
+        let metadata = select(self, name)?;
+        let stamp = regular_file_stamp(&metadata, mount)?;
+        let selected = SelectedRegular {
+            parent: self,
+            name: name.to_owned(),
+            metadata,
+            mount,
+            stamp,
+        };
+        selected.recheck(deadline, cancel)?;
+        Ok(Some(selected))
+    }
+}
+
+impl SelectedRegular<'_, '_> {
+    /// Returns the original metadata length, without claiming complete content acquisition.
+    pub(crate) const fn byte_len(&self) -> u64 {
+        self.stamp.byte_len()
+    }
+
+    /// Repeats the full context, original no-follow name/object, profile and initial stamp checks.
+    pub(crate) fn recheck(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(), SelectionError> {
+        self.parent.recheck(deadline, cancel)?;
+        self.require_stamp(&self.metadata)?;
+        let named = select(self.parent, &self.name)?;
+        require_same(&self.metadata, &named)?;
+        self.require_stamp(&named)?;
+        self.parent.recheck(deadline, cancel)?;
+        checkpoint(deadline, cancel)?;
+        Ok(())
+    }
+
+    /// Runs an admitted consumer's acquisition with checks before opening and after its result.
+    ///
+    /// The consumer supplies its own permission, intent or implicit-input route, bounded reading
+    /// and candidate retention. This method alone produces no edit or absence observation.
+    pub(crate) fn with_reader<T>(
+        &self,
+        kernel: &Procfs,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        read: impl FnOnce(&mut File) -> io::Result<T>,
+    ) -> Result<T, SelectionError> {
+        let mut readable = kernel.reopen_regular(self, deadline, cancel)?;
+        checkpoint(deadline, cancel)?;
+        let candidate = read(&mut readable)?;
+        self.require_stamp(&readable)?;
+        require_same(&self.metadata, &readable)?;
+        self.recheck(deadline, cancel)?;
+        kernel.recheck()?;
+        checkpoint(deadline, cancel)?;
+        Ok(candidate)
+    }
+
+    /// Borrows only the engine's retained metadata descriptor for the verified procfs route.
+    pub(in crate::filesystem::identity) const fn metadata(&self) -> &OwnedFd {
+        &self.metadata
+    }
+
+    /// Requires another held descriptor to preserve the selection's original live profile.
+    pub(in crate::filesystem::identity) fn require_stamp(
+        &self,
+        fd: &impl std::os::fd::AsFd,
+    ) -> Result<(), SelectionError> {
+        if regular_file_stamp(fd, self.mount)? != self.stamp {
+            return Err(SelectionError::Changed);
+        }
+        Ok(())
+    }
+}
+
+fn select(parent: &ContextDirectory<'_>, name: &OsStr) -> io::Result<OwnedFd> {
+    Ok(rustix::fs::openat(
+        &parent.native().directory().0,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?)
+}
+
+/// Compares held device/inode objects without treating equal bytes as identity.
+pub(in crate::filesystem::identity) fn require_same(
+    first: &impl std::os::fd::AsFd,
+    second: &impl std::os::fd::AsFd,
+) -> Result<(), SelectionError> {
+    let first = rustix::fs::fstat(first).map_err(io::Error::from)?;
+    let second = rustix::fs::fstat(second).map_err(io::Error::from)?;
+    if first.st_dev != second.st_dev || first.st_ino != second.st_ino {
+        return Err(SelectionError::Changed);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
