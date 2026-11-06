@@ -10,6 +10,8 @@ use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
 
 use super::Directory;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod context;
 pub(crate) mod discovery;
 pub(crate) mod layout;
 pub(crate) mod linked;
