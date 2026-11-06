@@ -18,6 +18,8 @@ use super::object_metadata::same_metadata;
 use super::procfs::Procfs;
 use super::procfs::descriptor_name::DescriptorNameError;
 
+pub(crate) mod missing;
+
 /// Fixed selection failures retain no supplied names or library error chains.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum EntryError {
@@ -99,15 +101,12 @@ impl NativeDirectory {
         cancel: &CancellationToken,
     ) -> Result<SelectedEntry<'parent, 'kernel>, EntryError> {
         checkpoint(deadline, cancel)?;
-        require_child_name(name)?;
-        if name.as_bytes().contains(&0) {
-            return Err(EntryError::InvalidName);
-        }
+        require_name(name)?;
         let path = entry_path(self.canonical_path(), name)?;
         let name = copy_bytes(name.as_bytes())?;
         self.recheck()?;
         checkpoint(deadline, cancel)?;
-        let descriptor = open_entry(self, &name)?;
+        let descriptor = open_entry(self, &name).map_err(io::Error::from)?;
         let metadata = rustix::fs::fstat(&descriptor).map_err(io::Error::from)?;
         let selected = SelectedEntry {
             parent: self,
@@ -156,7 +155,7 @@ impl SelectedEntry<'_, '_> {
         checkpoint(deadline, cancel)?;
         self.parent.recheck()?;
         self.check_descriptor(&self.descriptor, deadline, cancel)?;
-        let named = open_entry(self.parent, &self.name)?;
+        let named = open_entry(self.parent, &self.name).map_err(io::Error::from)?;
         self.check_descriptor(&named, deadline, cancel)?;
         after_named()?;
         checkpoint(deadline, cancel)?;
@@ -186,25 +185,19 @@ impl SelectedEntry<'_, '_> {
     }
 }
 
-fn open_entry(parent: &NativeDirectory, name: &OsStr) -> Result<OwnedFd, EntryError> {
-    Ok(rustix::fs::openat(
+fn open_entry(parent: &NativeDirectory, name: &OsStr) -> rustix::io::Result<OwnedFd> {
+    rustix::fs::openat(
         &parent.directory().0,
         name,
         OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(io::Error::from)?)
 }
 
 fn entry_path(parent: &Path, name: &OsStr) -> Result<PathBuf, EntryError> {
     let parent = parent.as_os_str().as_bytes();
     let separator = usize::from(!parent.ends_with(b"/"));
-    let length = parent
-        .len()
-        .checked_add(separator)
-        .and_then(|length| length.checked_add(name.len()))
-        .filter(|&length| length <= MAX_IDENTITY_PATH_BYTES)
-        .ok_or(EntryError::TooLong)?;
+    let length = entry_length(parent, name)?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(length)?;
     bytes.extend_from_slice(parent);
@@ -213,6 +206,23 @@ fn entry_path(parent: &Path, name: &OsStr) -> Result<PathBuf, EntryError> {
     }
     bytes.extend_from_slice(name.as_bytes());
     Ok(PathBuf::from(OsString::from_vec(bytes)))
+}
+
+fn entry_length(parent: &[u8], name: &OsStr) -> Result<usize, EntryError> {
+    parent
+        .len()
+        .checked_add(usize::from(!parent.ends_with(b"/")))
+        .and_then(|length| length.checked_add(name.len()))
+        .filter(|&length| length <= MAX_IDENTITY_PATH_BYTES)
+        .ok_or(EntryError::TooLong)
+}
+
+fn require_name(name: &OsStr) -> Result<(), EntryError> {
+    require_child_name(name)?;
+    if name.as_bytes().contains(&0) {
+        return Err(EntryError::InvalidName);
+    }
+    Ok(())
 }
 
 fn copy_bytes(bytes: &[u8]) -> Result<OsString, EntryError> {
