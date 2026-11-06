@@ -104,6 +104,14 @@ pub(in crate::filesystem::identity) struct CheckedDirectories<'frame, 'observati
 }
 
 impl CheckedDirectories<'_, '_> {
+    /// Applies the frame's original controls to one local native query.
+    pub(in crate::filesystem::identity) fn query<T, E: From<IdentityError>>(
+        &self,
+        query: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.frame.control.query_owner(query)
+    }
+
     /// Requires this exact retained selection, independently of any equal object or name.
     pub(in crate::filesystem::identity) fn require(
         &self,

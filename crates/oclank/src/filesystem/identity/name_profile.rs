@@ -14,6 +14,15 @@ pub(crate) fn directory_mount(
     linux::directory_mount(directory)
 }
 
+/// Observes supported name and mount facts with the original operation controls.
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity) fn directory_mount_controlled(
+    directory: &NativeDirectory,
+    control: super::native::control::VerificationControl<'_>,
+) -> Result<MountIdentity, NameProfileError> {
+    linux::directory_mount_controlled(directory, control)
+}
+
 /// Native mount identity observed on one actual held object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct MountIdentity {

@@ -59,6 +59,14 @@ impl<'operation> VerificationControl<'operation> {
         self,
         query: impl FnOnce() -> io::Result<T>,
     ) -> Result<T, IdentityError> {
+        self.query_owner(|| query().map_err(IdentityError::from))
+    }
+
+    /// Brackets one native query while preserving its owner's error classification.
+    pub(in crate::filesystem::identity) fn query_owner<T, E: From<IdentityError>>(
+        self,
+        query: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
         self.checkpoint()?;
         let result = query();
         #[cfg(all(test, target_os = "linux"))]

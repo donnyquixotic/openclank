@@ -1,5 +1,6 @@
 use super::*;
 use crate::filesystem::identity::IdentityError;
+use crate::filesystem::identity::name_profile::directory_mount;
 use crate::fixture::Scratch;
 use std::error::Error;
 use std::path::Path;
@@ -90,15 +91,21 @@ fn system_directory_brackets_actual_name_query_with_full_metadata() {
     let cancel = CancellationToken::new();
     let mut reads = 0;
     assert!(matches!(
-        observe_facts_with_metadata(&directory, deadline(), &cancel, directory_mount, || {
-            let mut actual =
-                rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?;
-            reads += 1;
-            if reads == 2 {
-                actual.st_ctime_nsec ^= 1;
+        observe_facts_with_metadata(
+            &directory,
+            deadline(),
+            &cancel,
+            directory_mount_controlled,
+            || {
+                let mut actual =
+                    rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?;
+                reads += 1;
+                if reads == 2 {
+                    actual.st_ctime_nsec ^= 1;
+                }
+                Ok(actual)
             }
-            Ok(actual)
-        }),
+        ),
         Err(SystemDirectoryError::Changed)
     ));
     assert_eq!(reads, 2);
@@ -117,8 +124,8 @@ fn system_directory_rejects_actual_unsupported_filesystem_and_sanitizes_query_fa
     ));
     let directory = root();
     for identity in [false, true] {
-        let error = observe_facts(&directory, deadline(), &cancel, |directory| {
-            directory_mount(directory)?;
+        let error = observe_facts(&directory, deadline(), &cancel, |directory, control| {
+            directory_mount_controlled(directory, control)?;
             let error = io::Error::new(io::ErrorKind::PermissionDenied, "secret-canary-path");
             if identity {
                 Err(NameProfileError::Identity(IdentityError::Io(error)))
@@ -165,13 +172,13 @@ fn system_directory_stops_before_native_queries_and_before_return() {
 }
 
 #[test]
-fn system_directory_propagates_actual_controls_inside_both_native_identity_guards() {
+fn system_directory_propagates_actual_controls_through_identity_profile_and_metadata_queries() {
     use std::cell::Cell;
 
     let directory = root();
-    for cancel_at in [1, 16, 17, 32] {
+    for cancel_at in 1_u64..=58 {
         let cancel = CancellationToken::new();
-        let queries = Cell::new(0);
+        let queries = Cell::new(0_u64);
         let reads = Cell::new(0);
         let hook = || {
             queries.set(queries.get() + 1);
@@ -181,13 +188,30 @@ fn system_directory_propagates_actual_controls_inside_both_native_identity_guard
         };
         let deadline = deadline();
         let control = VerificationControl::with_query_hook(deadline, &cancel, &hook);
-        let result = observe_facts_controlled(&directory, control, directory_mount, || {
-            reads.set(reads.get() + 1);
-            Ok(rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?)
-        });
+        let scope =
+            crate::filesystem::identity::directory_open::counter::OpenCountScope::start().unwrap();
+        let result =
+            observe_facts_controlled(&directory, control, directory_mount_controlled, || {
+                reads.set(reads.get() + 1);
+                Ok(rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?)
+            });
         assert!(matches!(result, Err(SystemDirectoryError::Cancelled)));
         assert_eq!(queries.get(), cancel_at);
-        assert_eq!(reads.get(), if cancel_at <= 16 { 0 } else { 2 });
+        assert_eq!(
+            reads.get(),
+            if cancel_at <= 16 {
+                0
+            } else if cancel_at <= 41 {
+                1
+            } else {
+                2
+            }
+        );
+        let opens = [1, 5, 9, 13, 18, 22, 29, 34, 38, 43, 47, 51, 55]
+            .iter()
+            .filter(|point| **point <= cancel_at)
+            .count();
+        assert_eq!(scope.finish().unwrap(), u64::try_from(opens).unwrap());
     }
 }
 
@@ -212,9 +236,9 @@ fn system_directory_default_controls_preempt_identity_profile_and_metadata_queri
             &directory,
             deadline,
             &cancel,
-            |directory| {
+            |directory, control| {
                 mounts.set(mounts.get() + 1);
-                directory_mount(directory)
+                directory_mount_controlled(directory, control)
             },
             || {
                 reads.set(reads.get() + 1);
