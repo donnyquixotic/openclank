@@ -18,6 +18,8 @@ pub(crate) mod entry;
 #[cfg(target_os = "linux")]
 pub(crate) mod executable;
 #[cfg(target_os = "linux")]
+pub(crate) mod installation_plan;
+#[cfg(target_os = "linux")]
 pub(crate) mod kernel_target;
 pub(crate) mod layout;
 pub(crate) mod linked;
