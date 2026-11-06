@@ -91,21 +91,32 @@ impl NativeDirectory {
 
     /// Retains the physical parent, preserving an existing child-parent selection.
     pub(crate) fn parent(self: &Arc<Self>) -> Result<Option<Arc<Self>>, IdentityError> {
-        self.recheck()?;
+        self.parent_controlled(VerificationControl::unbounded())
+    }
+
+    /// Retains the original physical parent using the enclosing operation's original controls.
+    pub(in crate::filesystem::identity) fn parent_controlled(
+        self: &Arc<Self>,
+        control: VerificationControl<'_>,
+    ) -> Result<Option<Arc<Self>>, IdentityError> {
+        self.recheck_controlled(control)?;
         let Some(expected) = self.canonical.parent() else {
             return Ok(None);
         };
         let parent = match &self.selection {
             Selection::Child { parent, .. } => Arc::clone(parent),
-            Selection::Ambient(_) | Selection::Parent { .. } => Self::bind(Selection::Parent {
-                child: Arc::clone(self),
-            })?,
+            Selection::Ambient(_) | Selection::Parent { .. } => Self::bind_controlled(
+                Selection::Parent {
+                    child: Arc::clone(self),
+                },
+                control,
+            )?,
         };
         if parent.canonical_path().as_os_str() != expected.as_os_str() {
             return Err(IdentityError::Changed);
         }
-        parent.recheck()?;
-        self.recheck()?;
+        parent.recheck_controlled(control)?;
+        self.recheck_controlled(control)?;
         Ok(Some(parent))
     }
 
@@ -240,7 +251,8 @@ impl NativeDirectory {
 }
 
 #[cfg(unix)]
-fn same_directory_controlled(
+/// Compares held objects under the original controls without proving their selected names.
+pub(in crate::filesystem::identity) fn same_directory_controlled(
     first: &Directory,
     second: &Directory,
     control: VerificationControl<'_>,
@@ -253,7 +265,8 @@ fn same_directory_controlled(
 }
 
 #[cfg(windows)]
-fn same_directory_controlled(
+/// Refuses systems without a reviewed native directory comparison.
+pub(in crate::filesystem::identity) fn same_directory_controlled(
     _first: &Directory,
     _second: &Directory,
     control: VerificationControl<'_>,
