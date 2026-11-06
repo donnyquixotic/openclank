@@ -253,6 +253,38 @@ fn descendant_context_keeps_every_original_parent_and_never_adopts_an_outside_di
 }
 
 #[test]
+fn descendant_mount_guard_requires_every_original_native_mount_field() {
+    let fixture = Fixture::new("repo", "repo").unwrap();
+    let Some(root) = root(&fixture).unwrap() else {
+        return;
+    };
+    let directory = root
+        .directory(deadline(), &CancellationToken::new())
+        .unwrap();
+    let wanted = directory_mount(directory.native()).unwrap();
+    require_mount(directory.native(), wanted).unwrap();
+    for wrong in [
+        MountIdentity {
+            id: wanted.id ^ 1,
+            ..wanted
+        },
+        MountIdentity {
+            major: wanted.major ^ 1,
+            ..wanted
+        },
+        MountIdentity {
+            minor: wanted.minor ^ 1,
+            ..wanted
+        },
+    ] {
+        assert!(matches!(
+            require_mount(directory.native(), wrong),
+            Err(ContextError::Changed)
+        ));
+    }
+}
+
+#[test]
 fn descendant_metadata_checks_honor_cancellation_and_the_existing_deadline() {
     let fixture = Fixture::new("repo", "repo").unwrap();
     let Some(root) = root(&fixture).unwrap() else {
