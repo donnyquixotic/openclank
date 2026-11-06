@@ -5,7 +5,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{Directory, IdentityError, canonical_name, directory_open, same_directory, supported};
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+use super::same_directory;
+use super::{Directory, IdentityError, canonical_name, directory_open, supported};
 
 pub(in crate::filesystem::identity) mod control;
 pub(in crate::filesystem::identity) mod graph;
@@ -40,11 +42,12 @@ impl Selection {
         }
     }
 
-    fn recheck_anchor(&self) -> Result<(), IdentityError> {
+    fn recheck_anchor(&self, control: VerificationControl<'_>) -> Result<(), IdentityError> {
+        control.checkpoint()?;
         match self {
             Self::Ambient(_) => Ok(()),
-            Self::Parent { child } => child.recheck(),
-            Self::Child { parent, .. } => parent.recheck(),
+            Self::Parent { child } => child.recheck_controlled(control),
+            Self::Child { parent, .. } => parent.recheck_controlled(control),
         }
     }
 }
@@ -65,12 +68,25 @@ impl NativeDirectory {
 
     /// Selects one real child directory without following its final link.
     pub(crate) fn open_child(self: &Arc<Self>, name: &OsStr) -> Result<Arc<Self>, IdentityError> {
+        self.open_child_controlled(name, VerificationControl::unbounded())
+    }
+
+    /// Selects an original child using the enclosing operation's controls at each native query.
+    pub(in crate::filesystem::identity) fn open_child_controlled(
+        self: &Arc<Self>,
+        name: &OsStr,
+        control: VerificationControl<'_>,
+    ) -> Result<Arc<Self>, IdentityError> {
+        control.checkpoint()?;
         supported()?;
         require_child_name(name)?;
-        Self::bind(Selection::Child {
-            parent: Arc::clone(self),
-            name: name.to_owned(),
-        })
+        Self::bind_controlled(
+            Selection::Child {
+                parent: Arc::clone(self),
+                name: name.to_owned(),
+            },
+            control,
+        )
     }
 
     /// Retains the physical parent, preserving an existing child-parent selection.
@@ -172,26 +188,49 @@ impl NativeDirectory {
     }
 
     fn bind(selection: Selection) -> Result<Arc<Self>, IdentityError> {
-        let directory = selection.open()?;
-        let canonical = canonical_name(&directory)?;
-        Self::bind_named(selection, directory, canonical)
+        Self::bind_controlled(selection, VerificationControl::unbounded())
     }
 
+    fn bind_controlled(
+        selection: Selection,
+        control: VerificationControl<'_>,
+    ) -> Result<Arc<Self>, IdentityError> {
+        let directory = control.query(|| selection.open())?;
+        let canonical = control.query(|| canonical_name(&directory))?;
+        Self::bind_named_controlled(selection, directory, canonical, control)
+    }
+
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
     fn bind_named(
         selection: Selection,
         directory: Directory,
         canonical: PathBuf,
     ) -> Result<Arc<Self>, IdentityError> {
+        Self::bind_named_controlled(
+            selection,
+            directory,
+            canonical,
+            VerificationControl::unbounded(),
+        )
+    }
+
+    fn bind_named_controlled(
+        selection: Selection,
+        directory: Directory,
+        canonical: PathBuf,
+        control: VerificationControl<'_>,
+    ) -> Result<Arc<Self>, IdentityError> {
+        control.checkpoint()?;
         if !canonical.is_absolute() {
             return Err(IdentityError::Unrepresentable);
         }
-        let named = directory_open::ambient(&canonical)?;
-        if canonical_name(&named)?.as_os_str() != canonical.as_os_str()
-            || !same_directory(&directory, &named)?
+        let named = control.query(|| directory_open::ambient(&canonical))?;
+        if control.query(|| canonical_name(&named))?.as_os_str() != canonical.as_os_str()
+            || !same_directory_controlled(&directory, &named, control)?
         {
             return Err(IdentityError::Changed);
         }
-        selection.recheck_anchor()?;
+        selection.recheck_anchor(control)?;
         Ok(Arc::new(Self {
             directory,
             canonical,
