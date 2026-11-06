@@ -2,6 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod arguments;
+pub use arguments::{CommandArgument, CommandArgumentError, CommandArgumentProblem};
+
 #[expect(
     missing_docs,
     reason = "Declaration locations and failure names describe their fixed values"
