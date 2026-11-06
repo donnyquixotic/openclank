@@ -28,6 +28,24 @@ pub(crate) fn child(parent: &Directory, name: &OsStr) -> io::Result<Directory> {
     platform::child(parent, name)
 }
 
+/// Opens a kernel-owned directory component while following its final link.
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity) fn followed_child(
+    parent: &cap_std::fs::Dir,
+    name: &OsStr,
+) -> io::Result<cap_std::fs::Dir> {
+    linux::followed_child(parent, name)
+}
+
+/// Opens a kernel-owned directory component without following its final link.
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity) fn nofollow_child(
+    parent: &cap_std::fs::Dir,
+    name: &OsStr,
+) -> io::Result<cap_std::fs::Dir> {
+    linux::nofollow_child(parent, name)
+}
+
 /// Opens the physical parent relative to the held original child.
 pub(crate) fn parent(child: &Directory) -> io::Result<Directory> {
     platform::parent(child)

@@ -20,6 +20,24 @@ pub(super) fn child(parent: &Directory, name: &OsStr) -> io::Result<Directory> {
     open(&parent.0, Path::new(name), METADATA | OFlags::NOFOLLOW).map(directory)
 }
 
+pub(super) fn followed_child(
+    parent: &cap_std::fs::Dir,
+    name: &OsStr,
+) -> io::Result<cap_std::fs::Dir> {
+    open(parent, Path::new(name), METADATA)
+        .map(directory)
+        .map(|selected| selected.0)
+}
+
+pub(super) fn nofollow_child(
+    parent: &cap_std::fs::Dir,
+    name: &OsStr,
+) -> io::Result<cap_std::fs::Dir> {
+    open(parent, Path::new(name), METADATA | OFlags::NOFOLLOW)
+        .map(directory)
+        .map(|selected| selected.0)
+}
+
 pub(super) fn parent(child: &Directory) -> io::Result<Directory> {
     open(&child.0, Path::new(".."), METADATA).map(directory)
 }
