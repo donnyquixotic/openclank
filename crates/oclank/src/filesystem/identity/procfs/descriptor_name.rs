@@ -11,7 +11,7 @@ use std::time::Instant;
 use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
 use tokio_util::sync::CancellationToken;
 
-use super::{Procfs, ProcfsError};
+use super::{IdentityError, Procfs, ProcfsError, VerificationControl};
 
 /// Fixed query failures retain native error kinds without source names or library chains.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -58,6 +58,12 @@ impl From<io::Error> for DescriptorNameError {
     }
 }
 
+impl From<IdentityError> for DescriptorNameError {
+    fn from(error: IdentityError) -> Self {
+        Self::from(ProcfsError::from(error))
+    }
+}
+
 impl From<TryReserveError> for DescriptorNameError {
     fn from(_: TryReserveError) -> Self {
         Self::Storage
@@ -76,21 +82,38 @@ impl Procfs {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<PathBuf, DescriptorNameError> {
+        self.descriptor_name_controlled(fd, VerificationControl::bounded(deadline, cancel))
+    }
+
+    fn descriptor_name_controlled(
+        &self,
+        fd: &impl AsFd,
+        control: VerificationControl<'_>,
+    ) -> Result<PathBuf, DescriptorNameError> {
         observe_name(
-            || self.read_descriptor_name(fd),
-            || self.recheck().map_err(DescriptorNameError::from),
-            || checkpoint(deadline, cancel),
+            || self.read_descriptor_name(fd, control),
+            || {
+                self.recheck_controlled(control)
+                    .map_err(DescriptorNameError::from)
+            },
+            || Ok(control.checkpoint()?),
         )
     }
 
-    fn read_descriptor_name(&self, fd: &impl AsFd) -> Result<PathBuf, DescriptorNameError> {
+    fn read_descriptor_name(
+        &self,
+        fd: &impl AsFd,
+        control: VerificationControl<'_>,
+    ) -> Result<PathBuf, DescriptorNameError> {
         read_name(|buffer| {
-            Ok(rustix::fs::readlinkat_raw(
-                &self.descriptors,
-                rustix::path::DecInt::from_fd(fd).as_str(),
-                buffer,
-            )
-            .map_err(io::Error::from)?)
+            Ok(control.query(|| {
+                rustix::fs::readlinkat_raw(
+                    &self.descriptors,
+                    rustix::path::DecInt::from_fd(fd).as_str(),
+                    buffer,
+                )
+                .map_err(io::Error::from)
+            })?)
         })
     }
 }
@@ -129,16 +152,6 @@ fn decode_name(bytes: &[u8]) -> Result<PathBuf, DescriptorNameError> {
     owned.try_reserve_exact(bytes.len())?;
     owned.extend_from_slice(bytes);
     Ok(PathBuf::from(OsString::from_vec(owned)))
-}
-
-fn checkpoint(deadline: Instant, cancel: &CancellationToken) -> Result<(), DescriptorNameError> {
-    if cancel.is_cancelled() {
-        Err(DescriptorNameError::Cancelled)
-    } else if Instant::now() >= deadline {
-        Err(DescriptorNameError::TimedOut)
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

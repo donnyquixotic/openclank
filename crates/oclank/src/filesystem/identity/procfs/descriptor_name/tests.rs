@@ -250,6 +250,8 @@ fn descriptor_names_withhold_candidates_at_every_cancellation_and_deadline_bound
     let fixture = Scratch::created("descriptor-name-cancel");
     let procfs = Procfs::open().unwrap();
     let fd = metadata(fixture.as_ref());
+    let scope =
+        crate::filesystem::identity::directory_open::counter::OpenCountScope::start().unwrap();
     let cancel = CancellationToken::new();
     cancel.cancel();
     assert_eq!(
@@ -260,6 +262,7 @@ fn descriptor_names_withhold_candidates_at_every_cancellation_and_deadline_bound
         procfs.descriptor_name(&fd, Instant::now(), &CancellationToken::new()),
         Err(DescriptorNameError::TimedOut)
     );
+    assert_eq!(scope.finish().unwrap(), 0);
     for failure in [
         DescriptorNameError::Cancelled,
         DescriptorNameError::TimedOut,
@@ -304,3 +307,5 @@ fn descriptor_names_keep_only_fixed_error_causes_without_library_sources() {
         assert!(std::error::Error::source(&error).is_none());
     }
 }
+
+mod controls;
