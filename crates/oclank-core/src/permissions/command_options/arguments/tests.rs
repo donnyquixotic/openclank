@@ -98,7 +98,17 @@ fn allow_arguments_expand_only_zero_value_clusters_and_reject_denied_members() {
             CommandArgument::Flag("-a")
         ]
     );
-    for word in ["-avn5", "-vn", "-avunknown", "-v=oops", "-é", "-aé", "-"] {
+    for word in [
+        "-avn5",
+        "-vn",
+        "-avunknown",
+        "-v=oops",
+        "-é",
+        "-aé",
+        "-",
+        "-v-",
+        "-v-v",
+    ] {
         assert!(
             options.parse_arguments(&strings(&[word])).is_err(),
             "{word}"

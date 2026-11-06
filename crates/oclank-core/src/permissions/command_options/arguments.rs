@@ -142,6 +142,9 @@ impl<'source> CommandOptions<'source> {
             );
         }
         for byte in word.bytes().skip(1) {
+            if !byte.is_ascii_alphanumeric() {
+                return Err(mismatch(index, CommandArgumentProblem::UnknownOption));
+            }
             let name = [b'-', byte];
             let name = std::str::from_utf8(&name)
                 .map_err(|_| mismatch(index, CommandArgumentProblem::UnknownOption))?;
