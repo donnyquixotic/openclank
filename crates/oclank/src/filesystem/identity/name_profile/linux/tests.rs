@@ -271,3 +271,5 @@ fn directory_name_profile_frame_rejects_changed_readable_and_closing_held_mount_
         assert_eq!(scope.finish().unwrap(), 3);
     }
 }
+
+mod controls;

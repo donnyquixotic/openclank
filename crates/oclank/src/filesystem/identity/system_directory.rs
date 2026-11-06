@@ -8,7 +8,7 @@ use rustix::fs::{FileType, Stat};
 use tokio_util::sync::CancellationToken;
 
 use super::entry::EntryError;
-use super::name_profile::{MountIdentity, NameProfileError, directory_mount};
+use super::name_profile::{MountIdentity, NameProfileError, directory_mount_controlled};
 use super::native::NativeDirectory;
 use super::native::control::VerificationControl;
 use super::object_metadata::same_metadata;
@@ -95,7 +95,8 @@ impl SystemDirectoryMetadata {
         cancel: &CancellationToken,
         after_observation: impl FnOnce(),
     ) -> Result<Self, SystemDirectoryError> {
-        let (metadata, mount) = observe_facts(&directory, deadline, cancel, directory_mount)?;
+        let (metadata, mount) =
+            observe_facts(&directory, deadline, cancel, directory_mount_controlled)?;
         let selected = Self {
             directory,
             metadata,
@@ -112,7 +113,12 @@ impl SystemDirectoryMetadata {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), SystemDirectoryError> {
-        let (metadata, mount) = observe_facts(&self.directory, deadline, cancel, directory_mount)?;
+        let (metadata, mount) = observe_facts(
+            &self.directory,
+            deadline,
+            cancel,
+            directory_mount_controlled,
+        )?;
         if !same_metadata(&self.metadata, &metadata) || self.mount != mount {
             return Err(SystemDirectoryError::Changed);
         }
@@ -124,7 +130,10 @@ fn observe_facts(
     directory: &NativeDirectory,
     deadline: Instant,
     cancel: &CancellationToken,
-    query_mount: impl FnOnce(&NativeDirectory) -> Result<MountIdentity, NameProfileError>,
+    query_mount: impl FnOnce(
+        &NativeDirectory,
+        VerificationControl<'_>,
+    ) -> Result<MountIdentity, NameProfileError>,
 ) -> Result<(Stat, MountIdentity), SystemDirectoryError> {
     observe_facts_with_metadata(directory, deadline, cancel, query_mount, || {
         Ok(rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?)
@@ -135,7 +144,10 @@ fn observe_facts_with_metadata(
     directory: &NativeDirectory,
     deadline: Instant,
     cancel: &CancellationToken,
-    query_mount: impl FnOnce(&NativeDirectory) -> Result<MountIdentity, NameProfileError>,
+    query_mount: impl FnOnce(
+        &NativeDirectory,
+        VerificationControl<'_>,
+    ) -> Result<MountIdentity, NameProfileError>,
     read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
 ) -> Result<(Stat, MountIdentity), SystemDirectoryError> {
     observe_facts_controlled(
@@ -149,17 +161,20 @@ fn observe_facts_with_metadata(
 fn observe_facts_controlled(
     directory: &NativeDirectory,
     control: VerificationControl<'_>,
-    query_mount: impl FnOnce(&NativeDirectory) -> Result<MountIdentity, NameProfileError>,
+    query_mount: impl FnOnce(
+        &NativeDirectory,
+        VerificationControl<'_>,
+    ) -> Result<MountIdentity, NameProfileError>,
     mut read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
 ) -> Result<(Stat, MountIdentity), SystemDirectoryError> {
     control.checkpoint()?;
     directory.recheck_controlled(control)?;
     control.checkpoint()?;
-    let before = read_metadata()?;
+    let before = control.query_owner(&mut read_metadata)?;
     require_metadata(&before)?;
-    let mount = query_mount(directory)?;
+    let mount = query_mount(directory, control)?;
     control.checkpoint()?;
-    let after = read_metadata()?;
+    let after = control.query_owner(read_metadata)?;
     if !same_metadata(&before, &after) {
         return Err(SystemDirectoryError::Changed);
     }
