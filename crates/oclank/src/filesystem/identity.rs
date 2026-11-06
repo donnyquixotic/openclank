@@ -17,6 +17,8 @@ pub(crate) mod discovery;
 pub(crate) mod entry;
 #[cfg(target_os = "linux")]
 pub(crate) mod executable;
+#[cfg(target_os = "linux")]
+pub(crate) mod kernel_target;
 pub(crate) mod layout;
 pub(crate) mod linked;
 pub(crate) mod marker;
