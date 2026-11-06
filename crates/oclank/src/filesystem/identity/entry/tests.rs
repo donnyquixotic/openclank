@@ -291,3 +291,156 @@ fn entry_errors_discard_source_messages_and_error_chains() {
         EntryError::TimedOut
     );
 }
+
+#[test]
+fn entry_directory_continuation_retains_parent_ownership_and_original_descendants() {
+    let scratch = Scratch::created("entry-owned-directory");
+    fs::create_dir(scratch.join("directory")).unwrap();
+    fs::write(scratch.join("directory/file"), b"unread fixture").unwrap();
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    let (selected, missing) = {
+        let parent = NativeDirectory::open(scratch.as_ref()).unwrap();
+        (
+            parent
+                .select_entry(OsStr::new("directory"), &kernel, deadline(), &cancel)
+                .unwrap(),
+            parent
+                .select_missing_entry(OsStr::new("missing"), deadline(), &cancel)
+                .unwrap(),
+        )
+    };
+    selected.recheck(deadline(), &cancel).unwrap();
+    missing.recheck(deadline(), &cancel).unwrap();
+    let directory = selected.open_directory(deadline(), &cancel).unwrap();
+    assert_eq!(directory.canonical_path(), scratch.join("directory"));
+    let child = directory
+        .select_entry(OsStr::new("file"), &kernel, deadline(), &cancel)
+        .unwrap();
+    assert_eq!(child.kind(), FileType::RegularFile);
+    assert_eq!(child.entry_path(), scratch.join("directory/file"));
+    drop(directory);
+    drop(selected);
+    child.recheck(deadline(), &cancel).unwrap();
+    missing.recheck(deadline(), &cancel).unwrap();
+}
+
+#[test]
+fn entry_directory_continuation_refuses_other_kinds_before_selecting_a_directory() {
+    let scratch = Scratch::created("entry-directory-kinds");
+    fs::write(scratch.join("file"), b"unread fixture").unwrap();
+    fs::create_dir(scratch.join("directory")).unwrap();
+    symlink("directory", scratch.join("alias")).unwrap();
+    rustix::fs::mkfifoat(rustix::fs::CWD, scratch.join("fifo"), Mode::RUSR).unwrap();
+    let parent = NativeDirectory::open(scratch.as_ref()).unwrap();
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    for name in ["file", "alias", "fifo"] {
+        let selected = parent
+            .select_entry(OsStr::new(name), &kernel, deadline(), &cancel)
+            .unwrap();
+        assert!(matches!(
+            selected.open_directory(deadline(), &cancel),
+            Err(EntryError::WrongKind)
+        ));
+        assert!(matches!(
+            selected.open_directory_with(deadline(), &cancel, || panic!(
+                "wrong kind reached directory query"
+            )),
+            Err(EntryError::WrongKind)
+        ));
+        assert!(matches!(
+            selected.open_directory_with(Instant::now(), &cancel, || panic!("expired query")),
+            Err(EntryError::TimedOut)
+        ));
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        assert!(matches!(
+            selected.open_directory_with(deadline(), &stopped, || panic!("cancelled query")),
+            Err(EntryError::Cancelled)
+        ));
+    }
+}
+
+#[test]
+fn entry_directory_continuation_never_adopts_an_unrelated_successful_reopen() {
+    let scratch = Scratch::created("entry-directory-reopen");
+    fs::create_dir(scratch.join("directory")).unwrap();
+    fs::create_dir(scratch.join("other")).unwrap();
+    let parent = NativeDirectory::open(scratch.as_ref()).unwrap();
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    let selected = parent
+        .select_entry(OsStr::new("directory"), &kernel, deadline(), &cancel)
+        .unwrap();
+    let other = NativeDirectory::open(&scratch.join("other")).unwrap();
+    assert!(matches!(
+        selected.open_directory_with(deadline(), &cancel, || Ok(other)),
+        Err(EntryError::Changed)
+    ));
+    selected.recheck(deadline(), &cancel).unwrap();
+    symlink("directory", scratch.join("candidate")).unwrap();
+    let candidate = NativeDirectory::open(&scratch.join("candidate")).unwrap();
+    fs::remove_file(scratch.join("candidate")).unwrap();
+    symlink("other", scratch.join("candidate")).unwrap();
+    assert!(matches!(
+        selected.open_directory_with(deadline(), &cancel, || Ok(candidate)),
+        Err(EntryError::Changed)
+    ));
+    assert!(matches!(
+        selected.open_directory_with(deadline(), &cancel, || Err(EntryError::Io(
+            io::ErrorKind::PermissionDenied
+        ))),
+        Err(EntryError::Io(io::ErrorKind::PermissionDenied))
+    ));
+    fs::rename(scratch.join("directory"), scratch.join("moved")).unwrap();
+    fs::create_dir(scratch.join("directory")).unwrap();
+    assert!(matches!(
+        selected.open_directory(deadline(), &cancel),
+        Err(EntryError::Changed)
+    ));
+}
+
+#[test]
+fn entry_directory_continuation_rechecks_after_selection_and_at_cancellation_boundaries() {
+    let scratch = Scratch::created("entry-directory-checkpoints");
+    fs::create_dir(scratch.join("directory")).unwrap();
+    let parent = NativeDirectory::open(scratch.as_ref()).unwrap();
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    let selected = parent
+        .select_entry(OsStr::new("directory"), &kernel, deadline(), &cancel)
+        .unwrap();
+    assert!(matches!(
+        selected.open_directory_with(Instant::now(), &cancel, || panic!(
+            "expired query reached directory selection"
+        )),
+        Err(EntryError::TimedOut)
+    ));
+    assert!(matches!(
+        selected.open_directory_with(deadline(), &cancel, || {
+            let directory = parent.open_child(OsStr::new("directory"))?;
+            fs::rename(scratch.join("directory"), scratch.join("moved")).unwrap();
+            fs::create_dir(scratch.join("directory")).unwrap();
+            Ok(directory)
+        }),
+        Err(EntryError::Changed)
+    ));
+    let selected = parent
+        .select_entry(OsStr::new("directory"), &kernel, deadline(), &cancel)
+        .unwrap();
+    assert!(matches!(
+        selected.open_directory_with(deadline(), &cancel, || {
+            let directory = parent.open_child(OsStr::new("directory"))?;
+            cancel.cancel();
+            Ok(directory)
+        }),
+        Err(EntryError::Cancelled)
+    ));
+    assert!(matches!(
+        selected.open_directory_with(deadline(), &cancel, || panic!(
+            "cancelled query reached directory selection"
+        )),
+        Err(EntryError::Cancelled)
+    ));
+}

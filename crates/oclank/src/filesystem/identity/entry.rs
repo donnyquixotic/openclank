@@ -3,9 +3,10 @@
 use std::collections::TryReserveError;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
@@ -25,6 +26,8 @@ pub(crate) mod missing;
 pub(crate) enum EntryError {
     #[error("native entry selection requires one normal component")]
     InvalidName,
+    #[error("native directory continuation requires an original directory entry")]
+    WrongKind,
     #[error("original native entry selection changed")]
     Changed,
     #[error("native parent selection is unsupported or unrepresentable")]
@@ -79,8 +82,8 @@ impl From<TryReserveError> for EntryError {
 }
 
 /// A held entry and its original parent/name, before kind, alias-target or authority decisions.
-pub(crate) struct SelectedEntry<'parent, 'kernel> {
-    parent: &'parent NativeDirectory,
+pub(crate) struct SelectedEntry<'kernel> {
+    parent: Arc<NativeDirectory>,
     kernel: &'kernel Procfs,
     name: OsString,
     path: PathBuf,
@@ -93,13 +96,13 @@ impl NativeDirectory {
     ///
     /// Missing entries are errors. A selected link, including a dangling link, is only an
     /// unresolved entry; resolution, access, namespace and installation proofs remain separate.
-    pub(crate) fn select_entry<'parent, 'kernel>(
-        &'parent self,
+    pub(crate) fn select_entry<'kernel>(
+        self: &Arc<Self>,
         name: &OsStr,
         kernel: &'kernel Procfs,
         deadline: Instant,
         cancel: &CancellationToken,
-    ) -> Result<SelectedEntry<'parent, 'kernel>, EntryError> {
+    ) -> Result<SelectedEntry<'kernel>, EntryError> {
         checkpoint(deadline, cancel)?;
         require_name(name)?;
         let path = entry_path(self.canonical_path(), name)?;
@@ -109,7 +112,7 @@ impl NativeDirectory {
         let descriptor = open_entry(self, &name).map_err(io::Error::from)?;
         let metadata = rustix::fs::fstat(&descriptor).map_err(io::Error::from)?;
         let selected = SelectedEntry {
-            parent: self,
+            parent: Arc::clone(self),
             kernel,
             name,
             path,
@@ -121,7 +124,7 @@ impl NativeDirectory {
     }
 }
 
-impl SelectedEntry<'_, '_> {
+impl SelectedEntry<'_> {
     /// Borrows the metadata-only descriptor for a separate kind/access or link-target observation.
     pub(crate) const fn descriptor(&self) -> &OwnedFd {
         &self.descriptor
@@ -135,6 +138,38 @@ impl SelectedEntry<'_, '_> {
     /// Reports the original entry kind; every kind still needs its own consumer checks.
     pub(crate) const fn kind(&self) -> FileType {
         FileType::from_raw_mode(self.metadata.st_mode)
+    }
+
+    /// Opens a directory anchor only when it agrees with the original no-follow entry observation.
+    ///
+    /// Retains the original parent graph; it supplies no namespace or installation protection.
+    pub(crate) fn open_directory(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<NativeDirectory>, EntryError> {
+        self.open_directory_with(deadline, cancel, || {
+            Ok(self.parent.open_child(&self.name)?)
+        })
+    }
+
+    fn open_directory_with(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        select: impl FnOnce() -> Result<Arc<NativeDirectory>, EntryError>,
+    ) -> Result<Arc<NativeDirectory>, EntryError> {
+        checkpoint(deadline, cancel)?;
+        if self.kind() != FileType::Directory {
+            return Err(EntryError::WrongKind);
+        }
+        self.recheck(deadline, cancel)?;
+        let directory = select()?;
+        self.check_descriptor(&directory.directory().0, deadline, cancel)?;
+        self.recheck(deadline, cancel)?;
+        directory.recheck()?;
+        checkpoint(deadline, cancel)?;
+        Ok(directory)
     }
 
     /// Rechecks the original named entry, held object, full metadata and parent selection.
@@ -155,7 +190,7 @@ impl SelectedEntry<'_, '_> {
         checkpoint(deadline, cancel)?;
         self.parent.recheck()?;
         self.check_descriptor(&self.descriptor, deadline, cancel)?;
-        let named = open_entry(self.parent, &self.name).map_err(io::Error::from)?;
+        let named = open_entry(&self.parent, &self.name).map_err(io::Error::from)?;
         self.check_descriptor(&named, deadline, cancel)?;
         after_named()?;
         checkpoint(deadline, cancel)?;
@@ -166,7 +201,7 @@ impl SelectedEntry<'_, '_> {
 
     fn check_descriptor(
         &self,
-        descriptor: &OwnedFd,
+        descriptor: &impl AsFd,
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), EntryError> {
