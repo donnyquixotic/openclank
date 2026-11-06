@@ -42,6 +42,8 @@ pub(crate) mod native_path;
 mod object_metadata;
 pub(crate) mod outside;
 #[cfg(target_os = "linux")]
+pub(crate) mod present_path;
+#[cfg(target_os = "linux")]
 pub(crate) mod procfs;
 pub(crate) mod project_source;
 pub(crate) mod protection;
