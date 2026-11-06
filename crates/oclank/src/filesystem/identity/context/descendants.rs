@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{ContextError, ContextObservation, checkpoint, directory_mount, same_directory};
 use crate::filesystem::identity::IdentityError;
+use crate::filesystem::identity::name_profile::MountIdentity;
 use crate::filesystem::identity::native::{NativeDirectory, require_child_name};
 
 pub(crate) mod regular;
@@ -133,9 +134,7 @@ impl<'root> ContextDirectory<'root> {
         loop {
             checkpoint(deadline, cancel)?;
             current.recheck()?;
-            if directory_mount(&current)? != wanted {
-                return Err(ContextError::Changed);
-            }
+            require_mount(&current, wanted)?;
             if same_directory(
                 current.directory(),
                 self.root.origins.worktree().directory(),
@@ -146,6 +145,13 @@ impl<'root> ContextDirectory<'root> {
         }
         checkpoint(deadline, cancel)
     }
+}
+
+fn require_mount(directory: &NativeDirectory, wanted: MountIdentity) -> Result<(), ContextError> {
+    if directory_mount(directory)? != wanted {
+        return Err(ContextError::Changed);
+    }
+    Ok(())
 }
 
 fn normal_name(name: &OsStr) -> Result<(), ContextError> {
