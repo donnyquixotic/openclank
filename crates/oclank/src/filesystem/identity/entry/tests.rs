@@ -4,6 +4,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::time::Duration;
 
+mod controls;
 mod lookup;
 
 fn deadline() -> Instant {

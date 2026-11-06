@@ -85,7 +85,8 @@ impl Procfs {
         self.descriptor_name_controlled(fd, VerificationControl::bounded(deadline, cancel))
     }
 
-    fn descriptor_name_controlled(
+    /// Queries the original kernel name using the enclosing identity operation's controls.
+    pub(in crate::filesystem::identity) fn descriptor_name_controlled(
         &self,
         fd: &impl AsFd,
         control: VerificationControl<'_>,
