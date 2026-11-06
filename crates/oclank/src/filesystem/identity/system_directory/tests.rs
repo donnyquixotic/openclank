@@ -54,6 +54,30 @@ fn system_directory_refuses_wrong_native_owner_kind_and_non_owner_write_bits() {
         require_metadata(&wrong),
         Err(SystemDirectoryError::WrongKind)
     );
+    for (change, expected) in [
+        (0, SystemDirectoryError::WrongOwner),
+        (1, SystemDirectoryError::InsecureAccess),
+        (2, SystemDirectoryError::WrongKind),
+    ] {
+        let result = observe_facts_with_metadata(
+            &directory,
+            deadline(),
+            &CancellationToken::new(),
+            directory_mount_within,
+            || {
+                let mut actual =
+                    rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?;
+                match change {
+                    0 => actual.st_uid = 1,
+                    1 => actual.st_mode |= 0o022,
+                    2 => actual.st_mode = FileType::RegularFile.as_raw_mode(),
+                    _ => unreachable!(),
+                }
+                Ok(actual)
+            },
+        );
+        assert_eq!(result.unwrap_err(), expected);
+    }
     let scratch = Scratch::created("system-dir-owner");
     let directory = NativeDirectory::open(&scratch).unwrap();
     if rustix::fs::fstat(&directory.directory().0).unwrap().st_uid != 0 {
@@ -95,7 +119,7 @@ fn system_directory_brackets_actual_name_query_with_full_metadata() {
             &directory,
             deadline(),
             &cancel,
-            directory_mount_controlled,
+            directory_mount_within,
             || {
                 let mut actual =
                     rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?;
@@ -124,8 +148,8 @@ fn system_directory_rejects_actual_unsupported_filesystem_and_sanitizes_query_fa
     ));
     let directory = root();
     for identity in [false, true] {
-        let error = observe_facts(&directory, deadline(), &cancel, |directory, control| {
-            directory_mount_controlled(directory, control)?;
+        let error = observe_facts(&directory, deadline(), &cancel, |checked, directory| {
+            directory_mount_within(checked, directory)?;
             let error = io::Error::new(io::ErrorKind::PermissionDenied, "secret-canary-path");
             if identity {
                 Err(NameProfileError::Identity(IdentityError::Io(error)))
@@ -176,7 +200,7 @@ fn system_directory_propagates_actual_controls_through_identity_profile_and_meta
     use std::cell::Cell;
 
     let directory = root();
-    for cancel_at in 1_u64..=58 {
+    for cancel_at in 1_u64..=26 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let reads = Cell::new(0);
@@ -190,24 +214,23 @@ fn system_directory_propagates_actual_controls_through_identity_profile_and_meta
         let control = VerificationControl::with_query_hook(deadline, &cancel, &hook);
         let scope =
             crate::filesystem::identity::directory_open::counter::OpenCountScope::start().unwrap();
-        let result =
-            observe_facts_controlled(&directory, control, directory_mount_controlled, || {
-                reads.set(reads.get() + 1);
-                Ok(rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?)
-            });
+        let result = observe_facts_controlled(&directory, control, directory_mount_within, || {
+            reads.set(reads.get() + 1);
+            Ok(rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?)
+        });
         assert!(matches!(result, Err(SystemDirectoryError::Cancelled)));
         assert_eq!(queries.get(), cancel_at);
         assert_eq!(
             reads.get(),
-            if cancel_at <= 16 {
+            if cancel_at <= 8 {
                 0
-            } else if cancel_at <= 41 {
+            } else if cancel_at <= 17 {
                 1
             } else {
                 2
             }
         );
-        let opens = [1, 5, 9, 13, 18, 22, 29, 34, 38, 43, 47, 51, 55]
+        let opens = [1, 5, 13, 19, 23]
             .iter()
             .filter(|point| **point <= cancel_at)
             .count();
@@ -236,9 +259,9 @@ fn system_directory_default_controls_preempt_identity_profile_and_metadata_queri
             &directory,
             deadline,
             &cancel,
-            |directory, control| {
+            |checked, directory| {
                 mounts.set(mounts.get() + 1);
-                directory_mount_controlled(directory, control)
+                directory_mount_within(checked, directory)
             },
             || {
                 reads.set(reads.get() + 1);
@@ -257,4 +280,107 @@ fn system_directory_default_controls_preempt_identity_profile_and_metadata_queri
         assert_eq!(reads.get(), 0);
         assert_eq!(mounts.get(), 0);
     }
+}
+
+#[test]
+fn system_directory_frame_shares_identity_sweeps_and_checks_both_original_fact_passes() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+
+    let cancel = CancellationToken::new();
+    let selected = SystemDirectoryMetadata::observe(root(), deadline(), &cancel).unwrap();
+    let scope = OpenCountScope::start().unwrap();
+    selected.recheck(deadline(), &cancel).unwrap();
+    assert_eq!(scope.finish().unwrap(), 6);
+    let mut reads = 0;
+    let scope = OpenCountScope::start().unwrap();
+    let result = selected.recheck_with_query(deadline(), &cancel, || {
+        let mut actual =
+            rustix::fs::fstat(&selected.directory.directory().0).map_err(io::Error::from)?;
+        reads += 1;
+        if reads >= 3 {
+            actual.st_mtime_nsec ^= 1;
+        }
+        Ok(actual)
+    });
+    assert!(matches!(result, Err(SystemDirectoryError::Changed)));
+    assert_eq!(reads, 4);
+    assert_eq!(scope.finish().unwrap(), 4);
+}
+
+#[test]
+fn system_directory_frame_rejects_identity_only_or_unlisted_dependencies_for_system_facts() {
+    let cancel = CancellationToken::new();
+    let mut selected = SystemDirectoryMetadata::observe(root(), deadline(), &cancel).unwrap();
+    let other = root();
+    let result = graph::verify(&other, |checked| selected.recheck_within(&checked));
+    assert_eq!(result, Err(SystemDirectoryError::Entry(EntryError::Parent)));
+    let reads = std::cell::Cell::new(0);
+    let result = graph::verify(&other, |checked| {
+        selected.recheck_facts(&checked, || {
+            reads.set(reads.get() + 1);
+            Ok(rustix::fs::fstat(&selected.directory.directory().0).map_err(io::Error::from)?)
+        })
+    });
+    assert_eq!(result, Err(SystemDirectoryError::Entry(EntryError::Parent)));
+    assert_eq!(reads.get(), 0);
+    selected.metadata.st_mtime_nsec ^= 1;
+    let result = graph::verify(&selected.directory, |checked| {
+        checked.require(&selected.directory)?;
+        selected.recheck_within(&checked)
+    });
+    assert_eq!(result, Err(SystemDirectoryError::Changed));
+}
+
+#[test]
+fn system_directory_frame_controls_reach_both_original_system_fact_passes_and_closing() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+    use std::cell::Cell;
+
+    let cancel = CancellationToken::new();
+    let selected = SystemDirectoryMetadata::observe(root(), deadline(), &cancel).unwrap();
+    for cancel_at in 1_u64..=36 {
+        let cancel = CancellationToken::new();
+        let queries = Cell::new(0_u64);
+        let hook = || {
+            queries.set(queries.get() + 1);
+            if queries.get() == cancel_at {
+                cancel.cancel();
+            }
+        };
+        let control = VerificationControl::with_query_hook(deadline(), &cancel, &hook);
+        let scope = OpenCountScope::start().unwrap();
+        let result = graph::verify_controlled(&selected.directory, control, |checked| {
+            selected.recheck_within(&checked)?;
+            selected.recheck_within(&checked)
+        });
+        assert_eq!(result, Err(SystemDirectoryError::Cancelled));
+        assert_eq!(queries.get(), cancel_at);
+        let opens = [1, 5, 13, 23, 29, 33]
+            .iter()
+            .filter(|point| **point <= cancel_at)
+            .count();
+        assert_eq!(scope.finish().unwrap(), u64::try_from(opens).unwrap());
+    }
+}
+
+#[test]
+fn system_directory_frame_cost_is_linear_in_original_physical_parent_dependencies() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+
+    let scratch = Scratch::created("system-frame-parent-count");
+    let setup = OpenCountScope::start().unwrap();
+    let mut directory = NativeDirectory::open(&scratch).unwrap();
+    let mut nodes = 1_u64;
+    while let Some(parent) = directory.parent().unwrap() {
+        directory = parent;
+        nodes += 1;
+    }
+    assert_eq!(directory.canonical_path(), Path::new("/"));
+    assert!(nodes > 1);
+    let cancel = CancellationToken::new();
+    let selected = SystemDirectoryMetadata::observe(directory, deadline(), &cancel).unwrap();
+    assert!(setup.finish().unwrap() >= 4 * nodes + 2);
+    let scope = OpenCountScope::start().unwrap();
+    selected.recheck(deadline(), &cancel).unwrap();
+    assert_eq!(scope.finish().unwrap(), 4 * nodes + 2);
 }

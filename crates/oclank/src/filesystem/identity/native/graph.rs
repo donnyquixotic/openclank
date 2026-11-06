@@ -104,6 +104,12 @@ pub(in crate::filesystem::identity) struct CheckedDirectories<'frame, 'observati
 }
 
 impl CheckedDirectories<'_, '_> {
+    /// Checks the original controls at a local verification handoff.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity) fn checkpoint(&self) -> Result<(), IdentityError> {
+        self.frame.control.checkpoint()
+    }
+
     /// Applies the frame's original controls to one local native query.
     #[cfg(target_os = "linux")]
     pub(in crate::filesystem::identity) fn query<T, E: From<IdentityError>>(
