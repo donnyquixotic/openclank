@@ -150,6 +150,7 @@ impl MountAncestors {
         self.recheck_chain_controlled(control)
     }
 
+    #[cfg(test)]
     fn recheck_chain(
         &self,
         deadline: Instant,
@@ -254,6 +255,7 @@ fn require_mount_controlled(
     Ok(())
 }
 
+#[cfg(test)]
 fn require_same(first: &NativeDirectory, next: &NativeDirectory) -> Result<(), MountAncestorError> {
     require_same_controlled(first, next, VerificationControl::unbounded())
 }

@@ -238,3 +238,5 @@ fn namespace_ancestors_obey_cancellation_and_the_existing_finite_deadline() {
         Err(MountAncestorError::TimedOut)
     ));
 }
+
+mod controls;
