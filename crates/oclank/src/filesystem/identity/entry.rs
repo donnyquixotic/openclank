@@ -14,6 +14,7 @@ use rustix::fs::{FileType, Mode, OFlags, Stat};
 use tokio_util::sync::CancellationToken;
 
 use super::IdentityError;
+use super::native::control::VerificationControl;
 use super::native::{NativeDirectory, require_child_name};
 use super::object_metadata::same_metadata;
 use super::procfs::Procfs;
@@ -219,16 +220,30 @@ impl SelectedEntry<'_> {
         select: impl FnOnce() -> rustix::io::Result<OwnedFd>,
         after_named: impl FnOnce() -> Result<(), EntryError>,
     ) -> Result<(), EntryError> {
-        checkpoint(deadline, cancel)?;
-        self.parent.recheck()?;
-        self.check_descriptor(&self.descriptor, deadline, cancel)?;
-        let named = select().map_err(|error| lookup_error(error, LookupStage::Recheck))?;
-        self.check_descriptor(&named, deadline, cancel)?;
+        self.recheck_controlled(
+            VerificationControl::bounded(deadline, cancel),
+            select,
+            after_named,
+        )
+    }
+
+    fn recheck_controlled(
+        &self,
+        control: VerificationControl<'_>,
+        select: impl FnOnce() -> rustix::io::Result<OwnedFd>,
+        after_named: impl FnOnce() -> Result<(), EntryError>,
+    ) -> Result<(), EntryError> {
+        control.checkpoint()?;
+        self.parent.recheck_controlled(control)?;
+        self.check_descriptor_controlled(&self.descriptor, control)?;
+        let named = control
+            .query_owner(|| select().map_err(|error| lookup_error(error, LookupStage::Recheck)))?;
+        self.check_descriptor_controlled(&named, control)?;
         after_named()?;
-        checkpoint(deadline, cancel)?;
-        self.parent.recheck()?;
-        self.check_descriptor(&self.descriptor, deadline, cancel)?;
-        checkpoint(deadline, cancel)
+        control.checkpoint()?;
+        self.parent.recheck_controlled(control)?;
+        self.check_descriptor_controlled(&self.descriptor, control)?;
+        Ok(control.checkpoint()?)
     }
 
     fn check_descriptor(
@@ -237,18 +252,26 @@ impl SelectedEntry<'_> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), EntryError> {
-        checkpoint(deadline, cancel)?;
-        let metadata = rustix::fs::fstat(descriptor).map_err(io::Error::from)?;
+        self.check_descriptor_controlled(descriptor, VerificationControl::bounded(deadline, cancel))
+    }
+
+    fn check_descriptor_controlled(
+        &self,
+        descriptor: &impl AsFd,
+        control: VerificationControl<'_>,
+    ) -> Result<(), EntryError> {
+        control.checkpoint()?;
+        let metadata = control.query(|| rustix::fs::fstat(descriptor).map_err(io::Error::from))?;
         if !same_metadata(&self.metadata, &metadata)
             || self
                 .kernel
-                .descriptor_name(descriptor, deadline, cancel)?
+                .descriptor_name_controlled(descriptor, control)?
                 .as_os_str()
                 != self.path.as_os_str()
         {
             return Err(EntryError::Changed);
         }
-        checkpoint(deadline, cancel)
+        Ok(control.checkpoint()?)
     }
 }
 
