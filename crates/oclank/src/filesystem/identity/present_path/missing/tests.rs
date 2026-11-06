@@ -220,3 +220,22 @@ fn missing_path_does_not_reclassify_present_wrong_kind_loop_or_stopped_queries()
         )))
     ));
 }
+
+#[test]
+fn missing_path_checks_cancellation_after_the_actual_missing_lookup() {
+    let scratch = Scratch::created("missing-final-lookup-stop");
+    let path = scratch.join("missing");
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    let mut queried = false;
+    assert_eq!(
+        require_source_missing_with(literal(&path), &kernel, deadline(), &cancel, || {
+            queried = true;
+            cancel.cancel();
+        }),
+        Err(MissingPathError::Native(PresentPathError::Entry(
+            EntryError::Cancelled
+        )))
+    );
+    assert!(queried);
+}

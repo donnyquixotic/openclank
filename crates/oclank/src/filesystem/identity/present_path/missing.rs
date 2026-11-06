@@ -177,8 +177,22 @@ fn require_source_missing(
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<(), MissingPathError> {
-    match KernelTarget::open(Path::new(source.as_str()), kernel, deadline, cancel) {
-        Err(KernelTargetError::SourceMissing) => Ok(()),
+    require_source_missing_with(source, kernel, deadline, cancel, || {})
+}
+
+fn require_source_missing_with(
+    source: LiteralCommandSelector<'_>,
+    kernel: &Procfs,
+    deadline: Instant,
+    cancel: &CancellationToken,
+    after_lookup: impl FnOnce(),
+) -> Result<(), MissingPathError> {
+    let selected = KernelTarget::open(Path::new(source.as_str()), kernel, deadline, cancel);
+    after_lookup();
+    match selected {
+        Err(KernelTargetError::SourceMissing) => {
+            checkpoint(deadline, cancel).map_err(MissingPathError::from)
+        }
         Err(error) => Err(PresentPathError::from(error).into()),
         Ok(_) => Err(MissingPathError::Changed),
     }
