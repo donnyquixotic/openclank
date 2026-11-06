@@ -5,7 +5,8 @@ use std::sync::Arc;
 use super::binding_lock::{BindingLock, BindingLockError};
 use super::private_file::PrivateFileError;
 use crate::filesystem::identity::discovery::RepositoryDiscovery;
-use crate::filesystem::identity::native::NativeDirectory;
+use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{NativeDirectory, graph};
 use crate::filesystem::identity::{DirectoryIdentity, IdentityError};
 
 /// Original native roots for later contextual checks, without content or source authority.
@@ -57,9 +58,25 @@ impl ContextOrigins {
 
     /// Rechecks only original metadata selections; this does not validate sources or exclusions.
     pub(crate) fn recheck(&self) -> Result<(), IdentityError> {
-        self.repository.recheck()?;
-        self.worktree.recheck()?;
-        self.data.recheck()
+        self.recheck_controlled(VerificationControl::unbounded())
+    }
+
+    /// Checks all original identity dependencies in one fresh frame under the caller's controls.
+    pub(in crate::filesystem::identity) fn recheck_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<(), IdentityError> {
+        let roots = [
+            self.repository.native.as_ref(),
+            self.worktree.native.as_ref(),
+            self.data.as_ref(),
+        ];
+        graph::verify_roots_controlled(roots, control, |checked| {
+            for root in roots {
+                checked.require(root)?;
+            }
+            Ok(())
+        })
     }
 }
 

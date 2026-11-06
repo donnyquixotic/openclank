@@ -247,3 +247,5 @@ fn context_origins_metadata_does_not_lease_the_binding_or_private_source_proof()
     origins.recheck().unwrap();
     assert!(ContextOrigins::retain(&fixture.discovery, &next).is_ok());
 }
+
+mod graph;

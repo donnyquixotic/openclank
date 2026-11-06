@@ -12,6 +12,7 @@ use super::mount_ancestors::namespace::NamespaceAncestors;
 use super::mount_ancestors::{MountAncestorError, checkpoint};
 use super::name_profile::directory_mount;
 use super::native::NativeDirectory;
+use super::native::control::VerificationControl;
 use super::outside::context_origins::ContextOrigins;
 use super::same_directory;
 
@@ -43,9 +44,10 @@ impl RootContext {
         cancel: &CancellationToken,
     ) -> Result<Self, ContextError> {
         checkpoint(deadline, cancel)?;
-        origins.recheck()?;
+        let control = VerificationControl::bounded(deadline, cancel);
+        origins.recheck_controlled(control)?;
         let data = data_ancestor(&origins.worktree().native, origins.data(), deadline, cancel)?;
-        origins.recheck()?;
+        origins.recheck_controlled(control)?;
         checkpoint(deadline, cancel)?;
         let namespace_root = match data {
             ControlFlow::Break(()) => return Ok(Self::Excluded),
@@ -183,11 +185,12 @@ fn recheck_metadata(
     cancel: &CancellationToken,
 ) -> Result<(), ContextError> {
     checkpoint(deadline, cancel)?;
-    origins.recheck()?;
+    let control = VerificationControl::bounded(deadline, cancel);
+    origins.recheck_controlled(control)?;
     root.recheck()?;
     ancestors.recheck(deadline, cancel)?;
     require_namespace_root(root, ancestors)?;
-    origins.recheck()?;
+    origins.recheck_controlled(control)?;
     root.recheck()?;
     checkpoint(deadline, cancel)
 }

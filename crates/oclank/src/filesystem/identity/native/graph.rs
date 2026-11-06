@@ -157,9 +157,22 @@ pub(in crate::filesystem::identity) fn verify_controlled<
     control: VerificationControl<'observations>,
     verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
 ) -> Result<T, E> {
+    verify_roots_controlled([directory], control, verify)
+}
+
+/// Checks the union of exact original selections before and after local verification.
+pub(in crate::filesystem::identity) fn verify_roots_controlled<
+    'observations,
+    T,
+    E: From<IdentityError>,
+>(
+    roots: impl IntoIterator<Item = &'observations NativeDirectory>,
+    control: VerificationControl<'observations>,
+    verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
+) -> Result<T, E> {
     control.checkpoint()?;
     CheckFrame {
-        graph: DirectoryGraph::collect([directory]).map_err(IdentityError::from)?,
+        graph: DirectoryGraph::collect(roots).map_err(IdentityError::from)?,
         control,
         owner: PhantomData,
     }
