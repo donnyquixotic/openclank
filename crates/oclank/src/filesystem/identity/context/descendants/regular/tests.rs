@@ -179,6 +179,48 @@ fn metadata_first_regular_original_name_cannot_be_replaced_or_raced_to_fifo() {
 }
 
 #[test]
+fn metadata_first_regular_rechecks_context_before_invoking_the_body_consumer() {
+    let cancel = CancellationToken::new();
+    for target in ["repo/parent", "data"] {
+        let fixture = Fixture::new("repo", "repo").unwrap();
+        let Some(root) = root(&fixture).unwrap() else {
+            return;
+        };
+        let worktree = Path::new(fixture.discovery.worktree().recorded_path());
+        fs::create_dir(worktree.join("parent")).unwrap();
+        fs::write(worktree.join("parent/file"), b"original").unwrap();
+        let directory = root.directory(deadline(), &cancel).unwrap();
+        let super::super::DirectoryContext::NotExcluded(parent) = directory
+            .select_directory(OsStr::new("parent"), deadline(), &cancel)
+            .unwrap()
+        else {
+            panic!("fixture directory excluded");
+        };
+        let file = selected(
+            parent
+                .select_regular(OsStr::new("file"), deadline(), &cancel)
+                .unwrap(),
+        )
+        .unwrap();
+        fs::rename(
+            fixture.scratch.join(target),
+            fixture.scratch.join("original"),
+        )
+        .unwrap();
+        fs::create_dir(fixture.scratch.join(target)).unwrap();
+        let read = Cell::new(false);
+        assert!(
+            file.with_reader(&Procfs::open().unwrap(), deadline(), &cancel, |_| {
+                read.set(true);
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(!read.get());
+    }
+}
+
+#[test]
 fn metadata_first_regular_discards_candidates_after_original_object_or_context_changes() {
     let cancel = CancellationToken::new();
     for change in 0..5 {
