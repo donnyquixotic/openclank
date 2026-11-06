@@ -10,11 +10,13 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::mount_table::MountEntry;
-use super::name_profile::{MountIdentity, NameProfileError, directory_mount};
-use super::native::NativeDirectory;
+#[cfg(test)]
+use super::name_profile::directory_mount;
+use super::name_profile::{MountIdentity, NameProfileError, directory_mount_controlled};
 use super::native::control::VerificationControl;
+use super::native::{NativeDirectory, same_directory_controlled};
 use super::procfs::{Procfs, ProcfsError};
-use super::{DirectoryIdentity, IdentityError, VerificationError, same_directory};
+use super::{DirectoryIdentity, IdentityError, VerificationError};
 
 pub(crate) mod namespace;
 
@@ -92,21 +94,25 @@ impl MountAncestors {
         control: VerificationControl<'_>,
     ) -> Result<Self, MountAncestorError> {
         checkpoint(deadline, cancel)?;
-        root.recheck()?;
-        let wanted = directory_mount(&root.native)?;
+        root.native.recheck_controlled(control)?;
+        let wanted = directory_mount_controlled(&root.native, control)?;
         let kernel = Procfs::open_controlled(control)?;
         let mount = kernel.read_table(wanted, deadline, cancel)?;
         let point = NativeDirectory::open_controlled(
             Path::new(OsStr::from_bytes(&mount.mount_point)),
             control,
         )?;
-        require_mount(&point, wanted)?;
+        require_mount_controlled(&point, wanted, control)?;
         if point.canonical_path().as_os_str().as_bytes() != mount.mount_point {
             return Err(MountAncestorError::Changed);
         }
-        let ancestors = collect_ancestors(Arc::clone(&root.native), &point, wanted, || {
-            checkpoint(deadline, cancel)
-        })?;
+        let ancestors = collect_ancestors_controlled(
+            Arc::clone(&root.native),
+            &point,
+            wanted,
+            control,
+            || checkpoint(deadline, cancel),
+        )?;
         let result = Self {
             root,
             kernel,
@@ -114,7 +120,7 @@ impl MountAncestors {
             point,
             ancestors,
         };
-        result.recheck(deadline, cancel)?;
+        result.recheck_controlled(deadline, cancel, control)?;
         Ok(result)
     }
 
@@ -124,11 +130,24 @@ impl MountAncestors {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), MountAncestorError> {
-        self.recheck_chain(deadline, cancel)?;
+        self.recheck_controlled(
+            deadline,
+            cancel,
+            VerificationControl::bounded(deadline, cancel),
+        )
+    }
+
+    fn recheck_controlled(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        control: VerificationControl<'_>,
+    ) -> Result<(), MountAncestorError> {
+        self.recheck_chain_controlled(control)?;
         if self.kernel.read_table(self.mount.mount, deadline, cancel)? != self.mount {
             return Err(MountAncestorError::Changed);
         }
-        self.recheck_chain(deadline, cancel)
+        self.recheck_chain_controlled(control)
     }
 
     fn recheck_chain(
@@ -136,46 +155,76 @@ impl MountAncestors {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), MountAncestorError> {
-        checkpoint(deadline, cancel)?;
-        self.root.recheck()?;
-        self.point.recheck()?;
+        self.recheck_chain_controlled(VerificationControl::bounded(deadline, cancel))
+    }
+
+    fn recheck_chain_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<(), MountAncestorError> {
+        control.checkpoint()?;
+        self.root.native.recheck_controlled(control)?;
+        self.point.recheck_controlled(control)?;
         if self.point.canonical_path().as_os_str().as_bytes() != self.mount.mount_point {
             return Err(MountAncestorError::Changed);
         }
-        require_mount(&self.point, self.mount.mount)?;
+        require_mount_controlled(&self.point, self.mount.mount, control)?;
         let first = self.ancestors.first().ok_or(MountAncestorError::Changed)?;
         let last = self.ancestors.last().ok_or(MountAncestorError::Changed)?;
-        require_same(first, &self.root.native)?;
-        require_same(last, &self.point)?;
+        require_same_controlled(first, &self.root.native, control)?;
+        require_same_controlled(last, &self.point, control)?;
         for held in &self.ancestors {
-            checkpoint(deadline, cancel)?;
-            require_mount(held, self.mount.mount)?;
+            control.checkpoint()?;
+            require_mount_controlled(held, self.mount.mount, control)?;
         }
         for (child, parent) in self.ancestors.iter().zip(self.ancestors.iter().skip(1)) {
-            checkpoint(deadline, cancel)?;
-            let actual = child.parent()?.ok_or(MountAncestorError::Changed)?;
-            require_mount(&actual, self.mount.mount)?;
-            require_same(&actual, parent)?;
+            control.checkpoint()?;
+            let actual = child
+                .parent_controlled(control)?
+                .ok_or(MountAncestorError::Changed)?;
+            require_mount_controlled(&actual, self.mount.mount, control)?;
+            require_same_controlled(&actual, parent, control)?;
         }
-        checkpoint(deadline, cancel)
+        control.checkpoint().map_err(MountAncestorError::from)
     }
 }
 
+#[cfg(test)]
 fn collect_ancestors(
+    current: Arc<NativeDirectory>,
+    point: &NativeDirectory,
+    wanted: MountIdentity,
+    check: impl FnMut() -> Result<(), MountAncestorError>,
+) -> Result<Vec<Arc<NativeDirectory>>, MountAncestorError> {
+    collect_ancestors_controlled(
+        current,
+        point,
+        wanted,
+        VerificationControl::unbounded(),
+        check,
+    )
+}
+
+fn collect_ancestors_controlled(
     mut current: Arc<NativeDirectory>,
     point: &NativeDirectory,
     wanted: MountIdentity,
+    control: VerificationControl<'_>,
     mut check: impl FnMut() -> Result<(), MountAncestorError>,
 ) -> Result<Vec<Arc<NativeDirectory>>, MountAncestorError> {
     let mut ancestors = Vec::new();
     loop {
         check()?;
-        require_mount(&current, wanted)?;
-        let reached = same_directory(current.directory(), point.directory())?;
+        require_mount_controlled(&current, wanted, control)?;
+        let reached = same_directory_controlled(current.directory(), point.directory(), control)?;
         let parent = if reached {
             None
         } else {
-            Some(current.parent()?.ok_or(MountAncestorError::Changed)?)
+            Some(
+                current
+                    .parent_controlled(control)?
+                    .ok_or(MountAncestorError::Changed)?,
+            )
         };
         ancestors.try_reserve(1)?;
         ancestors.push(current);
@@ -186,18 +235,35 @@ fn collect_ancestors(
     }
 }
 
+#[cfg(test)]
 fn require_mount(
     directory: &NativeDirectory,
     expected: MountIdentity,
 ) -> Result<(), MountAncestorError> {
-    if directory_mount(directory)? != expected {
+    require_mount_controlled(directory, expected, VerificationControl::unbounded())
+}
+
+fn require_mount_controlled(
+    directory: &NativeDirectory,
+    expected: MountIdentity,
+    control: VerificationControl<'_>,
+) -> Result<(), MountAncestorError> {
+    if directory_mount_controlled(directory, control)? != expected {
         return Err(MountAncestorError::Changed);
     }
     Ok(())
 }
 
 fn require_same(first: &NativeDirectory, next: &NativeDirectory) -> Result<(), MountAncestorError> {
-    if !same_directory(first.directory(), next.directory())? {
+    require_same_controlled(first, next, VerificationControl::unbounded())
+}
+
+fn require_same_controlled(
+    first: &NativeDirectory,
+    next: &NativeDirectory,
+    control: VerificationControl<'_>,
+) -> Result<(), MountAncestorError> {
+    if !same_directory_controlled(first.directory(), next.directory(), control)? {
         return Err(MountAncestorError::Changed);
     }
     Ok(())
