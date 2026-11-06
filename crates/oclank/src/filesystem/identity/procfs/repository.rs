@@ -16,9 +16,23 @@ impl Procfs {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<File, SelectionError> {
-        self.reopen_regular_using(selected, deadline, cancel, || {
-            self.open_regular_descriptor(selected)
-        })
+        self.reopen_regular_controlled(
+            selected,
+            deadline,
+            cancel,
+            VerificationControl::bounded(deadline, cancel),
+        )
+    }
+
+    /// Reopens the original descriptor with the enclosing operation's original controls.
+    pub(in crate::filesystem::identity) fn reopen_regular_controlled(
+        &self,
+        selected: &SelectedRegular<'_, '_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        control: VerificationControl<'_>,
+    ) -> Result<File, SelectionError> {
+        self.reopen_regular_using(selected, deadline, cancel, control, || {}, |_| {})
     }
 
     fn reopen_regular_using(
@@ -26,16 +40,20 @@ impl Procfs {
         selected: &SelectedRegular<'_, '_>,
         deadline: Instant,
         cancel: &CancellationToken,
-        open: impl FnOnce() -> io::Result<OwnedFd>,
+        control: VerificationControl<'_>,
+        before_open: impl FnOnce(),
+        opened: impl FnOnce(&OwnedFd),
     ) -> Result<File, SelectionError> {
-        let control = VerificationControl::bounded(deadline, cancel);
         selected.recheck(deadline, cancel)?;
-        self.recheck()?;
-        let readable = open()?;
-        require_same(selected.metadata(), &readable)?;
+        self.recheck_controlled(control)?;
+        before_open();
+        let readable = control.query(|| self.open_regular_descriptor(selected))?;
+        opened(&readable);
+        require_same(selected.metadata(), &readable, control)?;
         selected.require_stamp(&readable, control)?;
         selected.recheck(deadline, cancel)?;
-        self.recheck()?;
+        self.recheck_controlled(control)?;
+        control.checkpoint()?;
         Ok(File::from(readable))
     }
 
@@ -58,11 +76,27 @@ impl Procfs {
         before_open: impl FnOnce(),
         opened: impl FnOnce(&OwnedFd),
     ) -> Result<File, SelectionError> {
-        self.reopen_regular_using(selected, deadline, cancel, || {
-            before_open();
-            let readable = self.open_regular_descriptor(selected)?;
-            opened(&readable);
-            Ok(readable)
-        })
+        self.reopen_regular_raced_controlled(
+            selected,
+            deadline,
+            cancel,
+            VerificationControl::bounded(deadline, cancel),
+            before_open,
+            opened,
+        )
+    }
+
+    #[cfg(test)]
+    /// Runs the existing native race hooks under the enclosing original controls.
+    pub(in crate::filesystem::identity) fn reopen_regular_raced_controlled(
+        &self,
+        selected: &SelectedRegular<'_, '_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        control: VerificationControl<'_>,
+        before_open: impl FnOnce(),
+        opened: impl FnOnce(&OwnedFd),
+    ) -> Result<File, SelectionError> {
+        self.reopen_regular_using(selected, deadline, cancel, control, before_open, opened)
     }
 }

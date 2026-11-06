@@ -48,9 +48,14 @@ fn metadata_first_regular_uses_owned_readonly_reopen_and_exact_native_names() {
     assert_eq!(file.byte_len(), 14);
     fs::write(worktree.join("copy"), b"complete bytes").unwrap();
     let copy = select(&directory, OsStr::new("copy")).unwrap();
-    require_same(&file.metadata, &file.metadata).unwrap();
+    require_same(
+        &file.metadata,
+        &file.metadata,
+        VerificationControl::unbounded(),
+    )
+    .unwrap();
     assert!(matches!(
-        require_same(&file.metadata, &copy),
+        require_same(&file.metadata, &copy, VerificationControl::unbounded()),
         Err(SelectionError::Changed)
     ));
     assert!(
@@ -302,10 +307,10 @@ fn metadata_first_regular_reopen_uses_original_fd_when_the_final_name_changes_du
             fs::write(worktree.join("file"), b"original").unwrap();
         },
         |readable| {
-            require_same(&file.metadata, readable).unwrap();
+            require_same(&file.metadata, readable, VerificationControl::unbounded()).unwrap();
             let replacement = select(&directory, OsStr::new("file")).unwrap();
             assert!(matches!(
-                require_same(readable, &replacement),
+                require_same(readable, &replacement, VerificationControl::unbounded()),
                 Err(SelectionError::Changed)
             ));
             opened.set(true);
@@ -356,3 +361,5 @@ fn metadata_first_regular_preserves_read_errors_and_honors_cancel_deadline() {
 }
 
 mod controls;
+
+mod local_controls;

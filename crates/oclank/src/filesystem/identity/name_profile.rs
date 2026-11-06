@@ -14,6 +14,15 @@ pub(crate) fn directory_mount(
     linux::directory_mount(directory)
 }
 
+/// Observes the original directory's name and mount facts under the actual operation controls.
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity) fn directory_mount_controlled(
+    directory: &NativeDirectory,
+    control: super::native::control::VerificationControl<'_>,
+) -> Result<MountIdentity, NameProfileError> {
+    linux::directory_mount_controlled(directory, control)
+}
+
 /// Queries supported current profile facts within an existing original identity frame.
 #[cfg(target_os = "linux")]
 pub(in crate::filesystem::identity) fn directory_mount_within(
