@@ -1,0 +1,236 @@
+//! Original child selections retain metadata-only objects and names without resolving final links.
+
+use std::collections::TryReserveError;
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::fd::OwnedFd;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
+use rustix::fs::{FileType, Mode, OFlags, Stat};
+use tokio_util::sync::CancellationToken;
+
+use super::IdentityError;
+use super::native::{NativeDirectory, require_child_name};
+use super::object_metadata::same_metadata;
+use super::procfs::Procfs;
+use super::procfs::descriptor_name::DescriptorNameError;
+
+/// Fixed selection failures retain no supplied names or library error chains.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum EntryError {
+    #[error("native entry selection requires one normal component")]
+    InvalidName,
+    #[error("original native entry selection changed")]
+    Changed,
+    #[error("native parent selection is unsupported or unrepresentable")]
+    Parent,
+    #[error("native entry query failed: {0:?}")]
+    Io(io::ErrorKind),
+    #[error("native entry descriptor query failed: {0}")]
+    Kernel(DescriptorNameError),
+    #[error("native entry name exceeds its byte bound")]
+    TooLong,
+    #[error("native entry storage is unavailable")]
+    Storage,
+    #[error("native entry selection was cancelled")]
+    Cancelled,
+    #[error("native entry selection exceeded its deadline")]
+    TimedOut,
+}
+
+impl From<io::Error> for EntryError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error.kind())
+    }
+}
+
+impl From<IdentityError> for EntryError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::UnsupportedNativeIdentity | IdentityError::Unrepresentable => {
+                Self::Parent
+            }
+            IdentityError::InvalidName => Self::InvalidName,
+            IdentityError::Changed => Self::Changed,
+            IdentityError::Io(error) => Self::from(error),
+        }
+    }
+}
+
+impl From<DescriptorNameError> for EntryError {
+    fn from(error: DescriptorNameError) -> Self {
+        match error {
+            DescriptorNameError::Cancelled => Self::Cancelled,
+            DescriptorNameError::TimedOut => Self::TimedOut,
+            other => Self::Kernel(other),
+        }
+    }
+}
+
+impl From<TryReserveError> for EntryError {
+    fn from(_: TryReserveError) -> Self {
+        Self::Storage
+    }
+}
+
+/// A held entry and its original parent/name, before kind, alias-target or authority decisions.
+pub(crate) struct SelectedEntry<'parent, 'kernel> {
+    parent: &'parent NativeDirectory,
+    kernel: &'kernel Procfs,
+    name: OsString,
+    path: PathBuf,
+    descriptor: OwnedFd,
+    metadata: Stat,
+}
+
+impl NativeDirectory {
+    /// Selects one present child without following a final link or opening its body.
+    ///
+    /// Missing entries are errors. A selected link, including a dangling link, is only an
+    /// unresolved entry; resolution, access, namespace and installation proofs remain separate.
+    pub(crate) fn select_entry<'parent, 'kernel>(
+        &'parent self,
+        name: &OsStr,
+        kernel: &'kernel Procfs,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<SelectedEntry<'parent, 'kernel>, EntryError> {
+        checkpoint(deadline, cancel)?;
+        require_child_name(name)?;
+        if name.as_bytes().contains(&0) {
+            return Err(EntryError::InvalidName);
+        }
+        let path = entry_path(self.canonical_path(), name)?;
+        let name = copy_bytes(name.as_bytes())?;
+        self.recheck()?;
+        checkpoint(deadline, cancel)?;
+        let descriptor = open_entry(self, &name)?;
+        let metadata = rustix::fs::fstat(&descriptor).map_err(io::Error::from)?;
+        let selected = SelectedEntry {
+            parent: self,
+            kernel,
+            name,
+            path,
+            descriptor,
+            metadata,
+        };
+        selected.recheck(deadline, cancel)?;
+        Ok(selected)
+    }
+}
+
+impl SelectedEntry<'_, '_> {
+    /// Borrows the metadata-only descriptor for a separate kind/access or link-target observation.
+    pub(crate) const fn descriptor(&self) -> &OwnedFd {
+        &self.descriptor
+    }
+
+    /// Borrows the checked parent name plus child, without resolving a final symbolic link.
+    pub(crate) fn entry_path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Reports the original entry kind; every kind still needs its own consumer checks.
+    pub(crate) const fn kind(&self) -> FileType {
+        FileType::from_raw_mode(self.metadata.st_mode)
+    }
+
+    /// Rechecks the original named entry, held object, full metadata and parent selection.
+    pub(crate) fn recheck(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(), EntryError> {
+        self.recheck_with(deadline, cancel, || Ok(()))
+    }
+
+    fn recheck_with(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        after_named: impl FnOnce() -> Result<(), EntryError>,
+    ) -> Result<(), EntryError> {
+        checkpoint(deadline, cancel)?;
+        self.parent.recheck()?;
+        self.check_descriptor(&self.descriptor, deadline, cancel)?;
+        let named = open_entry(self.parent, &self.name)?;
+        self.check_descriptor(&named, deadline, cancel)?;
+        after_named()?;
+        checkpoint(deadline, cancel)?;
+        self.parent.recheck()?;
+        self.check_descriptor(&self.descriptor, deadline, cancel)?;
+        checkpoint(deadline, cancel)
+    }
+
+    fn check_descriptor(
+        &self,
+        descriptor: &OwnedFd,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(), EntryError> {
+        checkpoint(deadline, cancel)?;
+        let metadata = rustix::fs::fstat(descriptor).map_err(io::Error::from)?;
+        if !same_metadata(&self.metadata, &metadata)
+            || self
+                .kernel
+                .descriptor_name(descriptor, deadline, cancel)?
+                .as_os_str()
+                != self.path.as_os_str()
+        {
+            return Err(EntryError::Changed);
+        }
+        checkpoint(deadline, cancel)
+    }
+}
+
+fn open_entry(parent: &NativeDirectory, name: &OsStr) -> Result<OwnedFd, EntryError> {
+    Ok(rustix::fs::openat(
+        &parent.directory().0,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io::Error::from)?)
+}
+
+fn entry_path(parent: &Path, name: &OsStr) -> Result<PathBuf, EntryError> {
+    let parent = parent.as_os_str().as_bytes();
+    let separator = usize::from(!parent.ends_with(b"/"));
+    let length = parent
+        .len()
+        .checked_add(separator)
+        .and_then(|length| length.checked_add(name.len()))
+        .filter(|&length| length <= MAX_IDENTITY_PATH_BYTES)
+        .ok_or(EntryError::TooLong)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length)?;
+    bytes.extend_from_slice(parent);
+    if separator != 0 {
+        bytes.push(b'/');
+    }
+    bytes.extend_from_slice(name.as_bytes());
+    Ok(PathBuf::from(OsString::from_vec(bytes)))
+}
+
+fn copy_bytes(bytes: &[u8]) -> Result<OsString, EntryError> {
+    let mut owned = Vec::new();
+    owned.try_reserve_exact(bytes.len())?;
+    owned.extend_from_slice(bytes);
+    Ok(OsString::from_vec(owned))
+}
+
+fn checkpoint(deadline: Instant, cancel: &CancellationToken) -> Result<(), EntryError> {
+    if cancel.is_cancelled() {
+        Err(EntryError::Cancelled)
+    } else if Instant::now() >= deadline {
+        Err(EntryError::TimedOut)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

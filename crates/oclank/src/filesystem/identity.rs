@@ -14,6 +14,8 @@ use super::Directory;
 pub(crate) mod context;
 pub(crate) mod discovery;
 #[cfg(target_os = "linux")]
+pub(crate) mod entry;
+#[cfg(target_os = "linux")]
 pub(crate) mod executable;
 pub(crate) mod layout;
 pub(crate) mod linked;
