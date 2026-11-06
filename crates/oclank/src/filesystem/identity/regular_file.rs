@@ -6,6 +6,8 @@ use std::os::fd::AsFd;
 use rustix::fs::{AtFlags, FileType, FsWord, Stat, Statx, StatxFlags};
 
 use super::name_profile::MountIdentity;
+use super::native::control::VerificationControl;
+use super::{IdentityError, VerificationError};
 
 /// Why a live file cannot supply supported single-link metadata on the admitted mount.
 #[derive(Debug, thiserror::Error)]
@@ -22,8 +24,31 @@ pub(crate) enum RegularFileError {
     Changed,
     #[error("regular-file size cannot be represented")]
     InvalidSize,
+    #[error("regular-file observation was cancelled")]
+    Cancelled,
+    #[error("regular-file observation exceeded its deadline")]
+    TimedOut,
     #[error(transparent)]
     Io(#[from] io::Error),
+}
+
+impl From<IdentityError> for RegularFileError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::Io(error) => Self::Io(error),
+            IdentityError::Changed => Self::Changed,
+            IdentityError::Verification(VerificationError::Cancelled) => Self::Cancelled,
+            IdentityError::Verification(VerificationError::TimedOut) => Self::TimedOut,
+            IdentityError::UnsupportedNativeIdentity
+            | IdentityError::Unrepresentable
+            | IdentityError::InvalidName
+            | IdentityError::Verification(
+                VerificationError::Storage
+                | VerificationError::Cycle
+                | VerificationError::MissingDependency,
+            ) => Self::Unsupported,
+        }
+    }
 }
 
 /// Full native content-change fields; reading may update atime, which is deliberately excluded.
@@ -57,28 +82,48 @@ impl PartialEq for ChangeStamp {
 
 impl Eq for ChangeStamp {}
 
-/// Observes a retained descriptor's regular kind, ext profile, exact mount and single live link.
-/// Original names/parents, metadata-first selection, content acquisition and baseline eligibility
-/// remain the selecting consumer's obligations; a stamp never substitutes for a held object/hash.
+/// Observes the live profile without inventing operation controls.
+#[cfg(test)]
 pub(crate) fn regular_file_stamp(
     fd: &impl AsFd,
     expected: MountIdentity,
 ) -> Result<ChangeStamp, RegularFileError> {
-    let metadata = rustix::fs::fstat(fd).map_err(io::Error::from)?;
+    regular_file_stamp_controlled(fd, expected, VerificationControl::unbounded())
+}
+
+/// Observes regular kind, ext profile, exact mount and one live link under the original controls.
+///
+/// Original names, parents, metadata-first selection and content acquisition remain the
+/// selecting consumer's obligations; a stamp never substitutes for a held object or hash.
+pub(in crate::filesystem::identity) fn regular_file_stamp_controlled(
+    fd: &impl AsFd,
+    expected: MountIdentity,
+    control: VerificationControl<'_>,
+) -> Result<ChangeStamp, RegularFileError> {
+    let metadata = control.query(|| rustix::fs::fstat(fd).map_err(io::Error::from))?;
     require_regular(&metadata)?;
     let before = ChangeStamp::from_metadata(metadata)?;
-    require_filesystem(rustix::fs::fstatfs(fd).map_err(io::Error::from)?.f_type)?;
-    let native = rustix::fs::statx(
-        fd,
-        "",
-        AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW,
-        StatxFlags::MNT_ID,
-    )
-    .map_err(io::Error::from)?;
+    require_filesystem(
+        control
+            .query(|| rustix::fs::fstatfs(fd).map_err(io::Error::from))?
+            .f_type,
+    )?;
+    let native = control.query(|| {
+        rustix::fs::statx(
+            fd,
+            "",
+            AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW,
+            StatxFlags::MNT_ID,
+        )
+        .map_err(io::Error::from)
+    })?;
     if mount_identity(&native)? != expected {
         return Err(RegularFileError::ChangedMount);
     }
-    finish_stamp(&before, rustix::fs::fstat(fd).map_err(io::Error::from)?)
+    finish_stamp(
+        &before,
+        control.query(|| rustix::fs::fstat(fd).map_err(io::Error::from))?,
+    )
 }
 
 fn finish_stamp(before: &ChangeStamp, metadata: Stat) -> Result<ChangeStamp, RegularFileError> {

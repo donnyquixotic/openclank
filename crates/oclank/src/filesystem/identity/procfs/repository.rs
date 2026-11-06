@@ -4,6 +4,7 @@ use super::{File, Mode, OFlags, OwnedFd, Procfs, io};
 use crate::filesystem::identity::context::descendants::regular::{
     SelectedRegular, SelectionError, require_same,
 };
+use crate::filesystem::identity::native::control::VerificationControl;
 use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -27,11 +28,12 @@ impl Procfs {
         cancel: &CancellationToken,
         open: impl FnOnce() -> io::Result<OwnedFd>,
     ) -> Result<File, SelectionError> {
+        let control = VerificationControl::bounded(deadline, cancel);
         selected.recheck(deadline, cancel)?;
         self.recheck()?;
         let readable = open()?;
         require_same(selected.metadata(), &readable)?;
-        selected.require_stamp(&readable)?;
+        selected.require_stamp(&readable, control)?;
         selected.recheck(deadline, cancel)?;
         self.recheck()?;
         Ok(File::from(readable))
