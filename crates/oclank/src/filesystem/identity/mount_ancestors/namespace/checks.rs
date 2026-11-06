@@ -8,6 +8,7 @@ use crate::filesystem::identity::mount_ancestors::checks as mount_checks;
 use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::native::graph::{self, CheckedDirectories};
 
+/// Checks all original namespace selections around both complete local fact passes.
 pub(super) fn recheck_chain(
     owner: &NamespaceAncestors,
     control: VerificationControl<'_>,
