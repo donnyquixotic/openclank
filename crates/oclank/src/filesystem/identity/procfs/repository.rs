@@ -1,6 +1,6 @@
 //! Only a typed engine selection can request a readable reopen through original procfs objects.
 
-use super::{File, Mode, OFlags, Procfs, io};
+use super::{File, Mode, OFlags, OwnedFd, Procfs, io};
 use crate::filesystem::identity::context::descendants::regular::{
     SelectedRegular, SelectionError, require_same,
 };
@@ -15,19 +15,52 @@ impl Procfs {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<File, SelectionError> {
+        self.reopen_regular_using(selected, deadline, cancel, || {
+            self.open_regular_descriptor(selected)
+        })
+    }
+
+    fn reopen_regular_using(
+        &self,
+        selected: &SelectedRegular<'_, '_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        open: impl FnOnce() -> io::Result<OwnedFd>,
+    ) -> Result<File, SelectionError> {
         selected.recheck(deadline, cancel)?;
         self.recheck()?;
-        let readable = rustix::fs::openat(
-            &self.descriptors,
-            rustix::path::DecInt::from_fd(selected.metadata()).as_str(),
-            OFlags::RDONLY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io::Error::from)?;
+        let readable = open()?;
         require_same(selected.metadata(), &readable)?;
         selected.require_stamp(&readable)?;
         selected.recheck(deadline, cancel)?;
         self.recheck()?;
         Ok(File::from(readable))
+    }
+
+    fn open_regular_descriptor(&self, selected: &SelectedRegular<'_, '_>) -> io::Result<OwnedFd> {
+        Ok(rustix::fs::openat(
+            &self.descriptors,
+            rustix::path::DecInt::from_fd(selected.metadata()).as_str(),
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    }
+
+    #[cfg(test)]
+    /// Injects a native name change after prechecks and observes the actual opened descriptor.
+    pub(in crate::filesystem::identity) fn reopen_regular_raced(
+        &self,
+        selected: &SelectedRegular<'_, '_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        before_open: impl FnOnce(),
+        opened: impl FnOnce(&OwnedFd),
+    ) -> Result<File, SelectionError> {
+        self.reopen_regular_using(selected, deadline, cancel, || {
+            before_open();
+            let readable = self.open_regular_descriptor(selected)?;
+            opened(&readable);
+            Ok(readable)
+        })
     }
 }

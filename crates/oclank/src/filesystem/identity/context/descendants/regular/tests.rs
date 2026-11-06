@@ -277,7 +277,7 @@ fn metadata_first_regular_discards_candidates_after_original_object_or_context_c
 }
 
 #[test]
-fn metadata_first_regular_reopen_uses_original_fd_after_the_final_name_is_swapped() {
+fn metadata_first_regular_reopen_uses_original_fd_when_the_final_name_changes_during_open() {
     let fixture = Fixture::new("repo", "repo").unwrap();
     let Some(root) = root(&fixture).unwrap() else {
         return;
@@ -292,21 +292,27 @@ fn metadata_first_regular_reopen_uses_original_fd_after_the_final_name_is_swappe
             .unwrap(),
     )
     .unwrap();
-    let mut readable = Procfs::open()
-        .unwrap()
-        .reopen_regular(&file, deadline(), &cancel)
-        .unwrap();
-    fs::rename(worktree.join("file"), worktree.join("original")).unwrap();
-    rustix::fs::mkfifoat(
-        &directory.native().directory().0,
-        "file",
-        Mode::RUSR | Mode::WUSR,
-    )
-    .unwrap();
-    let mut bytes = Vec::new();
-    readable.read_to_end(&mut bytes).unwrap();
-    assert_eq!(bytes, b"original");
-    assert!(file.recheck(deadline(), &cancel).is_err());
+    let opened = Cell::new(false);
+    let result = Procfs::open().unwrap().reopen_regular_raced(
+        &file,
+        deadline(),
+        &cancel,
+        || {
+            fs::rename(worktree.join("file"), worktree.join("original")).unwrap();
+            fs::write(worktree.join("file"), b"original").unwrap();
+        },
+        |readable| {
+            require_same(&file.metadata, readable).unwrap();
+            let replacement = select(&directory, OsStr::new("file")).unwrap();
+            assert!(matches!(
+                require_same(readable, &replacement),
+                Err(SelectionError::Changed)
+            ));
+            opened.set(true);
+        },
+    );
+    assert!(opened.get());
+    assert!(matches!(result, Err(SelectionError::Changed)));
 }
 
 #[test]
