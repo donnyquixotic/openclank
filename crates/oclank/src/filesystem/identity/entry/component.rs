@@ -12,8 +12,8 @@ use rustix::fs::{FileType, Stat};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    EntryError, LookupStage, NativeDirectory, Procfs, SelectedEntry, checkpoint, copy_bytes,
-    entry_path, lookup_error, open_entry, require_name, same_metadata,
+    EntryError, LookupStage, NativeDirectory, Procfs, SelectedEntry, VerificationControl,
+    copy_bytes, entry_path, lookup_error, open_entry, require_name, same_metadata,
 };
 
 /// A directory name/object anchor or a fully stamped non-directory observation.
@@ -65,15 +65,30 @@ impl NativeDirectory {
         cancel: &CancellationToken,
         after_metadata: impl FnOnce() -> Result<(), EntryError>,
     ) -> Result<SelectedComponent<'kernel>, EntryError> {
-        checkpoint(deadline, cancel)?;
+        self.select_component_controlled(
+            name,
+            kernel,
+            VerificationControl::bounded(deadline, cancel),
+            after_metadata,
+        )
+    }
+
+    fn select_component_controlled<'kernel>(
+        self: &Arc<Self>,
+        name: &OsStr,
+        kernel: &'kernel Procfs,
+        control: VerificationControl<'_>,
+        after_metadata: impl FnOnce() -> Result<(), EntryError>,
+    ) -> Result<SelectedComponent<'kernel>, EntryError> {
+        control.checkpoint()?;
         require_name(name)?;
         let path = entry_path(self.canonical_path(), name)?;
         let name = copy_bytes(name.as_bytes())?;
-        self.recheck()?;
-        checkpoint(deadline, cancel)?;
-        let descriptor =
-            open_entry(self, &name).map_err(|error| lookup_error(error, LookupStage::Initial))?;
-        let metadata = rustix::fs::fstat(&descriptor).map_err(io::Error::from)?;
+        self.recheck_controlled(control)?;
+        let descriptor = control.query_owner(|| {
+            open_entry(self, &name).map_err(|error| lookup_error(error, LookupStage::Initial))
+        })?;
+        let metadata = control.query(|| rustix::fs::fstat(&descriptor).map_err(io::Error::from))?;
         let initial = InitialChild {
             name,
             path,
@@ -81,14 +96,14 @@ impl NativeDirectory {
             metadata,
         };
         after_metadata()?;
-        checkpoint(deadline, cancel)?;
+        control.checkpoint()?;
         if FileType::from_raw_mode(initial.metadata.st_mode) == FileType::Directory {
             initial
-                .bind_directory(self, kernel, deadline, cancel)
+                .bind_directory(self, kernel, control)
                 .map(SelectedComponent::Directory)
         } else {
             initial
-                .bind_leaf(self, kernel, deadline, cancel)
+                .bind_leaf(self, kernel, control)
                 .map(Box::new)
                 .map(SelectedComponent::Leaf)
         }
@@ -100,29 +115,23 @@ impl InitialChild {
         self,
         parent: &Arc<NativeDirectory>,
         kernel: &Procfs,
-        deadline: Instant,
-        cancel: &CancellationToken,
+        control: VerificationControl<'_>,
     ) -> Result<Arc<NativeDirectory>, EntryError> {
-        let directory = parent.open_child(&self.name)?;
-        let observed = rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?;
+        let directory = parent.open_child_controlled(&self.name, control)?;
+        let observed = control
+            .query(|| rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from))?;
         if self.metadata.st_dev != observed.st_dev
             || self.metadata.st_ino != observed.st_ino
             || FileType::from_raw_mode(observed.st_mode) != FileType::Directory
         {
             return Err(EntryError::Changed);
         }
-        require_kernel_name(&self.descriptor, &self.path, kernel, deadline, cancel)?;
-        require_kernel_name(
-            &directory.directory().0,
-            &self.path,
-            kernel,
-            deadline,
-            cancel,
-        )?;
-        parent.recheck()?;
-        directory.recheck()?;
-        require_kernel_name(&self.descriptor, &self.path, kernel, deadline, cancel)?;
-        checkpoint(deadline, cancel)?;
+        require_kernel_name(&self.descriptor, &self.path, kernel, control)?;
+        require_kernel_name(&directory.directory().0, &self.path, kernel, control)?;
+        parent.recheck_controlled(control)?;
+        directory.recheck_controlled(control)?;
+        require_kernel_name(&self.descriptor, &self.path, kernel, control)?;
+        control.checkpoint()?;
         Ok(directory)
     }
 
@@ -130,19 +139,22 @@ impl InitialChild {
         self,
         parent: &Arc<NativeDirectory>,
         kernel: &'kernel Procfs,
-        deadline: Instant,
-        cancel: &CancellationToken,
+        control: VerificationControl<'_>,
     ) -> Result<SelectedLeaf<'kernel>, EntryError> {
-        let entry = match parent.select_entry(&self.name, kernel, deadline, cancel) {
+        let entry = match parent.select_entry_controlled(&self.name, kernel, control) {
             Err(EntryError::ChildMissing) => return Err(EntryError::Changed),
             other => other?,
         };
         if !same_metadata(&self.metadata, &entry.metadata) {
             return Err(EntryError::Changed);
         }
-        require_kernel_name(&self.descriptor, &self.path, kernel, deadline, cancel)?;
-        entry.recheck(deadline, cancel)?;
-        checkpoint(deadline, cancel)?;
+        require_kernel_name(&self.descriptor, &self.path, kernel, control)?;
+        entry.recheck_controlled(
+            control,
+            || open_entry(&entry.parent, &entry.name),
+            || Ok(()),
+        )?;
+        control.checkpoint()?;
         Ok(SelectedLeaf(entry))
     }
 }
@@ -151,11 +163,10 @@ fn require_kernel_name(
     descriptor: &impl AsFd,
     expected: &Path,
     kernel: &Procfs,
-    deadline: Instant,
-    cancel: &CancellationToken,
+    control: VerificationControl<'_>,
 ) -> Result<(), EntryError> {
     if kernel
-        .descriptor_name(descriptor, deadline, cancel)?
+        .descriptor_name_controlled(descriptor, control)?
         .as_os_str()
         != expected.as_os_str()
     {

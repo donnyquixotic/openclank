@@ -362,15 +362,5 @@ fn copy_bytes(bytes: &[u8]) -> Result<OsString, EntryError> {
     Ok(OsString::from_vec(owned))
 }
 
-fn checkpoint(deadline: Instant, cancel: &CancellationToken) -> Result<(), EntryError> {
-    if cancel.is_cancelled() {
-        Err(EntryError::Cancelled)
-    } else if Instant::now() >= deadline {
-        Err(EntryError::TimedOut)
-    } else {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests;
