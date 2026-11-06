@@ -45,6 +45,18 @@ fn component_selection_directory_identity_survives_unrelated_content_changes() {
         ),
         Err(EntryError::Changed)
     );
+    let name = OsStr::new("directory");
+    let descriptor = open_entry(&parent, name).unwrap();
+    let initial = InitialChild {
+        name: name.to_owned(),
+        path: scratch.join("other"),
+        metadata: rustix::fs::fstat(&descriptor).unwrap(),
+        descriptor,
+    };
+    assert!(matches!(
+        initial.bind_directory(&parent, &kernel, deadline(), &cancel),
+        Err(EntryError::Changed)
+    ));
     for device in [false, true] {
         let name = OsStr::new("directory");
         let descriptor = open_entry(&parent, name).unwrap();
@@ -158,6 +170,20 @@ fn component_selection_loss_after_initial_capture_is_changed_not_initial_missing
     assert!(matches!(
         parent.select_component(OsStr::new("missing"), &kernel, deadline(), &cancel),
         Err(EntryError::ChildMissing)
+    ));
+    fs::create_dir(scratch.join("directory")).unwrap();
+    assert!(matches!(
+        parent.select_component_with(
+            OsStr::new("directory"),
+            &kernel,
+            deadline(),
+            &cancel,
+            || {
+                fs::remove_dir(scratch.join("directory")).unwrap();
+                Ok(())
+            }
+        ),
+        Err(EntryError::Io(io::ErrorKind::NotFound))
     ));
     fs::create_dir(scratch.join("parent")).unwrap();
     let vanished = NativeDirectory::open(&scratch.join("parent")).unwrap();
