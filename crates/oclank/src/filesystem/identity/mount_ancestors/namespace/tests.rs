@@ -9,11 +9,11 @@ use crate::filesystem::identity::name_profile::NameProfileError;
 use crate::filesystem::identity::procfs::ProcfsError;
 use crate::fixture::Scratch;
 
-fn deadline() -> Instant {
+pub(super) fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
-fn observed(
+pub(super) fn observed(
     root: &Arc<DirectoryIdentity>,
 ) -> Result<Option<NamespaceAncestors>, MountAncestorError> {
     match NamespaceAncestors::observe(Arc::clone(root), deadline(), &CancellationToken::new()) {
@@ -27,7 +27,7 @@ fn observed(
     }
 }
 
-fn cross_mount() -> Result<Option<Arc<DirectoryIdentity>>, IdentityError> {
+pub(super) fn cross_mount() -> Result<Option<Arc<DirectoryIdentity>>, IdentityError> {
     match DirectoryIdentity::open(Path::new("/boot")) {
         Err(IdentityError::Io(error))
             if error.kind() == std::io::ErrorKind::NotFound

@@ -238,6 +238,7 @@ fn require_same(first: &NativeDirectory, next: &NativeDirectory) -> Result<(), M
     require_same_controlled(first, next, VerificationControl::unbounded())
 }
 
+#[cfg(test)]
 fn require_same_controlled(
     first: &NativeDirectory,
     next: &NativeDirectory,

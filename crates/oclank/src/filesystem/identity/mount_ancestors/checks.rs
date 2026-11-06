@@ -19,16 +19,21 @@ pub(super) fn recheck_chain(
     owner: &MountAncestors,
     control: VerificationControl<'_>,
 ) -> Result<(), MountAncestorError> {
-    let roots = std::iter::once(owner.root.native.as_ref())
-        .chain(std::iter::once(owner.point.as_ref()))
-        .chain(owner.ancestors.iter().map(AsRef::as_ref));
-    graph::verify_roots_controlled(roots, control, |checked| {
+    graph::verify_roots_controlled(roots(owner), control, |checked| {
         facts(owner, &checked)?;
         facts(owner, &checked)
     })
 }
 
-fn facts(
+/// Borrows every explicitly retained mount-chain selection for an enclosing owner.
+pub(super) fn roots(owner: &MountAncestors) -> impl Iterator<Item = &NativeDirectory> {
+    std::iter::once(owner.root.native.as_ref())
+        .chain(std::iter::once(owner.point.as_ref()))
+        .chain(owner.ancestors.iter().map(AsRef::as_ref))
+}
+
+/// Repeats the original profiles, endpoints and physical relations inside an enclosing frame.
+pub(super) fn facts(
     owner: &MountAncestors,
     checked: &CheckedDirectories<'_, '_>,
 ) -> Result<(), MountAncestorError> {
@@ -78,7 +83,8 @@ fn same_object(
     Ok(())
 }
 
-fn require_parent(
+/// Reopens the original child's physical parent and compares its original name, object and mount.
+pub(super) fn require_parent(
     checked: &CheckedDirectories<'_, '_>,
     child: &NativeDirectory,
     parent: &NativeDirectory,
