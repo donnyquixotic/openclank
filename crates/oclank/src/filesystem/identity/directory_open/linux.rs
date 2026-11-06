@@ -6,6 +6,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
 use rustix::fs::{Mode, OFlags};
+use rustix::path::Arg;
 
 use crate::filesystem::Directory;
 
@@ -38,7 +39,10 @@ fn directory(fd: OwnedFd) -> Directory {
 }
 
 fn open(fd: &impl AsFd, path: &Path, flags: OFlags) -> io::Result<OwnedFd> {
-    #[cfg(test)]
-    super::counter::record();
-    rustix::fs::openat(fd, path, flags, Mode::empty()).map_err(io::Error::from)
+    path.into_with_c_str(|path| {
+        #[cfg(test)]
+        super::counter::record();
+        rustix::fs::openat(fd, path, flags, Mode::empty())
+    })
+    .map_err(io::Error::from)
 }

@@ -3,6 +3,7 @@ use crate::filesystem::identity::native::NativeDirectory;
 use crate::fixture::Scratch;
 use counter::{CounterError, OpenCountScope};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 
 #[test]
@@ -66,6 +67,7 @@ fn directory_open_boundaries_follow_ambient_aliases_refuse_child_links_and_count
     assert!(child(&directory, OsStr::new("alias")).is_err());
     assert!(child(&directory, OsStr::new("missing")).is_err());
     assert!(ambient(&scratch.join("file")).is_err());
+    assert!(ambient(Path::new(OsStr::from_bytes(b"invalid\0path"))).is_err());
     assert_eq!(scope.finish().unwrap(), 4);
 }
 
