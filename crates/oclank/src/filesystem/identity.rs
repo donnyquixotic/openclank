@@ -32,6 +32,8 @@ pub(crate) mod mount_table;
 )]
 pub(crate) mod name_profile;
 pub(crate) mod native;
+#[cfg(target_os = "linux")]
+mod object_metadata;
 pub(crate) mod outside;
 #[cfg(target_os = "linux")]
 pub(crate) mod procfs;
@@ -39,6 +41,8 @@ pub(crate) mod project_source;
 pub(crate) mod protection;
 #[cfg(target_os = "linux")]
 pub(crate) mod regular_file;
+#[cfg(target_os = "linux")]
+pub(crate) mod symlink;
 
 /// Why a directory cannot provide a current native identity proof.
 #[derive(Debug, thiserror::Error)]
