@@ -1,6 +1,7 @@
 //! Root context combines original native origins and physical ancestry without content authority.
 
 use std::ops::ControlFlow;
+#[cfg(test)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -123,29 +124,9 @@ fn data_ancestor(
     data: &NativeDirectory,
     control: VerificationControl<'_>,
 ) -> Result<ControlFlow<(), Arc<NativeDirectory>>, ContextError> {
-    control.checkpoint()?;
-    data.recheck_controlled(control)?;
-    let mut current = Arc::clone(worktree);
-    loop {
-        control.checkpoint()?;
-        current.recheck_controlled(control)?;
-        if same_directory_controlled(current.directory(), data.directory(), control)? {
-            data.recheck_controlled(control)?;
-            current.recheck_controlled(control)?;
-            control.checkpoint()?;
-            return Ok(ControlFlow::Break(()));
-        }
-        let Some(parent) = current.parent_controlled(control)? else {
-            if current.canonical_path() != Path::new("/") {
-                return Err(ContextError::Changed);
-            }
-            data.recheck_controlled(control)?;
-            current.recheck_controlled(control)?;
-            control.checkpoint()?;
-            return Ok(ControlFlow::Continue(current));
-        };
-        current = parent;
-    }
+    super::native::selection_walk::ParentSelectionWalk::start(Arc::clone(worktree), data, control)?
+        .complete()
+        .map_err(ContextError::from)
 }
 
 fn classify(

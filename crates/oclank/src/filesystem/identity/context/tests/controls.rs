@@ -25,9 +25,9 @@ fn root_data_ancestry_controls_cover_native_selection_comparison_and_both_final_
     let child = parent.open_child(OsStr::new("child")).unwrap();
     let namespace = NativeDirectory::open(Path::new("/")).unwrap();
     for (worktree, data, excluded, total, opens) in [
-        (&child, &child, true, 130, 32),
-        (&child, &parent, true, 180, 44),
-        (&namespace, &child, false, 114, 28),
+        (&child, &child, true, 66, 16),
+        (&child, &parent, true, 104, 25),
+        (&namespace, &child, false, 98, 24),
     ] {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
@@ -127,10 +127,22 @@ fn root_default_observation_retains_controlled_origin_and_data_first_cuts() {
         Some(32),
         Some(33),
         Some(64),
-        Some(97),
-        Some(234),
-        Some(235),
-        Some(266),
+        Some(65),
+        Some(66),
+        Some(67),
+        Some(88),
+        Some(89),
+        Some(90),
+        Some(91),
+        Some(114),
+        Some(115),
+        Some(118),
+        Some(119),
+        Some(122),
+        Some(123),
+        Some(146),
+        Some(147),
+        Some(178),
     ] {
         let Some(origins) = fixture.origins(Path::new(".")).unwrap() else {
             return;
@@ -153,7 +165,7 @@ fn root_default_observation_retains_controlled_origin_and_data_first_cuts() {
         match stop {
             None => {
                 assert!(matches!(result, Ok(RootContext::Excluded)));
-                assert_eq!(queries.get(), 266);
+                assert_eq!(queries.get(), 178);
             }
             Some(stop) => {
                 assert!(matches!(result, Err(ContextError::Cancelled)));
@@ -218,7 +230,7 @@ fn root_local_controls_keep_original_deadline_at_actual_final_queries() {
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 66 {
+        if queries.get() == 34 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -230,7 +242,7 @@ fn root_local_controls_keep_original_deadline_at_actual_final_queries() {
         ),
         Err(ContextError::TimedOut)
     ));
-    assert_eq!(queries.get(), 66);
+    assert_eq!(queries.get(), 34);
     let Some((_fixture, observation)) = observation().unwrap() else {
         return;
     };

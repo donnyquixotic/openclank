@@ -11,6 +11,8 @@ use super::{Directory, IdentityError, canonical_name, directory_open, supported}
 
 pub(in crate::filesystem::identity) mod control;
 pub(in crate::filesystem::identity) mod graph;
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity) mod selection_walk;
 
 use control::VerificationControl;
 
@@ -242,6 +244,17 @@ impl NativeDirectory {
         canonical: PathBuf,
         control: VerificationControl<'_>,
     ) -> Result<Arc<Self>, IdentityError> {
+        let captured = Self::capture_named(selection, directory, canonical, control)?;
+        captured.selection.recheck_anchor(control)?;
+        Ok(captured)
+    }
+
+    fn capture_named(
+        selection: Selection,
+        directory: Directory,
+        canonical: PathBuf,
+        control: VerificationControl<'_>,
+    ) -> Result<Arc<Self>, IdentityError> {
         control.checkpoint()?;
         if !canonical.is_absolute() {
             return Err(IdentityError::Unrepresentable);
@@ -252,7 +265,6 @@ impl NativeDirectory {
         {
             return Err(IdentityError::Changed);
         }
-        selection.recheck_anchor(control)?;
         Ok(Arc::new(Self {
             directory,
             canonical,
