@@ -71,6 +71,11 @@ impl<'source, 'kernel> MissingPath<'source, 'kernel> {
         Ok(selected)
     }
 
+    /// Borrows original selections for the separate installation metadata observation.
+    pub(super) const fn graph(&self) -> &Collector<'kernel> {
+        &self.graph
+    }
+
     /// Returns the supplied intended spelling, never a guessed canonical missing name.
     pub(crate) const fn source(&self) -> LiteralCommandSelector<'source> {
         self.source
