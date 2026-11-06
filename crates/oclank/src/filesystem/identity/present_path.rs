@@ -1,4 +1,4 @@
-//! Known-present native executable paths retain exact original aliases without installation authority.
+//! Native executable path observations retain exact original aliases without installation authority.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -17,6 +17,8 @@ use super::native_path::remainders::PathRemainders;
 use super::native_path::{NativeComponent, NativePathError};
 use super::procfs::Procfs;
 use super::symlink::{SymlinkMetadata, SymlinkMetadataError};
+
+pub(crate) mod missing;
 
 /// Fixed failures carry no supplied path or unscreened library error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -47,10 +49,8 @@ struct ObservedLink<'kernel> {
 /// Missing initial lookups are errors and never supply an inactive or absent selector.
 pub(crate) struct PresentPath<'source, 'kernel> {
     source: LiteralCommandSelector<'source>,
-    root: Arc<NativeDirectory>,
+    graph: Collector<'kernel>,
     endpoint: KernelTarget<'kernel>,
-    directories: Vec<Arc<NativeDirectory>>,
-    links: Vec<ObservedLink<'kernel>>,
     final_entry: SelectedEntry<'kernel>,
 }
 
@@ -80,20 +80,12 @@ impl<'source, 'kernel> PresentPath<'source, 'kernel> {
         after_collection: impl FnOnce(),
     ) -> Result<Self, PresentPathError> {
         let endpoint = KernelTarget::open(Path::new(source.as_str()), kernel, deadline, cancel)?;
-        let root = NativeDirectory::open(Path::new("/")).map_err(EntryError::from)?;
-        let mut collector = Collector {
-            current: Arc::clone(&root),
-            root,
-            directories: Vec::new(),
-            links: Vec::new(),
-        };
+        let mut collector = Collector::new()?;
         let final_entry = collector.walk(source, kernel, &endpoint, deadline, cancel)?;
         let selected = Self {
             source,
-            root: collector.root,
+            graph: collector,
             endpoint,
-            directories: collector.directories,
-            links: collector.links,
             final_entry,
         };
         after_collection();
@@ -118,6 +110,32 @@ impl<'source, 'kernel> PresentPath<'source, 'kernel> {
         cancel: &CancellationToken,
     ) -> Result<(), PresentPathError> {
         self.endpoint.recheck(deadline, cancel)?;
+        self.graph.recheck(deadline, cancel)?;
+        self.final_entry.recheck(deadline, cancel)?;
+        self.endpoint
+            .check_endpoint(self.final_entry.descriptor(), deadline, cancel)?;
+        self.endpoint.recheck(deadline, cancel)?;
+        checkpoint(deadline, cancel)
+    }
+}
+
+impl<'kernel> Collector<'kernel> {
+    fn new() -> Result<Self, PresentPathError> {
+        let root = NativeDirectory::open(Path::new("/")).map_err(EntryError::from)?;
+        Ok(Self {
+            current: Arc::clone(&root),
+            root,
+            directories: Vec::new(),
+            links: Vec::new(),
+        })
+    }
+
+    fn recheck(
+        &self,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(), PresentPathError> {
+        checkpoint(deadline, cancel)?;
         self.root.recheck().map_err(EntryError::from)?;
         for directory in &self.directories {
             checkpoint(deadline, cancel)?;
@@ -129,15 +147,52 @@ impl<'source, 'kernel> PresentPath<'source, 'kernel> {
                 .recheck(link.entry.descriptor(), deadline, cancel)?;
             link.entry.recheck(deadline, cancel)?;
         }
-        self.final_entry.recheck(deadline, cancel)?;
-        self.endpoint
-            .check_endpoint(self.final_entry.descriptor(), deadline, cancel)?;
-        self.endpoint.recheck(deadline, cancel)?;
         checkpoint(deadline, cancel)
     }
-}
 
-impl<'kernel> Collector<'kernel> {
+    fn select_step(
+        &mut self,
+        component: NativeComponent<'_>,
+        kernel: &'kernel Procfs,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Option<SelectedComponent<'kernel>>, PresentPathError> {
+        checkpoint(deadline, cancel)?;
+        match component {
+            NativeComponent::Root => {
+                self.root.recheck().map_err(EntryError::from)?;
+                self.current = Arc::clone(&self.root);
+            }
+            NativeComponent::Current => self.current.recheck().map_err(EntryError::from)?,
+            NativeComponent::Parent => {
+                self.current = self
+                    .current
+                    .parent()
+                    .map_err(EntryError::from)?
+                    .unwrap_or_else(|| Arc::clone(&self.root));
+            }
+            NativeComponent::Name(name) => {
+                return Ok(Some(
+                    self.current
+                        .select_component(name, kernel, deadline, cancel)?,
+                ));
+            }
+        }
+        Ok(None)
+    }
+
+    fn continue_directory(
+        &mut self,
+        directory: Arc<NativeDirectory>,
+    ) -> Result<(), PresentPathError> {
+        self.directories
+            .try_reserve(1)
+            .map_err(|_| PresentPathError::Storage)?;
+        self.current = Arc::clone(&directory);
+        self.directories.push(directory);
+        Ok(())
+    }
+
     fn walk(
         &mut self,
         source: LiteralCommandSelector<'_>,
@@ -150,38 +205,15 @@ impl<'kernel> Collector<'kernel> {
         loop {
             checkpoint(deadline, cancel)?;
             let step = pending.next_step().ok_or(PresentPathError::WrongKind)?;
-            let entry = match step.component {
-                NativeComponent::Root => {
-                    self.root.recheck().map_err(EntryError::from)?;
-                    self.current = Arc::clone(&self.root);
-                    continue;
-                }
-                NativeComponent::Current => {
-                    self.current.recheck().map_err(EntryError::from)?;
-                    continue;
-                }
-                NativeComponent::Parent => {
-                    self.current = self
-                        .current
-                        .parent()
-                        .map_err(EntryError::from)?
-                        .unwrap_or_else(|| Arc::clone(&self.root));
-                    continue;
-                }
-                NativeComponent::Name(name) => self
-                    .current
-                    .select_component(name, kernel, deadline, cancel)?,
+            let Some(entry) = self.select_step(step.component, kernel, deadline, cancel)? else {
+                continue;
             };
             match entry {
                 SelectedComponent::Directory(directory) => {
                     if !pending.has_more() {
                         return Err(PresentPathError::WrongKind);
                     }
-                    self.directories
-                        .try_reserve(1)
-                        .map_err(|_| PresentPathError::Storage)?;
-                    self.current = Arc::clone(&directory);
-                    self.directories.push(directory);
+                    self.continue_directory(directory)?;
                 }
                 SelectedComponent::Leaf(leaf) => {
                     let entry = leaf.into_entry();

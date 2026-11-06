@@ -52,9 +52,9 @@ fn present_path_retains_direct_relative_nested_and_absolute_alias_graphs() {
         let selected = PresentPath::open(literal(&path), &kernel, deadline(), &cancel).unwrap();
         assert_eq!(selected.source().as_str(), path.to_str().unwrap());
         assert_eq!(selected.canonical_path(), scratch.join("program"));
-        assert_eq!(selected.links.len(), aliases);
+        assert_eq!(selected.graph.links.len(), aliases);
         assert_eq!(selected.final_entry.entry_path(), selected.canonical_path());
-        assert!(!selected.directories.is_empty());
+        assert!(!selected.graph.directories.is_empty());
         selected.recheck(deadline(), &cancel).unwrap();
         let mut byte = [0];
         assert!(rustix::io::read(selected.final_entry.descriptor(), &mut byte).is_err());
@@ -82,7 +82,10 @@ fn present_path_alias_targets_preserve_suffix_terminal_directory_and_native_byte
         let path = scratch.join(name);
         let selected = PresentPath::open(literal(&path), &kernel, deadline(), &cancel).unwrap();
         assert_eq!(selected.canonical_path(), scratch.join(raw_name));
-        assert_eq!(selected.links.last().unwrap().metadata.target(), raw_name);
+        assert_eq!(
+            selected.graph.links.last().unwrap().metadata.target(),
+            raw_name
+        );
         selected.recheck(deadline(), &cancel).unwrap();
     }
     symlink("raw/", scratch.join("file-slash")).unwrap();
