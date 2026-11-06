@@ -13,7 +13,7 @@ use super::mount_table::MountEntry;
 use super::name_profile::{MountIdentity, NameProfileError, directory_mount};
 use super::native::NativeDirectory;
 use super::procfs::{Procfs, ProcfsError};
-use super::{DirectoryIdentity, IdentityError, same_directory};
+use super::{DirectoryIdentity, IdentityError, VerificationError, same_directory};
 
 pub(crate) mod namespace;
 
@@ -29,11 +29,35 @@ pub(crate) enum MountAncestorError {
     #[error("mount ancestor storage is unavailable")]
     Storage(#[from] TryReserveError),
     #[error(transparent)]
-    Identity(#[from] IdentityError),
+    Identity(IdentityError),
     #[error(transparent)]
-    Name(#[from] NameProfileError),
+    Name(NameProfileError),
     #[error(transparent)]
     Kernel(#[from] ProcfsError),
+}
+
+impl From<IdentityError> for MountAncestorError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::Verification(VerificationError::Cancelled) => Self::Cancelled,
+            IdentityError::Verification(VerificationError::TimedOut) => Self::TimedOut,
+            other => Self::Identity(other),
+        }
+    }
+}
+
+impl From<NameProfileError> for MountAncestorError {
+    fn from(error: NameProfileError) -> Self {
+        match error {
+            NameProfileError::Identity(IdentityError::Verification(
+                VerificationError::Cancelled,
+            )) => Self::Cancelled,
+            NameProfileError::Identity(IdentityError::Verification(
+                VerificationError::TimedOut,
+            )) => Self::TimedOut,
+            other => Self::Name(other),
+        }
+    }
 }
 
 /// Retained metadata observations; contextual exclusions and tool admission remain separate.

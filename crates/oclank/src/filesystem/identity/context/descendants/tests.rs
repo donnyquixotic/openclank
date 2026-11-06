@@ -323,3 +323,5 @@ fn descendant_metadata_checks_honor_cancellation_and_the_existing_deadline() {
     ));
     assert_eq!(seen.get(), 1);
 }
+
+mod controls;
