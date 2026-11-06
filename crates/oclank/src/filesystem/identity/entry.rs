@@ -120,15 +120,24 @@ impl NativeDirectory {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<SelectedEntry<'kernel>, EntryError> {
-        checkpoint(deadline, cancel)?;
+        self.select_entry_controlled(name, kernel, VerificationControl::bounded(deadline, cancel))
+    }
+
+    fn select_entry_controlled<'kernel>(
+        self: &Arc<Self>,
+        name: &OsStr,
+        kernel: &'kernel Procfs,
+        control: VerificationControl<'_>,
+    ) -> Result<SelectedEntry<'kernel>, EntryError> {
+        control.checkpoint()?;
         require_name(name)?;
         let path = entry_path(self.canonical_path(), name)?;
         let name = copy_bytes(name.as_bytes())?;
-        self.recheck()?;
-        checkpoint(deadline, cancel)?;
-        let descriptor =
-            open_entry(self, &name).map_err(|error| lookup_error(error, LookupStage::Initial))?;
-        let metadata = rustix::fs::fstat(&descriptor).map_err(io::Error::from)?;
+        self.recheck_controlled(control)?;
+        let descriptor = control.query_owner(|| {
+            open_entry(self, &name).map_err(|error| lookup_error(error, LookupStage::Initial))
+        })?;
+        let metadata = control.query(|| rustix::fs::fstat(&descriptor).map_err(io::Error::from))?;
         let selected = SelectedEntry {
             parent: Arc::clone(self),
             kernel,
@@ -137,7 +146,11 @@ impl NativeDirectory {
             descriptor,
             metadata,
         };
-        selected.recheck(deadline, cancel)?;
+        selected.recheck_controlled(
+            control,
+            || open_entry(&selected.parent, &selected.name),
+            || Ok(()),
+        )?;
         Ok(selected)
     }
 }
