@@ -179,27 +179,45 @@ impl SelectedEntry<'_> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Arc<NativeDirectory>, EntryError> {
-        self.open_directory_with(deadline, cancel, || {
-            Ok(self.parent.open_child(&self.name)?)
+        self.open_directory_controlled(VerificationControl::bounded(deadline, cancel))
+    }
+
+    fn open_directory_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<Arc<NativeDirectory>, EntryError> {
+        self.open_directory_with_selection(control, || {
+            Ok(self.parent.open_child_controlled(&self.name, control)?)
         })
     }
 
+    #[cfg(test)]
     fn open_directory_with(
         &self,
         deadline: Instant,
         cancel: &CancellationToken,
         select: impl FnOnce() -> Result<Arc<NativeDirectory>, EntryError>,
     ) -> Result<Arc<NativeDirectory>, EntryError> {
-        checkpoint(deadline, cancel)?;
+        self.open_directory_with_selection(VerificationControl::bounded(deadline, cancel), select)
+    }
+
+    fn open_directory_with_selection(
+        &self,
+        control: VerificationControl<'_>,
+        select: impl FnOnce() -> Result<Arc<NativeDirectory>, EntryError>,
+    ) -> Result<Arc<NativeDirectory>, EntryError> {
+        control.checkpoint()?;
         if self.kind() != FileType::Directory {
             return Err(EntryError::WrongKind);
         }
-        self.recheck(deadline, cancel)?;
+        let recheck =
+            || self.recheck_controlled(control, || open_entry(&self.parent, &self.name), || Ok(()));
+        recheck()?;
         let directory = select()?;
-        self.check_descriptor(&directory.directory().0, deadline, cancel)?;
-        self.recheck(deadline, cancel)?;
-        directory.recheck()?;
-        checkpoint(deadline, cancel)?;
+        self.check_descriptor_controlled(&directory.directory().0, control)?;
+        recheck()?;
+        directory.recheck_controlled(control)?;
+        control.checkpoint()?;
         Ok(directory)
     }
 
@@ -259,6 +277,7 @@ impl SelectedEntry<'_> {
         Ok(control.checkpoint()?)
     }
 
+    #[cfg(test)]
     fn check_descriptor(
         &self,
         descriptor: &impl AsFd,
