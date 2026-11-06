@@ -1,15 +1,48 @@
 use super::*;
+use crate::filesystem::identity::system_directory::SystemDirectoryError;
 use std::ffi::OsStr;
+use std::io::Write as _;
+use std::os::unix::fs::MetadataExt as _;
 use std::time::Duration;
 
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(30)
 }
 
+fn refuses_known_writable_fixture(kernel: &Procfs, cancel: &CancellationToken) -> bool {
+    let writable = ["/", "/usr", "/usr/local", "/usr/local/bin", "/usr/bin"]
+        .into_iter()
+        .find(|path| match std::fs::metadata(path) {
+            Ok(metadata) => {
+                metadata.is_dir() && metadata.uid() == 0 && metadata.mode() & 0o022 != 0
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => panic!("system fixture metadata failed: {error}"),
+        });
+    let Some(path) = writable else {
+        return false;
+    };
+    assert!(
+        std::env::var_os("OPENCLANK_TEST_REQUIRE_INSTALLATION_PROFILE").is_none(),
+        "required complete native installation fixture has a non-owner-writable ancestor: {path}"
+    );
+    assert!(matches!(
+        InstallationCatalog::collect(kernel, &[], deadline(), cancel),
+        Err(CatalogError::Native(SystemPathError::Directory(
+            SystemDirectoryError::InsecureAccess
+        )))
+    ));
+    writeln!(io::stderr().lock(), "native installation fixture: verified InsecureAccess refusal at {path}; complete positive requires a protected installation").unwrap();
+    true
+}
+
 #[test]
-fn installation_catalog_collects_every_actual_present_and_absent_slot_and_rechecks_originals() {
+fn installation_catalog_checks_complete_supported_fixture_or_exact_writable_ancestor_refusal() {
     let kernel = Procfs::open().unwrap();
     let cancel = CancellationToken::new();
+    if refuses_known_writable_fixture(&kernel, &cancel) {
+        return;
+    }
     let mut catalog = InstallationCatalog::collect(&kernel, &[], deadline(), &cancel).unwrap();
     assert_eq!(catalog.slots().len(), 69);
     for (record, planned) in catalog.slots().iter().zip(installation_plan::slots()) {
@@ -98,6 +131,9 @@ fn installation_catalog_rejects_configured_roots_and_stopped_operations_before_q
 fn installation_catalog_late_native_failure_and_closing_cancellation_return_no_partial_catalog() {
     let kernel = Procfs::open().unwrap();
     let cancel = CancellationToken::new();
+    if refuses_known_writable_fixture(&kernel, &cancel) {
+        return;
+    }
     let mut seen = 0;
     let result = InstallationCatalog::collect_with(
         &[],
