@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod arguments;
 pub use arguments::{CommandArgument, CommandArgumentError, CommandArgumentProblem};
+mod layout;
+pub use layout::CommandArgumentLayout;
 
 #[expect(
     missing_docs,
