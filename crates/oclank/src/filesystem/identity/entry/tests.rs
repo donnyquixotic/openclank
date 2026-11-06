@@ -6,6 +6,7 @@ use std::time::Duration;
 
 mod controls;
 mod lookup;
+mod selection_controls;
 
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
