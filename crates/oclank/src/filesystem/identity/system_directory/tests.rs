@@ -190,3 +190,47 @@ fn system_directory_propagates_actual_controls_inside_both_native_identity_guard
         assert_eq!(reads.get(), if cancel_at <= 16 { 0 } else { 2 });
     }
 }
+
+#[test]
+fn system_directory_default_controls_preempt_identity_profile_and_metadata_queries() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+    use std::cell::Cell;
+
+    let directory = root();
+    for cancelled in [false, true] {
+        let cancel = CancellationToken::new();
+        let deadline = if cancelled {
+            cancel.cancel();
+            deadline()
+        } else {
+            Instant::now()
+        };
+        let reads = Cell::new(0);
+        let mounts = Cell::new(0);
+        let scope = OpenCountScope::start().unwrap();
+        let result = observe_facts_with_metadata(
+            &directory,
+            deadline,
+            &cancel,
+            |directory| {
+                mounts.set(mounts.get() + 1);
+                directory_mount(directory)
+            },
+            || {
+                reads.set(reads.get() + 1);
+                Ok(rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?)
+            },
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            if cancelled {
+                SystemDirectoryError::Cancelled
+            } else {
+                SystemDirectoryError::TimedOut
+            }
+        );
+        assert_eq!(scope.finish().unwrap(), 0);
+        assert_eq!(reads.get(), 0);
+        assert_eq!(mounts.get(), 0);
+    }
+}
