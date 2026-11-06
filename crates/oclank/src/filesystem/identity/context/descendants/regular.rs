@@ -16,6 +16,8 @@ use crate::filesystem::identity::regular_file::{
     ChangeStamp, RegularFileError, regular_file_stamp,
 };
 
+pub(crate) mod content;
+
 /// Why an original regular-file selection cannot release candidate data.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SelectionError {
@@ -99,7 +101,7 @@ impl SelectedRegular<'_, '_> {
         kernel: &Procfs,
         deadline: Instant,
         cancel: &CancellationToken,
-        read: impl FnOnce(&mut File) -> io::Result<T>,
+        read: impl FnOnce(&mut File) -> Result<T, SelectionError>,
     ) -> Result<T, SelectionError> {
         let mut readable = kernel.reopen_regular(self, deadline, cancel)?;
         checkpoint(deadline, cancel)?;
