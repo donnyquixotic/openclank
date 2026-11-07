@@ -6,6 +6,9 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use super::*;
 use crate::fixture::Scratch;
 
+#[cfg(target_os = "linux")]
+mod frame;
+
 fn root(fixture: &Scratch) -> Result<Arc<DirectoryIdentity>, ProjectSourceError> {
     fs::create_dir(fixture.join("worktree"))?;
     symlink("worktree", fixture.join("alias"))?;

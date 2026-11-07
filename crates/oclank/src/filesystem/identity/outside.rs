@@ -257,4 +257,4 @@ pub(crate) mod source_snapshot;
 mod tests;
 
 #[cfg(target_os = "linux")]
-mod byte_comparison;
+pub(in crate::filesystem::identity) mod byte_comparison;
