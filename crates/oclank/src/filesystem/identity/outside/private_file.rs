@@ -3,6 +3,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
+#[cfg(not(target_os = "linux"))]
 use std::path::Path;
 use std::sync::Arc;
 
@@ -164,10 +165,21 @@ fn checked_open(
 }
 
 fn open_regular(directory: &Directory, name: &OsStr) -> Result<File, PrivateFileError> {
-    if !directory.0.symlink_metadata(name)?.is_file() {
-        return Err(PrivateFileError::WrongKindOrSymlink);
+    #[cfg(target_os = "linux")]
+    {
+        native::open_regular_controlled(
+            directory,
+            name,
+            crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+        )
     }
-    Ok(directory.open_regular(Path::new(name))?)
+    #[cfg(not(target_os = "linux"))]
+    {
+        if !directory.0.symlink_metadata(name)?.is_file() {
+            return Err(PrivateFileError::WrongKindOrSymlink);
+        }
+        Ok(directory.open_regular(Path::new(name))?)
+    }
 }
 
 fn create_private(directory: &Directory, name: &OsStr) -> Result<File, PrivateFileError> {
@@ -191,3 +203,6 @@ pub(crate) mod pending;
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
 mod unsupported;
+
+#[cfg(target_os = "linux")]
+mod native;
