@@ -10,7 +10,7 @@ fn component_controls_cover_every_native_query_in_both_original_handoff_branches
     let parent = NativeDirectory::open(scratch.as_ref()).unwrap();
     let kernel = Procfs::open().unwrap();
     for (name, total, opens, directory) in
-        [("directory", 254_u64, 40, true), ("file", 493, 66, false)]
+        [("directory", 254_u64, 40, true), ("file", 149, 20, false)]
     {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
@@ -66,7 +66,7 @@ fn component_controls_withhold_both_handoffs_after_expiry_at_the_actual_final_qu
     fs::write(scratch.join("file"), b"unread fixture").unwrap();
     let parent = NativeDirectory::open(scratch.as_ref()).unwrap();
     let kernel = Procfs::open().unwrap();
-    for (name, final_query) in [("directory", 254_u64), ("file", 493)] {
+    for (name, final_query) in [("directory", 254_u64), ("file", 149)] {
         let cancel = CancellationToken::new();
         let deadline = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0_u64);
@@ -90,7 +90,7 @@ fn component_controls_preserve_actual_lookup_stage_failures_before_cancellation(
     for (name, fails_at, expected) in [
         ("missing", 17_u64, EntryError::ChildMissing),
         ("directory", 19, EntryError::Io(io::ErrorKind::NotFound)),
-        ("file", 35, EntryError::Changed),
+        ("file", 56, EntryError::Changed),
     ] {
         let scratch = Scratch::created("component-controls-errors");
         fs::create_dir(scratch.join("directory")).unwrap();
@@ -101,6 +101,9 @@ fn component_controls_preserve_actual_lookup_stage_failures_before_cancellation(
         let queries = Cell::new(0_u64);
         let hook = || {
             queries.set(queries.get() + 1);
+            if name == "file" && queries.get() + 1 == fails_at {
+                fs::remove_file(scratch.join(name)).unwrap();
+            }
             if queries.get() == fails_at {
                 cancel.cancel();
             }
@@ -110,7 +113,7 @@ fn component_controls_preserve_actual_lookup_stage_failures_before_cancellation(
             assert_eq!(queries.get(), 18);
             match name {
                 "directory" => fs::remove_dir(scratch.join(name)).unwrap(),
-                "file" => fs::remove_file(scratch.join(name)).unwrap(),
+                "file" => {}
                 _ => panic!("failed initial lookup reached callback"),
             }
             Ok(())
