@@ -21,6 +21,7 @@ use super::symlink::{SymlinkMetadata, SymlinkMetadataError};
 
 mod frame;
 pub(crate) mod missing;
+mod selections;
 pub(crate) mod system;
 
 /// Fixed failures carry no supplied path or unscreened library error.
@@ -90,8 +91,46 @@ impl<'source, 'kernel> PresentPath<'source, 'kernel> {
         cancel: &CancellationToken,
         after_collection: impl FnOnce(),
     ) -> Result<Self, PresentPathError> {
+        Self::open_with_collector(
+            source,
+            kernel,
+            deadline,
+            cancel,
+            |control| Collector::new(kernel, control),
+            after_collection,
+        )
+    }
+
+    /// Retains the catalog attempt's original root without sharing endpoint observations.
+    fn open_in_catalog(
+        source: LiteralCommandSelector<'source>,
+        selections: &mut selections::CatalogSelections<'kernel>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Self, PresentPathError> {
+        let kernel = selections.kernel();
+        Self::open_with_collector(
+            source,
+            kernel,
+            deadline,
+            cancel,
+            |control| selections.collector(control),
+            || {},
+        )
+    }
+
+    fn open_with_collector<'operation>(
+        source: LiteralCommandSelector<'source>,
+        kernel: &'kernel Procfs,
+        deadline: Instant,
+        cancel: &'operation CancellationToken,
+        make: impl FnOnce(
+            VerificationControl<'operation>,
+        ) -> Result<Collector<'kernel>, PresentPathError>,
+        after_collection: impl FnOnce(),
+    ) -> Result<Self, PresentPathError> {
         let endpoint = KernelTarget::open(Path::new(source.as_str()), kernel, deadline, cancel)?;
-        let mut collector = Collector::new(kernel, VerificationControl::bounded(deadline, cancel))?;
+        let mut collector = make(VerificationControl::bounded(deadline, cancel))?;
         let final_entry = collector.walk(source, &endpoint, deadline, cancel)?;
         let selected = Self {
             source,

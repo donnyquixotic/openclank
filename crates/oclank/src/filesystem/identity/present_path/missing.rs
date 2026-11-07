@@ -58,13 +58,46 @@ impl<'source, 'kernel> MissingPath<'source, 'kernel> {
         cancel: &CancellationToken,
         after_collection: impl FnOnce(),
     ) -> Result<Self, MissingPathError> {
-        require_source_missing(source, kernel, deadline, cancel)?;
-        let mut graph = Collector::new(
+        Self::open_with_collector(
+            source,
             kernel,
-            crate::filesystem::identity::native::control::VerificationControl::bounded(
-                deadline, cancel,
-            ),
-        )?;
+            deadline,
+            cancel,
+            |control| Collector::new(kernel, control),
+            after_collection,
+        )
+    }
+
+    /// Uses the original catalog root while retaining this literal's precise absence observation.
+    pub(super) fn open_in_catalog(
+        source: LiteralCommandSelector<'source>,
+        selections: &mut super::selections::CatalogSelections<'kernel>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Self, MissingPathError> {
+        let kernel = selections.kernel();
+        Self::open_with_collector(
+            source,
+            kernel,
+            deadline,
+            cancel,
+            |control| selections.collector(control),
+            || {},
+        )
+    }
+
+    fn open_with_collector<'operation>(
+        source: LiteralCommandSelector<'source>,
+        kernel: &'kernel Procfs,
+        deadline: Instant,
+        cancel: &'operation CancellationToken,
+        make: impl FnOnce(
+            super::VerificationControl<'operation>,
+        ) -> Result<Collector<'kernel>, PresentPathError>,
+        after_collection: impl FnOnce(),
+    ) -> Result<Self, MissingPathError> {
+        require_source_missing(source, kernel, deadline, cancel)?;
+        let mut graph = make(super::VerificationControl::bounded(deadline, cancel))?;
         let (missing, suffix) = graph.walk_missing(source, deadline, cancel)?;
         let selected = Self {
             source,
