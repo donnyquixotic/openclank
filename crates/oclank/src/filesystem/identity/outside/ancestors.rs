@@ -1,6 +1,13 @@
 //! Directory durability walks retained native parents through the filesystem root.
 
-use super::{IdentityError, NativeDirectory, OutsideDirectory, OutsideError};
+#[cfg(any(not(target_os = "linux"), test))]
+use super::{IdentityError, NativeDirectory};
+use super::{OutsideDirectory, OutsideError};
+#[cfg(target_os = "linux")]
+use crate::filesystem::identity::native::control::VerificationControl;
+#[cfg(target_os = "linux")]
+use crate::filesystem::identity::native::selection_walk::ancestors::OutsideAncestorPlan;
+#[cfg(not(target_os = "linux"))]
 use std::sync::Arc;
 
 impl OutsideDirectory {
@@ -8,10 +15,31 @@ impl OutsideDirectory {
     ///
     /// The caller must also synchronize the checked authority file before publication.
     pub(crate) fn sync_ancestors(&self) -> Result<(), OutsideError> {
+        #[cfg(target_os = "linux")]
+        {
+            OutsideAncestorPlan::collect(self, VerificationControl::unbounded())?
+                .sync_all(VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
         self.sync_ancestors_with(NativeDirectory::sync_all)
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn sync_ancestors_with(
+        &self,
+        synchronize: impl FnMut(&NativeDirectory) -> Result<(), IdentityError>,
+    ) -> Result<(), OutsideError> {
+        #[cfg(target_os = "linux")]
+        {
+            OutsideAncestorPlan::collect(self, VerificationControl::unbounded())?
+                .sync_with(VerificationControl::unbounded(), synchronize)
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.sync_ancestors_cold(synchronize)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn sync_ancestors_cold(
         &self,
         mut synchronize: impl FnMut(&NativeDirectory) -> Result<(), IdentityError>,
     ) -> Result<(), OutsideError> {
