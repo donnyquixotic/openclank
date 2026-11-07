@@ -291,3 +291,182 @@ fn private_frame_keeps_deadlines_and_native_failure_before_later_cancellation() 
     );
     assert!(cancel.is_cancelled());
 }
+
+#[test]
+fn private_file_profile_uses_one_complete_original_chain_per_fresh_call() {
+    for depth in [1, 4, 12] {
+        let scratch = Scratch::created("private-file-profile-count");
+        let base = outside_base(&scratch).unwrap();
+        let Some(mut parent) = user_namespace(&base).unwrap() else {
+            return;
+        };
+        for _ in 1..depth {
+            parent = parent.create_private_child(OsStr::new("d")).unwrap();
+        }
+        let file = private_file(&parent.outside.canonical_path().join("file")).unwrap();
+        let (nodes, profiles) = inventory(&parent);
+        for _ in 0..2 {
+            let queries = Cell::new(0);
+            let scope = OpenCountScope::start().unwrap();
+            parent
+                .check_file_controlled(
+                    &file,
+                    VerificationControl::with_query_hook(
+                        deadline(),
+                        &CancellationToken::new(),
+                        &|| {
+                            queries.set(queries.get() + 1);
+                        },
+                    ),
+                )
+                .unwrap();
+            assert_eq!(queries.get(), 16 * nodes + 4 * profiles + 2);
+            assert_eq!(scope.finish().unwrap(), 4 * u64::try_from(nodes).unwrap());
+        }
+        let scope = OpenCountScope::start().unwrap();
+        parent.check_file(&file).unwrap();
+        assert_eq!(scope.finish().unwrap(), 4 * u64::try_from(nodes).unwrap());
+    }
+}
+
+#[test]
+fn private_file_profile_controls_every_native_query_and_closes_originals() {
+    let scratch = Scratch::created("private-file-profile-control");
+    let base = outside_base(&scratch).unwrap();
+    let Some(parent) = user_namespace(&base).unwrap() else {
+        return;
+    };
+    let path = parent.outside.canonical_path().join("file");
+    let file = private_file(&path).unwrap();
+    let (nodes, profiles) = inventory(&parent);
+    let total = 16 * nodes + 4 * profiles + 2;
+    for stop in 1..=total {
+        let cancel = CancellationToken::new();
+        let queries = Cell::new(0);
+        let hook = || {
+            queries.set(queries.get() + 1);
+            if queries.get() == stop {
+                cancel.cancel();
+            }
+        };
+        assert!(matches!(
+            parent.check_file_controlled(
+                &file,
+                VerificationControl::with_query_hook(deadline(), &cancel, &hook)
+            ),
+            Err(
+                PrivateError::Outside(OutsideError::Identity(IdentityError::Verification(
+                    VerificationError::Cancelled
+                ))) | PrivateError::Protection(ProtectionError::Identity(
+                    IdentityError::Verification(VerificationError::Cancelled)
+                ))
+            )
+        ));
+        assert_eq!(queries.get(), stop);
+    }
+    for changed in [
+        "mode",
+        "links",
+        "parent",
+        "data-alias",
+        "repository-alias",
+        "worktree-alias",
+    ] {
+        let scratch = Scratch::created("private-file-profile-closing");
+        let base = outside_base(&scratch).unwrap();
+        let Some(parent) = user_namespace(&base).unwrap() else {
+            return;
+        };
+        let path = parent.outside.canonical_path().join("file");
+        let file = private_file(&path).unwrap();
+        let queries = Cell::new(0);
+        let cut = 8 * nodes + 2 * profiles;
+        let hook = || {
+            queries.set(queries.get() + 1);
+            if queries.get() == cut + 1 {
+                match changed {
+                    "mode" => file
+                        .set_permissions(fs::Permissions::from_mode(0o644))
+                        .unwrap(),
+                    "links" => fs::hard_link(&path, scratch.join("link")).unwrap(),
+                    "parent" => fs::set_permissions(
+                        parent.outside.canonical_path(),
+                        fs::Permissions::from_mode(0o755),
+                    )
+                    .unwrap(),
+                    alias => {
+                        fs::remove_file(scratch.join(alias)).unwrap();
+                        fs::create_dir(scratch.join(alias)).unwrap();
+                    }
+                }
+            }
+        };
+        assert!(
+            parent
+                .check_file_controlled(
+                    &file,
+                    VerificationControl::with_query_hook(
+                        deadline(),
+                        &CancellationToken::new(),
+                        &hook
+                    )
+                )
+                .is_err(),
+            "{changed}"
+        );
+    }
+}
+
+#[test]
+fn private_file_profile_keeps_deadlines_at_both_file_queries_and_final_closing() {
+    let scratch = Scratch::created("private-file-profile-deadline");
+    let base = outside_base(&scratch).unwrap();
+    let Some(parent) = user_namespace(&base).unwrap() else {
+        return;
+    };
+    let file = private_file(&parent.outside.canonical_path().join("file")).unwrap();
+    let (nodes, profiles) = inventory(&parent);
+    let opening = 8 * nodes + 2 * profiles;
+    let total = 16 * nodes + 4 * profiles + 2;
+    for stop in [1, opening + 1, opening + 2, total] {
+        let queries = Cell::new(0);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let hook = || {
+            queries.set(queries.get() + 1);
+            if queries.get() == stop {
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            }
+        };
+        assert!(matches!(
+            parent.check_file_controlled(
+                &file,
+                VerificationControl::with_query_hook(deadline, &CancellationToken::new(), &hook)
+            ),
+            Err(
+                PrivateError::Outside(OutsideError::Identity(IdentityError::Verification(
+                    VerificationError::TimedOut
+                ))) | PrivateError::Protection(ProtectionError::Identity(
+                    IdentityError::Verification(VerificationError::TimedOut)
+                ))
+            )
+        ));
+        assert_eq!(queries.get(), stop);
+    }
+    let scope = OpenCountScope::start().unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert!(
+        parent
+            .check_file_controlled(&file, VerificationControl::bounded(deadline(), &cancel))
+            .is_err()
+    );
+    assert!(
+        parent
+            .check_file_controlled(
+                &file,
+                VerificationControl::bounded(Instant::now(), &CancellationToken::new())
+            )
+            .is_err()
+    );
+    assert_eq!(scope.finish().unwrap(), 0);
+}

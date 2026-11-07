@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::{OutsideDirectory, OutsideError};
 use crate::filesystem::identity::native::control::VerificationControl;
-use crate::filesystem::identity::native::graph;
+use crate::filesystem::identity::native::graph::{self, CheckedDirectories};
 use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
 use crate::filesystem::identity::{IdentityError, VerificationError};
 
@@ -90,6 +90,16 @@ impl PrivateDirectory {
     }
 
     fn recheck_controlled(&self, control: VerificationControl<'_>) -> Result<(), PrivateError> {
+        self.verify(control, |_| Ok(()))
+    }
+
+    fn verify(
+        &self,
+        control: VerificationControl<'_>,
+        local: impl for<'frame, 'observations> FnOnce(
+            &CheckedDirectories<'frame, 'observations>,
+        ) -> Result<(), PrivateError>,
+    ) -> Result<(), PrivateError> {
         let mut namespaces = Vec::new();
         let mut next = Some(self);
         while let Some(namespace) = next {
@@ -111,6 +121,7 @@ impl PrivateDirectory {
                         .user
                         .check_directory_within(&namespace.outside.native, &checked)?;
                 }
+                local(&checked)?;
                 for namespace in namespaces.iter().rev() {
                     namespace
                         .user
@@ -126,9 +137,29 @@ impl PrivateDirectory {
     ///
     /// The caller separately proves its no-follow child name and original bytes.
     pub(crate) fn check_file(&self, file: &File) -> Result<(), PrivateError> {
-        self.recheck()?;
-        self.user.check_file(file)?;
-        self.recheck()
+        #[cfg(target_os = "linux")]
+        {
+            self.check_file_controlled(file, VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.recheck()?;
+            self.user.check_file(file)?;
+            self.recheck()
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn check_file_controlled(
+        &self,
+        file: &File,
+        control: VerificationControl<'_>,
+    ) -> Result<(), PrivateError> {
+        self.verify(control, |checked| {
+            self.user
+                .check_file_controlled(file, checked.controls())
+                .map_err(PrivateError::from)
+        })
     }
 
     /// Synchronizes checked directory ancestors while preserving this private chain.
