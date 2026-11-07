@@ -23,7 +23,7 @@ fn sources() -> [PathBuf; 3] {
     [
         PathBuf::from("/usr/bin/git"),
         PathBuf::from("/bin/git"),
-        Path::new("/usr/local/bin")
+        Path::new("/usr/bin")
             .join(unique.file_name().unwrap())
             .join("child"),
     ]
