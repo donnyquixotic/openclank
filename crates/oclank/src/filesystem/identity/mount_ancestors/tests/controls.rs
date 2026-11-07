@@ -100,18 +100,9 @@ fn mount_chain_and_complete_recheck_keep_original_controls_on_both_sides_of_kern
         } else {
             observation.recheck_chain_controlled(control).unwrap();
         }
-        let total = if complete {
-            2 * chain_queries
-        } else {
-            chain_queries
-        };
+        let total = chain_queries;
         assert_eq!(queries.get(), total);
-        let stops = if complete {
-            vec![1, chain_queries, chain_queries + 1, total]
-        } else {
-            (1..=total).collect()
-        };
-        for stop in stops {
+        for stop in 1..=total {
             let cancel = CancellationToken::new();
             let queries = Cell::new(0);
             let hook = || {

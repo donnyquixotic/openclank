@@ -13,10 +13,10 @@ use super::mount_table::MountEntry;
 #[cfg(test)]
 use super::name_profile::directory_mount;
 use super::name_profile::{MountIdentity, NameProfileError, directory_mount_controlled};
-use super::native::NativeDirectory;
 use super::native::control::VerificationControl;
 #[cfg(test)]
 use super::native::same_directory_controlled;
+use super::native::{NativeDirectory, graph};
 use super::procfs::{Procfs, ProcfsError};
 use super::{DirectoryIdentity, IdentityError, VerificationError};
 
@@ -105,7 +105,6 @@ impl MountAncestors {
             Path::new(OsStr::from_bytes(&mount.mount_point)),
             control,
         )?;
-        require_mount_controlled(&point, wanted, control)?;
         if point.canonical_path().as_os_str().as_bytes() != mount.mount_point {
             return Err(MountAncestorError::Changed);
         }
@@ -146,11 +145,13 @@ impl MountAncestors {
         cancel: &CancellationToken,
         control: VerificationControl<'_>,
     ) -> Result<(), MountAncestorError> {
-        self.recheck_chain_controlled(control)?;
-        if self.kernel.read_table(self.mount.mount, deadline, cancel)? != self.mount {
-            return Err(MountAncestorError::Changed);
-        }
-        self.recheck_chain_controlled(control)
+        graph::verify_roots_controlled(checks::roots(self), control, |checked| {
+            checks::facts(self, &checked)?;
+            if self.kernel.read_table(self.mount.mount, deadline, cancel)? != self.mount {
+                return Err(MountAncestorError::Changed);
+            }
+            checks::facts(self, &checked)
+        })
     }
 
     #[cfg(test)]
