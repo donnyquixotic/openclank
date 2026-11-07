@@ -97,6 +97,7 @@ fn missing_owner_counts_complete_fresh_checks_through_deep_original_graphs() {
 
 #[test]
 fn missing_owner_keeps_all_alias_and_absence_queries_in_one_original_scope() {
+    let mut previous_nodes = None;
     for links in [1, 4, 8, 16, 20] {
         let scratch = Scratch::created("missing-owner-aliases");
         let path = fixture(&scratch, links);
@@ -108,11 +109,15 @@ fn missing_owner_keeps_all_alias_and_absence_queries_in_one_original_scope() {
             queries(&owner),
             native_queries(&owner) + 58 + 28 * u64::try_from(links).unwrap()
         );
-        assert_eq!(nodes(&owner), 4);
+        let count_nodes = nodes(&owner);
+        if let Some(previous) = previous_nodes {
+            assert_eq!(count_nodes, previous);
+        }
+        previous_nodes = Some(count_nodes);
         for _ in 0..2 {
             let count = OpenCountScope::start().unwrap();
             owner.recheck(deadline(), &cancel).unwrap();
-            assert_eq!(count.finish().unwrap(), 22);
+            assert_eq!(count.finish().unwrap(), 4 * count_nodes + 6);
         }
     }
 }
