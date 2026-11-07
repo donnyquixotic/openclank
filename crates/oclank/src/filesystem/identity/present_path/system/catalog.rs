@@ -16,6 +16,7 @@ use crate::filesystem::identity::procfs::Procfs;
 use crate::filesystem::identity::{IdentityError, VerificationError, entry::EntryError};
 
 mod frame;
+mod slot;
 
 /// Fixed catalog failures retain no supplied paths or arbitrary library payloads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
