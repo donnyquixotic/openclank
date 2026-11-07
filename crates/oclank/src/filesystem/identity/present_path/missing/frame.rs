@@ -42,13 +42,21 @@ impl MissingPath<'_, '_> {
         graph::verify_roots_controlled(
             self.graph.native_roots(),
             invocation.controls(),
-            |checked| {
-                self.graph.check_links_within(&checked, invocation)?;
-                self.missing.recheck_within(&checked, &self.graph.current)?;
-                self.graph.check_links_within(&checked, invocation)
-            },
+            |checked| self.recheck_facts_within(&checked, invocation),
         )?;
         self.graph.check_held_names(invocation)
+    }
+
+    /// Retains both absence queries and original aliases in an enclosing metadata graph.
+    pub(in crate::filesystem::identity::present_path) fn recheck_facts_within(
+        &self,
+        checked: &graph::CheckedDirectories<'_, '_>,
+        invocation: &CheckedDescriptorNames<'_, '_>,
+    ) -> Result<(), PresentPathError> {
+        invocation.require(self.kernel).map_err(EntryError::from)?;
+        self.graph.check_links_within(checked, invocation)?;
+        self.missing.recheck_within(checked, &self.graph.current)?;
+        self.graph.check_links_within(checked, invocation)
     }
 }
 

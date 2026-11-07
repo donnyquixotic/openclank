@@ -74,14 +74,32 @@ impl PresentPath<'_, '_> {
             .native_roots()
             .chain([self.final_entry.native_parent()]);
         graph::verify_roots_controlled(roots, invocation.controls(), |checked| {
-            self.endpoint.recheck_names(invocation)?;
-            self.graph.check_links_within(&checked, invocation)?;
-            self.final_entry.recheck_names(&checked, invocation)?;
-            self.endpoint
-                .check_endpoint_within(self.final_entry.descriptor(), invocation)?;
-            self.endpoint.recheck_names(invocation)?;
-            Ok::<(), PresentPathError>(())
+            self.recheck_facts_within(&checked, invocation)
         })?;
+        self.check_held_names_within(invocation)
+    }
+
+    /// Checks fixed original path facts under both enclosing metadata scopes.
+    pub(super) fn recheck_facts_within(
+        &self,
+        checked: &graph::CheckedDirectories<'_, '_>,
+        invocation: &CheckedDescriptorNames<'_, '_>,
+    ) -> Result<(), PresentPathError> {
+        self.endpoint.recheck_names(invocation)?;
+        self.graph.check_links_within(checked, invocation)?;
+        self.final_entry.recheck_names(checked, invocation)?;
+        self.endpoint
+            .check_endpoint_within(self.final_entry.descriptor(), invocation)?;
+        self.endpoint
+            .recheck_names(invocation)
+            .map_err(PresentPathError::from)
+    }
+
+    /// Keeps final original held names after their enclosing directory closing.
+    pub(super) fn check_held_names_within(
+        &self,
+        invocation: &CheckedDescriptorNames<'_, '_>,
+    ) -> Result<(), PresentPathError> {
         self.graph.check_held_names(invocation)?;
         self.final_entry.check_held_name_within(invocation)?;
         invocation
