@@ -1,5 +1,7 @@
 use super::*;
-use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::symlink::SymlinkMetadata;
+
+mod counts;
 use crate::filesystem::identity::kernel_target::KernelTargetError;
 use crate::filesystem::identity::native::NativeDirectory;
 use crate::filesystem::identity::present_path::PresentPathError;
@@ -8,7 +10,6 @@ use crate::filesystem::identity::symlink::SymlinkMetadataError;
 use crate::filesystem::identity::system_directory::SystemDirectoryError;
 use crate::filesystem::identity::system_directory::SystemDirectoryMetadata;
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,6 +39,10 @@ fn measured(run: impl FnOnce(VerificationControl<'_>) -> Result<(), CatalogError
     ))
     .unwrap();
     count.get()
+}
+
+fn queries(catalog: &InstallationCatalog<'_>) -> u64 {
+    measured(|control| catalog.recheck_controlled(control))
 }
 
 fn stopped(error: CatalogError, expired: bool) -> bool {
@@ -72,61 +77,6 @@ fn stopped(error: CatalogError, expired: bool) -> bool {
                 | PresentPathError::Endpoint(KernelTargetError::Cancelled)
                 | PresentPathError::Link(SymlinkMetadataError::Cancelled)
         )
-    }
-}
-
-#[test]
-fn catalog_invocation_owner_retains_every_complete_slot_check_with_two_fresh_kernel_sweeps() {
-    let kernel = Procfs::open().unwrap();
-    let cancel = CancellationToken::new();
-    let Some(catalog) = catalog(&kernel, &cancel) else {
-        return;
-    };
-    let invocation = measured(|control| {
-        kernel
-            .recheck_controlled(control)
-            .map_err(|error| catalog.invocation_error(error.into()))
-    });
-    let mut cold = 0;
-    let mut initial = 0;
-    let mut tails = 0;
-    let mut objects = 0;
-    let mut directory_opens = 6;
-    for slot in &catalog.slots {
-        let owner = &slot.observation;
-        cold += measured(|control| {
-            kernel
-                .recheck_system_path(owner, control)
-                .map_err(CatalogError::from)
-        });
-        let mut pending: Vec<_> = owner.original.graph().native_roots().collect();
-        let mut nodes = HashSet::new();
-        while let Some(node) = pending.pop() {
-            if nodes.insert(std::ptr::from_ref(node))
-                && let Some(anchor) = node.original_anchor()
-            {
-                pending.push(anchor);
-            }
-        }
-        directory_opens += 8 * u64::try_from(nodes.len()).unwrap()
-            + 4 * u64::try_from(owner.directories.len()).unwrap();
-        match owner.original {
-            OriginalPath::Present { .. } => {
-                tails += 3;
-                objects += 1;
-            }
-            OriginalPath::Missing(_) => {
-                initial += 1;
-                tails += 1;
-            }
-        }
-    }
-    let expected = 2 * cold - 4 * invocation * 69 - initial - tails + 2 * invocation + objects;
-    for _ in 0..2 {
-        let count = OpenCountScope::start().unwrap();
-        let actual = measured(|control| catalog.recheck_controlled(control));
-        assert_eq!(actual, expected);
-        assert_eq!(count.finish().unwrap(), directory_opens);
     }
 }
 
@@ -261,11 +211,11 @@ fn catalog_invocation_owner_preserves_read_and_deny_only_set_id_decisions() {
 }
 
 #[test]
-fn catalog_invocation_owner_closes_kernel_handles_before_final_endpoint_and_missing_tails() {
+fn catalog_owner_closes_transient_native_and_invocation_handles_before_all_final_tails() {
     fn descriptors() -> usize {
         std::fs::read_dir("/proc/self/fd")
             .unwrap()
-            .try_fold(0, |n, entry| entry.map(|_| n + 1))
+            .try_fold(0, |count, entry| entry.map(|_| count + 1))
             .unwrap()
     }
     let kernel = Procfs::open().unwrap();
@@ -273,24 +223,35 @@ fn catalog_invocation_owner_closes_kernel_handles_before_final_endpoint_and_miss
     let Some(catalog) = catalog(&kernel, &cancel) else {
         return;
     };
-    let total = measured(|control| catalog.recheck_controlled(control));
-    let tails: u64 = catalog
-        .slots
-        .iter()
-        .map(|slot| match slot.observation.original {
-            OriginalPath::Present { .. } => 3,
-            OriginalPath::Missing(_) => 1,
-        })
-        .sum();
+    let total = queries(&catalog);
+    let (native_queries, profile_queries) = counts::union_query_counts(&catalog);
+    let (held_names, tails) = catalog.slots.iter().fold((0, 0), |(held, tail), slot| {
+        let links = u64::try_from(slot.observation.original.graph().links.len()).unwrap();
+        match slot.observation.original {
+            OriginalPath::Present { .. } => (held + 2 * (links + 1), tail + 3),
+            OriginalPath::Missing(_) => (held + 2 * links, tail + 1),
+        }
+    });
     let last_kernel = total - tails;
+    let last_native = last_kernel - 27 - held_names;
+    let profile_end = last_native - native_queries / 2;
+    let profile_start = profile_end - profile_queries + 1;
+    let original_directories = directory_descriptors();
+    let closing_profile_seen = Cell::new(false);
     let original = descriptors();
     let count = Cell::new(0);
     let hook = || {
         count.set(count.get() + 1);
-        if count.get() == last_kernel {
+        let query = count.get();
+        if (profile_start..=profile_end).contains(&query)
+            && directory_descriptors() > original_directories
+        {
+            closing_profile_seen.set(true);
+        }
+        if query == last_native || query == last_kernel {
             assert!(descriptors() > original);
         }
-        if count.get() > last_kernel {
+        if (last_native + 1..=last_native + held_names).contains(&query) || query > last_kernel {
             assert_eq!(descriptors(), original);
         }
     };
@@ -302,5 +263,68 @@ fn catalog_invocation_owner_closes_kernel_handles_before_final_endpoint_and_miss
         ))
         .unwrap();
     assert_eq!(count.get(), total);
+    assert!(closing_profile_seen.get());
     assert_eq!(descriptors(), original);
+}
+
+fn directory_descriptors() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|entry| match std::fs::metadata(entry.unwrap().path()) {
+            Ok(metadata) => Some(metadata.is_dir()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("descriptor fixture metadata failed: {error}"),
+        })
+        .filter(|directory| *directory)
+        .count()
+}
+
+#[test]
+fn catalog_owner_keeps_the_last_slot_physical_identity_obligation() {
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    let Some(mut catalog) = catalog(&kernel, &cancel) else {
+        return;
+    };
+    catalog.slots[68].object = Some(ObjectId {
+        device: 0,
+        inode: 0,
+    });
+    assert_eq!(
+        catalog.recheck(deadline(), &cancel),
+        Err(CatalogError::Changed)
+    );
+}
+
+#[test]
+fn catalog_owner_checks_original_alias_metadata_even_when_endpoint_and_uid_are_unchanged() {
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    let Some(mut catalog) = catalog(&kernel, &cancel) else {
+        return;
+    };
+    let fd = rustix::fs::open(
+        c"/proc/self",
+        rustix::fs::OFlags::PATH | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .unwrap();
+    let foreign = SymlinkMetadata::observe(&fd, deadline(), &cancel).unwrap();
+    assert_eq!(foreign.owner_uid(), 0);
+    let slot = catalog
+        .slots
+        .iter_mut()
+        .find(|slot| slot.observation.source().as_str() == "/bin/git")
+        .unwrap();
+    let OriginalPath::Present { path, .. } = &mut slot.observation.original else {
+        panic!("Git fixture missing")
+    };
+    assert_ne!(path.graph.links[0].metadata.target(), foreign.target());
+    path.graph.links[0].metadata = foreign;
+    assert!(matches!(
+        catalog.recheck(deadline(), &cancel),
+        Err(CatalogError::Native(SystemPathError::Present(
+            PresentPathError::Link(SymlinkMetadataError::Changed)
+        )))
+    ));
 }

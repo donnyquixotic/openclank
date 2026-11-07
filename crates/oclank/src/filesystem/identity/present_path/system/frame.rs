@@ -52,7 +52,8 @@ impl OriginalPath<'_, '_> {
         }
     }
 
-    fn check_held_names(
+    /// Rechecks original alias and final-entry names after directory closing.
+    pub(super) fn check_held_names(
         &self,
         invocation: &CheckedDescriptorNames<'_, '_>,
     ) -> Result<(), SystemPathError> {
@@ -104,24 +105,14 @@ impl SystemPathMetadata<'_, '_> {
             .map_err(EntryError::from)
             .map_err(|error| self.original.path_error(error.into()))?;
         self.require_directory_roles()?;
-        let final_parent = match &self.original {
-            OriginalPath::Present { path, .. } => Some(path.final_entry.native_parent()),
-            OriginalPath::Missing(_) => None,
-        };
-        graph::verify_roots_controlled(
-            route.native_roots().chain(final_parent),
-            invocation.controls(),
-            |checked| {
-                self.recheck_directories_within(&checked)
-                    .map_err(FrameError::Owner)?;
-                self.original
-                    .recheck_facts_within(&checked, invocation)
-                    .map_err(FrameError::Owner)?;
-                check_links(route, SymlinkMetadata::owner_uid).map_err(FrameError::Owner)?;
-                self.recheck_directories_within(&checked)
-                    .map_err(FrameError::Owner)
-            },
-        )
+        graph::verify_roots_controlled(self.native_roots(), invocation.controls(), |checked| {
+            self.recheck_directories_within(&checked)
+                .map_err(FrameError::Owner)?;
+            self.recheck_local_within(&checked, invocation)
+                .map_err(FrameError::Owner)?;
+            self.recheck_directories_within(&checked)
+                .map_err(FrameError::Owner)
+        })
         .map_err(|error| match error {
             FrameError::Native(error) => self.original.path_error(error.into()),
             FrameError::Owner(error) => error,
@@ -173,6 +164,25 @@ impl SystemPathMetadata<'_, '_> {
             directory.recheck_within(checked)?;
         }
         Ok(())
+    }
+
+    /// Enumerates every retained route selection and the independently selected final entry parent.
+    pub(super) fn native_roots(&self) -> impl Iterator<Item = &super::super::NativeDirectory> {
+        let final_parent = match &self.original {
+            OriginalPath::Present { path, .. } => Some(path.final_entry.native_parent()),
+            OriginalPath::Missing(_) => None,
+        };
+        self.original.graph().native_roots().chain(final_parent)
+    }
+
+    /// Retains complete alias, entry, absence, file and link-owner facts in an enclosing graph.
+    pub(super) fn recheck_local_within(
+        &self,
+        checked: &CheckedDirectories<'_, '_>,
+        invocation: &CheckedDescriptorNames<'_, '_>,
+    ) -> Result<(), SystemPathError> {
+        self.original.recheck_facts_within(checked, invocation)?;
+        check_links(self.original.graph(), SymlinkMetadata::owner_uid)
     }
 }
 
