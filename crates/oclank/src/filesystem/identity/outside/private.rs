@@ -112,6 +112,17 @@ impl PrivateDirectory {
             &CheckedPrivateDirectory<'frame, 'observations>,
         ) -> Result<(), E>,
     ) -> Result<(), E> {
+        self.verify_with(&[], control, local)
+    }
+
+    fn verify_with<E: From<PrivateError>>(
+        &self,
+        additional: &[&OutsideDirectory],
+        control: VerificationControl<'_>,
+        local: impl for<'frame, 'observations> FnOnce(
+            &CheckedPrivateDirectory<'frame, 'observations>,
+        ) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut namespaces = Vec::new();
         let mut next = Some(self);
         while let Some(namespace) = next {
@@ -126,9 +137,16 @@ impl PrivateDirectory {
         graph::verify_roots_controlled(
             namespaces
                 .iter()
-                .flat_map(|namespace| namespace.outside.dependencies()),
+                .flat_map(|namespace| namespace.outside.dependencies())
+                .chain(additional.iter().flat_map(|outside| outside.dependencies())),
             control,
             |checked| {
+                for outside in additional {
+                    outside
+                        .recheck_within(&checked)
+                        .map_err(PrivateError::from)
+                        .map_err(FrameError::Directory)?;
+                }
                 for namespace in &namespaces {
                     namespace
                         .outside
@@ -141,7 +159,7 @@ impl PrivateDirectory {
                         .map_err(PrivateError::from)
                         .map_err(FrameError::Directory)?;
                 }
-                let private = CheckedPrivateDirectory::new(self, checked);
+                let private = CheckedPrivateDirectory::new(self, &checked);
                 local(&private).map_err(FrameError::Local)?;
                 for namespace in namespaces.iter().rev() {
                     namespace
@@ -152,6 +170,12 @@ impl PrivateDirectory {
                     namespace
                         .outside
                         .recheck_within(private.native())
+                        .map_err(PrivateError::from)
+                        .map_err(FrameError::Directory)?;
+                }
+                for outside in additional.iter().rev() {
+                    outside
+                        .recheck_within(&checked)
                         .map_err(PrivateError::from)
                         .map_err(FrameError::Directory)?;
                 }
@@ -231,3 +255,6 @@ mod checked;
 
 #[cfg(target_os = "linux")]
 mod file;
+
+#[cfg(target_os = "linux")]
+mod binding_lock;

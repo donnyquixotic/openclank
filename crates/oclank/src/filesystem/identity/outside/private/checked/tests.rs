@@ -61,7 +61,7 @@ fn private_view_requires_both_original_private_owner_and_native_membership() {
     ));
     let unrelated = NativeDirectory::open(&scratch).unwrap();
     let result = graph::verify(&unrelated, |native| {
-        CheckedPrivateDirectory::new(&root, native).require(&root)
+        CheckedPrivateDirectory::new(&root, &native).require(&root)
     });
     assert!(matches!(
         result,
