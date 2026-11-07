@@ -69,6 +69,7 @@ impl Procfs {
     }
 }
 
+mod catalog;
 mod collector;
 mod missing_path;
 mod present_path;

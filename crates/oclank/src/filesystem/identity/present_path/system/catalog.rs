@@ -11,7 +11,11 @@ use super::{OriginalPath, SystemPathError, SystemPathMetadata};
 use crate::filesystem::identity::installation_plan::{
     self, InstallationSlot, MetadataClass, Program,
 };
+use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::procfs::Procfs;
+use crate::filesystem::identity::{IdentityError, VerificationError, entry::EntryError};
+
+mod frame;
 
 /// Fixed catalog failures retain no supplied paths or arbitrary library payloads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -36,6 +40,18 @@ pub(crate) enum CatalogError {
     Cancelled,
     #[error("installation catalog collection exceeded its deadline")]
     TimedOut,
+    #[error("installation catalog directory verification failed: {0}")]
+    Identity(EntryError),
+}
+
+impl From<IdentityError> for CatalogError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::Verification(VerificationError::Cancelled) => Self::Cancelled,
+            IdentityError::Verification(VerificationError::TimedOut) => Self::TimedOut,
+            other => Self::Identity(other.into()),
+        }
+    }
 }
 
 impl From<io::Error> for CatalogError {
@@ -152,14 +168,17 @@ impl<'kernel> InstallationCatalog<'kernel> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), CatalogError> {
-        checkpoint(deadline, cancel)?;
-        for slot in &self.slots {
-            checkpoint(deadline, cancel)?;
-            if validate(slot.slot, &slot.observation, deadline, cancel)? != slot.object {
-                return Err(CatalogError::Changed);
-            }
-        }
-        checkpoint(deadline, cancel)
+        self.recheck_controlled(VerificationControl::bounded(deadline, cancel))
+    }
+
+    fn recheck_controlled(&self, control: VerificationControl<'_>) -> Result<(), CatalogError> {
+        control.checkpoint()?;
+        self.slots[0]
+            .observation
+            .original
+            .graph()
+            .kernel
+            .recheck_installation_catalog(self, control)
     }
 }
 

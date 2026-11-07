@@ -147,7 +147,8 @@ impl SystemPathMetadata<'_, '_> {
         }
     }
 
-    fn require_directory_roles(&self) -> Result<(), SystemDirectoryError> {
+    /// Requires each system stamp's exact original route allocation in the original order.
+    pub(super) fn require_directory_roles(&self) -> Result<(), SystemDirectoryError> {
         let route = self.original.graph();
         if self.directories.len() != route.directories.len() + 1 {
             return Err(SystemDirectoryError::Changed);
