@@ -125,8 +125,10 @@ fn private_ancestor_plan_refuses_each_original_profile_after_any_effect_before_n
                 PrivateAncestorPlan::collect(&owner, VerificationControl::unbounded()).unwrap();
             assert_eq!(plan.plan.directories.len(), ancestors);
             let calls = Cell::new(0);
+            let mut visited = Vec::new();
             let result = plan.sync_with(VerificationControl::unbounded(), |directory| {
                 sync_directory_controlled(directory.directory(), VerificationControl::unbounded())?;
+                visited.push(directory.canonical_path().to_owned());
                 calls.set(calls.get() + 1);
                 if calls.get() == stop {
                     fs::set_permissions(scratch.join(profile), fs::Permissions::from_mode(0o755))?;
@@ -138,6 +140,16 @@ fn private_ancestor_plan_refuses_each_original_profile_after_any_effect_before_n
                 Err(PrivateError::Protection(ProtectionError::InsecureAccess))
             ));
             assert_eq!(calls.get(), stop);
+            assert_eq!(
+                visited,
+                owner
+                    .outside()
+                    .canonical_path()
+                    .ancestors()
+                    .take(stop)
+                    .map(std::path::Path::to_owned)
+                    .collect::<Vec<_>>()
+            );
             fs::set_permissions(scratch.join(profile), fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
