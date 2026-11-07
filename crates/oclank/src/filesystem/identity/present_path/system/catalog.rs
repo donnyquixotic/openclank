@@ -16,7 +16,8 @@ use crate::filesystem::identity::procfs::Procfs;
 use crate::filesystem::identity::{IdentityError, VerificationError, entry::EntryError};
 
 mod frame;
-mod slot;
+pub(in crate::filesystem::identity) mod slot;
+use slot::SlotMetadata;
 
 /// Fixed catalog failures retain no supplied paths or arbitrary library payloads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -67,8 +68,9 @@ impl From<std::collections::TryReserveError> for CatalogError {
     }
 }
 
+/// A physical device/inode projection without program-binding or source authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ObjectId {
+pub(in crate::filesystem::identity) struct ObjectId {
     device: u64,
     inode: u64,
 }
@@ -189,11 +191,17 @@ fn validate(
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<Option<ObjectId>, CatalogError> {
-    validate_with_read(slot, observation, deadline, cancel, |observation| {
-        observation.require_read_safe(deadline, cancel)
-    })
+    observation
+        .original
+        .graph()
+        .kernel
+        .observe_installation_slot(
+            &SlotMetadata::new(slot, observation),
+            VerificationControl::bounded(deadline, cancel),
+        )
 }
 
+#[cfg(test)]
 fn validate_with_read(
     slot: InstallationSlot,
     observation: &SystemPathMetadata<'_, '_>,
