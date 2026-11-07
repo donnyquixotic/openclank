@@ -264,16 +264,22 @@ fn retained_ancestor_plan_closes_original_owner_after_pending_steps_and_keeps_de
         let fixture = Scratch::created("retained-ancestor-plan-owner-close");
         let owner = owner(&fixture, 1).unwrap();
         let queries = Cell::new(0);
+        let changed = Cell::new(false);
+        // Both the original child and data selection have departed before this later step.
+        let mutation_query = 16 * 4 + 6 + 28 + 22 + 1;
         let result = OutsideAncestorPlan::collect(
             &owner,
             VerificationControl::with_query_hook(deadline(), &CancellationToken::new(), &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 71 {
+                if queries.get() == mutation_query {
                     fs::remove_file(fixture.join(name)).unwrap();
                     fs::create_dir(fixture.join(name)).unwrap();
+                    changed.set(true);
                 }
             }),
         );
+        assert!(changed.get(), "{name}");
+        assert!(queries.get() > mutation_query, "{name}");
         assert!(result.is_err(), "{name}");
     }
     let fixture = Scratch::created("retained-ancestor-plan-deadline");
