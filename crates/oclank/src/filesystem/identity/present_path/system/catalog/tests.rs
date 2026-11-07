@@ -329,3 +329,39 @@ fn installation_catalog_reuses_exact_child_recipes_while_all_slots_remain_indepe
     assert!(retained.len() < visited);
     catalog.recheck(deadline(), &cancel).unwrap();
 }
+
+#[test]
+fn installation_catalog_shares_original_system_stamps_only_within_one_attempt() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    if refuses_known_writable_fixture(&kernel, &cancel) {
+        return;
+    }
+    let first = InstallationCatalog::collect(&kernel, &[], deadline(), &cancel).unwrap();
+    let second = InstallationCatalog::collect(&kernel, &[], deadline(), &cancel).unwrap();
+    let mut originals = HashMap::new();
+    let mut visited = 0;
+    for slot in &first.slots {
+        for stamp in &slot.observation.directories {
+            visited += 1;
+            let key = std::ptr::from_ref(stamp.original_directory());
+            if let Some(original) = originals.get(&key) {
+                assert!(Arc::ptr_eq(stamp, original));
+            } else {
+                originals.insert(key, Arc::clone(stamp));
+            }
+        }
+    }
+    assert!(originals.len() < visited);
+    for slot in &second.slots {
+        for stamp in &slot.observation.directories {
+            assert!(!originals.contains_key(&std::ptr::from_ref(stamp.original_directory())));
+        }
+    }
+    assert_eq!(first.slots.len(), 69);
+    assert_eq!(second.slots.len(), 69);
+    first.recheck(deadline(), &cancel).unwrap();
+    second.recheck(deadline(), &cancel).unwrap();
+}

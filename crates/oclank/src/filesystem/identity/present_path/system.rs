@@ -99,7 +99,7 @@ impl<'kernel> OriginalPath<'_, 'kernel> {
 /// This observation cannot supply a binding, ABI identity, built-in factory or source authority.
 pub(crate) struct SystemPathMetadata<'source, 'kernel> {
     original: OriginalPath<'source, 'kernel>,
-    directories: Vec<SystemDirectoryMetadata>,
+    directories: Vec<Arc<SystemDirectoryMetadata>>,
 }
 
 impl<'source, 'kernel> SystemPathMetadata<'source, 'kernel> {
@@ -141,7 +141,14 @@ impl<'source, 'kernel> SystemPathMetadata<'source, 'kernel> {
             }
             Err(error) => return Err(error.into()),
         };
-        Self::observe_original(original, deadline, cancel, after_collection, link_owner)
+        Self::observe_original(
+            original,
+            deadline,
+            cancel,
+            after_collection,
+            link_owner,
+            |directory| SystemDirectoryMetadata::observe(directory, deadline, cancel).map(Arc::new),
+        )
     }
 
     /// Collects independent path facts using the catalog attempt's original selection objects.
@@ -172,6 +179,12 @@ impl<'source, 'kernel> SystemPathMetadata<'source, 'kernel> {
             cancel,
             || {},
             SymlinkMetadata::owner_uid,
+            |directory| {
+                selections.system_directory(
+                    directory,
+                    super::VerificationControl::bounded(deadline, cancel),
+                )
+            },
         )
     }
 
@@ -181,16 +194,16 @@ impl<'source, 'kernel> SystemPathMetadata<'source, 'kernel> {
         cancel: &CancellationToken,
         after_collection: impl FnOnce(),
         link_owner: impl FnMut(&SymlinkMetadata) -> u32,
+        mut observe_directory: impl FnMut(
+            Arc<super::NativeDirectory>,
+        )
+            -> Result<Arc<SystemDirectoryMetadata>, SystemDirectoryError>,
     ) -> Result<Self, SystemPathError> {
         let graph = original.graph();
         let mut directories = Vec::new();
         for directory in std::iter::once(&graph.root).chain(&graph.directories) {
             directories.try_reserve(1)?;
-            directories.push(SystemDirectoryMetadata::observe(
-                Arc::clone(directory),
-                deadline,
-                cancel,
-            )?);
+            directories.push(observe_directory(Arc::clone(directory))?);
         }
         check_links(graph, link_owner)?;
         let selected = Self {
