@@ -1,4 +1,4 @@
-//! One catalog attempt retains its original root selection while every new route rechecks it.
+//! One catalog attempt retains exact directory selections while every route repeats their native checks.
 
 use super::{
     Collector, EntryError, NativeDirectory, PresentPathError, Procfs, VerificationControl,
@@ -10,17 +10,48 @@ use std::sync::Arc;
 pub(super) struct CatalogSelections<'kernel> {
     kernel: &'kernel Procfs,
     root: Option<Arc<NativeDirectory>>,
+    directories: Option<recipes::DirectoryRecipes>,
 }
 
 impl<'kernel> CatalogSelections<'kernel> {
     /// Defers native work until the catalog has accepted its inputs and selected an ordinary route.
     pub(super) const fn new(kernel: &'kernel Procfs) -> Self {
-        Self { kernel, root: None }
+        Self {
+            kernel,
+            root: None,
+            directories: None,
+        }
     }
 
     /// Borrows the attempt's original invocation without supplying a successful verification state.
     pub(super) const fn kernel(&self) -> &'kernel Procfs {
         self.kernel
+    }
+
+    /// Selects an independent entry while retaining directories by their exact original recipe.
+    pub(super) fn select_step(
+        &mut self,
+        collector: &mut Collector<'kernel>,
+        component: super::NativeComponent<'_>,
+        control: VerificationControl<'_>,
+    ) -> Result<Option<super::SelectedComponent<'kernel>>, PresentPathError> {
+        control.checkpoint().map_err(EntryError::from)?;
+        if !std::ptr::eq(self.kernel, collector.kernel)
+            || !self
+                .root
+                .as_ref()
+                .is_some_and(|root| Arc::ptr_eq(root, &collector.root))
+        {
+            return Err(EntryError::Changed.into());
+        }
+        if let super::NativeComponent::Name(name) = component {
+            return self
+                .directories
+                .get_or_insert_with(recipes::DirectoryRecipes::new)
+                .component(&collector.current, name, self.kernel, control)
+                .map(Some);
+        }
+        collector.select_step_controlled(component, control)
     }
 
     /// Starts an independent literal route after freshly checking the retained original root.
@@ -46,6 +77,8 @@ impl<'kernel> CatalogSelections<'kernel> {
         })
     }
 }
+
+mod recipes;
 
 #[cfg(test)]
 mod tests;

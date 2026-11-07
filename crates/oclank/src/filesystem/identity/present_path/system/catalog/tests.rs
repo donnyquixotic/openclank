@@ -289,3 +289,43 @@ fn installation_catalog_rejects_inputs_and_stops_before_lazy_root_capture() {
     ));
     assert_eq!(count.finish().unwrap(), 0);
 }
+
+#[test]
+fn installation_catalog_reuses_exact_child_recipes_while_all_slots_remain_independent() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    if refuses_known_writable_fixture(&kernel, &cancel) {
+        return;
+    }
+    let catalog = InstallationCatalog::collect(&kernel, &[], deadline(), &cancel).unwrap();
+    let mut retained = HashMap::new();
+    let mut visited = 0;
+    for record in &catalog.slots {
+        let route = record.observation.original.graph();
+        for directory in &route.directories {
+            visited += 1;
+            let key = (
+                std::ptr::from_ref(directory.original_anchor().unwrap()),
+                directory
+                    .canonical_path()
+                    .file_name()
+                    .unwrap()
+                    .to_os_string(),
+            );
+            if let Some(previous) = retained.get(&key) {
+                assert!(Arc::ptr_eq(directory, previous));
+            } else {
+                retained.insert(key, Arc::clone(directory));
+            }
+        }
+        assert_eq!(
+            record.observation.source().as_str(),
+            record.slot.literal().unwrap().as_str()
+        );
+    }
+    assert_eq!(catalog.slots.len(), 69);
+    assert!(retained.len() < visited);
+    catalog.recheck(deadline(), &cancel).unwrap();
+}

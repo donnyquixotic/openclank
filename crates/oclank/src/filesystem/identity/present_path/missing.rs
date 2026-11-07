@@ -58,46 +58,11 @@ impl<'source, 'kernel> MissingPath<'source, 'kernel> {
         cancel: &CancellationToken,
         after_collection: impl FnOnce(),
     ) -> Result<Self, MissingPathError> {
-        Self::open_with_collector(
-            source,
-            kernel,
-            deadline,
-            cancel,
-            |control| Collector::new(kernel, control),
-            after_collection,
-        )
-    }
-
-    /// Uses the original catalog root while retaining this literal's precise absence observation.
-    pub(super) fn open_in_catalog(
-        source: LiteralCommandSelector<'source>,
-        selections: &mut super::selections::CatalogSelections<'kernel>,
-        deadline: Instant,
-        cancel: &CancellationToken,
-    ) -> Result<Self, MissingPathError> {
-        let kernel = selections.kernel();
-        Self::open_with_collector(
-            source,
-            kernel,
-            deadline,
-            cancel,
-            |control| selections.collector(control),
-            || {},
-        )
-    }
-
-    fn open_with_collector<'operation>(
-        source: LiteralCommandSelector<'source>,
-        kernel: &'kernel Procfs,
-        deadline: Instant,
-        cancel: &'operation CancellationToken,
-        make: impl FnOnce(
-            super::VerificationControl<'operation>,
-        ) -> Result<Collector<'kernel>, PresentPathError>,
-        after_collection: impl FnOnce(),
-    ) -> Result<Self, MissingPathError> {
         require_source_missing(source, kernel, deadline, cancel)?;
-        let mut graph = make(super::VerificationControl::bounded(deadline, cancel))?;
+        let mut graph = Collector::new(
+            kernel,
+            super::VerificationControl::bounded(deadline, cancel),
+        )?;
         let (missing, suffix) = graph.walk_missing(source, deadline, cancel)?;
         let selected = Self {
             source,
@@ -107,6 +72,34 @@ impl<'source, 'kernel> MissingPath<'source, 'kernel> {
             suffix,
         };
         after_collection();
+        selected.recheck(deadline, cancel)?;
+        Ok(selected)
+    }
+
+    /// Uses exact catalog directory recipes while retaining this literal's own absence facts.
+    pub(super) fn open_in_catalog(
+        source: LiteralCommandSelector<'source>,
+        selections: &mut super::selections::CatalogSelections<'kernel>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Self, MissingPathError> {
+        let kernel = selections.kernel();
+        require_source_missing(source, kernel, deadline, cancel)?;
+        let mut graph =
+            selections.collector(super::VerificationControl::bounded(deadline, cancel))?;
+        let (missing, suffix) = graph.walk_missing_selected(
+            source,
+            deadline,
+            cancel,
+            |collector, component, control| selections.select_step(collector, component, control),
+        )?;
+        let selected = Self {
+            source,
+            kernel,
+            graph,
+            missing,
+            suffix,
+        };
         selected.recheck(deadline, cancel)?;
         Ok(selected)
     }
@@ -151,12 +144,26 @@ impl<'source, 'kernel> MissingPath<'source, 'kernel> {
     }
 }
 
-impl Collector<'_> {
+impl<'kernel> Collector<'kernel> {
     fn walk_missing<'source>(
         &mut self,
         source: LiteralCommandSelector<'source>,
         deadline: Instant,
         cancel: &CancellationToken,
+    ) -> Result<(MissingEntry, &'source str), MissingPathError> {
+        self.walk_missing_selected(source, deadline, cancel, Self::select_step_controlled)
+    }
+
+    fn walk_missing_selected<'source>(
+        &mut self,
+        source: LiteralCommandSelector<'source>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        mut select: impl FnMut(
+            &mut Self,
+            NativeComponent<'_>,
+            super::VerificationControl<'_>,
+        ) -> Result<Option<SelectedComponent<'kernel>>, PresentPathError>,
     ) -> Result<(MissingEntry, &'source str), MissingPathError> {
         let mut pending =
             PathRemainders::new(OsStr::new(source.as_str())).map_err(PresentPathError::from)?;
@@ -172,7 +179,11 @@ impl Collector<'_> {
             {
                 suffix = suffix.split_once('/').map_or("", |(_, rest)| rest);
             }
-            let selected = self.select_step(step.component, deadline, cancel);
+            let selected = select(
+                self,
+                step.component,
+                super::VerificationControl::bounded(deadline, cancel),
+            );
             let entry = match (selected, step.component, step.origin) {
                 (
                     Err(PresentPathError::Entry(EntryError::ChildMissing)),
