@@ -1,10 +1,11 @@
 //! Project bytes and precise absence are checked inside one complete original-parent frame.
 
 use super::{File, MAX_SOURCE_BYTES, Observation, ProjectSource, ProjectSourceError, io};
+use crate::filesystem::identity::named_file::{NamedFileError, open_regular_controlled};
 use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::native::graph::{self, CheckedDirectories};
 use crate::filesystem::identity::outside::byte_comparison::{self, ComparisonError};
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::AtFlags;
 use std::os::unix::fs::MetadataExt as _;
 
 impl ProjectSource {
@@ -58,31 +59,12 @@ fn check_named(
     checked: &CheckedDirectories<'_, '_>,
 ) -> Result<(), ProjectSourceError> {
     checked.require(parent)?;
-    let selected = checked.controls().query_owner(|| {
-        #[cfg(test)]
-        crate::filesystem::identity::directory_open::counter::record_entry();
-        rustix::fs::openat(
-            &parent.directory().0,
-            "config.toml",
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map(File::from)
-        .map_err(|error| {
-            if error == rustix::io::Errno::NOENT {
-                ProjectSourceError::Changed
-            } else {
-                ProjectSourceError::Io(io::Error::from(error))
-            }
-        })
-    })?;
-    if !checked
-        .controls()
-        .query_owner(|| selected.metadata().map_err(ProjectSourceError::Io))?
-        .is_file()
-    {
-        return Err(ProjectSourceError::Io(io::ErrorKind::InvalidInput.into()));
-    }
+    let selected = open_regular_controlled(
+        parent.directory(),
+        std::ffi::OsStr::new("config.toml"),
+        checked.controls(),
+    )
+    .map_err(named_error)?;
     let held = checked.controls().query(|| file.metadata())?;
     let named = checked.controls().query(|| selected.metadata())?;
     if held.dev() != named.dev() || held.ino() != named.ino() {
@@ -98,5 +80,15 @@ fn comparison_error(error: ComparisonError) -> ProjectSourceError {
         }
         ComparisonError::Native(error) => ProjectSourceError::Identity(error),
         ComparisonError::TooLarge => ProjectSourceError::TooLarge,
+    }
+}
+
+fn named_error(error: NamedFileError) -> ProjectSourceError {
+    match error {
+        NamedFileError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+            ProjectSourceError::Changed
+        }
+        NamedFileError::Io(error) => ProjectSourceError::Io(error),
+        NamedFileError::Identity(error) => ProjectSourceError::Identity(error),
     }
 }

@@ -1,0 +1,42 @@
+//! Opaque metadata files check their original named object inside a complete original-parent frame.
+
+use super::{MetadataError, MetadataFile};
+use crate::filesystem::identity::named_file::{NamedFileError, open_regular_controlled};
+use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::graph::{self, CheckedDirectories};
+use std::ffi::OsStr;
+use std::os::unix::fs::MetadataExt as _;
+
+impl MetadataFile {
+    /// Rechecks the original parent and regular object without reading a layout-marker body.
+    pub(in crate::filesystem::identity) fn recheck_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<(), MetadataError> {
+        graph::verify_controlled(&self.parent.native, control, |checked| {
+            self.recheck_within(&checked)
+        })
+    }
+
+    fn recheck_within(&self, checked: &CheckedDirectories<'_, '_>) -> Result<(), MetadataError> {
+        checked.require(&self.parent.native)?;
+        let selected = open_regular_controlled(
+            self.parent.directory(),
+            OsStr::new(self.name),
+            checked.controls(),
+        )
+        .map_err(|error| match error {
+            NamedFileError::Io(error) => MetadataError::Io(error),
+            NamedFileError::Identity(error) => MetadataError::Identity(error),
+        })?;
+        let held = checked.controls().query(|| self.file.metadata())?;
+        let named = checked.controls().query(|| selected.metadata())?;
+        if held.dev() != named.dev() || held.ino() != named.ino() {
+            return Err(MetadataError::Changed);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
