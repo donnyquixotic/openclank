@@ -1,12 +1,17 @@
-//! Fixed bounded reads compare every original source byte between file checks in one private frame.
+//! Fixed source leaves retain exact bytes or the original missing name inside their complete private frame.
 
+use std::ffi::OsStr;
 use std::fs::File;
+use std::io;
 
 use super::{MAX_SOURCE_BYTES, SourceSnapshotError};
 use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::require_child_name;
 use crate::filesystem::identity::outside::byte_comparison::{self, ComparisonError};
-use crate::filesystem::identity::outside::private::CheckedPrivateDirectory;
+use crate::filesystem::identity::outside::private::{
+    CheckedPrivateDirectory, PrivateDirectory, PrivateError,
+};
 use crate::filesystem::identity::outside::private_file::{PrivateFile, PrivateFileError};
 
 /// Checks the original file on both sides of its complete bounded byte comparison.
@@ -43,3 +48,40 @@ fn read_error(error: IdentityError) -> SourceSnapshotError {
 
 #[cfg(test)]
 mod tests;
+
+/// Repeats the original no-follow absence lookup and applies controls to ordinary missing results.
+pub(in crate::filesystem::identity::outside) fn check_absent(
+    parent: &PrivateDirectory,
+    name: &OsStr,
+    checked: &CheckedPrivateDirectory<'_, '_>,
+) -> Result<(), SourceSnapshotError> {
+    checked.require(parent)?;
+    require_child_name(name).map_err(PrivateError::from)?;
+    let present = checked
+        .controls()
+        .query_owner(|| {
+            match rustix::fs::statat(
+                &parent.outside().native.directory().0,
+                name,
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            )
+            .map_err(io::Error::from)
+            {
+                Ok(_) => Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(IdentityError::from(error)),
+            }
+        })
+        .map_err(absence_error)?;
+    if present {
+        return Err(SourceSnapshotError::Changed);
+    }
+    Ok(())
+}
+
+fn absence_error(error: IdentityError) -> SourceSnapshotError {
+    match error {
+        IdentityError::Io(error) => SourceSnapshotError::Io(error),
+        error => PrivateError::from(error).into(),
+    }
+}

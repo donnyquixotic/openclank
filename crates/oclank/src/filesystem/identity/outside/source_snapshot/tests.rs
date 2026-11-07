@@ -330,3 +330,5 @@ fn trusted_source_snapshot_checks_absence_around_lookup_and_retains_native_cause
 mod durability;
 
 mod frame;
+
+mod absence_frame;

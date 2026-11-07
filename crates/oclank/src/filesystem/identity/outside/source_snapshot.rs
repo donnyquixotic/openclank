@@ -94,15 +94,25 @@ impl SourceSnapshot {
                     Ok(())
                 }
             }
-            Observation::Absent { parent, name } => check_absent(parent, || {
-                parent
-                    .outside()
-                    .native
-                    .directory()
-                    .0
-                    .symlink_metadata(name)
-                    .map(|_| ())
-            }),
+            Observation::Absent { parent, name } => {
+                #[cfg(target_os = "linux")]
+                {
+                    parent.verify_source_absence(
+                        name,
+                        crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+                    )
+                }
+                #[cfg(not(target_os = "linux"))]
+                check_absent(parent, || {
+                    parent
+                        .outside()
+                        .native
+                        .directory()
+                        .0
+                        .symlink_metadata(name)
+                        .map(|_| ())
+                })
+            }
         }
     }
 
