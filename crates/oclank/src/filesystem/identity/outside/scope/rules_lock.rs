@@ -108,8 +108,16 @@ impl<'binding> RulesLock<'_, 'binding> {
     /// Rechecks original binding observations, namespace protection and the named lock object.
     pub(crate) fn recheck(&mut self) -> Result<(), RulesLockError> {
         self.scope.recheck()?;
-        self.directory.recheck()?;
-        self.file.recheck()?;
+        #[cfg(target_os = "linux")]
+        self.directory.verify_rules_lock(
+            &self.file,
+            crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+        )?;
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.directory.recheck()?;
+            self.file.recheck()?;
+        }
         self.scope.recheck()?;
         Ok(())
     }
