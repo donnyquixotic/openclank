@@ -208,7 +208,7 @@ fn check_file_controlled(
     Ok(())
 }
 
-fn file_query_error(error: IdentityError) -> SystemPathError {
+pub(super) fn file_query_error(error: IdentityError) -> SystemPathError {
     match error {
         IdentityError::Io(error) => error.into(),
         other => PresentPathError::from(other).into(),
