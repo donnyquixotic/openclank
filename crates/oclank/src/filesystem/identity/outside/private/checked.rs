@@ -9,19 +9,19 @@ use crate::filesystem::identity::{IdentityError, VerificationError};
 /// The original private owner whose complete profile opening passed in this native frame.
 pub(in crate::filesystem::identity::outside) struct CheckedPrivateDirectory<'frame, 'observations> {
     owner: &'observations PrivateDirectory,
-    native: CheckedDirectories<'frame, 'observations>,
+    native: &'frame CheckedDirectories<'frame, 'observations>,
 }
 
 impl<'frame, 'observations> CheckedPrivateDirectory<'frame, 'observations> {
     pub(super) const fn new(
         owner: &'observations PrivateDirectory,
-        native: CheckedDirectories<'frame, 'observations>,
+        native: &'frame CheckedDirectories<'frame, 'observations>,
     ) -> Self {
         Self { owner, native }
     }
 
     pub(super) const fn native(&self) -> &CheckedDirectories<'frame, 'observations> {
-        &self.native
+        self.native
     }
 
     /// Requires the exact original private owner and its native allocation in this frame.

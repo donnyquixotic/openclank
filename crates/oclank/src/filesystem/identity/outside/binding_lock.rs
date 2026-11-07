@@ -123,10 +123,28 @@ impl BindingLock {
 
     /// Rechecks the original lock name/object, private namespaces and outside roots.
     pub(crate) fn recheck(&self) -> Result<(), BindingLockError> {
-        self.data.recheck().map_err(PrivateError::from)?;
-        self.worktrees.recheck()?;
-        self.file.recheck()?;
-        Ok(())
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(
+                crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.data.recheck().map_err(PrivateError::from)?;
+            self.worktrees.recheck()?;
+            self.file.recheck()?;
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recheck_controlled(
+        &self,
+        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
+    ) -> Result<(), BindingLockError> {
+        self.worktrees
+            .verify_binding_lock(&self.data, &self.file, control)
     }
 
     /// Synchronizes the lock and both complete namespace ancestor chains on every call.

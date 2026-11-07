@@ -317,3 +317,5 @@ fn binding_lock_retains_native_lock_failure_precedence() {
 
 mod durability;
 mod paths;
+
+mod frame;
