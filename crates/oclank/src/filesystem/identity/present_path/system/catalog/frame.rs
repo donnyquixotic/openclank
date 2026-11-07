@@ -143,13 +143,15 @@ impl super::ObservedSlot<'_> {
     }
 
     fn require_read_mode(&self) -> Result<(), CatalogError> {
-        if self.slot.program().metadata_class() == MetadataClass::Read
-            && let OriginalPath::Present { mode, .. } = &self.observation.original
-            && mode & 0o6000 != 0
-        {
-            return Err(SystemPathError::SetIdRead.into());
+        match self.slot.program().metadata_class() {
+            MetadataClass::Read => match &self.observation.original {
+                OriginalPath::Present { mode, .. } if mode & 0o6000 != 0 => {
+                    Err(SystemPathError::SetIdRead.into())
+                }
+                OriginalPath::Present { .. } | OriginalPath::Missing(_) => Ok(()),
+            },
+            MetadataClass::DenyOnly => Ok(()),
         }
-        Ok(())
     }
 }
 
