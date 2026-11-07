@@ -120,13 +120,9 @@ impl<'source, 'kernel> PresentPath<'source, 'kernel> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), PresentPathError> {
-        self.endpoint.recheck(deadline, cancel)?;
-        self.graph.recheck(deadline, cancel)?;
-        self.final_entry.recheck(deadline, cancel)?;
-        self.endpoint
-            .check_endpoint(self.final_entry.descriptor(), deadline, cancel)?;
-        self.endpoint.recheck(deadline, cancel)?;
-        checkpoint(deadline, cancel)
+        self.graph
+            .kernel
+            .recheck_present_path(self, VerificationControl::bounded(deadline, cancel))
     }
 }
 

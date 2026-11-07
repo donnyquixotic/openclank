@@ -44,6 +44,18 @@ impl KernelTarget<'_> {
         self.check_name_within(&self.descriptor, invocation)
     }
 
+    /// Checks another original held endpoint inside the fixed invocation scope.
+    pub(in crate::filesystem::identity) fn check_endpoint_within(
+        &self,
+        descriptor: &impl AsFd,
+        invocation: &CheckedDescriptorNames<'_, '_>,
+    ) -> Result<(), KernelTargetError> {
+        self.check_name_within(descriptor, invocation)?;
+        self.metadata
+            .recheck_controlled(descriptor, invocation.controls())?;
+        Ok(())
+    }
+
     fn check_name_within(
         &self,
         descriptor: &impl AsFd,
