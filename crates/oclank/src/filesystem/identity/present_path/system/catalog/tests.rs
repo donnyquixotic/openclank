@@ -9,7 +9,7 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(30)
 }
 
-fn refuses_known_writable_fixture(kernel: &Procfs, cancel: &CancellationToken) -> bool {
+pub(super) fn refuses_known_writable_fixture(kernel: &Procfs, cancel: &CancellationToken) -> bool {
     let writable = ["/", "/usr", "/usr/local", "/usr/local/bin", "/usr/bin"]
         .into_iter()
         .find(|path| match std::fs::metadata(path) {
