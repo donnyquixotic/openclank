@@ -20,6 +20,7 @@ use super::{IdentityError, VerificationError};
 pub(crate) mod descriptor_name;
 mod native;
 mod repository;
+mod table;
 #[cfg(test)]
 use native::{directory, regular, same_object};
 
@@ -151,7 +152,7 @@ impl Procfs {
         cancel: &CancellationToken,
     ) -> Result<MountEntry, ProcfsError> {
         let control = VerificationControl::bounded(deadline, cancel);
-        self.read_checked_controlled(wanted, control, || Ok(control.checkpoint()?))
+        table::read(self, wanted, control)
     }
 
     fn read_checked(
@@ -205,6 +206,16 @@ impl Procfs {
         self.recheck_controlled(control)?;
         let metadata = self.select_evidence(control)?;
         self.recheck_controlled(control)?;
+        let result = self.reopen_evidence(metadata, control)?;
+        self.recheck_evidence_controlled(&result, control)?;
+        Ok(result)
+    }
+
+    fn reopen_evidence(
+        &self,
+        metadata: OwnedFd,
+        control: VerificationControl<'_>,
+    ) -> Result<EvidenceFile, ProcfsError> {
         let readable = control.query(|| {
             rustix::fs::openat(
                 &self.descriptors,
@@ -216,12 +227,10 @@ impl Procfs {
         })?;
         native::regular_controlled(&readable, self.mount, control)?;
         native::same_object_controlled(&metadata, &readable, control)?;
-        let result = EvidenceFile {
+        Ok(EvidenceFile {
             metadata,
             readable: File::from(readable),
-        };
-        self.recheck_evidence_controlled(&result, control)?;
-        Ok(result)
+        })
     }
 
     fn recheck_evidence(&self, source: &EvidenceFile) -> Result<(), ProcfsError> {
@@ -234,11 +243,19 @@ impl Procfs {
         control: VerificationControl<'_>,
     ) -> Result<(), ProcfsError> {
         self.recheck_controlled(control)?;
+        self.recheck_file(source, control)?;
+        self.recheck_controlled(control)
+    }
+
+    fn recheck_file(
+        &self,
+        source: &EvidenceFile,
+        control: VerificationControl<'_>,
+    ) -> Result<(), ProcfsError> {
         native::regular_controlled(&source.metadata, self.mount, control)?;
         native::regular_controlled(&source.readable, self.mount, control)?;
         native::same_object_controlled(&source.metadata, &source.readable, control)?;
-        native::same_object_controlled(&source.metadata, &self.select_evidence(control)?, control)?;
-        self.recheck_controlled(control)
+        native::same_object_controlled(&source.metadata, &self.select_evidence(control)?, control)
     }
 }
 
