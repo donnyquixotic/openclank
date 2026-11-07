@@ -15,6 +15,14 @@ use tokio_util::sync::CancellationToken;
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
+fn catalog(kernel: &Procfs) -> Option<InstallationCatalog<'_>> {
+    let cancel = CancellationToken::new();
+    if super::super::tests::refuses_known_writable_fixture(kernel, &cancel) {
+        None
+    } else {
+        Some(InstallationCatalog::collect(kernel, &[], deadline(), &cancel).unwrap())
+    }
+}
 fn measured(run: impl FnOnce(VerificationControl<'_>)) -> u64 {
     let cancel = CancellationToken::new();
     let n = Cell::new(0);
@@ -90,7 +98,9 @@ fn stop(error: CatalogError) -> Option<Stop> {
 fn slot_acquisition_keeps_both_cold_local_cuts_and_every_original_facet() {
     let kernel = Procfs::open().unwrap();
     let cancel = CancellationToken::new();
-    let catalog = InstallationCatalog::collect(&kernel, &[], deadline(), &cancel).unwrap();
+    let Some(catalog) = catalog(&kernel) else {
+        return;
+    };
     let invocation = measured(|control| kernel.recheck_controlled(control).unwrap());
     for original in examples(&catalog) {
         let observation = &original.observation;
@@ -142,8 +152,9 @@ fn slot_acquisition_keeps_both_cold_local_cuts_and_every_original_facet() {
 #[test]
 fn slot_acquisition_samples_controls_at_every_query_and_first_and_final_deadlines() {
     let kernel = Procfs::open().unwrap();
-    let catalog =
-        InstallationCatalog::collect(&kernel, &[], deadline(), &CancellationToken::new()).unwrap();
+    let Some(catalog) = catalog(&kernel) else {
+        return;
+    };
     for original in examples(&catalog) {
         let view = SlotMetadata::new(original.slot, &original.observation);
         let total = queries(&kernel, &view);
@@ -187,8 +198,9 @@ fn slot_acquisition_samples_controls_at_every_query_and_first_and_final_deadline
 fn slot_acquisition_rejects_foreign_invocation_literal_and_profile_roles_before_io() {
     let kernel = Procfs::open().unwrap();
     let other = Procfs::open().unwrap();
-    let mut catalog =
-        InstallationCatalog::collect(&kernel, &[], deadline(), &CancellationToken::new()).unwrap();
+    let Some(mut catalog) = catalog(&kernel) else {
+        return;
+    };
     for fault in 0..4 {
         let original = &mut catalog.slots[0];
         if fault == 2 {
@@ -228,8 +240,9 @@ fn slot_acquisition_rejects_foreign_invocation_literal_and_profile_roles_before_
 #[test]
 fn slot_acquisition_retains_original_read_and_deny_only_mode_decisions() {
     let kernel = Procfs::open().unwrap();
-    let mut catalog =
-        InstallationCatalog::collect(&kernel, &[], deadline(), &CancellationToken::new()).unwrap();
+    let Some(mut catalog) = catalog(&kernel) else {
+        return;
+    };
     for class in [MetadataClass::Read, MetadataClass::DenyOnly] {
         let original = catalog
             .slots
@@ -262,8 +275,9 @@ fn slot_acquisition_closes_transient_handles_before_all_final_tails() {
             .unwrap()
     }
     let kernel = Procfs::open().unwrap();
-    let catalog =
-        InstallationCatalog::collect(&kernel, &[], deadline(), &CancellationToken::new()).unwrap();
+    let Some(catalog) = catalog(&kernel) else {
+        return;
+    };
     let invocation = measured(|control| kernel.recheck_controlled(control).unwrap());
     for original in examples(&catalog) {
         let view = SlotMetadata::new(original.slot, &original.observation);
