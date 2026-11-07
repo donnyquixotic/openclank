@@ -101,7 +101,11 @@ impl PrivateDirectory {
         self.recheck_controlled(VerificationControl::unbounded())
     }
 
-    fn recheck_controlled(&self, control: VerificationControl<'_>) -> Result<(), PrivateError> {
+    /// Rechecks the complete original private owner with the operation's actual controls.
+    pub(in crate::filesystem::identity) fn recheck_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<(), PrivateError> {
         self.verify(control, |checked| checked.require(self))
     }
 
@@ -123,6 +127,18 @@ impl PrivateDirectory {
             &CheckedPrivateDirectory<'frame, 'observations>,
         ) -> Result<(), E>,
     ) -> Result<(), E> {
+        self.verify_native(additional, std::iter::empty(), control, local)
+    }
+
+    fn verify_native<'owner, E: From<PrivateError>>(
+        &'owner self,
+        additional: &[&'owner OutsideDirectory],
+        native: impl Iterator<Item = &'owner super::NativeDirectory>,
+        control: VerificationControl<'owner>,
+        local: impl for<'frame, 'observations> FnOnce(
+            &CheckedPrivateDirectory<'frame, 'observations>,
+        ) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut namespaces = Vec::new();
         let mut next = Some(self);
         while let Some(namespace) = next {
@@ -138,7 +154,8 @@ impl PrivateDirectory {
             namespaces
                 .iter()
                 .flat_map(|namespace| namespace.outside.dependencies())
-                .chain(additional.iter().flat_map(|outside| outside.dependencies())),
+                .chain(additional.iter().flat_map(|outside| outside.dependencies()))
+                .chain(native),
             control,
             |checked| {
                 for outside in additional {
@@ -219,9 +236,15 @@ impl PrivateDirectory {
 
     /// Synchronizes checked directory ancestors while preserving this private chain.
     pub(crate) fn sync_ancestors(&self) -> Result<(), PrivateError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.sync_ancestors_controlled(VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
         self.sync_with(OutsideDirectory::sync_ancestors)
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn sync_with(
         &self,
         synchronize: impl FnOnce(&OutsideDirectory) -> Result<(), OutsideError>,
@@ -267,6 +290,9 @@ mod source_bytes;
 
 #[cfg(target_os = "linux")]
 mod association_bytes;
+
+#[cfg(target_os = "linux")]
+mod ancestors;
 
 #[cfg(target_os = "linux")]
 mod source_absence;
