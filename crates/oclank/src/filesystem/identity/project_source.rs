@@ -108,7 +108,7 @@ impl ProjectSource {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn recheck_cold(&mut self) -> Result<(), ProjectSourceError> {
+    fn recheck_cold(&self) -> Result<(), ProjectSourceError> {
         match &self.0 {
             Observation::Present {
                 parent,
