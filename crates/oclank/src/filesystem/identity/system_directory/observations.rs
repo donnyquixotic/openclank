@@ -9,12 +9,14 @@ pub(in crate::filesystem::identity) struct SystemDirectoryObservations {
 }
 
 impl SystemDirectoryObservations {
+    /// Starts an empty attempt without observing a directory.
     pub(in crate::filesystem::identity) const fn new() -> Self {
         Self {
             originals: Vec::new(),
         }
     }
 
+    /// Fully rechecks an exact selection's original capture before returning the same allocation.
     pub(in crate::filesystem::identity) fn observe(
         &mut self,
         directory: Arc<NativeDirectory>,
