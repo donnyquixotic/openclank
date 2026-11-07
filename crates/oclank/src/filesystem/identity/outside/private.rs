@@ -267,3 +267,6 @@ mod source_bytes;
 
 #[cfg(target_os = "linux")]
 mod association_bytes;
+
+#[cfg(target_os = "linux")]
+mod source_absence;
