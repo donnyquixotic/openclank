@@ -6,6 +6,9 @@ use crate::filesystem::identity::outside::{
     private_file::{PrivateFile, PrivateFileError},
 };
 use crate::fixture::Scratch;
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
 
 #[test]
 fn private_view_requires_both_original_private_owner_and_native_membership() {
@@ -32,9 +35,22 @@ fn private_view_requires_both_original_private_owner_and_native_membership() {
         )))
     ));
     let file = PrivateFile::create_new(&root, std::ffi::OsStr::new("file")).unwrap();
-    let result = child.verify(VerificationControl::unbounded(), |checked| {
-        file.recheck_within(checked)
-    });
+    let queries = Cell::new(0);
+    let result = child.verify(
+        VerificationControl::with_query_hook(
+            Instant::now() + Duration::from_secs(10),
+            &CancellationToken::new(),
+            &|| {
+                queries.set(queries.get() + 1);
+            },
+        ),
+        |checked| {
+            let before = queries.get();
+            let result = file.recheck_within(checked);
+            assert_eq!(queries.get(), before);
+            result
+        },
+    );
     assert!(matches!(
         result,
         Err(PrivateFileError::Private(PrivateError::Outside(
