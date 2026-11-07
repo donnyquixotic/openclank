@@ -27,6 +27,15 @@ impl<'owner> OutsideAncestorPlan<'owner> {
         control: VerificationControl<'_>,
     ) -> Result<Self, OutsideError> {
         owner.recheck_controlled(control)?;
+        let plan = Self::collect_pending(owner, control)?;
+        plan.verify(control)?;
+        Ok(plan)
+    }
+
+    fn collect_pending(
+        owner: &'owner OutsideDirectory,
+        control: VerificationControl<'_>,
+    ) -> Result<Self, OutsideError> {
         let root = NativeDirectory::open_controlled(Path::new("/"), control)?;
         let mut walk = ParentSelectionWalk {
             current: Arc::clone(owner.native_selection()),
@@ -52,13 +61,11 @@ impl<'owner> OutsideAncestorPlan<'owner> {
             ..
         } = walk;
         departed.push(current);
-        let plan = Self {
+        Ok(Self {
             owner,
             root,
             directories: departed,
-        };
-        plan.verify(control)?;
-        Ok(plan)
+        })
     }
 
     /// Synchronizes each original directory with fresh complete plan checks on both sides.
@@ -88,30 +95,43 @@ impl<'owner> OutsideAncestorPlan<'owner> {
     }
 
     fn verify(&self, control: VerificationControl<'_>) -> Result<(), OutsideError> {
-        let roots = self
-            .owner
+        graph::verify_roots_controlled(self.dependencies(), control, |checked| {
+            self.recheck_within(&checked)
+        })
+    }
+
+    /// Borrows this request's complete original owner, namespace root and retained chain.
+    pub(in crate::filesystem::identity) fn dependencies(
+        &self,
+    ) -> impl Iterator<Item = &NativeDirectory> {
+        self.owner
             .dependencies()
             .into_iter()
             .chain(std::iter::once(self.root.as_ref()))
-            .chain(self.directories.iter().map(AsRef::as_ref));
-        graph::verify_roots_controlled(roots, control, |checked| {
-            checked.require(&self.root)?;
-            for pair in self.directories.windows(2) {
-                parent_within(&checked, &pair[0], &pair[1])?;
-            }
-            for directory in &self.directories {
-                self.owner.recheck_ancestor_within(directory, &checked)?;
-            }
-            self.check_root(&checked)?;
-            self.check_root(&checked)?;
-            for directory in self.directories.iter().rev() {
-                self.owner.recheck_ancestor_within(directory, &checked)?;
-            }
-            for pair in self.directories.windows(2).rev() {
-                parent_within(&checked, &pair[0], &pair[1])?;
-            }
-            Ok(())
-        })
+            .chain(self.directories.iter().map(AsRef::as_ref))
+    }
+
+    /// Checks every original physical relation and outside facet within this exact native frame.
+    pub(in crate::filesystem::identity) fn recheck_within(
+        &self,
+        checked: &CheckedDirectories<'_, '_>,
+    ) -> Result<(), OutsideError> {
+        checked.require(&self.root)?;
+        for pair in self.directories.windows(2) {
+            parent_within(checked, &pair[0], &pair[1])?;
+        }
+        for directory in &self.directories {
+            self.owner.recheck_ancestor_within(directory, checked)?;
+        }
+        self.check_root(checked)?;
+        self.check_root(checked)?;
+        for directory in self.directories.iter().rev() {
+            self.owner.recheck_ancestor_within(directory, checked)?;
+        }
+        for pair in self.directories.windows(2).rev() {
+            parent_within(checked, &pair[0], &pair[1])?;
+        }
+        Ok(())
     }
 
     fn check_root(&self, checked: &CheckedDirectories<'_, '_>) -> Result<(), IdentityError> {
@@ -133,3 +153,5 @@ impl<'owner> OutsideAncestorPlan<'owner> {
 
 #[cfg(test)]
 mod tests;
+
+pub(in crate::filesystem::identity) mod private;
