@@ -16,7 +16,7 @@ pub(crate) enum LocatorError {
 }
 
 pub(super) fn target(kind: LocatorKind, bytes: &[u8]) -> Result<&Path, LocatorError> {
-    if bytes.len() as u64 > MAX_LOCATOR_BYTES {
+    if bytes.len() > MAX_LOCATOR_BYTES {
         return Err(LocatorError::TooLarge);
     }
     let text = std::str::from_utf8(bytes).map_err(|_| LocatorError::Invalid)?;

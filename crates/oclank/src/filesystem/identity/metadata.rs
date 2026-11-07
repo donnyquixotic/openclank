@@ -12,7 +12,7 @@ pub(crate) mod target;
 
 pub(crate) use locator::LocatorError;
 
-const MAX_LOCATOR_BYTES: u64 = 8192;
+const MAX_LOCATOR_BYTES: usize = 8192;
 
 /// Why selected metadata cannot provide its original proof.
 #[derive(Debug, thiserror::Error)]
@@ -142,6 +142,16 @@ impl LocatorFile {
 
     /// Rechecks object selection and rereads the bounded original file.
     pub(crate) fn recheck(&mut self) -> Result<(), MetadataError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(super::native::control::VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.recheck_cold()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn recheck_cold(&mut self) -> Result<(), MetadataError> {
         self.metadata.recheck()?;
         if read_locator(&mut self.metadata.file)? != self.bytes {
             return Err(MetadataError::Changed);
@@ -153,8 +163,9 @@ impl LocatorFile {
 fn read_locator(file: &mut File) -> Result<Vec<u8>, MetadataError> {
     file.rewind()?;
     let mut bytes = Vec::new();
-    file.take(MAX_LOCATOR_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_LOCATOR_BYTES {
+    file.take(MAX_LOCATOR_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_LOCATOR_BYTES {
         return Err(MetadataError::TooLarge);
     }
     Ok(bytes)
@@ -165,3 +176,6 @@ mod tests;
 
 #[cfg(target_os = "linux")]
 mod frame;
+
+#[cfg(target_os = "linux")]
+mod locator_frame;

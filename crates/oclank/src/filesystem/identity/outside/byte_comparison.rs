@@ -1,4 +1,4 @@
-//! Fixed trusted, Project and association readers compare complete bounded bytes under each native IO guard.
+//! Fixed source, locator and association readers compare complete bounded bytes under each native IO guard.
 
 use std::fs::File;
 use std::io::{self, Read, Seek};
@@ -22,10 +22,27 @@ pub(in crate::filesystem::identity) fn compare<const LIMIT: usize>(
     control: VerificationControl<'_>,
 ) -> Result<bool, ComparisonError> {
     let mut borrowed = file;
+    compare_reader::<LIMIT>(&mut borrowed, expected, control)
+}
+
+/// Compares complete bytes while preserving the locator owner's exclusive reader borrow.
+pub(in crate::filesystem::identity) fn compare_mut<const LIMIT: usize>(
+    file: &mut File,
+    expected: &[u8],
+    control: VerificationControl<'_>,
+) -> Result<bool, ComparisonError> {
+    compare_reader::<LIMIT>(file, expected, control)
+}
+
+fn compare_reader<const LIMIT: usize>(
+    reader: &mut (impl Read + Seek),
+    expected: &[u8],
+    control: VerificationControl<'_>,
+) -> Result<bool, ComparisonError> {
     control
-        .query(|| borrowed.rewind())
+        .query(|| reader.rewind())
         .map_err(ComparisonError::Native)?;
-    let mut reader = borrowed.take(LIMIT as u64 + 1);
+    let mut reader = reader.take(LIMIT as u64 + 1);
     let mut buffer = [0; 8192];
     let mut offset = 0;
     let mut equal = true;
