@@ -1,4 +1,4 @@
-//! Exact parent allocations and native names retain directories without sharing entry observations.
+//! Exact original selections retain child and physical-parent recipes without sharing entry observations.
 
 use super::super::{
     EntryError, NativeDirectory, PresentPathError, Procfs, SelectedComponent, VerificationControl,
@@ -31,15 +31,17 @@ struct ChildRecipe {
     name: OsString,
 }
 
-/// Recipes retain every key's original parent allocation until the collection attempt ends.
+/// Recipes retain every key's original allocation until the collection attempt ends.
 pub(super) struct DirectoryRecipes {
     children: HashMap<ChildRecipe, Arc<NativeDirectory>>,
+    parents: HashMap<OriginalDirectory, Option<Arc<NativeDirectory>>>,
 }
 
 impl DirectoryRecipes {
     pub(super) fn new() -> Self {
         Self {
             children: HashMap::new(),
+            parents: HashMap::new(),
         }
     }
 
@@ -76,6 +78,8 @@ impl DirectoryRecipes {
         Ok(selected)
     }
 }
+
+mod parents;
 
 impl ChildRecipe {
     fn new(parent: &Arc<NativeDirectory>, name: &OsStr) -> Result<Self, PresentPathError> {

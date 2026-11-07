@@ -44,14 +44,24 @@ impl<'kernel> CatalogSelections<'kernel> {
         {
             return Err(EntryError::Changed.into());
         }
-        if let super::NativeComponent::Name(name) = component {
-            return self
+        match component {
+            super::NativeComponent::Name(name) => self
                 .directories
                 .get_or_insert_with(recipes::DirectoryRecipes::new)
                 .component(&collector.current, name, self.kernel, control)
-                .map(Some);
+                .map(Some),
+            super::NativeComponent::Parent => {
+                collector.current = self
+                    .directories
+                    .get_or_insert_with(recipes::DirectoryRecipes::new)
+                    .parent(&collector.current, control)?
+                    .unwrap_or_else(|| Arc::clone(&collector.root));
+                Ok(None)
+            }
+            super::NativeComponent::Root | super::NativeComponent::Current => {
+                collector.select_step_controlled(component, control)
+            }
         }
-        collector.select_step_controlled(component, control)
     }
 
     /// Starts an independent literal route after freshly checking the retained original root.
