@@ -261,3 +261,6 @@ mod binding_lock;
 
 #[cfg(target_os = "linux")]
 mod rules_lock;
+
+#[cfg(target_os = "linux")]
+mod source_bytes;

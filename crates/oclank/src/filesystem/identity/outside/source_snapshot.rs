@@ -78,10 +78,21 @@ impl SourceSnapshot {
     pub(crate) fn recheck(&mut self) -> Result<(), SourceSnapshotError> {
         match &self.0 {
             Observation::Present { file, bytes } => {
-                if read_checked(file, read_body)? != *bytes {
-                    return Err(SourceSnapshotError::Changed);
+                #[cfg(target_os = "linux")]
+                {
+                    file.parent().verify_source_bytes(
+                        file,
+                        bytes,
+                        crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+                    )
                 }
-                Ok(())
+                #[cfg(not(target_os = "linux"))]
+                {
+                    if read_checked(file, read_body)? != *bytes {
+                        return Err(SourceSnapshotError::Changed);
+                    }
+                    Ok(())
+                }
             }
             Observation::Absent { parent, name } => check_absent(parent, || {
                 parent
@@ -166,3 +177,6 @@ pub(crate) mod pending;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+pub(super) mod frame;
