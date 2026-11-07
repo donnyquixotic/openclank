@@ -66,6 +66,10 @@ impl OriginalPath<'_, '_> {
 }
 
 impl SystemPathMetadata<'_, '_> {
+    /// Preserves the original present or missing path owner for shared native graph failures.
+    pub(super) fn native_error(&self, error: IdentityError) -> SystemPathError {
+        self.original.path_error(error.into())
+    }
     /// Retains the initial whole-input missing query without supplying ordinary absence.
     pub(in crate::filesystem::identity) fn require_initial_source(
         &self,
@@ -114,7 +118,7 @@ impl SystemPathMetadata<'_, '_> {
                 .map_err(FrameError::Owner)
         })
         .map_err(|error| match error {
-            FrameError::Native(error) => self.original.path_error(error.into()),
+            FrameError::Native(error) => self.native_error(error),
             FrameError::Owner(error) => error,
         })?;
         self.original.check_held_names(invocation)
