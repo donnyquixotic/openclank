@@ -13,6 +13,10 @@ use rustix::fs::{Mode, OFlags};
 use tokio_util::sync::CancellationToken;
 
 use super::executable::{ExecutableMetadata, ExecutableMetadataError};
+use super::native::control::VerificationControl;
+use super::{IdentityError, VerificationError};
+
+mod frame;
 use super::procfs::Procfs;
 use super::procfs::descriptor_name::DescriptorNameError;
 
@@ -67,6 +71,24 @@ impl From<DescriptorNameError> for KernelTargetError {
     }
 }
 
+impl From<IdentityError> for KernelTargetError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::Io(error) => Self::Lookup(error.kind()),
+            IdentityError::Verification(VerificationError::Cancelled) => Self::Cancelled,
+            IdentityError::Verification(VerificationError::TimedOut) => Self::TimedOut,
+            IdentityError::Verification(VerificationError::Storage) => Self::Storage,
+            IdentityError::UnsupportedNativeIdentity
+            | IdentityError::Unrepresentable
+            | IdentityError::InvalidName
+            | IdentityError::Changed
+            | IdentityError::Verification(
+                VerificationError::Cycle | VerificationError::MissingDependency,
+            ) => Self::Changed,
+        }
+    }
+}
+
 /// An original absolute lookup's held executable object, name and effective-access observation.
 ///
 /// This endpoint reference does not retain each alias or parent. A selecting walk must separately
@@ -106,13 +128,27 @@ impl<'kernel> KernelTarget<'kernel> {
         cancel: &CancellationToken,
         select: impl FnOnce(&Path) -> rustix::io::Result<OwnedFd>,
     ) -> Result<Self, KernelTargetError> {
-        checkpoint(deadline, cancel)?;
+        Self::open_controlled(
+            path,
+            kernel,
+            VerificationControl::bounded(deadline, cancel),
+            select,
+        )
+    }
+
+    fn open_controlled(
+        path: &Path,
+        kernel: &'kernel Procfs,
+        control: VerificationControl<'_>,
+        select: impl FnOnce(&Path) -> rustix::io::Result<OwnedFd>,
+    ) -> Result<Self, KernelTargetError> {
+        control.checkpoint()?;
         let source = retain_source(path)?;
-        let descriptor =
-            select(&source).map_err(|error| lookup_error(error, LookupStage::Initial))?;
-        checkpoint(deadline, cancel)?;
-        let metadata = ExecutableMetadata::observe(&descriptor, deadline, cancel)?;
-        let canonical = kernel.descriptor_name(&descriptor, deadline, cancel)?;
+        let descriptor = control.query_owner(|| {
+            select(&source).map_err(|error| lookup_error(error, LookupStage::Initial))
+        })?;
+        let metadata = ExecutableMetadata::observe_controlled(&descriptor, control)?;
+        let canonical = kernel.descriptor_name_controlled(&descriptor, control)?;
         let target = Self {
             source,
             kernel,
@@ -120,7 +156,7 @@ impl<'kernel> KernelTarget<'kernel> {
             canonical,
             metadata,
         };
-        target.recheck(deadline, cancel)?;
+        kernel.recheck_target(&target, control)?;
         Ok(target)
     }
 
@@ -136,17 +172,7 @@ impl<'kernel> KernelTarget<'kernel> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), KernelTargetError> {
-        checkpoint(deadline, cancel)?;
-        if self
-            .kernel
-            .descriptor_name(descriptor, deadline, cancel)?
-            .as_os_str()
-            != self.canonical.as_os_str()
-        {
-            return Err(KernelTargetError::Changed);
-        }
-        self.metadata.recheck(descriptor, deadline, cancel)?;
-        checkpoint(deadline, cancel)
+        self.check_endpoint_controlled(descriptor, VerificationControl::bounded(deadline, cancel))
     }
 
     /// Repeats the original absolute lookup without adopting changed or newly missing targets.
@@ -155,13 +181,8 @@ impl<'kernel> KernelTarget<'kernel> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), KernelTargetError> {
-        checkpoint(deadline, cancel)?;
-        self.check_endpoint(&self.descriptor, deadline, cancel)?;
-        let selected =
-            lookup(&self.source).map_err(|error| lookup_error(error, LookupStage::Recheck))?;
-        self.check_endpoint(&selected, deadline, cancel)?;
-        self.check_endpoint(&self.descriptor, deadline, cancel)?;
-        checkpoint(deadline, cancel)
+        self.kernel
+            .recheck_target(self, VerificationControl::bounded(deadline, cancel))
     }
 }
 
@@ -196,16 +217,6 @@ fn retain_source(path: &Path) -> Result<PathBuf, KernelTargetError> {
     source.try_reserve_exact(bytes.len())?;
     source.push(path);
     Ok(PathBuf::from(source))
-}
-
-fn checkpoint(deadline: Instant, cancel: &CancellationToken) -> Result<(), KernelTargetError> {
-    if cancel.is_cancelled() {
-        Err(KernelTargetError::Cancelled)
-    } else if Instant::now() >= deadline {
-        Err(KernelTargetError::TimedOut)
-    } else {
-        Ok(())
-    }
 }
 
 #[cfg(test)]
