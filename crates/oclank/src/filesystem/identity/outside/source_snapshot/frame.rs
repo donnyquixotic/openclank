@@ -1,11 +1,11 @@
 //! Fixed bounded reads compare every original source byte between file checks in one private frame.
 
 use std::fs::File;
-use std::io::{self, Read, Seek};
 
 use super::{MAX_SOURCE_BYTES, SourceSnapshotError};
 use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::outside::byte_comparison::{self, ComparisonError};
 use crate::filesystem::identity::outside::private::CheckedPrivateDirectory;
 use crate::filesystem::identity::outside::private_file::{PrivateFile, PrivateFileError};
 
@@ -26,29 +26,12 @@ fn compare_bytes(
     expected: &[u8],
     control: VerificationControl<'_>,
 ) -> Result<bool, SourceSnapshotError> {
-    let mut borrowed = file;
-    control.query(|| borrowed.rewind()).map_err(read_error)?;
-    let mut reader = borrowed.take(MAX_SOURCE_BYTES as u64 + 1);
-    let mut buffer = [0; 8192];
-    let mut offset = 0;
-    let mut equal = true;
-    loop {
-        let count = match control.query(|| reader.read(&mut buffer)) {
-            Ok(count) => count,
-            Err(IdentityError::Io(error)) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(read_error(error)),
-        };
-        if count == 0 {
-            break;
+    byte_comparison::compare::<MAX_SOURCE_BYTES>(file, expected, control).map_err(|error| {
+        match error {
+            ComparisonError::Native(error) => read_error(error),
+            ComparisonError::TooLarge => SourceSnapshotError::TooLarge,
         }
-        let end = offset + count;
-        equal &= expected.get(offset..end) == Some(&buffer[..count]);
-        offset = end;
-        if offset > MAX_SOURCE_BYTES {
-            return Err(SourceSnapshotError::TooLarge);
-        }
-    }
-    Ok(equal && offset == expected.len())
+    })
 }
 
 fn read_error(error: IdentityError) -> SourceSnapshotError {

@@ -396,3 +396,5 @@ fn protected_binding_snapshot_preserves_native_names_and_binary_original_bytes()
     assert_eq!(selected.bytes(), b"\xff\0\xfe");
     selected.sync_durable().unwrap();
 }
+
+mod frame;

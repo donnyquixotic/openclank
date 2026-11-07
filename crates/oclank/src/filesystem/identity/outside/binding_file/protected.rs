@@ -62,10 +62,21 @@ impl ProtectedBindingSnapshot {
         reason = "Exclusive snapshot access serializes descriptor cursor rewinds during validation"
     )]
     pub(crate) fn recheck(&mut self) -> Result<(), ProtectedSnapshotError> {
-        if read_checked(&self.file, read_body)? != self.bytes {
-            return Err(ProtectedSnapshotError::Changed);
+        #[cfg(target_os = "linux")]
+        {
+            self.file.parent().verify_association_bytes(
+                &self.file,
+                &self.bytes,
+                crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+            )
         }
-        Ok(())
+        #[cfg(not(target_os = "linux"))]
+        {
+            if read_checked(&self.file, read_body)? != self.bytes {
+                return Err(ProtectedSnapshotError::Changed);
+            }
+            Ok(())
+        }
     }
 
     /// Synchronizes the checked file and its complete directory-ancestor chain.
@@ -109,3 +120,6 @@ pub(crate) mod pending;
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
 mod unsupported;
+
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity::outside) mod frame;
