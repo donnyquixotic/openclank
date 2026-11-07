@@ -13,11 +13,13 @@ use super::entry::component::SelectedComponent;
 use super::entry::{EntryError, SelectedEntry};
 use super::kernel_target::{KernelTarget, KernelTargetError};
 use super::native::NativeDirectory;
+use super::native::control::VerificationControl;
 use super::native_path::remainders::PathRemainders;
 use super::native_path::{NativeComponent, NativePathError};
 use super::procfs::Procfs;
 use super::symlink::{SymlinkMetadata, SymlinkMetadataError};
 
+mod frame;
 pub(crate) mod missing;
 pub(crate) mod system;
 
@@ -38,6 +40,12 @@ pub(crate) enum PresentPathError {
     Spelling(#[from] NativePathError),
 }
 
+impl From<super::IdentityError> for PresentPathError {
+    fn from(error: super::IdentityError) -> Self {
+        Self::Entry(error.into())
+    }
+}
+
 struct ObservedLink<'kernel> {
     entry: SelectedEntry<'kernel>,
     metadata: SymlinkMetadata,
@@ -55,7 +63,9 @@ pub(crate) struct PresentPath<'source, 'kernel> {
     final_entry: SelectedEntry<'kernel>,
 }
 
-struct Collector<'kernel> {
+/// Retained original route metadata for its fixed invocation verification owner.
+pub(super) struct Collector<'kernel> {
+    kernel: &'kernel Procfs,
     root: Arc<NativeDirectory>,
     current: Arc<NativeDirectory>,
     directories: Vec<Arc<NativeDirectory>>,
@@ -81,8 +91,8 @@ impl<'source, 'kernel> PresentPath<'source, 'kernel> {
         after_collection: impl FnOnce(),
     ) -> Result<Self, PresentPathError> {
         let endpoint = KernelTarget::open(Path::new(source.as_str()), kernel, deadline, cancel)?;
-        let mut collector = Collector::new()?;
-        let final_entry = collector.walk(source, kernel, &endpoint, deadline, cancel)?;
+        let mut collector = Collector::new(kernel, VerificationControl::bounded(deadline, cancel))?;
+        let final_entry = collector.walk(source, &endpoint, deadline, cancel)?;
         let selected = Self {
             source,
             graph: collector,
@@ -121,9 +131,14 @@ impl<'source, 'kernel> PresentPath<'source, 'kernel> {
 }
 
 impl<'kernel> Collector<'kernel> {
-    fn new() -> Result<Self, PresentPathError> {
-        let root = NativeDirectory::open(Path::new("/")).map_err(EntryError::from)?;
+    fn new(
+        kernel: &'kernel Procfs,
+        control: VerificationControl<'_>,
+    ) -> Result<Self, PresentPathError> {
+        let root =
+            NativeDirectory::open_controlled(Path::new("/"), control).map_err(EntryError::from)?;
         Ok(Self {
+            kernel,
             current: Arc::clone(&root),
             root,
             directories: Vec::new(),
@@ -136,47 +151,48 @@ impl<'kernel> Collector<'kernel> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), PresentPathError> {
-        checkpoint(deadline, cancel)?;
-        self.root.recheck().map_err(EntryError::from)?;
-        for directory in &self.directories {
-            checkpoint(deadline, cancel)?;
-            directory.recheck().map_err(EntryError::from)?;
-        }
-        for link in &self.links {
-            link.entry.recheck(deadline, cancel)?;
-            link.metadata
-                .recheck(link.entry.descriptor(), deadline, cancel)?;
-            link.entry.recheck(deadline, cancel)?;
-        }
-        checkpoint(deadline, cancel)
+        self.kernel.recheck_collector(self, deadline, cancel)
     }
 
     fn select_step(
         &mut self,
         component: NativeComponent<'_>,
-        kernel: &'kernel Procfs,
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Option<SelectedComponent<'kernel>>, PresentPathError> {
-        checkpoint(deadline, cancel)?;
+        self.select_step_controlled(component, VerificationControl::bounded(deadline, cancel))
+    }
+
+    fn select_step_controlled(
+        &mut self,
+        component: NativeComponent<'_>,
+        control: VerificationControl<'_>,
+    ) -> Result<Option<SelectedComponent<'kernel>>, PresentPathError> {
+        control.checkpoint().map_err(EntryError::from)?;
         match component {
             NativeComponent::Root => {
-                self.root.recheck().map_err(EntryError::from)?;
+                self.root
+                    .recheck_controlled(control)
+                    .map_err(EntryError::from)?;
                 self.current = Arc::clone(&self.root);
             }
-            NativeComponent::Current => self.current.recheck().map_err(EntryError::from)?,
+            NativeComponent::Current => self
+                .current
+                .recheck_controlled(control)
+                .map_err(EntryError::from)?,
             NativeComponent::Parent => {
                 self.current = self
                     .current
-                    .parent()
+                    .parent_controlled(control)
                     .map_err(EntryError::from)?
                     .unwrap_or_else(|| Arc::clone(&self.root));
             }
             NativeComponent::Name(name) => {
-                return Ok(Some(
-                    self.current
-                        .select_component(name, kernel, deadline, cancel)?,
-                ));
+                return Ok(Some(self.current.select_component_under(
+                    name,
+                    self.kernel,
+                    control,
+                )?));
             }
         }
         Ok(None)
@@ -197,7 +213,6 @@ impl<'kernel> Collector<'kernel> {
     fn walk(
         &mut self,
         source: LiteralCommandSelector<'_>,
-        kernel: &'kernel Procfs,
         endpoint: &KernelTarget<'kernel>,
         deadline: Instant,
         cancel: &CancellationToken,
@@ -206,7 +221,7 @@ impl<'kernel> Collector<'kernel> {
         loop {
             checkpoint(deadline, cancel)?;
             let step = pending.next_step().ok_or(PresentPathError::WrongKind)?;
-            let Some(entry) = self.select_step(step.component, kernel, deadline, cancel)? else {
+            let Some(entry) = self.select_step(step.component, deadline, cancel)? else {
                 continue;
             };
             match entry {

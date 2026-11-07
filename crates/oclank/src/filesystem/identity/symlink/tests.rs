@@ -285,3 +285,49 @@ fn symlink_metadata_errors_keep_fixed_causes_without_target_text_or_library_sour
         assert!(std::error::Error::source(&error).is_none());
     }
 }
+
+#[test]
+fn controlled_symlink_leaf_checks_all_three_queries_and_exact_original_facts() {
+    let (_fixture, fd) = fixture();
+    let cancel = CancellationToken::new();
+    let selected = SymlinkMetadata::observe(&fd, deadline(), &cancel).unwrap();
+    let queried = Cell::new(0);
+    let hook = || queried.set(queried.get() + 1);
+    selected
+        .recheck_controlled(
+            &fd,
+            VerificationControl::with_query_hook(deadline(), &cancel, &hook),
+        )
+        .unwrap();
+    assert_eq!(queried.get(), 3);
+    for stop in 1..=3 {
+        let cancel = CancellationToken::new();
+        let queried = Cell::new(0);
+        let hook = || {
+            queried.set(queried.get() + 1);
+            if queried.get() == stop {
+                cancel.cancel();
+            }
+        };
+        assert_eq!(
+            selected.recheck_controlled(
+                &fd,
+                VerificationControl::with_query_hook(deadline(), &cancel, &hook)
+            ),
+            Err(SymlinkMetadataError::Cancelled)
+        );
+        assert_eq!(queried.get(), stop);
+    }
+    for change_target in [false, true] {
+        let mut selected = SymlinkMetadata::observe(&fd, deadline(), &cancel).unwrap();
+        if change_target {
+            selected.target.push("different");
+        } else {
+            selected.metadata.st_uid ^= 1;
+        }
+        assert_eq!(
+            selected.recheck_controlled(&fd, VerificationControl::unbounded()),
+            Err(SymlinkMetadataError::Changed)
+        );
+    }
+}

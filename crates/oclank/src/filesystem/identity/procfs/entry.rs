@@ -1,4 +1,4 @@
-//! One fixed entry check borrows the original invocation route until its complete closing check.
+//! Fixed entry and route verifiers borrow original invocation objects until their complete closing checks.
 
 use std::marker::PhantomData;
 use std::os::fd::AsFd;
@@ -10,7 +10,7 @@ use super::{Procfs, VerificationControl};
 use crate::filesystem::identity::entry::{EntryError, SelectedEntry};
 use crate::filesystem::identity::native::graph::CheckedDirectories;
 
-/// Original procfs objects borrowed only by the fixed metadata verifier for one entry.
+/// Original procfs objects borrowed only by fixed entry and route metadata verifiers.
 pub(in crate::filesystem::identity) struct CheckedDescriptorNames<'owner, 'operation> {
     owner: &'owner Procfs,
     control: VerificationControl<'operation>,
@@ -18,6 +18,11 @@ pub(in crate::filesystem::identity) struct CheckedDescriptorNames<'owner, 'opera
 }
 
 impl CheckedDescriptorNames<'_, '_> {
+    /// Copies original control inputs without exposing a successful verification predicate.
+    pub(in crate::filesystem::identity) const fn controls(&self) -> VerificationControl<'_> {
+        self.control
+    }
+
     /// Rejects a separately captured invocation route before querying a descriptor.
     pub(in crate::filesystem::identity) fn require(
         &self,
@@ -63,3 +68,5 @@ impl Procfs {
         Ok(control.checkpoint()?)
     }
 }
+
+mod collector;

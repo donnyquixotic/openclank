@@ -225,6 +225,7 @@ fn present_path_walk_checks_endpoint_and_stop_conditions_independently() {
         KernelTarget::open(&scratch.join("first"), &kernel, deadline(), &cancel).unwrap();
     let root = NativeDirectory::open(Path::new("/")).unwrap();
     let mut collector = Collector {
+        kernel: &kernel,
         current: Arc::clone(&root),
         root,
         directories: Vec::new(),
@@ -233,7 +234,6 @@ fn present_path_walk_checks_endpoint_and_stop_conditions_independently() {
     assert!(matches!(
         collector.walk(
             literal(&scratch.join("second")),
-            &kernel,
             &endpoint,
             deadline(),
             &cancel
@@ -242,13 +242,7 @@ fn present_path_walk_checks_endpoint_and_stop_conditions_independently() {
     ));
     for name in ["dir", "first/child"] {
         assert!(matches!(
-            collector.walk(
-                literal(&scratch.join(name)),
-                &kernel,
-                &endpoint,
-                deadline(),
-                &cancel
-            ),
+            collector.walk(literal(&scratch.join(name)), &endpoint, deadline(), &cancel),
             Err(PresentPathError::WrongKind)
         ));
     }
@@ -257,7 +251,6 @@ fn present_path_walk_checks_endpoint_and_stop_conditions_independently() {
     assert!(matches!(
         collector.walk(
             literal(&scratch.join("first")),
-            &kernel,
             &endpoint,
             Instant::now(),
             &cancel
@@ -268,7 +261,6 @@ fn present_path_walk_checks_endpoint_and_stop_conditions_independently() {
     assert!(matches!(
         collector.walk(
             literal(&scratch.join("first")),
-            &kernel,
             &endpoint,
             deadline(),
             &cancel
