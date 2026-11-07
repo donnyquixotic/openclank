@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use super::{OutsideDirectory, OutsideError};
 use crate::filesystem::identity::native::control::VerificationControl;
-use crate::filesystem::identity::native::graph::{self, CheckedDirectories};
+use crate::filesystem::identity::native::graph;
 use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
 use crate::filesystem::identity::{IdentityError, VerificationError};
+pub(super) use checked::CheckedPrivateDirectory;
 
 /// Why an outside namespace cannot supply its private protection proof.
 #[derive(Debug, thiserror::Error)]
@@ -90,14 +91,14 @@ impl PrivateDirectory {
     }
 
     fn recheck_controlled(&self, control: VerificationControl<'_>) -> Result<(), PrivateError> {
-        self.verify(control, |_| Ok(()))
+        self.verify(control, |checked| checked.require(self))
     }
 
     fn verify(
         &self,
         control: VerificationControl<'_>,
         local: impl for<'frame, 'observations> FnOnce(
-            &CheckedDirectories<'frame, 'observations>,
+            &CheckedPrivateDirectory<'frame, 'observations>,
         ) -> Result<(), PrivateError>,
     ) -> Result<(), PrivateError> {
         let mut namespaces = Vec::new();
@@ -121,12 +122,13 @@ impl PrivateDirectory {
                         .user
                         .check_directory_within(&namespace.outside.native, &checked)?;
                 }
-                local(&checked)?;
+                let private = CheckedPrivateDirectory::new(self, checked);
+                local(&private)?;
                 for namespace in namespaces.iter().rev() {
                     namespace
                         .user
-                        .check_directory_within(&namespace.outside.native, &checked)?;
-                    namespace.outside.recheck_within(&checked)?;
+                        .check_directory_within(&namespace.outside.native, private.native())?;
+                    namespace.outside.recheck_within(private.native())?;
                 }
                 Ok(())
             },
@@ -195,3 +197,5 @@ impl PrivateDirectory {
 mod tests;
 #[cfg(all(test, target_os = "macos"))]
 mod unsupported;
+
+mod checked;

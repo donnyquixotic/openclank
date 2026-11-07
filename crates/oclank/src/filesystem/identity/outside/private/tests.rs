@@ -8,7 +8,7 @@ use super::*;
 use crate::filesystem::identity::{DirectoryIdentity, IdentityError};
 use crate::fixture::Scratch;
 
-fn outside_base(fixture: &Scratch) -> Result<OutsideDirectory, OutsideError> {
+pub(super) fn outside_base(fixture: &Scratch) -> Result<OutsideDirectory, OutsideError> {
     for name in ["repository", "worktree", "data"] {
         fs::create_dir(fixture.join(name)).map_err(IdentityError::from)?;
         symlink(name, fixture.join(format!("{name}-alias"))).map_err(IdentityError::from)?;
@@ -20,7 +20,9 @@ fn outside_base(fixture: &Scratch) -> Result<OutsideDirectory, OutsideError> {
     OutsideDirectory::open_existing(&fixture.join("data-alias"), &repository, &worktree)
 }
 
-fn private_root(base: &OutsideDirectory) -> Result<Option<Arc<PrivateDirectory>>, PrivateError> {
+pub(super) fn private_root(
+    base: &OutsideDirectory,
+) -> Result<Option<Arc<PrivateDirectory>>, PrivateError> {
     let result = PrivateDirectory::create(base, OsStr::new("bindings"), InvocationUser::capture());
     let opened = base.open_child(OsStr::new("bindings"))?;
     let kind = rustix::fs::fstatfs(&opened.native.directory().0)
