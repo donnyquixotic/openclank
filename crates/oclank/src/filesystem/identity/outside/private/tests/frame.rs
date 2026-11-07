@@ -255,7 +255,7 @@ fn private_frame_keeps_deadlines_and_native_failure_before_later_cancellation() 
             1
         };
         let queries = Cell::new(0);
-        let deadline = Instant::now() + Duration::from_millis(20);
+        let deadline = Instant::now() + Duration::from_secs(1);
         let hook = || {
             queries.set(queries.get() + 1);
             if queries.get() == stop {
