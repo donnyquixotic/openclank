@@ -199,6 +199,12 @@ fn metadata_frame_rejects_foreign_equal_parent_frame_and_unsafe_names_before_fil
         ));
         assert_eq!(count.finish_counts().unwrap().directory_upper_bound(), 0);
     }
+    let count = OpenCountScope::start().unwrap();
+    assert!(matches!(
+        open_regular_controlled(root.directory(), OsStr::new("HEAD\0"), VerificationControl::unbounded()),
+        Err(NamedFileError::OpenIo(error)) if error.kind() == io::ErrorKind::InvalidInput
+    ));
+    assert_eq!(count.finish_counts().unwrap().directory_upper_bound(), 0);
 }
 
 #[test]

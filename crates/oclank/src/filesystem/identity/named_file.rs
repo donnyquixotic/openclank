@@ -3,6 +3,7 @@
 use super::native::{control::VerificationControl, require_child_name};
 use super::{Directory, IdentityError};
 use rustix::fs::{Mode, OFlags};
+use rustix::path::Arg as _;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -36,14 +37,16 @@ fn open_with_metadata(
     control.checkpoint()?;
     require_child_name(name)?;
     let selected = control.query_owner(|| {
-        #[cfg(test)]
-        super::directory_open::counter::record_entry();
-        rustix::fs::openat(
-            &parent.0,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
+        name.into_with_c_str(|name| {
+            #[cfg(test)]
+            super::directory_open::counter::record_entry();
+            rustix::fs::openat(
+                &parent.0,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+        })
         .map(File::from)
         .map_err(io::Error::from)
         .map_err(NamedFileError::OpenIo)
