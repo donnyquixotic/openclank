@@ -55,17 +55,7 @@ impl DirectoryRecipes {
         control.checkpoint().map_err(EntryError::from)?;
         let key = ChildRecipe::new(parent, name)?;
         if let Some(original) = self.children.get(&key) {
-            original
-                .recheck_controlled(control)
-                .map_err(EntryError::from)?;
-            let selected = match parent.select_component_under(name, kernel, control) {
-                Err(EntryError::ChildMissing) => return Err(EntryError::Changed.into()),
-                other => other?,
-            };
-            let SelectedComponent::Directory(current) = selected else {
-                return Err(EntryError::Changed.into());
-            };
-            require_original_object(original, &current, control)?;
+            kernel.recheck_reused_directory(parent, name, original, control)?;
             return Ok(SelectedComponent::Directory(Arc::clone(original)));
         }
         let selected = parent.select_component_under(name, kernel, control)?;

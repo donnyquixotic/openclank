@@ -30,6 +30,20 @@ fn native_queries(roots: &[&NativeDirectory]) -> u64 {
     .unwrap();
     n.get()
 }
+fn kernel_queries(kernel: &Procfs) -> u64 {
+    let cancel = CancellationToken::new();
+    let n = Cell::new(0);
+    let hook = || n.set(n.get() + 1);
+    kernel
+        .recheck_controlled(VerificationControl::with_query_hook(
+            deadline(),
+            &cancel,
+            &hook,
+        ))
+        .unwrap();
+    n.get()
+}
+
 fn queries(parent: &Arc<NativeDirectory>, kernel: &Procfs, reuse: bool) -> u64 {
     let cancel = CancellationToken::new();
     let mut recipes = DirectoryRecipes::new();
@@ -136,7 +150,7 @@ fn directory_recipes_keep_every_leaf_independent_and_do_not_freeze_generic_direc
 }
 
 #[test]
-fn directory_recipes_preserve_all_fresh_entry_checks_and_opened_mount_queries_on_reuse() {
+fn directory_recipes_recheck_original_names_objects_and_mounts_without_recapturing() {
     let scratch = Scratch::created("directory-recipes-census");
     fs::create_dir(scratch.join("d")).unwrap();
     let parent = NativeDirectory::open(&scratch).unwrap();
@@ -153,21 +167,7 @@ fn directory_recipes_preserve_all_fresh_entry_checks_and_opened_mount_queries_on
             )
             .unwrap(),
     );
-    let fresh_n = Cell::new(0);
-    let fresh_hook = || fresh_n.set(fresh_n.get() + 1);
-    let count = OpenCountScope::start().unwrap();
-    let fresh = directory(
-        parent
-            .select_component_under(
-                OsStr::new("d"),
-                &kernel,
-                VerificationControl::with_query_hook(deadline(), &cancel, &fresh_hook),
-            )
-            .unwrap(),
-    );
-    let fresh_opens = count.finish().unwrap();
-    let expected =
-        fresh_n.get() + native_queries(&[&original]) + native_queries(&[&original, &fresh]) + 6;
+    let expected = 2 * kernel_queries(&kernel) + native_queries(&[&original]) + 11;
     let n = Cell::new(0);
     let hook = || n.set(n.get() + 1);
     let count = OpenCountScope::start().unwrap();
@@ -183,7 +183,7 @@ fn directory_recipes_preserve_all_fresh_entry_checks_and_opened_mount_queries_on
     );
     assert!(Arc::ptr_eq(&original, &repeated));
     assert_eq!(n.get(), expected);
-    assert_eq!(count.finish().unwrap(), fresh_opens + 20);
+    assert_eq!(count.finish().unwrap(), 15);
 }
 
 #[test]
@@ -289,8 +289,8 @@ fn directory_recipes_never_reclassify_a_captured_directory_as_missing_or_an_alia
                 )
                 .unwrap(),
         );
-        let before = native_queries(&[&original]);
-        let missing_at = before + native_queries(&[&parent]) + 1;
+        let before = kernel_queries(&kernel) + native_queries(&[&original]) / 2;
+        let missing_at = before + 1;
         let n = Cell::new(0);
         let hook = || {
             n.set(n.get() + 1);
@@ -372,16 +372,7 @@ fn directory_recipes_reject_a_different_observed_object_even_after_original_name
             )
             .unwrap(),
     );
-    let first = native_queries(&[&original]);
-    let fresh = Cell::new(0);
-    let probe = || fresh.set(fresh.get() + 1);
-    parent
-        .select_component_under(
-            OsStr::new("d"),
-            &kernel,
-            VerificationControl::with_query_hook(deadline(), &cancel, &probe),
-        )
-        .unwrap();
+    let first = kernel_queries(&kernel) + native_queries(&[&original]) / 2;
     let n = Cell::new(0);
     let hook = || {
         n.set(n.get() + 1);
@@ -389,7 +380,7 @@ fn directory_recipes_reject_a_different_observed_object_even_after_original_name
             fs::rename(scratch.join("d"), scratch.join("original")).unwrap();
             fs::create_dir(scratch.join("d")).unwrap();
         }
-        if n.get() == first + fresh.get() {
+        if n.get() == first + 1 {
             fs::rename(scratch.join("d"), scratch.join("observed")).unwrap();
             fs::rename(scratch.join("original"), scratch.join("d")).unwrap();
         }
