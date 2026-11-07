@@ -66,6 +66,13 @@ fn parent_recipes_retain_exact_original_child_allocations_and_original_parents()
     drop(first);
     drop(second);
     assert!(retained.upgrade().is_some());
+    let root = NativeDirectory::open(Path::new("/")).unwrap();
+    let retained_root = Arc::downgrade(&root);
+    assert!(recipes.parent(&root, control).unwrap().is_none());
+    drop(root);
+    assert!(retained_root.upgrade().is_some());
+    drop(recipes);
+    assert!(retained_root.upgrade().is_none());
 }
 
 #[test]
