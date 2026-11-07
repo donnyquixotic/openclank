@@ -26,7 +26,9 @@ impl MetadataFile {
             checked.controls(),
         )
         .map_err(|error| match error {
-            NamedFileError::Io(error) => MetadataError::Io(error),
+            NamedFileError::OpenIo(error) | NamedFileError::MetadataIo(error) => {
+                MetadataError::Io(error)
+            }
             NamedFileError::Identity(error) => MetadataError::Identity(error),
         })?;
         let held = checked.controls().query(|| self.file.metadata())?;

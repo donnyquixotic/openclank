@@ -85,10 +85,68 @@ fn comparison_error(error: ComparisonError) -> ProjectSourceError {
 
 fn named_error(error: NamedFileError) -> ProjectSourceError {
     match error {
-        NamedFileError::Io(error) if error.kind() == io::ErrorKind::NotFound => {
+        NamedFileError::OpenIo(error) if error.kind() == io::ErrorKind::NotFound => {
             ProjectSourceError::Changed
         }
-        NamedFileError::Io(error) => ProjectSourceError::Io(error),
+        NamedFileError::OpenIo(error) | NamedFileError::MetadataIo(error) => {
+            ProjectSourceError::Io(error)
+        }
         NamedFileError::Identity(error) => ProjectSourceError::Identity(error),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn project_frame_distinguishes_open_and_kind_metadata_missing_even_after_late_cancel() {
+    use crate::filesystem::Directory;
+    use crate::filesystem::identity::named_file::open_regular_with_metadata_error;
+    use crate::fixture::Scratch;
+    use std::cell::Cell;
+    use std::fs;
+    use std::time::{Duration, Instant};
+    use tokio_util::sync::CancellationToken;
+
+    for late_cancel in [false, true] {
+        for metadata_failure in [false, true] {
+            let scratch = Scratch::created("project-named-error-stage");
+            let parent = Directory::open(&scratch).unwrap();
+            if metadata_failure {
+                fs::write(scratch.join("config.toml"), b"a").unwrap();
+            }
+            let cancel = CancellationToken::new();
+            let queries = Cell::new(0);
+            let stop = if metadata_failure { 2 } else { 1 };
+            let hook = || {
+                queries.set(queries.get() + 1);
+                if late_cancel && queries.get() == stop {
+                    cancel.cancel();
+                }
+            };
+            let control = VerificationControl::with_query_hook(
+                Instant::now() + Duration::from_secs(10),
+                &cancel,
+                &hook,
+            );
+            let error = if metadata_failure {
+                open_regular_with_metadata_error(
+                    &parent,
+                    std::ffi::OsStr::new("config.toml"),
+                    control,
+                    io::ErrorKind::NotFound.into(),
+                )
+            } else {
+                open_regular_controlled(&parent, std::ffi::OsStr::new("config.toml"), control)
+            }
+            .unwrap_err();
+            assert_eq!(queries.get(), stop);
+            let error = named_error(error);
+            if metadata_failure {
+                assert!(
+                    matches!(error, ProjectSourceError::Io(error) if error.kind() == io::ErrorKind::NotFound)
+                );
+            } else {
+                assert!(matches!(error, ProjectSourceError::Changed));
+            }
+        }
     }
 }

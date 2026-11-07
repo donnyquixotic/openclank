@@ -13,7 +13,9 @@ pub(in crate::filesystem::identity) enum NamedFileError {
     #[error(transparent)]
     Identity(#[from] IdentityError),
     #[error(transparent)]
-    Io(#[from] io::Error),
+    OpenIo(io::Error),
+    #[error(transparent)]
+    MetadataIo(io::Error),
 }
 
 /// Opens one regular no-follow child under actual controls; original object and owner checks remain required.
@@ -21,6 +23,15 @@ pub(in crate::filesystem::identity) fn open_regular_controlled(
     parent: &Directory,
     name: &OsStr,
     control: VerificationControl<'_>,
+) -> Result<File, NamedFileError> {
+    open_with_metadata(parent, name, control, File::metadata)
+}
+
+fn open_with_metadata(
+    parent: &Directory,
+    name: &OsStr,
+    control: VerificationControl<'_>,
+    metadata: impl FnOnce(&File) -> io::Result<std::fs::Metadata>,
 ) -> Result<File, NamedFileError> {
     control.checkpoint()?;
     require_child_name(name)?;
@@ -35,13 +46,25 @@ pub(in crate::filesystem::identity) fn open_regular_controlled(
         )
         .map(File::from)
         .map_err(io::Error::from)
-        .map_err(NamedFileError::Io)
+        .map_err(NamedFileError::OpenIo)
     })?;
     if !control
-        .query_owner(|| selected.metadata().map_err(NamedFileError::Io))?
+        .query_owner(|| metadata(&selected).map_err(NamedFileError::MetadataIo))?
         .is_file()
     {
-        return Err(NamedFileError::Io(io::ErrorKind::InvalidInput.into()));
+        return Err(NamedFileError::MetadataIo(
+            io::ErrorKind::InvalidInput.into(),
+        ));
     }
     Ok(selected)
+}
+
+#[cfg(test)]
+pub(super) fn open_regular_with_metadata_error(
+    parent: &Directory,
+    name: &OsStr,
+    control: VerificationControl<'_>,
+    error: io::Error,
+) -> Result<File, NamedFileError> {
+    open_with_metadata(parent, name, control, |_| Err(error))
 }
