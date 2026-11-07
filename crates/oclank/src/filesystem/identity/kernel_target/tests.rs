@@ -1,4 +1,47 @@
 use super::*;
+
+#[test]
+fn whole_path_counter_includes_followed_directories_files_and_failed_native_lookups() {
+    use crate::filesystem::identity::directory_open::counter::{OpenCountScope, OpenCounts};
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::created("whole-path-open-count");
+    fs::create_dir(scratch.join("directory")).unwrap();
+    fs::write(scratch.join("file"), b"unread fixture").unwrap();
+    symlink("directory", scratch.join("alias")).unwrap();
+    let scope = OpenCountScope::start().unwrap();
+    for (name, kind) in [
+        ("directory", rustix::fs::FileType::Directory),
+        ("file", rustix::fs::FileType::RegularFile),
+        ("alias", rustix::fs::FileType::Directory),
+    ] {
+        let fd = lookup(&scratch.join(name)).unwrap();
+        assert_eq!(
+            rustix::fs::FileType::from_raw_mode(rustix::fs::fstat(&fd).unwrap().st_mode),
+            kind
+        );
+    }
+    assert_eq!(
+        lookup(&scratch.join("missing")).unwrap_err(),
+        rustix::io::Errno::NOENT
+    );
+    assert_eq!(
+        lookup(&scratch.join("file/child")).unwrap_err(),
+        rustix::io::Errno::NOTDIR
+    );
+    assert_eq!(
+        lookup(Path::new(OsStr::from_bytes(b"bad\0path"))).unwrap_err(),
+        rustix::io::Errno::INVAL
+    );
+    let counts = scope.finish_counts().unwrap();
+    assert_eq!(
+        counts,
+        OpenCounts {
+            directories: 0,
+            entries: 5
+        }
+    );
+    assert_eq!(counts.directory_upper_bound(), 5);
+}
 use crate::fixture::Scratch;
 use std::ffi::OsStr;
 use std::fs;

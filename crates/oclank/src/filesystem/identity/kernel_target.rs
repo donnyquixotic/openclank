@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
 use rustix::fs::{Mode, OFlags};
+use rustix::path::Arg;
 use tokio_util::sync::CancellationToken;
 
 use super::executable::{ExecutableMetadata, ExecutableMetadataError};
@@ -196,12 +197,16 @@ impl<'kernel> KernelTarget<'kernel> {
 }
 
 fn lookup(path: &Path) -> rustix::io::Result<OwnedFd> {
-    rustix::fs::openat(
-        rustix::fs::CWD,
-        path,
-        OFlags::PATH | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
+    path.into_with_c_str(|path| {
+        #[cfg(test)]
+        super::directory_open::counter::record_entry();
+        rustix::fs::openat(
+            rustix::fs::CWD,
+            path,
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+    })
 }
 
 fn lookup_error(error: rustix::io::Errno, stage: LookupStage) -> KernelTargetError {

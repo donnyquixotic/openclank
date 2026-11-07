@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
 use rustix::fs::{FileType, Mode, OFlags, Stat};
+use rustix::path::Arg;
 use tokio_util::sync::CancellationToken;
 
 use super::IdentityError;
@@ -309,12 +310,16 @@ impl SelectedEntry<'_> {
 }
 
 fn open_entry(parent: &NativeDirectory, name: &OsStr) -> rustix::io::Result<OwnedFd> {
-    rustix::fs::openat(
-        &parent.directory().0,
-        name,
-        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
+    name.into_with_c_str(|name| {
+        #[cfg(test)]
+        super::directory_open::counter::record_entry();
+        rustix::fs::openat(
+            &parent.directory().0,
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+    })
 }
 
 fn lookup_error(error: rustix::io::Errno, stage: LookupStage) -> EntryError {

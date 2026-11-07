@@ -156,13 +156,22 @@ fn catalog_owner_counts_all_original_nodes_edges_and_distinct_facets_on_every_fr
     );
     let expected =
         4 * u64::try_from(nodes.len()).unwrap() + 2 * u64::try_from(profiles.len()).unwrap() + 6;
+    let mut entry_lookups = 0;
+    for slot in &catalog.slots {
+        let links = u64::try_from(slot.observation.original.graph().links.len()).unwrap();
+        entry_lookups += 6 + match slot.observation.original {
+            OriginalPath::Present { .. } => 4 * links,
+            OriginalPath::Missing(_) => 8 * links,
+        };
+    }
     let bound = 8 * u64::try_from(nodes.len() + edges + profiles.len() + subjects).unwrap() + 32;
     for _ in 0..2 {
         let count = OpenCountScope::start().unwrap();
         catalog.recheck(deadline(), &cancel).unwrap();
-        let opens = count.finish().unwrap();
-        assert_eq!(opens, expected);
-        assert!(opens <= bound);
+        let opens = count.finish_counts().unwrap();
+        assert_eq!(opens.directories, expected);
+        assert_eq!(opens.entries, entry_lookups);
+        assert!(opens.directory_upper_bound() <= bound);
     }
 }
 
