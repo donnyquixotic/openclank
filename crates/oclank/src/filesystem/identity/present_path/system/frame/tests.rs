@@ -190,13 +190,15 @@ fn system_owner_requires_every_captured_system_stamp_at_its_original_route_role(
                         owner.directories[0].original_directory().canonical_path(),
                     )
                     .unwrap();
-                    owner.directories[0] =
-                        SystemDirectoryMetadata::observe(fresh, deadline(), &cancel).unwrap();
+                    owner.directories[0] = Arc::new(
+                        SystemDirectoryMetadata::observe(fresh, deadline(), &cancel).unwrap(),
+                    );
                 }
                 1 => {
                     let different = Arc::clone(&owner.original.graph().directories[0]);
-                    owner.directories[0] =
-                        SystemDirectoryMetadata::observe(different, deadline(), &cancel).unwrap();
+                    owner.directories[0] = Arc::new(
+                        SystemDirectoryMetadata::observe(different, deadline(), &cancel).unwrap(),
+                    );
                 }
                 2 => {
                     owner.directories.pop().unwrap();

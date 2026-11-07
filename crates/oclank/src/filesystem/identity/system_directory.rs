@@ -35,6 +35,8 @@ pub(crate) enum SystemDirectoryError {
     Cancelled,
     #[error("system installation directory observation exceeded its deadline")]
     TimedOut,
+    #[error("system installation directory observation storage is unavailable")]
+    Storage,
 }
 
 impl From<io::Error> for SystemDirectoryError {
@@ -96,15 +98,29 @@ impl SystemDirectoryMetadata {
         cancel: &CancellationToken,
         after_observation: impl FnOnce(),
     ) -> Result<Self, SystemDirectoryError> {
+        Self::observe_controlled_with(
+            directory,
+            VerificationControl::bounded(deadline, cancel),
+            after_observation,
+        )
+    }
+
+    fn observe_controlled_with(
+        directory: Arc<NativeDirectory>,
+        control: VerificationControl<'_>,
+        after_observation: impl FnOnce(),
+    ) -> Result<Self, SystemDirectoryError> {
         let (metadata, mount) =
-            observe_facts(&directory, deadline, cancel, directory_mount_within)?;
+            observe_facts_controlled(&directory, control, directory_mount_within, || {
+                Ok(rustix::fs::fstat(&directory.directory().0).map_err(io::Error::from)?)
+            })?;
         let selected = Self {
             directory,
             metadata,
             mount,
         };
         after_observation();
-        selected.recheck(deadline, cancel)?;
+        selected.recheck_controlled(control)?;
         Ok(selected)
     }
 
@@ -128,16 +144,32 @@ impl SystemDirectoryMetadata {
         &self,
         deadline: Instant,
         cancel: &CancellationToken,
+        read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
+    ) -> Result<(), SystemDirectoryError> {
+        self.recheck_controlled_with_query(
+            VerificationControl::bounded(deadline, cancel),
+            read_metadata,
+        )
+    }
+
+    fn recheck_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<(), SystemDirectoryError> {
+        self.recheck_controlled_with_query(control, || {
+            Ok(rustix::fs::fstat(&self.directory.directory().0).map_err(io::Error::from)?)
+        })
+    }
+
+    fn recheck_controlled_with_query(
+        &self,
+        control: VerificationControl<'_>,
         mut read_metadata: impl FnMut() -> Result<Stat, SystemDirectoryError>,
     ) -> Result<(), SystemDirectoryError> {
-        graph::verify_controlled(
-            &self.directory,
-            VerificationControl::bounded(deadline, cancel),
-            |checked| {
-                self.recheck_facts(&checked, &mut read_metadata)?;
-                self.recheck_facts(&checked, read_metadata)
-            },
-        )
+        graph::verify_controlled(&self.directory, control, |checked| {
+            self.recheck_facts(&checked, &mut read_metadata)?;
+            self.recheck_facts(&checked, read_metadata)
+        })
     }
 
     /// Requires the original protected facts using this frame's actual identity dependencies.
@@ -169,6 +201,7 @@ impl SystemDirectoryMetadata {
     }
 }
 
+#[cfg(test)]
 fn observe_facts(
     directory: &NativeDirectory,
     deadline: Instant,
@@ -183,6 +216,7 @@ fn observe_facts(
     })
 }
 
+#[cfg(test)]
 fn observe_facts_with_metadata(
     directory: &NativeDirectory,
     deadline: Instant,
@@ -255,3 +289,5 @@ const fn require_metadata(metadata: &Stat) -> Result<(), SystemDirectoryError> {
 
 #[cfg(test)]
 mod tests;
+
+pub(in crate::filesystem::identity) mod observations;
