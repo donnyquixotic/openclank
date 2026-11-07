@@ -1,6 +1,7 @@
 //! Common installation path metadata preserves original selections without program or source authority.
 
 pub(crate) mod catalog;
+mod frame;
 
 use std::io;
 use std::os::fd::OwnedFd;
@@ -197,9 +198,12 @@ impl<'source, 'kernel> SystemPathMetadata<'source, 'kernel> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), SystemPathError> {
-        self.recheck_with_directories(deadline, cancel, |directory| {
-            directory.recheck(deadline, cancel)
-        })
+        self.original.graph().kernel.recheck_system_path(
+            self,
+            crate::filesystem::identity::native::control::VerificationControl::bounded(
+                deadline, cancel,
+            ),
+        )
     }
 
     fn recheck_with_directories(

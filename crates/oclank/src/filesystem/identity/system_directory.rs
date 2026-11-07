@@ -108,6 +108,11 @@ impl SystemDirectoryMetadata {
         Ok(selected)
     }
 
+    /// Borrows the exact original selection carrying this captured system stamp.
+    pub(in crate::filesystem::identity) fn original_directory(&self) -> &NativeDirectory {
+        &self.directory
+    }
+
     /// Requires the same original directory, full change stamps, protected access and mount facts.
     pub(crate) fn recheck(
         &self,
