@@ -18,6 +18,7 @@ use super::native::control::VerificationControl;
 use super::{IdentityError, VerificationError};
 
 pub(crate) mod descriptor_name;
+pub(super) mod entry;
 mod native;
 mod repository;
 mod table;

@@ -21,6 +21,7 @@ use super::procfs::Procfs;
 use super::procfs::descriptor_name::DescriptorNameError;
 
 pub(crate) mod component;
+mod frame;
 pub(crate) mod missing;
 
 /// Fixed selection failures retain no supplied names or library error chains.
@@ -227,7 +228,7 @@ impl SelectedEntry<'_> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), EntryError> {
-        self.recheck_with(deadline, cancel, || Ok(()))
+        frame::recheck(self, VerificationControl::bounded(deadline, cancel))
     }
 
     fn recheck_with(

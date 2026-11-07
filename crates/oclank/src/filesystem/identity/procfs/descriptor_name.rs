@@ -101,7 +101,8 @@ impl Procfs {
         )
     }
 
-    fn read_descriptor_name(
+    /// Reads bounded name bytes while the enclosing owner guards original procfs provenance.
+    pub(super) fn read_descriptor_name(
         &self,
         fd: &impl AsFd,
         control: VerificationControl<'_>,
