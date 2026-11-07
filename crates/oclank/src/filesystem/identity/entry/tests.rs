@@ -1,4 +1,6 @@
 use super::*;
+
+mod open_count;
 use crate::fixture::Scratch;
 use std::fs;
 use std::os::unix::fs::symlink;
