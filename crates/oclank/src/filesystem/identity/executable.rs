@@ -10,7 +10,9 @@ use nix::unistd::AccessFlags;
 use rustix::fs::{FileType, Stat};
 use tokio_util::sync::CancellationToken;
 
+use super::native::control::VerificationControl;
 use super::object_metadata::same_metadata;
+use super::{IdentityError, VerificationError};
 
 /// Fixed failures preserve native error kinds without names or library error chains.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -30,6 +32,25 @@ pub(crate) enum ExecutableMetadataError {
 impl From<io::Error> for ExecutableMetadataError {
     fn from(error: io::Error) -> Self {
         Self::Io(error.kind())
+    }
+}
+
+impl From<IdentityError> for ExecutableMetadataError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::Io(error) => Self::from(error),
+            IdentityError::Verification(VerificationError::Cancelled) => Self::Cancelled,
+            IdentityError::Verification(VerificationError::TimedOut) => Self::TimedOut,
+            IdentityError::UnsupportedNativeIdentity
+            | IdentityError::Unrepresentable
+            | IdentityError::InvalidName
+            | IdentityError::Changed
+            | IdentityError::Verification(
+                VerificationError::Storage
+                | VerificationError::Cycle
+                | VerificationError::MissingDependency,
+            ) => Self::Changed,
+        }
     }
 }
 
@@ -70,6 +91,36 @@ impl ExecutableMetadata {
         cancel: &CancellationToken,
     ) -> Result<(), ExecutableMetadataError> {
         if *self != Self::observe(fd, deadline, cancel)? {
+            return Err(ExecutableMetadataError::Changed);
+        }
+        Ok(())
+    }
+
+    /// Observes all three native queries using the enclosing operation's original controls.
+    pub(in crate::filesystem::identity) fn observe_controlled(
+        fd: &impl AsFd,
+        control: VerificationControl<'_>,
+    ) -> Result<Self, ExecutableMetadataError> {
+        observe_metadata(
+            || Ok(control.query(|| rustix::fs::fstat(fd).map_err(io::Error::from))?),
+            || {
+                control.query_owner(|| {
+                    execute_access(fd, |fd, path, access, flags| {
+                        nix::unistd::faccessat(Some(fd), path, access, flags)
+                    })
+                })
+            },
+            || Ok(control.checkpoint()?),
+        )
+    }
+
+    /// Compares fresh metadata and effective access without adopting another snapshot.
+    pub(in crate::filesystem::identity) fn recheck_controlled(
+        &self,
+        fd: &impl AsFd,
+        control: VerificationControl<'_>,
+    ) -> Result<(), ExecutableMetadataError> {
+        if *self != Self::observe_controlled(fd, control)? {
             return Err(ExecutableMetadataError::Changed);
         }
         Ok(())
