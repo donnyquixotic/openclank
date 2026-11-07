@@ -1,14 +1,17 @@
 //! All original slots retain their local checks inside one complete directory and system-facet scope.
 
+use super::slot::SlotMetadata;
 use super::{
-    CatalogError, InstallationCatalog, MetadataClass, ObjectId, OriginalPath, Procfs,
-    SystemPathError, require_distinct_programs, require_filename,
+    CatalogError, InstallationCatalog, ObjectId, Procfs, SystemPathError, require_distinct_programs,
 };
+#[cfg(test)]
+use super::{MetadataClass, OriginalPath};
 use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::native::graph::{self, CheckedDirectories};
 use crate::filesystem::identity::procfs::descriptor_name::DescriptorNameError;
 use crate::filesystem::identity::procfs::entry::CheckedDescriptorNames;
 use crate::filesystem::identity::system_directory::SystemDirectoryMetadata;
+#[cfg(test)]
 use std::io;
 
 impl InstallationCatalog<'_> {
@@ -122,36 +125,11 @@ impl super::ObservedSlot<'_> {
         invocation: &CheckedDescriptorNames<'_, '_>,
     ) -> Result<Option<ObjectId>, CatalogError> {
         self.require_read_mode()?;
-        self.observation.recheck_local_within(checked, invocation)?;
-        if let Some(canonical) = self.observation.canonical_path() {
-            require_filename(self.slot.program(), canonical)?;
-        }
-        let object = match &self.observation.original {
-            OriginalPath::Present { path, .. } => {
-                let stat = invocation.controls().query(|| {
-                    rustix::fs::fstat(path.final_entry.descriptor()).map_err(io::Error::from)
-                })?;
-                Some(ObjectId {
-                    device: stat.st_dev,
-                    inode: stat.st_ino,
-                })
-            }
-            OriginalPath::Missing(_) => None,
-        };
-        self.observation.recheck_local_within(checked, invocation)?;
-        Ok(object)
+        SlotMetadata::new(self.slot, &self.observation).recheck_local_within(checked, invocation)
     }
 
     fn require_read_mode(&self) -> Result<(), CatalogError> {
-        match self.slot.program().metadata_class() {
-            MetadataClass::Read => match &self.observation.original {
-                OriginalPath::Present { mode, .. } if mode & 0o6000 != 0 => {
-                    Err(SystemPathError::SetIdRead.into())
-                }
-                OriginalPath::Present { .. } | OriginalPath::Missing(_) => Ok(()),
-            },
-            MetadataClass::DenyOnly => Ok(()),
-        }
+        SlotMetadata::new(self.slot, &self.observation).require_read_mode()
     }
 }
 
