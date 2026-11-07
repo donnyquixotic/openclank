@@ -1,7 +1,10 @@
 use super::super::tests::{outside_base, private_root};
 use super::*;
 use crate::filesystem::identity::native::{NativeDirectory, graph};
-use crate::filesystem::identity::outside::OutsideError;
+use crate::filesystem::identity::outside::{
+    OutsideError,
+    private_file::{PrivateFile, PrivateFileError},
+};
 use crate::fixture::Scratch;
 
 #[test]
@@ -26,6 +29,18 @@ fn private_view_requires_both_original_private_owner_and_native_membership() {
         result,
         Err(PrivateError::Outside(OutsideError::Identity(
             IdentityError::Verification(VerificationError::MissingDependency)
+        )))
+    ));
+    let file = PrivateFile::create_new(&root, std::ffi::OsStr::new("file")).unwrap();
+    let result = child.verify(VerificationControl::unbounded(), |checked| {
+        file.recheck_within(checked)
+    });
+    assert!(matches!(
+        result,
+        Err(PrivateFileError::Private(PrivateError::Outside(
+            OutsideError::Identity(IdentityError::Verification(
+                VerificationError::MissingDependency
+            ))
         )))
     ));
     let unrelated = NativeDirectory::open(&scratch).unwrap();

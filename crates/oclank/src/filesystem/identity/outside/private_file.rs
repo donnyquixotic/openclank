@@ -12,7 +12,9 @@ use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use super::private::{PrivateDirectory, PrivateError};
 use super::require_outside;
 use crate::filesystem::Directory;
-use crate::filesystem::identity::{IdentityError, native::require_child_name, same_file};
+#[cfg(any(not(target_os = "linux"), test))]
+use crate::filesystem::identity::same_file;
+use crate::filesystem::identity::{IdentityError, native::require_child_name};
 
 /// Why a private file cannot supply its original named-object proof.
 #[derive(Debug, thiserror::Error)]
@@ -84,9 +86,20 @@ impl PrivateFile {
 
     /// Rechecks the original name, file object, private properties and namespace chain.
     pub(crate) fn recheck(&self) -> Result<(), PrivateFileError> {
-        self.recheck_with(open_regular)
+        #[cfg(target_os = "linux")]
+        {
+            self.parent.verify_file(
+                self,
+                crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.recheck_with(open_regular)
+        }
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn recheck_with(
         &self,
         open: impl FnOnce(&Directory, &OsStr) -> Result<File, PrivateFileError>,
@@ -206,3 +219,6 @@ mod unsupported;
 
 #[cfg(target_os = "linux")]
 mod native;
+
+#[cfg(target_os = "linux")]
+mod frame;
