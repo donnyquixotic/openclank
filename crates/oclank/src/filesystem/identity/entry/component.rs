@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     EntryError, LookupStage, NativeDirectory, Procfs, SelectedEntry, VerificationControl,
-    copy_bytes, entry_path, lookup_error, open_entry, require_name, same_metadata,
+    copy_bytes, entry_path, lookup_error, open_entry, require_name,
 };
 
 /// A directory name/object anchor or a fully stamped non-directory observation.
@@ -151,19 +151,15 @@ impl InitialChild {
         kernel: &'kernel Procfs,
         control: VerificationControl<'_>,
     ) -> Result<SelectedLeaf<'kernel>, EntryError> {
-        let entry = match parent.select_entry_controlled(&self.name, kernel, control) {
-            Err(EntryError::ChildMissing) => return Err(EntryError::Changed),
-            other => other?,
+        let entry = SelectedEntry {
+            parent: Arc::clone(parent),
+            kernel,
+            name: self.name,
+            path: self.path,
+            descriptor: self.descriptor,
+            metadata: self.metadata,
         };
-        if !same_metadata(&self.metadata, &entry.metadata) {
-            return Err(EntryError::Changed);
-        }
-        require_kernel_name(&self.descriptor, &self.path, kernel, control)?;
-        entry.recheck_controlled(
-            control,
-            || open_entry(&entry.parent, &entry.name),
-            || Ok(()),
-        )?;
+        super::frame::recheck(&entry, control)?;
         control.checkpoint()?;
         Ok(SelectedLeaf(entry))
     }
