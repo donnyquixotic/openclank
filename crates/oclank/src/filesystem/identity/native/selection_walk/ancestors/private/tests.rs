@@ -117,12 +117,13 @@ fn private_ancestor_plan_counts_one_combined_union_and_original_profile_at_every
 #[test]
 fn private_ancestor_plan_refuses_each_original_profile_after_any_effect_before_next_sync() {
     for profile in ["data/private", "data/private/d"] {
-        for stop in 1..=6 {
-            let scratch = Scratch::created("private-ancestor-effect-profile");
-            let owner = owner(&scratch, 2);
+        let scratch = Scratch::created("private-ancestor-effect-profile");
+        let owner = owner(&scratch, 2);
+        let ancestors = owner.outside().canonical_path().ancestors().count();
+        for stop in 1..=ancestors {
             let plan =
                 PrivateAncestorPlan::collect(&owner, VerificationControl::unbounded()).unwrap();
-            assert_eq!(plan.plan.directories.len(), 6);
+            assert_eq!(plan.plan.directories.len(), ancestors);
             let calls = Cell::new(0);
             let result = plan.sync_with(VerificationControl::unbounded(), |directory| {
                 sync_directory_controlled(directory.directory(), VerificationControl::unbounded())?;
@@ -137,6 +138,7 @@ fn private_ancestor_plan_refuses_each_original_profile_after_any_effect_before_n
                 Err(PrivateError::Protection(ProtectionError::InsecureAccess))
             ));
             assert_eq!(calls.get(), stop);
+            fs::set_permissions(scratch.join(profile), fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
 }
