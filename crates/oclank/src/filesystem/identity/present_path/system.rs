@@ -1,6 +1,7 @@
 //! Common installation path metadata preserves original selections without program or source authority.
 
 pub(crate) mod catalog;
+mod file_profile;
 mod frame;
 
 use std::io;
@@ -160,7 +161,10 @@ impl<'source, 'kernel> SystemPathMetadata<'source, 'kernel> {
     ) -> Result<Self, SystemPathError> {
         let original = match PresentPath::open_in_catalog(source, selections, deadline, cancel) {
             Ok(path) => {
-                let mode = check_file(&path, deadline, cancel)?;
+                let mode = path.graph.kernel.observe_installation_file(
+                    &path,
+                    super::VerificationControl::bounded(deadline, cancel),
+                )?;
                 OriginalPath::Present {
                     path: Box::new(path),
                     mode,

@@ -71,6 +71,7 @@ impl Procfs {
 
 mod catalog;
 mod collector;
+mod file_profile;
 mod missing_path;
 mod present_path;
 mod reused_directory;
