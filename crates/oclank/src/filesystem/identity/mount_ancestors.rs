@@ -13,8 +13,10 @@ use super::mount_table::MountEntry;
 #[cfg(test)]
 use super::name_profile::directory_mount;
 use super::name_profile::{MountIdentity, NameProfileError, directory_mount_controlled};
+use super::native::NativeDirectory;
 use super::native::control::VerificationControl;
-use super::native::{NativeDirectory, same_directory_controlled};
+#[cfg(test)]
+use super::native::same_directory_controlled;
 use super::procfs::{Procfs, ProcfsError};
 use super::{DirectoryIdentity, IdentityError, VerificationError};
 
@@ -185,33 +187,13 @@ fn collect_ancestors(
 }
 
 fn collect_ancestors_controlled(
-    mut current: Arc<NativeDirectory>,
+    current: Arc<NativeDirectory>,
     point: &NativeDirectory,
     wanted: MountIdentity,
     control: VerificationControl<'_>,
-    mut check: impl FnMut() -> Result<(), MountAncestorError>,
+    check: impl FnMut() -> Result<(), MountAncestorError>,
 ) -> Result<Vec<Arc<NativeDirectory>>, MountAncestorError> {
-    let mut ancestors = Vec::new();
-    loop {
-        check()?;
-        require_mount_controlled(&current, wanted, control)?;
-        let reached = same_directory_controlled(current.directory(), point.directory(), control)?;
-        let parent = if reached {
-            None
-        } else {
-            Some(
-                current
-                    .parent_controlled(control)?
-                    .ok_or(MountAncestorError::Changed)?,
-            )
-        };
-        ancestors.try_reserve(1)?;
-        ancestors.push(current);
-        match parent {
-            Some(next) => current = next,
-            None => return Ok(ancestors),
-        }
-    }
+    super::native::selection_walk::mount::collect(current, point, wanted, control, check)
 }
 
 #[cfg(test)]

@@ -119,6 +119,12 @@ impl CheckedDirectories<'_, '_> {
         self.frame.control.query_owner(query)
     }
 
+    /// Copies only the original operation inputs for a local metadata adapter.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity) const fn controls(&self) -> VerificationControl<'_> {
+        self.frame.control
+    }
+
     /// Requires this exact retained selection, independently of any equal object or name.
     pub(in crate::filesystem::identity) fn require(
         &self,
