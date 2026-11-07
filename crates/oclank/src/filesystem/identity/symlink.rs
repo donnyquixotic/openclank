@@ -11,7 +11,9 @@ use oclank_core::record::MAX_IDENTITY_PATH_BYTES;
 use rustix::fs::{FileType, Stat};
 use tokio_util::sync::CancellationToken;
 
+use super::native::control::VerificationControl;
 use super::object_metadata::same_metadata;
+use super::{IdentityError, VerificationError};
 
 /// Fixed failures never retain native path text or a library error chain.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -37,6 +39,24 @@ pub(crate) enum SymlinkMetadataError {
 impl From<io::Error> for SymlinkMetadataError {
     fn from(error: io::Error) -> Self {
         Self::Io(error.kind())
+    }
+}
+
+impl From<IdentityError> for SymlinkMetadataError {
+    fn from(error: IdentityError) -> Self {
+        match error {
+            IdentityError::Io(error) => Self::from(error),
+            IdentityError::Verification(VerificationError::Cancelled) => Self::Cancelled,
+            IdentityError::Verification(VerificationError::TimedOut) => Self::TimedOut,
+            IdentityError::Verification(VerificationError::Storage) => Self::Storage,
+            IdentityError::UnsupportedNativeIdentity
+            | IdentityError::Unrepresentable
+            | IdentityError::InvalidName
+            | IdentityError::Changed
+            | IdentityError::Verification(
+                VerificationError::Cycle | VerificationError::MissingDependency,
+            ) => Self::Changed,
+        }
     }
 }
 
@@ -84,6 +104,29 @@ impl SymlinkMetadata {
         cancel: &CancellationToken,
     ) -> Result<(), SymlinkMetadataError> {
         let current = Self::observe(fd, deadline, cancel)?;
+        if !same_metadata(&self.metadata, &current.metadata) || self.target != current.target {
+            return Err(SymlinkMetadataError::Changed);
+        }
+        Ok(())
+    }
+
+    /// Rechecks exact original link bytes and metadata under the enclosing operation's controls.
+    pub(in crate::filesystem::identity) fn recheck_controlled(
+        &self,
+        fd: &impl AsFd,
+        control: VerificationControl<'_>,
+    ) -> Result<(), SymlinkMetadataError> {
+        let current = observe_metadata(
+            || Ok(control.query(|| rustix::fs::fstat(fd).map_err(io::Error::from))?),
+            || {
+                read_target(|buffer| {
+                    Ok(control.query(|| {
+                        rustix::fs::readlinkat_raw(fd, c"", buffer).map_err(io::Error::from)
+                    })?)
+                })
+            },
+            || Ok(control.checkpoint()?),
+        )?;
         if !same_metadata(&self.metadata, &current.metadata) || self.target != current.target {
             return Err(SymlinkMetadataError::Changed);
         }

@@ -57,8 +57,13 @@ impl<'source, 'kernel> MissingPath<'source, 'kernel> {
         after_collection: impl FnOnce(),
     ) -> Result<Self, MissingPathError> {
         require_source_missing(source, kernel, deadline, cancel)?;
-        let mut graph = Collector::new()?;
-        let (missing, suffix) = graph.walk_missing(source, kernel, deadline, cancel)?;
+        let mut graph = Collector::new(
+            kernel,
+            crate::filesystem::identity::native::control::VerificationControl::bounded(
+                deadline, cancel,
+            ),
+        )?;
+        let (missing, suffix) = graph.walk_missing(source, deadline, cancel)?;
         let selected = Self {
             source,
             kernel,
@@ -112,11 +117,10 @@ impl<'source, 'kernel> MissingPath<'source, 'kernel> {
     }
 }
 
-impl<'kernel> Collector<'kernel> {
+impl Collector<'_> {
     fn walk_missing<'source>(
         &mut self,
         source: LiteralCommandSelector<'source>,
-        kernel: &'kernel Procfs,
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(MissingEntry, &'source str), MissingPathError> {
@@ -134,7 +138,7 @@ impl<'kernel> Collector<'kernel> {
             {
                 suffix = suffix.split_once('/').map_or("", |(_, rest)| rest);
             }
-            let selected = self.select_step(step.component, kernel, deadline, cancel);
+            let selected = self.select_step(step.component, deadline, cancel);
             let entry = match (selected, step.component, step.origin) {
                 (
                     Err(PresentPathError::Entry(EntryError::ChildMissing)),

@@ -185,16 +185,15 @@ fn missing_path_does_not_reclassify_present_wrong_kind_loop_or_stopped_queries()
             Err(MissingPathError::Native(PresentPathError::Endpoint(_)))
         ));
     }
-    let mut graph = Collector::new().unwrap();
+    let mut graph = Collector::new(
+        &kernel,
+        crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+    )
+    .unwrap();
     graph.root = NativeDirectory::open(&scratch.join("dir")).unwrap();
     fs::remove_dir(scratch.join("dir")).unwrap();
     assert!(matches!(
-        graph.walk_missing(
-            literal(&scratch.join("absent")),
-            &kernel,
-            deadline(),
-            &cancel
-        ),
+        graph.walk_missing(literal(&scratch.join("absent")), deadline(), &cancel),
         Err(MissingPathError::Native(PresentPathError::Entry(
             EntryError::Io(std::io::ErrorKind::NotFound)
         )))

@@ -57,6 +57,16 @@ impl NativeDirectory {
         self.select_component_with(name, kernel, deadline, cancel, || Ok(()))
     }
 
+    /// Selects fixed metadata under the enclosing operation's original native controls.
+    pub(in crate::filesystem::identity) fn select_component_under<'kernel>(
+        self: &Arc<Self>,
+        name: &OsStr,
+        kernel: &'kernel Procfs,
+        control: VerificationControl<'_>,
+    ) -> Result<SelectedComponent<'kernel>, EntryError> {
+        self.select_component_controlled(name, kernel, control, || Ok(()))
+    }
+
     fn select_component_with<'kernel>(
         self: &Arc<Self>,
         name: &OsStr,

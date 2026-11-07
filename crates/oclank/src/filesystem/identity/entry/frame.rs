@@ -43,6 +43,15 @@ impl SelectedEntry<'_> {
         Ok(control.checkpoint()?)
     }
 
+    /// Checks the original held object after its enclosing native parent closing.
+    pub(in crate::filesystem::identity) fn check_held_name_within(
+        &self,
+        invocation: &CheckedDescriptorNames<'_, '_>,
+    ) -> Result<(), EntryError> {
+        invocation.require(self.kernel)?;
+        self.check_named_descriptor(&self.descriptor, invocation, invocation.controls())
+    }
+
     fn check_named_descriptor(
         &self,
         descriptor: &impl AsFd,
