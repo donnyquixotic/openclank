@@ -303,3 +303,5 @@ fn repository_rules_lock_checks_original_proofs_at_each_use_without_reopening_a_
 }
 
 mod durability;
+
+mod frame;
