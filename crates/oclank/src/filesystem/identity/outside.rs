@@ -79,18 +79,29 @@ impl OutsideDirectory {
 
     /// Rechecks all original selections before this directory can be used.
     pub(crate) fn recheck(&self) -> Result<(), OutsideError> {
-        graph::verify_roots_controlled(
-            self.dependencies(),
-            VerificationControl::unbounded(),
-            |checked| self.recheck_within(&checked),
-        )
+        self.recheck_controlled(VerificationControl::unbounded())
     }
 
-    fn dependencies(&self) -> [&NativeDirectory; 3] {
+    /// Rechecks this complete original outside owner with the operation's original controls.
+    pub(in crate::filesystem::identity) fn recheck_controlled(
+        &self,
+        control: VerificationControl<'_>,
+    ) -> Result<(), OutsideError> {
+        graph::verify_roots_controlled(self.dependencies(), control, |checked| {
+            self.recheck_within(&checked)
+        })
+    }
+
+    /// Borrows every original repository, worktree and namespace selection dependency.
+    pub(in crate::filesystem::identity) fn dependencies(&self) -> [&NativeDirectory; 3] {
         [&self.repository.native, &self.worktree.native, &self.native]
     }
 
-    fn recheck_within(&self, checked: &CheckedDirectories<'_, '_>) -> Result<(), OutsideError> {
+    /// Checks original outside classification only within this exact dependency frame.
+    pub(in crate::filesystem::identity) fn recheck_within(
+        &self,
+        checked: &CheckedDirectories<'_, '_>,
+    ) -> Result<(), OutsideError> {
         for directory in self.dependencies() {
             checked.require(directory)?;
         }
@@ -99,6 +110,24 @@ impl OutsideDirectory {
             &self.repository,
             &self.worktree,
         )
+    }
+
+    /// Borrows the retained native allocation without selecting its path again.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity) const fn native_selection(&self) -> &Arc<NativeDirectory> {
+        &self.native
+    }
+
+    /// Checks one retained ancestor against this same original outside owner.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity) fn recheck_ancestor_within(
+        &self,
+        ancestor: &NativeDirectory,
+        checked: &CheckedDirectories<'_, '_>,
+    ) -> Result<(), OutsideError> {
+        self.recheck_within(checked)?;
+        checked.require(ancestor)?;
+        require_outside(ancestor.canonical_path(), &self.repository, &self.worktree)
     }
 
     /// Synchronizes this held directory while rechecking the outside-root selections.

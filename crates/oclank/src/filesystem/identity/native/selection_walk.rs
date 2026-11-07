@@ -200,3 +200,5 @@ fn parent_within(
 mod tests;
 
 pub(in crate::filesystem::identity) mod mount;
+
+pub(in crate::filesystem::identity) mod ancestors;
