@@ -91,14 +91,15 @@ impl<'kernel> InstallationCatalog<'kernel> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<Self, CatalogError> {
+        let mut selections = super::super::selections::CatalogSelections::new(kernel);
         Self::collect_with(
             additional_roots,
             deadline,
             cancel,
             |slot| {
-                Ok(SystemPathMetadata::open(
+                Ok(SystemPathMetadata::open_in_catalog(
                     slot.literal()?,
-                    kernel,
+                    &mut selections,
                     deadline,
                     cancel,
                 )?)

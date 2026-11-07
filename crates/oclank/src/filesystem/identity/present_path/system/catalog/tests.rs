@@ -235,3 +235,57 @@ fn installation_catalog_refuses_wrong_slot_association_and_cross_program_physica
         matches!(slots[0].observation.canonical_path().and_then(Path::file_name), Some(name) if name == OsStr::new("git"))
     );
 }
+
+#[test]
+fn installation_catalog_shares_one_original_root_per_attempt_and_retains_every_slot() {
+    use std::sync::Arc;
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    if refuses_known_writable_fixture(&kernel, &cancel) {
+        return;
+    }
+    let first = InstallationCatalog::collect(&kernel, &[], deadline(), &cancel).unwrap();
+    let root = &first.slots[0].observation.original.graph().root;
+    for (record, planned) in first.slots.iter().zip(installation_plan::slots()) {
+        assert!(Arc::ptr_eq(root, &record.observation.original.graph().root));
+        assert_eq!(record.slot, planned);
+        assert_eq!(
+            record.observation.source().as_str(),
+            planned.literal().unwrap().as_str()
+        );
+        assert_eq!(
+            record.observation.canonical_path().is_some(),
+            record.object.is_some()
+        );
+    }
+    first.recheck(deadline(), &cancel).unwrap();
+    let second = InstallationCatalog::collect(&kernel, &[], deadline(), &cancel).unwrap();
+    assert!(!Arc::ptr_eq(
+        root,
+        &second.slots[0].observation.original.graph().root
+    ));
+    assert_eq!(first.slots.len(), 69);
+    assert_eq!(second.slots.len(), 69);
+}
+
+#[test]
+fn installation_catalog_rejects_inputs_and_stops_before_lazy_root_capture() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    let count = OpenCountScope::start().unwrap();
+    assert!(matches!(
+        InstallationCatalog::collect(&kernel, &[PathBuf::from("/usr/bin")], deadline(), &cancel),
+        Err(CatalogError::UnsupportedBuiltinRoots)
+    ));
+    assert!(matches!(
+        InstallationCatalog::collect(&kernel, &[], Instant::now(), &cancel),
+        Err(CatalogError::TimedOut)
+    ));
+    cancel.cancel();
+    assert!(matches!(
+        InstallationCatalog::collect(&kernel, &[], deadline(), &cancel),
+        Err(CatalogError::Cancelled)
+    ));
+    assert_eq!(count.finish().unwrap(), 0);
+}
