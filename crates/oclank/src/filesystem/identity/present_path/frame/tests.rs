@@ -15,20 +15,20 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
-fn deadline() -> Instant {
+pub(super) fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
-fn literal(path: &Path) -> LiteralCommandSelector<'_> {
+pub(super) fn literal(path: &Path) -> LiteralCommandSelector<'_> {
     LiteralCommandSelector::compile(path.to_str().unwrap()).unwrap()
 }
 
-fn program(path: &Path) {
+pub(super) fn program(path: &Path) {
     fs::write(path, b"unread executable fixture").unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o111)).unwrap();
 }
 
-fn inventory(route: &Collector<'_>) -> (u64, u64, u64) {
+pub(super) fn inventory(route: &Collector<'_>) -> (u64, u64, u64) {
     let mut pending: Vec<_> = [route.root.as_ref(), route.current.as_ref()]
         .into_iter()
         .chain(route.directories.iter().map(AsRef::as_ref))
@@ -51,7 +51,7 @@ fn inventory(route: &Collector<'_>) -> (u64, u64, u64) {
     )
 }
 
-fn alias_fixture(scratch: &Scratch, links: usize) -> std::path::PathBuf {
+pub(super) fn alias_fixture(scratch: &Scratch, links: usize) -> std::path::PathBuf {
     program(&scratch.join("program"));
     for index in 0..links {
         let target = if index + 1 == links {
