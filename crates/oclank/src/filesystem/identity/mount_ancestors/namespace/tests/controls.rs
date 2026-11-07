@@ -113,8 +113,8 @@ fn namespace_observation_controls_all_local_queries_and_withholds_final_candidat
     .unwrap();
     assert!(Arc::ptr_eq(&root, &selected.root));
     assert_eq!(selected.segments.len(), 1);
-    assert_eq!(queries.get(), 440);
-    for stop in 1..=440 {
+    assert_eq!(queries.get(), 572);
+    for stop in 1..=572 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let hook = || {
@@ -145,7 +145,7 @@ fn namespace_observation_controls_all_local_queries_and_withholds_final_candidat
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 440 {
+        if queries.get() == 572 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -158,7 +158,7 @@ fn namespace_observation_controls_all_local_queries_and_withholds_final_candidat
         ),
         Err(MountAncestorError::TimedOut)
     ));
-    assert_eq!(queries.get(), 440);
+    assert_eq!(queries.get(), 572);
 }
 
 #[test]

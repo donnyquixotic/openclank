@@ -18,8 +18,8 @@ fn mount_observation_controls_local_queries_and_preserves_constructor_error_rout
         VerificationControl::with_query_hook(deadline, &cancel, &hook),
     )
     .unwrap();
-    assert_eq!(queries.get(), 280);
-    for stop in 1..=280 {
+    assert_eq!(queries.get(), 412);
+    for stop in 1..=412 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let hook = || {
@@ -45,7 +45,7 @@ fn mount_observation_controls_local_queries_and_preserves_constructor_error_rout
         }
         assert_eq!(queries.get(), stop);
     }
-    for stop in [86, 280] {
+    for stop in [86, 412] {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let deadline = Instant::now() + Duration::from_secs(1);

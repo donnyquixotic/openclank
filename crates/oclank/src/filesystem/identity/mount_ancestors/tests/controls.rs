@@ -3,7 +3,9 @@ use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use std::cell::Cell;
 use std::io;
 
-fn fixture_mount(directory: &NativeDirectory) -> Result<Option<MountIdentity>, NameProfileError> {
+pub(super) fn fixture_mount(
+    directory: &NativeDirectory,
+) -> Result<Option<MountIdentity>, NameProfileError> {
     match directory_mount(directory) {
         Err(NameProfileError::Unsupported)
             if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_none() =>
@@ -34,13 +36,13 @@ fn mount_collection_controls_every_local_query_and_retains_original_parent_and_c
         Ok(())
     })
     .unwrap();
-    assert_eq!(queries.get(), 148);
-    assert_eq!(scope.finish().unwrap(), 34);
+    assert_eq!(queries.get(), 222);
+    assert_eq!(scope.finish().unwrap(), 41);
     assert_eq!(callbacks.get(), 2);
     assert_eq!(selected.len(), 2);
     assert!(Arc::ptr_eq(&selected[0], &child));
     assert!(Arc::ptr_eq(&selected[1], &root));
-    for stop in 1..=148 {
+    for stop in 1..=222 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let hook = || {
@@ -236,6 +238,6 @@ fn mount_collection_keeps_callback_guard_cuts_and_refuses_changed_original_paren
         )))
     ));
     assert_eq!(callbacks.get(), 2);
-    assert_eq!(queries.get(), 126);
+    assert_eq!(queries.get(), 106);
     assert!(matches!(parent.recheck(), Err(IdentityError::Changed)));
 }

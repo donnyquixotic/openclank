@@ -171,3 +171,5 @@ fn mount_ancestors_obey_cancellation_and_existing_finite_deadline() {
 mod constructors;
 
 mod controls;
+
+mod selection_walk;

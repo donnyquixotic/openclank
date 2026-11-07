@@ -70,7 +70,7 @@ impl<'operation> ParentSelectionWalk<'operation> {
     /// Retains the actual next parent after both immediate child-name guards.
     fn select_parent(&mut self) -> Result<bool, IdentityError> {
         self.control.checkpoint()?;
-        let Some(expected) = self.current.canonical_path().parent() else {
+        let Some(_) = self.current.canonical_path().parent() else {
             if self.current.canonical_path() != Path::new("/") {
                 return Err(IdentityError::Changed);
             }
@@ -80,6 +80,15 @@ impl<'operation> ParentSelectionWalk<'operation> {
             .try_reserve(1)
             .map_err(|_| VerificationError::Storage)?;
         self.current.check_local(self.control)?;
+        self.advance_after_opening()
+    }
+
+    fn advance_after_opening(&mut self) -> Result<bool, IdentityError> {
+        let expected = self
+            .current
+            .canonical_path()
+            .parent()
+            .ok_or(IdentityError::Changed)?;
         let parent = match &self.current.selection {
             Selection::Child { parent, .. } => self.original_parent(parent)?,
             Selection::Ambient(_) | Selection::Parent { .. } => self.capture_parent()?,
@@ -121,34 +130,7 @@ impl<'operation> ParentSelectionWalk<'operation> {
             .map(AsRef::as_ref)
             .chain(std::iter::once(self.current.as_ref()));
         for (child, parent) in children.zip(parents) {
-            checked.require(child)?;
-            checked.require(parent)?;
-            if child
-                .canonical_path()
-                .parent()
-                .is_none_or(|expected| expected.as_os_str() != parent.canonical_path().as_os_str())
-            {
-                return Err(IdentityError::Changed);
-            }
-            let selected = checked
-                .query(|| directory_open::parent(child.directory()).map_err(IdentityError::from))?;
-            let canonical =
-                checked.query(|| canonical_name(&selected).map_err(IdentityError::from))?;
-            if canonical.as_os_str() != parent.canonical_path().as_os_str() {
-                return Err(IdentityError::Changed);
-            }
-            let original = checked.query(|| {
-                parent
-                    .directory()
-                    .0
-                    .dir_metadata()
-                    .map_err(IdentityError::from)
-            })?;
-            let current =
-                checked.query(|| selected.0.dir_metadata().map_err(IdentityError::from))?;
-            if original.dev() != current.dev() || original.ino() != current.ino() {
-                return Err(IdentityError::Changed);
-            }
+            parent_within(checked, child, parent)?;
         }
         checked.checkpoint()
     }
@@ -180,5 +162,41 @@ impl<'operation> ParentSelectionWalk<'operation> {
     }
 }
 
+fn parent_within(
+    checked: &CheckedDirectories<'_, '_>,
+    child: &NativeDirectory,
+    parent: &NativeDirectory,
+) -> Result<super::super::Directory, IdentityError> {
+    checked.require(child)?;
+    checked.require(parent)?;
+    if child
+        .canonical_path()
+        .parent()
+        .is_none_or(|expected| expected.as_os_str() != parent.canonical_path().as_os_str())
+    {
+        return Err(IdentityError::Changed);
+    }
+    let selected =
+        checked.query(|| directory_open::parent(child.directory()).map_err(IdentityError::from))?;
+    let canonical = checked.query(|| canonical_name(&selected).map_err(IdentityError::from))?;
+    if canonical.as_os_str() != parent.canonical_path().as_os_str() {
+        return Err(IdentityError::Changed);
+    }
+    let original = checked.query(|| {
+        parent
+            .directory()
+            .0
+            .dir_metadata()
+            .map_err(IdentityError::from)
+    })?;
+    let current = checked.query(|| selected.0.dir_metadata().map_err(IdentityError::from))?;
+    if original.dev() != current.dev() || original.ino() != current.ino() {
+        return Err(IdentityError::Changed);
+    }
+    Ok(selected)
+}
+
 #[cfg(test)]
 mod tests;
+
+pub(in crate::filesystem::identity) mod mount;

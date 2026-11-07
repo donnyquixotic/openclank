@@ -32,6 +32,14 @@ pub(in crate::filesystem::identity) fn directory_mount_within(
     linux::directory_mount_within(checked, directory)
 }
 
+/// Queries pending held metadata without releasing any directory observation from the walk.
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity) fn directory_mount_pending(
+    pending: super::native::selection_walk::mount::PendingProfile<'_>,
+) -> Result<MountIdentity, NameProfileError> {
+    linux::directory_mount_pending(pending)
+}
+
 /// Queries a transient directory's native mount identity under the enclosing frame controls.
 #[cfg(target_os = "linux")]
 pub(in crate::filesystem::identity) fn opened_directory_mount_within(

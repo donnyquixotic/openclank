@@ -52,46 +52,73 @@ pub(super) fn opened_directory_mount_within(
     checked.query(|| mount(&directory.0))
 }
 
+/// Reads only the pending builder's held-object profile under its original controls.
+pub(super) fn directory_mount_pending(
+    pending: crate::filesystem::identity::native::selection_walk::mount::PendingProfile<'_>,
+) -> Result<MountIdentity, NameProfileError> {
+    pending.query(|directory, control| {
+        directory_mount_local(directory, control, directory_open::readable, flags, |fd| {
+            mount(&fd)
+        })
+    })
+}
+
 fn directory_mount_query(
     checked: &CheckedDirectories<'_, '_>,
     directory: &NativeDirectory,
     reopen: impl FnOnce(&crate::filesystem::Directory) -> io::Result<cap_std::fs::File>,
     query_flags: impl FnOnce(&std::fs::File) -> Result<u32, NameProfileError>,
-    mut query_mount: impl FnMut(BorrowedFd<'_>) -> Result<MountIdentity, NameProfileError>,
+    query_mount: impl FnMut(BorrowedFd<'_>) -> Result<MountIdentity, NameProfileError>,
 ) -> Result<MountIdentity, NameProfileError> {
     checked.require(directory)?;
-    let held = &directory.directory().0;
-    let filesystem = query_io(checked, || {
+    directory_mount_local(
+        directory.directory(),
+        checked.controls(),
+        reopen,
+        query_flags,
+        query_mount,
+    )
+}
+
+fn directory_mount_local(
+    directory: &crate::filesystem::Directory,
+    control: VerificationControl<'_>,
+    reopen: impl FnOnce(&crate::filesystem::Directory) -> io::Result<cap_std::fs::File>,
+    query_flags: impl FnOnce(&std::fs::File) -> Result<u32, NameProfileError>,
+    mut query_mount: impl FnMut(BorrowedFd<'_>) -> Result<MountIdentity, NameProfileError>,
+) -> Result<MountIdentity, NameProfileError> {
+    let held = &directory.0;
+    let filesystem = query_io(control, || {
         rustix::fs::fstatfs(held).map_err(io::Error::from)
     })?;
     require_filesystem(filesystem.f_type)?;
-    let original = query_io(checked, || rustix::fs::fstat(held).map_err(io::Error::from))?;
+    let original = query_io(control, || rustix::fs::fstat(held).map_err(io::Error::from))?;
     if FileType::from_raw_mode(original.st_mode) != FileType::Directory {
         return Err(NameProfileError::WrongKind);
     }
-    let original_mount = checked.query(|| query_mount(held.as_fd()))?;
-    let readable = query_io(checked, || reopen(directory.directory()))?.into_std();
-    let selected = query_io(checked, || {
+    let original_mount = control.query_owner(|| query_mount(held.as_fd()))?;
+    let readable = query_io(control, || reopen(directory))?.into_std();
+    let selected = query_io(control, || {
         rustix::fs::fstat(&readable).map_err(io::Error::from)
     })?;
     if original.st_dev != selected.st_dev
         || original.st_ino != selected.st_ino
-        || checked.query(|| query_mount(readable.as_fd()))? != original_mount
+        || control.query_owner(|| query_mount(readable.as_fd()))? != original_mount
     {
         return Err(NameProfileError::Changed);
     }
-    require_flags(checked.query(|| query_flags(&readable))?)?;
-    if checked.query(|| query_mount(held.as_fd()))? != original_mount {
+    require_flags(control.query_owner(|| query_flags(&readable))?)?;
+    if control.query_owner(|| query_mount(held.as_fd()))? != original_mount {
         return Err(NameProfileError::Changed);
     }
     Ok(original_mount)
 }
 
 fn query_io<T>(
-    checked: &CheckedDirectories<'_, '_>,
+    control: VerificationControl<'_>,
     query: impl FnOnce() -> io::Result<T>,
 ) -> Result<T, NameProfileError> {
-    checked.query(|| query().map_err(NameProfileError::from))
+    control.query_owner(|| query().map_err(NameProfileError::from))
 }
 
 fn flags(readable: &std::fs::File) -> Result<u32, NameProfileError> {
