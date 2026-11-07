@@ -9,6 +9,8 @@ use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
 
+use crate::filesystem::identity::native::graph::CheckedDirectories;
+
 use super::{
     EntryError, NativeDirectory, VerificationControl, copy_bytes, entry_length, open_entry,
     require_name,
@@ -55,6 +57,22 @@ impl MissingEntry {
     /// Borrows the exact missing component; the supplied literal's intended spelling stays separate.
     pub(crate) fn name(&self) -> &OsStr {
         &self.name
+    }
+
+    /// Requires both original no-follow absence queries inside an enclosing directory frame.
+    pub(in crate::filesystem::identity) fn recheck_within(
+        &self,
+        checked: &CheckedDirectories<'_, '_>,
+        parent: &NativeDirectory,
+    ) -> Result<(), EntryError> {
+        checked.require(&self.parent)?;
+        if !std::ptr::eq(self.parent.as_ref(), parent) {
+            return Err(EntryError::Changed);
+        }
+        checked.query(|| absence(&open_entry(&self.parent, &self.name)))?;
+        checked.checkpoint()?;
+        checked.query(|| absence(&open_entry(&self.parent, &self.name)))?;
+        Ok(checked.checkpoint()?)
     }
 
     /// Repeats original-parent checks and exact no-follow absence without adopting a new selection.

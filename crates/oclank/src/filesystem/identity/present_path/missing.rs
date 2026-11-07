@@ -15,6 +15,8 @@ use super::{
 use crate::filesystem::identity::entry::missing::MissingEntry;
 use crate::filesystem::identity::native_path::remainders::PathOrigin;
 
+mod frame;
+
 /// Missing-path errors never convert broken aliases or failed metadata into inactivity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum MissingPathError {
@@ -107,13 +109,12 @@ impl<'source, 'kernel> MissingPath<'source, 'kernel> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<(), MissingPathError> {
-        require_source_missing(self.source, self.kernel, deadline, cancel)?;
-        self.graph.recheck(deadline, cancel)?;
-        self.missing
-            .recheck(deadline, cancel)
-            .map_err(PresentPathError::from)?;
-        self.graph.recheck(deadline, cancel)?;
-        require_source_missing(self.source, self.kernel, deadline, cancel)
+        self.kernel.recheck_missing_path(
+            self,
+            crate::filesystem::identity::native::control::VerificationControl::bounded(
+                deadline, cancel,
+            ),
+        )
     }
 }
 

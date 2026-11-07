@@ -27,7 +27,7 @@ impl Collector<'_> {
         self.check_held_names(invocation)
     }
 
-    fn check_links_within(
+    pub(super) fn check_links_within(
         &self,
         checked: &graph::CheckedDirectories<'_, '_>,
         invocation: &CheckedDescriptorNames<'_, '_>,
@@ -45,7 +45,7 @@ impl Collector<'_> {
         Ok(())
     }
 
-    fn check_held_names(
+    pub(super) fn check_held_names(
         &self,
         invocation: &CheckedDescriptorNames<'_, '_>,
     ) -> Result<(), PresentPathError> {

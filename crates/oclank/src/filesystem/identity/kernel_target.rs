@@ -121,6 +121,15 @@ impl<'kernel> KernelTarget<'kernel> {
         Self::open_with(path, kernel, deadline, cancel, lookup)
     }
 
+    /// Performs the same fixed whole-input capture using the enclosing operation's controls.
+    pub(in crate::filesystem::identity) fn open_under_control(
+        path: &Path,
+        kernel: &'kernel Procfs,
+        control: VerificationControl<'_>,
+    ) -> Result<Self, KernelTargetError> {
+        Self::open_controlled(path, kernel, control, lookup)
+    }
+
     fn open_with(
         path: &Path,
         kernel: &'kernel Procfs,
