@@ -34,6 +34,15 @@ pub(crate) enum MetadataKind {
     Config,
 }
 
+impl MetadataKind {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Head => "HEAD",
+            Self::Config => "config",
+        }
+    }
+}
+
 /// The only metadata slots whose bounded bodies bootstrap can inspect.
 #[derive(Clone, Copy)]
 pub(crate) enum LocatorKind {
@@ -65,11 +74,7 @@ impl MetadataFile {
         parent: &Arc<DirectoryIdentity>,
         kind: MetadataKind,
     ) -> Result<Self, MetadataError> {
-        let name = match kind {
-            MetadataKind::Head => "HEAD",
-            MetadataKind::Config => "config",
-        };
-        Self::open_named(parent, name)
+        Self::open_named(parent, kind.name())
     }
 
     fn open_named(
@@ -84,6 +89,19 @@ impl MetadataFile {
         };
         selected.recheck()?;
         Ok(selected)
+    }
+
+    /// Requires the exact original namespace and opaque marker slot selected by the layout owner.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity) fn require_marker(
+        &self,
+        parent: &DirectoryIdentity,
+        kind: MetadataKind,
+    ) -> Result<(), MetadataError> {
+        if !std::ptr::eq(self.parent.as_ref(), parent) || self.name != kind.name() {
+            return Err(MetadataError::Changed);
+        }
+        Ok(())
     }
 
     /// Verifies the same regular object and the parent's original selection.

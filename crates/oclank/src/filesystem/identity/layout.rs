@@ -64,6 +64,16 @@ impl CommonGitLayout {
 
     /// Rechecks all retained objects and the absence of a common-directory locator.
     pub(crate) fn recheck(&self) -> Result<(), LayoutError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(super::native::control::VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.recheck_cold()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn recheck_cold(&self) -> Result<(), LayoutError> {
         self.objects.recheck()?;
         self.head.recheck()?;
         self.config.recheck()?;
@@ -77,3 +87,6 @@ impl CommonGitLayout {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod frame;
