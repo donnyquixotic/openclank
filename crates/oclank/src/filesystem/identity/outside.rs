@@ -226,3 +226,6 @@ pub(crate) mod source_snapshot;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod byte_comparison;
