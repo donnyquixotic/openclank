@@ -1,4 +1,4 @@
-//! Thread-local test scopes separate directory-intent syscalls from generic catalog entry lookups.
+//! Thread-local test scopes separate directory-intent syscalls from generic entry lookups.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -11,7 +11,7 @@ thread_local! { static OPENS: Cell<Option<OpenCounts>> = const { Cell::new(None)
 pub(crate) struct OpenCounts {
     /// Calls whose flags require a directory, including failed calls.
     pub(crate) directories: u64,
-    /// Catalog entry/whole-path lookups that can select directories, files or links.
+    /// Entry/whole-path lookups that can select directories, files or links.
     pub(crate) entries: u64,
 }
 
@@ -48,7 +48,7 @@ impl OpenCountScope {
         })
     }
 
-    /// Returns only directory-intent attempts; generic catalog lookups require `finish_counts`.
+    /// Returns only directory-intent attempts; generic lookups require `finish_counts`.
     pub(crate) fn finish(self) -> Result<u64, CounterError> {
         self.finish_counts().map(|counts| counts.directories)
     }
