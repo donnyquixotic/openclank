@@ -73,5 +73,6 @@ mod catalog;
 mod collector;
 mod missing_path;
 mod present_path;
+mod reused_directory;
 mod system_path;
 mod target;

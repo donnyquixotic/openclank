@@ -12,6 +12,8 @@ use super::{Directory, IdentityError, canonical_name, directory_open, supported}
 pub(in crate::filesystem::identity) mod control;
 pub(in crate::filesystem::identity) mod graph;
 #[cfg(target_os = "linux")]
+mod reused_child;
+#[cfg(target_os = "linux")]
 pub(in crate::filesystem::identity) mod selection_walk;
 
 use control::VerificationControl;
