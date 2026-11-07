@@ -26,6 +26,7 @@ pub(crate) mod layout;
 pub(crate) mod linked;
 pub(crate) mod marker;
 pub(crate) mod metadata;
+
 #[cfg(target_os = "linux")]
 pub(crate) mod mount_ancestors;
 pub(crate) mod mount_path;
@@ -38,6 +39,8 @@ pub(crate) mod mount_table;
     )
 )]
 pub(crate) mod name_profile;
+#[cfg(target_os = "linux")]
+mod named_file;
 pub(crate) mod native;
 #[cfg(target_os = "linux")]
 pub(crate) mod native_path;

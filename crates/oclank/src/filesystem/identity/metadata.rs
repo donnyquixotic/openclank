@@ -88,6 +88,16 @@ impl MetadataFile {
 
     /// Verifies the same regular object and the parent's original selection.
     pub(crate) fn recheck(&self) -> Result<(), MetadataError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(super::native::control::VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.recheck_cold()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn recheck_cold(&self) -> Result<(), MetadataError> {
         let selected = self.parent.directory().open_regular(Path::new(self.name))?;
         if !same_file(&self.file, &selected)? {
             return Err(MetadataError::Changed);
@@ -152,3 +162,6 @@ fn read_locator(file: &mut File) -> Result<Vec<u8>, MetadataError> {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod frame;
