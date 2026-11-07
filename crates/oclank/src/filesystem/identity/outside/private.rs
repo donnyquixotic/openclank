@@ -26,6 +26,17 @@ impl From<IdentityError> for PrivateError {
     }
 }
 
+enum FrameError<E> {
+    Directory(PrivateError),
+    Local(E),
+}
+
+impl<E> From<IdentityError> for FrameError<E> {
+    fn from(error: IdentityError) -> Self {
+        Self::Directory(error.into())
+    }
+}
+
 /// A held outside namespace with a recheckable private-protection ancestor chain.
 pub(crate) struct PrivateDirectory {
     outside: Arc<OutsideDirectory>,
@@ -94,19 +105,21 @@ impl PrivateDirectory {
         self.verify(control, |checked| checked.require(self))
     }
 
-    fn verify(
+    fn verify<E: From<PrivateError>>(
         &self,
         control: VerificationControl<'_>,
         local: impl for<'frame, 'observations> FnOnce(
             &CheckedPrivateDirectory<'frame, 'observations>,
-        ) -> Result<(), PrivateError>,
-    ) -> Result<(), PrivateError> {
+        ) -> Result<(), E>,
+    ) -> Result<(), E> {
         let mut namespaces = Vec::new();
         let mut next = Some(self);
         while let Some(namespace) = next {
-            namespaces
-                .try_reserve(1)
-                .map_err(|_| IdentityError::from(VerificationError::Storage))?;
+            namespaces.try_reserve(1).map_err(|_| {
+                E::from(PrivateError::from(IdentityError::from(
+                    VerificationError::Storage,
+                )))
+            })?;
             namespaces.push(namespace);
             next = namespace.parent.as_deref();
         }
@@ -117,22 +130,38 @@ impl PrivateDirectory {
             control,
             |checked| {
                 for namespace in &namespaces {
-                    namespace.outside.recheck_within(&checked)?;
+                    namespace
+                        .outside
+                        .recheck_within(&checked)
+                        .map_err(PrivateError::from)
+                        .map_err(FrameError::Directory)?;
                     namespace
                         .user
-                        .check_directory_within(&namespace.outside.native, &checked)?;
+                        .check_directory_within(&namespace.outside.native, &checked)
+                        .map_err(PrivateError::from)
+                        .map_err(FrameError::Directory)?;
                 }
                 let private = CheckedPrivateDirectory::new(self, checked);
-                local(&private)?;
+                local(&private).map_err(FrameError::Local)?;
                 for namespace in namespaces.iter().rev() {
                     namespace
                         .user
-                        .check_directory_within(&namespace.outside.native, private.native())?;
-                    namespace.outside.recheck_within(private.native())?;
+                        .check_directory_within(&namespace.outside.native, private.native())
+                        .map_err(PrivateError::from)
+                        .map_err(FrameError::Directory)?;
+                    namespace
+                        .outside
+                        .recheck_within(private.native())
+                        .map_err(PrivateError::from)
+                        .map_err(FrameError::Directory)?;
                 }
                 Ok(())
             },
         )
+        .map_err(|error| match error {
+            FrameError::Directory(error) => E::from(error),
+            FrameError::Local(error) => error,
+        })
     }
 
     /// Checks a held file's protection between checks of this private chain.
@@ -199,3 +228,6 @@ mod tests;
 mod unsupported;
 
 mod checked;
+
+#[cfg(target_os = "linux")]
+mod file;
