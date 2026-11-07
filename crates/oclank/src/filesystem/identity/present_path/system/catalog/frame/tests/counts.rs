@@ -165,3 +165,40 @@ fn catalog_owner_counts_all_original_nodes_edges_and_distinct_facets_on_every_fr
         assert!(opens <= bound);
     }
 }
+
+#[test]
+fn catalog_owner_keeps_distinct_system_captures_for_the_same_original_native_allocation() {
+    let kernel = Procfs::open().unwrap();
+    let cancel = CancellationToken::new();
+    let Some(mut catalog) = catalog(&kernel, &cancel) else {
+        return;
+    };
+    let before = catalog
+        .system_facets(VerificationControl::unbounded())
+        .unwrap()
+        .len();
+    let count = OpenCountScope::start().unwrap();
+    catalog.recheck(deadline(), &cancel).unwrap();
+    let original_opens = count.finish().unwrap();
+    let native = Arc::clone(&catalog.slots[0].observation.original.graph().root);
+    let separate = Arc::new(SystemDirectoryMetadata::observe(native, deadline(), &cancel).unwrap());
+    assert!(std::ptr::eq(
+        separate.original_directory(),
+        catalog.slots[0].observation.directories[0].original_directory()
+    ));
+    assert!(!Arc::ptr_eq(
+        &separate,
+        &catalog.slots[0].observation.directories[0]
+    ));
+    catalog.slots[0].observation.directories[0] = separate;
+    assert_eq!(
+        catalog
+            .system_facets(VerificationControl::unbounded())
+            .unwrap()
+            .len(),
+        before + 1
+    );
+    let count = OpenCountScope::start().unwrap();
+    catalog.recheck(deadline(), &cancel).unwrap();
+    assert_eq!(count.finish().unwrap(), original_opens + 2);
+}
