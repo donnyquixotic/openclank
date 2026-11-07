@@ -4,6 +4,8 @@ use std::fs::File;
 
 use super::ProtectionError;
 use crate::filesystem::identity::native::NativeDirectory;
+#[cfg(not(target_os = "linux"))]
+use crate::filesystem::identity::native::graph::CheckedDirectories;
 
 /// A native principal whose protection backend cannot establish binding authority.
 #[derive(Clone, Copy)]
@@ -24,6 +26,17 @@ impl InvocationUser {
         self,
         _directory: &NativeDirectory,
     ) -> Result<(), ProtectionError> {
+        Err(ProtectionError::UnsupportedProtection)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    /// Refuses private directory profiles inside a frame without native backend support.
+    pub(in crate::filesystem::identity) fn check_directory_within(
+        self,
+        directory: &NativeDirectory,
+        checked: &CheckedDirectories<'_, '_>,
+    ) -> Result<(), ProtectionError> {
+        checked.require(directory)?;
         Err(ProtectionError::UnsupportedProtection)
     }
 

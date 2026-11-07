@@ -5,7 +5,10 @@ use std::fs::File;
 use std::sync::Arc;
 
 use super::{OutsideDirectory, OutsideError};
+use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::graph;
 use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
+use crate::filesystem::identity::{IdentityError, VerificationError};
 
 /// Why an outside namespace cannot supply its private protection proof.
 #[derive(Debug, thiserror::Error)]
@@ -14,6 +17,12 @@ pub(crate) enum PrivateError {
     Outside(#[from] OutsideError),
     #[error(transparent)]
     Protection(#[from] ProtectionError),
+}
+
+impl From<IdentityError> for PrivateError {
+    fn from(error: IdentityError) -> Self {
+        Self::Outside(error.into())
+    }
 }
 
 /// A held outside namespace with a recheckable private-protection ancestor chain.
@@ -77,14 +86,40 @@ impl PrivateDirectory {
 
     /// Rechecks every original namespace and its private native protection.
     pub(crate) fn recheck(&self) -> Result<(), PrivateError> {
+        self.recheck_controlled(VerificationControl::unbounded())
+    }
+
+    fn recheck_controlled(&self, control: VerificationControl<'_>) -> Result<(), PrivateError> {
+        let mut namespaces = Vec::new();
         let mut next = Some(self);
         while let Some(namespace) = next {
-            namespace.outside.recheck()?;
-            namespace.user.check_directory(&namespace.outside.native)?;
-            namespace.outside.recheck()?;
+            namespaces
+                .try_reserve(1)
+                .map_err(|_| IdentityError::from(VerificationError::Storage))?;
+            namespaces.push(namespace);
             next = namespace.parent.as_deref();
         }
-        Ok(())
+        graph::verify_roots_controlled(
+            namespaces
+                .iter()
+                .flat_map(|namespace| namespace.outside.dependencies()),
+            control,
+            |checked| {
+                for namespace in &namespaces {
+                    namespace.outside.recheck_within(&checked)?;
+                    namespace
+                        .user
+                        .check_directory_within(&namespace.outside.native, &checked)?;
+                }
+                for namespace in namespaces.iter().rev() {
+                    namespace
+                        .user
+                        .check_directory_within(&namespace.outside.native, &checked)?;
+                    namespace.outside.recheck_within(&checked)?;
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Checks a held file's protection between checks of this private chain.
