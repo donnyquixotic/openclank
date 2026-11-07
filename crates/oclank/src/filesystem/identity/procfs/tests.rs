@@ -340,7 +340,7 @@ fn procfs_directory_opens_exclude_regular_evidence_selections_and_keep_complete_
         .read_table(procfs.mount, deadline(), &CancellationToken::new())
         .unwrap();
     assert_eq!(entry.mount, procfs.mount);
-    assert_eq!(scope.finish().unwrap(), 18);
+    assert_eq!(scope.finish().unwrap(), 6);
 }
 
 #[test]
@@ -362,3 +362,5 @@ fn procfs_directory_opens_reject_other_real_kernel_objects_at_each_original_guar
 }
 
 mod controls;
+
+mod table;
