@@ -5,6 +5,8 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::native::control::VerificationControl;
+use super::native::graph::{self, CheckedDirectories};
 use super::native::{NativeDirectory, require_child_name};
 use super::{Directory, DirectoryIdentity, IdentityError};
 
@@ -77,9 +79,21 @@ impl OutsideDirectory {
 
     /// Rechecks all original selections before this directory can be used.
     pub(crate) fn recheck(&self) -> Result<(), OutsideError> {
-        self.repository.recheck()?;
-        self.worktree.recheck()?;
-        self.native.recheck()?;
+        graph::verify_roots_controlled(
+            self.dependencies(),
+            VerificationControl::unbounded(),
+            |checked| self.recheck_within(&checked),
+        )
+    }
+
+    fn dependencies(&self) -> [&NativeDirectory; 3] {
+        [&self.repository.native, &self.worktree.native, &self.native]
+    }
+
+    fn recheck_within(&self, checked: &CheckedDirectories<'_, '_>) -> Result<(), OutsideError> {
+        for directory in self.dependencies() {
+            checked.require(directory)?;
+        }
         require_outside(
             self.native.canonical_path(),
             &self.repository,

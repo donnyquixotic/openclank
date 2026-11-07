@@ -295,3 +295,5 @@ fn private_binding_namespaces_refuse_an_unsupported_actual_namespace_backend() {
         ))
     ));
 }
+
+mod frame;

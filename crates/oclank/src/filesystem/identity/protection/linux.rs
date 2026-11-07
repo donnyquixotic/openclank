@@ -9,6 +9,7 @@ use rustix::fs::FsWord;
 
 use super::ProtectionError;
 use crate::filesystem::identity::native::NativeDirectory;
+use crate::filesystem::identity::native::graph::CheckedDirectories;
 
 const EXT_FAMILY: FsWord = 0xef53;
 
@@ -37,19 +38,36 @@ impl InvocationUser {
         self,
         directory: &NativeDirectory,
     ) -> Result<(), ProtectionError> {
-        directory.recheck()?;
-        require_filesystem(
+        crate::filesystem::identity::native::graph::verify(directory, |checked| {
+            self.check_directory_within(directory, &checked)
+        })
+    }
+
+    /// Checks this principal's private profile only inside the exact original directory frame.
+    pub(in crate::filesystem::identity) fn check_directory_within(
+        self,
+        directory: &NativeDirectory,
+        checked: &CheckedDirectories<'_, '_>,
+    ) -> Result<(), ProtectionError> {
+        checked.require(directory)?;
+        let kind = checked.query(|| {
             rustix::fs::fstatfs(&directory.directory().0)
                 .map(|metadata| metadata.f_type)
-                .map_err(io::Error::from),
-        )?;
-        let metadata = directory.directory().0.dir_metadata()?;
+                .map_err(io::Error::from)
+                .map_err(ProtectionError::from)
+        })?;
+        require_filesystem(Ok(kind))?;
+        let metadata = checked.query(|| {
+            directory
+                .directory()
+                .0
+                .dir_metadata()
+                .map_err(ProtectionError::from)
+        })?;
         if !metadata.is_dir() {
             return Err(ProtectionError::WrongKind);
         }
-        require_access(self.uid, metadata.uid(), metadata.mode(), Kind::Directory)?;
-        directory.recheck()?;
-        Ok(())
+        require_access(self.uid, metadata.uid(), metadata.mode(), Kind::Directory)
     }
 
     /// Checks a held regular file's owner, private access and single link.
