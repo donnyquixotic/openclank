@@ -99,6 +99,16 @@ impl ProjectSource {
 
     /// Repeats the original parent/name, object and exact-byte or absence checks.
     pub(crate) fn recheck(&mut self) -> Result<(), ProjectSourceError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(super::native::control::VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.recheck_cold()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn recheck_cold(&self) -> Result<(), ProjectSourceError> {
         match &self.0 {
             Observation::Present {
                 parent,
@@ -143,6 +153,7 @@ fn entry_exists(
     Ok(exists)
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn check_absent(
     parent: &NativeDirectory,
     lookup: impl FnOnce() -> io::Result<()>,
@@ -206,3 +217,6 @@ fn read_bytes(reader: &mut (impl Read + Seek)) -> Result<Vec<u8>, ProjectSourceE
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod frame;

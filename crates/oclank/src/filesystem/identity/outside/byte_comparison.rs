@@ -1,4 +1,4 @@
-//! Fixed source and association readers compare complete bounded bytes under each native IO guard.
+//! Fixed trusted, Project and association readers compare complete bounded bytes under each native IO guard.
 
 use std::fs::File;
 use std::io::{self, Read, Seek};
@@ -8,7 +8,7 @@ use crate::filesystem::identity::native::control::VerificationControl;
 
 /// Why a fixed complete byte comparison could not finish.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum ComparisonError {
+pub(in crate::filesystem::identity) enum ComparisonError {
     #[error(transparent)]
     Native(IdentityError),
     #[error("bounded byte input exceeds its limit")]
@@ -16,7 +16,7 @@ pub(super) enum ComparisonError {
 }
 
 /// Compares every byte through EOF, observing at most the fixed owner's limit plus one byte.
-pub(super) fn compare<const LIMIT: usize>(
+pub(in crate::filesystem::identity) fn compare<const LIMIT: usize>(
     file: &File,
     expected: &[u8],
     control: VerificationControl<'_>,
