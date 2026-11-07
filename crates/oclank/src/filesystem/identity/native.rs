@@ -180,9 +180,17 @@ impl NativeDirectory {
 
     /// Synchronizes this checked directory's entries, preserving alias failures.
     pub(crate) fn sync_all(&self) -> Result<(), IdentityError> {
-        self.sync_with(sync_directory)
+        #[cfg(target_os = "linux")]
+        {
+            self.sync_controlled(VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.sync_with(sync_directory)
+        }
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn sync_with(
         &self,
         synchronize: impl FnOnce(&Directory) -> Result<(), IdentityError>,
@@ -300,26 +308,43 @@ pub(in crate::filesystem::identity) fn same_directory_controlled(
     Err(IdentityError::UnsupportedNativeIdentity)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn sync_directory(directory: &Directory) -> Result<(), IdentityError> {
-    // Directory anchors may be O_PATH handles, which cannot be synchronized.
-    let readable = directory_open::readable(directory)?;
-    sync_directory_file(directory, &readable)
+    sync_directory_controlled(directory, VerificationControl::unbounded())
 }
 
 #[cfg(unix)]
+fn sync_directory_controlled(
+    directory: &Directory,
+    control: VerificationControl<'_>,
+) -> Result<(), IdentityError> {
+    // Directory anchors may be O_PATH handles, which cannot be synchronized.
+    let readable = control.query(|| directory_open::readable(directory))?;
+    sync_directory_file_controlled(directory, &readable, control)
+}
+
+#[cfg(all(unix, test))]
 fn sync_directory_file(
     directory: &Directory,
     readable: &cap_std::fs::File,
 ) -> Result<(), IdentityError> {
+    sync_directory_file_controlled(directory, readable, VerificationControl::unbounded())
+}
+
+#[cfg(unix)]
+fn sync_directory_file_controlled(
+    directory: &Directory,
+    readable: &cap_std::fs::File,
+    control: VerificationControl<'_>,
+) -> Result<(), IdentityError> {
     use cap_fs_ext::MetadataExt;
 
-    let expected = directory.0.dir_metadata()?;
-    let selected = readable.metadata()?;
+    let expected = control.query(|| directory.0.dir_metadata())?;
+    let selected = control.query(|| readable.metadata())?;
     if !selected.is_dir() || expected.dev() != selected.dev() || expected.ino() != selected.ino() {
         return Err(IdentityError::Changed);
     }
-    readable.sync_all()?;
+    control.query(|| readable.sync_all())?;
     Ok(())
 }
 
@@ -337,3 +362,6 @@ pub(super) fn require_child_name(name: &OsStr) -> Result<(), IdentityError> {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod sync;
