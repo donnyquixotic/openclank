@@ -240,7 +240,10 @@ fn file_acquisition_rechecks_alias_after_actual_file_queries() {
 #[test]
 fn file_acquisition_closes_transient_handles_before_held_names_and_endpoint_tail() {
     fn descriptors() -> usize {
-        fs::read_dir("/proc/self/fd").unwrap().count()
+        fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .try_fold(0, |count, entry| entry.map(|_| count + 1))
+            .unwrap()
     }
     let kernel = Procfs::open().unwrap();
     let cancel = CancellationToken::new();
