@@ -13,7 +13,7 @@ use crate::filesystem::identity::name_profile::directory_mount;
 use crate::filesystem::identity::name_profile::{MountIdentity, directory_mount_controlled};
 use crate::filesystem::identity::native::NativeDirectory;
 use crate::filesystem::identity::native::control::VerificationControl;
-use crate::filesystem::identity::native::graph::CheckedDirectories;
+use crate::filesystem::identity::native::graph::{self, CheckedDirectories};
 
 /// Original physical ancestors and participating mount tuples, without an exclusion verdict.
 pub(crate) struct NamespaceAncestors {
@@ -89,9 +89,9 @@ impl NamespaceAncestors {
         cancel: &CancellationToken,
         control: VerificationControl<'_>,
     ) -> Result<(), MountAncestorError> {
-        self.recheck_chain_controlled(control)?;
-        self.read_tables(deadline, cancel)?;
-        self.recheck_chain_controlled(control)
+        graph::verify_roots_controlled(self.native_roots(), control, |checked| {
+            self.recheck_within(&checked, deadline, cancel)
+        })
     }
 
     /// Borrows every original native dependency for an enclosing metadata owner.

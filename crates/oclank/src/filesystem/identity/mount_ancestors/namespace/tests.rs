@@ -263,10 +263,12 @@ fn namespace_within_frame_reads_every_original_kernel_tuple_including_terminal_p
     owner.segments.last_mut().unwrap().mount.parent_id ^= 1;
     let cancel = CancellationToken::new();
     let deadline = deadline();
-    let result = crate::filesystem::identity::native::graph::verify_roots_controlled(
+    let result = graph::verify_roots_controlled(
         owner.native_roots(),
         VerificationControl::bounded(deadline, &cancel),
         |checked| owner.recheck_within(&checked, deadline, &cancel),
     );
     assert!(matches!(result, Err(MountAncestorError::Changed)));
 }
+
+mod construction;
