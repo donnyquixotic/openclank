@@ -91,46 +91,8 @@ impl<'source, 'kernel> PresentPath<'source, 'kernel> {
         cancel: &CancellationToken,
         after_collection: impl FnOnce(),
     ) -> Result<Self, PresentPathError> {
-        Self::open_with_collector(
-            source,
-            kernel,
-            deadline,
-            cancel,
-            |control| Collector::new(kernel, control),
-            after_collection,
-        )
-    }
-
-    /// Retains the catalog attempt's original root without sharing endpoint observations.
-    fn open_in_catalog(
-        source: LiteralCommandSelector<'source>,
-        selections: &mut selections::CatalogSelections<'kernel>,
-        deadline: Instant,
-        cancel: &CancellationToken,
-    ) -> Result<Self, PresentPathError> {
-        let kernel = selections.kernel();
-        Self::open_with_collector(
-            source,
-            kernel,
-            deadline,
-            cancel,
-            |control| selections.collector(control),
-            || {},
-        )
-    }
-
-    fn open_with_collector<'operation>(
-        source: LiteralCommandSelector<'source>,
-        kernel: &'kernel Procfs,
-        deadline: Instant,
-        cancel: &'operation CancellationToken,
-        make: impl FnOnce(
-            VerificationControl<'operation>,
-        ) -> Result<Collector<'kernel>, PresentPathError>,
-        after_collection: impl FnOnce(),
-    ) -> Result<Self, PresentPathError> {
         let endpoint = KernelTarget::open(Path::new(source.as_str()), kernel, deadline, cancel)?;
-        let mut collector = make(VerificationControl::bounded(deadline, cancel))?;
+        let mut collector = Collector::new(kernel, VerificationControl::bounded(deadline, cancel))?;
         let final_entry = collector.walk(source, &endpoint, deadline, cancel)?;
         let selected = Self {
             source,
@@ -139,6 +101,33 @@ impl<'source, 'kernel> PresentPath<'source, 'kernel> {
             final_entry,
         };
         after_collection();
+        selected.recheck(deadline, cancel)?;
+        Ok(selected)
+    }
+
+    /// Retains exact original catalog directory recipes without sharing leaf observations.
+    fn open_in_catalog(
+        source: LiteralCommandSelector<'source>,
+        selections: &mut selections::CatalogSelections<'kernel>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<Self, PresentPathError> {
+        let kernel = selections.kernel();
+        let endpoint = KernelTarget::open(Path::new(source.as_str()), kernel, deadline, cancel)?;
+        let mut collector = selections.collector(VerificationControl::bounded(deadline, cancel))?;
+        let final_entry = collector.walk_selected(
+            source,
+            &endpoint,
+            deadline,
+            cancel,
+            |collector, component, control| selections.select_step(collector, component, control),
+        )?;
+        let selected = Self {
+            source,
+            graph: collector,
+            endpoint,
+            final_entry,
+        };
         selected.recheck(deadline, cancel)?;
         Ok(selected)
     }
@@ -187,15 +176,6 @@ impl<'kernel> Collector<'kernel> {
         cancel: &CancellationToken,
     ) -> Result<(), PresentPathError> {
         self.kernel.recheck_collector(self, deadline, cancel)
-    }
-
-    fn select_step(
-        &mut self,
-        component: NativeComponent<'_>,
-        deadline: Instant,
-        cancel: &CancellationToken,
-    ) -> Result<Option<SelectedComponent<'kernel>>, PresentPathError> {
-        self.select_step_controlled(component, VerificationControl::bounded(deadline, cancel))
     }
 
     fn select_step_controlled(
@@ -252,11 +232,37 @@ impl<'kernel> Collector<'kernel> {
         deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<SelectedEntry<'kernel>, PresentPathError> {
+        self.walk_selected(
+            source,
+            endpoint,
+            deadline,
+            cancel,
+            Self::select_step_controlled,
+        )
+    }
+
+    fn walk_selected(
+        &mut self,
+        source: LiteralCommandSelector<'_>,
+        endpoint: &KernelTarget<'kernel>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        mut select: impl FnMut(
+            &mut Self,
+            NativeComponent<'_>,
+            VerificationControl<'_>,
+        ) -> Result<Option<SelectedComponent<'kernel>>, PresentPathError>,
+    ) -> Result<SelectedEntry<'kernel>, PresentPathError> {
         let mut pending = PathRemainders::new(OsStr::new(source.as_str()))?;
         loop {
             checkpoint(deadline, cancel)?;
             let step = pending.next_step().ok_or(PresentPathError::WrongKind)?;
-            let Some(entry) = self.select_step(step.component, deadline, cancel)? else {
+            let Some(entry) = select(
+                self,
+                step.component,
+                VerificationControl::bounded(deadline, cancel),
+            )?
+            else {
                 continue;
             };
             match entry {
