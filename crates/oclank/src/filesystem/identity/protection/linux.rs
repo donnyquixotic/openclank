@@ -9,6 +9,7 @@ use rustix::fs::FsWord;
 
 use super::ProtectionError;
 use crate::filesystem::identity::native::NativeDirectory;
+use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::native::graph::CheckedDirectories;
 
 const EXT_FAMILY: FsWord = 0xef53;
@@ -74,7 +75,16 @@ impl InvocationUser {
     ///
     /// The caller separately proves its no-follow name, outside parent and original bytes.
     pub(crate) fn check_file(self, file: &File) -> Result<(), ProtectionError> {
-        if self.private_regular_file(file)?.nlink() != 1 {
+        self.check_file_controlled(file, VerificationControl::unbounded())
+    }
+
+    /// Checks each actual held-file profile query under the operation's original controls.
+    pub(in crate::filesystem::identity) fn check_file_controlled(
+        self,
+        file: &File,
+        control: VerificationControl<'_>,
+    ) -> Result<(), ProtectionError> {
+        if self.private_regular_file_controlled(file, control)?.nlink() != 1 {
             return Err(ProtectionError::MultipleLinks);
         }
         Ok(())
@@ -92,12 +102,22 @@ impl InvocationUser {
     }
 
     fn private_regular_file(self, file: &File) -> Result<Metadata, ProtectionError> {
-        require_filesystem(
+        self.private_regular_file_controlled(file, VerificationControl::unbounded())
+    }
+
+    fn private_regular_file_controlled(
+        self,
+        file: &File,
+        control: VerificationControl<'_>,
+    ) -> Result<Metadata, ProtectionError> {
+        let kind = control.query_owner(|| {
             rustix::fs::fstatfs(file)
                 .map(|metadata| metadata.f_type)
-                .map_err(io::Error::from),
-        )?;
-        let metadata = file.metadata()?;
+                .map_err(io::Error::from)
+                .map_err(ProtectionError::from)
+        })?;
+        require_filesystem(Ok(kind))?;
+        let metadata = control.query_owner(|| file.metadata().map_err(ProtectionError::from))?;
         if !metadata.is_file() {
             return Err(ProtectionError::WrongKind);
         }
