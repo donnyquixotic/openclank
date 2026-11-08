@@ -1,7 +1,7 @@
 use super::*;
 use crate::filesystem::identity::DirectoryIdentity;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
-use crate::filesystem::identity::mount_ancestors::MountAncestors;
+use crate::filesystem::identity::mount_ancestors::{MountAncestorError, MountAncestors};
 use crate::filesystem::identity::mount_table::MountTableError;
 use crate::filesystem::identity::name_profile::directory_mount;
 use crate::filesystem::identity::procfs::{Procfs, ProcfsError};
@@ -78,11 +78,12 @@ pub(super) fn check_if_requested() {
     directory
         .check_reopened(VerificationControl::unbounded())
         .unwrap();
-    assert!(
-        observation
-            .recheck(Instant::now() + Duration::from_secs(10), &cancel)
-            .is_err()
-    );
+    assert!(matches!(
+        observation.recheck(Instant::now() + Duration::from_secs(10), &cancel),
+        Err(MountAncestorError::Changed
+            | MountAncestorError::Identity(IdentityError::Changed)
+            | MountAncestorError::Kernel(ProcfsError::Table(MountTableError::Ambiguous)))
+    ));
     writeln!(io::stderr().lock(), "ROUTE_BIND_FALLBACK_PROVED").unwrap();
 }
 
