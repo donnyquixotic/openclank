@@ -1,3 +1,5 @@
+mod bind_fallback;
+
 use super::*;
 use crate::fixture::Scratch;
 use std::cell::Cell;
@@ -88,6 +90,7 @@ fn metadata_routes_keep_literal_deleted_suffix_and_unrelated_directory_changes()
 
 #[test]
 fn metadata_routes_require_fields_and_mount_but_do_not_erase_object_or_native_failures() {
+    bind_fallback::check_if_requested();
     let scratch = Scratch::created("metadata-route-fallback");
     let directory = selected(&scratch);
     for field in [StatxFlags::TYPE, StatxFlags::INO, StatxFlags::MNT_ID] {
