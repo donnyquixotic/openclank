@@ -46,7 +46,7 @@ impl MetadataKind {
 }
 
 /// The only metadata slots whose bounded bodies bootstrap can inspect.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocatorKind {
     Worktree,
     CommonDirectory,
@@ -100,7 +100,16 @@ impl MetadataFile {
         parent: &DirectoryIdentity,
         kind: MetadataKind,
     ) -> Result<(), MetadataError> {
-        if !std::ptr::eq(self.parent.as_ref(), parent) || self.name != kind.name() {
+        self.require_slot(parent, kind.name())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn require_slot(
+        &self,
+        parent: &DirectoryIdentity,
+        name: &'static str,
+    ) -> Result<(), MetadataError> {
+        if !std::ptr::eq(self.parent.as_ref(), parent) || self.name != name {
             return Err(MetadataError::Changed);
         }
         Ok(())
@@ -135,6 +144,19 @@ pub(crate) struct LocatorFile {
 }
 
 impl LocatorFile {
+    /// Requires the exact original locator namespace, native slot and decoding role.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity) fn require_locator(
+        &self,
+        parent: &DirectoryIdentity,
+        kind: LocatorKind,
+    ) -> Result<(), MetadataError> {
+        if self.kind != kind {
+            return Err(MetadataError::Changed);
+        }
+        self.metadata.require_slot(parent, kind.name())
+    }
+
     /// Reads at most the fixed locator limit, refusing final symlinks.
     pub(crate) fn open(
         parent: &Arc<DirectoryIdentity>,

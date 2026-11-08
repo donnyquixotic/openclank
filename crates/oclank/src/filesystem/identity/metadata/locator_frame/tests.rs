@@ -271,3 +271,29 @@ fn locator_frame_keeps_original_deadline_at_actual_read_and_final_parent_closing
         assert_eq!(queries.get(), stop);
     }
 }
+
+#[test]
+fn locator_frame_requires_original_namespace_name_and_decoding_role_independently() {
+    let scratch = Scratch::created("locator-frame-role");
+    let parent = root(&scratch, 0).unwrap();
+    fs::write(
+        Path::new(parent.recorded_path()).join(".git"),
+        b"gitdir: ..",
+    )
+    .unwrap();
+    let fresh = DirectoryIdentity::open(Path::new(parent.recorded_path())).unwrap();
+    for change in ["parent", "name", "role"] {
+        let mut locator = LocatorFile::open(&parent, LocatorKind::Worktree).unwrap();
+        match change {
+            "parent" => locator.metadata.parent = Arc::clone(&fresh),
+            "name" => locator.metadata.name = "commondir",
+            _ => locator.kind = LocatorKind::CommonDirectory,
+        }
+        let count = OpenCountScope::start().unwrap();
+        assert!(matches!(
+            locator.require_locator(&parent, LocatorKind::Worktree),
+            Err(MetadataError::Changed)
+        ));
+        assert_eq!(count.finish_counts().unwrap().directory_upper_bound(), 0);
+    }
+}
