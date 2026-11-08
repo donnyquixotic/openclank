@@ -1,5 +1,6 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{fixture_local_opens, fixture_local_queries};
 use crate::filesystem::identity::{DirectoryIdentity, IdentityError, VerificationError};
 use crate::fixture::Scratch;
 use std::cell::Cell;
@@ -58,15 +59,21 @@ fn metadata_frame_counts_every_original_parent_and_never_reads_or_seeks_opaque_b
             borrowed.seek(io::SeekFrom::Start(7)).unwrap();
             for _ in 0..2 {
                 let count = OpenCountScope::start().unwrap();
-                assert_eq!(census(&file).unwrap(), 16 * n + 4);
+                assert_eq!(census(&file).unwrap(), 2 * fixture_local_queries() * n + 4);
                 let counts = count.finish_counts().unwrap();
-                assert_eq!(counts.directories, u64::try_from(4 * n).unwrap());
+                assert_eq!(
+                    counts.directories,
+                    u64::try_from(2 * fixture_local_opens() * n).unwrap()
+                );
                 assert_eq!(counts.entries, 1);
                 assert_eq!(borrowed.stream_position().unwrap(), 7);
                 let count = OpenCountScope::start().unwrap();
                 file.recheck().unwrap();
                 let counts = count.finish_counts().unwrap();
-                assert_eq!(counts.directories, u64::try_from(4 * n).unwrap());
+                assert_eq!(
+                    counts.directories,
+                    u64::try_from(2 * fixture_local_opens() * n).unwrap()
+                );
                 assert_eq!(counts.entries, 1);
                 assert_eq!(borrowed.stream_position().unwrap(), 7);
             }
@@ -87,7 +94,7 @@ fn metadata_frame_controls_every_native_query_and_preempted_checks_do_no_io() {
     .unwrap();
     let file = MetadataFile::open_named(&root, "HEAD").unwrap();
     let total = census(&file).unwrap();
-    assert_eq!(total, 16 * 3 + 4);
+    assert_eq!(total, 2 * fixture_local_queries() * 3 + 4);
     for stop in 1..=total {
         let cancel = CancellationToken::new();
         let seen = Cell::new(0);
@@ -149,7 +156,7 @@ fn metadata_frame_closes_original_alias_and_refuses_stale_owner_before_named_fil
                 &CancellationToken::new(),
                 &|| {
                     queries.set(queries.get() + 1);
-                    if !before && queries.get() == 20 {
+                    if !before && queries.get() == 2 * fixture_local_queries() + 4 {
                         mutate();
                         fired.set(true);
                     }
@@ -240,13 +247,13 @@ fn metadata_frame_preserves_named_native_errors_before_late_cancel_and_original_
                         &cancel,
                         &|| {
                             queries.set(queries.get() + 1);
-                            if queries.get() == 9 {
+                            if queries.get() == fixture_local_queries() + 1 {
                                 cancel.cancel();
                             }
                         },
                     ))
                     .unwrap_err();
-                assert_eq!(queries.get(), 9);
+                assert_eq!(queries.get(), fixture_local_queries() + 1);
                 assert!(
                     matches!(error, MetadataError::Io(error) if error.kind()==io::ErrorKind::NotFound)
                 );
@@ -260,7 +267,7 @@ fn metadata_frame_preserves_named_native_errors_before_late_cancel_and_original_
 
 #[test]
 fn metadata_frame_keeps_original_deadline_at_named_open_and_final_parent_closing() {
-    for stop in [9, 20] {
+    for stop in [fixture_local_queries() + 1, 2 * fixture_local_queries() + 4] {
         let scratch = Scratch::created("metadata-frame-deadline");
         let root = root(&scratch, 0).unwrap();
         fs::write(

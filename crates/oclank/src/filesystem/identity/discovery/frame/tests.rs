@@ -3,6 +3,7 @@ use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::layout::LayoutError;
 use crate::filesystem::identity::marker::MarkerError;
 use crate::filesystem::identity::metadata::MetadataError;
+use crate::filesystem::identity::native::{fixture_local_opens, fixture_local_queries};
 use crate::fixture::Scratch;
 use std::cell::Cell;
 use std::fs;
@@ -76,13 +77,19 @@ fn discovery_frame_counts_complete_original_union_and_keeps_all_inclusive_marker
                 ))
                 .unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 2);
-            assert_eq!(seen.get(), 16 * n + depth + 14);
+            assert_eq!(seen.get(), 2 * fixture_local_queries() * n + depth + 14);
             let count = OpenCountScope::start().unwrap();
             discovery.recheck().unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 2);
         }
         assert_eq!(
@@ -99,7 +106,7 @@ fn discovery_frame_counts_complete_original_union_and_keeps_all_inclusive_marker
 fn discovery_frame_controls_every_actual_query_and_preempted_input_has_zero_io() {
     let scratch = Scratch::created("discovery-frame-controls");
     let mut discovery = fixture(&scratch, 0).unwrap();
-    for stop in 1..=78 {
+    for stop in 1..=(8 * fixture_local_queries() + 14) {
         let cancel = CancellationToken::new();
         let seen = Cell::new(0);
         let error = discovery
@@ -140,7 +147,7 @@ fn discovery_frame_closes_first_observation_after_last_marker_and_keeps_unrelate
             &CancellationToken::new(),
             &|| {
                 seen.set(seen.get() + 1);
-                if seen.get() != 46 {
+                if seen.get() != (4 * fixture_local_queries() + 14) {
                     return;
                 }
                 match change {
@@ -168,7 +175,7 @@ fn discovery_frame_closes_first_observation_after_last_marker_and_keeps_unrelate
         assert!(fired.get());
         if change == "unrelated" {
             result.unwrap();
-            assert_eq!(seen.get(), 78);
+            assert_eq!(seen.get(), (8 * fixture_local_queries() + 14));
         } else {
             assert!(
                 matches!(result, Err(DiscoveryError::Identity(_))),
@@ -195,12 +202,14 @@ fn discovery_frame_keeps_late_outer_appearance_and_native_failure_before_control
                 &cancel,
                 &|| {
                     seen.set(seen.get() + 1);
-                    if seen.get() == 32 && failure != "missing-head" {
+                    if seen.get() == (4 * fixture_local_queries()) && failure != "missing-head" {
                         fs::write(scratch.join(".git"), b"new outer marker").unwrap();
                         fired.set(true);
                     }
-                    if (seen.get() == 33 && failure == "missing-head")
-                        || (seen.get() == 46 && failure == "outer-cancel")
+                    if (seen.get() == (4 * fixture_local_queries() + 1)
+                        && failure == "missing-head")
+                        || (seen.get() == (4 * fixture_local_queries() + 14)
+                            && failure == "outer-cancel")
                     {
                         cancel.cancel();
                     }
@@ -212,12 +221,12 @@ fn discovery_frame_keeps_late_outer_appearance_and_native_failure_before_control
                 assert!(
                     matches!(error, DiscoveryError::Marker(MarkerError::Ordinary(LayoutError::Metadata(MetadataError::Io(error)))) if error.kind()==io::ErrorKind::NotFound)
                 );
-                assert_eq!(seen.get(), 33);
+                assert_eq!(seen.get(), (4 * fixture_local_queries() + 1));
             }
             "outer-cancel" => {
                 assert!(fired.get());
                 assert!(is_cancelled(&error));
-                assert_eq!(seen.get(), 46);
+                assert_eq!(seen.get(), (4 * fixture_local_queries() + 14));
             }
             _ => {
                 assert!(fired.get());
@@ -225,7 +234,7 @@ fn discovery_frame_keeps_late_outer_appearance_and_native_failure_before_control
                     error,
                     DiscoveryError::Marker(MarkerError::Appeared)
                 ));
-                assert_eq!(seen.get(), 46);
+                assert_eq!(seen.get(), (4 * fixture_local_queries() + 14));
             }
         }
         assert!(matches!(
@@ -259,7 +268,10 @@ fn discovery_frame_requires_original_selected_scope_even_when_all_named_nodes_ar
 
 #[test]
 fn discovery_frame_keeps_original_deadline_at_first_marker_and_global_closing() {
-    for stop in [33, 78] {
+    for stop in [
+        (4 * fixture_local_queries() + 1),
+        (8 * fixture_local_queries() + 14),
+    ] {
         let scratch = Scratch::created("discovery-frame-deadline");
         let mut discovery = fixture(&scratch, 0).unwrap();
         let end = Instant::now() + Duration::from_secs(1);
@@ -324,11 +336,14 @@ fn discovery_frame_composes_nested_linked_and_ordinary_markers_with_distinct_ori
         ))
         .unwrap();
     let count = count.finish_counts().unwrap();
-    assert_eq!(count.directories, 56);
+    assert_eq!(
+        count.directories,
+        u64::try_from(28 * fixture_local_opens()).unwrap()
+    );
     assert_eq!(count.entries, 15);
-    assert_eq!(seen.get(), 314);
+    assert_eq!(seen.get(), (28 * fixture_local_queries() + 90));
     discovery.recheck().unwrap();
-    for stop in 1..=314 {
+    for stop in 1..=(28 * fixture_local_queries() + 90) {
         let cancel = CancellationToken::new();
         let seen = Cell::new(0);
         let result = discovery.recheck_controlled(VerificationControl::with_query_hook(

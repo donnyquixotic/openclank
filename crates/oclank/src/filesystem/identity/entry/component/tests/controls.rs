@@ -1,3 +1,12 @@
+use crate::filesystem::identity::native::{
+    fixture_local_opens, fixture_local_queries, fixture_metadata_enabled,
+};
+fn local_queries() -> u64 {
+    u64::try_from(fixture_local_queries()).unwrap()
+}
+fn local_opens() -> u64 {
+    u64::try_from(fixture_local_opens()).unwrap()
+}
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use std::cell::Cell;
@@ -9,9 +18,20 @@ fn component_controls_cover_every_native_query_in_both_original_handoff_branches
     fs::write(scratch.join("file"), b"unread fixture").unwrap();
     let parent = NativeDirectory::open(scratch.as_ref()).unwrap();
     let kernel = Procfs::open().unwrap();
-    for (name, total, opens, directory) in
-        [("directory", 254_u64, 40, true), ("file", 149, 20, false)]
-    {
+    for (name, total, opens, directory) in [
+        (
+            "directory",
+            (10 * local_queries() + 174 + 2 * u64::from(fixture_metadata_enabled())),
+            (10 * local_opens() + 20),
+            true,
+        ),
+        (
+            "file",
+            (4 * local_queries() + 117),
+            (4 * local_opens() + 12),
+            false,
+        ),
+    ] {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let hook = || queries.set(queries.get() + 1);
@@ -19,7 +39,7 @@ fn component_controls_cover_every_native_query_in_both_original_handoff_branches
         let scope = OpenCountScope::start().unwrap();
         let selected = parent
             .select_component_controlled(OsStr::new(name), &kernel, control, || {
-                assert_eq!(queries.get(), 18);
+                assert_eq!(queries.get(), (2 * local_queries() + 2));
                 Ok(())
             })
             .unwrap();
@@ -66,7 +86,13 @@ fn component_controls_withhold_both_handoffs_after_expiry_at_the_actual_final_qu
     fs::write(scratch.join("file"), b"unread fixture").unwrap();
     let parent = NativeDirectory::open(scratch.as_ref()).unwrap();
     let kernel = Procfs::open().unwrap();
-    for (name, final_query) in [("directory", 254_u64), ("file", 149)] {
+    for (name, final_query) in [
+        (
+            "directory",
+            (10 * local_queries() + 174 + 2 * u64::from(fixture_metadata_enabled())),
+        ),
+        ("file", (4 * local_queries() + 117)),
+    ] {
         let cancel = CancellationToken::new();
         let deadline = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0_u64);
@@ -88,9 +114,17 @@ fn component_controls_withhold_both_handoffs_after_expiry_at_the_actual_final_qu
 #[test]
 fn component_controls_preserve_actual_lookup_stage_failures_before_cancellation() {
     for (name, fails_at, expected) in [
-        ("missing", 17_u64, EntryError::ChildMissing),
-        ("directory", 19, EntryError::Io(io::ErrorKind::NotFound)),
-        ("file", 56, EntryError::Changed),
+        (
+            "missing",
+            (2 * local_queries() + 1),
+            EntryError::ChildMissing,
+        ),
+        (
+            "directory",
+            (2 * local_queries() + 3),
+            EntryError::Io(io::ErrorKind::NotFound),
+        ),
+        ("file", (3 * local_queries() + 32), EntryError::Changed),
     ] {
         let scratch = Scratch::created("component-controls-errors");
         fs::create_dir(scratch.join("directory")).unwrap();
@@ -110,7 +144,7 @@ fn component_controls_preserve_actual_lookup_stage_failures_before_cancellation(
         };
         let control = VerificationControl::with_query_hook(deadline(), &cancel, &hook);
         let result = parent.select_component_controlled(OsStr::new(name), &kernel, control, || {
-            assert_eq!(queries.get(), 18);
+            assert_eq!(queries.get(), (2 * local_queries() + 2));
             match name {
                 "directory" => fs::remove_dir(scratch.join(name)).unwrap(),
                 "file" => {}
@@ -139,7 +173,7 @@ fn component_controls_preserve_after_metadata_callback_failure_priority() {
             let control = VerificationControl::with_query_hook(deadline(), &cancel, &hook);
             let result =
                 parent.select_component_controlled(OsStr::new(name), &kernel, control, || {
-                    assert_eq!(queries.get(), 18);
+                    assert_eq!(queries.get(), (2 * local_queries() + 2));
                     cancel.cancel();
                     if fails {
                         Err(EntryError::Storage)
@@ -153,7 +187,7 @@ fn component_controls_preserve_after_metadata_callback_failure_priority() {
                 EntryError::Cancelled
             };
             assert!(matches!(result, Err(error) if error == expected));
-            assert_eq!(queries.get(), 18);
+            assert_eq!(queries.get(), (2 * local_queries() + 2));
         }
     }
 }

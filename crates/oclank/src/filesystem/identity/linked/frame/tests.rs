@@ -3,6 +3,7 @@ use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::layout::LayoutError;
 use crate::filesystem::identity::metadata::target::BacklinkError;
 use crate::filesystem::identity::metadata::{LocatorFile, MetadataError, MetadataFile};
+use crate::filesystem::identity::native::{fixture_local_opens, fixture_local_queries};
 use crate::filesystem::identity::{IdentityError, VerificationError};
 use crate::fixture::Scratch;
 use std::cell::Cell;
@@ -134,13 +135,19 @@ fn linked_frame_counts_complete_original_union_without_physical_object_deduplica
                 ))
                 .unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 13);
-            assert_eq!(seen.get(), 16 * n + 70);
+            assert_eq!(seen.get(), 2 * fixture_local_queries() * n + 70);
             let count = OpenCountScope::start().unwrap();
             layout.recheck().unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 13);
         }
         for (locator, original) in layout.locators().into_iter().zip(originals) {
@@ -161,7 +168,7 @@ fn linked_frame_counts_complete_original_union_without_physical_object_deduplica
 fn linked_frame_controls_every_actual_query_and_preempted_attempt_has_no_io() {
     let scratch = Scratch::created("linked-frame-controls");
     let mut layout = fixture(&scratch, 0).unwrap();
-    for stop in 1..=214 {
+    for stop in 1..=(18 * fixture_local_queries() + 70) {
         let cancel = CancellationToken::new();
         let seen = Cell::new(0);
         let error = layout
@@ -216,7 +223,7 @@ fn linked_frame_closes_each_original_namespace_despite_equal_physical_counterpar
             &CancellationToken::new(),
             &|| {
                 seen.set(seen.get() + 1);
-                if seen.get() != 142 {
+                if seen.get() != (9 * fixture_local_queries() + 70) {
                     return;
                 }
                 match change {
@@ -238,7 +245,7 @@ fn linked_frame_closes_each_original_namespace_despite_equal_physical_counterpar
         assert!(fired.get());
         if change == "unrelated" {
             result.unwrap();
-            assert_eq!(seen.get(), 214);
+            assert_eq!(seen.get(), (18 * fixture_local_queries() + 70));
         } else {
             assert!(matches!(result, Err(LinkedError::Identity(_))), "{change}");
         }
@@ -326,10 +333,10 @@ fn linked_frame_requires_original_locator_parent_and_role_before_any_native_io()
 #[test]
 fn linked_frame_preserves_locator_mismatch_and_native_failure_before_later_checks() {
     for (name, failure, stop) in [
-        (".git", "mismatch", 79),
-        (".git", "missing", 73),
-        ("commondir", "missing", 84),
-        ("gitdir", "missing", 95),
+        (".git", "mismatch", (9 * fixture_local_queries() + 7)),
+        (".git", "missing", (9 * fixture_local_queries() + 1)),
+        ("commondir", "missing", (9 * fixture_local_queries() + 12)),
+        ("gitdir", "missing", (9 * fixture_local_queries() + 23)),
     ] {
         let scratch = Scratch::created("linked-frame-first-error");
         let mut layout = fixture(&scratch, 0).unwrap();
@@ -373,7 +380,10 @@ fn linked_frame_preserves_locator_mismatch_and_native_failure_before_later_check
 
 #[test]
 fn linked_frame_keeps_original_deadline_at_first_locator_and_final_complete_closing() {
-    for stop in [73, 214] {
+    for stop in [
+        (9 * fixture_local_queries() + 1),
+        (18 * fixture_local_queries() + 70),
+    ] {
         let scratch = Scratch::created("linked-frame-deadline");
         let mut layout = fixture(&scratch, 0).unwrap();
         let end = Instant::now() + Duration::from_secs(1);
