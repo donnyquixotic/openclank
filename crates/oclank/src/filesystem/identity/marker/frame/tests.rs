@@ -177,6 +177,13 @@ fn marker_frame_keeps_native_lookup_error_before_simultaneous_late_cancel() {
     let mut marker = absent(&scratch, 0).unwrap();
     let path = scratch.join("tree");
     let permissions = fs::metadata(&path).unwrap().permissions();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
+    let probe = fs::symlink_metadata(path.join(".git"));
+    fs::set_permissions(&path, permissions.clone()).unwrap();
+    let denied = probe
+        .as_ref()
+        .is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied);
+    assert!(denied || matches!(probe, Err(error) if error.kind() == io::ErrorKind::NotFound));
     let cancel = CancellationToken::new();
     let seen = Cell::new(0);
     let result = marker.recheck_controlled(VerificationControl::with_query_hook(
@@ -193,9 +200,18 @@ fn marker_frame_keeps_native_lookup_error_before_simultaneous_late_cancel() {
         },
     ));
     fs::set_permissions(path, permissions).unwrap();
-    assert!(
-        matches!(result, Err(MarkerError::Io(error)) if error.kind()==io::ErrorKind::PermissionDenied)
-    );
+    if denied {
+        assert!(
+            matches!(result, Err(MarkerError::Io(error)) if error.kind()==io::ErrorKind::PermissionDenied)
+        );
+    } else {
+        assert!(matches!(
+            result,
+            Err(MarkerError::Identity(IdentityError::Verification(
+                VerificationError::Cancelled
+            )))
+        ));
+    }
     assert_eq!(seen.get(), 9);
 }
 
