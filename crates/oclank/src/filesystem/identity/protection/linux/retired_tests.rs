@@ -126,3 +126,95 @@ fn retired_file_protection_classifies_the_actual_held_object_and_refuses_wrong_k
         Err(ProtectionError::UnsupportedProtection)
     ));
 }
+
+fn controlled_retired(fixture: &Scratch) -> Option<File> {
+    let file = private_file(fixture).unwrap();
+    if rustix::fs::fstatfs(&file).unwrap().f_type != EXT_FAMILY {
+        assert!(std::env::var_os("OPENCLANK_TEST_REQUIRE_INSTALLATION_PROFILE").is_none());
+        return None;
+    }
+    fs::remove_file(fixture.join("old")).unwrap();
+    Some(file)
+}
+
+#[test]
+fn retired_file_profile_observes_cancellation_before_and_after_each_actual_native_query() {
+    use crate::filesystem::identity::{IdentityError, VerificationError};
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    use tokio_util::sync::CancellationToken;
+
+    for stopped in [None, Some(0), Some(1), Some(2)] {
+        let fixture = Scratch::created("retired-profile-cancellation");
+        let Some(mut file) = controlled_retired(&fixture) else {
+            return;
+        };
+        file.write_all(b"original").unwrap();
+        let position = file.stream_position().unwrap();
+        let queries = Cell::new(0);
+        let cancel = CancellationToken::new();
+        if stopped == Some(0) {
+            cancel.cancel();
+        }
+        let hook = || {
+            queries.set(queries.get() + 1);
+            if stopped == Some(queries.get()) {
+                cancel.cancel();
+            }
+        };
+        let control = VerificationControl::with_query_hook(
+            Instant::now() + Duration::from_secs(10),
+            &cancel,
+            &hook,
+        );
+        let result = InvocationUser::capture().check_retired_file_controlled(&file, control);
+        if let Some(stopped) = stopped {
+            assert!(matches!(
+                result,
+                Err(ProtectionError::Identity(IdentityError::Verification(
+                    VerificationError::Cancelled
+                )))
+            ));
+            assert_eq!(queries.get(), stopped);
+        } else {
+            result.unwrap();
+            assert_eq!(queries.get(), 2);
+        }
+        assert_eq!(file.stream_position().unwrap(), position);
+        assert_eq!(file.metadata().unwrap().nlink(), 0);
+    }
+}
+
+#[test]
+fn retired_file_profile_keeps_the_original_deadline_through_both_native_results() {
+    use crate::filesystem::identity::{IdentityError, VerificationError};
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+    use tokio_util::sync::CancellationToken;
+
+    for stopped in 0..=2 {
+        let fixture = Scratch::created("retired-profile-deadline");
+        let Some(file) = controlled_retired(&fixture) else {
+            return;
+        };
+        let queries = Cell::new(0);
+        let cancel = CancellationToken::new();
+        let deadline = Instant::now() + Duration::from_millis(if stopped == 0 { 0 } else { 50 });
+        let hook = || {
+            queries.set(queries.get() + 1);
+            if queries.get() == stopped {
+                std::thread::sleep(
+                    deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(5),
+                );
+            }
+        };
+        let control = VerificationControl::with_query_hook(deadline, &cancel, &hook);
+        assert!(matches!(
+            InvocationUser::capture().check_retired_file_controlled(&file, control),
+            Err(ProtectionError::Identity(IdentityError::Verification(
+                VerificationError::TimedOut
+            )))
+        ));
+        assert_eq!(queries.get(), stopped);
+    }
+}
