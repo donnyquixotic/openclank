@@ -18,7 +18,11 @@ impl MetadataFile {
         })
     }
 
-    fn recheck_within(&self, checked: &CheckedDirectories<'_, '_>) -> Result<(), MetadataError> {
+    /// Checks this original named object within its exact original parent frame.
+    pub(in crate::filesystem::identity) fn recheck_within(
+        &self,
+        checked: &CheckedDirectories<'_, '_>,
+    ) -> Result<(), MetadataError> {
         recheck_named_within(&self.parent, self.name, &self.file, checked)
     }
 }
