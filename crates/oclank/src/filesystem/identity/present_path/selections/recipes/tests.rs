@@ -418,7 +418,7 @@ fn directory_recipes_compare_held_objects_even_when_named_sweeps_can_each_observ
     let hook = || {
         n.set(n.get() + 1);
         if n.get() == original.local_query_count()
-            || n.get() == 4 * original.local_query_count() + 6
+            || n.get() == 4 * original.local_query_count() + 4
         {
             fs::rename(scratch.join("d"), scratch.join("second")).unwrap();
             fs::rename(scratch.join("first"), scratch.join("d")).unwrap();
