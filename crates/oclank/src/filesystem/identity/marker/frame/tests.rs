@@ -1,5 +1,6 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{fixture_local_opens, fixture_local_queries};
 use crate::filesystem::identity::{DirectoryIdentity, IdentityError, VerificationError};
 use crate::fixture::Scratch;
 use std::cell::Cell;
@@ -51,13 +52,19 @@ fn marker_frame_counts_one_complete_original_absence_graph() {
                 ))
                 .unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 0);
-            assert_eq!(seen.get(), 16 * n + 1);
+            assert_eq!(seen.get(), 2 * fixture_local_queries() * n + 1);
             let count = OpenCountScope::start().unwrap();
             marker.recheck().unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 0);
         }
         assert!(matches!(marker, GitMarker::Absent(_)));
@@ -68,7 +75,7 @@ fn marker_frame_counts_one_complete_original_absence_graph() {
 fn marker_frame_controls_every_query_including_missing_lookup_and_preempted_zero_io() {
     let scratch = Scratch::created("marker-frame-controls");
     let mut marker = absent(&scratch, 0).unwrap();
-    for stop in 1..=17 {
+    for stop in 1..=(2 * fixture_local_queries() + 1) {
         let cancel = CancellationToken::new();
         let seen = Cell::new(0);
         let error = marker
@@ -113,7 +120,7 @@ fn marker_frame_closes_original_alias_after_absence_but_accepts_unrelated_child(
             &CancellationToken::new(),
             &|| {
                 seen.set(seen.get() + 1);
-                if seen.get() != 9 {
+                if seen.get() != (fixture_local_queries() + 1) {
                     return;
                 }
                 if change {
@@ -130,7 +137,7 @@ fn marker_frame_closes_original_alias_after_absence_but_accepts_unrelated_child(
             assert!(matches!(result, Err(MarkerError::Identity(_))));
         } else {
             result.unwrap();
-            assert_eq!(seen.get(), 17);
+            assert_eq!(seen.get(), (2 * fixture_local_queries() + 1));
         }
     }
 }
@@ -157,7 +164,7 @@ fn marker_frame_refuses_every_found_kind_after_immediate_controls_without_reclas
                 &cancel,
                 &|| {
                     seen.set(seen.get() + 1);
-                    if seen.get() == 9 {
+                    if seen.get() == (fixture_local_queries() + 1) {
                         cancel.cancel();
                     }
                 },
@@ -167,7 +174,7 @@ fn marker_frame_refuses_every_found_kind_after_immediate_controls_without_reclas
             error,
             MarkerError::Identity(IdentityError::Verification(VerificationError::Cancelled))
         ));
-        assert_eq!(seen.get(), 9);
+        assert_eq!(seen.get(), (fixture_local_queries() + 1));
     }
 }
 
@@ -191,10 +198,10 @@ fn marker_frame_keeps_native_lookup_error_before_simultaneous_late_cancel() {
         &cancel,
         &|| {
             seen.set(seen.get() + 1);
-            if seen.get() == 8 {
+            if seen.get() == (fixture_local_queries()) {
                 fs::set_permissions(&path, fs::Permissions::from_mode(0o0)).unwrap();
             }
-            if seen.get() == 9 {
+            if seen.get() == (fixture_local_queries() + 1) {
                 cancel.cancel();
             }
         },
@@ -212,12 +219,15 @@ fn marker_frame_keeps_native_lookup_error_before_simultaneous_late_cancel() {
             )))
         ));
     }
-    assert_eq!(seen.get(), 9);
+    assert_eq!(seen.get(), (fixture_local_queries() + 1));
 }
 
 #[test]
 fn marker_frame_keeps_original_deadline_at_lookup_and_complete_closing() {
-    for stop in [9, 17] {
+    for stop in [
+        (fixture_local_queries() + 1),
+        (2 * fixture_local_queries() + 1),
+    ] {
         let scratch = Scratch::created("marker-frame-deadline");
         let mut marker = absent(&scratch, 0).unwrap();
         let end = Instant::now() + Duration::from_secs(1);

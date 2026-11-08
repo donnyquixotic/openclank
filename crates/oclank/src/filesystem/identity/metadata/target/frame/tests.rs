@@ -1,6 +1,7 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::metadata::MetadataError;
+use crate::filesystem::identity::native::{fixture_local_opens, fixture_local_queries};
 use crate::filesystem::identity::{DirectoryIdentity, IdentityError, VerificationError};
 use crate::fixture::Scratch;
 use std::cell::Cell;
@@ -69,13 +70,19 @@ fn backlink_frame_counts_original_parent_graph_and_keeps_locator_body_opaque() {
                 )
                 .unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 4);
-            assert_eq!(seen.get(), 16 * n + 20);
+            assert_eq!(seen.get(), 2 * fixture_local_queries() * n + 20);
             let count = OpenCountScope::start().unwrap();
             target.recheck(&locator).unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 4);
         }
         fs::write(
@@ -91,7 +98,7 @@ fn backlink_frame_counts_original_parent_graph_and_keeps_locator_body_opaque() {
 fn backlink_frame_controls_every_query_and_invalid_or_preempted_input_has_no_io() {
     let scratch = Scratch::created("backlink-frame-controls");
     let (mut locator, target) = fixture(&scratch, 0).unwrap();
-    for stop in 1..=36 {
+    for stop in 1..=(2 * fixture_local_queries() + 20) {
         let cancel = CancellationToken::new();
         let seen = Cell::new(0);
         let error = target
@@ -135,7 +142,11 @@ fn backlink_frame_controls_every_query_and_invalid_or_preempted_input_has_no_io(
 
 #[test]
 fn backlink_frame_closes_original_parent_alias_and_named_object_after_local_work() {
-    for stop in [15, 19, 28] {
+    for stop in [
+        (fixture_local_queries() + 7),
+        (fixture_local_queries() + 11),
+        (fixture_local_queries() + 20),
+    ] {
         let scratch = Scratch::created("backlink-frame-close");
         let (locator, target) = fixture(&scratch, 0).unwrap();
         let seen = Cell::new(0);
@@ -147,7 +158,7 @@ fn backlink_frame_closes_original_parent_alias_and_named_object_after_local_work
                 if seen.get() != stop {
                     return;
                 }
-                if stop == 28 {
+                if stop == (fixture_local_queries() + 20) {
                     fs::remove_file(scratch.join("parent-alias")).unwrap();
                     fs::create_dir(scratch.join("parent-alias")).unwrap();
                 } else {
@@ -159,7 +170,7 @@ fn backlink_frame_closes_original_parent_alias_and_named_object_after_local_work
             }),
         );
         assert!(fired.get());
-        if stop == 28 {
+        if stop == (fixture_local_queries() + 20) {
             assert!(matches!(result, Err(BacklinkError::Identity(_))));
         } else {
             assert!(matches!(result, Err(BacklinkError::Changed)));
@@ -194,7 +205,10 @@ fn backlink_frame_retains_target_object_and_exact_canonical_slot() {
 
 #[test]
 fn backlink_frame_preserves_actual_native_error_seams_before_late_cancel() {
-    for (remove, stop) in [("locator", 9), ("target", 13)] {
+    for (remove, stop) in [
+        ("locator", (fixture_local_queries() + 1)),
+        ("target", (fixture_local_queries() + 5)),
+    ] {
         let scratch = Scratch::created("backlink-frame-native-first");
         let (locator, target) = fixture(&scratch, 0).unwrap();
         let path = if remove == "locator" {
@@ -228,7 +242,10 @@ fn backlink_frame_preserves_actual_native_error_seams_before_late_cancel() {
 
 #[test]
 fn backlink_frame_keeps_original_deadline_at_alias_open_and_complete_closing() {
-    for stop in [13, 36] {
+    for stop in [
+        (fixture_local_queries() + 5),
+        (2 * fixture_local_queries() + 20),
+    ] {
         let scratch = Scratch::created("backlink-frame-deadline");
         let (locator, target) = fixture(&scratch, 0).unwrap();
         let end = Instant::now() + Duration::from_secs(1);

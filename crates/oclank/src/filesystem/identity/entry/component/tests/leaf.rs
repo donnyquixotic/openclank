@@ -115,6 +115,9 @@ fn leaf_handoff_counts_each_initial_capture_and_complete_entry_owner_afresh() {
         });
         let opens = count.finish_counts().unwrap();
         assert_eq!(actual, parent_queries + 2 + owner_queries);
-        assert_eq!((opens.directories, opens.entries), (20, 2));
+        assert_eq!(
+            (opens.directories, opens.entries),
+            (4 * parent.local_directory_opens() + 12, 2)
+        );
     }
 }
