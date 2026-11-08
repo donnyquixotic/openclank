@@ -53,6 +53,16 @@ impl GitMarker {
 
     /// Rechecks the selected layout or the same directory's continued marker absence.
     pub(crate) fn recheck(&mut self) -> Result<(), MarkerError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(super::native::control::VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.recheck_cold()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn recheck_cold(&mut self) -> Result<(), MarkerError> {
         match self {
             Self::Absent(directory) => {
                 directory.recheck()?;
@@ -73,3 +83,6 @@ impl GitMarker {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod frame;
