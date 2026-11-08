@@ -17,6 +17,7 @@ fn deadline() -> Instant {
 
 #[test]
 fn parent_selection_walk_counts_all_construction_for_actual_increasing_chains() {
+    let mut measurements = Vec::new();
     for depth in [4, 8, 16, 32] {
         let fixture = Scratch::created("parent-selection-depth");
         let mut path = fixture.to_path_buf();
@@ -25,23 +26,35 @@ fn parent_selection_walk_counts_all_construction_for_actual_increasing_chains() 
             fs::create_dir(&path).unwrap();
         }
         fs::create_dir(fixture.join("target")).unwrap();
-        let start = NativeDirectory::open(&path).unwrap();
-        let target = NativeDirectory::open(&fixture.join("target")).unwrap();
+        let queries = Cell::new(0_u64);
+        let hook = || queries.set(queries.get() + 1);
+        let cancel = CancellationToken::new();
+        let control = VerificationControl::with_query_hook(deadline(), &cancel, &hook);
+        let start = NativeDirectory::open_controlled(&path, control).unwrap();
+        let target = NativeDirectory::open_controlled(&fixture.join("target"), control).unwrap();
+        let setup_queries = queries.get();
+        assert_eq!(
+            setup_queries,
+            12 + 4 * u64::from(fixture_metadata_enabled())
+        );
         let edges = u64::try_from(start.canonical_path().ancestors().count() - 1).unwrap();
-        for _ in 0..2 {
+        for attempt in 0..2 {
+            queries.set(0);
             let count = OpenCountScope::start().unwrap();
-            let selected = ParentSelectionWalk::start(
-                Arc::clone(&start),
-                &target,
-                VerificationControl::unbounded(),
-            )
-            .unwrap()
-            .complete()
-            .unwrap();
+            let selected = ParentSelectionWalk::start(Arc::clone(&start), &target, control)
+                .unwrap()
+                .complete()
+                .unwrap();
             assert!(
                 matches!(selected, ControlFlow::Continue(root) if root.canonical_path() == Path::new("/"))
             );
             let opens = count.finish().unwrap();
+            if attempt == 0 {
+                measurements.push((edges, queries.get()));
+            }
+            assert!(
+                queries.get() <= (12 * u64::try_from(native_queries()).unwrap() + 64) * edges + 64
+            );
             let entry_bound = 8 * 2 + 32;
             let final_bound = 8 * ((edges + 2) + 2 * edges) + 32;
             assert_eq!(
@@ -51,6 +64,14 @@ fn parent_selection_walk_counts_all_construction_for_actual_increasing_chains() 
             );
             assert!(opens <= entry_bound + final_bound + 8 * edges + 8);
         }
+    }
+    let first = measurements[1].1 - measurements[0].1;
+    let span = measurements[1].0 - measurements[0].0;
+    for pair in measurements.windows(2) {
+        assert_eq!(
+            (pair[1].1 - pair[0].1) * span,
+            first * (pair[1].0 - pair[0].0)
+        );
     }
 }
 

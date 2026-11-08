@@ -1,4 +1,6 @@
+mod automount;
 mod bind_fallback;
+mod conformance;
 
 use super::*;
 use crate::fixture::Scratch;
@@ -19,6 +21,9 @@ fn selected(scratch: &Scratch) -> std::sync::Arc<NativeDirectory> {
 
 #[test]
 fn metadata_routes_preserve_original_aliases_children_and_physical_parents() {
+    automount::check_if_requested();
+    conformance::relative_and_exchange();
+    conformance::query_scaling();
     let scratch = Scratch::created("metadata-route-selections");
     fs::create_dir_all(scratch.join("root/child")).unwrap();
     symlink("root", scratch.join("alias")).unwrap();
@@ -91,6 +96,14 @@ fn metadata_routes_keep_literal_deleted_suffix_and_unrelated_directory_changes()
 #[test]
 fn metadata_routes_require_fields_and_mount_but_do_not_erase_object_or_native_failures() {
     bind_fallback::check_if_requested();
+    let non_ext = NativeDirectory::open(Path::new("/proc")).unwrap();
+    assert!(non_ext.route_method == RouteMethod::Reopen);
+    non_ext
+        .check_local(VerificationControl::unbounded())
+        .unwrap();
+    non_ext
+        .check_reopened(VerificationControl::unbounded())
+        .unwrap();
     let scratch = Scratch::created("metadata-route-fallback");
     let directory = selected(&scratch);
     for field in [StatxFlags::TYPE, StatxFlags::INO, StatxFlags::MNT_ID] {
@@ -269,7 +282,19 @@ fn metadata_capture_backend_gate_precedes_probes_and_capability_absence_keeps_co
 fn metadata_routes_native_syscall_error_remains_first_after_capture() {
     use std::io::Write as _;
     let scratch = Scratch::created("metadata-route-native-syscall");
-    let directory = selected(&scratch);
+    writeln!(io::stderr().lock(), "ROUTE_METADATA_CAPTURE_BEGIN").unwrap();
+    let directory = if std::env::var_os("OPENCLANK_TEST_ROUTE_CAPTURE_ENOSYS").is_some() {
+        let directory = NativeDirectory::open(&scratch).unwrap();
+        assert!(directory.route_method == RouteMethod::Reopen);
+        writeln!(
+            io::stderr().lock(),
+            "ROUTE_METADATA_CAPTURE_FALLBACK_PROVED"
+        )
+        .unwrap();
+        directory
+    } else {
+        selected(&scratch)
+    };
     writeln!(io::stderr().lock(), "ROUTE_METADATA_RECHECK_BEGIN").unwrap();
     if let Ok(errno) = std::env::var("OPENCLANK_TEST_ROUTE_STATX_ERRNO") {
         let errno: i32 = errno.parse().unwrap();
