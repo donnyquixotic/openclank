@@ -1,3 +1,10 @@
+use crate::filesystem::identity::native::{fixture_local_opens, fixture_local_queries};
+fn local_queries() -> u64 {
+    u64::try_from(fixture_local_queries()).unwrap()
+}
+fn local_opens() -> u64 {
+    u64::try_from(fixture_local_opens()).unwrap()
+}
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use std::cell::Cell;
@@ -17,9 +24,9 @@ fn entry_selection_controls_cover_every_native_query_before_returning_an_origina
         .select_entry_controlled(OsStr::new("file"), &kernel, control)
         .unwrap();
     assert_eq!(selected.entry_path(), scratch.join("file"));
-    assert_eq!(queries.get(), 219);
-    assert_eq!(scope.finish().unwrap(), 30);
-    for cancel_at in 1_u64..=219 {
+    assert_eq!(queries.get(), (6 * local_queries() + 171));
+    assert_eq!(scope.finish().unwrap(), (6 * local_opens() + 18));
+    for cancel_at in 1_u64..=(6 * local_queries() + 171) {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let hook = || {
@@ -57,7 +64,7 @@ fn entry_selection_controls_preserve_actual_initial_missing_error_before_cancell
     let queries = Cell::new(0_u64);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 17 {
+        if queries.get() == (2 * local_queries() + 1) {
             cancel.cancel();
         }
     };
@@ -67,7 +74,7 @@ fn entry_selection_controls_preserve_actual_initial_missing_error_before_cancell
         Err(EntryError::ChildMissing)
     ));
     assert!(cancel.is_cancelled());
-    assert_eq!(queries.get(), 17);
+    assert_eq!(queries.get(), (2 * local_queries() + 1));
 }
 
 #[test]
@@ -81,7 +88,7 @@ fn entry_selection_controls_expire_original_deadline_after_actual_metadata_captu
     let queries = Cell::new(0_u64);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 18 {
+        if queries.get() == (2 * local_queries() + 2) {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -91,6 +98,6 @@ fn entry_selection_controls_expire_original_deadline_after_actual_metadata_captu
         parent.select_entry_controlled(OsStr::new("file"), &kernel, control),
         Err(EntryError::TimedOut)
     ));
-    assert_eq!(queries.get(), 18);
-    assert_eq!(scope.finish().unwrap(), 4);
+    assert_eq!(queries.get(), (2 * local_queries() + 2));
+    assert_eq!(scope.finish().unwrap(), 2 * local_opens());
 }

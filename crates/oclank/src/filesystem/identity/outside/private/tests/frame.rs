@@ -1,6 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::NativeDirectory;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::fixture::Scratch;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -68,8 +71,14 @@ fn private_frame_shares_only_original_allocations_with_linear_native_and_profile
         assert_eq!(profiles, depth);
         for _ in 0..2 {
             let scope = OpenCountScope::start().unwrap();
-            assert_eq!(census(&leaf).unwrap(), 16 * nodes + 4 * profiles);
-            assert_eq!(scope.finish().unwrap(), 4 * u64::try_from(nodes).unwrap());
+            assert_eq!(
+                census(&leaf).unwrap(),
+                2 * native_queries() * nodes + 4 * profiles
+            );
+            assert_eq!(
+                scope.finish().unwrap(),
+                2 * u64::try_from(native_opens() * nodes).unwrap()
+            );
         }
     }
 }
@@ -142,7 +151,7 @@ fn private_frame_closes_each_original_private_profile_and_root_alias() {
         };
         let leaf = root.create_private_child(OsStr::new("child")).unwrap();
         let (nodes, profiles) = inventory(&leaf);
-        let cut = 8 * nodes + 2 * profiles;
+        let cut = native_queries() * nodes + 2 * profiles;
         let queries = Cell::new(0);
         let hook = || {
             queries.set(queries.get() + 1);
@@ -205,7 +214,10 @@ fn private_frame_retains_distinct_aliases_even_when_their_root_objects_agree() {
         assert_eq!(nodes, if shared { 3 } else { 4 });
         let scope = OpenCountScope::start().unwrap();
         root.recheck().unwrap();
-        assert_eq!(scope.finish().unwrap(), 4 * u64::try_from(nodes).unwrap());
+        assert_eq!(
+            scope.finish().unwrap(),
+            2 * u64::try_from(native_opens() * nodes).unwrap()
+        );
         fs::remove_file(scratch.join("worktree-alias")).unwrap();
         fs::create_dir(scratch.join("worktree-alias")).unwrap();
         assert_eq!(root.recheck().is_ok(), shared);
@@ -281,10 +293,16 @@ fn private_frame_keeps_deadlines_and_native_failure_before_later_cancellation() 
     };
     fs::remove_file(scratch.join("repository-alias")).unwrap();
     let cancel = CancellationToken::new();
+    let queries = Cell::new(0);
     let result = root.recheck_controlled(VerificationControl::with_query_hook(
         deadline(),
         &cancel,
-        &|| cancel.cancel(),
+        &|| {
+            queries.set(queries.get() + 1);
+            if queries.get() == 9 - native_queries() {
+                cancel.cancel();
+            }
+        },
     ));
     assert!(
         matches!(result, Err(PrivateError::Outside(OutsideError::Identity(IdentityError::Io(error)))) if error.kind() == io::ErrorKind::NotFound)
@@ -320,12 +338,21 @@ fn private_file_profile_uses_one_complete_original_chain_per_fresh_call() {
                     ),
                 )
                 .unwrap();
-            assert_eq!(queries.get(), 16 * nodes + 4 * profiles + 2);
-            assert_eq!(scope.finish().unwrap(), 4 * u64::try_from(nodes).unwrap());
+            assert_eq!(
+                queries.get(),
+                2 * native_queries() * nodes + 4 * profiles + 2
+            );
+            assert_eq!(
+                scope.finish().unwrap(),
+                2 * u64::try_from(native_opens() * nodes).unwrap()
+            );
         }
         let scope = OpenCountScope::start().unwrap();
         parent.check_file(&file).unwrap();
-        assert_eq!(scope.finish().unwrap(), 4 * u64::try_from(nodes).unwrap());
+        assert_eq!(
+            scope.finish().unwrap(),
+            2 * u64::try_from(native_opens() * nodes).unwrap()
+        );
     }
 }
 
@@ -339,7 +366,7 @@ fn private_file_profile_controls_every_native_query_and_closes_originals() {
     let path = parent.outside.canonical_path().join("file");
     let file = private_file(&path).unwrap();
     let (nodes, profiles) = inventory(&parent);
-    let total = 16 * nodes + 4 * profiles + 2;
+    let total = 2 * native_queries() * nodes + 4 * profiles + 2;
     for stop in 1..=total {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
@@ -380,7 +407,7 @@ fn private_file_profile_controls_every_native_query_and_closes_originals() {
         let path = parent.outside.canonical_path().join("file");
         let file = private_file(&path).unwrap();
         let queries = Cell::new(0);
-        let cut = 8 * nodes + 2 * profiles;
+        let cut = native_queries() * nodes + 2 * profiles;
         let hook = || {
             queries.set(queries.get() + 1);
             if queries.get() == cut + 1 {
@@ -426,8 +453,8 @@ fn private_file_profile_keeps_deadlines_at_both_file_queries_and_final_closing()
     };
     let file = private_file(&parent.outside.canonical_path().join("file")).unwrap();
     let (nodes, profiles) = inventory(&parent);
-    let opening = 8 * nodes + 2 * profiles;
-    let total = 16 * nodes + 4 * profiles + 2;
+    let opening = native_queries() * nodes + 2 * profiles;
+    let total = 2 * native_queries() * nodes + 4 * profiles + 2;
     for stop in [1, opening + 1, opening + 2, total] {
         let queries = Cell::new(0);
         let deadline = Instant::now() + Duration::from_secs(1);

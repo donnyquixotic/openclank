@@ -1,6 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::filesystem::identity::{IdentityError, VerificationError};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -56,19 +59,28 @@ fn binding_owner_shares_original_graph_at_each_fresh_call_without_reading_lock_b
     assert_eq!(n, 5);
     for _ in 0..2 {
         let scope = OpenCountScope::start().unwrap();
-        assert_eq!(census(&held).unwrap(), 16 * n + 4 * 2 + 7);
+        assert_eq!(census(&held).unwrap(), 2 * native_queries() * n + 4 * 2 + 7);
         let count = scope.finish_counts().unwrap();
-        assert_eq!(count.directories, 4 * u64::try_from(n).unwrap());
+        assert_eq!(
+            count.directories,
+            2 * u64::try_from(native_opens() * n).unwrap()
+        );
         assert_eq!(count.entries, 1);
     }
     let scope = OpenCountScope::start().unwrap();
     held.recheck().unwrap();
-    assert_eq!(scope.finish_counts().unwrap().directories, 20);
+    assert_eq!(
+        scope.finish_counts().unwrap().directories,
+        u64::try_from(10 * native_opens()).unwrap()
+    );
     let scope = OpenCountScope::start().unwrap();
     held.data.recheck().unwrap();
     held.worktrees.recheck().unwrap();
     held.file.recheck().unwrap();
-    assert_eq!(scope.finish_counts().unwrap().directories, 48);
+    assert_eq!(
+        scope.finish_counts().unwrap().directories,
+        u64::try_from(24 * native_opens()).unwrap()
+    );
     assert_eq!(held.file.file().stream_position().unwrap(), 0);
     assert_eq!(
         fs::read(fixture.lock_path()).unwrap(),
@@ -98,15 +110,18 @@ fn binding_owner_keeps_distinct_original_data_roots_through_closing() {
         let n = nodes(&held);
         assert_eq!(n, 8);
         let scope = OpenCountScope::start().unwrap();
-        assert_eq!(census(&held).unwrap(), 16 * n + 8 + 7);
-        assert_eq!(scope.finish_counts().unwrap().directories, 32);
+        assert_eq!(census(&held).unwrap(), 2 * native_queries() * n + 8 + 7);
+        assert_eq!(
+            scope.finish_counts().unwrap().directories,
+            u64::try_from(16 * native_opens()).unwrap()
+        );
         let queries = Cell::new(0);
         let result = held.recheck_controlled(VerificationControl::with_query_hook(
             deadline(),
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 8 * n + 4 + 7 {
+                if queries.get() == native_queries() * n + 4 + 7 {
                     fs::remove_file(fixture.scratch.join(alias)).unwrap();
                     fs::create_dir(fixture.scratch.join(alias)).unwrap();
                 }
@@ -194,7 +209,7 @@ fn binding_owner_closes_private_facets_and_keeps_native_failure_before_late_canc
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 8 * nodes(&held) + 4 + 7 {
+                if queries.get() == native_queries() * nodes(&held) + 4 + 7 {
                     fixture.invalidate(change).unwrap();
                 }
             },
@@ -205,7 +220,7 @@ fn binding_owner_closes_private_facets_and_keeps_native_failure_before_late_canc
     let Some(held) = supported_lock(&fixture).unwrap() else {
         return;
     };
-    let opening = 8 * nodes(&held) + 4;
+    let opening = native_queries() * nodes(&held) + 4;
     let queries = Cell::new(0);
     let cancel = CancellationToken::new();
     let result = held.recheck_controlled(VerificationControl::with_query_hook(
@@ -313,5 +328,5 @@ fn binding_owner_checks_the_data_outside_facet_before_file_io() {
             super::super::super::OutsideError::InsideRepository,
         )))
     ));
-    assert_eq!(queries.get(), 8 * n);
+    assert_eq!(queries.get(), native_queries() * n);
 }

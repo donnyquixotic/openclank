@@ -2,6 +2,9 @@ use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::filesystem::identity::outside::OutsideError;
 use std::collections::HashSet;
 use std::os::fd::AsRawFd as _;
@@ -64,20 +67,26 @@ fn file_frame_reuses_the_complete_original_chain_at_two_fresh_checks() {
         assert_eq!(nodes.len(), depth + 3);
         for _ in 0..2 {
             let scope = OpenCountScope::start().unwrap();
-            assert_eq!(census(&file).unwrap(), 16 * nodes.len() + 4 * depth + 7);
+            assert_eq!(
+                census(&file).unwrap(),
+                2 * native_queries() * nodes.len() + 4 * depth + 7
+            );
             let counts = scope.finish_counts().unwrap();
-            assert_eq!(counts.directories, 4 * u64::try_from(nodes.len()).unwrap());
+            assert_eq!(
+                counts.directories,
+                2 * u64::try_from(native_opens() * nodes.len()).unwrap()
+            );
             assert_eq!(counts.entries, 1);
             assert_eq!(
                 counts.directory_upper_bound(),
-                4 * u64::try_from(nodes.len()).unwrap() + 1
+                2 * u64::try_from(native_opens() * nodes.len()).unwrap() + 1
             );
         }
         let scope = OpenCountScope::start().unwrap();
         file.recheck_with(open_regular).unwrap();
         assert_eq!(
             scope.finish().unwrap(),
-            12 * u64::try_from(nodes.len()).unwrap()
+            6 * u64::try_from(native_opens() * nodes.len()).unwrap()
         );
         assert_eq!(file.file().stream_position().unwrap(), 0);
     }
@@ -173,7 +182,7 @@ fn file_frame_closes_original_namespace_roots_and_private_profiles() {
         };
         let file = fixture_file(&parent, OsStr::new("file")).unwrap();
         let queries = Cell::new(0);
-        let cut = 8 * 4 + 2;
+        let cut = 4 * native_queries() + 2;
         let hook = || {
             queries.set(queries.get() + 1);
             if queries.get() == cut {
@@ -266,10 +275,10 @@ fn file_frame_preserves_first_and_final_deadlines_and_native_missing_before_canc
     let cancel = CancellationToken::new();
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 34 {
+        if queries.get() == 4 * native_queries() + 2 {
             fs::remove_file(parent.outside().canonical_path().join("file")).unwrap();
         }
-        if queries.get() == 35 {
+        if queries.get() == 4 * native_queries() + 3 {
             cancel.cancel();
         }
     };
@@ -281,7 +290,7 @@ fn file_frame_preserves_first_and_final_deadlines_and_native_missing_before_canc
         Err(PrivateFileError::Changed)
     ));
     assert!(cancel.is_cancelled());
-    assert_eq!(queries.get(), 35);
+    assert_eq!(queries.get(), 4 * native_queries() + 3);
 }
 
 const fn verification_failure(error: &PrivateFileError) -> Option<VerificationError> {
@@ -326,11 +335,11 @@ fn file_owner_drops_the_named_candidate_before_original_private_closing() {
     assert_eq!(other_file_descriptors(&file.file).unwrap(), 0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 36 {
+        if queries.get() == 4 * native_queries() + 4 {
             assert_eq!(other_file_descriptors(&file.file).unwrap(), 1);
             observed.set(true);
         }
-        if queries.get() == 42 {
+        if queries.get() == 4 * native_queries() + 10 {
             assert_eq!(other_file_descriptors(&file.file).unwrap(), 0);
             closed.set(true);
         }

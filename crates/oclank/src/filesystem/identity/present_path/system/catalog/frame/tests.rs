@@ -1,4 +1,5 @@
 use super::*;
+use crate::filesystem::identity::native::fixture_metadata_enabled;
 use crate::filesystem::identity::symlink::SymlinkMetadata;
 
 mod counts;
@@ -248,8 +249,11 @@ fn catalog_owner_closes_transient_native_and_invocation_handles_before_all_final
         {
             closing_profile_seen.set(true);
         }
-        if query == last_native || query == last_kernel {
+        if query == last_kernel || (query == last_native && !fixture_metadata_enabled()) {
             assert!(descriptors() > original);
+        }
+        if query == last_native && fixture_metadata_enabled() {
+            assert_eq!(descriptors(), original);
         }
         if (last_native + 1..=last_native + held_names).contains(&query) || query > last_kernel {
             assert_eq!(descriptors(), original);

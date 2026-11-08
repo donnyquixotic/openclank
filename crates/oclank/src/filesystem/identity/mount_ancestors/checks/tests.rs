@@ -3,6 +3,9 @@ use crate::filesystem::identity::DirectoryIdentity;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::mount_ancestors::tests::observed;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::fixture::Scratch;
 use std::cell::Cell;
 use std::fs;
@@ -44,7 +47,10 @@ fn mount_owner_frame_directory_opens_are_affine_for_original_deep_chains() {
                 .recheck_chain_controlled(VerificationControl::unbounded())
                 .unwrap();
             let actual = count.finish().unwrap();
-            assert_eq!(actual, 8 * ancestors + 4);
+            assert_eq!(
+                actual,
+                2 * u64::try_from(native_opens()).unwrap() * (ancestors + 1) + 4 * ancestors
+            );
             assert!(actual <= 8 * (nodes + edges + profiles) + 32);
             assert!(setup_opens > actual);
         }
@@ -63,7 +69,7 @@ fn mount_owner_frame_closing_refuses_a_changed_original_alias_and_requeries_afte
     };
     let ancestors = owner.ancestors.len();
     let nodes = ancestors + 1;
-    let first_facts = 8 * nodes + 8 * (ancestors + 1) + 5 * (ancestors - 1) + 4;
+    let first_facts = native_queries() * nodes + 8 * (ancestors + 1) + 5 * (ancestors - 1) + 4;
     let cancel = CancellationToken::new();
     let queries = Cell::new(0);
     let hook = || {
@@ -100,7 +106,8 @@ fn mount_owner_frame_closing_refuses_a_changed_original_alias_and_requeries_afte
         .unwrap();
     assert_eq!(
         count.finish().unwrap(),
-        8 * u64::try_from(ancestors).unwrap() + 4
+        2 * u64::try_from(native_opens() * (ancestors + 1)).unwrap()
+            + 4 * u64::try_from(ancestors).unwrap()
     );
 }
 
@@ -127,7 +134,10 @@ fn physical_parent_leaf_requires_exact_frame_membership_and_the_actual_opened_mo
             VerificationError::MissingDependency
         )))
     ));
-    assert_eq!(count.finish().unwrap(), 4);
+    assert_eq!(
+        count.finish().unwrap(),
+        u64::try_from(2 * native_opens()).unwrap()
+    );
     let other_child = NativeDirectory::open(child.canonical_path()).unwrap();
     let count = OpenCountScope::start().unwrap();
     let result = graph::verify_roots_controlled(
@@ -141,7 +151,10 @@ fn physical_parent_leaf_requires_exact_frame_membership_and_the_actual_opened_mo
             VerificationError::MissingDependency
         )))
     ));
-    assert_eq!(count.finish().unwrap(), 4);
+    assert_eq!(
+        count.finish().unwrap(),
+        u64::try_from(2 * native_opens()).unwrap()
+    );
     let mut wrong = owner.mount.mount;
     wrong.id ^= 1;
     let count = OpenCountScope::start().unwrap();
@@ -151,7 +164,10 @@ fn physical_parent_leaf_requires_exact_frame_membership_and_the_actual_opened_mo
         |checked| require_parent(&checked, child, parent, wrong),
     );
     assert!(matches!(result, Err(MountAncestorError::Changed)));
-    assert_eq!(count.finish().unwrap(), 5);
+    assert_eq!(
+        count.finish().unwrap(),
+        u64::try_from(2 * native_opens() + 1).unwrap()
+    );
 }
 
 #[test]
@@ -169,7 +185,7 @@ fn physical_parent_leaf_detects_current_relation_changes_before_graph_closing() 
         let queries = Cell::new(0);
         let hook = || {
             queries.set(queries.get() + 1);
-            if queries.get() == 16 {
+            if queries.get() == 2 * native_queries() {
                 fs::rename(fixture.join("parent"), fixture.join("retired")).unwrap();
                 fs::create_dir(fixture.join("parent")).unwrap();
                 if restore_child {
@@ -185,15 +201,18 @@ fn physical_parent_leaf_detects_current_relation_changes_before_graph_closing() 
         });
         if restore_child {
             assert!(matches!(result, Err(MountAncestorError::Changed)));
-            assert_eq!(queries.get(), 20);
+            assert_eq!(queries.get(), 2 * native_queries() + 4);
         } else {
             assert!(matches!(
                 result,
                 Err(MountAncestorError::Identity(IdentityError::Changed))
             ));
-            assert_eq!(queries.get(), 18);
+            assert_eq!(queries.get(), 2 * native_queries() + 2);
         }
-        assert_eq!(count.finish().unwrap(), 5);
+        assert_eq!(
+            count.finish().unwrap(),
+            u64::try_from(2 * native_opens() + 1).unwrap()
+        );
         assert!(
             owner
                 .recheck_chain_controlled(VerificationControl::unbounded())

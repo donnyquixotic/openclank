@@ -1,6 +1,7 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::name_profile::directory_mount;
+use crate::filesystem::identity::native::fixture_local_opens as native_opens;
 use crate::fixture::Scratch;
 use std::fs;
 
@@ -40,7 +41,10 @@ fn pending_mount_physical_relation_checks_the_actual_opened_parent_mount() {
                 recheck_relations(&walk, &checked, wrong)
             });
         assert!(matches!(result, Err(MountAncestorError::Changed)));
-        assert_eq!(count.finish().unwrap(), 7);
+        assert_eq!(
+            count.finish().unwrap(),
+            u64::try_from(3 * native_opens() + 1).unwrap()
+        );
     }
     let roots = walk
         .departed

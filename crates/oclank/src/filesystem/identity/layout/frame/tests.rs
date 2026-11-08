@@ -1,6 +1,7 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::metadata::{MetadataError, MetadataFile};
+use crate::filesystem::identity::native::{fixture_local_opens, fixture_local_queries};
 use crate::filesystem::identity::{DirectoryIdentity, IdentityError, VerificationError};
 use crate::fixture::Scratch;
 use std::cell::Cell;
@@ -76,13 +77,19 @@ fn common_frame_checks_one_complete_original_union_without_reading_marker_bodies
                 ))
                 .unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 2);
-            assert_eq!(queries.get(), 16 * n + 9);
+            assert_eq!(queries.get(), 2 * fixture_local_queries() * n + 9);
             let count = OpenCountScope::start().unwrap();
             layout.recheck().unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+            assert_eq!(
+                count.directories,
+                u64::try_from(2 * fixture_local_opens() * n).unwrap()
+            );
             assert_eq!(count.entries, 2);
         }
         for name in ["HEAD", "config"] {
@@ -100,7 +107,7 @@ fn common_frame_checks_one_complete_original_union_without_reading_marker_bodies
 fn common_frame_controls_every_actual_query_and_preempted_checks_have_no_io() {
     let scratch = Scratch::created("common-frame-controls");
     let layout = layout(&scratch, 0).unwrap();
-    for stop in 1..=57 {
+    for stop in 1..=(6 * fixture_local_queries() + 9) {
         let cancel = CancellationToken::new();
         let seen = Cell::new(0);
         let error = layout
@@ -142,7 +149,7 @@ fn common_frame_closes_original_alias_and_objects_but_accepts_unrelated_child_ch
             &CancellationToken::new(),
             &|| {
                 seen.set(seen.get() + 1);
-                if seen.get() != 33 {
+                if seen.get() != (3 * fixture_local_queries() + 9) {
                     return;
                 }
                 match change {
@@ -163,7 +170,7 @@ fn common_frame_closes_original_alias_and_objects_but_accepts_unrelated_child_ch
         assert!(fired.get());
         if change == "unrelated" {
             result.unwrap();
-            assert_eq!(seen.get(), 57);
+            assert_eq!(seen.get(), (6 * fixture_local_queries() + 9));
         } else {
             assert!(matches!(result, Err(LayoutError::Identity(_))));
         }
@@ -191,14 +198,14 @@ fn common_frame_refuses_each_commondir_kind_and_observes_controls_after_found_re
                 &cancel,
                 &|| {
                     seen.set(seen.get() + 1);
-                    if seen.get() == 33 {
+                    if seen.get() == (3 * fixture_local_queries() + 9) {
                         cancel.cancel();
                     }
                 },
             ))
             .unwrap_err();
         assert!(is_cancelled(&error));
-        assert_eq!(seen.get(), 33);
+        assert_eq!(seen.get(), (3 * fixture_local_queries() + 9));
     }
 }
 
@@ -235,7 +242,10 @@ fn common_frame_requires_exact_original_marker_parent_and_role_before_native_io(
 
 #[test]
 fn common_frame_preserves_marker_native_failure_before_simultaneous_late_cancel() {
-    for (name, stop) in [("HEAD", 25), ("config", 29)] {
+    for (name, stop) in [
+        ("HEAD", (3 * fixture_local_queries() + 1)),
+        ("config", (3 * fixture_local_queries() + 5)),
+    ] {
         let scratch = Scratch::created("common-frame-native-first");
         let layout = layout(&scratch, 0).unwrap();
         fs::remove_file(Path::new(layout.git.recorded_path()).join(name)).unwrap();
@@ -262,7 +272,10 @@ fn common_frame_preserves_marker_native_failure_before_simultaneous_late_cancel(
 
 #[test]
 fn common_frame_keeps_original_deadline_at_named_open_and_final_complete_closing() {
-    for stop in [25, 57] {
+    for stop in [
+        (3 * fixture_local_queries() + 1),
+        (6 * fixture_local_queries() + 9),
+    ] {
         let scratch = Scratch::created("common-frame-deadline");
         let layout = layout(&scratch, 0).unwrap();
         let end = Instant::now() + Duration::from_secs(1);

@@ -38,7 +38,7 @@ libc = { workspace = true }
 [target.'cfg(target_os = "linux")'.dependencies]
 # Safe held-descriptor access checks require forwarding AT_EMPTY_PATH.
 nix = { workspace = true }
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "linux_4_11"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { workspace = true }

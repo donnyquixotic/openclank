@@ -1,5 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+    fixture_metadata_enabled,
+};
 use std::cell::Cell;
 use std::time::Duration;
 
@@ -29,7 +33,18 @@ fn context_chain_controls_cover_original_worktree_and_retained_child_queries() {
             .unwrap(),
     )
     .unwrap();
-    for (directory, total, opens) in [(&cursor, 66_u64, 14), (&child, 220, 51)] {
+    for (directory, total, opens) in [
+        (
+            &cursor,
+            u64::try_from(6 * native_queries() + 18).unwrap(),
+            u64::try_from(6 * native_opens() + 2).unwrap(),
+        ),
+        (
+            &child,
+            u64::try_from(24 * native_queries() + 28).unwrap(),
+            u64::try_from(24 * native_opens() + 3).unwrap(),
+        ),
+    ] {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let hook = || queries.set(queries.get() + 1);
@@ -78,8 +93,15 @@ fn context_directory_controls_keep_default_local_selection_and_comparison_querie
         selected.native().canonical_path(),
         cursor.native().canonical_path().join("child")
     );
-    assert_eq!(queries.get(), 24);
-    for cancel_at in 1_u64..=24 {
+    assert_eq!(
+        queries.get(),
+        u64::try_from(2 * native_queries() + 8 + 2 * usize::from(fixture_metadata_enabled()))
+            .unwrap()
+    );
+    for cancel_at in 1_u64
+        ..=u64::try_from(2 * native_queries() + 8 + 2 * usize::from(fixture_metadata_enabled()))
+            .unwrap()
+    {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let hook = || {
@@ -112,7 +134,10 @@ fn context_directory_controls_keep_default_local_selection_and_comparison_querie
     let cursor = outside_root
         .directory(deadline(), &CancellationToken::new())
         .unwrap();
-    for cancel_at in 0_u64..=26 {
+    for cancel_at in 0_u64
+        ..=u64::try_from(2 * native_queries() + 10 + 2 * usize::from(fixture_metadata_enabled()))
+            .unwrap()
+    {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let hook = || {
@@ -131,7 +156,13 @@ fn context_directory_controls_keep_default_local_selection_and_comparison_querie
         );
         if cancel_at == 0 {
             assert!(matches!(result, Ok(DirectoryContext::NotExcluded(_))));
-            assert_eq!(queries.get(), 26);
+            assert_eq!(
+                queries.get(),
+                u64::try_from(
+                    2 * native_queries() + 10 + 2 * usize::from(fixture_metadata_enabled())
+                )
+                .unwrap()
+            );
         } else {
             assert!(matches!(result, Err(ContextError::Cancelled)));
             assert_eq!(queries.get(), cancel_at);
@@ -152,7 +183,11 @@ fn context_chain_controls_expire_at_name_identity_and_parent_native_queries() {
             .unwrap(),
     )
     .unwrap();
-    for expires_at in [1_u64, 25, 99] {
+    for expires_at in [
+        1_u64,
+        u64::try_from(2 * native_queries() + 9).unwrap(),
+        u64::try_from(10 * native_queries() + 19).unwrap(),
+    ] {
         let cancel = CancellationToken::new();
         let operation_deadline = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0_u64);

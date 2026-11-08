@@ -1,6 +1,7 @@
 use super::super::LocatorKind;
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{fixture_local_opens, fixture_local_queries};
 use crate::filesystem::identity::{DirectoryIdentity, IdentityError, VerificationError};
 use crate::fixture::Scratch;
 use std::cell::Cell;
@@ -63,15 +64,21 @@ fn locator_frame_counts_original_parent_union_and_exact_complete_input_for_all_t
                     let count = OpenCountScope::start().unwrap();
                     assert_eq!(
                         census(&mut locator).unwrap(),
-                        16 * n + 10 + length.div_ceil(8192)
+                        2 * fixture_local_queries() * n + 10 + length.div_ceil(8192)
                     );
                     let count = count.finish_counts().unwrap();
-                    assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+                    assert_eq!(
+                        count.directories,
+                        u64::try_from(2 * fixture_local_opens() * n).unwrap()
+                    );
                     assert_eq!(count.entries, 2);
                     let count = OpenCountScope::start().unwrap();
                     locator.recheck().unwrap();
                     let count = count.finish_counts().unwrap();
-                    assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+                    assert_eq!(
+                        count.directories,
+                        u64::try_from(2 * fixture_local_opens() * n).unwrap()
+                    );
                     assert_eq!(count.entries, 2);
                     assert_eq!(locator.bytes(), bytes);
                 }
@@ -130,8 +137,11 @@ fn locator_frame_controls_every_native_query_and_preempted_checks_do_no_io() {
     )
     .unwrap();
     let mut locator = LocatorFile::open(&root, LocatorKind::Worktree).unwrap();
-    assert_eq!(census(&mut locator).unwrap(), 43);
-    for stop in 1..=43 {
+    assert_eq!(
+        census(&mut locator).unwrap(),
+        (4 * fixture_local_queries() + 11)
+    );
+    for stop in 1..=(4 * fixture_local_queries() + 11) {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let error = locator
@@ -186,7 +196,7 @@ fn locator_frame_closes_equal_reads_but_stops_on_original_byte_mismatch_before_l
                 &CancellationToken::new(),
                 &|| {
                     queries.set(queries.get() + 1);
-                    if queries.get() == 23 {
+                    if queries.get() == (2 * fixture_local_queries() + 7) {
                         if change == "name" {
                             fs::rename(&path, path.with_file_name("old")).unwrap();
                             fs::write(&path, &original).unwrap();
@@ -206,7 +216,7 @@ fn locator_frame_closes_equal_reads_but_stops_on_original_byte_mismatch_before_l
             assert!(matches!(error, MetadataError::Changed));
         }
         if change == "mismatch-and-alias" {
-            assert_eq!(queries.get(), 23);
+            assert_eq!(queries.get(), (2 * fixture_local_queries() + 7));
         }
         assert_eq!(locator.bytes(), original);
     }
@@ -228,20 +238,23 @@ fn locator_frame_preserves_native_read_failure_before_simultaneous_late_cancella
             &cancel,
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 22 {
+                if queries.get() == (2 * fixture_local_queries() + 6) {
                     cancel.cancel();
                 }
             },
         ))
         .unwrap_err();
     assert!(matches!(error, MetadataError::Io(error) if error.raw_os_error()==Some(libc::EBADF)));
-    assert_eq!(queries.get(), 22);
+    assert_eq!(queries.get(), (2 * fixture_local_queries() + 6));
     assert_eq!(locator.bytes(), b"opaque");
 }
 
 #[test]
 fn locator_frame_keeps_original_deadline_at_actual_read_and_final_parent_closing() {
-    for stop in [22, 43] {
+    for stop in [
+        (2 * fixture_local_queries() + 6),
+        (4 * fixture_local_queries() + 11),
+    ] {
         let scratch = Scratch::created("locator-frame-deadline");
         let root = root(&scratch, 1).unwrap();
         fs::write(

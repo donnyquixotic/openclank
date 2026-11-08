@@ -1,3 +1,10 @@
+use crate::filesystem::identity::native::{fixture_local_opens, fixture_local_queries};
+fn local_queries() -> u64 {
+    u64::try_from(fixture_local_queries()).unwrap()
+}
+fn local_opens() -> u64 {
+    u64::try_from(fixture_local_opens()).unwrap()
+}
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::procfs::{Procfs, descriptor_name::DescriptorNameError};
@@ -49,7 +56,10 @@ fn entry_owner_frame_counts_fresh_complete_checks_and_retained_selection_graphs(
             assert_eq!(public_count.finish().unwrap(), opens);
             assert!(opens <= bound);
             if depth == 0 {
-                assert_eq!((queries.get(), opens), (131, 16));
+                assert_eq!(
+                    (queries.get(), opens),
+                    ((2 * local_queries() + 115), 2 * local_opens() + 12)
+                );
             }
             if let Some(previous) = previous {
                 assert_eq!((queries.get(), opens), previous);
@@ -73,7 +83,7 @@ fn entry_owner_frame_checks_every_actual_query_with_original_cancellation() {
             &CancellationToken::new(),
         )
         .unwrap();
-    for stop in 1..=131 {
+    for stop in 1..=(2 * local_queries() + 115) {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let hook = || {
@@ -106,7 +116,7 @@ fn entry_owner_frame_keeps_final_held_metadata_after_native_parent_closing() {
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 75 {
+        if queries.get() == (2 * local_queries() + 59) {
             fs::write(scratch.join("file"), b"changed original contents").unwrap();
         }
     };
@@ -118,8 +128,8 @@ fn entry_owner_frame_keeps_final_held_metadata_after_native_parent_closing() {
         ),
         Err(EntryError::Changed)
     );
-    assert_eq!(queries.get(), 76);
-    assert_eq!(count.finish().unwrap(), 10);
+    assert_eq!(queries.get(), (2 * local_queries() + 60));
+    assert_eq!(count.finish().unwrap(), 2 * local_opens() + 6);
 }
 
 #[test]
@@ -138,7 +148,7 @@ fn entry_owner_frame_closes_original_parent_alias_and_requeries_after_return() {
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 40 {
+        if queries.get() == (local_queries() + 32) {
             fs::remove_file(scratch.join("alias")).unwrap();
             symlink("other", scratch.join("alias")).unwrap();
         }
@@ -150,7 +160,7 @@ fn entry_owner_frame_closes_original_parent_alias_and_requeries_after_return() {
         ),
         Err(EntryError::Changed)
     );
-    assert!(queries.get() > 40);
+    assert!(queries.get() > (local_queries() + 32));
     assert_eq!(entry.recheck(deadline(), &cancel), Err(EntryError::Changed));
     fs::remove_file(scratch.join("alias")).unwrap();
     symlink("target", scratch.join("alias")).unwrap();
@@ -187,7 +197,7 @@ fn entry_owner_frame_requires_exact_native_and_procfs_original_scopes() {
         ),
         Err(EntryError::Parent)
     );
-    assert_eq!(count.finish().unwrap(), 2);
+    assert_eq!(count.finish().unwrap(), local_opens());
     let other_kernel = Procfs::open().unwrap();
     let count = OpenCountScope::start().unwrap();
     assert_eq!(
@@ -198,7 +208,7 @@ fn entry_owner_frame_requires_exact_native_and_procfs_original_scopes() {
         ),
         Err(EntryError::Kernel(DescriptorNameError::Changed))
     );
-    assert_eq!(count.finish().unwrap(), 5);
+    assert_eq!(count.finish().unwrap(), local_opens() + 3);
 }
 
 #[test]
@@ -211,7 +221,7 @@ fn entry_owner_frame_checks_original_deadline_at_first_and_final_queries() {
     let entry = parent
         .select_entry(OsStr::new("file"), &kernel, deadline(), &cancel)
         .unwrap();
-    for stop in [1, 131] {
+    for stop in [1, (2 * local_queries() + 115)] {
         let deadline = Instant::now() + Duration::from_millis(100);
         let queries = Cell::new(0);
         let hook = || {
@@ -245,8 +255,10 @@ fn entry_owner_frame_keeps_real_missing_lookup_before_simultaneous_cancellation(
     let hook = || {
         queries.set(queries.get() + 1);
         match queries.get() {
-            37 => fs::rename(scratch.join("file"), scratch.join("retained")).unwrap(),
-            38 => cancel.cancel(),
+            q if q == local_queries() + 29 => {
+                fs::rename(scratch.join("file"), scratch.join("retained")).unwrap();
+            }
+            q if q == local_queries() + 30 => cancel.cancel(),
             _ => {}
         }
     };
@@ -258,7 +270,7 @@ fn entry_owner_frame_keeps_real_missing_lookup_before_simultaneous_cancellation(
         Err(EntryError::Changed)
     );
     assert!(cancel.is_cancelled());
-    assert_eq!(queries.get(), 38);
+    assert_eq!(queries.get(), (local_queries() + 30));
 }
 
 #[test]

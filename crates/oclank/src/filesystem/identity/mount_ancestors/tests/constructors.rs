@@ -1,4 +1,7 @@
 use super::*;
+use crate::filesystem::identity::native::{
+    fixture_local_queries as native_queries, fixture_metadata_enabled,
+};
 use std::cell::Cell;
 
 #[test]
@@ -18,8 +21,11 @@ fn mount_observation_controls_local_queries_and_preserves_constructor_error_rout
         VerificationControl::with_query_hook(deadline, &cancel, &hook),
     )
     .unwrap();
-    assert_eq!(queries.get(), 316);
-    for stop in 1..=316 {
+    assert_eq!(
+        queries.get(),
+        18 * native_queries() + 172 + 2 * usize::from(fixture_metadata_enabled())
+    );
+    for stop in 1..=18 * native_queries() + 172 + 2 * usize::from(fixture_metadata_enabled()) {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let hook = || {
@@ -35,7 +41,7 @@ fn mount_observation_controls_local_queries_and_preserves_constructor_error_rout
             &cancel,
             VerificationControl::with_query_hook(deadline, &cancel, &hook),
         );
-        if (41..=80).contains(&stop) {
+        if (4 * native_queries() + 9..=4 * native_queries() + 48).contains(&stop) {
             assert!(matches!(
                 result,
                 Err(MountAncestorError::Kernel(ProcfsError::Cancelled))
@@ -45,7 +51,10 @@ fn mount_observation_controls_local_queries_and_preserves_constructor_error_rout
         }
         assert_eq!(queries.get(), stop);
     }
-    for stop in [86, 316] {
+    for stop in [
+        4 * native_queries() + 54 + 2 * usize::from(fixture_metadata_enabled()),
+        18 * native_queries() + 172 + 2 * usize::from(fixture_metadata_enabled()),
+    ] {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let deadline = Instant::now() + Duration::from_secs(1);

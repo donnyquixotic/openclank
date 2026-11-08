@@ -1,3 +1,12 @@
+use crate::filesystem::identity::native::{
+    fixture_local_opens, fixture_local_queries, fixture_metadata_enabled,
+};
+fn local_queries() -> u64 {
+    u64::try_from(fixture_local_queries()).unwrap()
+}
+fn local_opens() -> u64 {
+    u64::try_from(fixture_local_opens()).unwrap()
+}
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use std::cell::Cell;
@@ -16,9 +25,12 @@ fn directory_child_construction_controls_cover_original_selection_and_anchor_que
         .open_child_controlled(OsStr::new("child"), control)
         .unwrap();
     assert_eq!(child.canonical_path(), scratch.join("child"));
-    assert_eq!(queries.get(), 22);
-    assert_eq!(scope.finish().unwrap(), 6);
-    for cancel_at in 1_u64..=22 {
+    assert_eq!(
+        queries.get(),
+        (2 * local_queries() + 6 + 2 * u64::from(fixture_metadata_enabled()))
+    );
+    assert_eq!(scope.finish().unwrap(), 2 * local_opens() + 2);
+    for cancel_at in 1_u64..=(2 * local_queries() + 6 + 2 * u64::from(fixture_metadata_enabled())) {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let hook = || {
@@ -54,9 +66,14 @@ fn directory_continuation_controls_cover_all_original_rechecks_and_child_constru
     let scope = OpenCountScope::start().unwrap();
     let directory = selected.open_directory_controlled(control).unwrap();
     assert_eq!(directory.canonical_path(), scratch.join("child"));
-    assert_eq!(queries.get(), 512);
-    assert_eq!(scope.finish().unwrap(), 72);
-    for cancel_at in 1_u64..=512 {
+    assert_eq!(
+        queries.get(),
+        (14 * local_queries() + 400 + 2 * u64::from(fixture_metadata_enabled()))
+    );
+    assert_eq!(scope.finish().unwrap(), (14 * local_opens() + 44));
+    for cancel_at in
+        1_u64..=(14 * local_queries() + 400 + 2 * u64::from(fixture_metadata_enabled()))
+    {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let hook = || {
@@ -99,7 +116,7 @@ fn directory_continuation_controls_expire_original_deadline_after_actual_child_o
     let queries = Cell::new(0_u64);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 202 {
+        if queries.get() == (4 * local_queries() + 170) {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -109,8 +126,8 @@ fn directory_continuation_controls_expire_original_deadline_after_actual_child_o
         selected.open_directory_controlled(control),
         Err(EntryError::TimedOut)
     ));
-    assert_eq!(queries.get(), 202);
-    assert_eq!(scope.finish().unwrap(), 27);
+    assert_eq!(queries.get(), (4 * local_queries() + 170));
+    assert_eq!(scope.finish().unwrap(), (4 * local_opens() + 19));
 }
 
 #[test]
@@ -126,7 +143,7 @@ fn directory_continuation_controls_keep_actual_child_open_failure_before_cancell
     let queries = Cell::new(0_u64);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 202 {
+        if queries.get() == (4 * local_queries() + 170) {
             cancel.cancel();
         }
     };
@@ -138,5 +155,5 @@ fn directory_continuation_controls_keep_actual_child_open_failure_before_cancell
         Err(EntryError::Io(io::ErrorKind::NotFound))
     ));
     assert!(cancel.is_cancelled());
-    assert_eq!(queries.get(), 202);
+    assert_eq!(queries.get(), (4 * local_queries() + 170));
 }
