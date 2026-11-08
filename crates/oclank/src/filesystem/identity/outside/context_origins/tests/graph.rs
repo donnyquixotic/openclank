@@ -2,6 +2,9 @@ use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use std::cell::Cell;
 use std::io;
 use std::time::{Duration, Instant};
@@ -48,11 +51,17 @@ fn context_origins_share_only_exact_retained_identity_work_in_each_fresh_frame()
         origins.repository.recheck().unwrap();
         origins.worktree.recheck().unwrap();
         origins.data.recheck().unwrap();
-        assert_eq!(count.finish().unwrap(), 16);
+        assert_eq!(
+            count.finish().unwrap(),
+            u64::try_from(8 * native_opens()).unwrap()
+        );
         for _ in 0..2 {
             let count = OpenCountScope::start().unwrap();
             origins.recheck().unwrap();
-            assert_eq!(count.finish().unwrap(), if separate { 16 } else { 12 });
+            assert_eq!(
+                count.finish().unwrap(),
+                u64::try_from(2 * native_opens() * if separate { 4 } else { 3 }).unwrap()
+            );
         }
     }
 }
@@ -72,7 +81,7 @@ fn context_origins_controls_cover_every_original_graph_query_and_release_no_pref
             ))
             .unwrap();
         let total = queries.get();
-        assert_eq!(total, if separate { 64 } else { 48 });
+        assert_eq!(total, 2 * native_queries() * if separate { 4 } else { 3 });
         for stop in 1..=total {
             let cancel = CancellationToken::new();
             let queries = Cell::new(0);
@@ -103,7 +112,7 @@ fn context_origins_closing_keeps_each_original_role_and_transitive_data_selectio
         let queries = Cell::new(0);
         let hook = || {
             queries.set(queries.get() + 1);
-            if queries.get() == 32 {
+            if queries.get() == 4 * native_queries() {
                 fs::rename(scratch.join(name), scratch.join("retired")).unwrap();
                 fs::create_dir(scratch.join(name)).unwrap();
             }
@@ -118,7 +127,7 @@ fn context_origins_closing_keeps_each_original_role_and_transitive_data_selectio
                 .is_err(),
             "{name}"
         );
-        assert!(queries.get() > 32);
+        assert!(queries.get() > 4 * native_queries());
         assert!(origins.recheck().is_err(), "{name}");
     }
     let (scratch, origins) = origins(false).unwrap();
@@ -126,7 +135,7 @@ fn context_origins_closing_keeps_each_original_role_and_transitive_data_selectio
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 24 {
+        if queries.get() == 3 * native_queries() {
             let moved = scratch.with_extension("moved");
             fs::rename(scratch.as_ref(), &moved).unwrap();
             fs::create_dir(scratch.as_ref()).unwrap();
@@ -142,13 +151,13 @@ fn context_origins_closing_keeps_each_original_role_and_transitive_data_selectio
             ))
             .is_err()
     );
-    assert!(queries.get() > 24);
+    assert!(queries.get() > 3 * native_queries());
 }
 
 #[test]
 fn context_origins_original_deadline_rejects_opening_and_final_closing_queries() {
     let (_scratch, origins) = origins(false).unwrap();
-    for stop in [1, 48] {
+    for stop in [1, 6 * native_queries()] {
         let cancel = CancellationToken::new();
         let deadline = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0);
@@ -190,12 +199,17 @@ fn context_origins_original_native_failure_stays_first_and_preempted_checks_do_n
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        cancel.cancel();
+        if queries.get() == 9 - native_queries() {
+            cancel.cancel();
+        }
     };
     let count = OpenCountScope::start().unwrap();
     assert!(
         matches!(origins.recheck_controlled(VerificationControl::with_query_hook(deadline(), &cancel, &hook)), Err(IdentityError::Io(error)) if error.kind() == io::ErrorKind::NotFound)
     );
-    assert_eq!(queries.get(), 1);
-    assert_eq!(count.finish().unwrap(), 1);
+    assert_eq!(queries.get(), 9 - native_queries());
+    assert_eq!(
+        count.finish().unwrap(),
+        u64::try_from(native_opens() / 2).unwrap()
+    );
 }

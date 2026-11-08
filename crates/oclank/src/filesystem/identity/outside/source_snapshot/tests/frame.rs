@@ -1,6 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::filesystem::identity::outside::OutsideError;
 use crate::filesystem::identity::{IdentityError, VerificationError};
 use std::time::{Duration, Instant};
@@ -53,7 +56,10 @@ fn source_byte_owner_shares_original_graph_around_complete_reads_at_each_fresh_c
             let counter = OpenCountScope::start().unwrap();
             snapshot.recheck().unwrap();
             let count = counter.finish_counts().unwrap();
-            assert_eq!(count.directories, 16);
+            assert_eq!(
+                count.directories,
+                u64::try_from(8 * native_opens()).unwrap()
+            );
             assert_eq!(count.entries, 2);
         }
         let Observation::Present { file, bytes } = &snapshot.0 else {
@@ -61,7 +67,10 @@ fn source_byte_owner_shares_original_graph_around_complete_reads_at_each_fresh_c
         };
         let counter = OpenCountScope::start().unwrap();
         assert_eq!(read_checked(file, read_body).unwrap(), *bytes);
-        assert_eq!(counter.finish_counts().unwrap().directories, 32);
+        assert_eq!(
+            counter.finish_counts().unwrap().directories,
+            u64::try_from(16 * native_opens()).unwrap()
+        );
         assert_eq!(
             file.file().stream_position().unwrap(),
             u64::try_from(length).unwrap()
@@ -120,7 +129,7 @@ fn source_byte_owner_applies_actual_controls_to_rewind_each_read_and_closing_que
     };
     payload(&parent, &vec![0xff; 8193]).unwrap();
     let snapshot = SourceSnapshot::open(&parent, OsStr::new("source")).unwrap();
-    assert_eq!(census(&snapshot).unwrap(), 86);
+    assert_eq!(census(&snapshot).unwrap(), 8 * native_queries() + 22);
     for stop in 1..=census(&snapshot).unwrap() {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
@@ -175,7 +184,7 @@ fn source_byte_owner_keeps_original_parent_name_profiles_and_roots_through_closi
             &snapshot,
             VerificationControl::with_query_hook(deadline(), &CancellationToken::new(), &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 44 {
+                if queries.get() == 4 * native_queries() + 12 {
                     invalidate(&fixture, &parent, change).unwrap();
                 }
             }),
@@ -227,7 +236,7 @@ fn source_byte_mismatch_waits_for_named_file_and_private_closing_errors() {
             &snapshot,
             VerificationControl::with_query_hook(deadline(), &CancellationToken::new(), &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 44 {
+                if queries.get() == 4 * native_queries() + 12 {
                     invalidate(&fixture, &parent, change).unwrap();
                 }
             }),
@@ -252,7 +261,11 @@ fn source_byte_owner_preserves_deadlines_at_actual_body_and_final_queries() {
     };
     payload(&parent, b"original").unwrap();
     let snapshot = SourceSnapshot::open(&parent, OsStr::new("source")).unwrap();
-    for stop in [42, 43, census(&snapshot).unwrap()] {
+    for stop in [
+        4 * native_queries() + 10,
+        4 * native_queries() + 11,
+        census(&snapshot).unwrap(),
+    ] {
         let queries = Cell::new(0);
         let end = Instant::now() + Duration::from_secs(1);
         let result = controlled(

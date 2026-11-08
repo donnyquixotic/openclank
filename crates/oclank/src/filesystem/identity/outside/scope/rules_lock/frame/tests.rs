@@ -1,6 +1,9 @@
 use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::filesystem::identity::outside::association::AssociationError;
 use crate::filesystem::identity::outside::binding_file::protected::ProtectedSnapshotError;
 use crate::filesystem::identity::outside::scope::rules_lock::RulesAccess;
@@ -57,9 +60,15 @@ fn rules_frame_checks_both_original_private_contexts_in_one_complete_scope_graph
                 ))
                 .unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, 4 * u64::try_from(depth + 9).unwrap());
+            assert_eq!(
+                count.directories,
+                2 * u64::try_from(native_opens() * (depth + 9)).unwrap()
+            );
             assert_eq!(count.entries, 7);
-            assert_eq!(queries.get(), 213 + 18 * depth);
+            assert_eq!(
+                queries.get(),
+                18 * native_queries() + 69 + (2 * native_queries() + 2) * depth
+            );
         }
     }
 }
@@ -74,7 +83,7 @@ fn rules_frame_cancels_every_actual_query_and_preempts_without_io() {
     store(&lock, &fixture.ordinary().unwrap()).unwrap();
     let mut scope = BindingScope::select(&lock, discovery).unwrap();
     let mut rules = scope.acquire_rules_lock(RulesAccess::Exclusive).unwrap();
-    for stop in 1..=213 {
+    for stop in 1..=18 * native_queries() + 69 {
         let queries = Cell::new(0);
         let cancel = CancellationToken::new();
         let error = rules
@@ -133,7 +142,7 @@ fn rules_frame_closes_scope_and_rules_owners_after_the_final_named_file_check() 
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 128 {
+                if queries.get() == 9 * native_queries() + 56 {
                     match change {
                         "objects" => {
                             fs::rename(
@@ -184,7 +193,7 @@ fn rules_frame_closes_scope_and_rules_owners_after_the_final_named_file_check() 
             ),
             _ => {
                 result.unwrap();
-                assert_eq!(queries.get(), 213);
+                assert_eq!(queries.get(), 18 * native_queries() + 69);
             }
         }
     }
@@ -232,7 +241,7 @@ fn rules_frame_scope_mismatch_waits_for_every_closing_and_skips_later_file_io() 
                 &CancellationToken::new(),
                 &|| {
                     queries.set(queries.get() + 1);
-                    if queries.get() == 113 {
+                    if queries.get() == 9 * native_queries() + 41 {
                         match change {
                             "objects" => {
                                 fs::rename(
@@ -271,7 +280,7 @@ fn rules_frame_scope_mismatch_waits_for_every_closing_and_skips_later_file_io() 
                         ProtectedSnapshotError::Changed
                     )))
                 ));
-                assert_eq!(queries.get(), 205);
+                assert_eq!(queries.get(), 18 * native_queries() + 61);
             }
         }
     }
@@ -302,7 +311,11 @@ fn rules_frame_preserves_native_scope_and_file_failures_before_late_cancellation
                 .join(format!("{}.lock", binding.repository_key().as_str()))
         };
         fs::remove_file(path).unwrap();
-        let stop = if scope_marker { 90 } else { 122 };
+        let stop = if scope_marker {
+            9 * native_queries() + 18
+        } else {
+            9 * native_queries() + 50
+        };
         let queries = Cell::new(0);
         let cancel = CancellationToken::new();
         let error = rules
@@ -375,7 +388,7 @@ fn rules_frame_keeps_the_original_body_and_entire_closing_deadlines() {
     store(&lock, &fixture.ordinary().unwrap()).unwrap();
     let mut scope = BindingScope::select(&lock, discovery).unwrap();
     let mut rules = scope.acquire_rules_lock(RulesAccess::Shared).unwrap();
-    for stop in [112, 213] {
+    for stop in [9 * native_queries() + 40, 18 * native_queries() + 69] {
         let end = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0);
         let error = rules

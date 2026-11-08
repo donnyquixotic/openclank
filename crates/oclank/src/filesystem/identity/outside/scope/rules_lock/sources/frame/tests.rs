@@ -1,6 +1,9 @@
 use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::filesystem::identity::outside::scope::BindingScope;
 use crate::filesystem::identity::outside::scope::rules_lock::RulesAccess;
 use crate::filesystem::identity::outside::scope::rules_lock::sources::tests::{
@@ -69,10 +72,18 @@ fn source_set_frame_checks_all_originals_once_in_one_complete_graph() {
                 let count = count.finish_counts().unwrap();
                 assert_eq!(
                     count.directories,
-                    4 * u64::try_from(depth + if present { 10 } else { 9 }).unwrap()
+                    2 * u64::try_from(native_opens() * (depth + if present { 10 } else { 9 }))
+                        .unwrap()
                 );
                 assert_eq!(count.entries, if present { 15 } else { 7 });
-                assert_eq!(queries.get(), if present { 291 } else { 217 } + 18 * depth);
+                assert_eq!(
+                    queries.get(),
+                    if present {
+                        20 * native_queries() + 131
+                    } else {
+                        18 * native_queries() + 73
+                    } + (2 * native_queries() + 2) * depth
+                );
             }
         }
     }
@@ -104,7 +115,7 @@ fn source_set_frame_cancels_every_actual_query_without_reusing_success() {
             }),
         )
         .unwrap();
-    assert_eq!(total.get(), 291);
+    assert_eq!(total.get(), 20 * native_queries() + 131);
     for stop in 1..=total.get() {
         let queries = Cell::new(0);
         let cancel = CancellationToken::new();
@@ -259,7 +270,7 @@ fn source_set_frame_closes_original_scope_rules_and_project_after_the_last_leaf(
             sources.lock,
             VerificationControl::with_query_hook(deadline(), &CancellationToken::new(), &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 198 {
+                if queries.get() == 10 * native_queries() + 118 {
                     match change {
                         "objects" => fs::rename(
                             fixture.main.join(".git/objects"),
@@ -309,7 +320,7 @@ fn source_set_frame_closes_original_scope_rules_and_project_after_the_last_leaf(
             )),
             _ => {
                 result.unwrap();
-                assert_eq!(queries.get(), 291);
+                assert_eq!(queries.get(), 20 * native_queries() + 131);
             }
         }
     }
@@ -343,7 +354,7 @@ fn source_set_frame_byte_mismatch_waits_for_closing_and_skips_later_source_io() 
             sources.lock,
             VerificationControl::with_query_hook(deadline(), &CancellationToken::new(), &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 146 {
+                if queries.get() == 10 * native_queries() + 66 {
                     match change {
                         "objects" => fs::rename(
                             fixture.main.join(".git/objects"),
@@ -379,7 +390,7 @@ fn source_set_frame_byte_mismatch_waits_for_closing_and_skips_later_source_io() 
                         source: super::super::SourceSnapshotError::Changed
                     })
                 ));
-                assert_eq!(queries.get(), 246);
+                assert_eq!(queries.get(), 20 * native_queries() + 86);
             }
         }
     }
@@ -407,10 +418,10 @@ fn source_set_frame_native_failure_keeps_its_kind_before_late_cancellation() {
         let mut sources = rules.collect_sources().unwrap();
         fs::remove_file(source_path(&fixture, &binding, kind)).unwrap();
         let stop = match kind {
-            SourceKind::Global => 137,
-            SourceKind::Repository => 154,
-            SourceKind::Baseline => 171,
-            SourceKind::Project => 188,
+            SourceKind::Global => 10 * native_queries() + 57,
+            SourceKind::Repository => 10 * native_queries() + 74,
+            SourceKind::Baseline => 10 * native_queries() + 91,
+            SourceKind::Project => 10 * native_queries() + 108,
         };
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);

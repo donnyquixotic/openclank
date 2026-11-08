@@ -2,6 +2,9 @@ use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -49,9 +52,15 @@ fn stored_association_frame_checks_each_original_alias_once_per_side_and_reads_o
         };
         for _ in 0..2 {
             let count = OpenCountScope::start().unwrap();
-            assert_eq!(census(&mut selected).unwrap(), 16 * nodes + 39);
+            assert_eq!(
+                census(&mut selected).unwrap(),
+                2 * native_queries() * nodes + 39
+            );
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, 4 * u64::try_from(nodes).unwrap());
+            assert_eq!(
+                count.directories,
+                2 * u64::try_from(native_opens() * nodes).unwrap()
+            );
             assert_eq!(count.entries, 4);
             assert_eq!(selected.binding, fixture.binding);
         }
@@ -66,8 +75,8 @@ fn stored_association_frame_cancels_every_actual_query_and_preempts_without_io()
     let mut selected = StoredAssociation::open(&fixture.lock, &fixture.worktree)
         .unwrap()
         .unwrap();
-    assert_eq!(census(&mut selected).unwrap(), 135);
-    for stop in 1..=135 {
+    assert_eq!(census(&mut selected).unwrap(), 12 * native_queries() + 39);
+    for stop in 1..=12 * native_queries() + 39 {
         let queries = Cell::new(0);
         let cancel = CancellationToken::new();
         let result = selected.recheck_controlled(VerificationControl::with_query_hook(
@@ -124,7 +133,7 @@ fn stored_association_frame_closes_every_owner_after_reading_and_before_byte_mis
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 69 {
+                if queries.get() == 6 * native_queries() + 21 {
                     match change {
                         "repository-alias" => {
                             fs::remove_file(fixture.scratch.join(change)).unwrap();
@@ -149,7 +158,7 @@ fn stored_association_frame_closes_every_owner_after_reading_and_before_byte_mis
                     error,
                     AssociationError::Snapshot(ProtectedSnapshotError::Changed)
                 ));
-                assert_eq!(queries.get(), 135);
+                assert_eq!(queries.get(), 12 * native_queries() + 39);
             }
             _ => assert!(
                 matches!(error, AssociationError::Lock(_)),
@@ -191,7 +200,7 @@ fn stored_association_frame_preserves_original_complete_bytes_and_native_first_c
         &cancel,
         &|| {
             queries.set(queries.get() + 1);
-            if queries.get() == 41 {
+            if queries.get() == 4 * native_queries() + 9 {
                 cancel.cancel();
             }
         },
@@ -199,7 +208,7 @@ fn stored_association_frame_preserves_original_complete_bytes_and_native_first_c
     assert!(
         matches!(result, Err(AssociationError::Identity(IdentityError::Io(error))) if error.kind() == io::ErrorKind::NotFound)
     );
-    assert_eq!(queries.get(), 41);
+    assert_eq!(queries.get(), 4 * native_queries() + 9);
     assert!(cancel.is_cancelled());
 }
 
@@ -241,7 +250,7 @@ fn stored_association_frame_keeps_the_original_deadline_during_read_and_final_cl
     let mut selected = StoredAssociation::open(&fixture.lock, &fixture.worktree)
         .unwrap()
         .unwrap();
-    for stop in [68, 135] {
+    for stop in [6 * native_queries() + 20, 12 * native_queries() + 39] {
         let end = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0);
         let result = selected.recheck_controlled(VerificationControl::with_query_hook(
@@ -275,7 +284,7 @@ fn stored_association_frame_reads_complete_original_bytes_through_eof_and_keeps_
     let mut selected = StoredAssociation::open(&fixture.lock, &fixture.worktree)
         .unwrap()
         .unwrap();
-    assert_eq!(census(&mut selected).unwrap(), 137);
+    assert_eq!(census(&mut selected).unwrap(), 12 * native_queries() + 41);
     *bytes.last_mut().unwrap() = b'\n';
     fs::write(fixture.path(), &bytes).unwrap();
     assert!(matches!(

@@ -1,4 +1,5 @@
 use super::*;
+use crate::filesystem::identity::native::fixture_local_opens as native_opens;
 
 #[test]
 fn source_rules_durability_counts_every_complete_cut_and_grows_linearly_with_original_depth() {
@@ -42,7 +43,10 @@ fn source_rules_durability_counts_every_complete_cut_and_grows_linearly_with_ori
             .sum::<usize>();
         let cuts = u64::try_from(regular_cuts + plan_cuts).unwrap();
         let nodes = u64::try_from(depth + 10).unwrap();
-        let bound = 4 * nodes * u64::try_from(regular_cuts).unwrap()
+        let bound = 2
+            * u64::try_from(native_opens()).unwrap()
+            * nodes
+            * u64::try_from(regular_cuts).unwrap()
             + parents
                 .into_iter()
                 .map(|directories| {
@@ -55,12 +59,17 @@ fn source_rules_durability_counts_every_complete_cut_and_grows_linearly_with_ori
                 .sum::<u64>();
         // Requests add physical selections above the fixture and their independent root.
         let extra_nodes = u64::try_from(root.ancestors().count()).unwrap();
-        let minimum = 4 * nodes * u64::try_from(regular_cuts).unwrap()
+        let minimum = 2
+            * u64::try_from(native_opens()).unwrap()
+            * nodes
+            * u64::try_from(regular_cuts).unwrap()
             + parents
                 .into_iter()
                 .map(|directories| {
                     let directories = u64::try_from(directories).unwrap();
-                    (2 * directories + 2) * (4 * (nodes + extra_nodes) + 2 * (directories - 1))
+                    (2 * directories + 2)
+                        * (2 * u64::try_from(native_opens()).unwrap() * (nodes + extra_nodes)
+                            + 2 * (directories - 1))
                         + directories
                 })
                 .sum::<u64>();
@@ -78,7 +87,7 @@ fn source_rules_durability_counts_every_complete_cut_and_grows_linearly_with_ori
         }
         assert_eq!(
             count.directories,
-            baseline + 4 * u64::try_from(depth).unwrap() * cuts
+            baseline + 2 * u64::try_from(native_opens() * depth).unwrap() * cuts
         );
     }
 }

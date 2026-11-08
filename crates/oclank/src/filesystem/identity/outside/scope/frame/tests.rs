@@ -2,6 +2,9 @@ use super::super::tests::{Fixture, store};
 use super::*;
 use crate::filesystem::identity::DirectoryIdentity;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::filesystem::identity::outside::binding_file::protected::ProtectedSnapshotError;
 use crate::filesystem::identity::outside::binding_lock::BindingLockError;
 use std::cell::Cell;
@@ -74,9 +77,15 @@ fn scope_frame_shares_the_complete_original_union_with_one_body_read_per_associa
                 ))
                 .unwrap();
             let count = count.finish_counts().unwrap();
-            assert_eq!(count.directories, 4 * u64::try_from(depth + 8).unwrap());
+            assert_eq!(
+                count.directories,
+                2 * u64::try_from(native_opens() * (depth + 8)).unwrap()
+            );
             assert_eq!(count.entries, 6);
-            assert_eq!(queries.get(), 186 + 18 * depth);
+            assert_eq!(
+                queries.get(),
+                16 * native_queries() + 58 + (2 * native_queries() + 2) * depth
+            );
             assert_eq!(scope.observations.len(), depth + 2);
         }
     }
@@ -91,7 +100,7 @@ fn scope_frame_cancels_every_actual_query_and_preempts_without_io() {
     let lock = fixture.lock(&discovery).unwrap();
     store(&lock, &fixture.ordinary().unwrap()).unwrap();
     let mut scope = BindingScope::select(&lock, discovery).unwrap();
-    for stop in 1..=186 {
+    for stop in 1..=16 * native_queries() + 58 {
         let queries = Cell::new(0);
         let cancel = CancellationToken::new();
         let error = scope
@@ -142,7 +151,7 @@ fn scope_frame_closes_all_original_components_after_the_last_absence_query() {
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 111 {
+                if queries.get() == 8 * native_queries() + 47 {
                     match change {
                         "objects" => {
                             fs::rename(
@@ -177,7 +186,7 @@ fn scope_frame_closes_all_original_components_after_the_last_absence_query() {
             "objects" => assert!(matches!(result, Err(ScopeError::Discovery(_)))),
             "unrelated" => {
                 result.unwrap();
-                assert_eq!(queries.get(), 186);
+                assert_eq!(queries.get(), 16 * native_queries() + 58);
             }
             _ => assert!(
                 matches!(result, Err(ScopeError::Lock(_))),
@@ -229,7 +238,7 @@ fn scope_frame_byte_mismatch_waits_for_the_complete_original_closing_set() {
                 &CancellationToken::new(),
                 &|| {
                     queries.set(queries.get() + 1);
-                    if queries.get() == 103 {
+                    if queries.get() == 8 * native_queries() + 39 {
                         match change {
                             "objects" => {
                                 fs::rename(
@@ -263,7 +272,7 @@ fn scope_frame_byte_mismatch_waits_for_the_complete_original_closing_set() {
                         ProtectedSnapshotError::Changed
                     ))
                 ));
-                assert_eq!(queries.get(), 185);
+                assert_eq!(queries.get(), 16 * native_queries() + 57);
             }
             _ => assert!(matches!(error, ScopeError::Lock(_)), "{change}: {error:?}"),
         }
@@ -298,7 +307,7 @@ fn scope_frame_preserves_original_association_alias_attribution_after_later_obse
             &|| queries.set(queries.get() + 1),
         ))
         .unwrap();
-    assert_eq!(queries.get(), 202);
+    assert_eq!(queries.get(), 18 * native_queries() + 58);
     let queries = Cell::new(0);
     let error = scope
         .recheck_controlled(VerificationControl::with_query_hook(
@@ -306,14 +315,14 @@ fn scope_frame_preserves_original_association_alias_attribution_after_later_obse
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 111 {
+                if queries.get() == 9 * native_queries() + 39 {
                     fs::remove_file(&alias).unwrap();
                     fs::create_dir(&alias).unwrap();
                 }
             },
         ))
         .unwrap_err();
-    assert!(queries.get() > 119);
+    assert!(queries.get() > 9 * native_queries() + 47);
     assert!(matches!(
         error,
         ScopeError::Association(AssociationError::Identity(_))
@@ -391,7 +400,7 @@ fn scope_frame_keeps_the_original_body_and_global_closing_deadlines() {
     let lock = fixture.lock(&discovery).unwrap();
     store(&lock, &fixture.ordinary().unwrap()).unwrap();
     let mut scope = BindingScope::select(&lock, discovery).unwrap();
-    for stop in [102, 186] {
+    for stop in [8 * native_queries() + 38, 16 * native_queries() + 58] {
         let end = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0);
         let error = scope
@@ -433,7 +442,7 @@ fn scope_frame_preserves_the_first_native_marker_error_before_late_cancellation(
             &cancel,
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 80 {
+                if queries.get() == 8 * native_queries() + 16 {
                     cancel.cancel();
                 }
             },
@@ -442,6 +451,6 @@ fn scope_frame_preserves_the_first_native_marker_error_before_late_cancellation(
     assert!(
         matches!(error, ScopeError::Discovery(DiscoveryError::Marker(MarkerError::Ordinary(LayoutError::Metadata(MetadataError::Io(error))))) if error.kind()==std::io::ErrorKind::NotFound)
     );
-    assert_eq!(queries.get(), 80);
+    assert_eq!(queries.get(), 8 * native_queries() + 16);
     assert!(cancel.is_cancelled());
 }
