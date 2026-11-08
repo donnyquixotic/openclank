@@ -206,3 +206,5 @@ fn native_graph_queries_original_dependencies_in_opening_and_reverse_closing_ord
     let b = std::ptr::from_ref(b.as_ref());
     assert_eq!(queries, [root, a, b, b, a, root]);
 }
+
+mod attribution;
