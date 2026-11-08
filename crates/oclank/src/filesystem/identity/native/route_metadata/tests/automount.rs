@@ -89,7 +89,7 @@ fn compare_cold_route(
         .replace('/', "-");
     let retained = root.join(format!("retained-{name}"));
     fs::create_dir(&retained).unwrap();
-    super::bind_fallback::mount(&[
+    bind_fallback::mount(&[
         std::ffi::OsStr::new("--move"),
         point.as_os_str(),
         retained.as_os_str(),
