@@ -1,6 +1,6 @@
 //! Complete source checks borrow original scope readers and all four retained source observations.
 
-use super::{Observations, RulesLock, SourceKind, SourceSnapshot, SourcesError};
+use super::{Observations, RulesLock, SourceKind, SourcesError};
 use crate::filesystem::identity::native::{
     NativeDirectory, control::VerificationControl, graph::CheckedDirectories,
 };
@@ -9,13 +9,15 @@ use crate::filesystem::identity::outside::private::{CheckedPrivateDirectory, Pri
 use crate::filesystem::identity::outside::private_file::{PrivateFile, PrivateFileError};
 use crate::filesystem::identity::outside::scope::ScopeError;
 use crate::filesystem::identity::outside::scope::rules_lock::{RulesLockError, RulesVerification};
-use crate::filesystem::identity::outside::source_snapshot::frame::check_present;
+use crate::filesystem::identity::outside::source_snapshot::frame::{
+    SourceObservation, check_present,
+};
 use crate::filesystem::identity::project_source::{ProjectSourceError, ProjectVerification};
 
 /// Original inputs only; the complete owner creates and closes its own fresh checked frame.
 pub(in crate::filesystem::identity::outside) struct SourceVerification<'observations> {
     pub(in crate::filesystem::identity::outside) rules: RulesVerification<'observations>,
-    pub(super) trusted: [(SourceKind, &'observations SourceSnapshot); 3],
+    pub(super) trusted: [(SourceKind, SourceObservation<'observations>); 3],
     project: ProjectVerification<'observations>,
     pending: Option<PendingVerification<'observations>>,
 }
@@ -69,9 +71,9 @@ impl Observations {
         Ok(SourceVerification {
             rules: lock.verification()?,
             trusted: [
-                (SourceKind::Global, &self.global),
-                (SourceKind::Repository, &self.repository),
-                (SourceKind::Baseline, &self.baseline),
+                (SourceKind::Global, self.global.observation()),
+                (SourceKind::Repository, self.repository.observation()),
+                (SourceKind::Baseline, self.baseline.observation()),
             ],
             project: self.project.verification(),
             pending,

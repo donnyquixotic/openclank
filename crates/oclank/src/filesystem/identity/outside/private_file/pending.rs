@@ -32,10 +32,30 @@ impl PendingFile {
     /// The caller separately validates original bytes and file/ancestor durability.
     /// Existing destinations are never replaced; failure performs no file cleanup.
     pub(crate) fn install_new(self, name: &OsStr) -> Result<PrivateFile, PrivateFileError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.install_new_guarded(name, |_| Ok(()))
+        }
+        #[cfg(not(target_os = "linux"))]
         self.install_with(name, rename_new)
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn install_with(
+        self,
+        name: &OsStr,
+        rename: impl FnOnce(&Directory, &OsStr, &OsStr) -> io::Result<()>,
+    ) -> Result<PrivateFile, PrivateFileError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.install_guarded_with(name, rename, |_| Ok(()))
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.install_local_with(name, rename)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn install_local_with(
         self,
         name: &OsStr,
         rename: impl FnOnce(&Directory, &OsStr, &OsStr) -> io::Result<()>,
@@ -52,6 +72,49 @@ impl PendingFile {
         rename(outside.native.directory(), &self.0.name, name)?;
         let mut installed = self.0;
         name.clone_into(&mut installed.name);
+        installed.recheck()?;
+        Ok(installed)
+    }
+    /// Retains no-replace installation and original local checks around descriptor callbacks.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity::outside) fn install_new_guarded<
+        E: From<PrivateFileError>,
+    >(
+        self,
+        name: &OsStr,
+        guard: impl FnMut(transition::InstallationFiles<'_>) -> Result<(), E>,
+    ) -> Result<PrivateFile, E> {
+        self.install_guarded_with(name, rename_new, guard)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn install_guarded_with<E: From<PrivateFileError>>(
+        self,
+        name: &OsStr,
+        rename: impl FnOnce(&Directory, &OsStr, &OsStr) -> io::Result<()>,
+        mut guard: impl FnMut(transition::InstallationFiles<'_>) -> Result<(), E>,
+    ) -> Result<PrivateFile, E> {
+        require_child_name(name).map_err(PrivateFileError::from)?;
+        self.0.recheck()?;
+        let outside = self.0.parent.outside();
+        require_outside(
+            &outside.canonical_path().join(name),
+            &outside.repository,
+            &outside.worktree,
+        )
+        .map_err(PrivateError::from)
+        .map_err(PrivateFileError::from)?;
+        guard(transition::InstallationFiles::Before {
+            pending: &self.0,
+            original: None,
+        })?;
+        rename(outside.native.directory(), &self.0.name, name).map_err(PrivateFileError::from)?;
+        let mut installed = self.0;
+        name.clone_into(&mut installed.name);
+        guard(transition::InstallationFiles::After {
+            installed: &installed,
+            retired: None,
+        })?;
         installed.recheck()?;
         Ok(installed)
     }
@@ -86,3 +149,6 @@ mod unsupported;
 
 #[cfg(target_os = "linux")]
 mod creation;
+
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity::outside) mod transition;

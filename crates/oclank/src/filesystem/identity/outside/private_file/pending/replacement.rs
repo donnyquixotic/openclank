@@ -67,10 +67,30 @@ impl PendingFile {
         self,
         original: PrivateFile,
     ) -> Result<ReplacedFile, PrivateFileError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.replace_guarded(original, |_| Ok(()))
+        }
+        #[cfg(not(target_os = "linux"))]
         self.replace_with(original, rename_existing)
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn replace_with(
+        self,
+        original: PrivateFile,
+        rename: impl FnOnce(&Directory, &OsStr, &OsStr) -> io::Result<()>,
+    ) -> Result<ReplacedFile, PrivateFileError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.replace_guarded_with(original, rename, |_| Ok(()))
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.replace_local_with(original, rename)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn replace_local_with(
         self,
         original: PrivateFile,
         rename: impl FnOnce(&Directory, &OsStr, &OsStr) -> io::Result<()>,
@@ -94,6 +114,54 @@ impl PendingFile {
             retired: RetiredFile { file, parent },
             pending_name,
         };
+        selected.recheck()?;
+        Ok(selected)
+    }
+    /// Retains native conversion and original local checks around transient descriptor callbacks.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity::outside) fn replace_guarded<E: From<PrivateFileError>>(
+        self,
+        original: PrivateFile,
+        guard: impl FnMut(super::transition::InstallationFiles<'_>) -> Result<(), E>,
+    ) -> Result<ReplacedFile, E> {
+        self.replace_guarded_with(original, rename_existing, guard)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn replace_guarded_with<E: From<PrivateFileError>>(
+        self,
+        original: PrivateFile,
+        rename: impl FnOnce(&Directory, &OsStr, &OsStr) -> io::Result<()>,
+        mut guard: impl FnMut(super::transition::InstallationFiles<'_>) -> Result<(), E>,
+    ) -> Result<ReplacedFile, E> {
+        self.0.recheck()?;
+        original.require_location(&self.0.parent, &original.name)?;
+        if same_file(self.0.file(), original.file()).map_err(PrivateFileError::from)? {
+            return Err(PrivateFileError::Changed.into());
+        }
+        self.0.recheck()?;
+        guard(super::transition::InstallationFiles::Before {
+            pending: &self.0,
+            original: Some(&original),
+        })?;
+        rename(
+            self.0.parent.outside().native.directory(),
+            &self.0.name,
+            &original.name,
+        )
+        .map_err(PrivateFileError::from)?;
+        let PrivateFile { file, parent, name } = original;
+        let mut installed = self.0;
+        let pending_name = std::mem::replace(&mut installed.name, name);
+        let selected = ReplacedFile {
+            installed,
+            retired: RetiredFile { file, parent },
+            pending_name,
+        };
+        guard(super::transition::InstallationFiles::After {
+            installed: &selected.installed,
+            retired: Some(&selected.retired),
+        })?;
         selected.recheck()?;
         Ok(selected)
     }

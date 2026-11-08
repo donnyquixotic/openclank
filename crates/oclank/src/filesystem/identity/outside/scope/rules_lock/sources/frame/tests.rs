@@ -10,6 +10,7 @@ use crate::filesystem::identity::outside::scope::rules_lock::sources::tests::{
     project, seed, source_path,
 };
 use crate::filesystem::identity::outside::scope::tests::{Fixture, store};
+use crate::filesystem::identity::outside::source_snapshot::SourceSnapshot;
 use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
