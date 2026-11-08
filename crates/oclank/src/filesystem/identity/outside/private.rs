@@ -5,10 +5,13 @@ use std::fs::File;
 use std::sync::Arc;
 
 use super::{OutsideDirectory, OutsideError};
+use crate::filesystem::identity::IdentityError;
+#[cfg(all(test, target_os = "linux"))]
+use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::native::control::VerificationControl;
+#[cfg(all(test, target_os = "linux"))]
 use crate::filesystem::identity::native::graph;
 use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
-use crate::filesystem::identity::{IdentityError, VerificationError};
 pub(super) use checked::CheckedPrivateDirectory;
 
 /// Why an outside namespace cannot supply its private protection proof.
@@ -23,17 +26,6 @@ pub(crate) enum PrivateError {
 impl From<IdentityError> for PrivateError {
     fn from(error: IdentityError) -> Self {
         Self::Outside(error.into())
-    }
-}
-
-enum FrameError<E> {
-    Directory(PrivateError),
-    Local(E),
-}
-
-impl<E> From<IdentityError> for FrameError<E> {
-    fn from(error: IdentityError) -> Self {
-        Self::Directory(error.into())
     }
 }
 
@@ -130,81 +122,6 @@ impl PrivateDirectory {
         self.verify_native(additional, std::iter::empty(), control, local)
     }
 
-    fn verify_native<'owner, E: From<PrivateError>>(
-        &'owner self,
-        additional: &[&'owner OutsideDirectory],
-        native: impl Iterator<Item = &'owner super::NativeDirectory>,
-        control: VerificationControl<'owner>,
-        local: impl for<'frame, 'observations> FnOnce(
-            &CheckedPrivateDirectory<'frame, 'observations>,
-        ) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let mut namespaces = Vec::new();
-        let mut next = Some(self);
-        while let Some(namespace) = next {
-            namespaces.try_reserve(1).map_err(|_| {
-                E::from(PrivateError::from(IdentityError::from(
-                    VerificationError::Storage,
-                )))
-            })?;
-            namespaces.push(namespace);
-            next = namespace.parent.as_deref();
-        }
-        graph::verify_roots_controlled(
-            namespaces
-                .iter()
-                .flat_map(|namespace| namespace.outside.dependencies())
-                .chain(additional.iter().flat_map(|outside| outside.dependencies()))
-                .chain(native),
-            control,
-            |checked| {
-                for outside in additional {
-                    outside
-                        .recheck_within(&checked)
-                        .map_err(PrivateError::from)
-                        .map_err(FrameError::Directory)?;
-                }
-                for namespace in &namespaces {
-                    namespace
-                        .outside
-                        .recheck_within(&checked)
-                        .map_err(PrivateError::from)
-                        .map_err(FrameError::Directory)?;
-                    namespace
-                        .user
-                        .check_directory_within(&namespace.outside.native, &checked)
-                        .map_err(PrivateError::from)
-                        .map_err(FrameError::Directory)?;
-                }
-                let private = CheckedPrivateDirectory::new(self, &checked);
-                local(&private).map_err(FrameError::Local)?;
-                for namespace in namespaces.iter().rev() {
-                    namespace
-                        .user
-                        .check_directory_within(&namespace.outside.native, private.native())
-                        .map_err(PrivateError::from)
-                        .map_err(FrameError::Directory)?;
-                    namespace
-                        .outside
-                        .recheck_within(private.native())
-                        .map_err(PrivateError::from)
-                        .map_err(FrameError::Directory)?;
-                }
-                for outside in additional.iter().rev() {
-                    outside
-                        .recheck_within(&checked)
-                        .map_err(PrivateError::from)
-                        .map_err(FrameError::Directory)?;
-                }
-                Ok(())
-            },
-        )
-        .map_err(|error| match error {
-            FrameError::Directory(error) => E::from(error),
-            FrameError::Local(error) => error,
-        })
-    }
-
     /// Checks a held file's protection between checks of this private chain.
     ///
     /// The caller separately proves its no-follow child name and original bytes.
@@ -296,3 +213,8 @@ mod ancestors;
 
 #[cfg(target_os = "linux")]
 mod source_absence;
+
+mod verification;
+
+#[cfg(target_os = "linux")]
+mod stored_association;

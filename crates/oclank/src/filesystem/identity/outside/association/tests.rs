@@ -320,3 +320,5 @@ fn stored_association_retains_original_bytes_object_lock_and_worktree_at_every_u
 mod durability;
 
 mod snapshot;
+
+mod frame;

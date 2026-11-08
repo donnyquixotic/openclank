@@ -97,6 +97,18 @@ impl BindingLock {
         &self.worktrees
     }
 
+    /// Checks the original lock and association dependencies in one complete cut.
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_association(
+        &self,
+        worktree: &DirectoryIdentity,
+        snapshot: &mut super::binding_file::protected::ProtectedBindingSnapshot,
+        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
+    ) -> Result<(), super::association::AssociationError> {
+        self.worktrees
+            .verify_stored_association(&self.data, &self.file, worktree, snapshot, control)
+    }
+
     /// Requires the same named and held roots that established this lock's outside proof.
     pub(crate) fn require_roots(
         &self,
