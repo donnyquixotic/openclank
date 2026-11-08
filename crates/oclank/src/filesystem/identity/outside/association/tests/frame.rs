@@ -292,6 +292,43 @@ fn stored_association_frame_reads_complete_original_bytes_through_eof_and_keeps_
     assert_eq!(selected.binding, fixture.binding);
 }
 
+#[test]
+fn stored_association_frame_requires_its_original_lock_and_preempts_before_owner_validation() {
+    let Some(fixture) = fixture().unwrap() else {
+        return;
+    };
+    let Some(other) = self::fixture().unwrap() else {
+        return;
+    };
+    let mut selected = StoredAssociation::open(&fixture.lock, &fixture.worktree)
+        .unwrap()
+        .unwrap();
+    let mut inputs = selected.verification();
+    let count = OpenCountScope::start().unwrap();
+    assert!(matches!(
+        other
+            .lock
+            .verify_association(&mut inputs, VerificationControl::unbounded()),
+        Err(AssociationError::Lock(BindingLockError::WrongRoots))
+    ));
+    assert_eq!(count.finish_counts().unwrap().directory_upper_bound(), 0);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let count = OpenCountScope::start().unwrap();
+    let error = other
+        .lock
+        .verify_association(
+            &mut inputs,
+            VerificationControl::bounded(deadline(), &cancel),
+        )
+        .unwrap_err();
+    assert_eq!(
+        verification_failure(&error),
+        Some(VerificationError::Cancelled)
+    );
+    assert_eq!(count.finish_counts().unwrap().directory_upper_bound(), 0);
+}
+
 const fn private_failure(error: &PrivateError) -> Option<VerificationError> {
     match error {
         PrivateError::Outside(super::super::super::OutsideError::Identity(
