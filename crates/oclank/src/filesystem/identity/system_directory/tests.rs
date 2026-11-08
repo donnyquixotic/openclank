@@ -394,7 +394,9 @@ fn system_directory_frame_cost_is_linear_in_original_physical_parent_dependencie
     assert!(nodes > 1);
     let cancel = CancellationToken::new();
     let selected = SystemDirectoryMetadata::observe(directory, deadline(), &cancel).unwrap();
-    assert!(setup.finish().unwrap() >= 2 * nodes + 2);
+    assert!(
+        setup.finish().unwrap() >= (2 + selected.directory.local_directory_opens()) * nodes + 2
+    );
     let scope = OpenCountScope::start().unwrap();
     selected.recheck(deadline(), &cancel).unwrap();
     assert_eq!(
