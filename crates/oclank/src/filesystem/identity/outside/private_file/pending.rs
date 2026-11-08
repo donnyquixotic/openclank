@@ -83,3 +83,6 @@ pub(crate) mod replacement;
 mod tests;
 #[cfg(all(test, not(target_os = "linux")))]
 mod unsupported;
+
+#[cfg(target_os = "linux")]
+mod creation;

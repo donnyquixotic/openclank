@@ -6,9 +6,10 @@ use crate::filesystem::identity::native::{
 };
 use crate::filesystem::identity::outside::binding_lock::BindingLock;
 use crate::filesystem::identity::outside::private::{CheckedPrivateDirectory, PrivateError};
-use crate::filesystem::identity::outside::private_file::PrivateFileError;
+use crate::filesystem::identity::outside::private_file::{PrivateFile, PrivateFileError};
 use crate::filesystem::identity::outside::scope::ScopeError;
 use crate::filesystem::identity::outside::scope::rules_lock::{RulesLockError, RulesVerification};
+use crate::filesystem::identity::outside::source_snapshot::frame::check_present;
 use crate::filesystem::identity::project_source::{ProjectSourceError, ProjectVerification};
 
 /// Original inputs only; the complete owner creates and closes its own fresh checked frame.
@@ -16,6 +17,25 @@ pub(in crate::filesystem::identity::outside) struct SourceVerification<'observat
     pub(in crate::filesystem::identity::outside) rules: RulesVerification<'observations>,
     pub(super) trusted: [(SourceKind, &'observations SourceSnapshot); 3],
     project: ProjectVerification<'observations>,
+    pending: Option<PendingVerification<'observations>>,
+}
+
+/// The original pending object before write, or its complete bytes after exact readback.
+#[derive(Clone, Copy)]
+pub(in crate::filesystem::identity::outside) enum PendingVerification<'pending> {
+    Unmaterialized(&'pending PrivateFile),
+    Materialized {
+        file: &'pending PrivateFile,
+        bytes: &'pending [u8],
+    },
+}
+
+impl<'pending> PendingVerification<'pending> {
+    const fn file(self) -> &'pending PrivateFile {
+        match self {
+            Self::Unmaterialized(file) | Self::Materialized { file, .. } => file,
+        }
+    }
 }
 
 impl Observations {
@@ -37,6 +57,15 @@ impl Observations {
         &'observations mut self,
         lock: &'observations mut RulesLock<'_, '_>,
     ) -> Result<SourceVerification<'observations>, SourcesError> {
+        self.verification_pending(lock, None)
+    }
+
+    /// Borrows a pending phase alongside all original source and lock inputs.
+    pub(super) fn verification_pending<'observations>(
+        &'observations mut self,
+        lock: &'observations mut RulesLock<'_, '_>,
+        pending: Option<PendingVerification<'observations>>,
+    ) -> Result<SourceVerification<'observations>, SourcesError> {
         Ok(SourceVerification {
             rules: lock.verification()?,
             trusted: [
@@ -45,6 +74,7 @@ impl Observations {
                 (SourceKind::Baseline, &self.baseline),
             ],
             project: self.project.verification(),
+            pending,
         })
     }
 }
@@ -68,6 +98,11 @@ impl<'observations> SourceVerification<'observations> {
                     source: PrivateFileError::Changed.into(),
                 });
             }
+        }
+        if let Some(pending) = self.pending
+            && !std::ptr::eq(self.rules.directory(), pending.file().parent().as_ref())
+        {
+            return Err(SourcesError::Pending(PrivateFileError::Changed.into()));
         }
         Ok(())
     }
@@ -98,6 +133,23 @@ impl<'observations> SourceVerification<'observations> {
         }
         if !self.project.recheck_within(native)? {
             return Ok(Some(ProjectSourceError::Changed.into()));
+        }
+        if let Some(pending) = self.pending {
+            let equal = match pending {
+                PendingVerification::Unmaterialized(file) => file
+                    .recheck_within(private)
+                    .map(|()| true)
+                    .map_err(super::SourceSnapshotError::from),
+                PendingVerification::Materialized { file, bytes } => {
+                    check_present(file, bytes, private)
+                }
+            }
+            .map_err(SourcesError::Pending)?;
+            if !equal {
+                return Ok(Some(SourcesError::Pending(
+                    super::SourceSnapshotError::Changed,
+                )));
+            }
         }
         Ok(None)
     }
