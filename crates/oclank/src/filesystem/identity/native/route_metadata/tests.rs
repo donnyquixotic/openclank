@@ -42,36 +42,38 @@ fn metadata_routes_preserve_original_aliases_children_and_physical_parents() {
 }
 
 #[test]
-fn metadata_routes_latch_observed_final_name_change_despite_immediate_restoration() {
-    let scratch = Scratch::created("metadata-route-restored-name");
-    fs::create_dir(scratch.join("root")).unwrap();
-    let original = scratch.join("root");
-    let moved = scratch.join("moved");
-    let directory = NativeDirectory::open(&original).unwrap();
-    let queries = Cell::new(0);
-    let cancel = CancellationToken::new();
-    let hook = || {
-        queries.set(queries.get() + 1);
-        if queries.get() == 5 {
-            fs::rename(&original, &moved).unwrap();
-            symlink(&moved, &original).unwrap();
-        }
-        if queries.get() == 6 {
-            fs::remove_file(&original).unwrap();
-            fs::rename(&moved, &original).unwrap();
-        }
-    };
-    let controls = VerificationControl::with_query_hook(
-        Instant::now() + Duration::from_secs(10),
-        &cancel,
-        &hook,
-    );
-    assert!(matches!(
-        check(&directory, controls),
-        Err(IdentityError::Changed)
-    ));
-    assert_eq!(queries.get(), 6);
-    directory.recheck().unwrap();
+fn metadata_routes_latch_opening_and_final_name_changes_despite_immediate_restoration() {
+    for observed_query in [2, 6] {
+        let scratch = Scratch::created("metadata-route-restored-name");
+        fs::create_dir(scratch.join("root")).unwrap();
+        let original = scratch.join("root");
+        let moved = scratch.join("moved");
+        let directory = NativeDirectory::open(&original).unwrap();
+        let queries = Cell::new(0);
+        let cancel = CancellationToken::new();
+        let hook = || {
+            queries.set(queries.get() + 1);
+            if queries.get() == observed_query - 1 {
+                fs::rename(&original, &moved).unwrap();
+                symlink(&moved, &original).unwrap();
+            }
+            if queries.get() == observed_query {
+                fs::remove_file(&original).unwrap();
+                fs::rename(&moved, &original).unwrap();
+            }
+        };
+        let controls = VerificationControl::with_query_hook(
+            Instant::now() + Duration::from_secs(10),
+            &cancel,
+            &hook,
+        );
+        assert!(matches!(
+            check(&directory, controls),
+            Err(IdentityError::Changed)
+        ));
+        assert_eq!(queries.get(), if observed_query == 2 { 4 } else { 6 });
+        directory.recheck().unwrap();
+    }
 }
 
 #[test]
@@ -170,6 +172,21 @@ fn metadata_capture_backend_gate_precedes_probes_and_capability_absence_keeps_co
     let cancel = CancellationToken::new();
     let controls = VerificationControl::bounded(Instant::now() + Duration::from_secs(10), &cancel);
     let probe_called = Cell::new(false);
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    assert!(matches!(
+        capture_with(
+            VerificationControl::bounded(Instant::now() + Duration::from_secs(10), &stopped),
+            true,
+            || {
+                probe_called.set(true);
+                Ok(0xef53)
+            },
+            || Err(rustix::io::Errno::IO),
+        ),
+        Err(IdentityError::Verification(_))
+    ));
+    assert!(!probe_called.get());
     let method = capture_with(
         controls,
         false,
@@ -303,4 +320,38 @@ fn metadata_routes_query_canonical_route_independently_and_latch_restored_substi
     ));
     assert_eq!(count.get(), 4);
     directory.recheck().unwrap();
+}
+
+#[test]
+fn metadata_routes_distinguish_complete_object_changes_from_inconclusive_mount_routes() {
+    let scratch = Scratch::created("metadata-route-complete-identities");
+    let directory = selected(&scratch);
+    for fault_query in 1..=4 {
+        for field in ["kind", "device-major", "device-minor", "inode", "mount"] {
+            let queries = Cell::new(0);
+            let result = check_with(&directory, VerificationControl::unbounded(), |query| {
+                let mut stat = query.run(&directory)?;
+                queries.set(queries.get() + 1);
+                if queries.get() == fault_query {
+                    match field {
+                        "kind" => stat.stx_mode = u16::try_from(libc::S_IFREG).unwrap(),
+                        "device-major" => stat.stx_dev_major ^= 1,
+                        "device-minor" => stat.stx_dev_minor ^= 1,
+                        "inode" => stat.stx_ino ^= 1,
+                        "mount" => stat.stx_mnt_id ^= 1,
+                        _ => unreachable!(),
+                    }
+                }
+                Ok(stat)
+            });
+            if field == "mount" && fault_query != 4 {
+                assert!(matches!(result, Ok(false)), "query {fault_query}, {field}");
+            } else {
+                assert!(
+                    matches!(result, Err(IdentityError::Changed)),
+                    "query {fault_query}, {field}"
+                );
+            }
+        }
+    }
 }

@@ -98,7 +98,7 @@ impl RouteIdentity {
             && self.inode == other.inode
     }
 
-    fn route_matches(self, other: Self) -> Result<bool, IdentityError> {
+    const fn route_matches(self, other: Self) -> Result<bool, IdentityError> {
         if !self.same_object(other) {
             return Err(IdentityError::Changed);
         }
