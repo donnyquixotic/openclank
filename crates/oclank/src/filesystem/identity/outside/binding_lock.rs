@@ -152,6 +152,23 @@ impl BindingLock {
             .verify_rules_scope(&self.data, &self.file, rules, control)
     }
 
+    /// Checks all four original source observations under this same original held lock.
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_source_set(
+        &self,
+        sources: &mut super::scope::rules_lock::sources::frame::SourceVerification<'_>,
+        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
+    ) -> Result<(), super::scope::rules_lock::sources::SourcesError> {
+        control
+            .checkpoint()
+            .map_err(PrivateError::from)
+            .map_err(super::scope::ScopeError::from)
+            .map_err(super::scope::rules_lock::RulesLockError::from)?;
+        sources.require_owner(self)?;
+        self.worktrees
+            .verify_source_set(&self.data, &self.file, sources, control)
+    }
+
     /// Compares original held root pairs within the scope's complete native frame.
     #[cfg(target_os = "linux")]
     pub(super) fn require_roots_within(

@@ -15,7 +15,7 @@ fn present(scratch: &Scratch, bytes: &[u8]) -> Result<ProjectSource, ProjectSour
     ProjectSource::open(&worktree)
 }
 
-fn census(source: &ProjectSource) -> Result<usize, ProjectSourceError> {
+fn census(source: &mut ProjectSource) -> Result<usize, ProjectSourceError> {
     let queries = Cell::new(0);
     source.recheck_controlled(VerificationControl::with_query_hook(
         deadline(),
@@ -55,7 +55,7 @@ fn project_frame_counts_original_parent_union_and_complete_bounded_byte_queries(
             for _ in 0..2 {
                 let count = OpenCountScope::start().unwrap();
                 assert_eq!(
-                    census(&source).unwrap(),
+                    census(&mut source).unwrap(),
                     16 * n + 10 + length.div_ceil(8192)
                 );
                 let count = count.finish_counts().unwrap();
@@ -115,8 +115,8 @@ fn project_frame_controls_every_actual_query_for_present_and_both_absent_compone
             "missing-file" => fs::create_dir(scratch.join("worktree/.oclank")).unwrap(),
             _ => (),
         }
-        let source = ProjectSource::open(&worktree).unwrap();
-        let total = census(&source).unwrap();
+        let mut source = ProjectSource::open(&worktree).unwrap();
+        let total = census(&mut source).unwrap();
         assert_eq!(
             total,
             match kind {
@@ -167,7 +167,7 @@ fn project_frame_controls_every_actual_query_for_present_and_both_absent_compone
 fn project_frame_closes_original_named_file_and_parent_before_byte_mismatch_result() {
     for kind in ["name", "parent", "alias"] {
         let scratch = Scratch::created("project-frame-closing");
-        let source = present(&scratch, &vec![b'a'; 8193]).unwrap();
+        let mut source = present(&scratch, &vec![b'a'; 8193]).unwrap();
         let queries = Cell::new(0);
         let fired = Cell::new(false);
         let result = source.recheck_controlled(VerificationControl::with_query_hook(
@@ -185,7 +185,7 @@ fn project_frame_closes_original_named_file_and_parent_before_byte_mismatch_resu
         assert!(result.is_err(), "{kind}");
     }
     let scratch = Scratch::created("project-frame-mismatch-closing");
-    let source = present(&scratch, &vec![b'a'; 8193]).unwrap();
+    let mut source = present(&scratch, &vec![b'a'; 8193]).unwrap();
     fs::write(
         scratch.join("worktree/.oclank/config.toml"),
         vec![b'b'; 8193],
@@ -215,8 +215,8 @@ fn project_frame_missing_results_observe_immediate_controls_and_original_parent_
         if directory {
             fs::create_dir(scratch.join("worktree/.oclank")).unwrap();
         }
-        let source = ProjectSource::open(&worktree).unwrap();
-        let total = census(&source).unwrap();
+        let mut source = ProjectSource::open(&worktree).unwrap();
+        let total = census(&mut source).unwrap();
         let lookup = (total - 1) / 2 + 1;
         let queries = Cell::new(0);
         let result = source.recheck_controlled(VerificationControl::with_query_hook(
@@ -234,7 +234,7 @@ fn project_frame_missing_results_observe_immediate_controls_and_original_parent_
     }
     let scratch = Scratch::created("project-frame-appearance-controls");
     let worktree = root(&scratch).unwrap();
-    let source = ProjectSource::open(&worktree).unwrap();
+    let mut source = ProjectSource::open(&worktree).unwrap();
     payload(&scratch, b"new").unwrap();
     assert!(matches!(
         source.recheck_controlled(VerificationControl::unbounded()),
@@ -300,9 +300,9 @@ fn project_frame_keeps_original_deadlines_through_actual_lookup_and_final_byte_c
         if present_source {
             payload(&scratch, b"a").unwrap();
         }
-        let source = ProjectSource::open(&worktree).unwrap();
+        let mut source = ProjectSource::open(&worktree).unwrap();
         let stop = if present_source {
-            census(&source).unwrap()
+            census(&mut source).unwrap()
         } else {
             9
         };
@@ -332,7 +332,7 @@ fn project_frame_keeps_original_deadlines_through_actual_lookup_and_final_byte_c
 fn project_frame_named_reopen_is_readonly_nofollow_nonblocking_and_close_on_exec() {
     use std::os::fd::AsRawFd as _;
     let scratch = Scratch::created("project-frame-open-flags");
-    let source = present(&scratch, b"a").unwrap();
+    let mut source = present(&scratch, b"a").unwrap();
     let Observation::Present { file, .. } = &source.0 else {
         panic!("present")
     };

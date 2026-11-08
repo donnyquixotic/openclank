@@ -227,3 +227,6 @@ mod scope;
 
 #[cfg(target_os = "linux")]
 mod rules_scope;
+
+#[cfg(target_os = "linux")]
+mod source_set;
