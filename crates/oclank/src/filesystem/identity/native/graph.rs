@@ -7,9 +7,34 @@ use std::rc::Rc;
 use super::{IdentityError, NativeDirectory, VerificationControl};
 use crate::filesystem::identity::VerificationError;
 
+/// A failed cut retains only its cause and original request provenance, never checked state.
+#[derive(Debug)]
+pub(in crate::filesystem::identity) enum GraphFailure<E> {
+    /// The native selection query failed while serving the first original root that required it.
+    Directory {
+        /// From zero in the original root iterator, including repeated roots.
+        root: usize,
+        error: IdentityError,
+    },
+    /// Controls or storage failed outside an individual native selection query.
+    Owner(IdentityError),
+    /// The owner's local verifier failed before closing could start.
+    Local(E),
+}
+
+impl<E: From<IdentityError>> GraphFailure<E> {
+    fn into_owner(self) -> E {
+        match self {
+            Self::Directory { error, .. } | Self::Owner(error) => E::from(error),
+            Self::Local(error) => error,
+        }
+    }
+}
+
 // Borrowing the immutable owning observations keeps every original Arc allocation alive.
 struct DirectoryGraph<'observations> {
     nodes: Vec<&'observations NativeDirectory>,
+    requests: Vec<usize>,
     members: HashMap<*const NativeDirectory, usize>,
     order: Vec<usize>,
 }
@@ -27,10 +52,11 @@ impl<'observations> DirectoryGraph<'observations> {
     ) -> Result<Self, VerificationError> {
         let mut graph = Self {
             nodes: Vec::new(),
+            requests: Vec::new(),
             members: HashMap::new(),
             order: Vec::new(),
         };
-        for root in roots {
+        for (request, root) in roots.into_iter().enumerate() {
             let first = graph.nodes.len();
             let mut next = Some(root);
             while let Some(directory) = next {
@@ -44,6 +70,7 @@ impl<'observations> DirectoryGraph<'observations> {
                 graph.reserve()?;
                 graph.members.insert(key, graph.nodes.len());
                 graph.nodes.push(directory);
+                graph.requests.push(request);
                 next = anchor(directory);
             }
             graph
@@ -59,6 +86,9 @@ impl<'observations> DirectoryGraph<'observations> {
         self.nodes
             .try_reserve(1)
             .map_err(|_| VerificationError::Storage)?;
+        self.requests
+            .try_reserve(1)
+            .map_err(|_| VerificationError::Storage)?;
         self.members
             .try_reserve(1)
             .map_err(|_| VerificationError::Storage)
@@ -72,6 +102,7 @@ struct CheckFrame<'observations> {
 }
 
 impl<'observations> CheckFrame<'observations> {
+    #[cfg(all(test, target_os = "linux"))]
     fn run<T, E: From<IdentityError>>(
         self,
         verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
@@ -79,21 +110,48 @@ impl<'observations> CheckFrame<'observations> {
         self.run_with(verify, NativeDirectory::check_local)
     }
 
+    #[cfg(all(test, target_os = "linux"))]
     fn run_with<T, E: From<IdentityError>>(
         self,
         verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
-        mut check: impl FnMut(&NativeDirectory, VerificationControl<'_>) -> Result<(), IdentityError>,
+        check: impl FnMut(&NativeDirectory, VerificationControl<'_>) -> Result<(), IdentityError>,
     ) -> Result<T, E> {
-        self.control.checkpoint()?;
+        self.run_attributed_with(verify, check)
+            .map_err(GraphFailure::into_owner)
+    }
+
+    fn run_attributed<T, E>(
+        self,
+        verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
+    ) -> Result<T, GraphFailure<E>> {
+        self.run_attributed_with(verify, NativeDirectory::check_local)
+    }
+
+    fn run_attributed_with<T, E>(
+        self,
+        verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
+        mut check: impl FnMut(&NativeDirectory, VerificationControl<'_>) -> Result<(), IdentityError>,
+    ) -> Result<T, GraphFailure<E>> {
+        self.control.checkpoint().map_err(GraphFailure::Owner)?;
         for &index in &self.graph.order {
-            check(self.graph.nodes[index], self.control)?;
+            check(self.graph.nodes[index], self.control).map_err(|error| {
+                GraphFailure::Directory {
+                    root: self.graph.requests[index],
+                    error,
+                }
+            })?;
         }
-        let result = verify(CheckedDirectories { frame: &self })?;
-        self.control.checkpoint()?;
+        let result = verify(CheckedDirectories { frame: &self }).map_err(GraphFailure::Local)?;
+        self.control.checkpoint().map_err(GraphFailure::Owner)?;
         for &index in self.graph.order.iter().rev() {
-            check(self.graph.nodes[index], self.control)?;
+            check(self.graph.nodes[index], self.control).map_err(|error| {
+                GraphFailure::Directory {
+                    root: self.graph.requests[index],
+                    error,
+                }
+            })?;
         }
-        self.control.checkpoint()?;
+        self.control.checkpoint().map_err(GraphFailure::Owner)?;
         Ok(result)
     }
 }
@@ -176,13 +234,24 @@ pub(in crate::filesystem::identity) fn verify_roots_controlled<
     control: VerificationControl<'observations>,
     verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
 ) -> Result<T, E> {
-    control.checkpoint()?;
+    verify_roots_attributed_controlled(roots, control, verify).map_err(GraphFailure::into_owner)
+}
+
+/// Checks a complete original graph while retaining the first requesting root for native failures.
+///
+/// Root positions describe failed requests only and carry no membership or completed-check proof.
+pub(in crate::filesystem::identity) fn verify_roots_attributed_controlled<'observations, T, E>(
+    roots: impl IntoIterator<Item = &'observations NativeDirectory>,
+    control: VerificationControl<'observations>,
+    verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
+) -> Result<T, GraphFailure<E>> {
+    control.checkpoint().map_err(GraphFailure::Owner)?;
     CheckFrame {
-        graph: DirectoryGraph::collect(roots).map_err(IdentityError::from)?,
+        graph: DirectoryGraph::collect(roots).map_err(|error| GraphFailure::Owner(error.into()))?,
         control,
         owner: PhantomData,
     }
-    .run(verify)
+    .run_attributed(verify)
 }
 
 /// Rechecks the complete original-selection identity graph without retaining a successful frame.
