@@ -73,6 +73,7 @@ impl<'lock> AssociationAbsence<'lock> {
         &self.worktree
     }
 
+    /// Rechecks every original absence dependency using the operation's actual controls.
     #[cfg(target_os = "linux")]
     pub(in crate::filesystem::identity::outside) fn recheck_controlled(
         &self,

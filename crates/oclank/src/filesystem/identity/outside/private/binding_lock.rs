@@ -21,6 +21,7 @@ impl PrivateDirectory {
         })
     }
 
+    /// Finds the original named lock's pointer ancestor without completing any native check.
     pub(super) fn binding_lock_parent(
         &self,
         file: &PrivateFile,
