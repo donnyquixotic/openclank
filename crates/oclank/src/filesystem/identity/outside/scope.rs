@@ -115,18 +115,27 @@ impl<'lock> BindingScope<'lock> {
 
     /// Rechecks original discovery, immutable associations and every observed absence.
     pub(crate) fn recheck(&mut self) -> Result<(), ScopeError> {
-        self.lock
-            .require_roots(self.discovery.repository(), self.discovery.worktree())?;
-        self.discovery.recheck()?;
-        for observation in &mut self.observations {
-            match observation {
-                Observation::Present(association) => association.recheck()?,
-                Observation::Absent(absence) => absence.recheck()?,
-            }
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(
+                crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+            )
         }
-        self.discovery.recheck()?;
-        self.lock.recheck()?;
-        Ok(())
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.lock
+                .require_roots(self.discovery.repository(), self.discovery.worktree())?;
+            self.discovery.recheck()?;
+            for observation in &mut self.observations {
+                match observation {
+                    Observation::Present(association) => association.recheck()?,
+                    Observation::Absent(absence) => absence.recheck()?,
+                }
+            }
+            self.discovery.recheck()?;
+            self.lock.recheck()?;
+            Ok(())
+        }
     }
 
     /// Repeats complete durability for every participating association and the original lock.
@@ -229,3 +238,8 @@ pub(crate) mod assertion;
 pub(crate) mod creation;
 
 pub(crate) mod rules_lock;
+
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity::outside) mod frame;
+#[cfg(target_os = "linux")]
+pub(super) use frame::ScopeVerification;

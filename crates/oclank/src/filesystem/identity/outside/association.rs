@@ -151,7 +151,8 @@ impl<'lock> StoredAssociation<'lock> {
     }
 
     #[cfg(target_os = "linux")]
-    fn verification(&mut self) -> AssociationVerification<'_> {
+    /// Borrows original lock/worktree inputs separately from the exclusive snapshot reader.
+    pub(super) fn verification(&mut self) -> AssociationVerification<'_> {
         AssociationVerification {
             lock: self.lock,
             worktree: &self.worktree,

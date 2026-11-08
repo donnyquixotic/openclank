@@ -221,3 +221,6 @@ mod stored_association;
 
 #[cfg(target_os = "linux")]
 mod association_absence;
+
+#[cfg(target_os = "linux")]
+mod scope;
