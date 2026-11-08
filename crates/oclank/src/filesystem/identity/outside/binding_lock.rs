@@ -92,6 +92,12 @@ impl BindingLock {
         &self.data
     }
 
+    /// Borrows the original named lock for a complete owner's independently guarded sync.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity::outside) const fn original_file(&self) -> &PrivateFile {
+        &self.file
+    }
+
     /// Borrows the original checked association namespace while this lock remains held.
     pub(crate) const fn worktrees(&self) -> &Arc<PrivateDirectory> {
         &self.worktrees
@@ -167,6 +173,25 @@ impl BindingLock {
         sources.require_owner(self)?;
         self.worktrees
             .verify_source_set(&self.data, &self.file, sources, control)
+    }
+
+    /// Checks the complete source owner and the exact original ancestor request in one cut.
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_source_plan(
+        &self,
+        sources: &mut super::scope::rules_lock::sources::frame::SourceVerification<'_>,
+        plan: &super::scope::rules_lock::sources::durability::rules::SourceAncestorPlan<'_>,
+        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
+    ) -> Result<(), super::scope::rules_lock::sources::SourcesError> {
+        control
+            .checkpoint()
+            .map_err(PrivateError::from)
+            .map_err(super::scope::ScopeError::from)
+            .map_err(super::scope::rules_lock::RulesLockError::from)?;
+        sources.require_owner(self)?;
+        plan.require_owner(sources)?;
+        self.worktrees
+            .verify_source_plan(&self.data, &self.file, sources, Some(plan), control)
     }
 
     /// Compares original held root pairs within the scope's complete native frame.

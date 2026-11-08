@@ -51,6 +51,13 @@ impl<'observations> RulesVerification<'observations> {
         self.scope.binding_lock()
     }
 
+    /// Borrows exclusive original scope inputs for the same complete source owner's sync sequence.
+    pub(in crate::filesystem::identity::outside) const fn scope(
+        &mut self,
+    ) -> &mut ScopeVerification<'observations> {
+        &mut self.scope
+    }
+
     /// Requires exact original scope lock and named-file namespace before native work.
     pub(in crate::filesystem::identity::outside) fn require_owner(
         &mut self,

@@ -29,7 +29,15 @@ impl Observations {
             .map_err(PrivateError::from)
             .map_err(ScopeError::from)
             .map_err(RulesLockError::from)?;
-        let mut inputs = SourceVerification {
+        self.verification(lock)?.recheck(control)
+    }
+
+    /// Borrows all original source and lock inputs without retaining any successful check.
+    pub(super) fn verification<'observations>(
+        &'observations mut self,
+        lock: &'observations mut RulesLock<'_, '_>,
+    ) -> Result<SourceVerification<'observations>, SourcesError> {
+        Ok(SourceVerification {
             rules: lock.verification()?,
             trusted: [
                 (SourceKind::Global, &self.global),
@@ -37,15 +45,16 @@ impl Observations {
                 (SourceKind::Baseline, &self.baseline),
             ],
             project: self.project.verification(),
-        };
-        inputs
-            .rules
-            .binding_lock()
-            .verify_source_set(&mut inputs, control)
+        })
     }
 }
 
 impl<'observations> SourceVerification<'observations> {
+    /// Repeats a fresh complete original-source cut with no proof surviving its return.
+    pub(super) fn recheck(&mut self, control: VerificationControl<'_>) -> Result<(), SourcesError> {
+        self.rules.binding_lock().verify_source_set(self, control)
+    }
+
     /// Requires all original trusted parents and the exact original binding/rules lock roles.
     pub(in crate::filesystem::identity::outside) fn require_owner(
         &mut self,

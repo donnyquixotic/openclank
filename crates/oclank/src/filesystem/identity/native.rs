@@ -314,7 +314,8 @@ fn sync_directory(directory: &Directory) -> Result<(), IdentityError> {
 }
 
 #[cfg(unix)]
-fn sync_directory_controlled(
+/// Synchronizes a readable handle to the same held directory under the actual operation controls.
+pub(in crate::filesystem::identity) fn sync_directory_controlled(
     directory: &Directory,
     control: VerificationControl<'_>,
 ) -> Result<(), IdentityError> {
