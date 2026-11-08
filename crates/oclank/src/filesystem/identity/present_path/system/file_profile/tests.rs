@@ -1,6 +1,8 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::kernel_target::KernelTargetError;
+use crate::filesystem::identity::native::fixture_local_opens;
+use crate::filesystem::identity::native::fixture_metadata_enabled;
 use crate::filesystem::identity::procfs::Procfs;
 use crate::filesystem::identity::symlink::SymlinkMetadataError;
 use crate::fixture::Scratch;
@@ -109,7 +111,10 @@ fn file_acquisition_keeps_both_local_cuts_in_one_fresh_complete_owner() {
                 ),
                 Ok(expected)
             );
-            assert_eq!(count.finish().unwrap(), 4 * nodes(&path) + 6);
+            assert_eq!(
+                count.finish().unwrap(),
+                2 * u64::try_from(fixture_local_opens()).unwrap() * nodes(&path) + 6
+            );
         }
     }
 }
@@ -258,8 +263,11 @@ fn file_acquisition_closes_transient_handles_before_held_names_and_endpoint_tail
     let hook = || {
         n.set(n.get() + 1);
         let query = n.get();
-        if query == last_native || query == last_kernel {
+        if query == last_kernel || (query == last_native && !fixture_metadata_enabled()) {
             assert!(descriptors() > original);
+        }
+        if query == last_native && fixture_metadata_enabled() {
+            assert_eq!(descriptors(), original);
         }
         if (last_native + 1..=last_native + held).contains(&query) || query > last_kernel {
             assert_eq!(descriptors(), original);

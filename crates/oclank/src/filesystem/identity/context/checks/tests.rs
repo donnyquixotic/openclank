@@ -2,6 +2,9 @@ use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::context::tests::{Fixture, deadline, observed};
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs;
@@ -17,11 +20,19 @@ pub(in crate::filesystem::identity::context) struct Inventory {
 
 impl Inventory {
     pub(in crate::filesystem::identity::context) fn queries(&self) -> usize {
-        16 * self.nodes + 16 * self.profiles + 10 * self.physical + 8 * self.segments + 4
+        2 * native_queries() * self.nodes
+            + 16 * self.profiles
+            + 10 * self.physical
+            + 8 * self.segments
+            + 4
     }
 
     fn first_facts(&self) -> usize {
-        8 * self.nodes + 8 * self.profiles + 5 * self.physical + 4 * self.segments + 2
+        native_queries() * self.nodes
+            + 8 * self.profiles
+            + 5 * self.physical
+            + 4 * self.segments
+            + 2
     }
 
     fn bound(&self) -> u64 {
@@ -282,7 +293,9 @@ fn root_owner_frame_keeps_original_native_error_before_later_cancellation() {
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        cancel.cancel();
+        if queries.get() == 9 - native_queries() {
+            cancel.cancel();
+        }
     };
     let deadline = deadline();
     let count = OpenCountScope::start().unwrap();
@@ -297,6 +310,9 @@ fn root_owner_frame_keeps_original_native_error_before_later_cancellation() {
     assert!(
         matches!(result, Err(ContextError::Identity(IdentityError::Io(error))) if error.kind() == std::io::ErrorKind::NotFound)
     );
-    assert_eq!(queries.get(), 1);
-    assert_eq!(count.finish().unwrap(), 1);
+    assert_eq!(queries.get(), 9 - native_queries());
+    assert_eq!(
+        count.finish().unwrap(),
+        u64::try_from(native_opens() / 2).unwrap()
+    );
 }

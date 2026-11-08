@@ -183,7 +183,10 @@ fn directory_recipes_recheck_original_names_objects_and_mounts_without_recapturi
     );
     assert!(Arc::ptr_eq(&original, &repeated));
     assert_eq!(n.get(), expected);
-    assert_eq!(count.finish().unwrap(), 15);
+    assert_eq!(
+        count.finish().unwrap(),
+        4 * original.local_directory_opens() + 7
+    );
 }
 
 #[test]
@@ -414,11 +417,13 @@ fn directory_recipes_compare_held_objects_even_when_named_sweeps_can_each_observ
     let n = Cell::new(0);
     let hook = || {
         n.set(n.get() + 1);
-        if n.get() == 8 || n.get() == 36 {
+        if n.get() == original.local_query_count()
+            || n.get() == 4 * original.local_query_count() + 6
+        {
             fs::rename(scratch.join("d"), scratch.join("second")).unwrap();
             fs::rename(scratch.join("first"), scratch.join("d")).unwrap();
         }
-        if n.get() == 16 {
+        if n.get() == 2 * original.local_query_count() {
             fs::rename(scratch.join("d"), scratch.join("first")).unwrap();
             fs::rename(scratch.join("second"), scratch.join("d")).unwrap();
         }
@@ -431,5 +436,5 @@ fn directory_recipes_compare_held_objects_even_when_named_sweeps_can_each_observ
         ),
         Err(PresentPathError::Entry(EntryError::Changed))
     ));
-    assert_eq!(n.get(), 28);
+    assert_eq!(n.get(), 3 * original.local_query_count() + 4);
 }

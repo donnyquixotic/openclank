@@ -1,5 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+    fixture_metadata_enabled,
+};
 use std::cell::Cell;
 use std::io;
 
@@ -36,13 +40,16 @@ fn mount_collection_controls_every_local_query_and_retains_original_parent_and_c
         Ok(())
     })
     .unwrap();
-    assert_eq!(queries.get(), 222);
-    assert_eq!(scope.finish().unwrap(), 41);
+    assert_eq!(queries.get(), 13 * native_queries() + 118);
+    assert_eq!(
+        scope.finish().unwrap(),
+        u64::try_from(13 * native_opens() + 15).unwrap()
+    );
     assert_eq!(callbacks.get(), 2);
     assert_eq!(selected.len(), 2);
     assert!(Arc::ptr_eq(&selected[0], &child));
     assert!(Arc::ptr_eq(&selected[1], &root));
-    for stop in 1..=222 {
+    for stop in 1..=13 * native_queries() + 118 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let hook = || {
@@ -85,7 +92,7 @@ fn mount_chain_and_complete_recheck_keep_original_controls_on_both_sides_of_kern
     let identities = nodes + 1;
     let profiles = nodes + 1;
     let relations = nodes - 1;
-    let chain_queries = 16 * identities + 16 * profiles + 10 * relations + 8;
+    let chain_queries = 2 * native_queries() * identities + 16 * profiles + 10 * relations + 8;
     assert!(nodes >= 3);
     for complete in [false, true] {
         let cancel = CancellationToken::new();
@@ -165,7 +172,7 @@ fn mount_collection_keeps_actual_expiry_and_original_native_error_before_cancell
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 26 {
+        if queries.get() == native_queries() + 18 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -179,18 +186,27 @@ fn mount_collection_keeps_actual_expiry_and_original_native_error_before_cancell
         ),
         Err(MountAncestorError::TimedOut)
     ));
-    assert_eq!(queries.get(), 26);
+    assert_eq!(queries.get(), native_queries() + 18);
     fs::create_dir(scratch.join("missing")).unwrap();
     let missing = NativeDirectory::open(&scratch.join("missing")).unwrap();
     fs::remove_dir(scratch.join("missing")).unwrap();
     let cancel = CancellationToken::new();
-    let hook = || cancel.cancel();
+    let queries = Cell::new(0);
+    let hook = || {
+        queries.set(queries.get() + 1);
+        if queries.get() == 9 - native_queries() {
+            cancel.cancel();
+        }
+    };
     let scope = OpenCountScope::start().unwrap();
     assert!(
         matches!(collect_ancestors_controlled(missing, &root, wanted, VerificationControl::with_query_hook(Instant::now() + Duration::from_secs(10), &cancel, &hook), || Ok(())), Err(MountAncestorError::Name(NameProfileError::Identity(IdentityError::Io(error)))) if error.kind() == io::ErrorKind::NotFound)
     );
     assert!(cancel.is_cancelled());
-    assert_eq!(scope.finish().unwrap(), 1);
+    assert_eq!(
+        scope.finish().unwrap(),
+        u64::try_from(native_opens() / 2).unwrap()
+    );
 }
 
 #[test]
@@ -229,6 +245,9 @@ fn mount_collection_keeps_callback_guard_cuts_and_refuses_changed_original_paren
         )))
     ));
     assert_eq!(callbacks.get(), 2);
-    assert_eq!(queries.get(), 106);
+    assert_eq!(
+        queries.get(),
+        7 * native_queries() + 46 + if fixture_metadata_enabled() { 3 } else { 4 }
+    );
     assert!(matches!(parent.recheck(), Err(IdentityError::Changed)));
 }

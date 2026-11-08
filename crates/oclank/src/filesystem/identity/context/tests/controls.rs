@@ -1,5 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+    fixture_metadata_enabled,
+};
 use std::cell::Cell;
 use std::io;
 
@@ -25,9 +29,27 @@ fn root_data_ancestry_controls_cover_native_selection_comparison_and_both_final_
     let child = parent.open_child(OsStr::new("child")).unwrap();
     let namespace = NativeDirectory::open(Path::new("/")).unwrap();
     for (worktree, data, excluded, total, opens) in [
-        (&child, &child, true, 66, 16),
-        (&child, &parent, true, 104, 25),
-        (&namespace, &child, false, 98, 24),
+        (
+            &child,
+            &child,
+            true,
+            8 * native_queries() + 2,
+            u64::try_from(8 * native_opens()).unwrap(),
+        ),
+        (
+            &child,
+            &parent,
+            true,
+            11 * native_queries() + 16,
+            u64::try_from(11 * native_opens() + 3).unwrap(),
+        ),
+        (
+            &namespace,
+            &child,
+            false,
+            12 * native_queries() + 2,
+            u64::try_from(12 * native_opens()).unwrap(),
+        ),
     ] {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
@@ -124,25 +146,25 @@ fn root_default_observation_retains_controlled_origin_and_data_first_cuts() {
     for stop in [
         None,
         Some(1),
-        Some(32),
-        Some(33),
-        Some(64),
-        Some(65),
-        Some(66),
-        Some(67),
-        Some(88),
-        Some(89),
-        Some(90),
-        Some(91),
-        Some(114),
-        Some(115),
-        Some(118),
-        Some(119),
-        Some(122),
-        Some(123),
-        Some(146),
-        Some(147),
-        Some(178),
+        Some(4 * native_queries()),
+        Some(4 * native_queries() + 1),
+        Some(8 * native_queries()),
+        Some(8 * native_queries() + 1),
+        Some(8 * native_queries() + 2),
+        Some(8 * native_queries() + 3),
+        Some(10 * native_queries() + 8 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(10 * native_queries() + 9 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(10 * native_queries() + 10 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(10 * native_queries() + 11 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(13 * native_queries() + 10 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(13 * native_queries() + 11 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(13 * native_queries() + 14 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(13 * native_queries() + 15 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(13 * native_queries() + 18 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(13 * native_queries() + 19 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(16 * native_queries() + 18 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(16 * native_queries() + 19 + 2 * usize::from(fixture_metadata_enabled())),
+        Some(20 * native_queries() + 18 + 2 * usize::from(fixture_metadata_enabled())),
     ] {
         let Some(origins) = fixture.origins(Path::new(".")).unwrap() else {
             return;
@@ -165,7 +187,10 @@ fn root_default_observation_retains_controlled_origin_and_data_first_cuts() {
         match stop {
             None => {
                 assert!(matches!(result, Ok(RootContext::Excluded)));
-                assert_eq!(queries.get(), 178);
+                assert_eq!(
+                    queries.get(),
+                    20 * native_queries() + 18 + 2 * usize::from(fixture_metadata_enabled())
+                );
             }
             Some(stop) => {
                 assert!(matches!(result, Err(ContextError::Cancelled)));
@@ -230,7 +255,7 @@ fn root_local_controls_keep_original_deadline_at_actual_final_queries() {
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 34 {
+        if queries.get() == 4 * native_queries() + 2 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -242,7 +267,7 @@ fn root_local_controls_keep_original_deadline_at_actual_final_queries() {
         ),
         Err(ContextError::TimedOut)
     ));
-    assert_eq!(queries.get(), 34);
+    assert_eq!(queries.get(), 4 * native_queries() + 2);
     let Some((_fixture, observation)) = observation().unwrap() else {
         return;
     };
@@ -281,7 +306,13 @@ fn root_local_controls_preserve_native_failure_before_cancellation_and_preempt_i
     let native = NativeDirectory::open(&scratch.join("data")).unwrap();
     fs::remove_dir(scratch.join("data")).unwrap();
     let cancel = CancellationToken::new();
-    let hook = || cancel.cancel();
+    let queries = Cell::new(0);
+    let hook = || {
+        queries.set(queries.get() + 1);
+        if queries.get() == 9 - native_queries() {
+            cancel.cancel();
+        }
+    };
     assert!(
         matches!(data_ancestor(&native, &native, VerificationControl::with_query_hook(deadline(), &cancel, &hook)), Err(ContextError::Identity(crate::filesystem::identity::IdentityError::Io(error))) if error.kind() == io::ErrorKind::NotFound)
     );

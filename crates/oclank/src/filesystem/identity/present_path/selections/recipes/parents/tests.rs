@@ -261,7 +261,15 @@ fn parent_recipes_preserve_native_error_before_simultaneous_cancellation() {
         let count = Cell::new(0);
         let hook = || {
             count.set(count.get() + 1);
-            cancel.cancel();
+            if count.get()
+                == if child.local_directory_opens() == 0 {
+                    3
+                } else {
+                    1
+                }
+            {
+                cancel.cancel();
+            }
         };
         assert!(matches!(
             recipes.parent(
@@ -272,7 +280,14 @@ fn parent_recipes_preserve_native_error_before_simultaneous_cancellation() {
                 io::ErrorKind::NotFound
             )))
         ));
-        assert_eq!(count.get(), 1);
+        assert_eq!(
+            count.get(),
+            if child.local_directory_opens() == 0 {
+                3
+            } else {
+                1
+            }
+        );
         fs::create_dir(scratch.join("child")).unwrap();
     }
 }

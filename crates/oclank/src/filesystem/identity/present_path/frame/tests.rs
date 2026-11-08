@@ -3,6 +3,7 @@ use super::super::PresentPath;
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::fixture_local_opens;
 use crate::filesystem::identity::procfs::{Procfs, descriptor_name::DescriptorNameError};
 use crate::fixture::Scratch;
 use oclank_core::permissions::LiteralCommandSelector;
@@ -98,7 +99,10 @@ fn collector_complete_frame_counts_all_original_directory_and_kernel_sweeps_at_d
             let count = OpenCountScope::start().unwrap();
             owner.graph.recheck(deadline(), &cancel).unwrap();
             let opens = count.finish().unwrap();
-            assert_eq!(opens, 4 * nodes + 6);
+            assert_eq!(
+                opens,
+                2 * u64::try_from(fixture_local_opens()).unwrap() * nodes + 6
+            );
             assert!(opens <= 8 * (nodes + edges + subjects) + 32);
         }
     }
@@ -127,7 +131,10 @@ fn collector_complete_frame_counts_every_alias_without_repeating_directory_guard
         for _ in 0..2 {
             let count = OpenCountScope::start().unwrap();
             owner.graph.recheck(deadline(), &cancel).unwrap();
-            assert_eq!(count.finish().unwrap(), 18);
+            assert_eq!(
+                count.finish().unwrap(),
+                6 * u64::try_from(fixture_local_opens()).unwrap() + 6
+            );
             assert!(18 <= 8 * (nodes + edges + subjects) + 32);
         }
     }

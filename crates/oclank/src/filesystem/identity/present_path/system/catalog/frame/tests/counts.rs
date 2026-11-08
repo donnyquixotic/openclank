@@ -1,5 +1,6 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::fixture_local_opens;
 use crate::filesystem::identity::present_path::system::SystemPathMetadata;
 use std::collections::HashSet;
 
@@ -154,8 +155,9 @@ fn catalog_owner_counts_all_original_nodes_edges_and_distinct_facets_on_every_fr
             .len(),
         profiles.len()
     );
-    let expected =
-        4 * u64::try_from(nodes.len()).unwrap() + 2 * u64::try_from(profiles.len()).unwrap() + 6;
+    let expected = 2 * u64::try_from(fixture_local_opens() * nodes.len()).unwrap()
+        + 2 * u64::try_from(profiles.len()).unwrap()
+        + 6;
     let mut entry_lookups = 0;
     for slot in &catalog.slots {
         let links = u64::try_from(slot.observation.original.graph().links.len()).unwrap();
