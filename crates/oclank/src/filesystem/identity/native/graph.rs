@@ -13,6 +13,13 @@ pub(in crate::filesystem::identity) enum GraphFailure<E> {
     /// The native selection query failed while serving the first original root that required it.
     Directory {
         /// From zero in the original root iterator, including repeated roots.
+        #[cfg_attr(
+            all(test, target_os = "macos"),
+            expect(
+                dead_code,
+                reason = "macOS tests exercise unsupported profiles rather than attributed native selection graphs"
+            )
+        )]
         root: usize,
         error: IdentityError,
     },
