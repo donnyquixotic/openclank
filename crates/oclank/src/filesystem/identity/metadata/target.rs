@@ -5,7 +5,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::super::IdentityError;
-use super::{LocatorFile, LocatorKind, MetadataError, same_file};
+#[cfg(not(target_os = "linux"))]
+use super::same_file;
+use super::{LocatorFile, LocatorKind, MetadataError};
 
 /// Why a backlink target cannot identify the retained worktree locator.
 #[derive(Debug, thiserror::Error)]
@@ -46,6 +48,19 @@ impl BacklinkTarget {
 
     /// Rechecks the original alias and retained object against the real locator slot.
     pub(crate) fn recheck(&self, locator: &LocatorFile) -> Result<(), BacklinkError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(
+                locator,
+                super::super::native::control::VerificationControl::unbounded(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.recheck_cold(locator)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn recheck_cold(&self, locator: &LocatorFile) -> Result<(), BacklinkError> {
         target_proof_supported()?;
         if !matches!(locator.kind, LocatorKind::Worktree) {
             return Err(BacklinkError::InvalidTarget);
@@ -58,7 +73,28 @@ impl BacklinkTarget {
         Ok(())
     }
 
+    #[cfg(any(test, not(target_os = "linux")))]
     fn check_named(
+        &self,
+        locator: &LocatorFile,
+        selected: &File,
+        canonical: &Path,
+    ) -> Result<(), BacklinkError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.check_named_controlled(
+                locator,
+                selected,
+                canonical,
+                super::super::native::control::VerificationControl::unbounded(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.check_named_cold(locator, selected, canonical)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn check_named_cold(
         &self,
         locator: &LocatorFile,
         selected: &File,
@@ -133,3 +169,6 @@ mod tests;
 
 #[cfg(all(test, target_os = "macos"))]
 mod unsupported;
+
+#[cfg(target_os = "linux")]
+mod frame;
