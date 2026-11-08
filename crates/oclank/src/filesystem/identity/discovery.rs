@@ -163,6 +163,16 @@ impl RepositoryDiscovery {
 
     /// Rechecks every marker and absence before the selected roots can be used.
     pub(crate) fn recheck(&mut self) -> Result<(), DiscoveryError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(super::native::control::VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.recheck_cold()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn recheck_cold(&mut self) -> Result<(), DiscoveryError> {
         for marker in &mut self.markers {
             marker.recheck()?;
         }
@@ -204,3 +214,6 @@ fn marker_roots(marker: &GitMarker) -> Option<RootView<'_>> {
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod frame;

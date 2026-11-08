@@ -11,7 +11,7 @@ use crate::filesystem::identity::native::{NativeDirectory, control::Verification
 /// Disjoint original observations for one synchronous linked-layout verification.
 ///
 /// This borrow carries no completed check; only the current graph supplies directory verification.
-pub(super) struct LinkedVerification<'observations> {
+pub(in crate::filesystem::identity) struct LinkedVerification<'observations> {
     worktree: &'observations DirectoryIdentity,
     private: &'observations DirectoryIdentity,
     private_slot: &'observations DirectoryIdentity,
@@ -26,7 +26,7 @@ pub(super) struct LinkedVerification<'observations> {
 
 impl LinkedGitLayout {
     /// Borrows every original linked observation while keeping locator readers exclusive.
-    pub(super) fn verification(&mut self) -> LinkedVerification<'_> {
+    pub(in crate::filesystem::identity) fn verification(&mut self) -> LinkedVerification<'_> {
         LinkedVerification {
             worktree: &self.worktree,
             private: &self.private,
@@ -56,7 +56,10 @@ impl LinkedGitLayout {
 }
 
 impl<'observations> LinkedVerification<'observations> {
-    fn original_directories(&self) -> [&'observations NativeDirectory; 7] {
+    /// Borrows every original directory field without completing a verification.
+    pub(in crate::filesystem::identity) fn original_directories(
+        &self,
+    ) -> [&'observations NativeDirectory; 7] {
         let [repository, git, objects] = self.common.original_directories();
         [
             self.worktree.native.as_ref(),
@@ -69,7 +72,16 @@ impl<'observations> LinkedVerification<'observations> {
         ]
     }
 
-    fn require_roles(&self) -> Result<(), LinkedError> {
+    /// Borrows the original repository and common directory used for scope agreement.
+    pub(in crate::filesystem::identity) fn shared_roots(
+        &self,
+    ) -> [&'observations DirectoryIdentity; 2] {
+        let common: &'observations CommonGitLayout = self.common;
+        [common.repository().as_ref(), common.git().as_ref()]
+    }
+
+    /// Requires the exact original namespace and role of each retained marker.
+    pub(in crate::filesystem::identity) fn require_roles(&self) -> Result<(), LinkedError> {
         self.pointer
             .require_locator(self.worktree, LocatorKind::Worktree)?;
         self.commondir
@@ -81,7 +93,8 @@ impl<'observations> LinkedVerification<'observations> {
         Ok(())
     }
 
-    fn recheck_within(
+    /// Checks every local original relationship within the complete original directory frame.
+    pub(in crate::filesystem::identity) fn recheck_within(
         &mut self,
         checked: &graph::CheckedDirectories<'_, '_>,
     ) -> Result<(), LinkedError> {
