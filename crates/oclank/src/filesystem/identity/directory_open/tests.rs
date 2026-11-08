@@ -112,8 +112,14 @@ fn directory_open_boundaries_include_original_selection_canonical_and_sync_reope
     assert!(scope.finish().unwrap() >= 2);
     let scope = OpenCountScope::start().unwrap();
     directory.recheck().unwrap();
-    assert!(scope.finish().unwrap() >= 2);
+    assert_eq!(
+        scope.finish().unwrap(),
+        2 * directory.local_directory_opens()
+    );
     let scope = OpenCountScope::start().unwrap();
     directory.sync_all().unwrap();
-    assert!(scope.finish().unwrap() >= 5);
+    assert_eq!(
+        scope.finish().unwrap(),
+        4 * directory.local_directory_opens() + 1
+    );
 }

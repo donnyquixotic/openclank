@@ -19,7 +19,7 @@ fn directory_name_profile_controls_check_each_real_query_on_opening_profile_and_
         );
         return;
     }
-    for cancel_at in 1_u64..=24 {
+    for cancel_at in 1_u64..=2 * root.local_query_count() + 8 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let hook = || {
@@ -42,9 +42,12 @@ fn directory_name_profile_controls_check_each_real_query_on_opening_profile_and_
             )))
         ));
         assert_eq!(queries.get(), cancel_at);
-        let opens = [1, 5, 12, 17, 21]
+        let q = root.local_query_count();
+        let opens = [1, 5, q + 4, q + 9, q + 13]
             .iter()
-            .filter(|point| **point <= cancel_at)
+            .filter(|point| {
+                **point <= cancel_at && (**point == q + 4 || root.local_directory_opens() != 0)
+            })
             .count();
         assert_eq!(scope.finish().unwrap(), u64::try_from(opens).unwrap());
     }
@@ -126,7 +129,7 @@ fn directory_name_profile_controls_preserve_owner_io_failures_when_native_querie
     );
     assert!(cancel.is_cancelled());
     assert_eq!(mounts.get(), 2);
-    assert_eq!(scope.finish().unwrap(), 3);
+    assert_eq!(scope.finish().unwrap(), root.local_directory_opens() + 1);
 
     let cancel = CancellationToken::new();
     let control = VerificationControl::bounded(Instant::now() + Duration::from_secs(30), &cancel);
@@ -149,7 +152,7 @@ fn directory_name_profile_controls_preserve_owner_io_failures_when_native_querie
         matches!(result, Err(NameProfileError::Io(error)) if error.kind() == io::ErrorKind::NotFound)
     );
     assert!(cancel.is_cancelled());
-    assert_eq!(scope.finish().unwrap(), 3);
+    assert_eq!(scope.finish().unwrap(), root.local_directory_opens() + 1);
 }
 
 #[test]
@@ -172,7 +175,7 @@ fn directory_name_profile_controls_check_original_deadline_after_actual_flags_qu
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 15 {
+        if queries.get() == root.local_query_count() + 7 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -185,6 +188,6 @@ fn directory_name_profile_controls_check_original_deadline_after_actual_flags_qu
             VerificationError::TimedOut
         )))
     ));
-    assert_eq!(queries.get(), 15);
-    assert_eq!(scope.finish().unwrap(), 3);
+    assert_eq!(queries.get(), root.local_query_count() + 7);
+    assert_eq!(scope.finish().unwrap(), root.local_directory_opens() + 1);
 }

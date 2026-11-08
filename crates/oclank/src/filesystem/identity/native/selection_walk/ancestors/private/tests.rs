@@ -1,5 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+    fixture_metadata_enabled,
+};
 use crate::filesystem::identity::outside::{OutsideDirectory, OutsideError};
 use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
 use crate::filesystem::identity::{DirectoryIdentity, VerificationError};
@@ -45,7 +49,10 @@ fn cut(plan: &PrivateAncestorPlan<'_>, profiles: usize) -> (usize, usize) {
     let n = nodes.len();
     let e = plan.plan.directories.len() - 1;
     assert_eq!(n, plan.plan.directories.len() + 3);
-    (4 * n + 2 * e, 16 * n + 8 * e + 4 + 4 * profiles)
+    (
+        2 * native_opens() * n + 2 * e,
+        2 * native_queries() * n + 8 * e + 4 + 4 * profiles,
+    )
 }
 
 fn is_cancelled(error: &PrivateError) -> bool {
@@ -70,10 +77,17 @@ fn private_ancestor_plan_counts_one_combined_union_and_original_profile_at_every
         assert!(std::ptr::eq(plan.owner, owner.as_ref()));
         let a = plan.plan.directories.len();
         let (opens, queries) = cut(&plan, depth);
-        let entry = 4 * (depth + 3);
+        let entry = 2 * native_opens() * (depth + 3);
         assert_eq!(
             construction.directories,
-            u64::try_from(entry + opens + 6 * (a - 1) + depth + 2).unwrap()
+            u64::try_from(
+                entry
+                    + opens
+                    + (2 * native_opens() + 2) * (a - 1 - depth)
+                    + (3 * native_opens() + 1) * depth
+                    + 2
+            )
+            .unwrap()
         );
         assert!(construction.directories <= u64::try_from(entry + opens + 8 * a + 8).unwrap());
         let seen = Cell::new(0);
@@ -191,7 +205,16 @@ fn private_ancestor_plan_controls_construction_and_actual_sync_without_releasing
     .unwrap();
     let a = plan.plan.directories.len();
     let (_, q) = cut(&plan, 1);
-    assert_eq!(total.get(), 16 * 4 + 4 + 6 + 28 + 22 * (a - 2) + 2 + q);
+    assert_eq!(
+        total.get(),
+        2 * native_queries() * 4
+            + 4
+            + (6 + 2 * usize::from(fixture_metadata_enabled()))
+            + (3 * native_queries() + 4)
+            + (2 * native_queries() + 6 + 2 * usize::from(fixture_metadata_enabled())) * (a - 2)
+            + 2
+            + q
+    );
     for (construction, stops) in [(true, total.get()), (false, 2 * q + 4)] {
         for stop in 1..=stops {
             let cancel = CancellationToken::new();
@@ -260,7 +283,14 @@ fn private_ancestor_plan_rejects_foreign_owner_before_io_and_closes_pending_prof
         &owner,
         VerificationControl::with_query_hook(deadline(), &CancellationToken::new(), &|| {
             queries.set(queries.get() + 1);
-            if queries.get() == 16 * 5 + 8 + 6 + 28 * 2 + 22 + 1 {
+            if queries.get()
+                == 2 * native_queries() * 5
+                    + 8
+                    + (6 + 2 * usize::from(fixture_metadata_enabled()))
+                    + (3 * native_queries() + 4) * 2
+                    + (2 * native_queries() + 6 + 2 * usize::from(fixture_metadata_enabled()))
+                    + 1
+            {
                 fs::set_permissions(
                     scratch.join("data/private"),
                     fs::Permissions::from_mode(0o755),

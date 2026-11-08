@@ -54,7 +54,7 @@ mod linux {
     fn native_control_stops_after_each_actual_open_name_and_metadata_query_on_both_sweeps() {
         let scratch = Scratch::created("native-control-each-query");
         let root = NativeDirectory::open(&scratch).unwrap();
-        for cancel_at in 1_u64..=16 {
+        for cancel_at in 1_u64..=2 * root.local_query_count() {
             let cancel = CancellationToken::new();
             let queries = Cell::new(0_u64);
             let hook = || {
@@ -74,7 +74,14 @@ mod linux {
                 Err(IdentityError::Verification(VerificationError::Cancelled))
             ));
             assert_eq!(queries.get(), cancel_at);
-            assert_eq!(scope.finish().unwrap(), (cancel_at - 1) / 4 + 1);
+            assert_eq!(
+                scope.finish().unwrap(),
+                if root.local_directory_opens() == 0 {
+                    0
+                } else {
+                    (cancel_at - 1) / 4 + 1
+                }
+            );
         }
     }
 
@@ -120,7 +127,19 @@ mod linux {
         let root = NativeDirectory::open(&scratch.join("root")).unwrap();
         fs::rename(scratch.join("root"), scratch.join("moved")).unwrap();
         let cancel = CancellationToken::new();
-        let hook = || cancel.cancel();
+        let seen = Cell::new(0);
+        let hook = || {
+            seen.set(seen.get() + 1);
+            if seen.get()
+                == if root.local_directory_opens() == 0 {
+                    3
+                } else {
+                    1
+                }
+            {
+                cancel.cancel();
+            }
+        };
         let control = VerificationControl::with_query_hook(
             Instant::now() + Duration::from_secs(30),
             &cancel,
@@ -132,7 +151,10 @@ mod linux {
             matches!(result, Err(IdentityError::Io(error)) if error.kind() == io::ErrorKind::NotFound)
         );
         assert!(cancel.is_cancelled());
-        assert_eq!(scope.finish().unwrap(), 1);
+        assert_eq!(
+            scope.finish().unwrap(),
+            u64::from(root.local_directory_opens() != 0)
+        );
     }
 
     #[test]
@@ -156,7 +178,7 @@ mod linux {
             result,
             Err(IdentityError::Verification(VerificationError::Cancelled))
         ));
-        assert_eq!(scope.finish().unwrap(), 2);
+        assert_eq!(scope.finish().unwrap(), root.local_directory_opens());
     }
 }
 

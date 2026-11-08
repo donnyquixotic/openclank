@@ -101,9 +101,16 @@ fn original_system_stamp_capture_preserves_real_native_error_before_cancel() {
     let mut pool = SystemDirectoryObservations::new();
     let cancel = CancellationToken::new();
     let count = Cell::new(0);
+    let failed_query = if directory.local_directory_opens() == 0 {
+        3
+    } else {
+        1
+    };
     let hook = || {
         count.set(count.get() + 1);
-        cancel.cancel();
+        if count.get() == failed_query {
+            cancel.cancel();
+        }
     };
     assert!(matches!(
         pool.observe(
@@ -114,7 +121,14 @@ fn original_system_stamp_capture_preserves_real_native_error_before_cancel() {
             crate::filesystem::identity::entry::EntryError::Io(std::io::ErrorKind::NotFound)
         ))
     ));
-    assert_eq!(count.get(), 1);
+    assert_eq!(
+        count.get(),
+        if crate::filesystem::identity::native::fixture_metadata_enabled() {
+            3
+        } else {
+            1
+        }
+    );
     assert!(pool.originals.is_empty());
 }
 

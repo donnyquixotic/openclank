@@ -2,6 +2,9 @@ use super::super::{directory_open, sync_directory_file_controlled};
 use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::fixture::Scratch;
 use cap_fs_ext::MetadataExt as _;
 use std::cell::Cell;
@@ -59,17 +62,20 @@ fn directory_sync_keeps_two_fresh_complete_identity_cuts_and_one_readable_open()
         assert_eq!(members.len(), depth + 1);
         for _ in 0..2 {
             let counter = OpenCountScope::start().unwrap();
-            assert_eq!(census(&selected).unwrap(), 32 * members.len() + 4);
+            assert_eq!(
+                census(&selected).unwrap(),
+                4 * native_queries() * members.len() + 4
+            );
             assert_eq!(
                 counter.finish_counts().unwrap().directories,
-                8 * u64::try_from(members.len()).unwrap() + 1
+                4 * u64::try_from(native_opens() * members.len()).unwrap() + 1
             );
         }
         let counter = OpenCountScope::start().unwrap();
         selected.sync_all().unwrap();
         assert_eq!(
             counter.finish_counts().unwrap().directories,
-            8 * u64::try_from(members.len()).unwrap() + 1
+            4 * u64::try_from(native_opens() * members.len()).unwrap() + 1
         );
     }
 }
@@ -79,7 +85,7 @@ fn directory_sync_checks_each_native_query_and_closes_temporary_handles_on_cance
     let fixture = Scratch::created("controlled-directory-sync-cancel");
     let selected = NativeDirectory::open(&fixture).unwrap();
     let baseline = descriptors(&selected).unwrap();
-    assert_eq!(census(&selected).unwrap(), 36);
+    assert_eq!(census(&selected).unwrap(), 4 * native_queries() + 4);
     for stop in 1..=census(&selected).unwrap() {
         let queries = Cell::new(0);
         let cancel = CancellationToken::new();
@@ -187,7 +193,7 @@ fn directory_sync_preserves_actual_native_sync_failure_before_late_cancel() {
 
 #[test]
 fn directory_sync_closes_original_aliases_and_keeps_original_deadlines() {
-    for stop in [17, 20] {
+    for stop in [2 * native_queries() + 1, 2 * native_queries() + 4] {
         let fixture = Scratch::created("controlled-directory-sync-alias");
         fs::create_dir(fixture.join("original")).unwrap();
         fs::create_dir(fixture.join("other")).unwrap();
@@ -209,7 +215,11 @@ fn directory_sync_closes_original_aliases_and_keeps_original_deadlines() {
     }
     let fixture = Scratch::created("controlled-directory-sync-deadline");
     let selected = NativeDirectory::open(&fixture).unwrap();
-    for stop in [17, 20, 36] {
+    for stop in [
+        2 * native_queries() + 1,
+        2 * native_queries() + 4,
+        4 * native_queries() + 4,
+    ] {
         let end = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0);
         let result = selected.sync_controlled(VerificationControl::with_query_hook(
