@@ -32,7 +32,10 @@ impl<'owner> OutsideAncestorPlan<'owner> {
         Ok(plan)
     }
 
-    fn collect_pending(
+    /// Collects retained metadata without establishing a completed outside or enclosing-owner check.
+    ///
+    /// The complete owner must verify this plan before any effect or release as a usable plan.
+    pub(in crate::filesystem::identity) fn collect_pending(
         owner: &'owner OutsideDirectory,
         control: VerificationControl<'_>,
     ) -> Result<Self, OutsideError> {
@@ -66,6 +69,13 @@ impl<'owner> OutsideAncestorPlan<'owner> {
             root,
             directories: departed,
         })
+    }
+
+    /// Borrows this request's retained child-before-parent sequence without completing checks.
+    pub(in crate::filesystem::identity) fn directories(
+        &self,
+    ) -> impl Iterator<Item = &NativeDirectory> {
+        self.directories.iter().map(AsRef::as_ref)
     }
 
     /// Synchronizes each original directory with fresh complete plan checks on both sides.

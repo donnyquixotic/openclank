@@ -73,6 +73,22 @@ impl<'observations> ScopeVerification<'observations> {
         self.lock
     }
 
+    /// Reports retained observation positions, including precise absences that need no file sync.
+    pub(in crate::filesystem::identity::outside) const fn observation_count(&self) -> usize {
+        self.observations.len()
+    }
+
+    /// Borrows an original present association object without replacing any observation.
+    pub(in crate::filesystem::identity::outside) fn association_file(
+        &mut self,
+        index: usize,
+    ) -> Option<&crate::filesystem::identity::outside::private_file::PrivateFile> {
+        match self.observations.get_mut(index)? {
+            ObservationVerification::Present(association) => Some(association.original_file()),
+            ObservationVerification::Absent(_) => None,
+        }
+    }
+
     /// Requires exact original lock and association namespaces before native work.
     pub(in crate::filesystem::identity::outside) fn require_owner(
         &mut self,

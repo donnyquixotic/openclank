@@ -4,9 +4,9 @@ use super::{SourceKind, SourceSet, SourcesError};
 use crate::filesystem::identity::outside::private_file::PrivateFileError;
 use crate::filesystem::identity::outside::private_file::pending::PendingFile;
 use crate::filesystem::identity::outside::scope::creation::pending_name_with;
-use crate::filesystem::identity::outside::scope::rules_lock::{
-    RulesAccess, RulesLock, RulesLockError,
-};
+#[cfg(any(not(target_os = "linux"), test))]
+use crate::filesystem::identity::outside::scope::rules_lock::RulesLock;
+use crate::filesystem::identity::outside::scope::rules_lock::{RulesAccess, RulesLockError};
 use crate::filesystem::identity::outside::source_snapshot::pending::{
     PendingSourceSnapshot, SyncedPendingSourceSnapshot,
 };
@@ -52,6 +52,16 @@ pub(crate) enum ReplacementError {
     PendingCollision,
 }
 
+#[cfg(target_os = "linux")]
+impl From<super::durability::rules::RulesDurabilityError> for ReplacementError {
+    fn from(error: super::durability::rules::RulesDurabilityError) -> Self {
+        match error {
+            super::durability::rules::RulesDurabilityError::Sources(error) => Self::Sources(error),
+            super::durability::rules::RulesDurabilityError::Native(error) => Self::Lock(error),
+        }
+    }
+}
+
 /// A sealed pending object retaining its original complete source set and both locks.
 ///
 /// No source slot has advanced and no authority or publication result is provided.
@@ -72,6 +82,17 @@ impl<'sources, 'scope, 'binding> SourceSet<'sources, 'scope, 'binding> {
         target: ReplacementTarget,
         bytes: Vec<u8>,
     ) -> Result<PreparedReplacement<'sources, 'scope, 'binding>, ReplacementError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.prepare_owned(
+                target,
+                bytes,
+                || pending_name_with(getrandom::fill),
+                |sources| sources.sync_rules(crate::filesystem::identity::native::control::VerificationControl::unbounded()).map_err(ReplacementError::from),
+                Self::recheck,
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
         self.prepare_with(
             target,
             bytes,
@@ -81,12 +102,30 @@ impl<'sources, 'scope, 'binding> SourceSet<'sources, 'scope, 'binding> {
         )
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn prepare_with(
-        mut self,
+        self,
         target: ReplacementTarget,
         bytes: Vec<u8>,
         name: impl FnOnce() -> Result<String, getrandom::Error>,
         durable: impl FnOnce(&mut RulesLock<'scope, 'binding>) -> Result<(), RulesLockError>,
+        guard: impl FnMut(&mut Self) -> Result<(), SourcesError>,
+    ) -> Result<PreparedReplacement<'sources, 'scope, 'binding>, ReplacementError> {
+        self.prepare_owned(
+            target,
+            bytes,
+            name,
+            |sources| durable(sources.lock).map_err(ReplacementError::Lock),
+            guard,
+        )
+    }
+
+    fn prepare_owned(
+        mut self,
+        target: ReplacementTarget,
+        bytes: Vec<u8>,
+        name: impl FnOnce() -> Result<String, getrandom::Error>,
+        durable: impl FnOnce(&mut Self) -> Result<(), ReplacementError>,
         mut guard: impl FnMut(&mut Self) -> Result<(), SourcesError>,
     ) -> Result<PreparedReplacement<'sources, 'scope, 'binding>, ReplacementError> {
         guard(&mut self)?;
@@ -96,7 +135,7 @@ impl<'sources, 'scope, 'binding> SourceSet<'sources, 'scope, 'binding> {
         if bytes.len() > MAX_SOURCE_BYTES {
             return Err(SourceSnapshotError::TooLarge.into());
         }
-        durable(self.lock)?;
+        durable(&mut self)?;
         guard(&mut self)?;
         let name = name()?;
         guard(&mut self)?;

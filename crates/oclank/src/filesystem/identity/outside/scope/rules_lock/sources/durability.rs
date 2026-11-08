@@ -1,7 +1,9 @@
 //! Source-set durability repeats every trusted-file, binding and lock ancestor proof.
 
 use super::{SourceKind, SourceSet, SourceSnapshot, SourceSnapshotError, SourcesError};
-use crate::filesystem::identity::outside::scope::rules_lock::{RulesLock, RulesLockError};
+use crate::filesystem::identity::outside::scope::rules_lock::RulesLock;
+#[cfg(any(not(target_os = "linux"), test))]
+use crate::filesystem::identity::outside::scope::rules_lock::RulesLockError;
 
 impl<'scope, 'binding> SourceSet<'_, 'scope, 'binding> {
     /// Repeats complete trusted-source, binding and rules-lock durability under the original locks.
@@ -10,13 +12,32 @@ impl<'scope, 'binding> SourceSet<'_, 'scope, 'binding> {
     /// Project input is rechecked but not synchronized. Semantic validation and publication
     /// remain separate; any failure permanently invalidates this set.
     pub(crate) fn sync_durable(&mut self) -> Result<(), SourcesError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.sync_owned(SourceSnapshot::sync_durable, |originals, lock| originals.sync_rules(lock, crate::filesystem::identity::native::control::VerificationControl::unbounded()).map_err(SourcesError::from))
+        }
+        #[cfg(not(target_os = "linux"))]
         self.sync_with(SourceSnapshot::sync_durable, RulesLock::sync_durable)
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn sync_with(
         &mut self,
-        mut source_sync: impl FnMut(&mut SourceSnapshot) -> Result<(), SourceSnapshotError>,
+        source_sync: impl FnMut(&mut SourceSnapshot) -> Result<(), SourceSnapshotError>,
         lock_sync: impl FnOnce(&mut RulesLock<'scope, 'binding>) -> Result<(), RulesLockError>,
+    ) -> Result<(), SourcesError> {
+        self.sync_owned(source_sync, |_, lock| {
+            lock_sync(lock).map_err(SourcesError::from)
+        })
+    }
+
+    fn sync_owned(
+        &mut self,
+        mut source_sync: impl FnMut(&mut SourceSnapshot) -> Result<(), SourceSnapshotError>,
+        lock_sync: impl FnOnce(
+            &mut super::Observations,
+            &mut RulesLock<'scope, 'binding>,
+        ) -> Result<(), SourcesError>,
     ) -> Result<(), SourcesError> {
         let mut originals = self.observations.take().ok_or(SourcesError::Invalidated)?;
         originals.recheck(self.lock)?;
@@ -35,7 +56,7 @@ impl<'scope, 'binding> SourceSet<'_, 'scope, 'binding> {
             source,
         })?;
         originals.recheck(self.lock)?;
-        lock_sync(self.lock)?;
+        lock_sync(&mut originals, self.lock)?;
         originals.recheck(self.lock)?;
         self.observations = Some(originals);
         Ok(())
@@ -44,3 +65,6 @@ impl<'scope, 'binding> SourceSet<'_, 'scope, 'binding> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity::outside) mod rules;

@@ -8,7 +8,7 @@ use crate::filesystem::identity::outside::binding_lock::BindingLockError;
 use crate::filesystem::identity::outside::private_file::PrivateFile;
 use crate::filesystem::identity::outside::scope::rules_lock::RulesLockError;
 use crate::filesystem::identity::outside::scope::rules_lock::sources::{
-    SourcesError, frame::SourceVerification,
+    SourcesError, durability::rules::SourceAncestorPlan, frame::SourceVerification,
 };
 use crate::filesystem::identity::outside::scope::{ScopeError, frame::ScopeRoot};
 use crate::filesystem::identity::project_source::ProjectSourceError;
@@ -45,6 +45,18 @@ impl PrivateDirectory {
         sources: &mut SourceVerification<'_>,
         control: VerificationControl<'_>,
     ) -> Result<(), SourcesError> {
+        self.verify_source_plan(data, binding_lock, sources, None, control)
+    }
+
+    /// Closes the same complete source owner together with one original ancestor-sync request.
+    pub(in crate::filesystem::identity::outside) fn verify_source_plan(
+        &self,
+        data: &OutsideDirectory,
+        binding_lock: &PrivateFile,
+        sources: &mut SourceVerification<'_>,
+        plan: Option<&SourceAncestorPlan<'_>>,
+        control: VerificationControl<'_>,
+    ) -> Result<(), SourcesError> {
         let binding_parent = self
             .binding_lock_parent(binding_lock)
             .map_err(ScopeError::from)
@@ -71,7 +83,8 @@ impl PrivateDirectory {
                         .iter()
                         .flat_map(|namespace| namespace.outside.dependencies()),
                 )
-                .chain(std::iter::once(project_parent)),
+                .chain(std::iter::once(project_parent))
+                .chain(plan.into_iter().flat_map(SourceAncestorPlan::dependencies)),
             control,
             |checked| {
                 for namespace in &namespaces {
@@ -106,6 +119,9 @@ impl PrivateDirectory {
                     .recheck_within(&bindings)
                     .map_err(BindingLockError::from)
                     .map_err(ScopeError::from)?;
+                if let Some(plan) = plan {
+                    plan.recheck_within(checked.native())?;
+                }
                 for namespace in namespaces.iter().rev() {
                     namespace
                         .check_closing_within(checked.native())
@@ -115,9 +131,13 @@ impl PrivateDirectory {
             },
             |additional, error| {
                 SourceFrameError(match additional {
-                    Some(index) if index >= scope_roots.len() + rules_root_count => {
+                    Some(index) if index == scope_roots.len() + rules_root_count => {
                         SourcesError::Project(ProjectSourceError::Identity(error))
                     }
+                    Some(index) if index > scope_roots.len() + rules_root_count => match plan {
+                        Some(plan) => SourcesError::Lock(plan.native_error(error)),
+                        None => RulesLockError::Scope(PrivateError::from(error).into()).into(),
+                    },
                     Some(index) => match scope_roots.get(index) {
                         Some(root) => RulesLockError::Scope(root.failure(error)).into(),
                         None => RulesLockError::Directory(PrivateError::from(error)).into(),
