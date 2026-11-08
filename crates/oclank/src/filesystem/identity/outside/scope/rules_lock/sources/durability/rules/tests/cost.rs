@@ -212,7 +212,16 @@ fn source_rules_durability_public_source_sync_dispatches_complete_source_guards(
     let count = OpenCountScope::start().unwrap();
     sources.sync_durable().unwrap();
     let count = count.finish_counts().unwrap();
-    assert!(count.entries >= required_rule_named_checks(&fixture).unwrap());
+    let ancestors = schedule::root(&fixture)
+        .unwrap()
+        .join("data/rules")
+        .ancestors()
+        .count();
+    let trusted_cuts = 5 + 3 * (8 + 2 * ancestors);
+    assert_eq!(
+        count.entries,
+        required_rule_named_checks(&fixture).unwrap() + 15 * u64::try_from(trusted_cuts).unwrap()
+    );
     assert_eq!(
         sources
             .contents()

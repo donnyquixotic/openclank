@@ -1,11 +1,18 @@
 //! Source-set durability repeats every trusted-file, binding and lock ancestor proof.
 
-use super::{SourceKind, SourceSet, SourceSnapshot, SourceSnapshotError, SourcesError};
+#[cfg(any(not(target_os = "linux"), test))]
+use super::{SourceKind, SourceSnapshot, SourceSnapshotError};
+use super::{SourceSet, SourcesError};
+#[cfg(target_os = "linux")]
+use crate::filesystem::identity::native::{
+    control::VerificationControl, sync_directory_controlled,
+};
+#[cfg(any(not(target_os = "linux"), test))]
 use crate::filesystem::identity::outside::scope::rules_lock::RulesLock;
 #[cfg(any(not(target_os = "linux"), test))]
 use crate::filesystem::identity::outside::scope::rules_lock::RulesLockError;
 
-impl<'scope, 'binding> SourceSet<'_, 'scope, 'binding> {
+impl SourceSet<'_, '_, '_> {
     /// Repeats complete trusted-source, binding and rules-lock durability under the original locks.
     ///
     /// Every successful synchronization is followed by the complete original-source checks.
@@ -14,13 +21,18 @@ impl<'scope, 'binding> SourceSet<'_, 'scope, 'binding> {
     pub(crate) fn sync_durable(&mut self) -> Result<(), SourcesError> {
         #[cfg(target_os = "linux")]
         {
-            self.sync_owned(SourceSnapshot::sync_durable, |originals, lock| originals.sync_rules(lock, crate::filesystem::identity::native::control::VerificationControl::unbounded()).map_err(SourcesError::from))
+            let control = VerificationControl::unbounded();
+            self.sync_trusted_with(control, std::fs::File::sync_all, |directory| {
+                sync_directory_controlled(directory.directory(), control)
+            })
         }
         #[cfg(not(target_os = "linux"))]
         self.sync_with(SourceSnapshot::sync_durable, RulesLock::sync_durable)
     }
+}
 
-    #[cfg(any(not(target_os = "linux"), test))]
+#[cfg(any(not(target_os = "linux"), test))]
+impl<'scope, 'binding> SourceSet<'_, 'scope, 'binding> {
     fn sync_with(
         &mut self,
         source_sync: impl FnMut(&mut SourceSnapshot) -> Result<(), SourceSnapshotError>,
@@ -68,3 +80,6 @@ mod tests;
 
 #[cfg(target_os = "linux")]
 pub(in crate::filesystem::identity::outside) mod rules;
+
+#[cfg(target_os = "linux")]
+mod trusted;
