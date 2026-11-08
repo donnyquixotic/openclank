@@ -20,7 +20,7 @@ fn deadline() -> Instant {
 }
 
 #[test]
-fn rules_owner_shares_namespace_and_file_without_removing_either_scope_check() {
+fn rules_owner_checks_both_original_private_contexts_and_scope_in_one_frame() {
     for established in [false, true] {
         let Some(fixture) = fixture().unwrap() else {
             return;
@@ -45,8 +45,13 @@ fn rules_owner_shares_namespace_and_file_without_removing_either_scope_check() {
             let counter = OpenCountScope::start().unwrap();
             selected.recheck().unwrap();
             let shared = counter.finish_counts().unwrap();
-            assert_eq!(cold.directories - shared.directories, 16);
-            assert_eq!(cold.entries, shared.entries);
+            assert_eq!(shared.directories, 36);
+            assert_eq!(shared.entries, if established { 7 } else { 5 });
+            assert_eq!(cold.directories - shared.directories, 60);
+            assert_eq!(
+                cold.entries - shared.entries,
+                if established { 6 } else { 4 }
+            );
         }
         assert_eq!(selected.file.file().stream_position().unwrap(), 0);
         assert_eq!(fs::read(path(&fixture, &binding)).unwrap(), bytes);

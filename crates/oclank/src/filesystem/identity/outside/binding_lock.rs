@@ -136,6 +136,22 @@ impl BindingLock {
             .verify_scope(&self.data, &self.file, scope, control)
     }
 
+    /// Checks the complete original rules-lock owner beneath this same binding lock.
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_rules_scope(
+        &self,
+        rules: &mut super::scope::rules_lock::RulesVerification<'_>,
+        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
+    ) -> Result<(), super::scope::rules_lock::RulesLockError> {
+        control
+            .checkpoint()
+            .map_err(PrivateError::from)
+            .map_err(super::scope::ScopeError::from)?;
+        rules.require_owner(self)?;
+        self.worktrees
+            .verify_rules_scope(&self.data, &self.file, rules, control)
+    }
+
     /// Compares original held root pairs within the scope's complete native frame.
     #[cfg(target_os = "linux")]
     pub(super) fn require_roots_within(
