@@ -107,19 +107,20 @@ impl<'binding> RulesLock<'_, 'binding> {
 
     /// Rechecks original binding observations, namespace protection and the named lock object.
     pub(crate) fn recheck(&mut self) -> Result<(), RulesLockError> {
-        self.scope.recheck()?;
         #[cfg(target_os = "linux")]
-        self.directory.verify_rules_lock(
-            &self.file,
-            crate::filesystem::identity::native::control::VerificationControl::unbounded(),
-        )?;
+        {
+            self.recheck_controlled(
+                crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+            )
+        }
         #[cfg(not(target_os = "linux"))]
         {
+            self.scope.recheck()?;
             self.directory.recheck()?;
             self.file.recheck()?;
+            self.scope.recheck()?;
+            Ok(())
         }
-        self.scope.recheck()?;
-        Ok(())
     }
 
     /// Repeats complete scope, checked rules-lock file and directory-ancestor durability.
@@ -151,3 +152,8 @@ pub(crate) mod sources;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod frame;
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity::outside) use frame::RulesVerification;

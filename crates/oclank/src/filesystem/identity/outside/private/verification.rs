@@ -42,17 +42,7 @@ impl PrivateDirectory {
         ) -> Result<(), E>,
         route: impl FnOnce(Option<usize>, IdentityError) -> E,
     ) -> Result<(), E> {
-        let mut namespaces = Vec::new();
-        let mut next = Some(self);
-        while let Some(namespace) = next {
-            namespaces.try_reserve(1).map_err(|_| {
-                E::from(PrivateError::from(IdentityError::from(
-                    VerificationError::Storage,
-                )))
-            })?;
-            namespaces.push(namespace);
-            next = namespace.parent.as_deref();
-        }
+        let namespaces = self.original_namespaces().map_err(E::from)?;
         let roots = namespaces
             .iter()
             .flat_map(|namespace| namespace.outside.dependencies())
@@ -67,28 +57,14 @@ impl PrivateDirectory {
             }
             for namespace in &namespaces {
                 namespace
-                    .outside
-                    .recheck_within(&checked)
-                    .map_err(PrivateError::from)
-                    .map_err(FrameError::Directory)?;
-                namespace
-                    .user
-                    .check_directory_within(&namespace.outside.native, &checked)
-                    .map_err(PrivateError::from)
+                    .check_opening_within(&checked)
                     .map_err(FrameError::Directory)?;
             }
             let private = CheckedPrivateDirectory::new(self, &checked);
             local(&private).map_err(FrameError::Local)?;
             for namespace in namespaces.iter().rev() {
                 namespace
-                    .user
-                    .check_directory_within(&namespace.outside.native, private.native())
-                    .map_err(PrivateError::from)
-                    .map_err(FrameError::Directory)?;
-                namespace
-                    .outside
-                    .recheck_within(private.native())
-                    .map_err(PrivateError::from)
+                    .check_closing_within(&checked)
                     .map_err(FrameError::Directory)?;
             }
             for outside in additional.iter().rev() {
@@ -107,5 +83,40 @@ impl PrivateDirectory {
             graph::GraphFailure::Local(FrameError::Directory(error)) => E::from(error),
             graph::GraphFailure::Local(FrameError::Local(error)) => error,
         })
+    }
+    /// Repeats this original namespace's outside binding and private principal before local IO.
+    pub(super) fn check_opening_within(
+        &self,
+        checked: &graph::CheckedDirectories<'_, '_>,
+    ) -> Result<(), PrivateError> {
+        self.outside.recheck_within(checked)?;
+        self.user
+            .check_directory_within(&self.outside.native, checked)?;
+        Ok(())
+    }
+
+    /// Closes this original namespace's principal and outside binding after local IO.
+    pub(super) fn check_closing_within(
+        &self,
+        checked: &graph::CheckedDirectories<'_, '_>,
+    ) -> Result<(), PrivateError> {
+        self.user
+            .check_directory_within(&self.outside.native, checked)?;
+        self.outside.recheck_within(checked)?;
+        Ok(())
+    }
+
+    /// Collects the original private ancestry without completing any native checks.
+    pub(super) fn original_namespaces(&self) -> Result<Vec<&Self>, PrivateError> {
+        let mut namespaces = Vec::new();
+        let mut next = Some(self);
+        while let Some(namespace) = next {
+            namespaces
+                .try_reserve(1)
+                .map_err(|_| PrivateError::from(IdentityError::from(VerificationError::Storage)))?;
+            namespaces.push(namespace);
+            next = namespace.parent.as_deref();
+        }
+        Ok(namespaces)
     }
 }

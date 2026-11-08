@@ -35,7 +35,7 @@ pub(in crate::filesystem::identity::outside) struct ScopeRoot<'observations> {
 
 impl BindingScope<'_> {
     /// Borrows the complete original scope while retaining exclusive association and locator readers.
-    fn verification(&mut self) -> Result<ScopeVerification<'_>, ScopeError> {
+    pub(super) fn verification(&mut self) -> Result<ScopeVerification<'_>, ScopeError> {
         let discovery = self.discovery.verification()?;
         let mut observations = Vec::new();
         for observation in &mut self.observations {
@@ -66,6 +66,13 @@ impl BindingScope<'_> {
 }
 
 impl<'observations> ScopeVerification<'observations> {
+    /// Borrows the original held lock without supplying a completed verification.
+    pub(in crate::filesystem::identity::outside) const fn binding_lock(
+        &self,
+    ) -> &'observations BindingLock {
+        self.lock
+    }
+
     /// Requires exact original lock and association namespaces before native work.
     pub(in crate::filesystem::identity::outside) fn require_owner(
         &mut self,
