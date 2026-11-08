@@ -5,7 +5,9 @@ use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{DirectoryIdentity, IdentityError, same_file};
+#[cfg(not(target_os = "linux"))]
+use super::same_file;
+use super::{DirectoryIdentity, IdentityError};
 
 mod locator;
 pub(crate) mod target;
