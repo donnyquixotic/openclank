@@ -22,14 +22,28 @@ impl BacklinkTarget {
             return Err(BacklinkError::InvalidTarget);
         }
         graph::verify_controlled(&locator.metadata.parent.native, control, |checked| {
-            locator.metadata.recheck_within(&checked)?;
-            let selected = open_target_controlled(&self.path, control)?;
-            let canonical =
-                control.query_owner(|| canonical_name(&selected).map_err(BacklinkError::Io))?;
-            self.check_named_controlled(locator, &selected, &canonical, control)?;
-            locator.metadata.recheck_within(&checked)?;
-            Ok(())
+            self.recheck_within(locator, &checked)
         })
+    }
+
+    /// Checks the original target relationship inside the exact original locator-parent frame.
+    pub(in crate::filesystem::identity) fn recheck_within(
+        &self,
+        locator: &LocatorFile,
+        checked: &graph::CheckedDirectories<'_, '_>,
+    ) -> Result<(), BacklinkError> {
+        if !matches!(locator.kind, LocatorKind::Worktree) || locator.metadata.name != ".git" {
+            return Err(BacklinkError::InvalidTarget);
+        }
+        checked.require(&locator.metadata.parent.native)?;
+        let control = checked.controls();
+        locator.metadata.recheck_within(checked)?;
+        let selected = open_target_controlled(&self.path, control)?;
+        let canonical =
+            control.query_owner(|| canonical_name(&selected).map_err(BacklinkError::Io))?;
+        self.check_named_controlled(locator, &selected, &canonical, control)?;
+        locator.metadata.recheck_within(checked)?;
+        Ok(())
     }
 
     /// Compares held objects and the real canonical slot under the original controls.

@@ -104,6 +104,16 @@ impl LinkedGitLayout {
 
     /// Rechecks original bytes, all native selections, structure and backlink identity.
     pub(crate) fn recheck(&mut self) -> Result<(), LinkedError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(super::native::control::VerificationControl::unbounded())
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.recheck_cold()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn recheck_cold(&mut self) -> Result<(), LinkedError> {
         self.pointer.recheck()?;
         self.commondir.recheck()?;
         self.backlink.recheck()?;
@@ -147,3 +157,6 @@ mod tests;
 
 #[cfg(all(test, target_os = "macos"))]
 mod unsupported;
+
+#[cfg(target_os = "linux")]
+mod frame;
