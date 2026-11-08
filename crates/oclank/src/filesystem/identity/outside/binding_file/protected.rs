@@ -45,6 +45,18 @@ impl ProtectedBindingSnapshot {
         &self.bytes
     }
 
+    /// Borrows original evidence for the enclosing association's exclusive verification cut.
+    #[cfg(target_os = "linux")]
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "Exclusive snapshot access serializes descriptor cursor rewinds during enclosing verification"
+    )]
+    pub(in crate::filesystem::identity::outside) fn original_parts(
+        &mut self,
+    ) -> (&PrivateFile, &[u8]) {
+        (&self.file, &self.bytes)
+    }
+
     /// Requires the original namespace proof and exact final name while retaining original bytes.
     pub(crate) fn require_location(
         &mut self,

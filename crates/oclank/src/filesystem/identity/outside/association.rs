@@ -125,12 +125,30 @@ impl<'lock> StoredAssociation<'lock> {
 
     /// Rechecks the held lock, selected worktree and original private object/bytes.
     pub(crate) fn recheck(&mut self) -> Result<(), AssociationError> {
-        self.lock.recheck()?;
-        self.worktree.recheck()?;
-        self.snapshot.recheck()?;
-        self.lock.recheck()?;
-        self.worktree.recheck()?;
-        Ok(())
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(
+                crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.lock.recheck()?;
+            self.worktree.recheck()?;
+            self.snapshot.recheck()?;
+            self.lock.recheck()?;
+            self.worktree.recheck()?;
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recheck_controlled(
+        &mut self,
+        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
+    ) -> Result<(), AssociationError> {
+        self.lock
+            .verify_association(&self.worktree, &mut self.snapshot, control)
     }
 
     /// Repeats complete association and lock durability, including visible reuse.
