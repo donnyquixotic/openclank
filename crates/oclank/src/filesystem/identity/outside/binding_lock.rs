@@ -101,12 +101,13 @@ impl BindingLock {
     #[cfg(target_os = "linux")]
     pub(super) fn verify_association(
         &self,
-        worktree: &DirectoryIdentity,
-        snapshot: &mut super::binding_file::protected::ProtectedBindingSnapshot,
+        association: &mut super::association::AssociationVerification<'_>,
         control: crate::filesystem::identity::native::control::VerificationControl<'_>,
     ) -> Result<(), super::association::AssociationError> {
+        control.checkpoint().map_err(PrivateError::from)?;
+        association.require_owner(self)?;
         self.worktrees
-            .verify_stored_association(&self.data, &self.file, worktree, snapshot, control)
+            .verify_stored_association(&self.data, &self.file, association, control)
     }
 
     /// Requires the same named and held roots that established this lock's outside proof.

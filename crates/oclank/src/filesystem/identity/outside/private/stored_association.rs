@@ -1,13 +1,13 @@
 //! Stored associations close the original lock, worktree and protected bytes as one owner.
 
 use super::{CheckedPrivateDirectory, PrivateDirectory, PrivateError, VerificationControl};
-use crate::filesystem::identity::outside::association::AssociationError;
-use crate::filesystem::identity::outside::binding_file::protected::{
-    ProtectedBindingSnapshot, ProtectedSnapshotError, frame,
+use crate::filesystem::identity::outside::OutsideDirectory;
+use crate::filesystem::identity::outside::association::{
+    AssociationError, AssociationVerification,
 };
+use crate::filesystem::identity::outside::binding_file::protected::ProtectedSnapshotError;
 use crate::filesystem::identity::outside::binding_lock::BindingLockError;
 use crate::filesystem::identity::outside::private_file::{PrivateFile, PrivateFileError};
-use crate::filesystem::identity::outside::{DirectoryIdentity, OutsideDirectory};
 
 impl From<PrivateError> for AssociationError {
     fn from(error: PrivateError) -> Self {
@@ -21,8 +21,7 @@ impl PrivateDirectory {
         &self,
         data: &OutsideDirectory,
         lock: &PrivateFile,
-        worktree: &DirectoryIdentity,
-        snapshot: &mut ProtectedBindingSnapshot,
+        association: &mut AssociationVerification<'_>,
         control: VerificationControl<'_>,
     ) -> Result<(), AssociationError> {
         control.checkpoint().map_err(PrivateError::from)?;
@@ -37,10 +36,7 @@ impl PrivateDirectory {
         }
         let parent =
             lock_parent.ok_or_else(|| BindingLockError::from(PrivateFileError::Changed))?;
-        let (file, bytes) = snapshot.original_parts();
-        if !std::ptr::eq(self, file.parent().as_ref()) {
-            return Err(ProtectedSnapshotError::from(PrivateFileError::Changed).into());
-        }
+        let worktree = association.directory();
         let mut equal = false;
         self.verify_native_routed(
             &[data],
@@ -50,7 +46,7 @@ impl PrivateDirectory {
                 let bindings = CheckedPrivateDirectory::new(parent, checked.native());
                 lock.recheck_within(&bindings)
                     .map_err(BindingLockError::from)?;
-                equal = frame::check_present(file, bytes, checked)?;
+                equal = association.recheck_within(checked)?;
                 lock.recheck_within(&bindings)
                     .map_err(BindingLockError::from)?;
                 Ok(())

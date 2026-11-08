@@ -36,6 +36,14 @@ pub(crate) struct StoredAssociation<'lock> {
     binding: RepositoryBinding,
 }
 
+/// Original association inputs with an exclusive snapshot reader, without completed checks.
+#[cfg(target_os = "linux")]
+pub(super) struct AssociationVerification<'observations> {
+    lock: &'observations BindingLock,
+    worktree: &'observations DirectoryIdentity,
+    snapshot: &'observations mut ProtectedBindingSnapshot,
+}
+
 impl<'lock> StoredAssociation<'lock> {
     /// Selects the full worktree-key filename and checks its exact represented worktree.
     ///
@@ -143,12 +151,21 @@ impl<'lock> StoredAssociation<'lock> {
     }
 
     #[cfg(target_os = "linux")]
+    fn verification(&mut self) -> AssociationVerification<'_> {
+        AssociationVerification {
+            lock: self.lock,
+            worktree: &self.worktree,
+            snapshot: &mut self.snapshot,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn recheck_controlled(
         &mut self,
         control: crate::filesystem::identity::native::control::VerificationControl<'_>,
     ) -> Result<(), AssociationError> {
-        self.lock
-            .verify_association(&self.worktree, &mut self.snapshot, control)
+        let mut selected = self.verification();
+        selected.lock.verify_association(&mut selected, control)
     }
 
     /// Repeats complete association and lock durability, including visible reuse.
@@ -171,6 +188,36 @@ impl<'lock> StoredAssociation<'lock> {
         self.recheck()?;
         synchronize_lock(self.lock)?;
         self.recheck()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<'observations> AssociationVerification<'observations> {
+    /// Borrows the original worktree selection independently of the exclusive snapshot reader.
+    pub(super) const fn directory(&self) -> &'observations DirectoryIdentity {
+        self.worktree
+    }
+
+    /// Requires the original lock and exact private parent before any filesystem query.
+    pub(super) fn require_owner(&mut self, lock: &BindingLock) -> Result<(), AssociationError> {
+        if !std::ptr::eq(self.lock, lock) {
+            return Err(BindingLockError::WrongRoots.into());
+        }
+        let (file, _) = self.snapshot.original_parts();
+        if !std::ptr::eq(lock.worktrees().as_ref(), file.parent().as_ref()) {
+            return Err(ProtectedSnapshotError::from(PrivateFileError::Changed).into());
+        }
+        Ok(())
+    }
+
+    /// Compares the original snapshot only inside its exact owner's current private frame.
+    pub(super) fn recheck_within(
+        &mut self,
+        checked: &super::private::CheckedPrivateDirectory<'_, '_>,
+    ) -> Result<bool, AssociationError> {
+        let (file, bytes) = self.snapshot.original_parts();
+        super::binding_file::protected::frame::check_present(file, bytes, checked)
+            .map_err(Into::into)
     }
 }
 
