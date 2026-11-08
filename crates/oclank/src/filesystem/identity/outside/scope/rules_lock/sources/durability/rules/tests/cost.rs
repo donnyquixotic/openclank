@@ -254,7 +254,7 @@ fn source_rules_durability_public_preparation_dispatches_complete_source_guards(
     let exposed_guards = 3 * 15 + 16 + 2 * 17;
     let access_and_namespace = 2 * 15;
     let creation_cuts = 2 * 15 + 2 * 16;
-    let pending_write_and_sync = 9;
+    let pending_write_and_sync = 2 * 16 + 17 * 17;
     assert_eq!(
         count.entries,
         required_rule_named_checks(&fixture).unwrap()

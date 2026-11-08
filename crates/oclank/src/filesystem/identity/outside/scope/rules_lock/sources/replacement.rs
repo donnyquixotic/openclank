@@ -168,11 +168,17 @@ impl<'sources, 'scope, 'binding> SourceSet<'sources, 'scope, 'binding> {
         )?;
         #[cfg(not(target_os = "linux"))]
         guard(&mut self, None)?;
+        #[cfg(target_os = "linux")]
+        let pending = self.write_pending(pending, bytes)?;
+        #[cfg(not(target_os = "linux"))]
         let pending = PendingSourceSnapshot::write_new(pending, bytes)?;
         #[cfg(target_os = "linux")]
         guard(&mut self, Some(pending.verification()))?;
         #[cfg(not(target_os = "linux"))]
         guard(&mut self, None)?;
+        #[cfg(target_os = "linux")]
+        let snapshot = self.sync_pending(pending)?;
+        #[cfg(not(target_os = "linux"))]
         let snapshot = pending.sync_file()?;
         #[cfg(target_os = "linux")]
         guard(&mut self, Some(snapshot.verification()))?;
@@ -194,6 +200,8 @@ type PreparationPending<'pending> = Option<&'pending PendingFile>;
 #[cfg(target_os = "linux")]
 mod creation;
 mod installation;
+#[cfg(target_os = "linux")]
+mod preparation;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
