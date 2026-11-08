@@ -8,48 +8,100 @@ use crate::filesystem::identity::outside::byte_comparison::{self, ComparisonErro
 use rustix::fs::AtFlags;
 use std::os::unix::fs::MetadataExt as _;
 
+/// Original confined parent and exclusive body reader, without a completed native check.
+pub(in crate::filesystem::identity) struct ProjectVerification<'observations> {
+    parent: &'observations super::NativeDirectory,
+    leaf: ProjectLeaf<'observations>,
+}
+
+enum ProjectLeaf<'observations> {
+    Present {
+        file: &'observations mut File,
+        bytes: &'observations [u8],
+    },
+    Absent(super::Component),
+}
+
 impl ProjectSource {
+    /// Borrows disjoint original parent and exclusive byte-reader inputs without native work.
+    pub(in crate::filesystem::identity) fn verification(&mut self) -> ProjectVerification<'_> {
+        match &mut self.0 {
+            Observation::Present {
+                parent,
+                file,
+                bytes,
+            } => ProjectVerification {
+                parent,
+                leaf: ProjectLeaf::Present { file, bytes },
+            },
+            Observation::Absent { parent, component } => ProjectVerification {
+                parent,
+                leaf: ProjectLeaf::Absent(*component),
+            },
+        }
+    }
+
     /// Checks the original Project observation with the operation's actual controls.
     pub(in crate::filesystem::identity) fn recheck_controlled(
-        &self,
+        &mut self,
         control: VerificationControl<'_>,
     ) -> Result<(), ProjectSourceError> {
-        let parent = match &self.0 {
-            Observation::Present { parent, .. } | Observation::Absent { parent, .. } => parent,
-        };
-        let equal = graph::verify_controlled(parent, control, |checked| {
-            checked.require(parent)?;
-            match &self.0 {
-                Observation::Present { file, bytes, .. } => {
-                    check_named(parent, file, &checked)?;
-                    let equal = byte_comparison::compare::<MAX_SOURCE_BYTES>(file, bytes, control)
-                        .map_err(comparison_error)?;
-                    check_named(parent, file, &checked)?;
-                    Ok(equal)
-                }
-                Observation::Absent { component, .. } => {
-                    let exists = control.query_owner(|| {
-                        match rustix::fs::statat(
-                            &parent.directory().0,
-                            component.name(),
-                            AtFlags::SYMLINK_NOFOLLOW,
-                        ) {
-                            Ok(_) => Ok(true),
-                            Err(rustix::io::Errno::NOENT) => Ok(false),
-                            Err(error) => Err(ProjectSourceError::Io(io::Error::from(error))),
-                        }
-                    })?;
-                    if exists {
-                        return Err(ProjectSourceError::Changed);
-                    }
-                    Ok(true)
-                }
-            }
+        let mut inputs = self.verification();
+        let equal = graph::verify_controlled(inputs.parent(), control, |checked| {
+            inputs.recheck_within(&checked)
         })?;
         if !equal {
             return Err(ProjectSourceError::Changed);
         }
         Ok(())
+    }
+}
+
+impl<'observations> ProjectVerification<'observations> {
+    /// Borrows the original confined parent independently of the exclusive body reader.
+    pub(in crate::filesystem::identity) const fn parent(
+        &self,
+    ) -> &'observations super::NativeDirectory {
+        self.parent
+    }
+
+    /// Checks original Project bytes or precise absence within the complete owner's frame.
+    pub(in crate::filesystem::identity) fn recheck_within(
+        &mut self,
+        checked: &CheckedDirectories<'_, '_>,
+    ) -> Result<bool, ProjectSourceError> {
+        let parent = self.parent;
+        checked.require(parent)?;
+        match &mut self.leaf {
+            ProjectLeaf::Present { file, bytes } => {
+                check_named(parent, file, checked)?;
+                let equal = byte_comparison::compare_mut::<MAX_SOURCE_BYTES>(
+                    file,
+                    bytes,
+                    checked.controls(),
+                )
+                .map_err(comparison_error)?;
+                check_named(parent, file, checked)?;
+                Ok(equal)
+            }
+            ProjectLeaf::Absent(component) => {
+                let exists = checked.controls().query_owner(|| {
+                    match rustix::fs::statat(
+                        &parent.directory().0,
+                        component.name(),
+                        AtFlags::SYMLINK_NOFOLLOW,
+                    ) {
+                        Ok(_) => Ok(true),
+                        Err(rustix::io::Errno::NOENT) => Ok(false),
+                        Err(error) => Err(ProjectSourceError::Io(io::Error::from(error))),
+                    }
+                })?;
+                if exists {
+                    return Err(ProjectSourceError::Changed);
+                }
+                Ok(true)
+            }
+        }
     }
 }
 

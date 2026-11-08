@@ -18,7 +18,7 @@ pub(in crate::filesystem::identity::outside) struct RulesVerification<'observati
 
 impl RulesLock<'_, '_> {
     /// Borrows disjoint original scope readers and original namespace/file selections.
-    fn verification(&mut self) -> Result<RulesVerification<'_>, RulesLockError> {
+    pub(super) fn verification(&mut self) -> Result<RulesVerification<'_>, RulesLockError> {
         Ok(RulesVerification {
             scope: self.scope.verification()?,
             directory: &self.directory,
@@ -44,6 +44,13 @@ impl RulesLock<'_, '_> {
 }
 
 impl<'observations> RulesVerification<'observations> {
+    /// Borrows the original held binding lock independently of exclusive scope readers.
+    pub(in crate::filesystem::identity::outside) const fn binding_lock(
+        &self,
+    ) -> &'observations BindingLock {
+        self.scope.binding_lock()
+    }
+
     /// Requires exact original scope lock and named-file namespace before native work.
     pub(in crate::filesystem::identity::outside) fn require_owner(
         &mut self,

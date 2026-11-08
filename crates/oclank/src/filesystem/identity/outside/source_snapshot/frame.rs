@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 
-use super::{MAX_SOURCE_BYTES, SourceSnapshotError};
+use super::{MAX_SOURCE_BYTES, Observation, SourceSnapshot, SourceSnapshotError};
 use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::native::require_child_name;
@@ -83,5 +83,29 @@ fn absence_error(error: IdentityError) -> SourceSnapshotError {
     match error {
         IdentityError::Io(error) => SourceSnapshotError::Io(error),
         error => PrivateError::from(error).into(),
+    }
+}
+
+impl SourceSnapshot {
+    /// Borrows the exact original private parent without performing or retaining a check.
+    pub(in crate::filesystem::identity::outside) fn original_parent(&self) -> &PrivateDirectory {
+        match &self.0 {
+            Observation::Present { file, .. } => file.parent(),
+            Observation::Absent { parent, .. } => parent,
+        }
+    }
+
+    /// Checks original bytes or exact absence using this owner's opened private facets.
+    pub(in crate::filesystem::identity::outside) fn recheck_within(
+        &self,
+        checked: &CheckedPrivateDirectory<'_, '_>,
+    ) -> Result<bool, SourceSnapshotError> {
+        match &self.0 {
+            Observation::Present { file, bytes } => check_present(file, bytes, checked),
+            Observation::Absent { parent, name } => {
+                check_absent(parent, name, checked)?;
+                Ok(true)
+            }
+        }
     }
 }

@@ -154,9 +154,13 @@ impl SourceSet<'_, '_, '_> {
 
     /// Invalidates this transaction permanently if any original source or scope check fails.
     pub(crate) fn recheck(&mut self) -> Result<(), SourcesError> {
-        self.recheck_with(check_collected, ProjectSource::recheck)
+        let mut observations = self.observations.take().ok_or(SourcesError::Invalidated)?;
+        observations.recheck(self.lock)?;
+        self.observations = Some(observations);
+        Ok(())
     }
 
+    #[cfg(all(test, target_os = "linux"))]
     fn recheck_with(
         &mut self,
         trusted: impl FnOnce(
@@ -174,9 +178,18 @@ impl SourceSet<'_, '_, '_> {
 
 impl Observations {
     fn recheck(&mut self, lock: &mut RulesLock<'_, '_>) -> Result<(), SourcesError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.recheck_controlled(
+                lock,
+                crate::filesystem::identity::native::control::VerificationControl::unbounded(),
+            )
+        }
+        #[cfg(not(target_os = "linux"))]
         self.recheck_with(lock, check_collected, ProjectSource::recheck)
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn recheck_with(
         &mut self,
         lock: &mut RulesLock<'_, '_>,
@@ -228,3 +241,6 @@ pub(crate) mod replacement;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity::outside) mod frame;

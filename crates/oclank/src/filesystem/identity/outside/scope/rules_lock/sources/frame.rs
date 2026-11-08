@@ -1,0 +1,98 @@
+//! Complete source checks borrow original scope readers and all four retained source observations.
+
+use super::{Observations, RulesLock, SourceKind, SourceSnapshot, SourcesError};
+use crate::filesystem::identity::native::{
+    NativeDirectory, control::VerificationControl, graph::CheckedDirectories,
+};
+use crate::filesystem::identity::outside::binding_lock::BindingLock;
+use crate::filesystem::identity::outside::private::{CheckedPrivateDirectory, PrivateError};
+use crate::filesystem::identity::outside::private_file::PrivateFileError;
+use crate::filesystem::identity::outside::scope::ScopeError;
+use crate::filesystem::identity::outside::scope::rules_lock::{RulesLockError, RulesVerification};
+use crate::filesystem::identity::project_source::{ProjectSourceError, ProjectVerification};
+
+/// Original inputs only; the complete owner creates and closes its own fresh checked frame.
+pub(in crate::filesystem::identity::outside) struct SourceVerification<'observations> {
+    pub(in crate::filesystem::identity::outside) rules: RulesVerification<'observations>,
+    trusted: [(SourceKind, &'observations SourceSnapshot); 3],
+    project: ProjectVerification<'observations>,
+}
+
+impl Observations {
+    pub(super) fn recheck_controlled(
+        &mut self,
+        lock: &mut RulesLock<'_, '_>,
+        control: VerificationControl<'_>,
+    ) -> Result<(), SourcesError> {
+        control
+            .checkpoint()
+            .map_err(PrivateError::from)
+            .map_err(ScopeError::from)
+            .map_err(RulesLockError::from)?;
+        let mut inputs = SourceVerification {
+            rules: lock.verification()?,
+            trusted: [
+                (SourceKind::Global, &self.global),
+                (SourceKind::Repository, &self.repository),
+                (SourceKind::Baseline, &self.baseline),
+            ],
+            project: self.project.verification(),
+        };
+        inputs
+            .rules
+            .binding_lock()
+            .verify_source_set(&mut inputs, control)
+    }
+}
+
+impl<'observations> SourceVerification<'observations> {
+    /// Requires all original trusted parents and the exact original binding/rules lock roles.
+    pub(in crate::filesystem::identity::outside) fn require_owner(
+        &mut self,
+        lock: &BindingLock,
+    ) -> Result<(), SourcesError> {
+        self.rules.require_owner(lock)?;
+        for (kind, source) in self.trusted {
+            if !std::ptr::eq(self.rules.directory(), source.original_parent()) {
+                return Err(SourcesError::Trusted {
+                    kind,
+                    source: PrivateFileError::Changed.into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Borrows the original confined Project parent, retaining its independent selection edges.
+    pub(in crate::filesystem::identity::outside) const fn project_parent(
+        &self,
+    ) -> &'observations NativeDirectory {
+        self.project.parent()
+    }
+
+    /// Checks trusted sources in order, then Project; byte mismatch requires complete closing.
+    pub(in crate::filesystem::identity::outside) fn recheck_within(
+        &mut self,
+        native: &CheckedDirectories<'_, '_>,
+        private: &CheckedPrivateDirectory<'_, '_>,
+    ) -> Result<Option<SourcesError>, SourcesError> {
+        for (kind, source) in self.trusted {
+            let equal = source
+                .recheck_within(private)
+                .map_err(|source| SourcesError::Trusted { kind, source })?;
+            if !equal {
+                return Ok(Some(SourcesError::Trusted {
+                    kind,
+                    source: super::SourceSnapshotError::Changed,
+                }));
+            }
+        }
+        if !self.project.recheck_within(native)? {
+            return Ok(Some(ProjectSourceError::Changed.into()));
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests;
