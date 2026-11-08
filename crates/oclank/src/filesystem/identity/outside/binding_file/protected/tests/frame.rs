@@ -2,6 +2,9 @@ use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::filesystem::identity::outside::OutsideError;
 use oclank_core::permissions::MAX_REPOSITORY_BINDING_BYTES;
 use std::time::{Duration, Instant};
@@ -61,14 +64,17 @@ fn association_byte_owner_shares_each_original_chain_and_keeps_its_own_bound() {
                 let counter = OpenCountScope::start().unwrap();
                 snapshot.recheck().unwrap();
                 let count = counter.finish_counts().unwrap();
-                assert_eq!(count.directories, 4 * (depth + 3));
+                assert_eq!(
+                    count.directories,
+                    2 * u64::try_from(native_opens()).unwrap() * (depth + 3)
+                );
                 assert_eq!(count.entries, 2);
             }
             let counter = OpenCountScope::start().unwrap();
             assert_eq!(read_checked(&snapshot.file, read_body).unwrap(), bytes);
             assert_eq!(
                 counter.finish_counts().unwrap().directories,
-                8 * (depth + 3)
+                4 * u64::try_from(native_opens()).unwrap() * (depth + 3)
             );
             assert_eq!(
                 snapshot.file.file().stream_position().unwrap(),
@@ -100,7 +106,7 @@ fn association_byte_owner_controls_every_query_and_original_body_deadlines() {
     };
     payload(&parent, OsStr::new("binding"), &vec![0xff; 8193]).unwrap();
     let snapshot = ProtectedBindingSnapshot::open(&parent, OsStr::new("binding")).unwrap();
-    assert_eq!(census(&snapshot).unwrap(), 86);
+    assert_eq!(census(&snapshot).unwrap(), 8 * native_queries() + 22);
     for stop in 1..=census(&snapshot).unwrap() {
         let queries = Cell::new(0);
         let cancel = CancellationToken::new();
@@ -125,7 +131,11 @@ fn association_byte_owner_controls_every_query_and_original_body_deadlines() {
     let counter = OpenCountScope::start().unwrap();
     assert!(controlled(&snapshot, VerificationControl::bounded(deadline(), &cancel)).is_err());
     assert_eq!(counter.finish_counts().unwrap().directory_upper_bound(), 0);
-    for stop in [42, 43, census(&snapshot).unwrap()] {
+    for stop in [
+        4 * native_queries() + 10,
+        4 * native_queries() + 11,
+        census(&snapshot).unwrap(),
+    ] {
         let end = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0);
         let result = controlled(
@@ -221,7 +231,7 @@ fn association_byte_mismatch_waits_for_file_private_and_native_closing_errors() 
             &snapshot,
             VerificationControl::with_query_hook(deadline(), &CancellationToken::new(), &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 44 {
+                if queries.get() == 4 * native_queries() + 12 {
                     invalidate(&fixture, &parent, change).unwrap();
                 }
             }),

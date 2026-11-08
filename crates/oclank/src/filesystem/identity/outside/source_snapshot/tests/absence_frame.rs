@@ -1,6 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::filesystem::identity::outside::OutsideError;
 use crate::filesystem::identity::{IdentityError, VerificationError};
 use std::ffi::OsString;
@@ -50,11 +53,17 @@ fn source_absence_owner_reuses_original_graph_at_each_fresh_recheck() {
     let mut snapshot = SourceSnapshot::open(&parent, name).unwrap();
     for _ in 0..2 {
         let counter = OpenCountScope::start().unwrap();
-        assert_eq!(census(&snapshot).unwrap(), 69);
-        assert_eq!(counter.finish_counts().unwrap().directories, 16);
+        assert_eq!(census(&snapshot).unwrap(), 8 * native_queries() + 5);
+        assert_eq!(
+            counter.finish_counts().unwrap().directories,
+            u64::try_from(8 * native_opens()).unwrap()
+        );
         let counter = OpenCountScope::start().unwrap();
         snapshot.recheck().unwrap();
-        assert_eq!(counter.finish_counts().unwrap().directories, 16);
+        assert_eq!(
+            counter.finish_counts().unwrap().directories,
+            u64::try_from(8 * native_opens()).unwrap()
+        );
     }
     let counter = OpenCountScope::start().unwrap();
     check_absent(&parent, || {
@@ -67,7 +76,10 @@ fn source_absence_owner_reuses_original_graph_at_each_fresh_recheck() {
             .map(|_| ())
     })
     .unwrap();
-    assert_eq!(counter.finish_counts().unwrap().directories, 32);
+    assert_eq!(
+        counter.finish_counts().unwrap().directories,
+        u64::try_from(16 * native_opens()).unwrap()
+    );
     assert_eq!(snapshot.bytes(), None);
     assert!(!parent.outside().canonical_path().join(name).exists());
 }
@@ -124,7 +136,7 @@ fn source_absence_owner_checks_every_query_including_successful_missing() {
         &snapshot,
         VerificationControl::with_query_hook(deadline(), &cancel, &|| {
             queries.set(queries.get() + 1);
-            if queries.get() == 35 {
+            if queries.get() == 4 * native_queries() + 3 {
                 cancel.cancel();
             }
         }),
@@ -133,7 +145,7 @@ fn source_absence_owner_checks_every_query_including_successful_missing() {
         verification_failure(&result.unwrap_err()),
         Some(VerificationError::Cancelled)
     );
-    assert_eq!(queries.get(), 35);
+    assert_eq!(queries.get(), 4 * native_queries() + 3);
 }
 
 #[test]
@@ -159,7 +171,13 @@ fn source_absence_owner_refuses_new_entries_and_closes_each_original_context() {
             VerificationControl::with_query_hook(deadline(), &CancellationToken::new(), &|| {
                 queries.set(queries.get() + 1);
                 let before_lookup = matches!(kind, "file" | "directory" | "symlink" | "dangling");
-                if queries.get() == if before_lookup { 34 } else { 35 } {
+                if queries.get()
+                    == if before_lookup {
+                        4 * native_queries() + 2
+                    } else {
+                        4 * native_queries() + 3
+                    }
+                {
                     let path = parent.outside().canonical_path().join("source");
                     match kind {
                         "file" => fs::write(path, b"new").unwrap(),
@@ -199,14 +217,14 @@ fn source_absence_owner_preserves_native_io_before_late_cancel() {
         &name,
         VerificationControl::with_query_hook(deadline(), &cancel, &|| {
             queries.set(queries.get() + 1);
-            if queries.get() == 35 {
+            if queries.get() == 4 * native_queries() + 3 {
                 cancel.cancel();
             }
         }),
     );
     assert!(matches!(result, Err(SourceSnapshotError::Io(_))));
     assert!(cancel.is_cancelled());
-    assert_eq!(queries.get(), 35);
+    assert_eq!(queries.get(), 4 * native_queries() + 3);
 }
 
 #[test]
@@ -216,7 +234,7 @@ fn source_absence_owner_keeps_original_deadline_after_missing_and_at_final_closi
         return;
     };
     let snapshot = SourceSnapshot::open(&parent, OsStr::new("missing")).unwrap();
-    for stop in [1, 35, census(&snapshot).unwrap()] {
+    for stop in [1, 4 * native_queries() + 3, census(&snapshot).unwrap()] {
         let end = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0);
         let result = controlled(

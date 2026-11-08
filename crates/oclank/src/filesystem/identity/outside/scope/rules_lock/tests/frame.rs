@@ -1,6 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::filesystem::identity::outside::OutsideError;
 use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
 use crate::filesystem::identity::{IdentityError, VerificationError};
@@ -45,9 +48,15 @@ fn rules_owner_checks_both_original_private_contexts_and_scope_in_one_frame() {
             let counter = OpenCountScope::start().unwrap();
             selected.recheck().unwrap();
             let shared = counter.finish_counts().unwrap();
-            assert_eq!(shared.directories, 36);
+            assert_eq!(
+                shared.directories,
+                u64::try_from(18 * native_opens()).unwrap()
+            );
             assert_eq!(shared.entries, if established { 7 } else { 5 });
-            assert_eq!(cold.directories - shared.directories, 60);
+            assert_eq!(
+                cold.directories - shared.directories,
+                u64::try_from(30 * native_opens()).unwrap()
+            );
             assert_eq!(
                 cold.entries - shared.entries,
                 if established { 6 } else { 4 }
@@ -127,7 +136,7 @@ fn rules_namespace_controls_every_local_query_and_keeps_both_closing_sweeps() {
     let lock = fixture.lock(&discovery).unwrap();
     let mut scope = BindingScope::select(&lock, discovery).unwrap();
     let selected = scope.acquire_rules_lock(RulesAccess::Shared).unwrap();
-    let total = 16 * 4 + 4 + 7;
+    let total = 8 * native_queries() + 4 + 7;
     for stop in 1..=total {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
@@ -208,13 +217,17 @@ fn rules_namespace_closing_and_native_failures_keep_their_original_error_layers(
             VerificationControl::with_query_hook(deadline(), &cancel, &|| {
                 queries.set(queries.get() + 1);
                 match (change, queries.get()) {
-                    ("namespace", 41) => fs::set_permissions(
-                        selected.directory.outside().canonical_path(),
-                        fs::Permissions::from_mode(0o755),
-                    )
-                    .unwrap(),
-                    ("missing", 34) => fs::remove_file(path(&fixture, &binding)).unwrap(),
-                    ("missing", 35) => cancel.cancel(),
+                    ("namespace", query) if query == 4 * native_queries() + 9 => {
+                        fs::set_permissions(
+                            selected.directory.outside().canonical_path(),
+                            fs::Permissions::from_mode(0o755),
+                        )
+                        .unwrap();
+                    }
+                    ("missing", query) if query == 4 * native_queries() + 2 => {
+                        fs::remove_file(path(&fixture, &binding)).unwrap();
+                    }
+                    ("missing", query) if query == 4 * native_queries() + 3 => cancel.cancel(),
                     _ => {}
                 }
             }),
@@ -231,7 +244,7 @@ fn rules_namespace_closing_and_native_failures_keep_their_original_error_layers(
                 result,
                 Err(RulesLockError::File(PrivateFileError::Changed))
             ));
-            assert_eq!(queries.get(), 35);
+            assert_eq!(queries.get(), 4 * native_queries() + 3);
             assert!(cancel.is_cancelled());
         }
     }

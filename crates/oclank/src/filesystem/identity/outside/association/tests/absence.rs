@@ -2,6 +2,9 @@ use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -56,8 +59,11 @@ fn association_absence_frame_retains_the_full_key_and_checks_each_original_node_
             ))
             .unwrap();
         let count = count.finish_counts().unwrap();
-        assert_eq!((count.directories, count.entries), (24, 2));
-        assert_eq!(queries.get(), 119);
+        assert_eq!(
+            (count.directories, count.entries),
+            (u64::try_from(12 * native_opens()).unwrap(), 2)
+        );
+        assert_eq!(queries.get(), 12 * native_queries() + 23);
     }
     fixture.seed().unwrap();
     assert!(matches!(
@@ -72,7 +78,7 @@ fn association_absence_frame_controls_every_query_and_preempts_without_io() {
         return;
     };
     let absent = AssociationAbsence::from_missing(&fixture.lock, &fixture.worktree);
-    for stop in 1..=119 {
+    for stop in 1..=12 * native_queries() + 23 {
         let queries = Cell::new(0);
         let cancel = CancellationToken::new();
         let result = absent.recheck_controlled(VerificationControl::with_query_hook(
@@ -127,7 +133,7 @@ fn association_absence_frame_closes_all_original_owners_after_the_missing_query(
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 60 {
+                if queries.get() == 6 * native_queries() + 12 {
                     match change {
                         "repository-alias" => {
                             fs::remove_file(fixture.scratch.join(change)).unwrap();
@@ -149,7 +155,7 @@ fn association_absence_frame_closes_all_original_owners_after_the_missing_query(
             )),
             "unrelated" => {
                 result.unwrap();
-                assert_eq!(queries.get(), 119);
+                assert_eq!(queries.get(), 12 * native_queries() + 23);
             }
             _ => assert!(
                 matches!(
@@ -191,7 +197,7 @@ fn association_absence_frame_refuses_every_new_entry_without_reading_or_adopting
             ))
             .unwrap_err();
         assert!(matches!(error, AssociationAbsenceError::Appeared), "{kind}");
-        assert_eq!(queries.get(), 60);
+        assert_eq!(queries.get(), 6 * native_queries() + 12);
         let queries = Cell::new(0);
         let cancel = CancellationToken::new();
         let error = absent
@@ -200,14 +206,14 @@ fn association_absence_frame_refuses_every_new_entry_without_reading_or_adopting
                 &cancel,
                 &|| {
                     queries.set(queries.get() + 1);
-                    if queries.get() == 60 {
+                    if queries.get() == 6 * native_queries() + 12 {
                         cancel.cancel();
                     }
                 },
             ))
             .unwrap_err();
         assert_eq!(reason(&error), Some(VerificationError::Cancelled));
-        assert_eq!(queries.get(), 60);
+        assert_eq!(queries.get(), 6 * native_queries() + 12);
     }
 }
 
@@ -239,7 +245,7 @@ fn association_absence_frame_keeps_native_alias_failure_and_exact_lock_ownership
             &cancel,
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 41 {
+                if queries.get() == 4 * native_queries() + 9 {
                     cancel.cancel();
                 }
             },
@@ -248,7 +254,7 @@ fn association_absence_frame_keeps_native_alias_failure_and_exact_lock_ownership
     assert!(
         matches!(error, AssociationAbsenceError::Invalid(AssociationError::Identity(IdentityError::Io(error))) if error.kind()==io::ErrorKind::NotFound)
     );
-    assert_eq!(queries.get(), 41);
+    assert_eq!(queries.get(), 4 * native_queries() + 9);
     assert!(cancel.is_cancelled());
 }
 
@@ -276,11 +282,11 @@ fn association_absence_frame_keeps_actual_lookup_error_before_late_cancellation(
             &cancel,
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 59 {
+                if queries.get() == 6 * native_queries() + 11 {
                     fs::set_permissions(parent.canonical_path(), fs::Permissions::from_mode(0o0))
                         .unwrap();
                 }
-                if queries.get() == 60 {
+                if queries.get() == 6 * native_queries() + 12 {
                     cancel.cancel();
                 }
             },
@@ -294,7 +300,7 @@ fn association_absence_frame_keeps_actual_lookup_error_before_late_cancellation(
     } else {
         assert_eq!(reason(&error), Some(VerificationError::Cancelled));
     }
-    assert_eq!(queries.get(), 60);
+    assert_eq!(queries.get(), 6 * native_queries() + 12);
 }
 
 #[test]
@@ -303,7 +309,7 @@ fn association_absence_frame_preserves_the_original_lookup_and_closing_deadlines
         return;
     };
     let absent = AssociationAbsence::from_missing(&fixture.lock, &fixture.worktree);
-    for stop in [60, 119] {
+    for stop in [6 * native_queries() + 12, 12 * native_queries() + 23] {
         let end = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0);
         let result = absent.recheck_controlled(VerificationControl::with_query_hook(
