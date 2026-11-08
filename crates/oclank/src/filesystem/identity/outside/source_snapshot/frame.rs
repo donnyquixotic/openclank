@@ -86,33 +86,58 @@ fn absence_error(error: IdentityError) -> SourceSnapshotError {
     }
 }
 
+/// Borrowed original file facts or exact absence; this contains no completed verification.
+#[derive(Clone, Copy)]
+pub(in crate::filesystem::identity::outside) enum SourceObservation<'source> {
+    Present {
+        file: &'source PrivateFile,
+        bytes: &'source [u8],
+    },
+    Absent {
+        parent: &'source PrivateDirectory,
+        name: &'source OsStr,
+    },
+}
+
 impl SourceSnapshot {
+    /// Borrows original observations without opening, checking or replacing any object.
+    pub(in crate::filesystem::identity::outside) fn observation(&self) -> SourceObservation<'_> {
+        match &self.0 {
+            Observation::Present { file, bytes } => SourceObservation::Present { file, bytes },
+            Observation::Absent { parent, name } => SourceObservation::Absent { parent, name },
+        }
+    }
+}
+
+impl<'source> SourceObservation<'source> {
     /// Borrows the original present file without selecting or checking a replacement.
     pub(in crate::filesystem::identity::outside) const fn original_file(
-        &self,
-    ) -> Option<&PrivateFile> {
-        match &self.0 {
-            Observation::Present { file, .. } => Some(file),
-            Observation::Absent { .. } => None,
+        self,
+    ) -> Option<&'source PrivateFile> {
+        match self {
+            Self::Present { file, .. } => Some(file),
+            Self::Absent { .. } => None,
         }
     }
 
     /// Borrows the exact original private parent without performing or retaining a check.
-    pub(in crate::filesystem::identity::outside) fn original_parent(&self) -> &PrivateDirectory {
-        match &self.0 {
-            Observation::Present { file, .. } => file.parent(),
-            Observation::Absent { parent, .. } => parent,
+    pub(in crate::filesystem::identity::outside) fn original_parent(
+        self,
+    ) -> &'source PrivateDirectory {
+        match self {
+            Self::Present { file, .. } => file.parent(),
+            Self::Absent { parent, .. } => parent,
         }
     }
 
-    /// Checks original bytes or exact absence using this owner's opened private facets.
+    /// Checks complete original bytes or exact absence inside the owner's opened private frame.
     pub(in crate::filesystem::identity::outside) fn recheck_within(
-        &self,
+        self,
         checked: &CheckedPrivateDirectory<'_, '_>,
     ) -> Result<bool, SourceSnapshotError> {
-        match &self.0 {
-            Observation::Present { file, bytes } => check_present(file, bytes, checked),
-            Observation::Absent { parent, name } => {
+        match self {
+            Self::Present { file, bytes } => check_present(file, bytes, checked),
+            Self::Absent { parent, name } => {
                 check_absent(parent, name, checked)?;
                 Ok(true)
             }
