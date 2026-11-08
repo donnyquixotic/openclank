@@ -37,27 +37,15 @@ pub(super) fn check_if_requested() {
         assert!(directory.route_method == RouteMethod::ExtMetadata);
         require_mount(&mount, "ext4");
         let held = RouteIdentity::from_stat(&Query::Held.run(&directory).unwrap()).unwrap();
-        for route in [Query::Selected, Query::Canonical] {
-            let selected = RouteIdentity::from_stat(&route.run(&directory).unwrap()).unwrap();
-            assert!(held == selected);
-        }
-        let opens = OpenCountScope::start().unwrap();
-        if fast {
-            directory
-                .check_local(VerificationControl::unbounded())
-                .unwrap();
+        let expected = root.join(if suffix.starts_with("terminal") {
+            "target"
         } else {
-            directory
-                .check_reopened(VerificationControl::unbounded())
-                .unwrap();
-        }
-        assert_eq!(opens.finish().unwrap(), if fast { 0 } else { 2 });
-        directory
-            .check_local(VerificationControl::unbounded())
-            .unwrap();
-        directory
-            .check_reopened(VerificationControl::unbounded())
-            .unwrap();
+            "target/m/etc"
+        });
+        let expected =
+            rustix::fs::statx(rustix::fs::CWD, &expected, AtFlags::empty(), REQUIRED).unwrap();
+        assert!(held.same_object(RouteIdentity::from_stat(&expected).unwrap()));
+        compare_cold_route(&root, &mount, &directory, fast, held);
     }
     writeln!(io::stderr().lock(), "ROUTE_AUTOMOUNT_DIFFERENTIAL_PROVED").unwrap();
 }
@@ -79,4 +67,57 @@ fn has_mount(path: &Path, filesystem: &str) -> bool {
             fields.split_whitespace().nth(4) == path.to_str()
                 && tail.split_whitespace().next() == Some(filesystem)
         })
+}
+
+fn compare_cold_route(
+    root: &Path,
+    point: &Path,
+    directory: &NativeDirectory,
+    fast: bool,
+    held: RouteIdentity,
+) {
+    directory
+        .check_local(VerificationControl::unbounded())
+        .unwrap();
+    directory
+        .check_reopened(VerificationControl::unbounded())
+        .unwrap();
+    let name = point
+        .strip_prefix(root)
+        .unwrap()
+        .to_string_lossy()
+        .replace('/', "-");
+    let retained = root.join(format!("retained-{name}"));
+    fs::create_dir(&retained).unwrap();
+    super::bind_fallback::mount(&[
+        std::ffi::OsStr::new("--move"),
+        point.as_os_str(),
+        retained.as_os_str(),
+    ]);
+    assert!(!has_mount(point, "ext4"));
+    let opens = OpenCountScope::start().unwrap();
+    if fast {
+        directory
+            .check_local(VerificationControl::unbounded())
+            .unwrap();
+    } else {
+        directory
+            .check_reopened(VerificationControl::unbounded())
+            .unwrap();
+    }
+    assert_eq!(opens.finish().unwrap(), 2);
+    require_mount(point, "ext4");
+    let current = RouteIdentity::from_stat(&Query::Held.run(directory).unwrap()).unwrap();
+    assert!(held == current);
+    for route in [Query::Selected, Query::Canonical] {
+        let selected = RouteIdentity::from_stat(&route.run(directory).unwrap()).unwrap();
+        assert!(held.same_object(selected));
+        assert_ne!(held.mount, selected.mount);
+    }
+    directory
+        .check_local(VerificationControl::unbounded())
+        .unwrap();
+    directory
+        .check_reopened(VerificationControl::unbounded())
+        .unwrap();
 }

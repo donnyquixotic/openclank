@@ -87,7 +87,7 @@ pub(super) fn check_if_requested() {
     writeln!(io::stderr().lock(), "ROUTE_BIND_FALLBACK_PROVED").unwrap();
 }
 
-fn mount(arguments: &[&std::ffi::OsStr]) {
+pub(super) fn mount(arguments: &[&std::ffi::OsStr]) {
     let output = std::process::Command::new("mount")
         .args(arguments)
         .output()
