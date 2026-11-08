@@ -120,7 +120,7 @@ fn directory_name_profile_frame_has_one_pair_of_identity_sweeps_and_one_readable
         let actual = rustix::fs::fstatfs(&leaf.directory().0).unwrap();
         if actual.f_type == EXT_FAMILY {
             assert_eq!(observed.unwrap(), mount(&leaf.directory().0).unwrap());
-            assert_eq!(count, 4 * depth + 1);
+            assert_eq!(count, 2 * leaf.local_directory_opens() * depth + 1);
         } else {
             assert!(matches!(observed, Err(NameProfileError::Unsupported)));
             assert_eq!(count, 2 * depth);
@@ -192,7 +192,7 @@ fn directory_name_profile_frame_rejects_foreign_readable_handles_and_native_flag
             VerificationError::MissingDependency
         )))
     ));
-    assert_eq!(scope.finish().unwrap(), 2);
+    assert_eq!(scope.finish().unwrap(), root.local_directory_opens());
     let scope = OpenCountScope::start().unwrap();
     let result = graph::verify(&root, |checked| {
         directory_mount_query(
@@ -204,7 +204,7 @@ fn directory_name_profile_frame_rejects_foreign_readable_handles_and_native_flag
         )
     });
     assert!(matches!(result, Err(NameProfileError::Changed)));
-    assert_eq!(scope.finish().unwrap(), 3);
+    assert_eq!(scope.finish().unwrap(), root.local_directory_opens() + 1);
     let scope = OpenCountScope::start().unwrap();
     let result = graph::verify(&root, |checked| {
         directory_mount_query(
@@ -216,7 +216,7 @@ fn directory_name_profile_frame_rejects_foreign_readable_handles_and_native_flag
         )
     });
     assert!(matches!(result, Err(NameProfileError::Unsupported)));
-    assert_eq!(scope.finish().unwrap(), 3);
+    assert_eq!(scope.finish().unwrap(), root.local_directory_opens() + 1);
     let scope = OpenCountScope::start().unwrap();
     let result = graph::verify(&root, |checked| {
         directory_mount_query(
@@ -233,7 +233,7 @@ fn directory_name_profile_frame_rejects_foreign_readable_handles_and_native_flag
     assert!(
         matches!(result, Err(NameProfileError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
     );
-    assert_eq!(scope.finish().unwrap(), 3);
+    assert_eq!(scope.finish().unwrap(), root.local_directory_opens() + 1);
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn directory_name_profile_frame_rejects_changed_readable_and_closing_held_mount_
         });
         assert!(matches!(result, Err(NameProfileError::Changed)));
         assert_eq!(calls, changed_query);
-        assert_eq!(scope.finish().unwrap(), 3);
+        assert_eq!(scope.finish().unwrap(), root.local_directory_opens() + 1);
     }
 }
 

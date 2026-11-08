@@ -1,5 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+    fixture_metadata_enabled,
+};
 use crate::fixture::Scratch;
 use std::cell::Cell;
 use std::ffi::OsStr;
@@ -40,7 +44,11 @@ fn parent_selection_walk_counts_all_construction_for_actual_increasing_chains() 
             let opens = count.finish().unwrap();
             let entry_bound = 8 * 2 + 32;
             let final_bound = 8 * ((edges + 2) + 2 * edges) + 32;
-            assert_eq!(opens, 12 * edges + 16);
+            assert_eq!(
+                opens,
+                (4 * u64::try_from(native_opens()).unwrap() + 4) * edges
+                    + 8 * u64::try_from(native_opens()).unwrap()
+            );
             assert!(opens <= entry_bound + final_bound + 8 * edges + 8);
         }
     }
@@ -69,7 +77,11 @@ fn parent_selection_walk_preserves_original_child_parent_allocations_without_pre
         assert!(Arc::ptr_eq(&selected, &root));
         let opens = count.finish().unwrap();
         let depth = u64::try_from(depth).unwrap();
-        assert_eq!(opens, 17 * depth + 8);
+        assert_eq!(
+            opens,
+            (7 * u64::try_from(native_opens()).unwrap() + 3) * depth
+                + 4 * u64::try_from(native_opens()).unwrap()
+        );
         let graph_bound = 8 * ((depth + 1) + depth) + 32;
         assert!(opens <= graph_bound + (8 * ((depth + 1) + 2 * depth) + 32) + 8 * depth + 8);
     }
@@ -115,7 +127,9 @@ fn parent_selection_walk_controls_every_capture_and_final_query() {
     let start = NativeDirectory::open(&fixture.join("child")).unwrap();
     let target = NativeDirectory::open(&fixture.join("target")).unwrap();
     let edges = start.canonical_path().ancestors().count() - 1;
-    let total = 48 * edges + 66;
+    let total = (4 * native_queries() + 16 + 2 * usize::from(fixture_metadata_enabled())) * edges
+        + 8 * native_queries()
+        + 2;
     for stop in 1..=total {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
@@ -163,7 +177,9 @@ fn parent_selection_walk_keeps_native_error_first_and_final_completion_deadline(
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        cancel.cancel();
+        if queries.get() == if fixture_metadata_enabled() { 3 } else { 1 } {
+            cancel.cancel();
+        }
     };
     let count = OpenCountScope::start().unwrap();
     let result = ParentSelectionWalk::start(
@@ -178,13 +194,27 @@ fn parent_selection_walk_keeps_native_error_first_and_final_completion_deadline(
     assert!(
         matches!(result, Err(IdentityError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound)
     );
-    assert_eq!(queries.get(), 1);
-    assert_eq!(count.finish().unwrap(), 1);
+    assert_eq!(
+        queries.get(),
+        if fixture_metadata_enabled() { 3 } else { 1 }
+    );
+    assert_eq!(
+        count.finish().unwrap(),
+        u64::from(!fixture_metadata_enabled())
+    );
 }
 
 #[test]
 fn parent_selection_walk_refuses_a_changed_captured_parent_name_before_closing_child() {
-    for (mode, expected_queries, expected_opens) in [(0, 14, 4), (1, 10, 3), (2, 12, 3)] {
+    for (mode, expected_queries, expected_opens) in [
+        (
+            0,
+            native_queries() + 6 + 2 * usize::from(fixture_metadata_enabled()),
+            native_opens() + 2,
+        ),
+        (1, native_queries() + 2, native_opens() + 1),
+        (2, native_queries() + 4, native_opens() + 1),
+    ] {
         let fixture = Scratch::created("parent-selection-relation");
         fs::create_dir_all(fixture.join("a/w")).unwrap();
         fs::create_dir(fixture.join("target")).unwrap();
@@ -201,7 +231,7 @@ fn parent_selection_walk_refuses_a_changed_captured_parent_name_before_closing_c
         let hook = || {
             if armed.get() {
                 queries.set(queries.get() + 1);
-                if queries.get() == 8 {
+                if queries.get() == native_queries() {
                     fs::rename(fixture.join("a"), fixture.join("retired")).unwrap();
                     if mode == 2 {
                         fs::create_dir(fixture.join("a")).unwrap();
@@ -222,7 +252,10 @@ fn parent_selection_walk_refuses_a_changed_captured_parent_name_before_closing_c
         let count = OpenCountScope::start().unwrap();
         assert!(matches!(walk.select_parent(), Err(IdentityError::Changed)));
         assert_eq!(queries.get(), expected_queries);
-        assert_eq!(count.finish().unwrap(), expected_opens);
+        assert_eq!(
+            count.finish().unwrap(),
+            u64::try_from(expected_opens).unwrap()
+        );
     }
 }
 
@@ -246,7 +279,7 @@ fn parent_selection_walk_final_physical_edges_reopen_current_parent_before_nativ
             let hook = || {
                 if armed.get() {
                     queries.set(queries.get() + 1);
-                    if queries.get() == 24 {
+                    if queries.get() == 3 * native_queries() {
                         fs::rename(fixture.join("a"), fixture.join("retired")).unwrap();
                         if changed_object {
                             fs::create_dir(fixture.join("a")).unwrap();
@@ -283,8 +316,14 @@ fn parent_selection_walk_final_physical_edges_reopen_current_parent_before_nativ
             armed.set(true);
             let count = OpenCountScope::start().unwrap();
             assert!(matches!(walk.finish(), Err(IdentityError::Changed)));
-            assert_eq!(queries.get(), if changed_object { 28 } else { 26 });
-            assert_eq!(count.finish().unwrap(), 7);
+            assert_eq!(
+                queries.get(),
+                3 * native_queries() + if changed_object { 4 } else { 2 }
+            );
+            assert_eq!(
+                count.finish().unwrap(),
+                u64::try_from(3 * native_opens() + 1).unwrap()
+            );
         }
     }
 }

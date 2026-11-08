@@ -2,6 +2,10 @@ use super::*;
 use crate::filesystem::identity::DirectoryIdentity;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::Selection;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+    fixture_metadata_enabled,
+};
 use crate::fixture::Scratch;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -65,11 +69,18 @@ fn retained_ancestor_plan_constructs_once_with_original_parent_arcs_and_linear_b
         let e = a - 1;
         let n = inventory(&plan);
         assert_eq!(n, a + 3);
-        let entry = 4 * (depth + 3);
-        let cut = 4 * n + 2 * e;
+        let entry = 2 * native_opens() * (depth + 3);
+        let cut = 2 * native_opens() * n + 2 * e;
         assert_eq!(
             construction.directories,
-            u64::try_from(entry + cut + 6 * e + depth + 2).unwrap()
+            u64::try_from(
+                entry
+                    + cut
+                    + (2 * native_opens() + 2) * (e - depth)
+                    + (3 * native_opens() + 1) * depth
+                    + 2
+            )
+            .unwrap()
         );
         assert!(construction.directories <= u64::try_from(entry + cut + 8 * a + 8).unwrap());
         let expected = owner
@@ -110,7 +121,7 @@ fn retained_ancestor_plan_checks_entire_union_around_each_child_before_parent_sy
     let owner = owner(&fixture, 1).unwrap();
     let plan = OutsideAncestorPlan::collect(&owner, VerificationControl::unbounded()).unwrap();
     let a = plan.directories.len();
-    let cut = 4 * inventory(&plan) + 2 * (a - 1);
+    let cut = 2 * native_opens() * inventory(&plan) + 2 * (a - 1);
     let mut visited = Vec::new();
     let counter = OpenCountScope::start().unwrap();
     plan.sync_with(VerificationControl::unbounded(), |directory| {
@@ -165,12 +176,13 @@ fn retained_ancestor_plan_construction_controls_every_query_and_releases_no_fail
     .unwrap();
     assert_eq!(
         total.get(),
-        16 * 4
-            + 6
-            + 28
-            + 22 * (plan.directories.len() - 2)
+        2 * native_queries() * 4
+            + (6 + 2 * usize::from(fixture_metadata_enabled()))
+            + (3 * native_queries() + 4)
+            + (2 * native_queries() + 6 + 2 * usize::from(fixture_metadata_enabled()))
+                * (plan.directories.len() - 2)
             + 2
-            + 16 * inventory(&plan)
+            + 2 * native_queries() * inventory(&plan)
             + 8 * (plan.directories.len() - 1)
             + 4
     );
@@ -211,7 +223,7 @@ fn retained_ancestor_plan_sync_controls_both_complete_cuts_and_actual_local_io()
     let fixture = Scratch::created("retained-ancestor-plan-sync-control");
     let owner = owner(&fixture, 0).unwrap();
     let plan = OutsideAncestorPlan::collect(&owner, VerificationControl::unbounded()).unwrap();
-    let q = 16 * inventory(&plan) + 8 * (plan.directories.len() - 1) + 4;
+    let q = 2 * native_queries() * inventory(&plan) + 8 * (plan.directories.len() - 1) + 4;
     let total = Cell::new(0);
     plan.sync_all(VerificationControl::with_query_hook(
         deadline(),
@@ -266,7 +278,11 @@ fn retained_ancestor_plan_closes_original_owner_after_pending_steps_and_keeps_de
         let queries = Cell::new(0);
         let changed = Cell::new(false);
         // Both the original child and data selection have departed before this later step.
-        let mutation_query = 16 * 4 + 6 + 28 + 22 + 1;
+        let mutation_query = 2 * native_queries() * 4
+            + (6 + 2 * usize::from(fixture_metadata_enabled()))
+            + (3 * native_queries() + 4)
+            + (2 * native_queries() + 6 + 2 * usize::from(fixture_metadata_enabled()))
+            + 1;
         let result = OutsideAncestorPlan::collect(
             &owner,
             VerificationControl::with_query_hook(deadline(), &CancellationToken::new(), &|| {

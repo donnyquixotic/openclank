@@ -21,13 +21,16 @@ fn ambient_constructor_controls_each_actual_query_and_keeps_default_capture() {
         VerificationControl::with_query_hook(deadline(), &cancel, &hook),
     )
     .unwrap();
-    assert_eq!(queries.get(), 6);
+    assert_eq!(
+        queries.get(),
+        6 + 2 * usize::from(super::super::super::fixture_metadata_enabled())
+    );
     assert_eq!(scope.finish().unwrap(), 2);
     selected.recheck().unwrap();
     let scope = OpenCountScope::start().unwrap();
     NativeDirectory::open(&scratch).unwrap();
     assert_eq!(scope.finish().unwrap(), 2);
-    for stop in 1..=6 {
+    for stop in 1..=6 + 2 * usize::from(super::super::super::fixture_metadata_enabled()) {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0);
         let hook = || {

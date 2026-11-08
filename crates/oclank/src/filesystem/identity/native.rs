@@ -149,6 +149,26 @@ impl NativeDirectory {
         self.selection.anchor()
     }
 
+    /// Inventories the original queries in this directory's local check.
+    #[cfg(all(test, target_os = "linux"))]
+    #[expect(
+        clippy::unused_self,
+        reason = "The current local checker has one uniform query inventory."
+    )]
+    pub(in crate::filesystem::identity) const fn local_query_count(&self) -> u64 {
+        8
+    }
+
+    /// Inventories the original selection and canonical-name opens for this directory.
+    #[cfg(all(test, target_os = "linux"))]
+    #[expect(
+        clippy::unused_self,
+        reason = "The current local checker has one uniform descriptor inventory."
+    )]
+    pub(in crate::filesystem::identity) const fn local_directory_opens(&self) -> u64 {
+        2
+    }
+
     /// Borrows a supplied ambient spelling; descriptor-relative selections have no separate input path.
     pub(super) fn input_path(&self) -> Option<&Path> {
         match &self.selection {
@@ -281,6 +301,24 @@ impl NativeDirectory {
             selection,
         }))
     }
+}
+
+/// Reports whether independently profiled fixtures use a descriptor-free local checker.
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::filesystem::identity) const fn fixture_metadata_enabled() -> bool {
+    false
+}
+
+/// Inventories one local check for an independently ext-profiled test directory.
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::filesystem::identity) const fn fixture_local_queries() -> usize {
+    8
+}
+
+/// Inventories descriptor allocation for an independently ext-profiled test directory.
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::filesystem::identity) const fn fixture_local_opens() -> usize {
+    2
 }
 
 #[cfg(unix)]

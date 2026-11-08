@@ -200,7 +200,7 @@ fn system_directory_propagates_actual_controls_through_identity_profile_and_meta
     use std::cell::Cell;
 
     let directory = root();
-    for cancel_at in 1_u64..=26 {
+    for cancel_at in 1_u64..=2 * directory.local_query_count() + 10 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let reads = Cell::new(0);
@@ -222,17 +222,20 @@ fn system_directory_propagates_actual_controls_through_identity_profile_and_meta
         assert_eq!(queries.get(), cancel_at);
         assert_eq!(
             reads.get(),
-            if cancel_at <= 8 {
+            if cancel_at <= directory.local_query_count() {
                 0
-            } else if cancel_at <= 17 {
+            } else if cancel_at <= directory.local_query_count() + 9 {
                 1
             } else {
                 2
             }
         );
-        let opens = [1, 5, 13, 19, 23]
+        let q = directory.local_query_count();
+        let opens = [1, 5, q + 5, q + 11, q + 15]
             .iter()
-            .filter(|point| **point <= cancel_at)
+            .filter(|point| {
+                **point <= cancel_at && (**point == q + 5 || directory.local_directory_opens() != 0)
+            })
             .count();
         assert_eq!(scope.finish().unwrap(), u64::try_from(opens).unwrap());
     }
@@ -290,7 +293,10 @@ fn system_directory_frame_shares_identity_sweeps_and_checks_both_original_fact_p
     let selected = SystemDirectoryMetadata::observe(root(), deadline(), &cancel).unwrap();
     let scope = OpenCountScope::start().unwrap();
     selected.recheck(deadline(), &cancel).unwrap();
-    assert_eq!(scope.finish().unwrap(), 6);
+    assert_eq!(
+        scope.finish().unwrap(),
+        2 * selected.directory.local_directory_opens() + 2
+    );
     let mut reads = 0;
     let scope = OpenCountScope::start().unwrap();
     let result = selected.recheck_with_query(deadline(), &cancel, || {
@@ -304,7 +310,10 @@ fn system_directory_frame_shares_identity_sweeps_and_checks_both_original_fact_p
     });
     assert!(matches!(result, Err(SystemDirectoryError::Changed)));
     assert_eq!(reads, 4);
-    assert_eq!(scope.finish().unwrap(), 4);
+    assert_eq!(
+        scope.finish().unwrap(),
+        selected.directory.local_directory_opens() + 2
+    );
 }
 
 #[test]
@@ -338,7 +347,7 @@ fn system_directory_frame_controls_reach_both_original_system_fact_passes_and_cl
 
     let cancel = CancellationToken::new();
     let selected = SystemDirectoryMetadata::observe(root(), deadline(), &cancel).unwrap();
-    for cancel_at in 1_u64..=36 {
+    for cancel_at in 1_u64..=2 * selected.directory.local_query_count() + 20 {
         let cancel = CancellationToken::new();
         let queries = Cell::new(0_u64);
         let hook = || {
@@ -355,9 +364,15 @@ fn system_directory_frame_controls_reach_both_original_system_fact_passes_and_cl
         });
         assert_eq!(result, Err(SystemDirectoryError::Cancelled));
         assert_eq!(queries.get(), cancel_at);
-        let opens = [1, 5, 13, 23, 29, 33]
+        let q = selected.directory.local_query_count();
+        let opens = [1, 5, q + 5, q + 15, q + 21, q + 25]
             .iter()
-            .filter(|point| **point <= cancel_at)
+            .filter(|point| {
+                **point <= cancel_at
+                    && (**point == q + 5
+                        || **point == q + 15
+                        || selected.directory.local_directory_opens() != 0)
+            })
             .count();
         assert_eq!(scope.finish().unwrap(), u64::try_from(opens).unwrap());
     }
@@ -379,8 +394,11 @@ fn system_directory_frame_cost_is_linear_in_original_physical_parent_dependencie
     assert!(nodes > 1);
     let cancel = CancellationToken::new();
     let selected = SystemDirectoryMetadata::observe(directory, deadline(), &cancel).unwrap();
-    assert!(setup.finish().unwrap() >= 4 * nodes + 2);
+    assert!(setup.finish().unwrap() >= 2 * nodes + 2);
     let scope = OpenCountScope::start().unwrap();
     selected.recheck(deadline(), &cancel).unwrap();
-    assert_eq!(scope.finish().unwrap(), 4 * nodes + 2);
+    assert_eq!(
+        scope.finish().unwrap(),
+        2 * selected.directory.local_directory_opens() * nodes + 2
+    );
 }

@@ -1,11 +1,20 @@
 use super::*;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+    fixture_metadata_enabled,
+};
 use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 #[test]
 fn native_attribution_opening_keeps_first_request_for_shared_anchors_and_repeated_roots() {
-    for (change, expected_root, stop) in [("anchor", 0, 1), ("child", 0, 9), ("second", 1, 17)] {
+    let selected_query = if fixture_metadata_enabled() { 3 } else { 1 };
+    for (change, expected_root, stop) in [
+        ("anchor", 0, selected_query),
+        ("child", 0, native_queries() + selected_query),
+        ("second", 1, 2 * native_queries() + selected_query),
+    ] {
         let scratch = Scratch::created("native-attribution-open");
         fs::create_dir_all(scratch.join("tree/child")).unwrap();
         fs::create_dir(scratch.join("other")).unwrap();
@@ -54,8 +63,12 @@ fn native_attribution_opening_keeps_first_request_for_shared_anchors_and_repeate
 
 #[test]
 fn native_attribution_closing_keeps_original_request_and_never_releases_candidate() {
-    for (change, expected_root, queries) in [("anchor", 0, 41), ("child", 0, 33), ("second", 1, 25)]
-    {
+    let selected_query = if fixture_metadata_enabled() { 3 } else { 1 };
+    for (change, expected_root, queries) in [
+        ("anchor", 0, 5 * native_queries() + selected_query),
+        ("child", 0, 4 * native_queries() + selected_query),
+        ("second", 1, 3 * native_queries() + selected_query),
+    ] {
         let scratch = Scratch::created("native-attribution-close");
         fs::create_dir_all(scratch.join("tree/child")).unwrap();
         fs::create_dir(scratch.join("other")).unwrap();
@@ -119,7 +132,10 @@ fn native_attribution_keeps_distinct_selections_of_one_object_and_original_dupli
     assert!(
         matches!(error, GraphFailure::Directory {root: 2, error: IdentityError::Io(error)} if error.kind()==io::ErrorKind::NotFound)
     );
-    assert_eq!(count.finish().unwrap(), 3);
+    assert_eq!(
+        count.finish().unwrap(),
+        u64::try_from(native_opens() + usize::from(!fixture_metadata_enabled())).unwrap()
+    );
 }
 
 #[test]
@@ -138,7 +154,10 @@ fn native_attribution_preserves_local_error_and_distinguishes_owner_controls_wit
     )
     .unwrap_err();
     assert!(matches!(error, GraphFailure::Local(Local::Refused)));
-    assert_eq!(count.finish().unwrap(), 2);
+    assert_eq!(
+        count.finish().unwrap(),
+        u64::try_from(native_opens()).unwrap()
+    );
     for preempted in [false, true] {
         let cancel = CancellationToken::new();
         if preempted {
@@ -161,7 +180,14 @@ fn native_attribution_preserves_local_error_and_distinguishes_owner_controls_wit
             GraphFailure::Owner(IdentityError::Verification(VerificationError::Cancelled))
         ));
         assert_eq!(called.get(), !preempted);
-        assert_eq!(count.finish().unwrap(), if preempted { 0 } else { 2 });
+        assert_eq!(
+            count.finish().unwrap(),
+            if preempted {
+                0
+            } else {
+                u64::try_from(native_opens()).unwrap()
+            }
+        );
     }
 }
 
@@ -172,7 +198,7 @@ fn native_attribution_controls_every_query_and_preserves_root_through_reverse_cl
     fs::create_dir(scratch.join("b")).unwrap();
     let a = NativeDirectory::open(&scratch.join("a")).unwrap();
     let b = NativeDirectory::open(&scratch.join("b")).unwrap();
-    for stop in 1..=32 {
+    for stop in 1..=4 * native_queries() {
         let cancel = CancellationToken::new();
         let seen = Cell::new(0);
         let called = Cell::new(false);
@@ -194,13 +220,17 @@ fn native_attribution_controls_every_query_and_preserves_root_through_reverse_cl
             },
         )
         .unwrap_err();
-        let expected_root = if (9..=24).contains(&stop) { 2 } else { 0 };
+        let expected_root = if (native_queries() + 1..=3 * native_queries()).contains(&stop) {
+            2
+        } else {
+            0
+        };
         assert!(
             matches!(error, GraphFailure::Directory {root, error: IdentityError::Verification(VerificationError::Cancelled)} if root==expected_root),
             "query{stop}: {error:?}"
         );
         assert_eq!(seen.get(), stop);
-        assert_eq!(called.get(), stop > 16);
+        assert_eq!(called.get(), stop > 2 * native_queries());
     }
 }
 
@@ -208,7 +238,7 @@ fn native_attribution_controls_every_query_and_preserves_root_through_reverse_cl
 fn native_attribution_keeps_original_deadline_at_opening_and_closing_native_queries() {
     let scratch = Scratch::created("native-attribution-deadline");
     let root = NativeDirectory::open(&scratch).unwrap();
-    for stop in [1, 16] {
+    for stop in [1, 2 * native_queries()] {
         let end = Instant::now() + Duration::from_secs(1);
         let seen = Cell::new(0);
         let error = verify_roots_attributed_controlled(
@@ -266,5 +296,8 @@ fn native_attribution_final_owner_stop_discards_candidate_after_actual_closing()
         )))
     ));
     assert_eq!(checked.get(), 2);
-    assert_eq!(count.finish().unwrap(), 4);
+    assert_eq!(
+        count.finish().unwrap(),
+        u64::try_from(2 * native_opens()).unwrap()
+    );
 }

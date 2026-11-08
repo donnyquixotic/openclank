@@ -29,7 +29,10 @@ fn native_graph_deep_original_selections_have_two_linear_sweeps_and_separate_set
         let setup_count = setup.finish().unwrap();
         let scope = OpenCountScope::start().unwrap();
         leaf.recheck().unwrap();
-        assert_eq!(scope.finish().unwrap(), 4 * depth);
+        assert_eq!(
+            scope.finish().unwrap(),
+            2 * leaf.local_directory_opens() * depth
+        );
         assert!(setup_count >= 2 * depth);
     }
 }
@@ -51,7 +54,10 @@ fn native_graph_shares_exact_dependencies_but_keeps_separate_selections_of_one_o
             checked.require(&b)
         })
         .unwrap();
-    assert_eq!(scope.finish().unwrap(), 12);
+    assert_eq!(
+        scope.finish().unwrap(),
+        6 * u64::try_from(super::super::fixture_local_opens()).unwrap()
+    );
     let other_root = NativeDirectory::open(&scratch).unwrap();
     assert!(super::super::super::same_directory(root.directory(), other_root.directory()).unwrap());
     let scope = OpenCountScope::start().unwrap();
@@ -59,7 +65,7 @@ fn native_graph_shares_exact_dependencies_but_keeps_separate_selections_of_one_o
         .unwrap()
         .run(|checked| checked.require(&other_root))
         .unwrap();
-    assert_eq!(scope.finish().unwrap(), 8);
+    assert_eq!(scope.finish().unwrap(), 4 * root.local_directory_opens());
     assert!(matches!(
         frame([root.as_ref()])
             .unwrap()
@@ -131,7 +137,10 @@ fn native_graph_failure_stops_at_first_cause_and_releases_no_leaf_result() {
         matches!(result, Err(IdentityError::Io(error)) if error.kind() == io::ErrorKind::NotFound)
     );
     assert!(!called.get());
-    assert_eq!(scope.finish().unwrap(), 1);
+    assert_eq!(
+        scope.finish().unwrap(),
+        u64::from(root.local_directory_opens() != 0)
+    );
     symlink("original", scratch.join("alias")).unwrap();
     let scope = OpenCountScope::start().unwrap();
     let result = frame([root.as_ref()])
@@ -140,7 +149,7 @@ fn native_graph_failure_stops_at_first_cause_and_releases_no_leaf_result() {
     assert!(
         matches!(result, Err(IdentityError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
     );
-    assert_eq!(scope.finish().unwrap(), 2);
+    assert_eq!(scope.finish().unwrap(), root.local_directory_opens());
     let scope = OpenCountScope::start().unwrap();
     let result = frame([root.as_ref()]).unwrap().run(|_| {
         fs::remove_file(scratch.join("alias")).unwrap();
@@ -149,7 +158,10 @@ fn native_graph_failure_stops_at_first_cause_and_releases_no_leaf_result() {
     assert!(
         matches!(result, Err(IdentityError::Io(error)) if error.kind() == io::ErrorKind::NotFound)
     );
-    assert_eq!(scope.finish().unwrap(), 3);
+    assert_eq!(
+        scope.finish().unwrap(),
+        root.local_directory_opens() + u64::from(root.local_directory_opens() != 0)
+    );
 }
 
 #[test]
@@ -177,7 +189,7 @@ fn native_graph_each_public_check_requeries_and_generic_identity_allows_unrelate
         fs::write(scratch.join(name), b"unrelated entry").unwrap();
         let scope = OpenCountScope::start().unwrap();
         root.recheck().unwrap();
-        assert_eq!(scope.finish().unwrap(), 4);
+        assert_eq!(scope.finish().unwrap(), 2 * root.local_directory_opens());
     }
 }
 
