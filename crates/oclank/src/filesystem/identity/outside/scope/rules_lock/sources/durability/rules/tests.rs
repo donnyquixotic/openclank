@@ -29,8 +29,11 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(10)
 }
 
-fn parents(path: &Path) -> Vec<PathBuf> {
-    path.ancestors().map(Path::to_path_buf).collect()
+fn parents(path: &Path) -> io::Result<Vec<PathBuf>> {
+    Ok(fs::canonicalize(path)?
+        .ancestors()
+        .map(Path::to_path_buf)
+        .collect())
 }
 
 #[test]
@@ -97,15 +100,15 @@ fn source_rules_durability_keeps_every_original_file_and_child_before_parent_req
     let bindings = fixture.scratch.join("data/bindings");
     let rules = fixture.scratch.join("data/rules");
     let expected = std::iter::once(files[0].clone())
-        .chain(parents(&worktrees))
+        .chain(parents(&worktrees).unwrap())
         .chain(std::iter::once(files[1].clone()))
-        .chain(parents(&bindings))
-        .chain(parents(&worktrees))
+        .chain(parents(&bindings).unwrap())
+        .chain(parents(&worktrees).unwrap())
         .chain(std::iter::once(files[1].clone()))
-        .chain(parents(&bindings))
-        .chain(parents(&worktrees))
+        .chain(parents(&bindings).unwrap())
+        .chain(parents(&worktrees).unwrap())
         .chain(std::iter::once(files[2].clone()))
-        .chain(parents(&rules))
+        .chain(parents(&rules).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(*events.borrow(), expected);
     let mut output = io::stderr().lock();
@@ -124,7 +127,14 @@ fn source_rules_durability_keeps_every_original_file_and_child_before_parent_req
 
 #[test]
 fn source_rules_durability_stops_after_each_successful_effect_if_any_source_changes() {
-    for stop in 1..=37 {
+    let total = {
+        let Some(fixture) = fixture().unwrap() else {
+            return;
+        };
+        effect_components(&fixture).unwrap().len()
+    };
+
+    for stop in 1..=total {
         for kind in [
             super::super::super::SourceKind::Global,
             super::super::super::SourceKind::Repository,
@@ -189,7 +199,15 @@ fn source_rules_durability_stops_after_each_successful_effect_if_any_source_chan
 
 #[test]
 fn source_rules_durability_native_failure_beats_changed_sources_and_late_stop_at_every_effect() {
-    for stop in 1..=37 {
+    let schedule = {
+        let Some(fixture) = fixture().unwrap() else {
+            return;
+        };
+        effect_components(&fixture).unwrap()
+    };
+
+    for (index, expected) in schedule.into_iter().enumerate() {
+        let stop = index + 1;
         let Some(fixture) = fixture().unwrap() else {
             return;
         };
@@ -233,16 +251,6 @@ fn source_rules_durability_native_failure_beats_changed_sources_and_late_stop_at
             error.to_string(),
             io::Error::from(io::ErrorKind::PermissionDenied).to_string()
         );
-        let expected = match stop {
-            1 => "association-file",
-            2..=7 => "association-parent",
-            8 => "association-lock-file",
-            9..=19 => "association-lock-parent",
-            20 => "scope-lock-file",
-            21..=31 => "scope-lock-parent",
-            32 => "rules-file",
-            _ => "rules-parent",
-        };
         assert_eq!(native_component(&error), Some(expected));
     }
 }
@@ -463,3 +471,5 @@ fn native_component(error: &RulesLockError) -> Option<&'static str> {
 }
 
 mod cost;
+mod schedule;
+use schedule::effect_components;

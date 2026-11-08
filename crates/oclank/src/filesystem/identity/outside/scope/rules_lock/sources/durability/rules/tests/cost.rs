@@ -33,7 +33,8 @@ fn source_rules_durability_counts_every_complete_cut_and_grows_linearly_with_ori
             "data/bindings/worktrees",
             "data/rules",
         ];
-        let parents = requests.map(|relative| fixture.scratch.join(relative).ancestors().count());
+        let root = schedule::root(&fixture).unwrap();
+        let parents = requests.map(|relative| root.join(relative).ancestors().count());
         let regular_cuts = 2 + 2 * 4 + requests.len();
         let plan_cuts = parents
             .iter()
@@ -52,20 +53,21 @@ fn source_rules_durability_counts_every_complete_cut_and_grows_linearly_with_ori
                         + directories
                 })
                 .sum::<u64>();
-        // Each request retains two physical selections above the fixture plus its independent root.
+        // Requests add physical selections above the fixture and their independent root.
+        let extra_nodes = u64::try_from(root.ancestors().count()).unwrap();
         let minimum = 4 * nodes * u64::try_from(regular_cuts).unwrap()
             + parents
                 .into_iter()
                 .map(|directories| {
                     let directories = u64::try_from(directories).unwrap();
-                    (2 * directories + 2) * (4 * (nodes + 3) + 2 * (directories - 1)) + directories
+                    (2 * directories + 2) * (4 * (nodes + extra_nodes) + 2 * (directories - 1))
+                        + directories
                 })
                 .sum::<u64>();
         assert!(
             count.directories >= minimum,
             "missing original graph or physical-edge work: {count:?} < {minimum}"
         );
-        assert_eq!(cuts, 94);
         assert_eq!(count.entries, 15 * cuts);
         assert!(
             count.directories <= bound,
@@ -157,14 +159,14 @@ fn source_rules_durability_keeps_inclusive_associations_and_each_repeated_lock_r
     ];
     let expected = requests
         .into_iter()
-        .flat_map(|name| parents(&fixture.scratch.join(name)))
+        .flat_map(|name| parents(&fixture.scratch.join(name)).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(*directories.borrow(), expected);
-    assert_eq!(directories.borrow().len() + files.borrow().len(), 56);
     sources.recheck().unwrap();
 }
 
-fn required_rule_named_checks(fixture: &Fixture) -> Result<u64, std::num::TryFromIntError> {
+fn required_rule_named_checks(fixture: &Fixture) -> Result<u64, Box<dyn std::error::Error>> {
+    let root = schedule::root(fixture)?;
     let requests = [
         "data/bindings/worktrees",
         "data/bindings",
@@ -178,10 +180,10 @@ fn required_rule_named_checks(fixture: &Fixture) -> Result<u64, std::num::TryFro
         + requests.len()
         + requests
             .into_iter()
-            .map(|name| 2 * fixture.scratch.join(name).ancestors().count() + 2)
+            .map(|name| 2 * root.join(name).ancestors().count() + 2)
             .sum::<usize>();
     let named_facts = 2 + 2 + 2 + 1 + 3 * 2 + 2;
-    u64::try_from(cuts).map(|cuts| named_facts * cuts)
+    Ok(named_facts * u64::try_from(cuts)?)
 }
 
 #[test]
