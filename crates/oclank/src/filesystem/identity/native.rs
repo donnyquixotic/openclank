@@ -14,6 +14,8 @@ pub(in crate::filesystem::identity) mod graph;
 #[cfg(target_os = "linux")]
 mod reused_child;
 #[cfg(target_os = "linux")]
+mod route_metadata;
+#[cfg(target_os = "linux")]
 pub(in crate::filesystem::identity) mod selection_walk;
 
 use control::VerificationControl;
@@ -61,6 +63,8 @@ pub(crate) struct NativeDirectory {
     directory: Directory,
     canonical: PathBuf,
     selection: Selection,
+    #[cfg(target_os = "linux")]
+    route_method: route_metadata::RouteMethod,
 }
 
 impl NativeDirectory {
@@ -149,24 +153,22 @@ impl NativeDirectory {
         self.selection.anchor()
     }
 
-    /// Inventories the original queries in this directory's local check.
+    /// Returns the independent native query inventory for this fixture's selected local method.
     #[cfg(all(test, target_os = "linux"))]
-    #[expect(
-        clippy::unused_self,
-        reason = "The current local checker has one uniform query inventory."
-    )]
     pub(in crate::filesystem::identity) const fn local_query_count(&self) -> u64 {
-        8
+        match self.route_method {
+            route_metadata::RouteMethod::Reopen => 8,
+            route_metadata::RouteMethod::ExtMetadata => 6,
+        }
     }
 
-    /// Inventories the original selection and canonical-name opens for this directory.
+    /// Counts only this method's actual selection/canonical directory-open requests.
     #[cfg(all(test, target_os = "linux"))]
-    #[expect(
-        clippy::unused_self,
-        reason = "The current local checker has one uniform descriptor inventory."
-    )]
     pub(in crate::filesystem::identity) const fn local_directory_opens(&self) -> u64 {
-        2
+        match self.route_method {
+            route_metadata::RouteMethod::Reopen => 2,
+            route_metadata::RouteMethod::ExtMetadata => 0,
+        }
     }
 
     /// Borrows a supplied ambient spelling; descriptor-relative selections have no separate input path.
@@ -193,6 +195,16 @@ impl NativeDirectory {
     }
 
     fn check_local(&self, control: VerificationControl<'_>) -> Result<(), IdentityError> {
+        #[cfg(target_os = "linux")]
+        if self.route_method == route_metadata::RouteMethod::ExtMetadata
+            && route_metadata::check(self, control)?
+        {
+            return Ok(());
+        }
+        self.check_reopened(control)
+    }
+
+    fn check_reopened(&self, control: VerificationControl<'_>) -> Result<(), IdentityError> {
         let selected = control.query(|| self.selection.open())?;
         let canonical = control.query(|| canonical_name(&selected))?;
         self.recheck_named_controlled(&selected, &canonical, control)
@@ -295,30 +307,34 @@ impl NativeDirectory {
         {
             return Err(IdentityError::Changed);
         }
+        #[cfg(target_os = "linux")]
+        let route_method = route_metadata::capture(&directory, control)?;
         Ok(Arc::new(Self {
             directory,
             canonical,
             selection,
+            #[cfg(target_os = "linux")]
+            route_method,
         }))
     }
 }
 
-/// Reports whether independently profiled fixtures use a descriptor-free local checker.
+/// Reports whether independently ext-profiled fixtures use the metadata checker.
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::filesystem::identity) const fn fixture_metadata_enabled() -> bool {
-    false
+    route_metadata::raw_statx_backend()
 }
 
 /// Inventories one local check for an independently ext-profiled test directory.
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::filesystem::identity) const fn fixture_local_queries() -> usize {
-    8
+    if fixture_metadata_enabled() { 6 } else { 8 }
 }
 
 /// Inventories descriptor allocation for an independently ext-profiled test directory.
 #[cfg(all(test, target_os = "linux"))]
 pub(in crate::filesystem::identity) const fn fixture_local_opens() -> usize {
-    2
+    if fixture_metadata_enabled() { 0 } else { 2 }
 }
 
 #[cfg(unix)]
