@@ -1,5 +1,9 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+    fixture_metadata_enabled,
+};
 use std::cell::Cell;
 
 #[test]
@@ -62,7 +66,10 @@ fn mount_selection_walk_counts_full_collector_construction_with_original_point_a
         let depth = u64::try_from(depth).unwrap();
         assert_eq!(u64::try_from(selected.len()).unwrap(), depth + 1);
         assert!(Arc::ptr_eq(&selected[0], &root));
-        assert_eq!(opens, 15 * depth + 29);
+        assert_eq!(
+            opens,
+            u64::try_from(native_opens()).unwrap() * (4 * depth + 10) + 7 * depth + 9
+        );
         let entry_bound = 8 * (2 + 2) + 32;
         let final_bound = 8 * ((depth + 2) + 2 * depth + (depth + 2)) + 32;
         assert!(opens <= entry_bound + final_bound + 8 * depth + 8);
@@ -116,7 +123,9 @@ fn mount_selection_walk_closing_checks_original_point_alias_after_both_held_fact
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 230 {
+        if queries.get()
+            == 14 * native_queries() + 118 + 4 * usize::from(fixture_metadata_enabled())
+        {
             fs::remove_file(scratch.join("alias")).unwrap();
             std::os::unix::fs::symlink("other", scratch.join("alias")).unwrap();
         }
@@ -131,7 +140,9 @@ fn mount_selection_walk_closing_checks_original_point_alias_after_both_held_fact
         )
         .is_err()
     );
-    assert!(queries.get() > 230);
+    assert!(
+        queries.get() > 14 * native_queries() + 118 + 4 * usize::from(fixture_metadata_enabled())
+    );
     assert!(collect_ancestors(Arc::clone(&root), &point, wanted, || Ok(())).is_err());
     fs::remove_file(scratch.join("alias")).unwrap();
     std::os::unix::fs::symlink(".", scratch.join("alias")).unwrap();
@@ -160,7 +171,7 @@ fn mount_selection_walk_original_deadline_withholds_candidate_after_final_query(
     let queries = Cell::new(0);
     let hook = || {
         queries.set(queries.get() + 1);
-        if queries.get() == 126 {
+        if queries.get() == 6 * native_queries() + 78 {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
     };
@@ -174,5 +185,5 @@ fn mount_selection_walk_original_deadline_withholds_candidate_after_final_query(
         ),
         Err(MountAncestorError::TimedOut)
     ));
-    assert_eq!(queries.get(), 126);
+    assert_eq!(queries.get(), 6 * native_queries() + 78);
 }

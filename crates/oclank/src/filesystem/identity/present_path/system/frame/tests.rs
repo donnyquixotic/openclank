@@ -1,6 +1,8 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::NativeDirectory;
+use crate::filesystem::identity::native::fixture_local_opens;
+use crate::filesystem::identity::native::fixture_metadata_enabled;
 use crate::filesystem::identity::procfs::Procfs;
 use crate::filesystem::identity::symlink::SymlinkMetadataError;
 use crate::filesystem::identity::system_directory::SystemDirectoryMetadata;
@@ -116,7 +118,10 @@ fn system_owner_counts_complete_fresh_present_missing_and_alias_profile_scopes()
             let count = OpenCountScope::start().unwrap();
             owner.recheck(deadline(), &cancel).unwrap();
             let opens = count.finish().unwrap();
-            assert_eq!(opens, 4 * nodes + 2 * profiles + 6);
+            assert_eq!(
+                opens,
+                2 * u64::try_from(fixture_local_opens()).unwrap() * nodes + 2 * profiles + 6
+            );
             assert!(opens <= 8 * (nodes + edges + profiles + subjects) + 32);
         }
     }
@@ -278,8 +283,11 @@ fn system_owner_final_tails_follow_transient_directory_and_invocation_handle_clo
         let hook = || {
             n.set(n.get() + 1);
             let query = n.get();
-            if query == last_native || query == last_kernel {
+            if query == last_kernel || (query == last_native && !fixture_metadata_enabled()) {
                 assert!(descriptors() > original);
+            }
+            if query == last_native && fixture_metadata_enabled() {
+                assert_eq!(descriptors(), original);
             }
             if (last_native + 1..=last_native + held_names).contains(&query) || query > last_kernel
             {

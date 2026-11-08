@@ -5,6 +5,9 @@ use crate::filesystem::identity::mount_ancestors::namespace::tests::{
     cross_mount, deadline, observed,
 };
 use crate::filesystem::identity::mount_ancestors::tests::observed as mount_observed;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use crate::fixture::Scratch;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -38,7 +41,10 @@ fn check_opens(owner: &NamespaceAncestors) {
         let count = OpenCountScope::start().unwrap();
         recheck_chain(owner, VerificationControl::unbounded()).unwrap();
         let opens = count.finish().unwrap();
-        assert_eq!(opens, 4 * nodes + 2 * profiles + 2 * physical);
+        assert_eq!(
+            opens,
+            2 * u64::try_from(native_opens()).unwrap() * nodes + 2 * profiles + 2 * physical
+        );
         assert!(opens <= 8 * (nodes + 2 * physical + profiles) + 32);
     }
 }
@@ -61,7 +67,10 @@ fn namespace_owner_frame_opens_are_affine_for_original_deep_and_cross_mount_chai
         let setup_opens = setup.finish().unwrap();
         let (nodes, physical, profiles) = inventory(&owner);
         assert!(nodes >= depth);
-        assert!(setup_opens > 4 * nodes + 2 * profiles + 2 * physical);
+        assert!(
+            setup_opens
+                > 2 * u64::try_from(native_opens()).unwrap() * nodes + 2 * profiles + 2 * physical
+        );
         check_opens(&owner);
     }
     let Some(root) = cross_mount().unwrap() else {
@@ -88,7 +97,10 @@ fn namespace_owner_frame_closing_requeries_original_aliases_before_return() {
     };
     let (nodes, physical, profiles) = inventory(&owner);
     let segments = u64::try_from(owner.segments.len()).unwrap();
-    let first_facts = 8 * nodes + 8 * profiles + 5 * physical + 4 * segments;
+    let first_facts = u64::try_from(native_queries()).unwrap() * nodes
+        + 8 * profiles
+        + 5 * physical
+        + 4 * segments;
     let cancel = CancellationToken::new();
     let queries = Cell::new(0);
     let hook = || {

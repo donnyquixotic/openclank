@@ -4,6 +4,7 @@ use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::entry::EntryError;
 use crate::filesystem::identity::installation_plan;
 use crate::filesystem::identity::kernel_target::KernelTargetError;
+use crate::filesystem::identity::native::fixture_metadata_enabled;
 use crate::filesystem::identity::present_path::{PresentPathError, missing::MissingPathError};
 use crate::filesystem::identity::symlink::SymlinkMetadataError;
 use crate::filesystem::identity::system_directory::SystemDirectoryError;
@@ -295,8 +296,11 @@ fn slot_acquisition_closes_transient_handles_before_all_final_tails() {
         let hook = || {
             n.set(n.get() + 1);
             let q = n.get();
-            if q == last_native || q == last_kernel {
+            if q == last_kernel || (q == last_native && !fixture_metadata_enabled()) {
                 assert!(descriptors() > baseline);
+            }
+            if q == last_native && fixture_metadata_enabled() {
+                assert_eq!(descriptors(), baseline);
             }
             if (last_native + 1..=last_native + names).contains(&q) || q > last_kernel {
                 assert_eq!(descriptors(), baseline);

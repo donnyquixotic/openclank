@@ -2,6 +2,9 @@ use super::*;
 use crate::filesystem::identity::VerificationError;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
 use crate::filesystem::identity::native::control::VerificationControl;
+use crate::filesystem::identity::native::{
+    fixture_local_opens as native_opens, fixture_local_queries as native_queries,
+};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -56,16 +59,22 @@ fn project_frame_counts_original_parent_union_and_complete_bounded_byte_queries(
                 let count = OpenCountScope::start().unwrap();
                 assert_eq!(
                     census(&mut source).unwrap(),
-                    16 * n + 10 + length.div_ceil(8192)
+                    2 * native_queries() * n + 10 + length.div_ceil(8192)
                 );
                 let count = count.finish_counts().unwrap();
-                assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+                assert_eq!(
+                    count.directories,
+                    u64::try_from(2 * native_opens() * n).unwrap()
+                );
                 assert_eq!(count.entries, 2);
                 assert_eq!(source.bytes(), Some(bytes.as_slice()));
                 let count = OpenCountScope::start().unwrap();
                 source.recheck().unwrap();
                 let count = count.finish_counts().unwrap();
-                assert_eq!(count.directories, u64::try_from(4 * n).unwrap());
+                assert_eq!(
+                    count.directories,
+                    u64::try_from(2 * native_opens() * n).unwrap()
+                );
                 assert_eq!(count.entries, 2);
             }
         }
@@ -120,9 +129,9 @@ fn project_frame_controls_every_actual_query_for_present_and_both_absent_compone
         assert_eq!(
             total,
             match kind {
-                "present" => 44,
-                "missing-file" => 33,
-                _ => 17,
+                "present" => 4 * native_queries() + 12,
+                "missing-file" => 4 * native_queries() + 1,
+                _ => 2 * native_queries() + 1,
             }
         );
         for stop in 1..=total {
@@ -175,7 +184,7 @@ fn project_frame_closes_original_named_file_and_parent_before_byte_mismatch_resu
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 24 {
+                if queries.get() == 2 * native_queries() + 8 {
                     mutate(&scratch, kind).unwrap();
                     fired.set(true);
                 }
@@ -198,7 +207,7 @@ fn project_frame_closes_original_named_file_and_parent_before_byte_mismatch_resu
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 24 {
+                if queries.get() == 2 * native_queries() + 8 {
                     mutate(&scratch, "alias").unwrap();
                 }
             },
@@ -248,7 +257,7 @@ fn project_frame_missing_results_observe_immediate_controls_and_original_parent_
             &cancel,
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 9 {
+                if queries.get() == native_queries() + 1 {
                     cancel.cancel();
                 }
             },
@@ -258,7 +267,7 @@ fn project_frame_missing_results_observe_immediate_controls_and_original_parent_
         error,
         ProjectSourceError::Identity(IdentityError::Verification(VerificationError::Cancelled))
     ));
-    assert_eq!(queries.get(), 9);
+    assert_eq!(queries.get(), native_queries() + 1);
 }
 
 #[test]
@@ -280,7 +289,7 @@ fn project_frame_preserves_native_read_error_before_later_cancellation() {
             &cancel,
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() == 22 {
+                if queries.get() == 2 * native_queries() + 6 {
                     cancel.cancel();
                 }
             },
@@ -289,7 +298,7 @@ fn project_frame_preserves_native_read_error_before_later_cancellation() {
     assert!(
         matches!(error, ProjectSourceError::Io(error) if error.raw_os_error()==Some(libc::EBADF))
     );
-    assert_eq!(queries.get(), 22);
+    assert_eq!(queries.get(), 2 * native_queries() + 6);
 }
 
 #[test]
@@ -304,7 +313,7 @@ fn project_frame_keeps_original_deadlines_through_actual_lookup_and_final_byte_c
         let stop = if present_source {
             census(&mut source).unwrap()
         } else {
-            9
+            native_queries() + 1
         };
         let end = Instant::now() + Duration::from_secs(1);
         let queries = Cell::new(0);
@@ -346,7 +355,7 @@ fn project_frame_named_reopen_is_readonly_nofollow_nonblocking_and_close_on_exec
             &CancellationToken::new(),
             &|| {
                 queries.set(queries.get() + 1);
-                if queries.get() != 17 {
+                if queries.get() != 2 * native_queries() + 1 {
                     return;
                 }
                 let mut candidates = 0;

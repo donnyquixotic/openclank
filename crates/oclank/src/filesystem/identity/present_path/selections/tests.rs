@@ -52,7 +52,10 @@ fn catalog_root_is_lazy_and_reuses_only_the_original_selection_after_fresh_check
             .unwrap();
         assert!(Arc::ptr_eq(&first.root, &next.root));
         assert!(Arc::ptr_eq(&next.root, &next.current));
-        assert_eq!(count.finish().unwrap(), 4);
+        assert_eq!(
+            count.finish().unwrap(),
+            2 * first.root.local_directory_opens()
+        );
     }
 }
 
@@ -121,7 +124,15 @@ fn catalog_root_reuse_keeps_real_native_lookup_failure_before_simultaneous_cance
     let n = Cell::new(0);
     let hook = || {
         n.set(n.get() + 1);
-        cancel.cancel();
+        if n.get()
+            == if crate::filesystem::identity::native::fixture_metadata_enabled() {
+                3
+            } else {
+                1
+            }
+        {
+            cancel.cancel();
+        }
     };
     assert!(matches!(
         selections.collector(VerificationControl::with_query_hook(
@@ -133,7 +144,14 @@ fn catalog_root_reuse_keeps_real_native_lookup_failure_before_simultaneous_cance
             io::ErrorKind::NotFound
         )))
     ));
-    assert_eq!(n.get(), 1);
+    assert_eq!(
+        n.get(),
+        if crate::filesystem::identity::native::fixture_metadata_enabled() {
+            3
+        } else {
+            1
+        }
+    );
 }
 
 #[test]

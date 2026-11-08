@@ -1,5 +1,6 @@
 use super::*;
 use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+use crate::filesystem::identity::native::fixture_local_opens;
 use crate::filesystem::identity::procfs::{Procfs, descriptor_name::DescriptorNameError};
 use crate::filesystem::identity::symlink::SymlinkMetadataError;
 use crate::fixture::Scratch;
@@ -86,7 +87,10 @@ fn missing_owner_counts_complete_fresh_checks_through_deep_original_graphs() {
             let count = OpenCountScope::start().unwrap();
             owner.recheck(deadline(), &cancel).unwrap();
             let opens = count.finish().unwrap();
-            assert_eq!(opens, 4 * count_nodes + 6);
+            assert_eq!(
+                opens,
+                2 * u64::try_from(fixture_local_opens()).unwrap() * count_nodes + 6
+            );
             assert!(opens <= 8 * count_nodes + 32);
         }
         assert_eq!(queries(&owner), native_queries(&owner) + 58);
@@ -117,7 +121,10 @@ fn missing_owner_keeps_all_alias_and_absence_queries_in_one_original_scope() {
         for _ in 0..2 {
             let count = OpenCountScope::start().unwrap();
             owner.recheck(deadline(), &cancel).unwrap();
-            assert_eq!(count.finish().unwrap(), 4 * count_nodes + 6);
+            assert_eq!(
+                count.finish().unwrap(),
+                2 * u64::try_from(fixture_local_opens()).unwrap() * count_nodes + 6
+            );
         }
     }
 }
