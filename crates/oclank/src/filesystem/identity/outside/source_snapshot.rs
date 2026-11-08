@@ -189,4 +189,4 @@ pub(crate) mod pending;
 mod tests;
 
 #[cfg(target_os = "linux")]
-pub(super) mod frame;
+pub(in crate::filesystem::identity::outside) mod frame;

@@ -251,7 +251,18 @@ fn source_rules_durability_public_preparation_dispatches_complete_source_guards(
         .prepare_replacement(ReplacementTarget::Repository, b"proposed".to_vec())
         .unwrap();
     let count = count.finish_counts().unwrap();
-    assert!(count.entries >= required_rule_named_checks(&fixture).unwrap());
+    let exposed_guards = 3 * 15 + 16 + 2 * 17;
+    let access_and_namespace = 2 * 15;
+    let creation_cuts = 2 * 15 + 2 * 16;
+    let pending_write_and_sync = 9;
+    assert_eq!(
+        count.entries,
+        required_rule_named_checks(&fixture).unwrap()
+            + exposed_guards
+            + access_and_namespace
+            + creation_cuts
+            + pending_write_and_sync
+    );
     drop(prepared);
     assert_eq!(
         rules

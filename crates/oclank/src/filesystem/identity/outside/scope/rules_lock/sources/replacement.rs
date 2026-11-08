@@ -1,6 +1,10 @@
 //! Replacement preparation retains all original source observations under an exclusive rules lock.
 
+#[cfg(target_os = "linux")]
+use super::frame::PendingVerification;
 use super::{SourceKind, SourceSet, SourcesError};
+#[cfg(target_os = "linux")]
+use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::outside::private_file::PrivateFileError;
 use crate::filesystem::identity::outside::private_file::pending::PendingFile;
 use crate::filesystem::identity::outside::scope::creation::pending_name_with;
@@ -14,6 +18,7 @@ use crate::filesystem::identity::outside::source_snapshot::{
     MAX_SOURCE_BYTES, SourceSnapshotError,
 };
 use std::ffi::OsStr;
+#[cfg(any(not(target_os = "linux"), test))]
 use std::io;
 
 /// The only trusted source slots an engine transaction may change.
@@ -88,8 +93,12 @@ impl<'sources, 'scope, 'binding> SourceSet<'sources, 'scope, 'binding> {
                 target,
                 bytes,
                 || pending_name_with(getrandom::fill),
-                |sources| sources.sync_rules(crate::filesystem::identity::native::control::VerificationControl::unbounded()).map_err(ReplacementError::from),
-                Self::recheck,
+                |sources| {
+                    sources
+                        .sync_rules(VerificationControl::unbounded())
+                        .map_err(ReplacementError::from)
+                },
+                Self::recheck_preparation,
             )
         }
         #[cfg(not(target_os = "linux"))]
@@ -109,14 +118,14 @@ impl<'sources, 'scope, 'binding> SourceSet<'sources, 'scope, 'binding> {
         bytes: Vec<u8>,
         name: impl FnOnce() -> Result<String, getrandom::Error>,
         durable: impl FnOnce(&mut RulesLock<'scope, 'binding>) -> Result<(), RulesLockError>,
-        guard: impl FnMut(&mut Self) -> Result<(), SourcesError>,
+        mut guard: impl FnMut(&mut Self) -> Result<(), SourcesError>,
     ) -> Result<PreparedReplacement<'sources, 'scope, 'binding>, ReplacementError> {
         self.prepare_owned(
             target,
             bytes,
             name,
             |sources| durable(sources.lock).map_err(ReplacementError::Lock),
-            guard,
+            |sources, _| guard(sources),
         )
     }
 
@@ -126,30 +135,49 @@ impl<'sources, 'scope, 'binding> SourceSet<'sources, 'scope, 'binding> {
         bytes: Vec<u8>,
         name: impl FnOnce() -> Result<String, getrandom::Error>,
         durable: impl FnOnce(&mut Self) -> Result<(), ReplacementError>,
-        mut guard: impl FnMut(&mut Self) -> Result<(), SourcesError>,
+        mut guard: impl FnMut(&mut Self, PreparationPending<'_>) -> Result<(), SourcesError>,
     ) -> Result<PreparedReplacement<'sources, 'scope, 'binding>, ReplacementError> {
-        guard(&mut self)?;
-        if self.lock.access()? != RulesAccess::Exclusive {
+        guard(&mut self, None)?;
+        #[cfg(target_os = "linux")]
+        let access = self.preparation_access()?;
+        #[cfg(not(target_os = "linux"))]
+        let access = self.lock.access()?;
+        if access != RulesAccess::Exclusive {
             return Err(ReplacementError::ExclusiveRequired);
         }
         if bytes.len() > MAX_SOURCE_BYTES {
             return Err(SourceSnapshotError::TooLarge.into());
         }
         durable(&mut self)?;
-        guard(&mut self)?;
+        guard(&mut self, None)?;
         let name = name()?;
-        guard(&mut self)?;
+        guard(&mut self, None)?;
+        #[cfg(target_os = "linux")]
+        let pending = self.create_pending(OsStr::new(&name))?;
+        #[cfg(not(target_os = "linux"))]
         let pending = match PendingFile::create_new(self.lock.namespace()?, OsStr::new(&name)) {
             Err(PrivateFileError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
                 return Err(ReplacementError::PendingCollision);
             }
             result => result?,
         };
-        guard(&mut self)?;
+        #[cfg(target_os = "linux")]
+        guard(
+            &mut self,
+            Some(PendingVerification::Unmaterialized(pending.checked())),
+        )?;
+        #[cfg(not(target_os = "linux"))]
+        guard(&mut self, None)?;
         let pending = PendingSourceSnapshot::write_new(pending, bytes)?;
-        guard(&mut self)?;
+        #[cfg(target_os = "linux")]
+        guard(&mut self, Some(pending.verification()))?;
+        #[cfg(not(target_os = "linux"))]
+        guard(&mut self, None)?;
         let snapshot = pending.sync_file()?;
-        guard(&mut self)?;
+        #[cfg(target_os = "linux")]
+        guard(&mut self, Some(snapshot.verification()))?;
+        #[cfg(not(target_os = "linux"))]
+        guard(&mut self, None)?;
         Ok(PreparedReplacement {
             sources: self,
             snapshot,
@@ -158,6 +186,13 @@ impl<'sources, 'scope, 'binding> SourceSet<'sources, 'scope, 'binding> {
     }
 }
 
+#[cfg(target_os = "linux")]
+type PreparationPending<'pending> = Option<PendingVerification<'pending>>;
+#[cfg(not(target_os = "linux"))]
+type PreparationPending<'pending> = Option<&'pending PendingFile>;
+
+#[cfg(target_os = "linux")]
+mod creation;
 mod installation;
 
 #[cfg(all(test, target_os = "linux"))]

@@ -1,5 +1,7 @@
 //! Source pending snapshots seal bounded original bytes before no-replace installation.
 
+#[cfg(target_os = "linux")]
+use crate::filesystem::identity::outside::scope::rules_lock::sources::frame::PendingVerification;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -21,6 +23,15 @@ pub(crate) struct PendingSourceSnapshot {
 pub(crate) struct SyncedPendingSourceSnapshot(PendingSourceSnapshot);
 
 impl PendingSourceSnapshot {
+    /// Borrows the sealed original pending object and exact bytes for a complete source cut.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity::outside) fn verification(&self) -> PendingVerification<'_> {
+        PendingVerification::Materialized {
+            file: self.file.checked(),
+            bytes: &self.bytes,
+        }
+    }
+
     /// Creates and writes bounded raw source bytes without parsing or granting authority.
     pub(crate) fn create_new(
         parent: &Arc<PrivateDirectory>,
@@ -89,6 +100,12 @@ impl PendingSourceSnapshot {
 }
 
 impl SyncedPendingSourceSnapshot {
+    /// Borrows the synced original pending object and bytes without retaining a completed check.
+    #[cfg(target_os = "linux")]
+    pub(in crate::filesystem::identity::outside) fn verification(&self) -> PendingVerification<'_> {
+        self.0.verification()
+    }
+
     /// Installs the same synced object and bytes at an absent name without replacing an entry.
     ///
     /// This does not advance a source set or provide complete transaction durability.
