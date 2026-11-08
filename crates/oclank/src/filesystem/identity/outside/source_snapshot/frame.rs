@@ -87,6 +87,16 @@ fn absence_error(error: IdentityError) -> SourceSnapshotError {
 }
 
 impl SourceSnapshot {
+    /// Borrows the original present file without selecting or checking a replacement.
+    pub(in crate::filesystem::identity::outside) const fn original_file(
+        &self,
+    ) -> Option<&PrivateFile> {
+        match &self.0 {
+            Observation::Present { file, .. } => Some(file),
+            Observation::Absent { .. } => None,
+        }
+    }
+
     /// Borrows the exact original private parent without performing or retaining a check.
     pub(in crate::filesystem::identity::outside) fn original_parent(&self) -> &PrivateDirectory {
         match &self.0 {

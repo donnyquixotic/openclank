@@ -1,5 +1,6 @@
 //! Source-owned rules durability repeats the original native sync order with complete per-effect cuts.
 
+use super::super::SourceKind as TrustedKind;
 use super::super::frame::SourceVerification;
 use super::super::{Observations, RulesLock, SourceSet, SourcesError};
 use crate::filesystem::identity::IdentityError;
@@ -48,15 +49,16 @@ enum FileTarget {
 }
 
 #[derive(Clone, Copy)]
-enum ParentTarget {
+pub(super) enum ParentTarget {
     Association,
     Binding(BindingOwner),
     Worktrees(BindingOwner),
     Rules,
+    Trusted(usize),
 }
 
 #[derive(Clone, Copy)]
-enum BindingOwner {
+pub(super) enum BindingOwner {
     Association,
     Scope,
 }
@@ -174,7 +176,7 @@ impl SourceVerification<'_> {
         Ok(())
     }
 
-    fn sync_parents(
+    pub(super) fn sync_parents(
         &mut self,
         target: ParentTarget,
         control: VerificationControl<'_>,
@@ -182,10 +184,8 @@ impl SourceVerification<'_> {
     ) -> Result<(), RulesDurabilityError> {
         self.recheck(control)?;
         let owner = target.owner(self);
-        let plan =
-            OutsideAncestorPlan::collect_pending(owner.outside(), control).map_err(|error| {
-                RulesDurabilityError::Native(target.failure(PrivateError::from(error)))
-            })?;
+        let plan = OutsideAncestorPlan::collect_pending(owner.outside(), control)
+            .map_err(|error| target.failure(PrivateError::from(error)))?;
         let plan = SourceAncestorPlan {
             owner,
             target,
@@ -196,12 +196,11 @@ impl SourceVerification<'_> {
             self.check_plan(&plan, control)?;
             control
                 .checkpoint()
-                .map_err(|error| RulesDurabilityError::Native(plan.native_error(error)))?;
-            synchronize(directory)
-                .map_err(|error| RulesDurabilityError::Native(plan.native_error(error)))?;
+                .map_err(|error| plan.target.failure(error.into()))?;
+            synchronize(directory).map_err(|error| plan.target.failure(error.into()))?;
             control
                 .checkpoint()
-                .map_err(|error| RulesDurabilityError::Native(plan.native_error(error)))?;
+                .map_err(|error| plan.target.failure(error.into()))?;
             self.check_plan(&plan, control)?;
         }
         self.check_plan(&plan, control)?;
@@ -226,13 +225,26 @@ impl ParentTarget {
     ) -> &'observations PrivateDirectory {
         match self {
             Self::Rules => sources.rules.directory(),
+            Self::Trusted(index) => sources.trusted[index].1.original_parent(),
             Self::Binding(_) => sources.rules.binding_lock().original_file().parent(),
             Self::Association | Self::Worktrees(_) => sources.rules.binding_lock().worktrees(),
         }
     }
 
-    fn failure(self, error: PrivateError) -> RulesLockError {
-        match self {
+    fn failure(self, error: PrivateError) -> RulesDurabilityError {
+        let error = match self {
+            Self::Trusted(index) => {
+                let kind = [
+                    TrustedKind::Global,
+                    TrustedKind::Repository,
+                    TrustedKind::Baseline,
+                ][index];
+                return SourcesError::Trusted {
+                    kind,
+                    source: error.into(),
+                }
+                .into();
+            }
             Self::Association => ScopeError::Association(AssociationError::Snapshot(
                 ProtectedSnapshotError::Directory(error),
             ))
@@ -241,7 +253,8 @@ impl ParentTarget {
                 owner.failure(BindingLockError::Directory(error))
             }
             Self::Rules => RulesLockError::Directory(error),
-        }
+        };
+        RulesDurabilityError::Native(error)
     }
 }
 
@@ -269,7 +282,7 @@ impl SourceAncestorPlan<'_> {
         sources: &SourceVerification<'_>,
     ) -> Result<(), SourcesError> {
         if !std::ptr::eq(self.owner, self.target.owner(sources)) {
-            return Err(self.native_error(IdentityError::Changed).into());
+            return Err(self.native_error(IdentityError::Changed));
         }
         self.plan
             .require_owner(self.owner)
@@ -288,18 +301,18 @@ impl SourceAncestorPlan<'_> {
     pub(in crate::filesystem::identity::outside) fn recheck_within(
         &self,
         checked: &CheckedDirectories<'_, '_>,
-    ) -> Result<(), RulesLockError> {
+    ) -> Result<(), SourcesError> {
         self.plan
             .recheck_within(checked)
-            .map_err(|error| self.target.failure(error.into()))
+            .map_err(|error| self.target.failure(error.into()).into())
     }
 
     /// Routes failed-cut native data through the request's original durability component.
     pub(in crate::filesystem::identity::outside) fn native_error(
         &self,
         error: IdentityError,
-    ) -> RulesLockError {
-        self.target.failure(error.into())
+    ) -> SourcesError {
+        self.target.failure(error.into()).into()
     }
 }
 

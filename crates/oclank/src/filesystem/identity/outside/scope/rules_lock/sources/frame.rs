@@ -14,7 +14,7 @@ use crate::filesystem::identity::project_source::{ProjectSourceError, ProjectVer
 /// Original inputs only; the complete owner creates and closes its own fresh checked frame.
 pub(in crate::filesystem::identity::outside) struct SourceVerification<'observations> {
     pub(in crate::filesystem::identity::outside) rules: RulesVerification<'observations>,
-    trusted: [(SourceKind, &'observations SourceSnapshot); 3],
+    pub(super) trusted: [(SourceKind, &'observations SourceSnapshot); 3],
     project: ProjectVerification<'observations>,
 }
 

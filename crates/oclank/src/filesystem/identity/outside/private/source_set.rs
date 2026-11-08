@@ -135,7 +135,7 @@ impl PrivateDirectory {
                         SourcesError::Project(ProjectSourceError::Identity(error))
                     }
                     Some(index) if index > scope_roots.len() + rules_root_count => match plan {
-                        Some(plan) => SourcesError::Lock(plan.native_error(error)),
+                        Some(plan) => plan.native_error(error),
                         None => RulesLockError::Scope(PrivateError::from(error).into()).into(),
                     },
                     Some(index) => match scope_roots.get(index) {
