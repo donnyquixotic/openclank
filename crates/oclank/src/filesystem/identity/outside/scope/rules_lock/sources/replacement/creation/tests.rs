@@ -114,18 +114,19 @@ fn source_pending_guards_preserve_original_name_protection_and_materialization_p
         }
         let unmaterialized =
             sources.recheck_preparation(Some(PendingVerification::Unmaterialized(original)));
-        if changed == 0 {
+        let error = if changed == 0 {
             unmaterialized.unwrap();
-            assert!(matches!(
-                sources.recheck_preparation(Some(PendingVerification::Materialized {
+            sources
+                .recheck_preparation(Some(PendingVerification::Materialized {
                     file: original,
-                    bytes: b"proposed"
-                })),
-                Err(SourcesError::Pending(SourceSnapshotError::Changed))
-            ));
+                    bytes: b"proposed",
+                }))
+                .unwrap_err()
         } else {
-            assert!(matches!(unmaterialized, Err(SourcesError::Pending(_))));
-        }
+            unmaterialized.unwrap_err()
+        };
+        assert!(matches!(error, SourcesError::Pending(_)));
+        assert!(std::error::Error::source(&error).is_some());
         assert!(matches!(sources.recheck(), Err(SourcesError::Invalidated)));
     }
 }

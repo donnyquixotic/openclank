@@ -25,7 +25,7 @@ pub(crate) enum SourcesError {
     Project(#[from] ProjectSourceError),
     #[cfg(target_os = "linux")]
     #[error("pending source: {0}")]
-    Pending(SourceSnapshotError),
+    Pending(#[source] SourceSnapshotError),
     #[error("source bodies require an established worktree association")]
     Unestablished,
     #[error("source transaction was invalidated; collect a fresh source set")]
