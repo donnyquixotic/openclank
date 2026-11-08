@@ -7,7 +7,7 @@ use crate::filesystem::identity::outside::association::{
 };
 use crate::filesystem::identity::outside::binding_file::protected::ProtectedSnapshotError;
 use crate::filesystem::identity::outside::binding_lock::BindingLockError;
-use crate::filesystem::identity::outside::private_file::{PrivateFile, PrivateFileError};
+use crate::filesystem::identity::outside::private_file::PrivateFile;
 
 impl From<PrivateError> for AssociationError {
     fn from(error: PrivateError) -> Self {
@@ -25,17 +25,7 @@ impl PrivateDirectory {
         control: VerificationControl<'_>,
     ) -> Result<(), AssociationError> {
         control.checkpoint().map_err(PrivateError::from)?;
-        let mut next = Some(self);
-        let mut lock_parent = None;
-        while let Some(namespace) = next {
-            if std::ptr::eq(namespace, lock.parent().as_ref()) {
-                lock_parent = Some(namespace);
-                break;
-            }
-            next = namespace.parent.as_deref();
-        }
-        let parent =
-            lock_parent.ok_or_else(|| BindingLockError::from(PrivateFileError::Changed))?;
+        let parent = self.binding_lock_parent(lock)?;
         let worktree = association.directory();
         let mut equal = false;
         self.verify_native_routed(

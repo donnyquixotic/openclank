@@ -6,7 +6,9 @@ use std::sync::Arc;
 use oclank_core::permissions::RepositoryBinding;
 use oclank_core::record::{GitDirectories, IdentityPathError};
 
-use super::association::{AssociationError, StoredAssociation};
+use super::association::{
+    AssociationAbsence, AssociationAbsenceError, AssociationError, StoredAssociation,
+};
 use super::binding_lock::{BindingLock, BindingLockError};
 use crate::filesystem::identity::DirectoryIdentity;
 use crate::filesystem::identity::discovery::{DiscoveryError, RepositoryDiscovery};
@@ -35,9 +37,18 @@ pub(crate) enum ScopeError {
     AssociationAppeared,
 }
 
+impl From<AssociationAbsenceError> for ScopeError {
+    fn from(error: AssociationAbsenceError) -> Self {
+        match error {
+            AssociationAbsenceError::Invalid(error) => Self::Association(error),
+            AssociationAbsenceError::Appeared => Self::AssociationAppeared,
+        }
+    }
+}
+
 enum Observation<'lock> {
     Present(StoredAssociation<'lock>),
-    Absent(Arc<DirectoryIdentity>),
+    Absent(AssociationAbsence<'lock>),
 }
 
 /// Retained scope evidence; first assertion, creation and current-source activation remain required.
@@ -75,7 +86,7 @@ impl<'lock> BindingScope<'lock> {
                 established |= directory.recorded_path() == binding.worktree();
                 Observation::Present(association)
             } else {
-                Observation::Absent(Arc::clone(directory))
+                Observation::Absent(AssociationAbsence::from_missing(lock, directory))
             };
             observations.push(observation);
         }
@@ -110,11 +121,7 @@ impl<'lock> BindingScope<'lock> {
         for observation in &mut self.observations {
             match observation {
                 Observation::Present(association) => association.recheck()?,
-                Observation::Absent(directory) => {
-                    if StoredAssociation::open(self.lock, directory)?.is_some() {
-                        return Err(ScopeError::AssociationAppeared);
-                    }
-                }
+                Observation::Absent(absence) => absence.recheck()?,
             }
         }
         self.discovery.recheck()?;

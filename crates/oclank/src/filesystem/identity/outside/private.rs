@@ -218,3 +218,6 @@ mod verification;
 
 #[cfg(target_os = "linux")]
 mod stored_association;
+
+#[cfg(target_os = "linux")]
+mod association_absence;
