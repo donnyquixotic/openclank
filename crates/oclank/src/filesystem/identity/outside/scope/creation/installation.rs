@@ -58,7 +58,7 @@ impl<'lock> PreparedAssociation<'lock, '_> {
             .observations
             .iter()
             .position(|observation| {
-                matches!(observation, Observation::Absent(directory) if directory.recorded_path() == scope.binding.worktree())
+                matches!(observation, Observation::Absent(directory) if directory.directory().recorded_path() == scope.binding.worktree())
             })
             .ok_or(InstallationError::MissingWorktree)?;
         let name = format!("{}.json", scope.binding.worktree_key().as_str());
@@ -81,10 +81,11 @@ impl BindingScope<'_> {
         let Some(Observation::Absent(directory)) = self.observations.get(index) else {
             return Err(InstallationError::MissingWorktree);
         };
-        if directory.recorded_path() != self.binding.worktree() {
+        if directory.directory().recorded_path() != self.binding.worktree() {
             return Err(InstallationError::MissingWorktree);
         }
-        let mut created = StoredAssociation::from_snapshot(self.lock, directory, snapshot)?;
+        let mut created =
+            StoredAssociation::from_snapshot(self.lock, directory.directory(), snapshot)?;
         created.require_match(&self.binding)?;
         let slot = self
             .observations
@@ -104,13 +105,12 @@ impl BindingScope<'_> {
             match observation {
                 Observation::Present(association) => association.recheck()?,
                 Observation::Absent(directory) if index == installed => {
-                    directory.recheck().map_err(AssociationError::from)?;
+                    directory
+                        .directory()
+                        .recheck()
+                        .map_err(AssociationError::from)?;
                 }
-                Observation::Absent(directory) => {
-                    if StoredAssociation::open(self.lock, directory)?.is_some() {
-                        return Err(ScopeError::AssociationAppeared);
-                    }
-                }
+                Observation::Absent(absence) => absence.recheck()?,
             }
         }
         self.discovery.recheck()?;

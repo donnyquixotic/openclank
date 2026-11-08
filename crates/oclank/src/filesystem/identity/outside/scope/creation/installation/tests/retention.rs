@@ -39,7 +39,7 @@ fn asserted_association_installation_validates_original_snapshot_full_tuple_and_
             store(&lock, &outer).unwrap();
         }
         let mut scope = BindingScope::select(&lock, discovery).unwrap();
-        let index = scope.observations.iter().position(|observation| matches!(observation, Observation::Absent(directory) if directory.recorded_path() == scope.binding.worktree())).unwrap();
+        let index = scope.observations.iter().position(|observation| matches!(observation, Observation::Absent(directory) if directory.directory().recorded_path() == scope.binding.worktree())).unwrap();
         let expected = scope.binding.clone();
         let selected = if changed == "tuple" {
             let mut wire = serde_json::to_value(&expected).unwrap();

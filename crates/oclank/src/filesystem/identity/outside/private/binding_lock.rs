@@ -14,13 +14,21 @@ impl PrivateDirectory {
         control: VerificationControl<'_>,
     ) -> Result<(), BindingLockError> {
         control.checkpoint().map_err(super::PrivateError::from)?;
+        let parent = self.binding_lock_parent(file)?;
+        self.verify_with(&[data], control, |checked| {
+            let parent = CheckedPrivateDirectory::new(parent, checked.native());
+            file.recheck_within(&parent).map_err(BindingLockError::from)
+        })
+    }
+
+    pub(super) fn binding_lock_parent(
+        &self,
+        file: &PrivateFile,
+    ) -> Result<&Self, BindingLockError> {
         let mut next = Some(self);
         while let Some(namespace) = next {
             if std::ptr::eq(namespace, file.parent().as_ref()) {
-                return self.verify_with(&[data], control, |checked| {
-                    let parent = CheckedPrivateDirectory::new(file.parent(), checked.native());
-                    file.recheck_within(&parent).map_err(BindingLockError::from)
-                });
+                return Ok(namespace);
             }
             next = namespace.parent.as_deref();
         }

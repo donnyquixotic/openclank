@@ -110,6 +110,19 @@ impl BindingLock {
             .verify_stored_association(&self.data, &self.file, association, control)
     }
 
+    /// Checks one retained original association absence under this same held lock.
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_association_absence(
+        &self,
+        absence: &super::association::AssociationAbsence<'_>,
+        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
+    ) -> Result<(), super::association::AssociationAbsenceError> {
+        control.checkpoint().map_err(PrivateError::from)?;
+        absence.require_owner(self)?;
+        self.worktrees
+            .verify_association_absence(&self.data, &self.file, absence, control)
+    }
+
     /// Requires the same named and held roots that established this lock's outside proof.
     pub(crate) fn require_roots(
         &self,

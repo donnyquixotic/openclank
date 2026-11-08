@@ -349,7 +349,7 @@ const fn file_failure(error: &PrivateFileError) -> Option<VerificationError> {
     }
 }
 
-const fn verification_failure(error: &AssociationError) -> Option<VerificationError> {
+pub(super) const fn verification_failure(error: &AssociationError) -> Option<VerificationError> {
     match error {
         AssociationError::Identity(IdentityError::Verification(error)) => Some(*error),
         AssociationError::Lock(BindingLockError::Directory(error)) => private_failure(error),
