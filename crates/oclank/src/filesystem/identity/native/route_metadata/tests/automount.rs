@@ -97,9 +97,12 @@ fn compare_cold_route(
     assert!(!has_mount(point, "ext4"));
     let opens = OpenCountScope::start().unwrap();
     if fast {
-        directory
-            .check_local(VerificationControl::unbounded())
-            .unwrap();
+        let result = directory.check_local(VerificationControl::unbounded());
+        assert!(
+            result.is_ok(),
+            "ROUTE_AUTOMOUNT_COLD_PRODUCTION {}: {result:?}",
+            point.display()
+        );
     } else {
         directory
             .check_reopened(VerificationControl::unbounded())
