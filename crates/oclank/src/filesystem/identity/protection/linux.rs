@@ -95,14 +95,19 @@ impl InvocationUser {
     /// The replacement caller separately proves its original bytes and private parent;
     /// this profile does not prove a final name or establish source authority.
     pub(crate) fn check_retired_file(self, file: &File) -> Result<(), ProtectionError> {
-        if self.private_regular_file(file)?.nlink() != 0 {
+        self.check_retired_file_controlled(file, VerificationControl::unbounded())
+    }
+
+    /// Checks every retired-file profile query under the enclosing operation's original controls.
+    pub(in crate::filesystem::identity) fn check_retired_file_controlled(
+        self,
+        file: &File,
+        control: VerificationControl<'_>,
+    ) -> Result<(), ProtectionError> {
+        if self.private_regular_file_controlled(file, control)?.nlink() != 0 {
             return Err(ProtectionError::RetiredFileLinked);
         }
         Ok(())
-    }
-
-    fn private_regular_file(self, file: &File) -> Result<Metadata, ProtectionError> {
-        self.private_regular_file_controlled(file, VerificationControl::unbounded())
     }
 
     fn private_regular_file_controlled(
