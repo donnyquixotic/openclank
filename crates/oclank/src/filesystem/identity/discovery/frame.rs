@@ -7,14 +7,17 @@ use crate::filesystem::identity::{IdentityError, VerificationError};
 use cap_fs_ext::MetadataExt as _;
 
 /// Disjoint original discovery inputs, with exclusive marker readers and no completed checks.
-struct DiscoveryVerification<'observations> {
+pub(in crate::filesystem::identity) struct DiscoveryVerification<'observations> {
     invocation: &'observations DirectoryIdentity,
     roots: &'observations SelectedRoots,
     markers: Vec<MarkerVerification<'observations>>,
 }
 
 impl RepositoryDiscovery {
-    fn verification(&mut self) -> Result<DiscoveryVerification<'_>, DiscoveryError> {
+    /// Borrows original roots and exclusive marker readers without completing any checks.
+    pub(in crate::filesystem::identity) fn verification(
+        &mut self,
+    ) -> Result<DiscoveryVerification<'_>, DiscoveryError> {
         let mut markers = Vec::new();
         for marker in &mut self.markers {
             markers
@@ -66,7 +69,26 @@ impl<'observations> DiscoveryVerification<'observations> {
         ]
     }
 
-    fn recheck_within(
+    /// Borrows every original represented and marker root without checked state.
+    pub(in crate::filesystem::identity) fn original_directories(
+        &self,
+    ) -> impl Iterator<Item = &'observations NativeDirectory> + '_ {
+        self.represented_directories().into_iter().chain(
+            self.markers
+                .iter()
+                .flat_map(|marker| marker.original_directories().into_iter().flatten()),
+        )
+    }
+
+    /// Borrows original repository and worktree inputs for lock agreement.
+    pub(in crate::filesystem::identity) fn root_pair(
+        &self,
+    ) -> [&'observations DirectoryIdentity; 2] {
+        [&self.roots.repository, &self.roots.worktree]
+    }
+
+    /// Checks the original discovery leaves within its current complete owner frame.
+    pub(in crate::filesystem::identity) fn recheck_within(
         &mut self,
         checked: &graph::CheckedDirectories<'_, '_>,
     ) -> Result<(), DiscoveryError> {

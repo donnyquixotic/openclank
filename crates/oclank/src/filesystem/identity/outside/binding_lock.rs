@@ -123,6 +123,68 @@ impl BindingLock {
             .verify_association_absence(&self.data, &self.file, absence, control)
     }
 
+    /// Checks the original complete binding scope under this same held lock.
+    #[cfg(target_os = "linux")]
+    pub(super) fn verify_scope(
+        &self,
+        scope: &mut super::scope::ScopeVerification<'_>,
+        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
+    ) -> Result<(), super::scope::ScopeError> {
+        control.checkpoint().map_err(PrivateError::from)?;
+        scope.require_owner(self)?;
+        self.worktrees
+            .verify_scope(&self.data, &self.file, scope, control)
+    }
+
+    /// Compares original held root pairs within the scope's complete native frame.
+    #[cfg(target_os = "linux")]
+    pub(super) fn require_roots_within(
+        &self,
+        repository: &DirectoryIdentity,
+        worktree: &DirectoryIdentity,
+        checked: &crate::filesystem::identity::native::graph::CheckedDirectories<'_, '_>,
+    ) -> Result<(), BindingLockError> {
+        use cap_fs_ext::MetadataExt as _;
+        let outside = self.file.parent().outside();
+        let pairs = [
+            (outside.repository.as_ref(), repository),
+            (outside.worktree.as_ref(), worktree),
+        ];
+        for (original, selected) in pairs {
+            checked
+                .require(&original.native)
+                .map_err(PrivateFileError::from)?;
+            checked
+                .require(&selected.native)
+                .map_err(PrivateFileError::from)?;
+        }
+        if outside.repository.recorded_path() != repository.recorded_path()
+            || outside.worktree.recorded_path() != worktree.recorded_path()
+        {
+            return Err(BindingLockError::WrongRoots);
+        }
+        for (original, selected) in pairs {
+            let original = checked.controls().query_owner(|| {
+                original
+                    .directory()
+                    .0
+                    .dir_metadata()
+                    .map_err(PrivateFileError::Io)
+            })?;
+            let selected = checked.controls().query_owner(|| {
+                selected
+                    .directory()
+                    .0
+                    .dir_metadata()
+                    .map_err(PrivateFileError::Io)
+            })?;
+            if original.dev() != selected.dev() || original.ino() != selected.ino() {
+                return Err(BindingLockError::WrongRoots);
+            }
+        }
+        Ok(())
+    }
+
     /// Requires the same named and held roots that established this lock's outside proof.
     pub(crate) fn require_roots(
         &self,
