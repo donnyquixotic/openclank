@@ -20,7 +20,7 @@ pub(in crate::filesystem::identity::outside) struct SourceVerification<'observat
     pending: Option<PendingVerification<'observations>>,
 }
 
-/// The original pending object before write, or its complete bytes after exact readback.
+/// The original pending object before write, or its expected complete bytes after successful write.
 #[derive(Clone, Copy)]
 pub(in crate::filesystem::identity::outside) enum PendingVerification<'pending> {
     Unmaterialized(&'pending PrivateFile),
