@@ -32,6 +32,9 @@ impl<'owner> OutsideAncestorPlan<'owner> {
         Ok(plan)
     }
 
+    /// Collects retained metadata without establishing a completed outside or enclosing-owner check.
+    ///
+    /// The complete owner must verify this plan before any effect or release as a usable plan.
     pub(in crate::filesystem::identity) fn collect_pending(
         owner: &'owner OutsideDirectory,
         control: VerificationControl<'_>,

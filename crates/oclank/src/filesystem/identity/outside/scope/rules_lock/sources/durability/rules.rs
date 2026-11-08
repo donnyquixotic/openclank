@@ -78,6 +78,7 @@ pub(in crate::filesystem::identity::outside) struct SourceAncestorPlan<'owner> {
 }
 
 impl SourceSet<'_, '_, '_> {
+    /// Synchronizes the original rules context and permanently invalidates this set on any failure.
     pub(in crate::filesystem::identity::outside::scope::rules_lock::sources) fn sync_rules(
         &mut self,
         control: VerificationControl<'_>,
@@ -90,6 +91,7 @@ impl SourceSet<'_, '_, '_> {
 }
 
 impl Observations {
+    /// Synchronizes original rules inputs; the enclosing transaction must discard them on failure.
     pub(in crate::filesystem::identity::outside::scope::rules_lock::sources) fn sync_rules(
         &mut self,
         lock: &mut RulesLock<'_, '_>,

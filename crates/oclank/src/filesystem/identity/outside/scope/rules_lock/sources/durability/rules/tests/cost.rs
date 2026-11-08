@@ -163,3 +163,83 @@ fn source_rules_durability_keeps_inclusive_associations_and_each_repeated_lock_r
     assert_eq!(directories.borrow().len() + files.borrow().len(), 56);
     sources.recheck().unwrap();
 }
+
+fn required_rule_named_checks(fixture: &Fixture) -> Result<u64, std::num::TryFromIntError> {
+    let requests = [
+        "data/bindings/worktrees",
+        "data/bindings",
+        "data/bindings/worktrees",
+        "data/bindings",
+        "data/bindings/worktrees",
+        "data/rules",
+    ];
+    let cuts = 2
+        + 2 * 4
+        + requests.len()
+        + requests
+            .into_iter()
+            .map(|name| 2 * fixture.scratch.join(name).ancestors().count() + 2)
+            .sum::<usize>();
+    let named_facts = 2 + 2 + 2 + 1 + 3 * 2 + 2;
+    u64::try_from(cuts).map(|cuts| named_facts * cuts)
+}
+
+#[test]
+fn source_rules_durability_public_source_sync_dispatches_complete_source_guards() {
+    let Some(fixture) = fixture().unwrap() else {
+        return;
+    };
+    let discovery = fixture.discover(".").unwrap();
+    let lock = fixture.lock(&discovery).unwrap();
+    let binding = fixture.ordinary().unwrap();
+    store(&lock, &binding).unwrap();
+    let mut scope = BindingScope::select(&lock, discovery).unwrap();
+    let mut rules = scope.acquire_rules_lock(RulesAccess::Shared).unwrap();
+    seed(&mut rules).unwrap();
+    project(&binding, b"project").unwrap();
+    let mut sources = rules.collect_sources().unwrap();
+    let count = OpenCountScope::start().unwrap();
+    sources.sync_durable().unwrap();
+    let count = count.finish_counts().unwrap();
+    assert!(count.entries >= required_rule_named_checks(&fixture).unwrap());
+    assert_eq!(
+        sources
+            .contents()
+            .unwrap()
+            .get(super::super::super::super::SourceKind::Repository),
+        Some(b"repository".as_slice())
+    );
+}
+
+#[test]
+fn source_rules_durability_public_preparation_dispatches_complete_source_guards() {
+    use crate::filesystem::identity::outside::scope::rules_lock::sources::replacement::ReplacementTarget;
+    let Some(fixture) = fixture().unwrap() else {
+        return;
+    };
+    let discovery = fixture.discover(".").unwrap();
+    let lock = fixture.lock(&discovery).unwrap();
+    let binding = fixture.ordinary().unwrap();
+    store(&lock, &binding).unwrap();
+    let mut scope = BindingScope::select(&lock, discovery).unwrap();
+    let mut rules = scope.acquire_rules_lock(RulesAccess::Exclusive).unwrap();
+    seed(&mut rules).unwrap();
+    project(&binding, b"project").unwrap();
+    let sources = rules.collect_sources().unwrap();
+    let count = OpenCountScope::start().unwrap();
+    let prepared = sources
+        .prepare_replacement(ReplacementTarget::Repository, b"proposed".to_vec())
+        .unwrap();
+    let count = count.finish_counts().unwrap();
+    assert!(count.entries >= required_rule_named_checks(&fixture).unwrap());
+    drop(prepared);
+    assert_eq!(
+        rules
+            .collect_sources()
+            .unwrap()
+            .contents()
+            .unwrap()
+            .get(super::super::super::super::SourceKind::Repository),
+        Some(b"repository".as_slice())
+    );
+}
