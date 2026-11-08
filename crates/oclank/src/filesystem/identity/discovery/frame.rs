@@ -2,18 +2,20 @@
 
 use super::{DirectoryIdentity, DiscoveryError, Path, RepositoryDiscovery, SelectedRoots};
 use crate::filesystem::identity::marker::{GitMarker, MarkerVerification};
-use crate::filesystem::identity::native::{control::VerificationControl, graph};
+use crate::filesystem::identity::native::{NativeDirectory, control::VerificationControl, graph};
 use crate::filesystem::identity::{IdentityError, VerificationError};
 use cap_fs_ext::MetadataExt as _;
 
+/// Disjoint original discovery inputs, with exclusive marker readers and no completed checks.
+struct DiscoveryVerification<'observations> {
+    invocation: &'observations DirectoryIdentity,
+    roots: &'observations SelectedRoots,
+    markers: Vec<MarkerVerification<'observations>>,
+}
+
 impl RepositoryDiscovery {
-    /// Checks complete original discovery without adopting or skipping any marker or scope.
-    pub(in crate::filesystem::identity) fn recheck_controlled(
-        &mut self,
-        control: VerificationControl<'_>,
-    ) -> Result<(), DiscoveryError> {
-        control.checkpoint()?;
-        let mut markers: Vec<MarkerVerification<'_>> = Vec::new();
+    fn verification(&mut self) -> Result<DiscoveryVerification<'_>, DiscoveryError> {
+        let mut markers = Vec::new();
         for marker in &mut self.markers {
             markers
                 .try_reserve(1)
@@ -22,8 +24,22 @@ impl RepositoryDiscovery {
             marker.require_roles()?;
             markers.push(marker);
         }
+        Ok(DiscoveryVerification {
+            invocation: &self.invocation,
+            roots: &self.roots,
+            markers,
+        })
+    }
+
+    /// Checks complete original discovery without adopting or skipping any marker or scope.
+    pub(in crate::filesystem::identity) fn recheck_controlled(
+        &mut self,
+        control: VerificationControl<'_>,
+    ) -> Result<(), DiscoveryError> {
+        control.checkpoint()?;
+        let mut selected = self.verification()?;
         let mut roots = Vec::new();
-        for marker in &markers {
+        for marker in &selected.markers {
             for root in marker.original_directories().into_iter().flatten() {
                 roots
                     .try_reserve(1)
@@ -31,36 +47,46 @@ impl RepositoryDiscovery {
                 roots.push(root);
             }
         }
-        let represented = [
-            &self.invocation.native,
-            &self.roots.repository.native,
-            &self.roots.worktree.native,
-            &self.roots.git.native,
-            &self.roots.common.native,
-        ];
         graph::verify_roots_controlled(
-            represented.into_iter().map(AsRef::as_ref).chain(roots),
+            selected.represented_directories().into_iter().chain(roots),
             control,
-            |checked| {
-                for root in represented {
-                    checked.require(root)?;
-                }
-                for marker in &mut markers {
-                    marker.recheck_within(&checked)?;
-                    if let Some([repository, common]) = marker.shared_roots() {
-                        self.roots
-                            .require_shared_controlled(repository, common, control)?;
-                    }
-                }
-                let invocation = Path::new(self.invocation.recorded_path());
-                if invocation.starts_with(self.roots.git.recorded_path())
-                    || invocation.starts_with(self.roots.common.recorded_path())
-                {
-                    return Err(DiscoveryError::InsideGit);
-                }
-                Ok(())
-            },
+            |checked| selected.recheck_within(&checked),
         )
+    }
+}
+
+impl<'observations> DiscoveryVerification<'observations> {
+    fn represented_directories(&self) -> [&'observations NativeDirectory; 5] {
+        [
+            self.invocation.native.as_ref(),
+            self.roots.repository.native.as_ref(),
+            self.roots.worktree.native.as_ref(),
+            self.roots.git.native.as_ref(),
+            self.roots.common.native.as_ref(),
+        ]
+    }
+
+    fn recheck_within(
+        &mut self,
+        checked: &graph::CheckedDirectories<'_, '_>,
+    ) -> Result<(), DiscoveryError> {
+        for root in self.represented_directories() {
+            checked.require(root)?;
+        }
+        for marker in &mut self.markers {
+            marker.recheck_within(checked)?;
+            if let Some([repository, common]) = marker.shared_roots() {
+                self.roots
+                    .require_shared_controlled(repository, common, checked.controls())?;
+            }
+        }
+        let invocation = Path::new(self.invocation.recorded_path());
+        if invocation.starts_with(self.roots.git.recorded_path())
+            || invocation.starts_with(self.roots.common.recorded_path())
+        {
+            return Err(DiscoveryError::InsideGit);
+        }
+        Ok(())
     }
 }
 
