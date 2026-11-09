@@ -104,6 +104,18 @@ impl PendingFile {
         )
         .map_err(PrivateError::from)
         .map_err(PrivateFileError::from)?;
+        let installed = self.install_transition(name, rename, &mut guard)?;
+        installed.recheck()?;
+        Ok(installed)
+    }
+    #[cfg(target_os = "linux")]
+    fn install_transition<E: From<PrivateFileError>>(
+        self,
+        name: &OsStr,
+        rename: impl FnOnce(&Directory, &OsStr, &OsStr) -> io::Result<()>,
+        guard: &mut impl FnMut(transition::InstallationFiles<'_>) -> Result<(), E>,
+    ) -> Result<PrivateFile, E> {
+        let outside = self.0.parent.outside();
         guard(transition::InstallationFiles::Before {
             pending: &self.0,
             original: None,
@@ -115,7 +127,6 @@ impl PendingFile {
             installed: &installed,
             retired: None,
         })?;
-        installed.recheck()?;
         Ok(installed)
     }
 }
@@ -152,3 +163,6 @@ mod creation;
 
 #[cfg(target_os = "linux")]
 pub(in crate::filesystem::identity::outside) mod transition;
+
+#[cfg(target_os = "linux")]
+mod source;
