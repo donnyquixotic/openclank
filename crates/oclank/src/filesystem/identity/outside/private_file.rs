@@ -218,7 +218,7 @@ fn create_private(directory: &Directory, name: &OsStr) -> Result<File, PrivateFi
         options.mode(0o600);
     }
     #[cfg(all(test, target_os = "linux"))]
-    crate::filesystem::identity::directory_open::counter::record_entry();
+    crate::filesystem::identity::directory_open::counter::record_cap_std_name();
     Ok(directory.0.open_with(name, &options)?.into_std())
 }
 

@@ -1,5 +1,4 @@
 //! A complete public replacement costs the sum of its affine cuts over the retained topology.
-//!
 //! One counter spans preparation and installation, including installation's internal
 //! durability; collection, validation and reuse durability are measured separately so no work
 //! can leave the counted span unnoticed. Every expected schedule is computed from the fixture's
@@ -8,7 +7,9 @@
 use super::{
     BindingScope, Fixture, ReplacementTarget, RulesAccess, SourceKind, project, seed, store,
 };
-use crate::filesystem::identity::directory_open::counter::{Measurement, OpenCountScope};
+use crate::filesystem::identity::directory_open::counter::{
+    CAP_STD_NAME_ATTEMPTS, Measurement, OpenCountScope,
+};
 use crate::filesystem::identity::discovery::RepositoryDiscovery;
 use crate::filesystem::identity::native::{fixture_local_opens, fixture_metadata_enabled};
 use crate::filesystem::identity::outside::binding_lock::BindingLock;
@@ -111,7 +112,8 @@ struct Schedule {
     ancestry: bool,
     /// Opens outside any frame other than ancestor plans and sync handles. Collection selects
     /// the Project parent twice, opens its file for selection and two readbacks, and opens
-    /// each present trusted file; preparation creates the pending file.
+    /// each present trusted file; preparation creates the pending file. The Project file and
+    /// the pending creation are charged their worst-case attempts.
     direct_opens: u64,
 }
 
@@ -233,13 +235,13 @@ impl Topology {
                 requests: Requests::NONE,
                 other_frames: 47 - 6 * missing,
                 ancestry: false,
-                direct_opens: 5 + 3 * (1 - missing),
+                direct_opens: 2 + 3 * CAP_STD_NAME_ATTEMPTS + 3 * (1 - missing),
             },
             Phase::Prepare => Schedule {
                 requests: self.rules_durability(),
                 other_frames: 46 + 13 * a,
                 ancestry: true,
-                direct_opens: 1,
+                direct_opens: CAP_STD_NAME_ATTEMPTS,
             },
             Phase::Complete => Schedule {
                 requests: self
@@ -248,7 +250,7 @@ impl Topology {
                     .and(Self::trusted_durability()),
                 other_frames: 136 + 26 * a - 27 * missing,
                 ancestry: true,
-                direct_opens: 1,
+                direct_opens: CAP_STD_NAME_ATTEMPTS,
             },
             Phase::Validation => Schedule {
                 requests: Requests::NONE,

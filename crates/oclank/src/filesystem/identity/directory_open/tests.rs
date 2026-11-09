@@ -127,7 +127,7 @@ fn directory_open_boundaries_include_original_selection_canonical_and_sync_reope
 }
 
 #[test]
-fn directory_open_counters_include_regular_file_attempts_as_generic_lookups() {
+fn directory_open_counters_charge_regular_file_opens_their_worst_case_attempts() {
     let scratch = Scratch::created("directory-open-regular");
     fs::write(scratch.join("file"), b"unread fixture").unwrap();
     fs::create_dir(scratch.join("directory")).unwrap();
@@ -140,9 +140,18 @@ fn directory_open_counters_include_regular_file_attempts_as_generic_lookups() {
         scope.finish_counts().unwrap(),
         counter::OpenCounts {
             directories: 0,
-            entries: 3
+            entries: 3 * counter::CAP_STD_NAME_ATTEMPTS
         }
     );
+}
+
+#[test]
+fn cap_std_name_attempts_describe_the_pinned_cap_primitives_release() {
+    // The charge restates this release's retry and fallback loop; a new release needs that
+    // loop reviewed before this pin moves.
+    let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+    assert!(lock.contains("name = \"cap-primitives\"\nversion = \"4.0.3\"\n"));
+    assert_eq!(counter::CAP_STD_NAME_ATTEMPTS, 4 + 1);
 }
 
 #[test]

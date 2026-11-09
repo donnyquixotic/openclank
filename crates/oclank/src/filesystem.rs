@@ -38,7 +38,7 @@ impl Directory {
             options.custom_flags(libc::O_NONBLOCK);
         }
         #[cfg(all(test, target_os = "linux"))]
-        identity::directory_open::counter::record_entry();
+        identity::directory_open::counter::record_cap_std_name();
         let file = self.0.open_with(relative, &options)?;
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(

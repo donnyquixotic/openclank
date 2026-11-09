@@ -210,8 +210,23 @@ pub(super) fn record() {
     });
 }
 
-/// Counts one generic entry or regular-file lookup attempt before its native call.
-pub(in crate::filesystem) fn record_entry() {
+/// Native open attempts one single-name `cap_std` open can make: the pinned cap-primitives
+/// 4.0.3 retries `openat2` up to four times on `EAGAIN`, then resolves the name manually with
+/// one `openat` after `EPERM` or `ENOSYS`.
+pub(in crate::filesystem) const CAP_STD_NAME_ATTEMPTS: u64 = 5;
+
+/// Charges one single-name `cap_std` open its worst-case attempts as generic lookups.
+pub(in crate::filesystem) fn record_cap_std_name() {
+    OPENS.with(|count| {
+        if let Some(mut value) = count.get() {
+            value.entries = value.entries.saturating_add(CAP_STD_NAME_ATTEMPTS);
+            count.set(Some(value));
+        }
+    });
+}
+
+/// Counts one generic entry lookup attempt before its native call.
+pub(in crate::filesystem::identity) fn record_entry() {
     OPENS.with(|count| {
         if let Some(mut value) = count.get() {
             value.entries = value.entries.saturating_add(1);
