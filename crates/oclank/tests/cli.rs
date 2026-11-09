@@ -744,3 +744,15 @@ fn exec_records_the_built_in_deny_floor() {
     assert_eq!(ids[0], "deny.git.push-force");
     assert_eq!(policy["rules"], serde_json::json!([]));
 }
+
+#[test]
+fn exec_refuses_a_data_directory_that_detours_through_a_missing_one() {
+    let data = data_dir("exec-detoured-data");
+    std::fs::create_dir_all(data.join("rules")).unwrap();
+    std::fs::write(data.join("rules").join("mine.toml"), "").unwrap();
+    let detour = data.join("missing").join("..");
+    let output = exec(&detour, &["Hello."], "");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!data.join("missing").exists(), "nothing is created");
+    assert!(!data.join("sessions").exists(), "no session starts");
+}

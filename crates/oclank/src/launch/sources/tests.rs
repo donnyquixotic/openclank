@@ -1,4 +1,6 @@
+use std::ffi::OsString;
 use std::fs;
+use std::io;
 
 use super::*;
 use crate::fixture::Scratch;
@@ -109,4 +111,69 @@ fn links_and_unreadable_namespaces_cannot_rule_sources_out() {
     let readable = fs::read_dir(&rules).is_ok();
     assert_eq!(refused(&data, &worktree), !readable);
     fs::set_permissions(&rules, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// The native file system, except that the no-follow lookup of `at` fails
+/// with `kind`.
+struct Failing {
+    at: PathBuf,
+    kind: io::ErrorKind,
+}
+
+impl Lookup for Failing {
+    fn follow(&self, path: &Path) -> io::Result<Entry> {
+        Native.follow(path)
+    }
+
+    fn no_follow(&self, path: &Path) -> io::Result<Entry> {
+        if path == self.at {
+            return Err(self.kind.into());
+        }
+        Native.no_follow(path)
+    }
+
+    fn names(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        Native.names(dir)
+    }
+}
+
+#[test]
+fn a_lookup_error_is_never_absence() {
+    let (scratch, data, worktree) = roots();
+    let missing = scratch.join("missing");
+    let data_below = missing.join("data");
+    let failing = Failing {
+        at: missing.clone(),
+        kind: io::ErrorKind::PermissionDenied,
+    };
+    assert!(refuse_with(&failing, &data_below, &worktree).is_err());
+    let not_found = Failing {
+        at: missing,
+        kind: io::ErrorKind::NotFound,
+    };
+    assert!(refuse_with(&not_found, &data_below, &worktree).is_ok());
+
+    for at in [
+        data.join("rules"),
+        worktree.join(".oclank").join("config.toml"),
+    ] {
+        let failing = Failing {
+            at,
+            kind: io::ErrorKind::PermissionDenied,
+        };
+        assert!(refuse_with(&failing, &data, &worktree).is_err());
+    }
+}
+
+#[test]
+fn a_parent_traversal_cannot_hide_existing_rules() {
+    let (_scratch, data, worktree) = roots();
+    fs::create_dir(data.join("rules")).unwrap();
+    fs::write(data.join("rules").join("user.toml"), "").unwrap();
+    let detour = data.join("missing").join("..");
+    assert!(refused(&detour, &worktree));
+    // Without rules, the detour still refuses: the guard cannot know where
+    // the path ends up once its missing directory exists.
+    let (_scratch, data, worktree) = roots();
+    assert!(refused(&data.join("missing").join(".."), &worktree));
 }

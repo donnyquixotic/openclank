@@ -1,10 +1,9 @@
 //! The code-owned policy a session publishes before user sources are
-//! activated: the selected mode, no allow rules, the built-in deny floor,
-//! and the built-in exclusions. It grants nothing beyond the mode.
-//!
-//! The floor is D62's twelve deny conjunctions in their fixed order, bound
-//! by program name and recorded as version-3 snapshots; evaluating them
-//! conservatively against a command belongs to the command path.
+//! activated: the selected mode, no allow rules, the built-in exclusions,
+//! and the deny floor of twelve built-in conjunctions in their fixed order,
+//! bound by program name and recorded as version-3 snapshots. It grants
+//! nothing beyond the mode; evaluating the floor against a command belongs
+//! to the command path.
 
 use serde_json::{Map, Value, json};
 

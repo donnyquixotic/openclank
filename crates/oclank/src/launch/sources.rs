@@ -5,9 +5,10 @@
 //! configuration, refuses the start, and so does any lookup that cannot
 //! rule one out. The guard is no authority; it only refuses.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The data directory's namespace of rules sources.
 const RULES: &str = "rules";
@@ -20,6 +21,51 @@ const RULES: &str = "rules";
 )]
 pub(crate) struct SourcesNotYetActivated(PathBuf);
 
+/// What a lookup found at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Directory,
+    /// A file, a link, or any other kind.
+    Other,
+}
+
+/// The file system as the guard looks it up; tests inject failures.
+trait Lookup {
+    /// What `path` names, following every link.
+    fn follow(&self, path: &Path) -> io::Result<Entry>;
+    /// What `path` names itself, a final link included.
+    fn no_follow(&self, path: &Path) -> io::Result<Entry>;
+    /// The names of a directory's entries.
+    fn names(&self, dir: &Path) -> io::Result<Vec<OsString>>;
+}
+
+/// The native file system.
+struct Native;
+
+impl Lookup for Native {
+    fn follow(&self, path: &Path) -> io::Result<Entry> {
+        fs::metadata(path).map(|metadata| entry(&metadata))
+    }
+
+    fn no_follow(&self, path: &Path) -> io::Result<Entry> {
+        fs::symlink_metadata(path).map(|metadata| entry(&metadata))
+    }
+
+    fn names(&self, dir: &Path) -> io::Result<Vec<OsString>> {
+        fs::read_dir(dir)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect()
+    }
+}
+
+fn entry(metadata: &fs::Metadata) -> Entry {
+    if metadata.is_dir() {
+        Entry::Directory
+    } else {
+        Entry::Other
+    }
+}
+
 /// Refuses unless `<data>/rules` holds no `*.toml` entry and
 /// `<worktree>/.oclank/config.toml` is absent, neither looked up through a
 /// final symbolic link.
@@ -27,26 +73,35 @@ pub(crate) fn refuse_unactivated(
     data: &Path,
     worktree: &Path,
 ) -> Result<(), SourcesNotYetActivated> {
-    holds_no_rules(&data.join(RULES))?;
-    is_absent(&worktree.join(".oclank").join("config.toml"))
+    refuse_with(&Native, data, worktree)
+}
+
+fn refuse_with(
+    lookup: &impl Lookup,
+    data: &Path,
+    worktree: &Path,
+) -> Result<(), SourcesNotYetActivated> {
+    holds_no_rules(lookup, &data.join(RULES))?;
+    is_absent(lookup, &worktree.join(".oclank").join("config.toml"))
 }
 
 /// A rules namespace that is absent, or a real directory with no entry
 /// named like a rules file. Anything else might hold rules.
-fn holds_no_rules(rules: &Path) -> Result<(), SourcesNotYetActivated> {
+fn holds_no_rules(lookup: &impl Lookup, rules: &Path) -> Result<(), SourcesNotYetActivated> {
     let refused = || SourcesNotYetActivated(rules.to_path_buf());
-    match fs::symlink_metadata(rules) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => parent_is_directory(rules),
-        Ok(metadata) if metadata.is_dir() => {
-            for entry in fs::read_dir(rules).map_err(|_| refused())? {
-                let name = entry.map_err(|_| refused())?.file_name();
-                if is_rules_name(name.as_encoded_bytes()) {
-                    return Err(refused());
-                }
+    match lookup.no_follow(rules) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => really_absent(lookup, rules),
+        Ok(Entry::Directory) => {
+            let names = lookup.names(rules).map_err(|_| refused())?;
+            if names
+                .iter()
+                .any(|name| is_rules_name(name.as_encoded_bytes()))
+            {
+                return Err(refused());
             }
             Ok(())
         }
-        Ok(_) | Err(_) => Err(refused()),
+        Ok(Entry::Other) | Err(_) => Err(refused()),
     }
 }
 
@@ -57,27 +112,36 @@ fn is_rules_name(name: &[u8]) -> bool {
 }
 
 /// An entry that does not exist in any form, a dangling link included.
-fn is_absent(path: &Path) -> Result<(), SourcesNotYetActivated> {
-    match fs::symlink_metadata(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => parent_is_directory(path),
+fn is_absent(lookup: &impl Lookup, path: &Path) -> Result<(), SourcesNotYetActivated> {
+    match lookup.no_follow(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => really_absent(lookup, path),
         Ok(_) | Err(_) => Err(SourcesNotYetActivated(path.to_path_buf())),
     }
 }
 
-/// Whether a not-found `path` is really absent: its nearest existing
-/// ancestor must be a directory, and no ancestor on the way may be a
-/// dangling link, which would hide an entry rather than lack one.
-fn parent_is_directory(path: &Path) -> Result<(), SourcesNotYetActivated> {
+/// Whether a not-found `path` is really absent. Its nearest existing
+/// ancestor must be a directory, and every ancestor on the way must be
+/// missing outright, not a dangling link that hides an entry. A `..`
+/// component refuses: once a missing directory before it is created, the
+/// path would name a directory this lookup never examined.
+fn really_absent(lookup: &impl Lookup, path: &Path) -> Result<(), SourcesNotYetActivated> {
     let refused = || SourcesNotYetActivated(path.to_path_buf());
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        return Err(refused());
+    }
     for ancestor in path.ancestors().skip(1) {
-        match fs::metadata(ancestor) {
-            Ok(metadata) if metadata.is_dir() => return Ok(()),
+        match lookup.follow(ancestor) {
+            Ok(Entry::Directory) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if fs::symlink_metadata(ancestor).is_ok() {
-                    return Err(refused());
+                match lookup.no_follow(ancestor) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Ok(_) | Err(_) => return Err(refused()),
                 }
             }
-            Ok(_) | Err(_) => return Err(refused()),
+            Ok(Entry::Other) | Err(_) => return Err(refused()),
         }
     }
     Err(refused())
