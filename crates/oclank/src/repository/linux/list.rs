@@ -102,46 +102,13 @@ impl RepositoryReads {
         entries.sort_by(|left, right| left.0.as_encoded_bytes().cmp(right.0.as_encoded_bytes()));
         for (name, kind) in entries {
             stop.check()?;
-            let Some(text) = name.to_str() else {
-                omitted.other += 1;
-                continue;
-            };
-            let is_dir = kind == EntryKind::Directory;
-            let mut path: Vec<&str> = names.to_vec();
-            path.push(text);
-            if text == ".git" || ignored(rules, &self.worktree, &path, is_dir) {
-                omitted.ignored += 1;
-                continue;
-            }
-            let hidden = match kind {
-                EntryKind::Other => {
-                    omitted.other += 1;
-                    continue;
+            match self.classify(directory, names, &name, kind, rules, stop)? {
+                Entry::Kept { name, is_dir } => {
+                    shown.push(if is_dir { format!("{name}/") } else { name });
                 }
-                EntryKind::File => {
-                    self.excluded(&path)
-                        || directory
-                            .excludes_missing_names([OsStr::new(text)], deadline, cancel)
-                            .map_err(context_failure)?
-                }
-                EntryKind::Directory => {
-                    self.excluded(&path)
-                        || matches!(
-                            directory
-                                .select_directory(OsStr::new(text), deadline, cancel)
-                                .map_err(context_failure)?,
-                            DirectoryContext::Excluded
-                        )
-                }
-            };
-            if hidden {
-                omitted.excluded += 1;
-            } else {
-                shown.push(if is_dir {
-                    format!("{text}/")
-                } else {
-                    text.to_owned()
-                });
+                Entry::Ignored => omitted.ignored += 1,
+                Entry::Excluded => omitted.excluded += 1,
+                Entry::Other => omitted.other += 1,
             }
         }
         Ok(render(&shown, &omitted, read.cut))
@@ -149,7 +116,7 @@ impl RepositoryReads {
 
     /// The `.gitignore` rules of `directory`, at `scope` from the root; an
     /// absent or excluded file has none, and an excluded one is never read.
-    fn ignore_rules(
+    pub(super) fn ignore_rules(
         &self,
         directory: &ContextDirectory<'_>,
         scope: &[&str],
@@ -198,6 +165,69 @@ impl RepositoryReads {
         builder
             .build()
             .map_err(|error| unreadable(format!("cannot be used: {error}")))
+    }
+}
+
+/// How a listing or search treats one entry.
+pub(super) enum Entry {
+    Kept {
+        name: String,
+        is_dir: bool,
+    },
+    Ignored,
+    Excluded,
+    /// A link, another kind, or a name that is not UTF-8.
+    Other,
+}
+
+impl RepositoryReads {
+    /// How the entry `name` of `directory`, at `names` from the root, is
+    /// treated under `rules` from the root down to it.
+    pub(super) fn classify(
+        &self,
+        directory: &ContextDirectory<'_>,
+        names: &[&str],
+        name: &OsStr,
+        kind: EntryKind,
+        rules: &[Gitignore],
+        stop: &Stop,
+    ) -> Result<Entry, ReadFailure> {
+        let (deadline, cancel) = (stop.deadline(), stop.cancel());
+        let Some(text) = name.to_str() else {
+            return Ok(Entry::Other);
+        };
+        let is_dir = kind == EntryKind::Directory;
+        let mut path: Vec<&str> = names.to_vec();
+        path.push(text);
+        if text == ".git" || ignored(rules, &self.worktree, &path, is_dir) {
+            return Ok(Entry::Ignored);
+        }
+        let hidden = match kind {
+            EntryKind::Other => return Ok(Entry::Other),
+            EntryKind::File => {
+                self.excluded(&path)
+                    || directory
+                        .excludes_missing_names([name], deadline, cancel)
+                        .map_err(context_failure)?
+            }
+            EntryKind::Directory => {
+                self.excluded(&path)
+                    || matches!(
+                        directory
+                            .select_directory(name, deadline, cancel)
+                            .map_err(context_failure)?,
+                        DirectoryContext::Excluded
+                    )
+            }
+        };
+        Ok(if hidden {
+            Entry::Excluded
+        } else {
+            Entry::Kept {
+                name: text.to_owned(),
+                is_dir,
+            }
+        })
     }
 }
 

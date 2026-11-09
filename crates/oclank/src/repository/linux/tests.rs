@@ -101,9 +101,7 @@ fn a_read_numbers_the_requested_lines_of_a_worktree_file() {
         "     2\tfn two() {}\n"
     );
     assert!(!prepared_excluded(&reads, "src/lib.rs"));
-    assert!(reads.implements(ReadTool::Read));
-    assert!(reads.implements(ReadTool::List));
-    assert!(!reads.implements(ReadTool::Grep));
+    assert!(ReadTool::ALL.into_iter().all(|tool| reads.implements(tool)));
 }
 
 #[test]

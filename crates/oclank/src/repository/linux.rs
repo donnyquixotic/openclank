@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use oclank_core::permissions::SecretExclusions;
 use oclank_core::tools::{
-    ListArgs, Prepared, PreparedRead, ReadArgs, ReadBackend, ReadCall, ReadFailure, ReadTool, Stop,
-    Stopped,
+    GrepArgs, ListArgs, Prepared, PreparedRead, ReadArgs, ReadBackend, ReadCall, ReadFailure,
+    ReadTool, Stop, Stopped,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -152,8 +152,7 @@ impl RepositoryReads {
 impl ReadBackend for RepositoryReads {
     fn implements(&self, tool: ReadTool) -> bool {
         match tool {
-            ReadTool::List | ReadTool::Read => true,
-            ReadTool::Grep => false,
+            ReadTool::Grep | ReadTool::List | ReadTool::Read => true,
         }
     }
 
@@ -192,9 +191,14 @@ impl ReadBackend for RepositoryReads {
                 })),
                 Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
             },
-            ReadCall::Grep(_) => Prepared::Ready(Box::new(Refused(ReadFailure::Failed(
-                "This tool is not available.".to_owned(),
-            )))),
+            ReadCall::Grep(args) => match self.list_excluded(args.path(), stop) {
+                Ok(true) => Prepared::Excluded,
+                Ok(false) => Prepared::Ready(Box::new(PreparedGrep {
+                    reads: self.clone(),
+                    args: args.clone(),
+                })),
+                Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
+            },
         }
     }
 }
@@ -345,7 +349,7 @@ impl RepositoryReads {
 }
 
 /// An absent first component, checked under its parent, of `names`.
-fn missing<T>(
+pub(super) fn missing<T>(
     parent: &ContextDirectory<'_>,
     names: &[&str],
     stop: &Stop,
@@ -359,6 +363,17 @@ fn missing<T>(
         Err(MissingError::Storage(_)) => Err(no_memory()),
         Err(MissingError::Context(error)) => Err(context_failure(error)),
         Err(MissingError::Io(error)) => Err(error.into()),
+    }
+}
+
+struct PreparedGrep {
+    reads: RepositoryReads,
+    args: GrepArgs,
+}
+
+impl PreparedRead for PreparedGrep {
+    fn run(self: Box<Self>, stop: &Stop) -> Result<String, ReadFailure> {
+        self.reads.grep(&self.args, stop)
     }
 }
 
@@ -397,7 +412,7 @@ fn outside(error: OutsideWorktree) -> ReadFailure {
     ReadFailure::Failed(error.to_string())
 }
 
-fn is_not_found_context(error: &ContextError) -> bool {
+pub(super) fn is_not_found_context(error: &ContextError) -> bool {
     matches!(error, ContextError::Identity(IdentityError::Io(io)) if io.kind() == io::ErrorKind::NotFound)
 }
 
@@ -473,6 +488,7 @@ fn unsupported() -> ReadFailure {
     ReadFailure::Failed("This path cannot be read safely on this filesystem.".to_owned())
 }
 
+mod grep;
 mod guidance;
 mod list;
 #[cfg(test)]
