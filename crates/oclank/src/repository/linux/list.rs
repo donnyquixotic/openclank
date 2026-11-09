@@ -13,21 +13,22 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use oclank_core::tools::{ListArgs, ReadFailure, Stop};
 
 use super::{
-    EXCLUDED, Located, RepositoryReads, content_failure, context_failure, guidance,
-    selection_failure,
+    EXCLUDED, Located, RepositoryReads, content_failure, context_failure, selection_failure,
 };
 use crate::filesystem::identity::context::descendants::ContextDirectory;
 use crate::filesystem::identity::context::descendants::DirectoryContext;
 use crate::filesystem::identity::context::descendants::entries::{EntryKind, MAX_ENTRIES};
 use crate::filesystem::identity::context::descendants::regular::SelectionError;
 use crate::filesystem::identity::context::descendants::regular::content::ContentError;
-use crate::filesystem::identity::procfs::Procfs;
 
 /// The most entries one listing shows.
 const MAX_SHOWN: usize = 1000;
 
-/// The most bytes of names one listing shows.
+/// The most bytes one listing shows, its closing note included.
 const MAX_SHOWN_BYTES: usize = 32 * 1024;
+
+/// The bytes kept for the closing note, which states every count it can.
+const NOTE_RESERVE: usize = 256;
 
 /// The largest `.gitignore` a listing reads.
 const MAX_IGNORE_BYTES: usize = 256 * 1024;
@@ -45,15 +46,13 @@ struct Omitted {
 
 impl RepositoryReads {
     /// Whether `requested` names an excluded directory, from metadata alone.
-    pub(super) fn list_excluded(&self, requested: &str, stop: &Stop) -> bool {
-        let Ok(names) = self.names(requested) else {
-            return false;
-        };
-        self.excluded(&names)
-            || matches!(
-                self.descend(&names, &[], stop, |_, _| Ok(()), |_| Ok(Located::Found(()))),
-                Ok(Located::Excluded)
-            )
+    pub(super) fn list_excluded(&self, requested: &str, stop: &Stop) -> Result<bool, ReadFailure> {
+        let names = self.names(requested)?;
+        if self.excluded(&names) {
+            return Ok(true);
+        }
+        let located = self.descend(&names, &[], stop, |_, _| Ok(()), |_| Ok(Located::Found(())))?;
+        Ok(matches!(located, Located::Excluded))
     }
 
     pub(super) fn list(&self, args: &ListArgs, stop: &Stop) -> Result<String, ReadFailure> {
@@ -62,13 +61,15 @@ impl RepositoryReads {
             return Err(ReadFailure::Failed(EXCLUDED.to_owned()));
         }
         let mut observed = Vec::new();
-        // Each directory on the way adds its rules before the last is listed.
         let rules = RefCell::new(Vec::new());
-        let kernel = &self.reach.kernel;
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
-            observed.push((scope.join("/"), guidance::observe(directory, kernel, stop)?));
-            let found = ignore_rules(directory, &self.worktree, scope, kernel, stop)?;
-            rules.borrow_mut().push(found);
+            observed.push((
+                scope.join("/"),
+                self.observe_guidance(directory, scope, stop)?,
+            ));
+            rules
+                .borrow_mut()
+                .push(self.ignore_rules(directory, scope, stop)?);
             Ok(())
         };
         let located = self.descend(&names, &[], stop, visit, |directory| {
@@ -145,6 +146,79 @@ impl RepositoryReads {
         }
         Ok(render(&shown, &omitted, read.cut))
     }
+
+    /// The `.gitignore` rules of `directory`, at `scope` from the root; an
+    /// absent or excluded file has none, and an excluded one is never read.
+    fn ignore_rules(
+        &self,
+        directory: &ContextDirectory<'_>,
+        scope: &[&str],
+        stop: &Stop,
+    ) -> Result<Gitignore, ReadFailure> {
+        let unreadable =
+            |why: String| ReadFailure::Failed(format!("The ignore rules {IGNORE_FILE} {why}."));
+        if self.excludes_file(scope, IGNORE_FILE) {
+            return Ok(Gitignore::empty());
+        }
+        let selected =
+            match directory.select_regular(OsStr::new(IGNORE_FILE), stop.deadline(), stop.cancel())
+            {
+                Ok(None) => return Ok(Gitignore::empty()),
+                Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(Gitignore::empty());
+                }
+                Err(error) => {
+                    return Err(match selection_failure(error) {
+                        ReadFailure::Failed(why) => unreadable(format!("cannot be read: {why}")),
+                        other => other,
+                    });
+                }
+                Ok(Some(selected)) => selected,
+            };
+        let content = selected
+            .acquire_complete(
+                &self.reach.kernel,
+                MAX_IGNORE_BYTES,
+                stop.deadline(),
+                stop.cancel(),
+            )
+            .map_err(|error| match error {
+                ContentError::TooLarge => {
+                    unreadable(format!("is larger than {} KiB", MAX_IGNORE_BYTES / 1024))
+                }
+                other => content_failure(other),
+            })?;
+        let mut builder = GitignoreBuilder::new(Path::new(&self.worktree).join(scope.join("/")));
+        for line in String::from_utf8_lossy(content.bytes()).lines() {
+            // A malformed rule is skipped, as Git does.
+            builder.add_line(None, &literal_braces(line)).ok();
+        }
+        builder
+            .build()
+            .map_err(|error| unreadable(format!("cannot be used: {error}")))
+    }
+}
+
+/// `line` with its unescaped braces escaped. Git's patterns have no brace
+/// alternation, and the matcher expands nested groups recursively, so a
+/// deeply nested rule could otherwise exhaust the stack.
+fn literal_braces(line: &str) -> String {
+    let mut escaped = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(next) = chars.next() {
+        match next {
+            '\\' => {
+                escaped.push(next);
+                escaped.extend(chars.next());
+            }
+            '{' | '}' => {
+                escaped.push('\\');
+                escaped.push(next);
+            }
+            _ => escaped.push(next),
+        }
+    }
+    escaped
 }
 
 /// Whether the deepest rule set that decides `path` ignores it.
@@ -160,54 +234,12 @@ fn ignored(rules: &[Gitignore], worktree: &str, path: &[&str], is_dir: bool) -> 
     false
 }
 
-/// The `.gitignore` rules of `directory`, at `scope` from the root; an
-/// absent or excluded file has none.
-fn ignore_rules(
-    directory: &ContextDirectory<'_>,
-    worktree: &str,
-    scope: &[&str],
-    kernel: &Procfs,
-    stop: &Stop,
-) -> Result<Gitignore, ReadFailure> {
-    let unreadable =
-        |why: String| ReadFailure::Failed(format!("The ignore rules {IGNORE_FILE} {why}."));
-    let base = Path::new(worktree).join(scope.join("/"));
-    let mut builder = GitignoreBuilder::new(&base);
-    match directory.select_regular(OsStr::new(IGNORE_FILE), stop.deadline(), stop.cancel()) {
-        Ok(None) => {}
-        Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => {
-            return Err(match selection_failure(error) {
-                ReadFailure::Failed(why) => unreadable(format!("cannot be read: {why}")),
-                other => other,
-            });
-        }
-        Ok(Some(selected)) => {
-            let content = selected
-                .acquire_complete(kernel, MAX_IGNORE_BYTES, stop.deadline(), stop.cancel())
-                .map_err(|error| match error {
-                    ContentError::TooLarge => {
-                        unreadable(format!("is larger than {} KiB", MAX_IGNORE_BYTES / 1024))
-                    }
-                    other => content_failure(other),
-                })?;
-            for line in String::from_utf8_lossy(content.bytes()).lines() {
-                // A malformed rule is skipped, as Git does.
-                builder.add_line(None, line).ok();
-            }
-        }
-    }
-    builder
-        .build()
-        .map_err(|error| unreadable(format!("cannot be used: {error}")))
-}
-
 /// The listing's lines, within its bounds, and what it left out.
 fn render(shown: &[String], omitted: &Omitted, cut: bool) -> String {
     let mut text = String::new();
     let mut count = 0;
     for name in shown {
-        if count == MAX_SHOWN || text.len() + name.len() + 1 > MAX_SHOWN_BYTES {
+        if count == MAX_SHOWN || text.len() + name.len() + 1 > MAX_SHOWN_BYTES - NOTE_RESERVE {
             break;
         }
         text.push_str(name);
@@ -244,3 +276,6 @@ fn render(shown: &[String], omitted: &Omitted, cut: bool) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests;

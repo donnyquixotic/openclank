@@ -163,7 +163,7 @@ impl ReadBackend for RepositoryReads {
             .context
             .directory(stop.deadline(), stop.cancel())
             .map_err(context_failure)?;
-        let observed = guidance::observe(&root, &self.reach.kernel, stop)?;
+        let observed = self.observe_guidance(&root, &[], stop)?;
         let mut turn = self.turn()?;
         turn.reset();
         turn.supply(vec![(String::new(), observed)])
@@ -184,11 +184,14 @@ impl ReadBackend for RepositoryReads {
                 // has changed since.
                 Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
             },
-            ReadCall::List(args) if self.list_excluded(args.path(), stop) => Prepared::Excluded,
-            ReadCall::List(args) => Prepared::Ready(Box::new(PreparedList {
-                reads: self.clone(),
-                args: args.clone(),
-            })),
+            ReadCall::List(args) => match self.list_excluded(args.path(), stop) {
+                Ok(true) => Prepared::Excluded,
+                Ok(false) => Prepared::Ready(Box::new(PreparedList {
+                    reads: self.clone(),
+                    args: args.clone(),
+                })),
+                Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
+            },
             ReadCall::Grep(_) => Prepared::Ready(Box::new(Refused(ReadFailure::Failed(
                 "This tool is not available.".to_owned(),
             )))),
@@ -248,6 +251,28 @@ impl RepositoryReads {
             .any(|pattern| pattern.matches_components(names.iter().map(|name| name.as_bytes())))
     }
 
+    /// Whether a configured exclusion covers the file `name` in the
+    /// directory at `scope` from the root.
+    fn excludes_file(&self, scope: &[&str], name: &str) -> bool {
+        let mut path = scope.to_vec();
+        path.push(name);
+        self.excluded(&path)
+    }
+
+    /// The guidance source of `directory`, at `scope` from the root; one a
+    /// configured exclusion covers is omitted without being read.
+    fn observe_guidance(
+        &self,
+        directory: &ContextDirectory<'_>,
+        scope: &[&str],
+        stop: &Stop,
+    ) -> Result<guidance::Observed, ReadFailure> {
+        if self.excludes_file(scope, guidance::FILE) {
+            return Ok(guidance::Observed::Omitted);
+        }
+        guidance::observe(directory, &self.reach.kernel, stop)
+    }
+
     /// Selects the directories `names` from the root without following
     /// links, showing `visit` each with its path from the root, the root
     /// included, and applies `at` to the last. When a directory is missing,
@@ -287,7 +312,7 @@ impl RepositoryReads {
     fn read(&self, args: &ReadArgs, stop: &Stop) -> Result<String, ReadFailure> {
         let mut observed = Vec::new();
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
-            let source = guidance::observe(directory, &self.reach.kernel, stop)?;
+            let source = self.observe_guidance(directory, scope, stop)?;
             observed.push((scope.join("/"), source));
             Ok(())
         };

@@ -9,7 +9,7 @@ use crate::fixture::Scratch;
 
 /// A repository with `files` in its worktree, and its read tools, or `None`
 /// where this host's filesystem is outside the native profile.
-fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, RepositoryReads)> {
+pub(super) fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, RepositoryReads)> {
     let scratch = Scratch::created("repository-reads");
     let work = scratch.join("work");
     fs::create_dir_all(work.join(".git/objects")).unwrap();
@@ -34,7 +34,7 @@ fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, RepositoryReads)> {
     }
 }
 
-fn stop() -> Stop {
+pub(super) fn stop() -> Stop {
     Stop::new(
         CancellationToken::new(),
         Instant::now() + Duration::from_secs(10),
@@ -68,7 +68,7 @@ fn read(reads: &RepositoryReads, path: &str) -> Result<String, String> {
     read_whole(reads, path).map(|text| without_absences(&text))
 }
 
-fn without_absences(text: &str) -> String {
+pub(super) fn without_absences(text: &str) -> String {
     text.split_inclusive('\n')
         .filter(|line| !line.starts_with("Guidance source absent: "))
         .collect()
@@ -367,100 +367,4 @@ fn guidance_that_cannot_be_read_whole_stops_the_operation() {
             .contains("larger than 32 KiB")
     );
     drop(scratch);
-}
-
-fn list(reads: &RepositoryReads, path: &str) -> Result<String, String> {
-    let call = ReadTool::List
-        .validate(serde_json::json!({"path": path}).as_object().unwrap())
-        .unwrap();
-    let ReadCall::List(args) = call else {
-        panic!("{call:?}");
-    };
-    reads
-        .list(&args, &stop())
-        .map(|text| without_absences(&text))
-        .map_err(|error| error.to_string())
-}
-
-#[test]
-fn a_listing_sorts_entries_and_counts_what_it_leaves_out() {
-    let Some((scratch, mut reads)) = repository(&[
-        (".gitignore", b"target/\n*.log\n!keep.log\n"),
-        ("src/lib.rs", b"x"),
-        ("src/.gitignore", b"generated.rs\n"),
-        ("src/generated.rs", b"x"),
-        ("src/main.rs", b"x"),
-        ("target/debug/app", b"x"),
-        ("build.log", b"x"),
-        ("keep.log", b"x"),
-        (".env", b"KEY=1"),
-        ("README.md", b"x"),
-        ("private/notes.txt", b"x"),
-    ]) else {
-        return;
-    };
-    let work = scratch.join("work");
-    symlink(work.join("README.md"), work.join("linked.md")).unwrap();
-    assert_eq!(
-        list(&reads, ".").unwrap(),
-        ".gitignore\nREADME.md\nkeep.log\nprivate/\nsrc/\n[Omitted: 3 ignored; 1 excluded; 1 links or other kinds.]\n"
-    );
-    assert_eq!(
-        list(&reads, "src").unwrap(),
-        ".gitignore\nlib.rs\nmain.rs\n[Omitted: 1 ignored.]\n"
-    );
-    // An ignored directory listed by name is shown, its contents too.
-    assert_eq!(list(&reads, "target").unwrap(), "debug/\n");
-    assert_eq!(
-        list(&reads, "nowhere").unwrap(),
-        "The directory nowhere does not exist."
-    );
-    assert!(
-        list(&reads, "README.md")
-            .unwrap_err()
-            .contains("not a directory")
-    );
-    assert!(list(&reads, "..").unwrap_err().contains("outside"));
-
-    reads.exclusions = SecretExclusions::new(["private".parse().unwrap()]);
-    assert!(list(&reads, ".").unwrap().contains("2 excluded"));
-    assert_eq!(list(&reads, "private").unwrap_err(), EXCLUDED);
-    assert!(matches!(
-        reads.prepare(
-            &ReadCall::List(
-                match ReadTool::List
-                    .validate(serde_json::json!({"path": "private"}).as_object().unwrap())
-                    .unwrap()
-                {
-                    ReadCall::List(args) => args,
-                    other => panic!("{other:?}"),
-                }
-            ),
-            &stop(),
-        ),
-        Prepared::Excluded
-    ));
-    assert!(reads.implements(ReadTool::List));
-}
-
-#[test]
-fn a_listing_attaches_guidance_of_its_scope() {
-    let Some((_scratch, reads)) = repository(&[
-        ("AGENTS.md", b"Root."),
-        ("docs/AGENTS.md", b"Docs."),
-        ("docs/a.md", b"x"),
-    ]) else {
-        return;
-    };
-    reads.turn_guidance(&stop()).unwrap();
-    let call = ReadTool::List
-        .validate(serde_json::json!({"path": "docs"}).as_object().unwrap())
-        .unwrap();
-    let ReadCall::List(args) = call else {
-        panic!("{call:?}");
-    };
-    assert_eq!(
-        reads.list(&args, &stop()).unwrap(),
-        "Repository guidance from docs/AGENTS.md (applies to docs/):\nDocs.\n\nAGENTS.md\na.md\n"
-    );
 }

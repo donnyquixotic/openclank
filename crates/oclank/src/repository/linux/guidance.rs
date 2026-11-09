@@ -18,7 +18,7 @@ use crate::filesystem::identity::context::descendants::regular::content::Content
 use crate::filesystem::identity::procfs::Procfs;
 
 /// The name of a directory's guidance source.
-const FILE: &str = "AGENTS.md";
+pub(super) const FILE: &str = "AGENTS.md";
 
 /// The largest one source may be.
 const MAX_FILE_BYTES: usize = 32 * 1024;
