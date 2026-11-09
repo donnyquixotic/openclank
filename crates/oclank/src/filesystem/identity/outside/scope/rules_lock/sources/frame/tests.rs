@@ -459,15 +459,15 @@ fn source_set_frame_refuses_fresh_private_parent_before_io_and_controls_take_pri
     store(&lock, &binding).unwrap();
     let mut scope = BindingScope::select(&lock, discovery).unwrap();
     let mut rules = scope.acquire_rules_lock(RulesAccess::Shared).unwrap();
-    let foreign = crate::filesystem::identity::outside::private::PrivateDirectory::open(
+    let foreign = PrivateDirectory::open(
         lock.data(),
-        std::ffi::OsStr::new("rules"),
+        OsStr::new("rules"),
         crate::filesystem::identity::protection::InvocationUser::capture(),
     )
     .unwrap();
     let mut sources = rules.collect_sources().unwrap();
     let global = &mut sources.observations.as_mut().unwrap().global;
-    let replacement = SourceSnapshot::open(&foreign, std::ffi::OsStr::new("global.toml")).unwrap();
+    let replacement = SourceSnapshot::open(&foreign, OsStr::new("global.toml")).unwrap();
     let original = std::mem::replace(global, replacement);
     for stopped in [false, true] {
         let cancel = CancellationToken::new();

@@ -1,25 +1,29 @@
 //! Complete source checks borrow original scope readers and all four retained source observations.
 
+use super::replacement::ReplacementTarget;
 use super::{Observations, RulesLock, SourceKind, SourcesError};
 use crate::filesystem::identity::native::{
     NativeDirectory, control::VerificationControl, graph::CheckedDirectories,
 };
 use crate::filesystem::identity::outside::binding_lock::BindingLock;
+use crate::filesystem::identity::outside::private::PrivateDirectory;
 use crate::filesystem::identity::outside::private::{CheckedPrivateDirectory, PrivateError};
+use crate::filesystem::identity::outside::private_file::pending::replacement::RetiredFile;
 use crate::filesystem::identity::outside::private_file::{PrivateFile, PrivateFileError};
 use crate::filesystem::identity::outside::scope::ScopeError;
 use crate::filesystem::identity::outside::scope::rules_lock::{RulesLockError, RulesVerification};
 use crate::filesystem::identity::outside::source_snapshot::frame::{
-    SourceObservation, check_present,
+    SourceObservation, check_absent, check_present, check_retired,
 };
 use crate::filesystem::identity::project_source::{ProjectSourceError, ProjectVerification};
+use std::ffi::OsStr;
 
 /// Original inputs only; the complete owner creates and closes its own fresh checked frame.
 pub(in crate::filesystem::identity::outside) struct SourceVerification<'observations> {
     pub(in crate::filesystem::identity::outside) rules: RulesVerification<'observations>,
     pub(super) trusted: [(SourceKind, SourceObservation<'observations>); 3],
     project: ProjectVerification<'observations>,
-    pending: Option<PendingVerification<'observations>>,
+    facet: SourceFacet<'observations>,
 }
 
 /// The original pending object before write, or its expected complete bytes after successful write.
@@ -29,6 +33,19 @@ pub(in crate::filesystem::identity::outside) enum PendingVerification<'pending> 
     Materialized {
         file: &'pending PrivateFile,
         bytes: &'pending [u8],
+    },
+}
+
+/// Extra original file observations for this source cut, never a retained verification result.
+#[derive(Clone, Copy)]
+pub(in crate::filesystem::identity::outside) enum SourceFacet<'files> {
+    None,
+    Pending(PendingVerification<'files>),
+    Installed {
+        target: ReplacementTarget,
+        parent: &'files PrivateDirectory,
+        pending_name: &'files OsStr,
+        retired: Option<(&'files RetiredFile, &'files [u8])>,
     },
 }
 
@@ -68,20 +85,35 @@ impl Observations {
         lock: &'observations mut RulesLock<'_, '_>,
         pending: Option<PendingVerification<'observations>>,
     ) -> Result<SourceVerification<'observations>, SourcesError> {
-        Ok(SourceVerification {
-            rules: lock.verification()?,
-            trusted: [
+        SourceVerification::new(
+            lock,
+            [
                 (SourceKind::Global, self.global.observation()),
                 (SourceKind::Repository, self.repository.observation()),
                 (SourceKind::Baseline, self.baseline.observation()),
             ],
-            project: self.project.verification(),
-            pending,
-        })
+            self.project.verification(),
+            pending.map_or(SourceFacet::None, SourceFacet::Pending),
+        )
     }
 }
 
 impl<'observations> SourceVerification<'observations> {
+    /// Borrows a complete ordered source set and its actual original file-phase observations.
+    pub(super) fn new(
+        lock: &'observations mut RulesLock<'_, '_>,
+        trusted: [(SourceKind, SourceObservation<'observations>); 3],
+        project: ProjectVerification<'observations>,
+        facet: SourceFacet<'observations>,
+    ) -> Result<Self, SourcesError> {
+        Ok(Self {
+            rules: lock.verification()?,
+            trusted,
+            project,
+            facet,
+        })
+    }
+
     /// Repeats a fresh complete original-source cut with no proof surviving its return.
     pub(super) fn recheck(&mut self, control: VerificationControl<'_>) -> Result<(), SourcesError> {
         self.rules.binding_lock().verify_source_set(self, control)
@@ -101,10 +133,29 @@ impl<'observations> SourceVerification<'observations> {
                 });
             }
         }
-        if let Some(pending) = self.pending
-            && !std::ptr::eq(self.rules.directory(), pending.file().parent().as_ref())
-        {
-            return Err(SourcesError::Pending(PrivateFileError::Changed.into()));
+        match self.facet {
+            SourceFacet::Pending(pending)
+                if !std::ptr::eq(self.rules.directory(), pending.file().parent().as_ref()) =>
+            {
+                return Err(SourcesError::Pending(PrivateFileError::Changed.into()));
+            }
+            SourceFacet::Installed {
+                target,
+                parent,
+                retired,
+                ..
+            } => {
+                if !std::ptr::eq(self.rules.directory(), parent)
+                    || retired
+                        .is_some_and(|(file, _)| !std::ptr::eq(parent, file.parent().as_ref()))
+                {
+                    return Err(SourcesError::Trusted {
+                        kind: target.kind(),
+                        source: PrivateFileError::Changed.into(),
+                    });
+                }
+            }
+            SourceFacet::None | SourceFacet::Pending(_) => {}
         }
         Ok(())
     }
@@ -136,7 +187,7 @@ impl<'observations> SourceVerification<'observations> {
         if !self.project.recheck_within(native)? {
             return Ok(Some(ProjectSourceError::Changed.into()));
         }
-        if let Some(pending) = self.pending {
+        if let SourceFacet::Pending(pending) = self.facet {
             let equal = match pending {
                 PendingVerification::Unmaterialized(file) => file
                     .recheck_within(private)
@@ -152,6 +203,31 @@ impl<'observations> SourceVerification<'observations> {
                     super::SourceSnapshotError::Changed,
                 )));
             }
+        }
+        if let SourceFacet::Installed {
+            target,
+            parent,
+            pending_name,
+            retired,
+        } = self.facet
+        {
+            if let Some((file, bytes)) = retired
+                && !check_retired(file, bytes, private).map_err(|source| SourcesError::Trusted {
+                    kind: target.kind(),
+                    source,
+                })?
+            {
+                return Ok(Some(SourcesError::Trusted {
+                    kind: target.kind(),
+                    source: super::SourceSnapshotError::Changed,
+                }));
+            }
+            check_absent(parent, pending_name, private).map_err(|source| {
+                SourcesError::Trusted {
+                    kind: target.kind(),
+                    source,
+                }
+            })?;
         }
         Ok(None)
     }
