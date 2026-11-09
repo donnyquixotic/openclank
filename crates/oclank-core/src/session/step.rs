@@ -164,7 +164,7 @@ impl Session {
     ) -> ModelRequest {
         ModelRequest {
             model: self.active.model.clone(),
-            system: self.system.clone(),
+            system: self.prefix.clone(),
             messages,
             tools: self
                 .offering

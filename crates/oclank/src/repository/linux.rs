@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,7 @@ use crate::filesystem::identity::outside::context_origins::ContextOrigins;
 use crate::filesystem::identity::procfs::{Procfs, ProcfsError};
 use crate::filesystem::identity::protection::InvocationUser;
 use crate::filesystem::identity::regular_file::RegularFileError;
+use guidance::TurnGuidance;
 
 /// The largest file a read acquires; a larger one is refused whole, never
 /// read as a prefix.
@@ -132,6 +133,8 @@ struct RepositoryReads {
     reach: Arc<Reach>,
     worktree: String,
     exclusions: SecretExclusions,
+    /// What the running turn has supplied, shared by every prepared read.
+    guidance: Arc<Mutex<TurnGuidance>>,
 }
 
 impl RepositoryReads {
@@ -140,22 +143,36 @@ impl RepositoryReads {
             reach: Arc::new(reach),
             worktree,
             exclusions: SecretExclusions::default(),
+            guidance: Arc::default(),
         }
     }
 }
 
 impl ReadBackend for RepositoryReads {
     fn implements(&self, tool: ReadTool) -> bool {
-        // Scoped repository guidance is a prerequisite of offering `read`, and
-        // ignore rules of `list` and `grep`; none is offered without them.
+        // Ignore rules are a prerequisite of offering `list` and `grep`.
         match tool {
-            ReadTool::Grep | ReadTool::List | ReadTool::Read => false,
+            ReadTool::Read => true,
+            ReadTool::Grep | ReadTool::List => false,
         }
+    }
+
+    fn turn_guidance(&self, stop: &Stop) -> Result<String, ReadFailure> {
+        let root = self
+            .reach
+            .context
+            .directory(stop.deadline(), stop.cancel())
+            .map_err(context_failure)?;
+        let observed = guidance::observe(&root, &self.reach.kernel, stop)?;
+        let mut turn = self.turn()?;
+        turn.reset();
+        turn.supply(vec![(String::new(), observed)])
     }
 
     fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
         match call {
-            ReadCall::Read(args) => match self.locate(args.path(), stop, |_| Ok(())) {
+            ReadCall::Read(args) => match self.locate(args.path(), stop, |_, _| Ok(()), |_| Ok(()))
+            {
                 Ok(Located::Excluded) => Prepared::Excluded,
                 Ok(Located::Missing | Located::Found(())) => {
                     Prepared::Ready(Box::new(PreparedFileRead {
@@ -182,12 +199,14 @@ enum Located<T> {
 }
 
 impl RepositoryReads {
-    /// Selects `requested` without following links and applies `found` to
-    /// the selected regular file.
+    /// Selects `requested` without following links, showing `visit` each
+    /// directory on the way with its path from the root, and applies
+    /// `found` to the selected regular file.
     fn locate<T>(
         &self,
         requested: &str,
         stop: &Stop,
+        mut visit: impl FnMut(&ContextDirectory<'_>, &[&str]) -> Result<(), ReadFailure>,
         found: impl FnOnce(&SelectedRegular<'_, '_>) -> Result<T, ReadFailure>,
     ) -> Result<Located<T>, ReadFailure> {
         let names = request::components(requested, &self.worktree).map_err(outside)?;
@@ -210,10 +229,14 @@ impl RepositoryReads {
             .context
             .directory(deadline, cancel)
             .map_err(context_failure)?;
+        visit(&directory, &[])?;
         for (index, name) in parents.iter().enumerate() {
             match directory.select_directory(OsStr::new(name), deadline, cancel) {
                 Ok(DirectoryContext::Excluded) => return Ok(Located::Excluded),
-                Ok(DirectoryContext::NotExcluded(next)) => directory = next,
+                Ok(DirectoryContext::NotExcluded(next)) => {
+                    directory = next;
+                    visit(&directory, &names[..=index])?;
+                }
                 Err(error) if is_not_found_context(&error) => {
                     return missing(&directory, &names[index..], stop);
                 }
@@ -231,7 +254,13 @@ impl RepositoryReads {
     }
 
     fn read(&self, args: &ReadArgs, stop: &Stop) -> Result<String, ReadFailure> {
-        let located = self.locate(args.path(), stop, |selected| {
+        let mut observed = Vec::new();
+        let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
+            let source = guidance::observe(directory, &self.reach.kernel, stop)?;
+            observed.push((scope.join("/"), source));
+            Ok(())
+        };
+        let located = self.locate(args.path(), stop, visit, |selected| {
             let content = selected
                 .acquire_complete(
                     &self.reach.kernel,
@@ -245,10 +274,17 @@ impl RepositoryReads {
                 .map_err(|error| ReadFailure::Failed(error.to_string()))
         })?;
         match located {
-            Located::Found(shown) => Ok(shown),
+            // Guidance is supplied only with the file it precedes.
+            Located::Found(shown) => Ok(self.turn()?.supply(observed)? + &shown),
             Located::Missing => Ok(format!("The file {} does not exist.", args.path())),
             Located::Excluded => Err(ReadFailure::Failed(EXCLUDED.to_owned())),
         }
+    }
+
+    fn turn(&self) -> Result<MutexGuard<'_, TurnGuidance>, ReadFailure> {
+        self.guidance.lock().map_err(|_| {
+            ReadFailure::Failed("Repository guidance state is unavailable.".to_owned())
+        })
     }
 }
 
@@ -320,7 +356,7 @@ fn context_failure(error: ContextError) -> ReadFailure {
     }
 }
 
-fn selection_failure(error: SelectionError) -> ReadFailure {
+pub(super) fn selection_failure(error: SelectionError) -> ReadFailure {
     match error {
         SelectionError::Context(error) => context_failure(error),
         SelectionError::Profile(RegularFileError::WrongKind) => ReadFailure::Failed(
@@ -346,7 +382,7 @@ fn selection_failure(error: SelectionError) -> ReadFailure {
     }
 }
 
-fn content_failure(error: ContentError) -> ReadFailure {
+pub(super) fn content_failure(error: ContentError) -> ReadFailure {
     match error {
         ContentError::TooLarge => ReadFailure::Failed(format!(
             "The file is larger than {} MiB, so it is not read.",
@@ -370,5 +406,6 @@ fn unsupported() -> ReadFailure {
     ReadFailure::Failed("This path cannot be read safely on this filesystem.".to_owned())
 }
 
+mod guidance;
 #[cfg(test)]
 mod tests;

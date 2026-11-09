@@ -2,6 +2,7 @@
 //! intent before the read, how a read ends, and what a crash leaves. This
 //! file holds the scripted backend and the record helpers the tests share.
 
+use std::collections::VecDeque;
 use std::io;
 use std::time::Instant;
 
@@ -20,6 +21,7 @@ use crate::tools::{
 use fake::Scripted;
 
 mod control;
+mod guidance;
 mod offering;
 mod runtime;
 
@@ -33,6 +35,8 @@ struct Backend {
     prepare: Box<Prepare>,
     run: Arc<Run>,
     log: Arc<Mutex<Vec<String>>>,
+    /// What each turn's guidance is, in turn order; empty once used up.
+    guidance: Mutex<VecDeque<Result<String, String>>>,
 }
 
 impl Backend {
@@ -55,6 +59,7 @@ impl Backend {
             prepare: Box::new(prepare),
             run: Arc::new(run),
             log: Arc::default(),
+            guidance: Mutex::default(),
         })
     }
 
@@ -67,8 +72,15 @@ impl Backend {
         )
     }
 
+    /// What was prepared and run, without the turns' guidance loads.
     fn log(&self) -> Vec<String> {
-        self.log.lock().unwrap().clone()
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| *entry != "guidance")
+            .cloned()
+            .collect()
     }
 }
 
@@ -83,6 +95,15 @@ fn path(call: &ReadCall) -> &str {
 impl ReadBackend for Backend {
     fn implements(&self, tool: ReadTool) -> bool {
         self.implements.lock().unwrap().contains(&tool)
+    }
+
+    fn turn_guidance(&self, _: &Stop) -> Result<String, ReadFailure> {
+        self.log.lock().unwrap().push("guidance".to_owned());
+        match self.guidance.lock().unwrap().pop_front() {
+            Some(Ok(text)) => Ok(text),
+            Some(Err(text)) => Err(ReadFailure::Failed(text)),
+            None => Ok(String::new()),
+        }
     }
 
     fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
@@ -204,6 +225,16 @@ fn has_admission(records: &[&RecordBody]) -> bool {
             RecordBody::PermissionDecided(_) | RecordBody::ToolIntent(_)
         )
     })
+}
+
+/// A front-end submission of `text`.
+fn submission(text: &str) -> crate::frontend::Submission {
+    crate::frontend::Submission {
+        text: text.to_owned(),
+        attachments: Vec::new(),
+        images: Vec::new(),
+        source: InputSource::Stdin,
+    }
 }
 
 /// Resumes the session on `fs`, which no evidenced read may need inspected.
