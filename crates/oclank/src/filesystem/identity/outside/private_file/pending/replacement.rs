@@ -45,11 +45,16 @@ impl RetiredFile {
     /// Repeats private parent, captured-owner, access, kind, filesystem and zero-link checks.
     pub(crate) fn recheck(&self) -> Result<(), PrivateFileError> {
         self.parent.recheck()?;
+        self.require_profile()?;
+        self.parent.recheck()?;
+        Ok(())
+    }
+
+    fn require_profile(&self) -> Result<(), PrivateFileError> {
         self.parent
             .principal()
             .check_retired_file(&self.file)
             .map_err(PrivateError::from)?;
-        self.parent.recheck()?;
         Ok(())
     }
 }
@@ -160,6 +165,17 @@ impl PendingFile {
             return Err(PrivateFileError::Changed.into());
         }
         self.0.recheck()?;
+        let selected = self.replace_transition(original, rename, &mut guard)?;
+        selected.recheck()?;
+        Ok(selected)
+    }
+    #[cfg(target_os = "linux")]
+    fn replace_transition<E: From<PrivateFileError>>(
+        self,
+        original: PrivateFile,
+        rename: impl FnOnce(&Directory, &OsStr, &OsStr) -> io::Result<()>,
+        guard: &mut impl FnMut(super::transition::InstallationFiles<'_>) -> Result<(), E>,
+    ) -> Result<ReplacedFile, E> {
         guard(super::transition::InstallationFiles::Before {
             pending: &self.0,
             original: Some(&original),
@@ -182,7 +198,6 @@ impl PendingFile {
             installed: &selected.installed,
             retired: Some(&selected.retired),
         })?;
-        selected.recheck()?;
         Ok(selected)
     }
 }
@@ -204,13 +219,17 @@ fn require_absent_with(
     lookup: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), PrivateFileError> {
     parent.recheck()?;
-    match lookup() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-        Ok(()) => return Err(PrivateFileError::Changed),
-    }
+    require_absent_query(lookup)?;
     parent.recheck()?;
     Ok(())
+}
+
+fn require_absent_query(lookup: impl FnOnce() -> io::Result<()>) -> Result<(), PrivateFileError> {
+    match lookup() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(()) => Err(PrivateFileError::Changed),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -230,3 +249,6 @@ fn rename_existing(_directory: &Directory, _old: &OsStr, _new: &OsStr) -> io::Re
 mod tests;
 #[cfg(all(test, not(target_os = "linux")))]
 mod unsupported;
+
+#[cfg(target_os = "linux")]
+mod source;

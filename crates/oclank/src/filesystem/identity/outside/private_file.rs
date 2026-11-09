@@ -78,10 +78,20 @@ impl PrivateFile {
     ) -> Result<(), PrivateFileError> {
         self.recheck()?;
         parent.recheck()?;
+        self.require_location_fact(parent, name)?;
+        self.recheck()
+    }
+
+    /// Compares the retained parent and native child name without selecting or checking an object.
+    pub(in crate::filesystem::identity::outside) fn require_location_fact(
+        &self,
+        parent: &Arc<PrivateDirectory>,
+        name: &OsStr,
+    ) -> Result<(), PrivateFileError> {
         if !Arc::ptr_eq(&self.parent, parent) || self.name != name {
             return Err(PrivateFileError::Changed);
         }
-        self.recheck()
+        Ok(())
     }
 
     /// Rechecks the original name, file object, private properties and namespace chain.
