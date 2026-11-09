@@ -139,7 +139,7 @@ impl RepositoryReads {
 
 impl ReadBackend for RepositoryReads {
     fn implements(&self, tool: ReadTool) -> bool {
-        // D36's scoped guidance is a prerequisite of offering `read`, and
+        // Scoped repository guidance is a prerequisite of offering `read`, and
         // ignore rules of `list` and `grep`; none is offered without them.
         match tool {
             ReadTool::Grep | ReadTool::List | ReadTool::Read => false,
