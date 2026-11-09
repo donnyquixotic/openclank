@@ -234,3 +234,22 @@ fn hard_linked_files_are_skipped_and_counted() {
         "c.txt:1: alpha\n[2 files skipped with more than one hard link.]\n"
     );
 }
+
+#[test]
+fn a_named_hard_linked_file_is_refused_as_read_refuses_it() {
+    let Some((scratch, reads)) = repository(&[("a.txt", b"alpha\n")]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    fs::hard_link(work.join("a.txt"), work.join("b.txt")).unwrap();
+    let call = ReadCall::Grep(grep_args(
+        &serde_json::json!({"pattern": "alpha", "path": "a.txt"}),
+    ));
+    let Prepared::Ready(prepared) = reads.prepare(&call, &stop()) else {
+        panic!("a hard-linked file is refused, not excluded");
+    };
+    // The refusal stands though the file has a single link by the run.
+    fs::remove_file(work.join("b.txt")).unwrap();
+    let failure = prepared.run(&stop()).unwrap_err().to_string();
+    assert!(failure.contains("more than one hard link"), "{failure}");
+}
