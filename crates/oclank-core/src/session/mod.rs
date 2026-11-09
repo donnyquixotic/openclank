@@ -349,8 +349,10 @@ impl Session {
         if inputs.is_empty() {
             return Err(SessionError::NoInput);
         }
-        self.take_next_model();
+        // A model switched while guidance loads still applies to this turn,
+        // its requests and its recorded bindings alike.
         self.load_guidance(cancel).await?;
+        self.take_next_model();
         let turn = replay.turn + 1;
         self.start_turn(turn, inputs)?;
         let mut totals = Totals::default();
@@ -434,7 +436,12 @@ impl Session {
         // The thread sent its result or ended without one, which the wait
         // already reports.
         thread.join().ok();
-        match loaded? {
+        let loaded = loaded?;
+        // A cancel that arrived while the load finished still wins.
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        match loaded {
             Ok(guidance) if guidance.is_empty() => Ok(()),
             Ok(guidance) => {
                 let at = self.prefix.len().saturating_sub(1);
