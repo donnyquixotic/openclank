@@ -399,6 +399,8 @@ fn sync_directory_file_controlled(
     if !selected.is_dir() || expected.dev() != selected.dev() || expected.ino() != selected.ino() {
         return Err(IdentityError::Changed);
     }
+    #[cfg(all(test, target_os = "linux"))]
+    directory_open::counter::record_directory_sync();
     control.query(|| readable.sync_all())?;
     Ok(())
 }

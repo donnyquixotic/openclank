@@ -1,7 +1,9 @@
 use super::*;
+use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::native::NativeDirectory;
+use crate::filesystem::identity::native::graph;
 use crate::fixture::Scratch;
-use counter::{CounterError, OpenCountScope};
+use counter::{CounterError, FrameMark, OpenCountScope};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
@@ -122,4 +124,95 @@ fn directory_open_boundaries_include_original_selection_canonical_and_sync_reope
         scope.finish().unwrap(),
         4 * directory.local_directory_opens() + 1
     );
+}
+
+#[test]
+fn directory_open_counters_charge_regular_file_opens_their_worst_case_attempts() {
+    let scratch = Scratch::created("directory-open-regular");
+    fs::write(scratch.join("file"), b"unread fixture").unwrap();
+    fs::create_dir(scratch.join("directory")).unwrap();
+    let root = Directory::open(&scratch).unwrap();
+    let scope = OpenCountScope::start().unwrap();
+    root.open_regular(Path::new("file")).unwrap();
+    assert!(root.open_regular(Path::new("missing")).is_err());
+    assert!(root.open_regular(Path::new("directory")).is_err());
+    assert_eq!(
+        scope.finish_counts().unwrap(),
+        counter::OpenCounts {
+            directories: 0,
+            entries: 3 * counter::CAP_STD_NAME_ATTEMPTS
+        }
+    );
+}
+
+#[test]
+fn cap_std_name_attempts_describe_the_pinned_cap_primitives_release() {
+    // The charge restates this release's retry and fallback loop; a new release needs that
+    // loop reviewed before this pin moves.
+    let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+    assert_eq!(lock.matches("name = \"cap-primitives\"\n").count(), 1);
+    assert!(lock.contains("name = \"cap-primitives\"\nversion = \"4.0.3\"\n"));
+    assert_eq!(counter::CAP_STD_NAME_ATTEMPTS, 4 + 1);
+}
+
+#[test]
+fn cut_ledger_records_each_frame_once_into_the_scope_it_started_in() {
+    let scratch = Scratch::created("directory-open-ledger");
+    let scope = OpenCountScope::start().unwrap();
+    let outer = FrameMark::start(2);
+    ambient(&scratch).unwrap();
+    let inner = FrameMark::start(5);
+    ambient(&scratch).unwrap();
+    inner.finish();
+    outer.finish();
+    let cuts = scope.finish_measured().unwrap().cuts;
+    assert_eq!(cuts.frames, 2);
+    assert_eq!(cuts.frame_nodes, 7);
+    assert_eq!(cuts.largest_frame, 5);
+    assert_eq!(cuts.nested_frames, 1);
+    assert_eq!(cuts.frame_opens, 2);
+    assert_eq!(cuts.frames_over_bound, 0);
+
+    let unscoped = FrameMark::start(1);
+    let scope = OpenCountScope::start().unwrap();
+    unscoped.finish();
+    let earlier = FrameMark::start(1);
+    drop(scope);
+    let scope = OpenCountScope::start().unwrap();
+    earlier.finish();
+    let next = FrameMark::start(1);
+    next.finish();
+    let cuts = scope.finish_measured().unwrap().cuts;
+    assert_eq!((cuts.frames, cuts.nested_frames), (1, 0));
+}
+
+#[test]
+fn cut_ledger_flags_a_frame_whose_own_opens_exceed_its_affine_bound() {
+    let scratch = Scratch::created("directory-open-bound");
+    for (nodes, opens, over) in [(0, 32, 0), (0, 33, 1), (1, 40, 0), (1, 41, 1)] {
+        let scope = OpenCountScope::start().unwrap();
+        let mark = FrameMark::start(nodes);
+        for _ in 0..opens {
+            ambient(&scratch).unwrap();
+        }
+        mark.finish();
+        let cuts = scope.finish_measured().unwrap().cuts;
+        assert_eq!(cuts.frames_over_bound, over, "{nodes} nodes, {opens} opens");
+    }
+}
+
+#[test]
+fn cut_ledger_records_failed_graph_frames_and_attempted_directory_syncs() {
+    let scratch = Scratch::created("directory-open-failed-frame");
+    let directory = NativeDirectory::open(&scratch).unwrap();
+    let scope = OpenCountScope::start().unwrap();
+    let failed: Result<(), IdentityError> =
+        graph::verify(&directory, |_| Err(IdentityError::Changed));
+    assert!(matches!(failed, Err(IdentityError::Changed)));
+    directory.sync_all().unwrap();
+    let cuts = scope.finish_measured().unwrap().cuts;
+    assert_eq!(cuts.frames, 3);
+    assert_eq!(cuts.largest_frame, 1);
+    assert_eq!(cuts.nested_frames, 0);
+    assert_eq!(cuts.directory_syncs, 1);
 }

@@ -54,9 +54,15 @@ impl Fixture {
     }
 
     pub(super) fn linked(&self) -> TestResult<RepositoryBinding> {
-        let branch = self.main.join("branch");
-        let private = self.main.join(".git/worktrees/branch");
-        fs::create_dir_all(branch.join("deep"))?;
+        fs::create_dir_all(self.main.join("branch/deep"))?;
+        self.linked_within(&self.main, "branch")
+    }
+
+    /// Adds a linked worktree directly inside `parent`; `name` also names its private Git directory.
+    pub(super) fn linked_within(&self, parent: &Path, name: &str) -> TestResult<RepositoryBinding> {
+        let branch = parent.join(name);
+        let private = self.main.join(".git/worktrees").join(name);
+        fs::create_dir_all(&branch)?;
         fs::create_dir_all(&private)?;
         fs::write(
             branch.join(".git"),
@@ -73,7 +79,7 @@ impl Fixture {
             private.join("gitdir"),
             branch.join(".git").as_os_str().as_encoded_bytes(),
         )?;
-        let discovery = self.discover("branch")?;
+        let discovery = RepositoryDiscovery::within_fixture(&branch, &self.scratch)?;
         Ok(represented(
             discovery.repository(),
             discovery.worktree(),
