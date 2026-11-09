@@ -50,7 +50,10 @@ impl RetiredFile {
         Ok(())
     }
 
-    fn require_profile(&self) -> Result<(), PrivateFileError> {
+    /// Checks the original detached-file profile without selecting or checking a parent.
+    pub(in crate::filesystem::identity::outside) fn require_profile(
+        &self,
+    ) -> Result<(), PrivateFileError> {
         self.parent
             .principal()
             .check_retired_file(&self.file)

@@ -147,13 +147,17 @@ fn check_absent(
     lookup: impl FnOnce() -> io::Result<()>,
 ) -> Result<(), SourceSnapshotError> {
     parent.recheck()?;
-    match lookup() {
-        Ok(()) => return Err(SourceSnapshotError::Changed),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error.into()),
-    }
+    check_absent_query(lookup)?;
     parent.recheck()?;
     Ok(())
+}
+
+fn check_absent_query(lookup: impl FnOnce() -> io::Result<()>) -> Result<(), SourceSnapshotError> {
+    match lookup() {
+        Ok(()) => Err(SourceSnapshotError::Changed),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn read_checked(
