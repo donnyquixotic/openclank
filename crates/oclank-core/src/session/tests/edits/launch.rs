@@ -296,6 +296,64 @@ fn a_cancel_noticed_after_the_intent_installs_nothing_and_stops_the_output() {
 }
 
 #[test]
+fn a_cancel_during_revalidation_stops_before_the_intent_whatever_it_reports() {
+    let reports: [fn() -> Result<(), WriteFailure>; 2] = [
+        || Ok(()),
+        || {
+            Err(WriteFailure::Edit {
+                class: EditClass::Stale,
+                message: "src/lib.rs changed (edit class: stale).".to_owned(),
+            })
+        },
+    ];
+    for report in reports {
+        let writes = Arc::new(Writes::plain().revalidating(move |stop| {
+            stop.cancel().cancel();
+            report()
+        }));
+        let (_, bodies) = two_edits(&writes);
+        kept_decision(&bodies);
+        for op in ops(&bodies) {
+            let outcome = outcome(&bodies, op);
+            assert_eq!(
+                (outcome.status, outcome.reason),
+                (ToolStatus::NotExecuted, None)
+            );
+            assert_eq!(
+                result_text(&outcome),
+                "The turn ended before this call could run."
+            );
+        }
+        assert_eq!(
+            writes.log(),
+            ["prepare src/lib.rs", "lock", "revalidate", "unlock"]
+        );
+    }
+}
+
+#[test]
+fn an_oversized_install_message_is_bounded_and_keeps_what_was_installed() {
+    let writes = Arc::new(Writes::plain().installing(|_| {
+        Err(InstallFailure::Io {
+            message: format!("The directory sync failed: {}", "x".repeat(MAX_LINE_BYTES)),
+            installed: true,
+        })
+    }));
+    let (_, bodies) = Edits::new(
+        PermissionMode::AutoEdit,
+        vec![outputs(&[edit("e", "src/lib.rs")]), reply("done")],
+        writes,
+    )
+    .turn();
+    let outcome = outcome(&bodies, ops(&bodies)[0]);
+    let error = outcome.error.clone().unwrap();
+    assert_eq!(error.class, ErrorClass::Io);
+    assert!(error.message.len() <= 4 * 1024, "{}", error.message.len());
+    assert!(error.message.starts_with("The directory sync failed: x"));
+    assert_eq!(outcome.touched.map(|touched| touched.len()), Some(1));
+}
+
+#[test]
 fn how_an_install_ends_is_recorded_after_the_intent() {
     let touched = Some(vec![Touched {
         path: "src/lib.rs".to_owned(),

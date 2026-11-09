@@ -24,8 +24,8 @@ pub use write::{
     WriteTool,
 };
 pub use write_backend::{
-    Change, InstallFailure, LockFailure, Preparation, PreparedChange, PreparedWrite, WorktreeLock,
-    WriteBackend, WriteFailure,
+    Change, InstallFailure, LockFailure, Preparation, PreparedChange, PreparedWrite, Target,
+    WorktreeLock, WriteBackend, WriteFailure,
 };
 
 /// A read tool this build defines, in the order a turn offers them: by the

@@ -22,6 +22,7 @@ use crate::record::{
     JsonObject, Op, PermissionDecided, PolicyDenial, RecordBody, SandboxKind, Seq, Spill,
     ToolIntent, ToolOutcome, ToolStatus, Touched,
 };
+use crate::redact::Redactor;
 use crate::tools::{
     Change, InstallFailure, LockFailure, Stop, Stopped, WriteBackend, WriteCall, WriteFailure,
     WriteTool,
@@ -123,7 +124,7 @@ impl Session {
         let installed = self.wait_for(cancel, &mut worker.install()).await;
         worker.finish();
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (outcome, ran) = installed_outcome(op, &change, installed?, elapsed);
+        let (outcome, ran) = installed_outcome(&self.redactor, op, &change, installed?, elapsed);
         self.write_outcome(outcome)?;
         Ok(ran)
     }
@@ -190,11 +191,17 @@ impl Session {
             return self.not_locked(pending, &failure).map(Err);
         }
         let revalidated = self.wait_for(cancel, &mut worker.revalidate()).await?;
-        while self.live.seq != checked {
-            checked = match self.check_at_launch(op, spellings, cancel)? {
-                Ok(checked) => checked,
+        // The wait served the front-end, so a cancel or a restriction that
+        // arrived meanwhile acts before what the worker reported.
+        loop {
+            let latest = match self.check_at_launch(op, spellings, cancel)? {
+                Ok(latest) => latest,
                 Err(settled) => return Ok(Err(settled)),
             };
+            if latest == checked {
+                break;
+            }
+            checked = latest;
         }
         match revalidated {
             Ok(()) => Ok(Ok(())),
@@ -335,7 +342,7 @@ impl Session {
         change: &Change,
     ) -> ToolIntent {
         let cwd = self.writer.worktree().to_owned();
-        let preimage_hash = change.preimage.as_ref().map(|preimage| &preimage.hash);
+        let preimage_hash = change.preimage().map(|preimage| &preimage.hash);
         ToolIntent {
             op,
             tool: tool.name().to_owned(),
@@ -344,13 +351,13 @@ impl Session {
                 &args,
                 &cwd,
                 preimage_hash,
-                &change.observed_absent,
+                change.observed_absent(),
             ),
             args: Spill::Inline(args),
             cwd,
-            preimage: Some(change.preimage.clone()),
+            preimage: Some(change.preimage().cloned()),
             after: Some(change.after.clone()),
-            observed_absent: change.observed_absent.clone(),
+            observed_absent: change.observed_absent().to_vec(),
             sandbox: AppliedSandbox {
                 applied: SandboxKind::None,
                 network: false,
@@ -421,7 +428,10 @@ fn stopped(op: Op, stopped: Stopped, message: String, duration_ms: u64) -> ToolO
 }
 
 /// The outcome of an install, and whether later calls of the output run.
+/// An error's message is bounded as every error record's is, since it
+/// cannot spill.
 fn installed_outcome(
+    redactor: &Redactor,
     op: Op,
     change: &Change,
     installed: Result<String, InstallFailure>,
@@ -430,23 +440,23 @@ fn installed_outcome(
     let touched = || {
         Some(vec![Touched {
             path: change.path().to_owned(),
-            before: change
-                .preimage
-                .as_ref()
-                .map(|preimage| preimage.hash.clone()),
+            before: change.preimage().map(|preimage| preimage.hash.clone()),
             after: Some(change.after.hash.clone()),
-            mode_before: change.preimage.as_ref().and_then(|preimage| preimage.mode),
+            mode_before: change.preimage().and_then(|preimage| preimage.mode),
             mode_after: Some(change.after.mode),
         }])
     };
-    let failed = |class: ErrorClass, message: String| ToolOutcome {
-        status: ToolStatus::Error,
-        error: Some(ErrorInfo {
-            class,
-            message: message.clone(),
-        }),
-        duration_ms,
-        ..outcome(op, message)
+    let failed = |class: ErrorClass, message: &str| {
+        let message = error_message(redactor, message);
+        ToolOutcome {
+            status: ToolStatus::Error,
+            error: Some(ErrorInfo {
+                class,
+                message: message.clone(),
+            }),
+            duration_ms,
+            ..outcome(op, message)
+        }
     };
     let outcome = match installed {
         Ok(result) => ToolOutcome {
@@ -461,12 +471,12 @@ fn installed_outcome(
             edit: Some(EditOutcome {
                 class: EditClass::Stale,
             }),
-            ..failed(ErrorClass::Execution, message)
+            ..failed(ErrorClass::Execution, &message)
         },
-        Err(InstallFailure::Execution(message)) => failed(ErrorClass::Execution, message),
+        Err(InstallFailure::Execution(message)) => failed(ErrorClass::Execution, &message),
         Err(InstallFailure::Io { message, installed }) => ToolOutcome {
             touched: if installed { touched() } else { None },
-            ..failed(ErrorClass::Io, message)
+            ..failed(ErrorClass::Io, &message)
         },
         Err(InstallFailure::Stopped(kind, message)) => {
             let message = if message.is_empty() {
@@ -475,7 +485,7 @@ fn installed_outcome(
                     Stopped::TimedOut => TIMED_OUT.to_owned(),
                 }
             } else {
-                message
+                error_message(redactor, &message)
             };
             return (stopped(op, kind, message, duration_ms), Ran::Stopped);
         }

@@ -75,26 +75,52 @@ pub trait PreparedChange: Send {
 /// A change as preparation computed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
-    /// `None` for a creation.
-    pub preimage: Option<Preimage>,
+    /// Which file, and what it held before the change.
+    pub target: Target,
     /// Computed from the arguments and the preimage, before the intent.
     pub after: AfterImage,
-    /// For a creation, the stored spelling of the deepest existing ancestor
-    /// joined with the whole missing suffix; empty otherwise.
-    pub observed_absent: Vec<PathRef>,
     /// The unbounded description shown before the change is installed: a
     /// header, the resolved path when a link was followed, and the diff.
     pub display: String,
+}
+
+/// The file a change writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// An existing file, as its last observation recorded it.
+    Existing(Preimage),
+    /// A new file: the stored spelling of the deepest existing ancestor
+    /// joined with the whole missing suffix, which preparation found absent.
+    Created(PathRef),
 }
 
 impl Change {
     /// The stored spelling the change writes.
     #[must_use]
     pub fn path(&self) -> &str {
-        self.preimage.as_ref().map_or_else(
-            || self.observed_absent.first().map_or("", String::as_str),
-            |preimage| preimage.path.as_str(),
-        )
+        match &self.target {
+            Target::Existing(preimage) => &preimage.path,
+            Target::Created(path) => path,
+        }
+    }
+
+    /// What the file holds before the change; `None` for a creation.
+    #[must_use]
+    pub const fn preimage(&self) -> Option<&Preimage> {
+        match &self.target {
+            Target::Existing(preimage) => Some(preimage),
+            Target::Created(_) => None,
+        }
+    }
+
+    /// The paths the intent records as observed absent: the created path,
+    /// or none.
+    #[must_use]
+    pub const fn observed_absent(&self) -> &[PathRef] {
+        match &self.target {
+            Target::Existing(_) => &[],
+            Target::Created(path) => std::slice::from_ref(path),
+        }
     }
 }
 

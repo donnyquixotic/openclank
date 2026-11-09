@@ -40,7 +40,7 @@ fn expected_intent(op: Op) -> ToolIntent {
         args: Spill::Inline(serde_json::from_value(args).unwrap()),
         intent_hash: ContentHash::of(canonical.as_bytes()),
         cwd: "/work/proj".to_owned(),
-        preimage: Some(change().preimage),
+        preimage: Some(change().preimage().cloned()),
         after: Some(change().after),
         observed_absent: Vec::new(),
         sandbox: crate::record::AppliedSandbox {
@@ -155,8 +155,7 @@ fn an_allowed_edit_is_decided_displayed_made_durable_and_installed() {
 #[test]
 fn a_creation_records_its_absent_path_and_no_preimage() {
     let created = Change {
-        preimage: None,
-        observed_absent: vec!["src/new/file.rs".to_owned()],
+        target: Target::Created("src/new/file.rs".to_owned()),
         display: "write src/new/file.rs (new file, 1 lines)\n+x\n".to_owned(),
         ..change()
     };

@@ -17,7 +17,7 @@ use crate::record::{
     PolicyDenial, Preimage, Spill, ToolIntent, ToolOutcome, ToolStatus, Touched,
 };
 use crate::tools::{
-    Change, InstallFailure, LockFailure, Preparation, PreparedChange, PreparedWrite, Stop,
+    Change, InstallFailure, LockFailure, Preparation, PreparedChange, PreparedWrite, Stop, Target,
     WorktreeLock, WriteBackend, WriteCall, WriteFailure, WriteTool,
 };
 use fake::Scripted;
@@ -184,7 +184,7 @@ fn spellings(path: &str) -> Vec<Spelling> {
 /// The edit of `src/lib.rs` from `before` to `after`, as a regular file.
 fn change() -> Change {
     Change {
-        preimage: Some(Preimage {
+        target: Target::Existing(Preimage {
             path: "src/lib.rs".to_owned(),
             hash: ContentHash::of(b"before"),
             mode: Some(Mode::Regular),
@@ -193,7 +193,6 @@ fn change() -> Change {
             hash: ContentHash::of(b"after"),
             mode: Mode::Regular,
         },
-        observed_absent: Vec::new(),
         display: "edit src/lib.rs\n-before\n+after\n".to_owned(),
     }
 }
