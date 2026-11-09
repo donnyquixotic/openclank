@@ -130,6 +130,21 @@ impl<'observations> CheckFrame<'observations> {
     fn run_attributed_with<T, E>(
         self,
         verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
+        check: impl FnMut(&NativeDirectory, VerificationControl<'_>) -> Result<(), IdentityError>,
+    ) -> Result<T, GraphFailure<E>> {
+        #[cfg(all(test, target_os = "linux"))]
+        let mark = crate::filesystem::identity::directory_open::counter::FrameMark::start(
+            self.graph.nodes.len(),
+        );
+        let result = self.sweep(verify, check);
+        #[cfg(all(test, target_os = "linux"))]
+        mark.finish();
+        result
+    }
+
+    fn sweep<T, E>(
+        &self,
+        verify: impl for<'frame> FnOnce(CheckedDirectories<'frame, 'observations>) -> Result<T, E>,
         mut check: impl FnMut(&NativeDirectory, VerificationControl<'_>) -> Result<(), IdentityError>,
     ) -> Result<T, GraphFailure<E>> {
         self.control.checkpoint().map_err(GraphFailure::Owner)?;
@@ -141,7 +156,7 @@ impl<'observations> CheckFrame<'observations> {
                 }
             })?;
         }
-        let result = verify(CheckedDirectories { frame: &self }).map_err(GraphFailure::Local)?;
+        let result = verify(CheckedDirectories { frame: self }).map_err(GraphFailure::Local)?;
         self.control.checkpoint().map_err(GraphFailure::Owner)?;
         for &index in self.graph.order.iter().rev() {
             check(self.graph.nodes[index], self.control).map_err(|error| {

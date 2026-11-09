@@ -1,10 +1,14 @@
-//! Thread-local test scopes separate directory-intent syscalls from generic entry lookups.
+//! Thread-local test scopes separate directory-intent syscalls from generic entry lookups and
+//! record the complete graph frames that attempted them.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-thread_local! { static OPENS: Cell<Option<OpenCounts>> = const { Cell::new(None) }; }
+thread_local! {
+    static OPENS: Cell<Option<OpenCounts>> = const { Cell::new(None) };
+    static CUTS: Cell<Option<Cuts>> = const { Cell::new(None) };
+}
 
 /// Attempted native opens, independent of lookup success or the selected object's eventual kind.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -20,6 +24,36 @@ impl OpenCounts {
     pub(crate) const fn directory_upper_bound(self) -> u64 {
         self.directories.saturating_add(self.entries)
     }
+}
+
+/// Complete graph frames and directory syncs attempted while a scope was active.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct CutLedger {
+    pub(crate) frames: u64,
+    /// Retained selection nodes summed over every frame.
+    pub(crate) frame_nodes: u64,
+    /// Retained selection nodes of the largest frame.
+    pub(crate) largest_frame: u64,
+    /// Frames started while another frame on this thread was still running.
+    pub(crate) nested_frames: u64,
+    /// Frames whose own attempted opens, generic lookups included, exceeded `8 * nodes + 32`.
+    pub(crate) frames_over_bound: u64,
+    /// Attempted opens of both kinds inside outermost frames.
+    pub(crate) frame_opens: u64,
+    pub(crate) directory_syncs: u64,
+}
+
+/// Both measurements of one scope.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Measurement {
+    pub(crate) opens: OpenCounts,
+    pub(crate) cuts: CutLedger,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cuts {
+    ledger: CutLedger,
+    running: u64,
 }
 
 /// Why a test cannot start or finish its directory-open measurement.
@@ -44,6 +78,7 @@ impl OpenCountScope {
                 return Err(CounterError::AlreadyActive);
             }
             count.set(Some(OpenCounts::default()));
+            CUTS.with(|cuts| cuts.set(Some(Cuts::default())));
             Ok(Self { owner: PhantomData })
         })
     }
@@ -55,18 +90,96 @@ impl OpenCountScope {
 
     /// Consumes the scope with both native syscall categories, including unsuccessful lookups.
     pub(crate) fn finish_counts(self) -> Result<OpenCounts, CounterError> {
-        let count = OPENS
-            .with(|count| count.replace(None))
-            .ok_or(CounterError::Inactive);
+        self.finish_measured().map(|measured| measured.opens)
+    }
+
+    /// Reports both measurements without interrupting the continuous scope.
+    #[expect(
+        clippy::unused_self,
+        reason = "borrowing the scope keeps the reading within the measurement it belongs to"
+    )]
+    pub(crate) fn current(&self) -> Result<Measurement, CounterError> {
+        let opens = OPENS.with(Cell::get).ok_or(CounterError::Inactive)?;
+        let cuts = CUTS.with(Cell::get).ok_or(CounterError::Inactive)?;
+        Ok(Measurement {
+            opens,
+            cuts: cuts.ledger,
+        })
+    }
+
+    /// Consumes the scope with its native opens and the frames that attempted them.
+    pub(crate) fn finish_measured(self) -> Result<Measurement, CounterError> {
+        let measured = self.current();
         drop(self);
-        count
+        measured
     }
 }
 
 impl Drop for OpenCountScope {
     fn drop(&mut self) {
         OPENS.with(|count| count.set(None));
+        CUTS.with(|cuts| cuts.set(None));
     }
+}
+
+/// One frame's position in the active scope; inert when no scope is active.
+pub(in crate::filesystem::identity) struct FrameMark {
+    nodes: u64,
+    opened: u64,
+}
+
+impl FrameMark {
+    /// Marks a frame over `nodes` retained selections before its opening sweep.
+    pub(in crate::filesystem::identity) fn start(nodes: usize) -> Self {
+        update_cuts(|cuts| {
+            if cuts.running > 0 {
+                cuts.ledger.nested_frames += 1;
+            }
+            cuts.running += 1;
+        });
+        Self {
+            nodes: u64::try_from(nodes).unwrap_or(u64::MAX),
+            opened: attempted_opens(),
+        }
+    }
+
+    /// Records the frame after its closing sweep or its first failure.
+    pub(in crate::filesystem::identity) fn finish(self) {
+        let own = attempted_opens().saturating_sub(self.opened);
+        update_cuts(|cuts| {
+            cuts.running = cuts.running.saturating_sub(1);
+            let ledger = &mut cuts.ledger;
+            ledger.frames += 1;
+            ledger.frame_nodes += self.nodes;
+            ledger.largest_frame = ledger.largest_frame.max(self.nodes);
+            if own > self.nodes.saturating_mul(8).saturating_add(32) {
+                ledger.frames_over_bound += 1;
+            }
+            if cuts.running == 0 {
+                ledger.frame_opens += own;
+            }
+        });
+    }
+}
+
+/// Counts one attempted directory sync before its native call.
+pub(in crate::filesystem::identity) fn record_directory_sync() {
+    update_cuts(|cuts| cuts.ledger.directory_syncs += 1);
+}
+
+fn update_cuts(change: impl FnOnce(&mut Cuts)) {
+    CUTS.with(|cuts| {
+        if let Some(mut value) = cuts.get() {
+            change(&mut value);
+            cuts.set(Some(value));
+        }
+    });
+}
+
+fn attempted_opens() -> u64 {
+    OPENS
+        .with(Cell::get)
+        .map_or(0, OpenCounts::directory_upper_bound)
 }
 
 pub(super) fn record() {

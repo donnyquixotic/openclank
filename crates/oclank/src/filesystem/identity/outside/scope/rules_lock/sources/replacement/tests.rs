@@ -8,6 +8,8 @@ use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+mod cost;
+
 const PENDING: &str = ".pending-00000000000000000000000000000001";
 
 #[test]
