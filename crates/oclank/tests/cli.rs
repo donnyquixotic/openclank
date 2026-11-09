@@ -746,6 +746,30 @@ fn exec_records_the_built_in_deny_floor() {
 }
 
 #[test]
+fn exec_refuses_below_a_project_configuration_it_does_not_activate() {
+    let data = data_dir("exec-nested-project");
+    let worktree = data.join("work");
+    let nested = worktree.join("src");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(worktree.join(".oclank")).unwrap();
+    std::fs::write(worktree.join(".oclank").join("config.toml"), "").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .current_dir(&nested)
+        .env("OCLANK_DATA_DIR", data.join("data"))
+        .env("OCLANK_CONFIG_DIR", data.join("no-config"))
+        .env("OCLANK_MODEL", "echo/echo")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        !data.join("data").join("sessions").exists(),
+        "no session starts"
+    );
+}
+
+#[test]
 fn exec_refuses_a_data_directory_that_detours_through_a_missing_one() {
     let data = data_dir("exec-detoured-data");
     std::fs::create_dir_all(data.join("rules")).unwrap();

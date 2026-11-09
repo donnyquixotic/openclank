@@ -172,8 +172,28 @@ fn a_parent_traversal_cannot_hide_existing_rules() {
     fs::write(data.join("rules").join("user.toml"), "").unwrap();
     let detour = data.join("missing").join("..");
     assert!(refused(&detour, &worktree));
-    // Without rules, the detour still refuses: the guard cannot know where
-    // the path ends up once its missing directory exists.
+    // Without rules, a detour still refuses, through a missing directory or
+    // an existing one alike.
     let (_scratch, data, worktree) = roots();
     assert!(refused(&data.join("missing").join(".."), &worktree));
+    fs::create_dir(data.join("present")).unwrap();
+    assert!(refused(&data.join("present").join(".."), &worktree));
+    assert!(refused(&data, &worktree.join("..").join("work")));
+}
+
+#[test]
+fn a_project_configuration_above_the_launch_directory_refuses() {
+    let (_scratch, data, worktree) = roots();
+    let nested = worktree.join("src").join("deep");
+    fs::create_dir_all(&nested).unwrap();
+    assert!(!refused(&data, &nested));
+    fs::create_dir(worktree.join(".oclank")).unwrap();
+    fs::write(worktree.join(".oclank").join("config.toml"), "").unwrap();
+    let error = refuse_unactivated(&data, &nested).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains(&worktree.join(".oclank").display().to_string()),
+        "{error}"
+    );
 }

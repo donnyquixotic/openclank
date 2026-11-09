@@ -3,7 +3,9 @@
 //! start where a user wrote restrictions it would silently ignore: any
 //! rules file in the data directory, or the worktree's Project
 //! configuration, refuses the start, and so does any lookup that cannot
-//! rule one out. The guard is no authority; it only refuses.
+//! rule one out. Until the worktree root is discovered at launch, every
+//! directory from the launch directory up counts as a possible root. The
+//! guard is no authority; it only refuses.
 
 use std::ffi::OsString;
 use std::fs;
@@ -66,23 +68,31 @@ fn entry(metadata: &fs::Metadata) -> Entry {
     }
 }
 
-/// Refuses unless `<data>/rules` holds no `*.toml` entry and
-/// `<worktree>/.oclank/config.toml` is absent, neither looked up through a
+/// Refuses unless `<data>/rules` holds no `*.toml` entry and no directory
+/// from `cwd` up holds `.oclank/config.toml`, none looked up through a
 /// final symbolic link.
-pub(crate) fn refuse_unactivated(
-    data: &Path,
-    worktree: &Path,
-) -> Result<(), SourcesNotYetActivated> {
-    refuse_with(&Native, data, worktree)
+pub(crate) fn refuse_unactivated(data: &Path, cwd: &Path) -> Result<(), SourcesNotYetActivated> {
+    refuse_with(&Native, data, cwd)
 }
 
 fn refuse_with(
     lookup: &impl Lookup,
     data: &Path,
-    worktree: &Path,
+    cwd: &Path,
 ) -> Result<(), SourcesNotYetActivated> {
+    // A `..` after a directory that does not exist yet would later name a
+    // directory this guard never examined, once that directory is created.
+    for path in [data, cwd] {
+        if path
+            .components()
+            .any(|component| component == Component::ParentDir)
+        {
+            return Err(SourcesNotYetActivated(path.to_path_buf()));
+        }
+    }
     holds_no_rules(lookup, &data.join(RULES))?;
-    is_absent(lookup, &worktree.join(".oclank").join("config.toml"))
+    cwd.ancestors()
+        .try_for_each(|dir| is_absent(lookup, &dir.join(".oclank").join("config.toml")))
 }
 
 /// A rules namespace that is absent, or a real directory with no entry
@@ -121,17 +131,9 @@ fn is_absent(lookup: &impl Lookup, path: &Path) -> Result<(), SourcesNotYetActiv
 
 /// Whether a not-found `path` is really absent. Its nearest existing
 /// ancestor must be a directory, and every ancestor on the way must be
-/// missing outright, not a dangling link that hides an entry. A `..`
-/// component refuses: once a missing directory before it is created, the
-/// path would name a directory this lookup never examined.
+/// missing outright, not a dangling link that hides an entry.
 fn really_absent(lookup: &impl Lookup, path: &Path) -> Result<(), SourcesNotYetActivated> {
     let refused = || SourcesNotYetActivated(path.to_path_buf());
-    if path
-        .components()
-        .any(|component| component == Component::ParentDir)
-    {
-        return Err(refused());
-    }
     for ancestor in path.ancestors().skip(1) {
         match lookup.follow(ancestor) {
             Ok(Entry::Directory) => return Ok(()),
