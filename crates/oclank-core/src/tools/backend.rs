@@ -15,6 +15,16 @@ pub trait ReadBackend: Send + Sync {
     /// Whether this backend performs `tool`; a turn offers no other.
     fn implements(&self, tool: ReadTool) -> bool;
 
+    /// Starts a turn: forgets the guidance earlier turns were given, and
+    /// returns the repository guidance the turn's prefix carries, labeled
+    /// by source, or nothing when there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReadFailure`] when applicable guidance cannot be read
+    /// whole, which starts no turn.
+    fn turn_guidance(&self, stop: &Stop) -> Result<String, ReadFailure>;
+
     /// Prepares `call` without releasing any content: it may inspect
     /// metadata to find that the call reaches an excluded path. A failure
     /// to prepare is kept in the prepared read and reported when it runs,

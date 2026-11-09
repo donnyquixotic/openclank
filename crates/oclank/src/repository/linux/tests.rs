@@ -55,10 +55,23 @@ fn args(path: &str, offset: u32, limit: u32) -> ReadArgs {
     }
 }
 
-fn read(reads: &RepositoryReads, path: &str) -> Result<String, String> {
+/// The whole result of reading `path`, guidance included.
+fn read_whole(reads: &RepositoryReads, path: &str) -> Result<String, String> {
     reads
         .read(&args(path, 1, 2000), &stop())
         .map_err(|error| error.to_string())
+}
+
+/// As [`read_whole`], without the notices of absent guidance sources that
+/// these fixtures, which have none, always produce.
+fn read(reads: &RepositoryReads, path: &str) -> Result<String, String> {
+    read_whole(reads, path).map(|text| without_absences(&text))
+}
+
+fn without_absences(text: &str) -> String {
+    text.split_inclusive('\n')
+        .filter(|line| !line.starts_with("Guidance source absent: "))
+        .collect()
 }
 
 fn prepared_excluded(reads: &RepositoryReads, path: &str) -> bool {
@@ -80,16 +93,17 @@ fn a_read_numbers_the_requested_lines_of_a_worktree_file() {
     );
     let absolute = scratch.join("work/src/lib.rs");
     assert_eq!(
-        reads
-            .read(&args(absolute.to_str().unwrap(), 2, 1), &stop())
-            .unwrap(),
+        without_absences(
+            &reads
+                .read(&args(absolute.to_str().unwrap(), 2, 1), &stop())
+                .unwrap()
+        ),
         "     2\tfn two() {}\n"
     );
     assert!(!prepared_excluded(&reads, "src/lib.rs"));
-    assert!(
-        !reads.implements(ReadTool::Read),
-        "not offered before guidance"
-    );
+    assert!(reads.implements(ReadTool::Read));
+    assert!(!reads.implements(ReadTool::List));
+    assert!(!reads.implements(ReadTool::Grep));
 }
 
 #[test]
@@ -257,4 +271,100 @@ fn a_failure_found_while_preparing_is_what_the_read_reports() {
     fs::write(work.join("swap.txt"), b"replaced").unwrap();
     let failure = prepared.run(&stop()).unwrap_err().to_string();
     assert!(failure.contains("not a regular file"), "{failure}");
+}
+
+#[test]
+fn a_turn_starts_from_the_root_guidance_and_reads_attach_what_changed() {
+    let Some((scratch, reads)) = repository(&[
+        ("AGENTS.md", b"Root rules."),
+        ("src/AGENTS.md", b"Source rules.\n"),
+        ("src/lib.rs", b"fn one() {}\n"),
+        ("docs/guide.md", b"Guide\n"),
+    ]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    assert_eq!(
+        reads.turn_guidance(&stop()).unwrap(),
+        "Repository guidance from AGENTS.md (applies to the whole repository):\nRoot rules.\n\n"
+    );
+    assert_eq!(
+        read_whole(&reads, "src/lib.rs").unwrap(),
+        "Repository guidance from src/AGENTS.md (applies to src/):\nSource rules.\n\n     1\tfn one() {}\n"
+    );
+    assert_eq!(
+        read_whole(&reads, "src/lib.rs").unwrap(),
+        "     1\tfn one() {}\n"
+    );
+    assert_eq!(
+        read_whole(&reads, "docs/guide.md").unwrap(),
+        "Guidance source absent: docs/AGENTS.md; earlier text from this source no longer applies.\n     1\tGuide\n"
+    );
+    fs::write(work.join("src/AGENTS.md"), b"Changed rules.\n").unwrap();
+    assert!(read_whole(&reads, "src/lib.rs").unwrap().starts_with(
+        "Repository guidance from src/AGENTS.md (applies to src/):\nChanged rules.\n"
+    ));
+    fs::remove_file(work.join("src/AGENTS.md")).unwrap();
+    assert!(read_whole(&reads, "src/lib.rs").unwrap().starts_with(
+        "Guidance source absent: src/AGENTS.md; earlier text from this source no longer applies.\n"
+    ));
+    // A new turn forgets what earlier turns were given.
+    fs::remove_file(work.join("AGENTS.md")).unwrap();
+    assert_eq!(
+        reads.turn_guidance(&stop()).unwrap(),
+        "Guidance source absent: AGENTS.md; earlier text from this source no longer applies.\n"
+    );
+    assert!(
+        read_whole(&reads, "src/lib.rs")
+            .unwrap()
+            .starts_with("Guidance source absent: src/AGENTS.md")
+    );
+}
+
+#[test]
+fn guidance_that_cannot_be_read_whole_stops_the_operation() {
+    let big = vec![b'a'; 32 * 1024 + 1];
+    let Some((scratch, reads)) = repository(&[
+        ("big/AGENTS.md", &big),
+        ("big/file.rs", b"x"),
+        ("bin/AGENTS.md", b"\xff"),
+        ("bin/file.rs", b"x"),
+        ("real.md", b"Linked rules."),
+        ("linked/file.rs", b"x"),
+    ]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    symlink(work.join("real.md"), work.join("linked/AGENTS.md")).unwrap();
+    let error = read_whole(&reads, "big/file.rs").unwrap_err();
+    assert!(error.contains("larger than 32 KiB"), "{error}");
+    assert!(
+        read_whole(&reads, "bin/file.rs")
+            .unwrap_err()
+            .contains("not UTF-8")
+    );
+    assert!(
+        read_whole(&reads, "linked/file.rs")
+            .unwrap_err()
+            .contains("cannot be read")
+    );
+    // A file whose guidance failed releases nothing, and nothing was supplied.
+    fs::remove_file(work.join("big/AGENTS.md")).unwrap();
+    assert!(
+        read_whole(&reads, "big/file.rs")
+            .unwrap()
+            .starts_with("Guidance source absent: AGENTS.md")
+    );
+
+    let Some((scratch, reads)) = repository(&[("AGENTS.md", &big)]) else {
+        return;
+    };
+    assert!(
+        reads
+            .turn_guidance(&stop())
+            .unwrap_err()
+            .to_string()
+            .contains("larger than 32 KiB")
+    );
+    drop(scratch);
 }

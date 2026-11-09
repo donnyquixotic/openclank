@@ -65,7 +65,7 @@ fn a_front_end_cancel_reaches_a_waiting_preparation() {
                     started.elapsed() < Duration::from_secs(10),
                     "no cancel arrived"
                 );
-                std::thread::yield_now();
+                thread::yield_now();
             }
             false
         },
@@ -133,15 +133,6 @@ fn a_cancel_while_reading_settles_the_read_and_stops_the_turn() {
     assert_eq!(backend.log(), ["prepare a", "run a"]);
 }
 
-fn submission(text: &str) -> crate::frontend::Submission {
-    crate::frontend::Submission {
-        text: text.to_owned(),
-        attachments: Vec::new(),
-        images: Vec::new(),
-        source: InputSource::Stdin,
-    }
-}
-
 /// Waits until a crash would keep a `user_input` holding `text`.
 fn wait_for_durable_input(fs: &SimFs, text: &str) -> bool {
     let started = Instant::now();
@@ -152,7 +143,7 @@ fn wait_for_durable_input(fs: &SimFs, text: &str) -> bool {
         {
             return true;
         }
-        std::thread::yield_now();
+        thread::yield_now();
     }
     false
 }

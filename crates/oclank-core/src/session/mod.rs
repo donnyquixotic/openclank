@@ -19,26 +19,32 @@ mod worker;
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::mpsc::Receiver;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
-    Bindings, ContentHash, ContextSummary, Cost, InputSource, InputState, LedgerOverflow,
-    MAX_INLINE_BYTES, Money, OfferedTools, OfferedToolsError, Policy, Record, RecordBody, Replay,
-    Seq, TurnEnd, TurnFinished, TurnStarted, Usage, UserInput, WriteError, Writer, fitting,
+    Bindings, ContentHash, ContextSummary, Cost, EngineError, InputSource, InputState,
+    LedgerOverflow, MAX_INLINE_BYTES, Money, OfferedTools, OfferedToolsError, Policy, Record,
+    RecordBody, Replay, Seq, TurnEnd, TurnFinished, TurnStarted, Usage, UserInput, WriteError,
+    Writer, fitting,
 };
 use crate::redact::{Redactor, bounded, screened_cut};
-use crate::tools::ReadBackend;
+use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped};
 use calls::Offering;
 pub use calls::Registry;
 pub use commands::Ending;
 use model::Active;
 pub use model::{ModelUnavailable, Models, Opened};
+
+/// The longest the repository guidance of a turn's start may take to read.
+const GUIDANCE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The longest error message a record holds, in bytes, before it is
 /// escaped; escaped and redacted, it stays far under the line bound.
@@ -87,7 +93,8 @@ pub struct Setup {
     pub prices: Prices,
     /// Opens the models the session can switch to.
     pub models: Arc<dyn Models>,
-    /// The system prompt every request starts with.
+    /// The system prompt every request starts with; a turn's repository
+    /// guidance goes before its last block, the role and style.
     pub system: Vec<SystemBlock>,
     /// The bounds of every request; the output limit is lowered to what the
     /// model can produce.
@@ -139,6 +146,10 @@ pub enum SessionError {
     /// The session model's binding names no model this build can use.
     #[error("the session model: {0}")]
     Binding(#[from] IdError),
+    /// Repository guidance that applies to the turn cannot be read whole;
+    /// no turn started and the input stays queued.
+    #[error("repository guidance: {0}")]
+    Guidance(String),
     /// A read's worker ended without its message; the operation stays
     /// open for resume to settle.
     #[error("a read's worker stopped without reporting")]
@@ -175,6 +186,8 @@ pub struct Session {
     next: Option<Active>,
     budget: Option<Money>,
     system: Vec<SystemBlock>,
+    /// The running turn's prefix: the system prompt with its guidance.
+    prefix: Vec<SystemBlock>,
     limits: Limits,
     max_steps: u32,
     tools: Registry,
@@ -194,6 +207,9 @@ pub struct Session {
     ending: Ending,
     /// Whether this run recorded any input yet.
     received_input: bool,
+    /// Set when guidance refused a turn, so queued input waits for the
+    /// user's next command instead of being retried at once.
+    held: bool,
 }
 
 /// What a turn spent, for its `turn_finished`.
@@ -252,6 +268,7 @@ impl Session {
             budget: setup.bindings.budgets.session_usd,
             models: setup.models,
             next: None,
+            prefix: setup.system.clone(),
             system: setup.system,
             limits: setup.limits,
             max_steps: setup.max_steps,
@@ -268,6 +285,7 @@ impl Session {
             quitting: false,
             ending: Ending::Interactive,
             received_input: false,
+            held: false,
         };
         session.policy = session.append(RecordBody::Policy(setup.policy))?;
         session.bindings = session.append(RecordBody::Bindings(setup.bindings))?;
@@ -313,9 +331,11 @@ impl Session {
     /// # Errors
     ///
     /// Returns [`SessionError::NoInput`] or [`SessionError::TurnOpen`] with
-    /// nothing written. Any other error leaves the turn open, and the session
-    /// starts no further turn: the caller ends the process, and resume
-    /// settles what the turn left.
+    /// nothing written, and [`SessionError::Guidance`] after its error
+    /// record with no turn started and the input still queued, for a later
+    /// attempt. Any other error leaves the turn open, and the session starts
+    /// no further turn: the caller ends the process, and resume settles what
+    /// the turn left.
     pub async fn run_turn(
         &mut self,
         cancel: &CancellationToken,
@@ -329,6 +349,9 @@ impl Session {
         if inputs.is_empty() {
             return Err(SessionError::NoInput);
         }
+        // A model switched while guidance loads still applies to this turn,
+        // its requests and its recorded bindings alike.
+        self.load_guidance(cancel).await?;
         self.take_next_model();
         let turn = replay.turn + 1;
         self.start_turn(turn, inputs)?;
@@ -391,10 +414,63 @@ impl Session {
         Ok(())
     }
 
+    /// Sets the turn's prefix to the system prompt with the backend's
+    /// guidance before its last block, or refuses the turn with a bounded
+    /// error record when that guidance cannot be read. The guidance is read
+    /// on a worker while the front-end is served; a cancel meanwhile leaves
+    /// the prefix without it, for a turn that ends before any request.
+    async fn load_guidance(&mut self, cancel: &CancellationToken) -> Result<(), SessionError> {
+        self.prefix.clone_from(&self.system);
+        let Some(reads) = self.reads.clone() else {
+            return Ok(());
+        };
+        let stop = Stop::new(cancel.clone(), Instant::now() + GUIDANCE_TIMEOUT);
+        let (sender, mut receiver) = oneshot::channel();
+        let thread = thread::Builder::new()
+            .name("oclank-guidance".to_owned())
+            .spawn(move || {
+                sender.send(reads.turn_guidance(&stop)).ok();
+            })
+            .map_err(SessionError::ReadThread)?;
+        let loaded = self.wait_for(cancel, &mut receiver).await;
+        // The thread sent its result or ended without one, which the wait
+        // already reports.
+        thread.join().ok();
+        let loaded = loaded?;
+        // A cancel that arrived while the load finished still wins.
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        match loaded {
+            Ok(guidance) if guidance.is_empty() => Ok(()),
+            Ok(guidance) => {
+                let at = self.prefix.len().saturating_sub(1);
+                self.prefix.insert(
+                    at,
+                    SystemBlock {
+                        text: guidance,
+                        cache_boundary: false,
+                    },
+                );
+                Ok(())
+            }
+            Err(ReadFailure::Stopped(Stopped::Cancelled)) => Ok(()),
+            Err(failure) => {
+                let message = error_message(&self.redactor, &failure.to_string());
+                self.append(RecordBody::Error(EngineError {
+                    class: "pre_execution".to_owned(),
+                    message: message.clone(),
+                    op: None,
+                }))?;
+                Err(SessionError::Guidance(message))
+            }
+        }
+    }
+
     /// The hash of the stable prefix every request starts with.
     fn prefix_hash(&self) -> ContentHash {
         let prefix: String = self
-            .system
+            .prefix
             .iter()
             .map(|block| block.text.as_str())
             .collect();

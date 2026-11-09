@@ -74,8 +74,16 @@ impl Session {
         self.ending = ending;
         let mut last = None;
         loop {
-            while !self.quitting && !self.fold()?.queued_inputs.is_empty() {
-                last = Some(self.run_turn(&quit.child_token()).await?.reason);
+            while !self.quitting && !self.held && !self.fold()?.queued_inputs.is_empty() {
+                match self.run_turn(&quit.child_token()).await {
+                    Ok(finished) => last = Some(finished.reason),
+                    // Interactively the input waits for the user to fix the
+                    // guidance; headless, nobody can, so the run fails.
+                    Err(SessionError::Guidance(_)) if self.ending == Ending::Interactive => {
+                        self.held = true;
+                    }
+                    Err(error) => return Err(error),
+                }
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
             }
@@ -148,6 +156,8 @@ impl Session {
             Inbound::Closed if self.ending == Ending::Exec => return Ok(()),
             Inbound::Closed => Command::Quit,
         };
+        // Any command is the user acting after a refused turn.
+        self.held = false;
         match command {
             Command::Submit(submission) => {
                 let headless_later = self.ending == Ending::Exec && self.received_input;
