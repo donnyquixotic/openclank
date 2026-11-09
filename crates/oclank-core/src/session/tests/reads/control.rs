@@ -259,7 +259,7 @@ fn a_lost_worker_ends_the_session_with_the_call_open() {
         .submit("go".to_owned(), InputSource::ExecArg)
         .unwrap();
     let error = block_on(session.run_turn(&CancellationToken::new())).unwrap_err();
-    assert!(matches!(error, SessionError::ReadWorker), "{error:?}");
+    assert!(matches!(error, SessionError::ToolWorker), "{error:?}");
     let bodies = bodies_of(&fs);
     assert_eq!(op_records(&bodies, ops(&bodies)[0]).len(), 1);
 }

@@ -284,6 +284,6 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::Compaction(_)
             | RecordBody::CompactionFailed(_) => Ok(()),
         },
-        EventKind::ReasoningDelta { .. } | EventKind::Meter(_) => Ok(()),
+        EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Change { .. } => Ok(()),
     }
 }

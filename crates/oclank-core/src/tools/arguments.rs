@@ -131,7 +131,7 @@ impl GrepArgs {
 }
 
 /// Refuses any field outside `known`.
-fn only(args: &JsonObject, known: &[&str]) -> Result<(), InvalidArguments> {
+pub(super) fn only(args: &JsonObject, known: &[&str]) -> Result<(), InvalidArguments> {
     if args.keys().all(|key| known.contains(&key.as_str())) {
         Ok(())
     } else {
@@ -139,7 +139,7 @@ fn only(args: &JsonObject, known: &[&str]) -> Result<(), InvalidArguments> {
     }
 }
 
-fn path(args: &JsonObject) -> Result<Option<String>, InvalidArguments> {
+pub(super) fn path(args: &JsonObject) -> Result<Option<String>, InvalidArguments> {
     string(args, "path", MAX_PATH_CHARS)
 }
 

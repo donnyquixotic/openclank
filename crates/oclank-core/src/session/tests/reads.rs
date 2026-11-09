@@ -29,7 +29,7 @@ type Run = dyn Fn(&ReadCall, &Stop) -> Result<String, ReadFailure> + Send + Sync
 type Prepare = dyn Fn(&ReadCall, &Stop) -> bool + Send + Sync;
 
 /// A backend whose preparation and reads a test scripts, logging each step.
-struct Backend {
+pub(super) struct Backend {
     implements: Arc<Mutex<Vec<ReadTool>>>,
     /// Says whether a call is excluded.
     prepare: Box<Prepare>,
@@ -64,7 +64,7 @@ impl Backend {
     }
 
     /// Implements every read tool and reads `contents of <path>`.
-    fn plain() -> Arc<Self> {
+    pub(super) fn plain() -> Arc<Self> {
         Self::new(
             &ReadTool::ALL,
             |_, _| false,
@@ -161,7 +161,7 @@ fn turn(
     (fs, provider, bodies, finished)
 }
 
-fn bodies_of(fs: &SimFs) -> Vec<RecordBody> {
+pub(super) fn bodies_of(fs: &SimFs) -> Vec<RecordBody> {
     lines_of(fs)
         .iter()
         .map(|line| serde_json::from_str::<Record>(line).unwrap().body)
@@ -169,7 +169,7 @@ fn bodies_of(fs: &SimFs) -> Vec<RecordBody> {
 }
 
 /// Every record of operation `op`, in file order.
-fn op_records(bodies: &[RecordBody], op: Op) -> Vec<&RecordBody> {
+pub(super) fn op_records(bodies: &[RecordBody], op: Op) -> Vec<&RecordBody> {
     bodies
         .iter()
         .filter(|body| match body {
@@ -182,7 +182,7 @@ fn op_records(bodies: &[RecordBody], op: Op) -> Vec<&RecordBody> {
         .collect()
 }
 
-fn ops(bodies: &[RecordBody]) -> Vec<Op> {
+pub(super) fn ops(bodies: &[RecordBody]) -> Vec<Op> {
     bodies
         .iter()
         .filter_map(|body| match body {
@@ -192,21 +192,21 @@ fn ops(bodies: &[RecordBody]) -> Vec<Op> {
         .collect()
 }
 
-fn outcome(bodies: &[RecordBody], op: Op) -> ToolOutcome {
+pub(super) fn outcome(bodies: &[RecordBody], op: Op) -> ToolOutcome {
     match op_records(bodies, op).last() {
         Some(RecordBody::ToolOutcome(outcome)) => outcome.clone(),
         other => panic!("op {op:?} ends in {other:?}"),
     }
 }
 
-fn result_text(outcome: &ToolOutcome) -> &str {
+pub(super) fn result_text(outcome: &ToolOutcome) -> &str {
     match &outcome.result {
         Spill::Inline(text) => text,
         Spill::Spilled(_) => panic!("a short result spilled"),
     }
 }
 
-fn offered(bodies: &[RecordBody]) -> Vec<Vec<String>> {
+pub(super) fn offered(bodies: &[RecordBody]) -> Vec<Vec<String>> {
     bodies
         .iter()
         .filter_map(|body| match body {
@@ -228,7 +228,7 @@ fn has_admission(records: &[&RecordBody]) -> bool {
 }
 
 /// A front-end submission of `text`.
-fn submission(text: &str) -> crate::frontend::Submission {
+pub(super) fn submission(text: &str) -> crate::frontend::Submission {
     crate::frontend::Submission {
         text: text.to_owned(),
         attachments: Vec::new(),

@@ -188,3 +188,112 @@ fn schema_failures_are_refused_without_coercion() {
     );
     invalid(ReadTool::Grep, &json!({"pattern": "a", "ignore_case": 1}));
 }
+
+fn write_call(tool: WriteTool, args: Value) -> Result<WriteCall, InvalidArguments> {
+    tool.validate(&object(args))
+}
+
+#[test]
+fn edit_messages_match_descriptions() {
+    assert_eq!(WriteTool::ALL.map(WriteTool::name), ["edit", "write"]);
+    assert_eq!(
+        WriteTool::Edit.description(),
+        "Replace one exact, unique old string with a new string in an observed file. The file must still match its last read. On no_match, ambiguous, stale or malformed, inspect the error and re-read before constructing a new call; never guess line numbers or bypass the check with another writer."
+    );
+    assert_eq!(
+        WriteTool::Write.description(),
+        "Create a file at a path that does not exist, or replace an existing file after reading it. The file must still match its last read. Use edit for a small replacement. Under a sandbox that cannot create an entry at the worktree root, use this tool to create the needed file first; permissions still apply."
+    );
+    for tool in WriteTool::ALL {
+        let spec = tool.spec();
+        assert_eq!(
+            (spec.name.as_str(), spec.description.as_str()),
+            (tool.name(), tool.description())
+        );
+        assert_eq!(spec.parameters, tool.parameters());
+        assert_eq!(spec.parameters["additionalProperties"], json!(false));
+        assert!(tool.timeout() > Duration::ZERO);
+    }
+    assert_eq!(
+        WriteTool::Edit.parameters()["required"],
+        json!(["path", "old_string", "new_string"])
+    );
+    assert_eq!(
+        WriteTool::Write.parameters()["required"],
+        json!(["path", "content"])
+    );
+    let edit = WriteTool::Edit.parameters();
+    let described = edit["properties"]["old_string"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(described.contains(&MAX_EDIT_STRING_BYTES.to_string()));
+    let write = WriteTool::Write.parameters();
+    let described = write["properties"]["content"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(described.contains(&MAX_WRITE_CONTENT_BYTES.to_string()));
+    assert_eq!(MAX_WRITE_CONTENT_BYTES, crate::provider::MAX_ARGS_BYTES);
+}
+
+#[test]
+fn edit_arguments_are_bounded_in_bytes_and_unchecked_against_each_other() {
+    let Ok(WriteCall::Edit(args)) = write_call(
+        WriteTool::Edit,
+        json!({"path": "a", "old_string": "", "new_string": ""}),
+    ) else {
+        panic!("an empty replacement is the schema's to pass");
+    };
+    assert_eq!(
+        (args.path(), args.old_string(), args.new_string()),
+        ("a", "", "")
+    );
+    let at_bound = "é".repeat(MAX_EDIT_STRING_BYTES / 2);
+    assert!(
+        write_call(
+            WriteTool::Edit,
+            json!({"path": "a", "old_string": at_bound, "new_string": "x"}),
+        )
+        .is_ok()
+    );
+    let over = format!("{at_bound}x");
+    for args in [
+        json!({"path": "a", "old_string": over, "new_string": "x"}),
+        json!({"path": "a", "old_string": "x", "new_string": over}),
+        json!({"path": "a", "old_string": "x"}),
+        json!({"old_string": "x", "new_string": "y"}),
+        json!({"path": "", "old_string": "x", "new_string": "y"}),
+        json!({"path": "a", "old_string": 1, "new_string": "y"}),
+        json!({"path": "a", "old_string": "x", "new_string": "y", "replace_all": true}),
+    ] {
+        assert_eq!(
+            write_call(WriteTool::Edit, args.clone()),
+            Err(InvalidArguments),
+            "{args}"
+        );
+    }
+}
+
+#[test]
+fn write_content_may_be_empty_and_is_bounded_in_bytes() {
+    let Ok(WriteCall::Write(args)) =
+        write_call(WriteTool::Write, json!({"path": "a/b", "content": ""}))
+    else {
+        panic!("an empty file is a valid write");
+    };
+    assert_eq!((args.path(), args.content()), ("a/b", ""));
+    let at_bound = "x".repeat(MAX_WRITE_CONTENT_BYTES);
+    let call = write_call(WriteTool::Write, json!({"path": "a", "content": at_bound})).unwrap();
+    assert_eq!((call.tool(), call.path()), (WriteTool::Write, "a"));
+    for args in [
+        json!({"path": "a", "content": format!("{at_bound}x")}),
+        json!({"path": "a"}),
+        json!({"path": "a", "content": null}),
+        json!({"path": "a", "content": "", "mode": "100755"}),
+    ] {
+        assert_eq!(
+            write_call(WriteTool::Write, args.clone()),
+            Err(InvalidArguments),
+            "{args}"
+        );
+    }
+}
