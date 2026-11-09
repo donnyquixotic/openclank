@@ -505,8 +505,9 @@ fn exec_configured(name: &str, text: &str, extra: &[&str], variable: Option<&str
     let config = data.join("config");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"), text).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_oclank")).current_dir(worktree());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oclank"));
     command
+        .current_dir(worktree())
         .arg("exec")
         .args(extra)
         .arg("Hello.")
