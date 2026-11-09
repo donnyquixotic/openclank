@@ -194,6 +194,13 @@ impl Writer {
         self.write_body(body)
     }
 
+    /// The worktree the session's first header binds; rotation never
+    /// changes it.
+    #[must_use]
+    pub fn worktree(&self) -> &str {
+        &self.header.worktree
+    }
+
     /// Appends a copy of `recorded`, a policy already in the session tree,
     /// verbatim apart from `source`.
     ///

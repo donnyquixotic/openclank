@@ -5,14 +5,17 @@
 //! trips, or the user cancels. Every record goes through the session's one
 //! writer and out as an event, and the conversation each request carries is
 //! the replay fold of those records, so a live model sees exactly what a
-//! resumed one would. A turn offers no tool: every call a model makes is
-//! answered as not offered, and nothing runs.
+//! resumed one would. A turn offers the read tools its backend performs,
+//! frozen when it starts; a call is admitted by its disposition, the exact
+//! offered name, its schema and its permission, in that order.
 
+mod admit;
 mod calls;
 mod commands;
 mod inbox;
 mod model;
 mod step;
+mod worker;
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -26,10 +29,12 @@ use crate::frontend::{Command, Event, EventKind};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Bindings, ContentHash, ContextSummary, Cost, InputSource, InputState, LedgerOverflow,
-    MAX_INLINE_BYTES, Money, Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished,
-    TurnStarted, Usage, UserInput, WriteError, Writer, fitting,
+    MAX_INLINE_BYTES, Money, OfferedTools, OfferedToolsError, Policy, Record, RecordBody, Replay,
+    Seq, TurnEnd, TurnFinished, TurnStarted, Usage, UserInput, WriteError, Writer, fitting,
 };
 use crate::redact::{Redactor, bounded, screened_cut};
+use crate::tools::ReadBackend;
+use calls::Offering;
 pub use calls::Registry;
 pub use commands::Ending;
 use model::Active;
@@ -91,6 +96,9 @@ pub struct Setup {
     pub max_steps: u32,
     /// The tools this build has, which a call's answer names.
     pub tools: Registry,
+    /// The confined file access the read tools run on; without one, a turn
+    /// offers no tool.
+    pub reads: Option<Arc<dyn ReadBackend>>,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -131,6 +139,17 @@ pub enum SessionError {
     /// The session model's binding names no model this build can use.
     #[error("the session model: {0}")]
     Binding(#[from] IdError),
+    /// A read's worker ended without its message; the operation stays
+    /// open for resume to settle.
+    #[error("a read's worker stopped without reporting")]
+    ReadWorker,
+    /// No thread could be started for a read; its call stays open for
+    /// resume to settle.
+    #[error("a read's worker could not start: {0}")]
+    ReadThread(#[source] std::io::Error),
+    /// The turn's offered tool names cannot be recorded.
+    #[error("the offered tools: {0}")]
+    Offering(#[from] OfferedToolsError),
     /// A cost, a reservation or the ledger passes the range of money.
     #[error("the amount exceeds the range of money")]
     Money,
@@ -159,6 +178,9 @@ pub struct Session {
     limits: Limits,
     max_steps: u32,
     tools: Registry,
+    reads: Option<Arc<dyn ReadBackend>>,
+    /// The running turn's tools; set when a turn starts.
+    offering: Option<Offering>,
     pause: Arc<dyn Pause>,
     /// The `policy` record every turn runs under.
     policy: Seq,
@@ -233,7 +255,12 @@ impl Session {
             system: setup.system,
             limits: setup.limits,
             max_steps: setup.max_steps,
-            tools: setup.tools,
+            tools: match &setup.reads {
+                Some(backend) => setup.tools.with_reads(backend.as_ref()),
+                None => setup.tools,
+            },
+            reads: setup.reads,
+            offering: None,
             pause: setup.pause,
             policy: Seq(0),
             bindings: Seq(0),
@@ -325,11 +352,18 @@ impl Session {
         Ok(finished)
     }
 
-    /// Writes the `turn_started` that delivers `inputs`, its context sized
-    /// by the request the turn's first step will send.
+    /// Freezes the turn's offering and writes the `turn_started` that
+    /// delivers `inputs`, its context sized by the request the turn's first
+    /// step will send. A model that takes no tools is offered none.
     fn start_turn(&mut self, turn: u32, inputs: Vec<Seq>) -> Result<(), SessionError> {
+        self.offering = self
+            .reads
+            .as_ref()
+            .filter(|_| self.capabilities().tools)
+            .and_then(Offering::of);
+        let names = self.offering.as_ref().map(Offering::names);
         let mut started = TurnStarted {
-            tools: Some(crate::record::OfferedTools::default()),
+            tools: Some(OfferedTools::new(names.unwrap_or_default())?),
             turn,
             inputs,
             policy: self.policy,

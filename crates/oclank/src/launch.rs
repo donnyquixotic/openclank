@@ -179,6 +179,7 @@ fn setup(connection: Connection) -> Setup {
         },
         max_steps: MAX_STEPS,
         tools: Registry::default(),
+        reads: None,
         pause: Arc::new(Clock),
     }
 }

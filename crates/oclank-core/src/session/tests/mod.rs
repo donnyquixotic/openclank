@@ -19,6 +19,7 @@ mod behavior;
 mod bound;
 mod commands;
 mod fake;
+mod reads;
 mod retry;
 mod spend;
 mod tools;
@@ -142,6 +143,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         },
         max_steps: options.max_steps,
         tools: Registry::new(options.registered.iter().map(|&name| name.to_owned())),
+        reads: None,
         pause: waits,
     }
 }
