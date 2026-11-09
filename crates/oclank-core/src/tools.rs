@@ -1,10 +1,12 @@
-//! The read tools a turn can offer: their names, descriptions, argument
-//! schemas and pure validators, and the backend contract the binary's
+//! The file tools a turn can offer: their names, descriptions, argument
+//! schemas and pure validators, and the backend contracts the binary's
 //! confined file access implements. Admission, records and dispatch belong
 //! to the session; nothing here opens a path or decides a permission.
 
 mod arguments;
 mod backend;
+mod write;
+mod write_backend;
 
 use std::time::Duration;
 
@@ -17,6 +19,14 @@ pub use arguments::{
     ReadCall,
 };
 pub use backend::{Prepared, PreparedRead, ReadBackend, ReadFailure, Stop, Stopped};
+pub use write::{
+    EditArgs, MAX_EDIT_BYTES, MAX_EDIT_STRING_BYTES, MAX_WRITE_CONTENT_BYTES, WriteArgs, WriteCall,
+    WriteTool,
+};
+pub use write_backend::{
+    Change, InstallFailure, LockFailure, Preparation, PreparedChange, PreparedWrite, WorktreeLock,
+    WriteBackend, WriteFailure,
+};
 
 /// A read tool this build defines, in the order a turn offers them: by the
 /// UTF-8 bytes of their names.

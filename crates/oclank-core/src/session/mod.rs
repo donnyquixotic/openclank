@@ -5,17 +5,21 @@
 //! trips, or the user cancels. Every record goes through the session's one
 //! writer and out as an event, and the conversation each request carries is
 //! the replay fold of those records, so a live model sees exactly what a
-//! resumed one would. A turn offers the read tools its backend performs,
-//! frozen when it starts; a call is admitted by its disposition, the exact
-//! offered name, its schema and its permission, in that order.
+//! resumed one would. A turn offers the file tools its backends perform and
+//! its mode allows, frozen when it starts; a call is admitted by its
+//! disposition, the exact offered name, its schema and its permission, in
+//! that order.
 
 mod admit;
 mod calls;
+mod change_display;
 mod commands;
+mod edit;
 mod inbox;
 mod model;
 mod step;
 mod worker;
+mod write_worker;
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -36,7 +40,7 @@ use crate::record::{
     Writer, fitting,
 };
 use crate::redact::{Redactor, bounded, screened_cut};
-use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped};
+use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped, WriteBackend};
 use calls::Offering;
 pub use calls::Registry;
 pub use commands::Ending;
@@ -104,8 +108,11 @@ pub struct Setup {
     /// The tools this build has, which a call's answer names.
     pub tools: Registry,
     /// The confined file access the read tools run on; without one, a turn
-    /// offers no tool.
+    /// offers no read tool.
     pub reads: Option<Arc<dyn ReadBackend>>,
+    /// The confined file access the edit tools run on; without one, a turn
+    /// offers no edit tool.
+    pub writes: Option<Arc<dyn WriteBackend>>,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -150,13 +157,13 @@ pub enum SessionError {
     /// no turn started and the input stays queued.
     #[error("repository guidance: {0}")]
     Guidance(String),
-    /// A read's worker ended without its message; the operation stays
+    /// A tool's worker ended without its message; the operation stays
     /// open for resume to settle.
-    #[error("a read's worker stopped without reporting")]
+    #[error("a tool's worker stopped without reporting")]
     ReadWorker,
-    /// No thread could be started for a read; its call stays open for
+    /// No thread could be started for a tool; its call stays open for
     /// resume to settle.
-    #[error("a read's worker could not start: {0}")]
+    #[error("a tool's worker could not start: {0}")]
     ReadThread(#[source] std::io::Error),
     /// The turn's offered tool names cannot be recorded.
     #[error("the offered tools: {0}")]
@@ -192,11 +199,16 @@ pub struct Session {
     max_steps: u32,
     tools: Registry,
     reads: Option<Arc<dyn ReadBackend>>,
+    writes: Option<Arc<dyn WriteBackend>>,
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
-    /// The `policy` record every turn runs under.
+    /// The `policy` record the running turn's snapshot is; set when a turn
+    /// starts.
     policy: Seq,
+    /// The latest published `policy` record, which restrictions are checked
+    /// against at once.
+    live: Live,
     /// The `bindings` record every turn runs under.
     bindings: Seq,
     /// What the front-end sends, once [`Session::run`] drives the session;
@@ -210,6 +222,16 @@ pub struct Session {
     /// Set when guidance refused a turn, so queued input waits for the
     /// user's next command instead of being retried at once.
     held: bool,
+    /// Policies a test publishes when the next command is handled, as a
+    /// command that reloads the sources would.
+    #[cfg(test)]
+    publications: Option<std::sync::mpsc::Receiver<Policy>>,
+}
+
+/// A published policy and the record that holds it.
+struct Live {
+    seq: Seq,
+    policy: Arc<Policy>,
 }
 
 /// What a turn spent, for its `turn_finished`.
@@ -272,22 +294,26 @@ impl Session {
             system: setup.system,
             limits: setup.limits,
             max_steps: setup.max_steps,
-            tools: match &setup.reads {
-                Some(backend) => setup.tools.with_reads(backend.as_ref()),
-                None => setup.tools,
-            },
+            tools: registry(setup.tools, setup.reads.as_deref(), setup.writes.as_deref()),
             reads: setup.reads,
+            writes: setup.writes,
             offering: None,
             pause: setup.pause,
             policy: Seq(0),
+            live: Live {
+                seq: Seq(0),
+                policy: Arc::new(setup.policy.clone()),
+            },
             bindings: Seq(0),
             inbox: None,
             quitting: false,
             ending: Ending::Interactive,
             received_input: false,
             held: false,
+            #[cfg(test)]
+            publications: None,
         };
-        session.policy = session.append(RecordBody::Policy(setup.policy))?;
+        session.policy = session.publish_policy(setup.policy)?;
         session.bindings = session.append(RecordBody::Bindings(setup.bindings))?;
         Ok(session)
     }
@@ -379,11 +405,16 @@ impl Session {
     /// delivers `inputs`, its context sized by the request the turn's first
     /// step will send. A model that takes no tools is offered none.
     fn start_turn(&mut self, turn: u32, inputs: Vec<Seq>) -> Result<(), SessionError> {
-        self.offering = self
-            .reads
-            .as_ref()
-            .filter(|_| self.capabilities().tools)
-            .and_then(Offering::of);
+        self.policy = self.live.seq;
+        self.offering = if self.capabilities().tools {
+            Offering::of(
+                self.reads.as_ref(),
+                self.writes.as_ref(),
+                self.live.policy.mode,
+            )
+        } else {
+            None
+        };
         let names = self.offering.as_ref().map(Offering::names);
         let mut started = TurnStarted {
             tools: Some(OfferedTools::new(names.unwrap_or_default())?),
@@ -482,6 +513,32 @@ impl Session {
         Ok(Replay::fold(&self.records, &self.writer.payloads())?)
     }
 
+    /// Publishes `policy`, which restrictions are checked against from now
+    /// on and the next turn's snapshot is.
+    fn publish_policy(&mut self, policy: Policy) -> Result<Seq, SessionError> {
+        let published = Arc::new(policy.clone());
+        let seq = self.append(RecordBody::Policy(policy))?;
+        self.live = Live {
+            seq,
+            policy: published,
+        };
+        Ok(seq)
+    }
+
+    /// Publishes what a test sent since the last command.
+    #[cfg(test)]
+    fn publish_sent(&mut self) -> Result<(), SessionError> {
+        let sent: Vec<Policy> = self
+            .publications
+            .as_ref()
+            .map(|publications| publications.try_iter().collect())
+            .unwrap_or_default();
+        for policy in sent {
+            self.publish_policy(policy)?;
+        }
+        Ok(())
+    }
+
     /// Writes a record, keeps it for the fold, and emits it.
     fn append(&mut self, body: RecordBody) -> Result<Seq, SessionError> {
         let appended = self.writer.append(body)?;
@@ -497,6 +554,22 @@ impl Session {
             depth: 0,
             kind,
         });
+    }
+}
+
+/// `tools` with the read and edit tools the backends perform.
+fn registry(
+    tools: Registry,
+    reads: Option<&dyn ReadBackend>,
+    writes: Option<&dyn WriteBackend>,
+) -> Registry {
+    let tools = match reads {
+        Some(backend) => tools.with_reads(backend),
+        None => tools,
+    };
+    match writes {
+        Some(backend) => tools.with_writes(backend),
+        None => tools,
     }
 }
 

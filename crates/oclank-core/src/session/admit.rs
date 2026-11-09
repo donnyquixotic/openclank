@@ -17,8 +17,8 @@ use super::worker::{ReadResult, Worker};
 use super::{Session, SessionError, error_message};
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, DenyReason, ErrorClass, ErrorInfo, JsonObject, Op,
-    PermissionDecided, PolicyDenial, ReadExecution, RecordBody, SandboxKind, SessionSeq, Spill,
-    ToolIntent, ToolOutcome, ToolStatus,
+    PathRef, PermissionDecided, PolicyDenial, ReadExecution, RecordBody, SandboxKind, SessionSeq,
+    Spill, ToolIntent, ToolOutcome, ToolStatus,
 };
 use crate::tools::{ReadBackend, ReadCall, ReadFailure, ReadTool, Stop, Stopped};
 
@@ -35,6 +35,25 @@ pub(super) const STOPPING: &str = "The turn ended before this call could run.";
 const CANCELLED: &str = "Read cancelled.";
 
 const TIMED_OUT: &str = "Read timed out.";
+
+/// D3's canonical hash of what an intent is about to do, which binds it to
+/// its approval.
+pub(super) fn intent_hash(
+    tool: &str,
+    args: &JsonObject,
+    cwd: &str,
+    preimage_hash: Option<&ContentHash>,
+    observed_absent: &[PathRef],
+) -> ContentHash {
+    let canonical = json!({
+        "args": args,
+        "cwd": cwd,
+        "observed_absent": observed_absent,
+        "preimage_hash": preimage_hash,
+        "tool": tool,
+    });
+    ContentHash::of(canonical.to_string().as_bytes())
+}
 
 /// How an admitted read ended for the calls after it: once a read is
 /// cancelled or times out, no further call of its output runs, since
@@ -127,17 +146,10 @@ impl Session {
     /// The intent of an in-process read, bound to the session's worktree.
     fn read_intent(&self, op: Op, tool: ReadTool, args: JsonObject) -> ToolIntent {
         let cwd = self.writer.worktree().to_owned();
-        let canonical = json!({
-            "args": args,
-            "cwd": cwd,
-            "observed_absent": [],
-            "preimage_hash": null,
-            "tool": tool.name(),
-        });
         ToolIntent {
             op,
             tool: tool.name().to_owned(),
-            intent_hash: ContentHash::of(canonical.to_string().as_bytes()),
+            intent_hash: intent_hash(tool.name(), &args, &cwd, None, &[]),
             args: Spill::Inline(args),
             cwd,
             preimage: Some(None),
@@ -177,12 +189,18 @@ impl Session {
             reason: reason.to_owned(),
             deny_reason: Some(denial),
             policy: self.policy,
-            live_policy: SessionSeq {
-                session: self.writer.session(),
-                seq: self.policy,
-            },
+            live_policy: self.live_policy(),
         }))?;
         Ok(())
+    }
+
+    /// The policy a decision's restrictions were checked against: the
+    /// latest published one.
+    pub(super) const fn live_policy(&self) -> SessionSeq {
+        SessionSeq {
+            session: self.writer.session(),
+            seq: self.live.seq,
+        }
     }
 
     /// Writes the outcome of a read that ran.

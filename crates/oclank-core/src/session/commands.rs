@@ -151,6 +151,8 @@ impl Session {
         inbound: Inbound,
         turn: Option<&CancellationToken>,
     ) -> Result<(), SessionError> {
+        #[cfg(test)]
+        self.publish_sent()?;
         let command = match inbound {
             Inbound::Command(command) => command,
             Inbound::Closed if self.ending == Ending::Exec => return Ok(()),

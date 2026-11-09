@@ -53,7 +53,7 @@ fn a_record_event_prints_the_line_the_file_holds() {
     assert_eq!(event.json_line().unwrap(), line);
 }
 
-fn transients() -> [Event; 3] {
+fn transients() -> [Event; 4] {
     [
         event(EventKind::TextDelta {
             op: Seq(4),
@@ -69,6 +69,10 @@ fn transients() -> [Event; 3] {
             charged: "0.0125".parse::<Money>().unwrap(),
             uncertain: Money::ZERO,
         })),
+        event(EventKind::Change {
+            op: Seq(9),
+            display: "edit src/lib.rs\n-a\n+b\n".to_owned(),
+        }),
     ]
 }
 
