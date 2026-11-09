@@ -143,6 +143,10 @@ pub enum SessionError {
     /// open for resume to settle.
     #[error("a read's worker stopped without reporting")]
     ReadWorker,
+    /// No thread could be started for a read; its call stays open for
+    /// resume to settle.
+    #[error("a read's worker could not start: {0}")]
+    ReadThread(#[source] std::io::Error),
     /// The turn's offered tool names cannot be recorded.
     #[error("the offered tools: {0}")]
     Offering(#[from] OfferedToolsError),

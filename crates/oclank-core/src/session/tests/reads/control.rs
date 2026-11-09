@@ -176,15 +176,7 @@ fn a_crash_during_a_read_settles_it_as_interrupted_on_resume() {
         .unwrap();
     block_on(session.run_turn(&CancellationToken::new())).unwrap();
     let crashed = crashed.lock().unwrap().take().unwrap();
-    let effects: Arc<dyn crate::record::Effects> = Arc::new(crashed.clone());
-    let resumed = crate::record::resume(
-        &effects,
-        &Arc::new(Redactor::new()),
-        &Layout::new(PathBuf::from("/data/sessions/s")),
-        &NoRecoveryEffects,
-        &NoRecoveryEffects,
-    )
-    .unwrap();
+    let resumed = resume_on(&crashed);
     assert_eq!(resumed.reconcile, []);
     drop(resumed);
     let bodies = bodies_of(&crashed);

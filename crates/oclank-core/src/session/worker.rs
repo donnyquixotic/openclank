@@ -4,6 +4,7 @@
 //! serving the front-end while it waits on either step, and joins the
 //! thread before settling the operation.
 
+use std::io;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -25,32 +26,42 @@ pub(super) struct Worker {
 
 impl Worker {
     /// Starts preparing `call` on `backend`, stopping as `stop` says.
-    pub(super) fn spawn(backend: Arc<dyn ReadBackend>, call: ReadCall, stop: Stop) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a thread the system could not start.
+    pub(super) fn spawn(
+        backend: Arc<dyn ReadBackend>,
+        call: ReadCall,
+        stop: Stop,
+    ) -> io::Result<Self> {
         let (excluded_tx, excluded) = oneshot::channel();
         let (go, go_rx) = oneshot::channel();
         let (result_tx, result) = oneshot::channel();
-        let thread = thread::spawn(move || {
-            let prepared = match backend.prepare(&call, &stop) {
-                Prepared::Excluded => {
-                    // The engine denies the call; nothing is left to do.
-                    excluded_tx.send(true).ok();
+        let thread = thread::Builder::new()
+            .name("oclank-read".to_owned())
+            .spawn(move || {
+                let prepared = match backend.prepare(&call, &stop) {
+                    Prepared::Excluded => {
+                        // The engine denies the call; nothing is left to do.
+                        excluded_tx.send(true).ok();
+                        return;
+                    }
+                    Prepared::Ready(prepared) => prepared,
+                };
+                // A dropped receiver or go means the engine settled the call
+                // without dispatching it, so the prepared read never runs.
+                if excluded_tx.send(false).is_err() || go_rx.blocking_recv().is_err() {
                     return;
                 }
-                Prepared::Ready(prepared) => prepared,
-            };
-            // A dropped receiver or go means the engine settled the call
-            // without dispatching it, so the prepared read never runs.
-            if excluded_tx.send(false).is_err() || go_rx.blocking_recv().is_err() {
-                return;
-            }
-            result_tx.send(prepared.run(&stop)).ok();
-        });
-        Self {
+                result_tx.send(prepared.run(&stop)).ok();
+            })?;
+        Ok(Self {
             excluded,
             go,
             result,
             thread,
-        }
+        })
     }
 
     /// Receives whether preparation found an exclusion.

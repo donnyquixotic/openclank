@@ -76,10 +76,9 @@ impl ReadTool {
                 "description": description,
             })
         };
-        let schema = match self {
-            Self::Grep => json!({
-                "type": "object",
-                "properties": {
+        let (properties, required): (Value, &[&str]) = match self {
+            Self::Grep => (
+                json!({
                     "pattern": {
                         "type": "string",
                         "minLength": 1,
@@ -91,20 +90,17 @@ impl ReadTool {
                         "type": "boolean",
                         "description": "Match without regard to case; defaults to false.",
                     },
-                },
-                "required": ["pattern"],
-                "additionalProperties": false,
-            }),
-            Self::List => json!({
-                "type": "object",
-                "properties": {
+                }),
+                &["pattern"],
+            ),
+            Self::List => (
+                json!({
                     "path": path("A directory relative to the repository root; defaults to the root."),
-                },
-                "additionalProperties": false,
-            }),
-            Self::Read => json!({
-                "type": "object",
-                "properties": {
+                }),
+                &[],
+            ),
+            Self::Read => (
+                json!({
                     "path": path("A file relative to the repository root."),
                     "offset": {
                         "type": "integer",
@@ -118,15 +114,18 @@ impl ReadTool {
                         "maximum": MAX_LINES,
                         "description": format!("The most lines to read; defaults to {MAX_LINES}."),
                     },
-                },
-                "required": ["path"],
-                "additionalProperties": false,
-            }),
+                }),
+                &["path"],
+            ),
         };
-        match schema {
-            Value::Object(object) => object,
-            _ => JsonObject::new(),
+        let mut schema = JsonObject::new();
+        schema.insert("type".to_owned(), Value::from("object"));
+        schema.insert("properties".to_owned(), properties);
+        if !required.is_empty() {
+            schema.insert("required".to_owned(), Value::from(required));
         }
+        schema.insert("additionalProperties".to_owned(), Value::Bool(false));
+        schema
     }
 
     /// The longest one call may run before it is stopped.

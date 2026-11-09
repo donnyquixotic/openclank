@@ -141,48 +141,54 @@ fn excluded_read_is_denied_before_intent() {
     assert_eq!(backend.log(), ["prepare .env"]);
 }
 
-#[test]
-fn read_failures_and_stops_settle_after_intent() {
-    let backend = Backend::new(
+fn failing_backend() -> Arc<Backend> {
+    Backend::new(
         &ReadTool::ALL,
         |_| false,
         |call, _| match path(call) {
             "io" => Err(io::Error::from(io::ErrorKind::NotFound).into()),
             "failed" => Err(ReadFailure::Failed("not a regular file".to_owned())),
             "late" => Err(Stopped::TimedOut.into()),
-            _ => Err(Stopped::Cancelled.into()),
+            "stopped" => Err(Stopped::Cancelled.into()),
+            other => Ok(format!("contents of {other}")),
         },
-    );
-    let (_, _, bodies, finished) = turn(
-        vec![
-            calls(&[
-                ("a", "read", r#"{"path":"io"}"#),
-                ("b", "read", r#"{"path":"failed"}"#),
-                ("c", "grep", r#"{"pattern":"x","path":"late"}"#),
-                ("d", "list", r#"{"path":"stopped"}"#),
-            ]),
-            reply("done"),
-        ],
-        &backend,
-    );
-    assert_eq!(finished.reason, TurnEnd::Completed);
-    let settled: Vec<(ToolStatus, ErrorClass, String)> = ops(&bodies)
+    )
+}
+
+/// Each outcome's status, error class and text, every one after an intent.
+fn failures(bodies: &[RecordBody]) -> Vec<(ToolStatus, ErrorClass, String)> {
+    ops(bodies)
         .into_iter()
         .map(|op| {
-            let records = op_records(&bodies, op);
+            let records = op_records(bodies, op);
             assert!(
                 matches!(records[2], RecordBody::ToolIntent(_)),
                 "{records:?}"
             );
-            let outcome = outcome(&bodies, op);
+            let outcome = outcome(bodies, op);
             let error = outcome.error.clone().unwrap();
             assert_eq!(error.message, result_text(&outcome));
             assert_eq!(outcome.reason, None);
             (outcome.status, error.class, error.message)
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn read_failures_and_stops_settle_after_intent() {
+    let (_, provider, bodies, finished) = turn(
+        vec![
+            calls(&[
+                ("a", "read", r#"{"path":"io"}"#),
+                ("b", "read", r#"{"path":"failed"}"#),
+            ]),
+            calls(&[("c", "grep", r#"{"pattern":"x","path":"late"}"#)]),
+            reply("unreachable"),
+        ],
+        &failing_backend(),
+    );
     assert_eq!(
-        settled,
+        failures(&bodies),
         [
             (
                 ToolStatus::Error,
@@ -199,13 +205,58 @@ fn read_failures_and_stops_settle_after_intent() {
                 ErrorClass::Timeout,
                 "Read timed out.".to_owned()
             ),
-            (
-                ToolStatus::Cancelled,
-                ErrorClass::Cancelled,
-                "Read cancelled.".to_owned()
-            ),
         ]
     );
+    // Failures leave the turn going; a timeout ends it.
+    assert_eq!(provider.requests().len(), 2);
+    assert_eq!(finished.reason, TurnEnd::Error);
+
+    let (_, _, bodies, finished) = turn(
+        vec![calls(&[("d", "list", r#"{"path":"stopped"}"#)])],
+        &failing_backend(),
+    );
+    assert_eq!(
+        failures(&bodies),
+        [(
+            ToolStatus::Cancelled,
+            ErrorClass::Cancelled,
+            "Read cancelled.".to_owned()
+        )]
+    );
+    assert_eq!(finished.reason, TurnEnd::Error);
+}
+
+#[test]
+fn no_call_runs_after_a_read_stops_so_recovery_stays_provable() {
+    for stopping in ["late", "stopped"] {
+        let backend = failing_backend();
+        let first = format!(r#"{{"path":"{stopping}"}}"#);
+        let (fs, provider, bodies, finished) = turn(
+            vec![
+                calls(&[("a", "read", &first), ("b", "read", r#"{"path":"next"}"#)]),
+                reply("unreachable"),
+            ],
+            &backend,
+        );
+        assert_eq!(finished.reason, TurnEnd::Error, "{stopping}");
+        assert_eq!(provider.requests().len(), 1);
+        let [_, second] = ops(&bodies)[..] else {
+            panic!("two calls expected");
+        };
+        assert!(!has_admission(&op_records(&bodies, second)));
+        let rest = outcome(&bodies, second);
+        assert_eq!((rest.status, rest.reason), (ToolStatus::NotExecuted, None));
+        assert_eq!(
+            result_text(&rest),
+            "The turn ended before this call could run."
+        );
+        assert_eq!(
+            backend.log(),
+            [format!("prepare {stopping}"), format!("run {stopping}")]
+        );
+        let resumed = resume_on(&fs);
+        assert_eq!(resumed.reconcile, []);
+    }
 }
 
 #[test]

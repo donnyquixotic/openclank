@@ -158,16 +158,32 @@ fn string(
     }
 }
 
-/// A whole-number field from 1 to `max`, if present.
+/// A whole-number field from 1 to `max`, if present. JSON Schema counts
+/// any integral number as an integer, so `10`, `10.0` and `1e1` agree.
 fn integer(args: &JsonObject, key: &str, max: u32) -> Result<Option<u32>, InvalidArguments> {
     match args.get(key) {
         None => Ok(None),
         Some(value) => value
             .as_u64()
             .and_then(|number| u32::try_from(number).ok())
+            .or_else(|| value.as_f64().and_then(integral))
             .filter(|number| (1..=max).contains(number))
             .map(Some)
             .ok_or(InvalidArguments),
+    }
+}
+
+/// `number` as a `u32` when it is a whole number in range.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "a whole number checked to lie within the range of u32 converts exactly"
+)]
+fn integral(number: f64) -> Option<u32> {
+    if number.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&number) {
+        Some(number as u32)
+    } else {
+        None
     }
 }
 

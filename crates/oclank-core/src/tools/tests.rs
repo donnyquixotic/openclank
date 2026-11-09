@@ -141,6 +141,33 @@ fn defaults_are_the_offered_defaults() {
 }
 
 #[test]
+fn integral_numbers_are_integers_as_the_schema_says() {
+    for limit in [json!(10), json!(10.0), json!(1e1)] {
+        let ReadCall::Read(read) = valid(ReadTool::Read, json!({"path": "a", "limit": limit}))
+        else {
+            panic!("not a read");
+        };
+        assert_eq!(read.limit(), 10);
+    }
+    let ReadCall::Read(read) = valid(
+        ReadTool::Read,
+        json!({"path": "a", "offset": 4_294_967_295.0}),
+    ) else {
+        panic!("not a read");
+    };
+    assert_eq!(read.offset(), u32::MAX);
+    for offset in [
+        json!(0.0),
+        json!(-1.0),
+        json!(1.5),
+        json!(4_294_967_296.0),
+        json!(1e300),
+    ] {
+        invalid(ReadTool::Read, &json!({"path": "a", "offset": offset}));
+    }
+}
+
+#[test]
 fn schema_failures_are_refused_without_coercion() {
     invalid(ReadTool::Read, &json!({}));
     invalid(ReadTool::Read, &json!({"path": ""}));

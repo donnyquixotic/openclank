@@ -206,6 +206,19 @@ fn has_admission(records: &[&RecordBody]) -> bool {
     })
 }
 
+/// Resumes the session on `fs`, which no evidenced read may need inspected.
+fn resume_on(fs: &SimFs) -> crate::record::ResumedSession {
+    let effects: Arc<dyn crate::record::Effects> = Arc::new(fs.clone());
+    crate::record::resume(
+        &effects,
+        &Arc::new(Redactor::new()),
+        &Layout::new(PathBuf::from("/data/sessions/s")),
+        &NoRecoveryEffects,
+        &NoRecoveryEffects,
+    )
+    .unwrap()
+}
+
 struct NoRecoveryEffects;
 
 impl crate::record::Inspector for NoRecoveryEffects {

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
+use super::admit::Ran;
 use super::calls::{Called, tool_uses};
 use super::commands::Refusal;
 use super::inbox::Woke;
@@ -250,13 +251,19 @@ impl Session {
             let retry = settled.retry;
             let (next, calls) =
                 self.record_outcome(op, attempt, settled, reservation, totals, spent)?;
-            if let Some(called) = calls {
-                let stopping = !matches!(next, Next::Continue);
-                self.answer(called, stopping, cancel).await?;
-            }
+            let ran = match calls {
+                Some(called) => {
+                    let stopping = !matches!(next, Next::Continue);
+                    self.answer(called, stopping, cancel).await?
+                }
+                None => Ran::Finished,
+            };
             let Some(delay) = retry else {
                 return Ok(match next {
                     Next::Continue if cancel.is_cancelled() => Next::End(TurnEnd::Cancelled),
+                    // The calls after a stopped read were told the turn
+                    // ended, and it does.
+                    Next::Continue if ran == Ran::Stopped => Next::End(TurnEnd::Error),
                     next => next,
                 });
             };

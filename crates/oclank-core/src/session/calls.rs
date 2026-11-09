@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use super::admit::{Admitted, STOPPING};
+use super::admit::{Admitted, Ran, STOPPING};
 use super::{Session, SessionError};
 use crate::provider::{ContentBlock, Disposition, RejectReason, ToolSpec};
 use crate::record::{
@@ -183,18 +183,20 @@ enum Route {
 
 impl Session {
     /// Records a call and answers it for every tool use `called` holds, in
-    /// block order. In a `stopping` turn, or once `cancel` fires, no
-    /// further call runs.
+    /// block order, and says whether a read stopped. In a `stopping` turn,
+    /// once `cancel` fires, or after a read stopped, no further call runs.
     pub(super) async fn answer(
         &mut self,
         called: Called,
         stopping: bool,
         cancel: &CancellationToken,
-    ) -> Result<(), SessionError> {
+    ) -> Result<Ran, SessionError> {
         let Called { output, uses } = called;
+        let mut ran = Ran::Finished;
         for tool_use in uses {
             let op = self.writer.next_seq();
-            let (call, route) = self.route(op, output, tool_use, stopping || cancel.is_cancelled());
+            let stopping = stopping || ran == Ran::Stopped || cancel.is_cancelled();
+            let (call, route) = self.route(op, output, tool_use, stopping);
             self.append(RecordBody::ToolCall(call))?;
             match route {
                 Route::Rejected(reason) => {
@@ -212,13 +214,13 @@ impl Session {
                             args,
                             call,
                         };
-                        self.run_read(backend, admitted, cancel).await?;
+                        ran = self.run_read(backend, admitted, cancel).await?;
                     }
                     Err(_) => self.invalid_arguments(op, tool)?,
                 },
             }
         }
-        Ok(())
+        Ok(ran)
     }
 
     /// The call `tool_use` opens as `op`, and how it is answered.

@@ -36,6 +36,15 @@ const CANCELLED: &str = "Read cancelled.";
 
 const TIMED_OUT: &str = "Read timed out.";
 
+/// How an admitted read ended for the calls after it: once a read is
+/// cancelled or times out, no further call of its output runs, since
+/// recovery cannot prove an admission that followed one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ran {
+    Finished,
+    Stopped,
+}
+
 /// An admitted read's tool and validated call, with the arguments its
 /// intent records verbatim.
 pub(super) struct Admitted {
@@ -53,7 +62,7 @@ impl Session {
         backend: Arc<dyn ReadBackend>,
         admitted: Admitted,
         cancel: &CancellationToken,
-    ) -> Result<(), SessionError> {
+    ) -> Result<Ran, SessionError> {
         let Admitted {
             op,
             tool,
@@ -61,14 +70,15 @@ impl Session {
             call,
         } = admitted;
         let stop = Stop::new(cancel.clone(), Instant::now() + tool.timeout());
-        let mut worker = Worker::spawn(backend, call, stop);
+        let mut worker = Worker::spawn(backend, call, stop).map_err(SessionError::ReadThread)?;
         let excluded = self.wait_for(cancel, worker.excluded()).await?;
         // Commands that already arrived act before the decision, so a cancel
         // sent while the call was prepared stops it here.
         self.drain_inbox(Some(cancel))?;
         if cancel.is_cancelled() {
             worker.abandon();
-            return self.not_executed(op, None, STOPPING);
+            self.not_executed(op, None, STOPPING)?;
+            return Ok(Ran::Stopped);
         }
         // The intent records only the assembler's screened arguments and the
         // header's validated worktree, so it derives no executable value a
@@ -77,13 +87,15 @@ impl Session {
         if excluded {
             worker.abandon();
             let reason = Some(DenyReason::SecretExclusion);
-            return self.settle(op, ToolStatus::Denied, reason, None, 0, EXCLUDED);
+            self.settle(op, ToolStatus::Denied, reason, None, 0, EXCLUDED)?;
+            return Ok(Ran::Finished);
         }
         let intent = self.read_intent(op, tool, args);
         self.append(RecordBody::ToolIntent(intent))?;
         if cancel.is_cancelled() {
             worker.abandon();
-            return self.stopped(op, Stopped::Cancelled, 0);
+            self.stopped(op, Stopped::Cancelled, 0)?;
+            return Ok(Ran::Stopped);
         }
         let started = Instant::now();
         let mut dispatched = worker.dispatch();
@@ -179,10 +191,16 @@ impl Session {
         op: Op,
         result: ReadResult,
         duration_ms: u64,
-    ) -> Result<(), SessionError> {
+    ) -> Result<Ran, SessionError> {
         let (class, message) = match result {
-            Ok(text) => return self.settle(op, ToolStatus::Ok, None, None, duration_ms, &text),
-            Err(ReadFailure::Stopped(stopped)) => return self.stopped(op, stopped, duration_ms),
+            Ok(text) => {
+                self.settle(op, ToolStatus::Ok, None, None, duration_ms, &text)?;
+                return Ok(Ran::Finished);
+            }
+            Err(ReadFailure::Stopped(stopped)) => {
+                self.stopped(op, stopped, duration_ms)?;
+                return Ok(Ran::Stopped);
+            }
             Err(ReadFailure::Io(error)) => (ErrorClass::Io, error.kind().to_string()),
             Err(ReadFailure::Failed(text)) => (ErrorClass::Execution, text),
         };
@@ -198,7 +216,8 @@ impl Session {
             Some(error),
             duration_ms,
             &message,
-        )
+        )?;
+        Ok(Ran::Finished)
     }
 
     /// Writes the outcome of a read that was stopped after its intent.
