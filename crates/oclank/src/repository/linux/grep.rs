@@ -19,9 +19,11 @@ use super::{
 };
 use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::context::ContextError;
+use crate::filesystem::identity::context::descendants::entries::MAX_ENTRIES;
 use crate::filesystem::identity::context::descendants::regular::content::ContentError;
 use crate::filesystem::identity::context::descendants::regular::{SelectedRegular, SelectionError};
 use crate::filesystem::identity::context::descendants::{ContextDirectory, DirectoryContext};
+use crate::filesystem::identity::regular_file::RegularFileError;
 
 /// The most matching lines one search shows.
 pub(super) const MAX_MATCHES: usize = 200;
@@ -30,7 +32,7 @@ pub(super) const MAX_MATCHES: usize = 200;
 const MAX_MATCH_BYTES: usize = 32 * 1024;
 
 /// The bytes kept for the closing note, which states every count it can.
-const NOTE_RESERVE: usize = 256;
+const NOTE_RESERVE: usize = 512;
 
 /// The most files one search reads.
 const MAX_FILES: usize = 20_000;
@@ -44,6 +46,36 @@ const MAX_LINE_CHARS: usize = 500;
 /// The most memory the compiled pattern may take.
 const MAX_PATTERN_BYTES: usize = 1024 * 1024;
 
+/// How many lines are matched between checks for a stop.
+const LINES_PER_CHECK: u64 = 4096;
+
+/// What a search's final path component names.
+enum Target<'parent, 'root> {
+    Directory(ContextDirectory<'root>),
+    File(SelectedRegular<'parent, 'root>),
+}
+
+/// Why a kept file was not searched.
+#[derive(Clone, Copy)]
+enum Skip {
+    LargeOrBinary,
+    HardLinked,
+    Unsupported,
+    Changed,
+}
+
+/// What a search left out, by reason.
+#[derive(Default)]
+struct Unsearched {
+    large_or_binary: usize,
+    hard_linked: usize,
+    unsupported: usize,
+    changed: usize,
+    excluded: usize,
+    /// Set when a directory had more than [`MAX_ENTRIES`] entries.
+    cut: bool,
+}
+
 /// One search in progress.
 struct Search<'a> {
     reads: &'a RepositoryReads,
@@ -54,12 +86,40 @@ struct Search<'a> {
     files: usize,
     /// Set once a bound stopped the search.
     bounded: bool,
-    /// Files too large or not text.
-    skipped: usize,
-    excluded: usize,
+    unsearched: Unsearched,
 }
 
 impl RepositoryReads {
+    /// Whether `requested` names an excluded file or directory, from what
+    /// preparation may select.
+    pub(super) fn search_excluded(
+        &self,
+        requested: &str,
+        stop: &Stop,
+    ) -> Result<bool, ReadFailure> {
+        let names = self.names(requested)?;
+        if self.excluded(&names) {
+            return Ok(true);
+        }
+        let located = match names.split_last() {
+            None => self.descend(&[], &[], stop, |_, _| Ok(()), |_| Ok(Located::Found(())))?,
+            Some((last, parents)) => self.descend(
+                parents,
+                &[last],
+                stop,
+                |_, _| Ok(()),
+                |parent| {
+                    Ok(match select_target(parent, last, stop)? {
+                        Located::Excluded => Located::Excluded,
+                        Located::Missing => Located::Missing,
+                        Located::Found(_) => Located::Found(()),
+                    })
+                },
+            )?,
+        };
+        Ok(matches!(located, Located::Excluded))
+    }
+
     pub(super) fn grep(&self, args: &GrepArgs, stop: &Stop) -> Result<String, ReadFailure> {
         let pattern = RegexBuilder::new(args.pattern())
             .case_insensitive(args.ignore_case())
@@ -78,8 +138,7 @@ impl RepositoryReads {
             matches: 0,
             files: 0,
             bounded: false,
-            skipped: 0,
-            excluded: 0,
+            unsearched: Unsearched::default(),
         };
         let observed = RefCell::new(Vec::new());
         let rules = RefCell::new(Vec::new());
@@ -100,12 +159,66 @@ impl RepositoryReads {
         })?;
         match located {
             Located::Found(()) => {
+                // A stop during the last file must not pass as a result.
+                stop.check()?;
                 let guidance = self.turn()?.supply(observed.into_inner())?;
                 Ok(guidance + &search.render())
             }
             Located::Missing => Ok(format!("The path {} does not exist.", args.path())),
             Located::Excluded => Err(ReadFailure::Failed(EXCLUDED.to_owned())),
         }
+    }
+}
+
+/// Selects `last` beneath `parent` without following links: a directory,
+/// or else a regular file.
+fn select_target<'parent, 'root>(
+    parent: &'parent ContextDirectory<'root>,
+    last: &str,
+    stop: &Stop,
+) -> Result<Located<Target<'parent, 'root>>, ReadFailure> {
+    let (deadline, cancel) = (stop.deadline(), stop.cancel());
+    match parent.select_directory(OsStr::new(last), deadline, cancel) {
+        Ok(DirectoryContext::Excluded) => Ok(Located::Excluded),
+        Ok(DirectoryContext::NotExcluded(directory)) => {
+            Ok(Located::Found(Target::Directory(directory)))
+        }
+        Err(error) if is_not_found_context(&error) => missing(parent, &[last], stop),
+        Err(ContextError::Identity(IdentityError::Io(error)))
+            if error.kind() == io::ErrorKind::NotADirectory =>
+        {
+            match parent.select_regular(OsStr::new(last), deadline, cancel) {
+                Ok(None) => Ok(Located::Excluded),
+                Ok(Some(selected)) => Ok(Located::Found(Target::File(selected))),
+                Err(error) => Err(selection_failure(error)),
+            }
+        }
+        Err(error) => Err(context_failure(error)),
+    }
+}
+
+/// The skip a failure to select a kept file stands for, or `None` when it
+/// stops the search.
+fn skip_for(error: &SelectionError) -> Option<Skip> {
+    match error {
+        SelectionError::Profile(RegularFileError::MultipleLinks) => Some(Skip::HardLinked),
+        SelectionError::Profile(
+            RegularFileError::Unsupported
+            | RegularFileError::ChangedMount
+            | RegularFileError::InvalidSize,
+        )
+        | SelectionError::Name(_) => Some(Skip::Unsupported),
+        SelectionError::Changed
+        | SelectionError::Profile(RegularFileError::Changed | RegularFileError::WrongKind) => {
+            Some(Skip::Changed)
+        }
+        SelectionError::Io(error) if error.kind() == io::ErrorKind::NotFound => Some(Skip::Changed),
+        SelectionError::Io(_)
+        | SelectionError::Context(_)
+        | SelectionError::Kernel(_)
+        | SelectionError::Profile(
+            RegularFileError::Cancelled | RegularFileError::TimedOut | RegularFileError::Io(_),
+        ) => None,
     }
 }
 
@@ -137,30 +250,21 @@ impl Search<'_> {
         observed: &RefCell<Vec<(String, Observed)>>,
         rules: &RefCell<Vec<Gitignore>>,
     ) -> Result<Located<()>, ReadFailure> {
-        let (deadline, cancel) = (self.stop.deadline(), self.stop.cancel());
-        match parent.select_directory(OsStr::new(last), deadline, cancel) {
-            Ok(DirectoryContext::Excluded) => Ok(Located::Excluded),
-            Ok(DirectoryContext::NotExcluded(directory)) => {
+        match select_target(parent, last, self.stop)? {
+            Located::Found(Target::Directory(directory)) => {
                 search_scope(self.reads, &directory, names, observed, rules, self.stop)?;
                 let mut path: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
                 self.directory(&directory, &mut path, &mut rules.borrow_mut())?;
-                Ok(Located::Found(()))
             }
-            Err(error) if is_not_found_context(&error) => missing(parent, &[last], self.stop),
-            Err(ContextError::Identity(IdentityError::Io(error)))
-                if error.kind() == io::ErrorKind::NotADirectory =>
-            {
-                match parent.select_regular(OsStr::new(last), deadline, cancel) {
-                    Ok(None) => Ok(Located::Excluded),
-                    Ok(Some(selected)) => {
-                        self.file(&selected, &names.join("/"))?;
-                        Ok(Located::Found(()))
-                    }
-                    Err(error) => Err(selection_failure(error)),
+            Located::Found(Target::File(selected)) => {
+                if let Some(skip) = self.file(&selected, &names.join("/"))? {
+                    self.unsearched.count(skip);
                 }
             }
-            Err(error) => Err(context_failure(error)),
+            Located::Missing => return Ok(Located::Missing),
+            Located::Excluded => return Ok(Located::Excluded),
         }
+        Ok(Located::Found(()))
     }
 
     /// Searches every kept entry of `directory`, at `path` from the root,
@@ -172,10 +276,11 @@ impl Search<'_> {
         rules: &mut Vec<Gitignore>,
     ) -> Result<(), ReadFailure> {
         let (deadline, cancel) = (self.stop.deadline(), self.stop.cancel());
-        let mut entries = directory
+        let read = directory
             .entries(deadline, cancel)
-            .map_err(context_failure)?
-            .entries;
+            .map_err(context_failure)?;
+        self.unsearched.cut |= read.cut;
+        let mut entries = read.entries;
         entries.sort_by(|left, right| left.0.as_encoded_bytes().cmp(right.0.as_encoded_bytes()));
         for (name, kind) in entries {
             if self.bounded {
@@ -194,7 +299,7 @@ impl Search<'_> {
                 Entry::Kept { name, is_dir: true } => {
                     self.kept_directory(directory, path, rules, name)?;
                 }
-                Entry::Excluded => self.excluded += 1,
+                Entry::Excluded => self.unsearched.excluded += 1,
                 Entry::Ignored | Entry::Other => {}
             }
         }
@@ -208,10 +313,10 @@ impl Search<'_> {
         name: &str,
     ) -> Result<(), ReadFailure> {
         let (deadline, cancel) = (self.stop.deadline(), self.stop.cancel());
-        match directory.select_regular(OsStr::new(name), deadline, cancel) {
+        let skip = match directory.select_regular(OsStr::new(name), deadline, cancel) {
             Ok(None) => {
-                self.excluded += 1;
-                Ok(())
+                self.unsearched.excluded += 1;
+                None
             }
             Ok(Some(selected)) => {
                 let shown = if path.is_empty() {
@@ -219,20 +324,14 @@ impl Search<'_> {
                 } else {
                     format!("{}/{name}", path.join("/"))
                 };
-                self.file(&selected, &shown)
+                self.file(&selected, &shown)?
             }
-            // A file removed or replaced meanwhile is not searched.
-            Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => {
-                // A file that cannot be read safely is skipped and counted,
-                // unless the search itself was stopped.
-                if let ReadFailure::Stopped(stopped) = selection_failure(error) {
-                    return Err(stopped.into());
-                }
-                self.skipped += 1;
-                Ok(())
-            }
+            Err(error) => Some(skip_for(&error).ok_or_else(|| selection_failure(error))?),
+        };
+        if let Some(skip) = skip {
+            self.unsearched.count(skip);
         }
+        Ok(())
     }
 
     fn kept_directory(
@@ -254,7 +353,7 @@ impl Search<'_> {
                 searched
             }
             Ok(DirectoryContext::Excluded) => {
-                self.excluded += 1;
+                self.unsearched.excluded += 1;
                 Ok(())
             }
             Err(error) if is_not_found_context(&error) => Ok(()),
@@ -262,12 +361,17 @@ impl Search<'_> {
         }
     }
 
-    /// Matches each line of `selected`, shown as `shown`, within the bounds.
-    fn file(&mut self, selected: &SelectedRegular<'_, '_>, shown: &str) -> Result<(), ReadFailure> {
+    /// Matches each line of `selected`, shown as `shown`, within the bounds,
+    /// or says why the file was skipped.
+    fn file(
+        &mut self,
+        selected: &SelectedRegular<'_, '_>,
+        shown: &str,
+    ) -> Result<Option<Skip>, ReadFailure> {
         self.files += 1;
         if self.files > MAX_FILES {
             self.bounded = true;
-            return Ok(());
+            return Ok(None);
         }
         let content = match selected.acquire_complete(
             &self.reads.reach.kernel,
@@ -276,17 +380,22 @@ impl Search<'_> {
             self.stop.cancel(),
         ) {
             Ok(content) => content,
-            Err(ContentError::TooLarge) => {
-                self.skipped += 1;
-                return Ok(());
+            Err(ContentError::TooLarge) => return Ok(Some(Skip::LargeOrBinary)),
+            Err(ContentError::Changed) => return Ok(Some(Skip::Changed)),
+            Err(ContentError::Selection(error)) => {
+                return Ok(Some(
+                    skip_for(&error).ok_or_else(|| selection_failure(error))?,
+                ));
             }
-            Err(error) => return Err(content_failure(error)),
+            Err(error @ ContentError::Storage(_)) => return Err(content_failure(error)),
         };
         let Ok(text) = std::str::from_utf8(content.bytes()) else {
-            self.skipped += 1;
-            return Ok(());
+            return Ok(Some(Skip::LargeOrBinary));
         };
-        for (number, line) in (1..).zip(text.lines()) {
+        for (number, line) in (1_u64..).zip(text.lines()) {
+            if number % LINES_PER_CHECK == 0 {
+                self.stop.check()?;
+            }
             if !self.pattern.is_match(line) {
                 continue;
             }
@@ -299,12 +408,12 @@ impl Search<'_> {
                 || self.shown.len() + entry.len() > MAX_MATCH_BYTES - NOTE_RESERVE
             {
                 self.bounded = true;
-                return Ok(());
+                return Ok(None);
             }
             self.shown.push_str(&entry);
             self.matches += 1;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The matching lines and what the search left out.
@@ -321,20 +430,55 @@ impl Search<'_> {
                     .to_owned(),
             );
         }
-        if self.skipped > 0 {
-            notes.push(format!(
-                "{} files skipped as too large or not text",
-                self.skipped
-            ));
-        }
-        if self.excluded > 0 {
-            notes.push(format!("{} excluded entries not searched", self.excluded));
-        }
+        notes.extend(self.unsearched.notes());
         if !notes.is_empty() {
             let note = format!("[{}.]\n", notes.join("; "));
             text.push_str(&note);
         }
         text
+    }
+}
+
+impl Unsearched {
+    const fn count(&mut self, skip: Skip) {
+        match skip {
+            Skip::LargeOrBinary => self.large_or_binary += 1,
+            Skip::HardLinked => self.hard_linked += 1,
+            Skip::Unsupported => self.unsupported += 1,
+            Skip::Changed => self.changed += 1,
+        }
+    }
+
+    /// One note for each reason that left something out.
+    fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.cut {
+            notes.push(format!(
+                "a directory has more than {MAX_ENTRIES} entries and only the first were searched, so more may match"
+            ));
+        }
+        let counted = [
+            (
+                self.large_or_binary,
+                "files skipped as too large or not text",
+            ),
+            (
+                self.hard_linked,
+                "files skipped with more than one hard link",
+            ),
+            (
+                self.unsupported,
+                "files skipped that cannot be read safely on this filesystem",
+            ),
+            (self.changed, "files skipped that changed during the search"),
+            (self.excluded, "excluded entries not searched"),
+        ];
+        for (count, why) in counted {
+            if count > 0 {
+                notes.push(format!("{count} {why}"));
+            }
+        }
+        notes
     }
 }
 

@@ -191,7 +191,7 @@ impl ReadBackend for RepositoryReads {
                 })),
                 Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
             },
-            ReadCall::Grep(args) => match self.list_excluded(args.path(), stop) {
+            ReadCall::Grep(args) => match self.search_excluded(args.path(), stop) {
                 Ok(true) => Prepared::Excluded,
                 Ok(false) => Prepared::Ready(Box::new(PreparedGrep {
                     reads: self.clone(),

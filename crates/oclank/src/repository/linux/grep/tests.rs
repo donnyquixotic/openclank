@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::tests::{repository, stop, without_absences};
 use super::*;
+use crate::filesystem::identity::context::descendants::entries::MAX_ENTRIES;
 
 fn grep_args(value: &serde_json::Value) -> GrepArgs {
     match ReadTool::Grep.validate(value.as_object().unwrap()).unwrap() {
@@ -170,7 +171,7 @@ fn a_failure_found_while_preparing_a_search_is_what_it_reports() {
     let Prepared::Ready(prepared) = reads.prepare(&call, &stop()) else {
         panic!("a link is refused, not excluded");
     };
-    // The link becomes a directory before the search runs.
+    // What preparation found stands even though the path now resolves.
     fs::remove_file(work.join("swap")).unwrap();
     fs::rename(work.join("real"), work.join("swap")).unwrap();
     assert!(
@@ -181,4 +182,55 @@ fn a_failure_found_while_preparing_a_search_is_what_it_reports() {
         .is_ok()
     );
     assert!(prepared.run(&stop()).is_err());
+}
+
+#[test]
+fn a_named_file_or_directory_is_prepared_and_searched() {
+    let Some((_scratch, reads)) =
+        repository(&[("README.md", b"alpha\n"), ("src/lib.rs", b"alpha\n")])
+    else {
+        return;
+    };
+    for (path, shown) in [
+        ("README.md", "README.md:1: alpha\n"),
+        ("src", "src/lib.rs:1: alpha\n"),
+        (".", "README.md:1: alpha\nsrc/lib.rs:1: alpha\n"),
+        ("nope.md", "The path nope.md does not exist."),
+    ] {
+        let call = ReadCall::Grep(grep_args(
+            &serde_json::json!({"pattern": "alpha", "path": path}),
+        ));
+        let Prepared::Ready(prepared) = reads.prepare(&call, &stop()) else {
+            panic!("{path} is not excluded");
+        };
+        let result = prepared.run(&stop()).unwrap();
+        assert_eq!(without_absences(&result), shown, "{path}");
+    }
+}
+
+#[test]
+fn a_cut_directory_says_more_may_match() {
+    let Some((scratch, reads)) = repository(&[(".gitignore", b"*.o\n")]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    for index in 0..=MAX_ENTRIES {
+        fs::write(work.join(format!("{index}.o")), b"").unwrap();
+    }
+    let shown = grep(&reads, &serde_json::json!({"pattern": "alpha"})).unwrap();
+    assert!(shown.starts_with("No matches.\n"), "{shown}");
+    assert!(shown.contains("only the first were searched"), "{shown}");
+}
+
+#[test]
+fn hard_linked_files_are_skipped_and_counted() {
+    let Some((scratch, reads)) = repository(&[("a.txt", b"alpha\n"), ("c.txt", b"alpha\n")]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    fs::hard_link(work.join("a.txt"), work.join("b.txt")).unwrap();
+    assert_eq!(
+        grep(&reads, &serde_json::json!({"pattern": "alpha"})).unwrap(),
+        "c.txt:1: alpha\n[2 files skipped with more than one hard link.]\n"
+    );
 }
