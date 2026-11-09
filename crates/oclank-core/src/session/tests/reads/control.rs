@@ -65,7 +65,7 @@ fn a_front_end_cancel_reaches_a_waiting_preparation() {
                     started.elapsed() < Duration::from_secs(10),
                     "no cancel arrived"
                 );
-                std::thread::yield_now();
+                thread::yield_now();
             }
             false
         },
@@ -143,7 +143,7 @@ fn wait_for_durable_input(fs: &SimFs, text: &str) -> bool {
         {
             return true;
         }
-        std::thread::yield_now();
+        thread::yield_now();
     }
     false
 }

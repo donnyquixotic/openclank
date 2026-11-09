@@ -91,10 +91,7 @@ impl Session {
                 break;
             }
             match self.next_command(&quit).await {
-                Some(command) => {
-                    self.held = false;
-                    self.handle(command, None)?;
-                }
+                Some(command) => self.handle(command, None)?,
                 None => self.quitting = true,
             }
             self.drain_inbox(None)?;
@@ -159,6 +156,8 @@ impl Session {
             Inbound::Closed if self.ending == Ending::Exec => return Ok(()),
             Inbound::Closed => Command::Quit,
         };
+        // Any command is the user acting after a refused turn.
+        self.held = false;
         match command {
             Command::Submit(submission) => {
                 let headless_later = self.ending == Ending::Exec && self.received_input;

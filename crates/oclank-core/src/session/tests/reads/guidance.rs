@@ -146,3 +146,80 @@ fn a_refused_turn_waits_for_the_user_interactively_and_fails_headless() {
     assert_eq!(loads, 1, "the refused input was retried");
     assert_eq!(provider.requests().len(), 0);
 }
+
+#[test]
+fn a_cancel_while_guidance_loads_ends_the_turn_before_any_request() {
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::new(vec![reply("unsent")]));
+    let mut config = setup(Arc::clone(&provider), &PLAIN);
+    config.reads = Some(Arc::new(Stopping) as Arc<dyn ReadBackend>);
+    let mut session = Session::start(writer(&fs), config, Box::new(|_| {})).unwrap();
+    session
+        .submit("go".to_owned(), InputSource::ExecArg)
+        .unwrap();
+    let finished = block_on(session.run_turn(&cancel)).unwrap();
+    assert_eq!(finished.reason, TurnEnd::Cancelled);
+    assert_eq!(provider.requests().len(), 0);
+    assert!(
+        !bodies_of(&fs)
+            .iter()
+            .any(|body| matches!(body, RecordBody::Error(_)))
+    );
+}
+
+/// A backend whose guidance load sees its stop.
+struct Stopping;
+
+impl ReadBackend for Stopping {
+    fn implements(&self, _: ReadTool) -> bool {
+        false
+    }
+
+    fn turn_guidance(&self, stop: &Stop) -> Result<String, ReadFailure> {
+        stop.check()?;
+        Ok(String::new())
+    }
+
+    fn prepare(&self, _: &ReadCall, _: &Stop) -> Prepared {
+        Prepared::Excluded
+    }
+}
+
+#[test]
+fn an_interactive_refusal_retries_after_the_users_next_input() {
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::new(vec![reply("fixed")]));
+    let backend = guided(&[Err("unreadable"), Ok("")]);
+    let mut config = setup(Arc::clone(&provider), &PLAIN);
+    config.reads = Some(Arc::clone(&backend) as Arc<dyn ReadBackend>);
+    let (sender, commands) = mpsc::channel(4);
+    // The user answers the refusal with more input, and the session ends
+    // once the retried turn has finished.
+    let sink: EventSink = Box::new(move |event| {
+        if let EventKind::Record(appended) = &event.kind {
+            match appended.record.body {
+                RecordBody::Error(_) => {
+                    sender
+                        .try_send(Command::Submit(submission("again")))
+                        .unwrap();
+                }
+                RecordBody::TurnFinished(_) => sender.try_send(Command::Quit).unwrap(),
+                _ => {}
+            }
+        }
+    });
+    let mut session = Session::start(writer(&fs), config, sink).unwrap();
+    session.submit("go".to_owned(), InputSource::Tui).unwrap();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    assert_eq!(provider.requests().len(), 1, "one turn ran after the fix");
+    let delivered: Vec<usize> = bodies_of(&fs)
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::TurnStarted(started) => Some(started.inputs.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delivered, [2], "both inputs reach the one turn");
+}

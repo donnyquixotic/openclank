@@ -107,7 +107,7 @@ impl Session {
 
     /// Waits for a worker's message while serving the front-end; a cancel
     /// reaches the worker through its stop, so it does not end the wait.
-    async fn wait_for<T>(
+    pub(super) async fn wait_for<T>(
         &mut self,
         cancel: &CancellationToken,
         receiver: &mut oneshot::Receiver<T>,

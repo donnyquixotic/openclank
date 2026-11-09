@@ -19,10 +19,12 @@ mod worker;
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::mpsc::Receiver;
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
@@ -34,7 +36,7 @@ use crate::record::{
     Writer, fitting,
 };
 use crate::redact::{Redactor, bounded, screened_cut};
-use crate::tools::{ReadBackend, Stop};
+use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped};
 use calls::Offering;
 pub use calls::Registry;
 pub use commands::Ending;
@@ -329,9 +331,11 @@ impl Session {
     /// # Errors
     ///
     /// Returns [`SessionError::NoInput`] or [`SessionError::TurnOpen`] with
-    /// nothing written. Any other error leaves the turn open, and the session
-    /// starts no further turn: the caller ends the process, and resume
-    /// settles what the turn left.
+    /// nothing written, and [`SessionError::Guidance`] after its error
+    /// record with no turn started and the input still queued, for a later
+    /// attempt. Any other error leaves the turn open, and the session starts
+    /// no further turn: the caller ends the process, and resume settles what
+    /// the turn left.
     pub async fn run_turn(
         &mut self,
         cancel: &CancellationToken,
@@ -346,7 +350,7 @@ impl Session {
             return Err(SessionError::NoInput);
         }
         self.take_next_model();
-        self.load_guidance(cancel)?;
+        self.load_guidance(cancel).await?;
         let turn = replay.turn + 1;
         self.start_turn(turn, inputs)?;
         let mut totals = Totals::default();
@@ -410,14 +414,27 @@ impl Session {
 
     /// Sets the turn's prefix to the system prompt with the backend's
     /// guidance before its last block, or refuses the turn with a bounded
-    /// error record when that guidance cannot be read.
-    fn load_guidance(&mut self, cancel: &CancellationToken) -> Result<(), SessionError> {
+    /// error record when that guidance cannot be read. The guidance is read
+    /// on a worker while the front-end is served; a cancel meanwhile leaves
+    /// the prefix without it, for a turn that ends before any request.
+    async fn load_guidance(&mut self, cancel: &CancellationToken) -> Result<(), SessionError> {
         self.prefix.clone_from(&self.system);
-        let Some(reads) = &self.reads else {
+        let Some(reads) = self.reads.clone() else {
             return Ok(());
         };
         let stop = Stop::new(cancel.clone(), Instant::now() + GUIDANCE_TIMEOUT);
-        match reads.turn_guidance(&stop) {
+        let (sender, mut receiver) = oneshot::channel();
+        let thread = thread::Builder::new()
+            .name("oclank-guidance".to_owned())
+            .spawn(move || {
+                sender.send(reads.turn_guidance(&stop)).ok();
+            })
+            .map_err(SessionError::ReadThread)?;
+        let loaded = self.wait_for(cancel, &mut receiver).await;
+        // The thread sent its result or ended without one, which the wait
+        // already reports.
+        thread.join().ok();
+        match loaded? {
             Ok(guidance) if guidance.is_empty() => Ok(()),
             Ok(guidance) => {
                 let at = self.prefix.len().saturating_sub(1);
@@ -430,6 +447,7 @@ impl Session {
                 );
                 Ok(())
             }
+            Err(ReadFailure::Stopped(Stopped::Cancelled)) => Ok(()),
             Err(failure) => {
                 let message = error_message(&self.redactor, &failure.to_string());
                 self.append(RecordBody::Error(EngineError {
