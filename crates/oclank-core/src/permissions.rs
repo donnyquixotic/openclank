@@ -1,6 +1,7 @@
 //! Permission-policy building blocks. File access decisions combine fixed
 //! secret-name exclusions with configured restrictions and confined access.
 
+mod builtin;
 mod command_options;
 mod command_selector;
 mod component_pattern;
@@ -16,6 +17,7 @@ mod source_rule;
 mod test_process;
 mod worktree_command_pattern;
 
+pub use builtin::{builtin_policy, deny_floor};
 pub use command_options::{
     CommandArgument, CommandArgumentError, CommandArgumentLayout, CommandArgumentProblem,
     CommandOptionArity, CommandOptionConstraint, CommandOptions, OptionDeclarationError,
