@@ -122,8 +122,14 @@ fn exclusions_hold_for_present_files_and_configured_patterns() {
     assert_eq!(read(&reads, ".env").unwrap_err(), EXCLUDED);
     assert!(read(&reads, "private/data.txt").is_ok());
     reads.exclusions = SecretExclusions::new(["private/**".parse().unwrap()]);
-    assert!(prepared_excluded(&reads, "private/data.txt"));
-    assert!(prepared_excluded(&reads, "private/../private/data.txt"));
+    for path in [
+        "private/data.txt",
+        "private/../private/data.txt",
+        "./private//data.txt",
+    ] {
+        assert!(prepared_excluded(&reads, path), "{path}");
+        assert_eq!(read(&reads, path).unwrap_err(), EXCLUDED, "{path}");
+    }
 }
 
 #[test]
@@ -207,7 +213,13 @@ fn launch_binds_the_worktree_root_from_a_subdirectory() {
     let canonical = fs::canonicalize(&work).unwrap();
     let discovery = RepositoryDiscovery::within_fixture(&work.join("src/deep"), &scratch).unwrap();
     let opened = opened(&discovery, &scratch.join("data"));
-    assert!(opened.reads.is_some());
+    // Where this host's filesystem is outside the native profile, the
+    // session is still bound, without read tools.
+    let supported = observe(&discovery, &scratch.join("data")).is_ok();
+    assert_eq!(opened.reads.is_some(), supported);
+    if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_some() {
+        assert!(supported);
+    }
     assert_eq!(opened.worktree, canonical.to_str().unwrap());
     assert_eq!(opened.repository, canonical.to_str().unwrap());
 }
@@ -226,4 +238,23 @@ fn native_stops_keep_their_kind() {
         context_failure(ContextError::TimedOut),
         ReadFailure::Stopped(Stopped::TimedOut)
     ));
+}
+
+#[test]
+fn a_failure_found_while_preparing_is_what_the_read_reports() {
+    let Some((scratch, reads)) = repository(&[("target.txt", b"x")]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    symlink(work.join("target.txt"), work.join("swap.txt")).unwrap();
+    let Prepared::Ready(prepared) =
+        reads.prepare(&ReadCall::Read(args("swap.txt", 1, 10)), &stop())
+    else {
+        panic!("a link is refused, not excluded");
+    };
+    // The link becomes a regular file before the read runs.
+    fs::remove_file(work.join("swap.txt")).unwrap();
+    fs::write(work.join("swap.txt"), b"replaced").unwrap();
+    let failure = prepared.run(&stop()).unwrap_err().to_string();
+    assert!(failure.contains("not a regular file"), "{failure}");
 }

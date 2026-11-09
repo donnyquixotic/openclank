@@ -157,13 +157,19 @@ impl ReadBackend for RepositoryReads {
         match call {
             ReadCall::Read(args) => match self.locate(args.path(), stop, |_| Ok(())) {
                 Ok(Located::Excluded) => Prepared::Excluded,
-                // Whatever preparation found is found again when it runs.
-                Ok(_) | Err(_) => Prepared::Ready(Box::new(PreparedFileRead {
-                    reads: self.clone(),
-                    args: args.clone(),
-                })),
+                Ok(Located::Missing | Located::Found(())) => {
+                    Prepared::Ready(Box::new(PreparedFileRead {
+                        reads: self.clone(),
+                        args: args.clone(),
+                    }))
+                }
+                // The run reports what preparation found, even if the path
+                // has changed since.
+                Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
             },
-            ReadCall::Grep(_) | ReadCall::List(_) => Prepared::Ready(Box::new(Unavailable)),
+            ReadCall::Grep(_) | ReadCall::List(_) => Prepared::Ready(Box::new(Refused(
+                ReadFailure::Failed("This tool is not available.".to_owned()),
+            ))),
         }
     }
 }
@@ -275,14 +281,12 @@ impl PreparedRead for PreparedFileRead {
     }
 }
 
-/// A tool this backend does not perform, which no turn offers.
-struct Unavailable;
+/// A call that failed before its decision, which reports that failure.
+struct Refused(ReadFailure);
 
-impl PreparedRead for Unavailable {
+impl PreparedRead for Refused {
     fn run(self: Box<Self>, _: &Stop) -> Result<String, ReadFailure> {
-        Err(ReadFailure::Failed(
-            "This tool is not available.".to_owned(),
-        ))
+        Err(self.0)
     }
 }
 
