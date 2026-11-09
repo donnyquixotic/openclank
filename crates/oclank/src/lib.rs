@@ -14,6 +14,7 @@ mod keys;
 mod launch;
 mod paths;
 mod report;
+mod repository;
 mod setup;
 mod store;
 
