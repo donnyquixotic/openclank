@@ -18,6 +18,7 @@ cap-std = { workspace = true }
 cap-fs-ext = { workspace = true }
 clap = { workspace = true }
 getrandom = { workspace = true }
+ignore = { workspace = true }
 keyring = { workspace = true }
 oclank-core = { workspace = true }
 oclank-providers = { workspace = true }

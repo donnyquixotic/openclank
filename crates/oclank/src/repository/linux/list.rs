@@ -1,0 +1,246 @@
+//! `list`: one directory's entries beneath the worktree, sorted by name,
+//! directories marked with a final `/`. Entries the repository's
+//! `.gitignore` files ignore, `.git`, excluded entries, and links or other
+//! kinds are left out and only counted; excluded names are never shown.
+
+use std::cell::RefCell;
+use std::ffi::OsStr;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use ignore::Match;
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use oclank_core::tools::{ListArgs, ReadFailure, Stop};
+
+use super::{
+    EXCLUDED, Located, RepositoryReads, content_failure, context_failure, guidance,
+    selection_failure,
+};
+use crate::filesystem::identity::context::descendants::ContextDirectory;
+use crate::filesystem::identity::context::descendants::DirectoryContext;
+use crate::filesystem::identity::context::descendants::entries::{EntryKind, MAX_ENTRIES};
+use crate::filesystem::identity::context::descendants::regular::SelectionError;
+use crate::filesystem::identity::context::descendants::regular::content::ContentError;
+use crate::filesystem::identity::procfs::Procfs;
+
+/// The most entries one listing shows.
+const MAX_SHOWN: usize = 1000;
+
+/// The most bytes of names one listing shows.
+const MAX_SHOWN_BYTES: usize = 32 * 1024;
+
+/// The largest `.gitignore` a listing reads.
+const MAX_IGNORE_BYTES: usize = 256 * 1024;
+
+/// The name of a directory's ignore rules.
+const IGNORE_FILE: &str = ".gitignore";
+
+/// Why entries were left out of a listing.
+#[derive(Default)]
+struct Omitted {
+    ignored: usize,
+    excluded: usize,
+    other: usize,
+}
+
+impl RepositoryReads {
+    /// Whether `requested` names an excluded directory, from metadata alone.
+    pub(super) fn list_excluded(&self, requested: &str, stop: &Stop) -> bool {
+        let Ok(names) = self.names(requested) else {
+            return false;
+        };
+        self.excluded(&names)
+            || matches!(
+                self.descend(&names, &[], stop, |_, _| Ok(()), |_| Ok(Located::Found(()))),
+                Ok(Located::Excluded)
+            )
+    }
+
+    pub(super) fn list(&self, args: &ListArgs, stop: &Stop) -> Result<String, ReadFailure> {
+        let names = self.names(args.path())?;
+        if self.excluded(&names) {
+            return Err(ReadFailure::Failed(EXCLUDED.to_owned()));
+        }
+        let mut observed = Vec::new();
+        // Each directory on the way adds its rules before the last is listed.
+        let rules = RefCell::new(Vec::new());
+        let kernel = &self.reach.kernel;
+        let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
+            observed.push((scope.join("/"), guidance::observe(directory, kernel, stop)?));
+            let found = ignore_rules(directory, &self.worktree, scope, kernel, stop)?;
+            rules.borrow_mut().push(found);
+            Ok(())
+        };
+        let located = self.descend(&names, &[], stop, visit, |directory| {
+            self.entries(directory, &names, &rules.borrow(), stop)
+                .map(Located::Found)
+        });
+        match located? {
+            Located::Found(shown) => Ok(self.turn()?.supply(observed)? + &shown),
+            Located::Missing => Ok(format!("The directory {} does not exist.", args.path())),
+            Located::Excluded => Err(ReadFailure::Failed(EXCLUDED.to_owned())),
+        }
+    }
+
+    /// The listing of `directory`, at `names` from the root, under `rules`
+    /// from the root down to it.
+    fn entries(
+        &self,
+        directory: &ContextDirectory<'_>,
+        names: &[&str],
+        rules: &[Gitignore],
+        stop: &Stop,
+    ) -> Result<String, ReadFailure> {
+        let (deadline, cancel) = (stop.deadline(), stop.cancel());
+        let read = directory
+            .entries(deadline, cancel)
+            .map_err(context_failure)?;
+        let mut omitted = Omitted::default();
+        let mut shown: Vec<String> = Vec::new();
+        let mut entries = read.entries;
+        entries.sort_by(|left, right| left.0.as_encoded_bytes().cmp(right.0.as_encoded_bytes()));
+        for (name, kind) in entries {
+            stop.check()?;
+            let Some(text) = name.to_str() else {
+                omitted.other += 1;
+                continue;
+            };
+            let is_dir = kind == EntryKind::Directory;
+            let mut path: Vec<&str> = names.to_vec();
+            path.push(text);
+            if text == ".git" || ignored(rules, &self.worktree, &path, is_dir) {
+                omitted.ignored += 1;
+                continue;
+            }
+            let hidden = match kind {
+                EntryKind::Other => {
+                    omitted.other += 1;
+                    continue;
+                }
+                EntryKind::File => {
+                    self.excluded(&path)
+                        || directory
+                            .excludes_missing_names([OsStr::new(text)], deadline, cancel)
+                            .map_err(context_failure)?
+                }
+                EntryKind::Directory => {
+                    self.excluded(&path)
+                        || matches!(
+                            directory
+                                .select_directory(OsStr::new(text), deadline, cancel)
+                                .map_err(context_failure)?,
+                            DirectoryContext::Excluded
+                        )
+                }
+            };
+            if hidden {
+                omitted.excluded += 1;
+            } else {
+                shown.push(if is_dir {
+                    format!("{text}/")
+                } else {
+                    text.to_owned()
+                });
+            }
+        }
+        Ok(render(&shown, &omitted, read.cut))
+    }
+}
+
+/// Whether the deepest rule set that decides `path` ignores it.
+fn ignored(rules: &[Gitignore], worktree: &str, path: &[&str], is_dir: bool) -> bool {
+    let absolute: PathBuf = Path::new(worktree).join(path.join("/"));
+    for set in rules.iter().rev() {
+        match set.matched(&absolute, is_dir) {
+            Match::Ignore(_) => return true,
+            Match::Whitelist(_) => return false,
+            Match::None => {}
+        }
+    }
+    false
+}
+
+/// The `.gitignore` rules of `directory`, at `scope` from the root; an
+/// absent or excluded file has none.
+fn ignore_rules(
+    directory: &ContextDirectory<'_>,
+    worktree: &str,
+    scope: &[&str],
+    kernel: &Procfs,
+    stop: &Stop,
+) -> Result<Gitignore, ReadFailure> {
+    let unreadable =
+        |why: String| ReadFailure::Failed(format!("The ignore rules {IGNORE_FILE} {why}."));
+    let base = Path::new(worktree).join(scope.join("/"));
+    let mut builder = GitignoreBuilder::new(&base);
+    match directory.select_regular(OsStr::new(IGNORE_FILE), stop.deadline(), stop.cancel()) {
+        Ok(None) => {}
+        Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(match selection_failure(error) {
+                ReadFailure::Failed(why) => unreadable(format!("cannot be read: {why}")),
+                other => other,
+            });
+        }
+        Ok(Some(selected)) => {
+            let content = selected
+                .acquire_complete(kernel, MAX_IGNORE_BYTES, stop.deadline(), stop.cancel())
+                .map_err(|error| match error {
+                    ContentError::TooLarge => {
+                        unreadable(format!("is larger than {} KiB", MAX_IGNORE_BYTES / 1024))
+                    }
+                    other => content_failure(other),
+                })?;
+            for line in String::from_utf8_lossy(content.bytes()).lines() {
+                // A malformed rule is skipped, as Git does.
+                builder.add_line(None, line).ok();
+            }
+        }
+    }
+    builder
+        .build()
+        .map_err(|error| unreadable(format!("cannot be used: {error}")))
+}
+
+/// The listing's lines, within its bounds, and what it left out.
+fn render(shown: &[String], omitted: &Omitted, cut: bool) -> String {
+    let mut text = String::new();
+    let mut count = 0;
+    for name in shown {
+        if count == MAX_SHOWN || text.len() + name.len() + 1 > MAX_SHOWN_BYTES {
+            break;
+        }
+        text.push_str(name);
+        text.push('\n');
+        count += 1;
+    }
+    if shown.is_empty() {
+        text.push_str("The directory has no entries to show.\n");
+    }
+    let mut notes = Vec::new();
+    if count < shown.len() {
+        notes.push(format!(
+            "{} more entries not shown; list a narrower directory",
+            shown.len() - count
+        ));
+    }
+    if cut {
+        notes.push(format!(
+            "the directory has more than {MAX_ENTRIES} entries; only the first were read"
+        ));
+    }
+    if omitted.ignored > 0 {
+        notes.push(format!("{} ignored", omitted.ignored));
+    }
+    if omitted.excluded > 0 {
+        notes.push(format!("{} excluded", omitted.excluded));
+    }
+    if omitted.other > 0 {
+        notes.push(format!("{} links or other kinds", omitted.other));
+    }
+    if !notes.is_empty() {
+        let note = format!("[Omitted: {}.]\n", notes.join("; "));
+        text.push_str(&note);
+    }
+    text
+}

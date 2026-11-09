@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use oclank_core::permissions::SecretExclusions;
 use oclank_core::tools::{
-    Prepared, PreparedRead, ReadArgs, ReadBackend, ReadCall, ReadFailure, ReadTool, Stop, Stopped,
+    ListArgs, Prepared, PreparedRead, ReadArgs, ReadBackend, ReadCall, ReadFailure, ReadTool, Stop,
+    Stopped,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -45,7 +46,7 @@ const LOCK_ATTEMPTS: u32 = 20;
 
 /// What a model is told when a read reaches an excluded path after its
 /// decision allowed it.
-const EXCLUDED: &str = "The requested path is excluded from file tools.";
+pub(super) const EXCLUDED: &str = "The requested path is excluded from file tools.";
 
 /// Why a session in a repository offers no file tool.
 #[derive(Debug, thiserror::Error)]
@@ -150,10 +151,9 @@ impl RepositoryReads {
 
 impl ReadBackend for RepositoryReads {
     fn implements(&self, tool: ReadTool) -> bool {
-        // Ignore rules are a prerequisite of offering `list` and `grep`.
         match tool {
-            ReadTool::Read => true,
-            ReadTool::Grep | ReadTool::List => false,
+            ReadTool::List | ReadTool::Read => true,
+            ReadTool::Grep => false,
         }
     }
 
@@ -184,15 +184,20 @@ impl ReadBackend for RepositoryReads {
                 // has changed since.
                 Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
             },
-            ReadCall::Grep(_) | ReadCall::List(_) => Prepared::Ready(Box::new(Refused(
-                ReadFailure::Failed("This tool is not available.".to_owned()),
-            ))),
+            ReadCall::List(args) if self.list_excluded(args.path(), stop) => Prepared::Excluded,
+            ReadCall::List(args) => Prepared::Ready(Box::new(PreparedList {
+                reads: self.clone(),
+                args: args.clone(),
+            })),
+            ReadCall::Grep(_) => Prepared::Ready(Box::new(Refused(ReadFailure::Failed(
+                "This tool is not available.".to_owned(),
+            )))),
         }
     }
 }
 
 /// What a request names once its components are selected.
-enum Located<T> {
+pub(super) enum Located<T> {
     Excluded,
     Missing,
     Found(T),
@@ -206,16 +211,11 @@ impl RepositoryReads {
         &self,
         requested: &str,
         stop: &Stop,
-        mut visit: impl FnMut(&ContextDirectory<'_>, &[&str]) -> Result<(), ReadFailure>,
+        visit: impl FnMut(&ContextDirectory<'_>, &[&str]) -> Result<(), ReadFailure>,
         found: impl FnOnce(&SelectedRegular<'_, '_>) -> Result<T, ReadFailure>,
     ) -> Result<Located<T>, ReadFailure> {
-        let names = request::components(requested, &self.worktree).map_err(outside)?;
-        if self
-            .exclusions
-            .as_slice()
-            .iter()
-            .any(|pattern| pattern.matches_components(names.iter().map(|name| name.as_bytes())))
-        {
+        let names = self.names(requested)?;
+        if self.excluded(&names) {
             return Ok(Located::Excluded);
         }
         let Some((file, parents)) = names.split_last() else {
@@ -223,6 +223,43 @@ impl RepositoryReads {
                 "The path is the repository root, a directory; read a file in it.".to_owned(),
             ));
         };
+        self.descend(parents, &[file], stop, visit, |directory| {
+            match directory.select_regular(OsStr::new(file), stop.deadline(), stop.cancel()) {
+                Ok(None) => Ok(Located::Excluded),
+                Ok(Some(selected)) => found(&selected).map(Located::Found),
+                Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    missing(directory, &[file], stop)
+                }
+                Err(error) => Err(selection_failure(error)),
+            }
+        })
+    }
+
+    /// The normal components of `requested` beneath the worktree.
+    fn names<'a>(&self, requested: &'a str) -> Result<Vec<&'a str>, ReadFailure> {
+        request::components(requested, &self.worktree).map_err(outside)
+    }
+
+    /// Whether a configured exclusion covers the path `names`.
+    fn excluded(&self, names: &[&str]) -> bool {
+        self.exclusions
+            .as_slice()
+            .iter()
+            .any(|pattern| pattern.matches_components(names.iter().map(|name| name.as_bytes())))
+    }
+
+    /// Selects the directories `names` from the root without following
+    /// links, showing `visit` each with its path from the root, the root
+    /// included, and applies `at` to the last. When a directory is missing,
+    /// the rest of `names` and then `beyond` is what is checked absent.
+    fn descend<T>(
+        &self,
+        names: &[&str],
+        beyond: &[&str],
+        stop: &Stop,
+        mut visit: impl FnMut(&ContextDirectory<'_>, &[&str]) -> Result<(), ReadFailure>,
+        at: impl FnOnce(&ContextDirectory<'_>) -> Result<Located<T>, ReadFailure>,
+    ) -> Result<Located<T>, ReadFailure> {
         let (deadline, cancel) = (stop.deadline(), stop.cancel());
         let mut directory = self
             .reach
@@ -230,7 +267,7 @@ impl RepositoryReads {
             .directory(deadline, cancel)
             .map_err(context_failure)?;
         visit(&directory, &[])?;
-        for (index, name) in parents.iter().enumerate() {
+        for (index, name) in names.iter().enumerate() {
             match directory.select_directory(OsStr::new(name), deadline, cancel) {
                 Ok(DirectoryContext::Excluded) => return Ok(Located::Excluded),
                 Ok(DirectoryContext::NotExcluded(next)) => {
@@ -238,19 +275,13 @@ impl RepositoryReads {
                     visit(&directory, &names[..=index])?;
                 }
                 Err(error) if is_not_found_context(&error) => {
-                    return missing(&directory, &names[index..], stop);
+                    let absent: Vec<&str> = names[index..].iter().chain(beyond).copied().collect();
+                    return missing(&directory, &absent, stop);
                 }
                 Err(error) => return Err(context_failure(error)),
             }
         }
-        match directory.select_regular(OsStr::new(file), deadline, cancel) {
-            Ok(None) => Ok(Located::Excluded),
-            Ok(Some(selected)) => found(&selected).map(Located::Found),
-            Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                missing(&directory, &names[parents.len()..], stop)
-            }
-            Err(error) => Err(selection_failure(error)),
-        }
+        at(&directory)
     }
 
     fn read(&self, args: &ReadArgs, stop: &Stop) -> Result<String, ReadFailure> {
@@ -306,6 +337,17 @@ fn missing<T>(
     }
 }
 
+struct PreparedList {
+    reads: RepositoryReads,
+    args: ListArgs,
+}
+
+impl PreparedRead for PreparedList {
+    fn run(self: Box<Self>, stop: &Stop) -> Result<String, ReadFailure> {
+        self.reads.list(&self.args, stop)
+    }
+}
+
 struct PreparedFileRead {
     reads: RepositoryReads,
     args: ReadArgs,
@@ -334,7 +376,7 @@ fn is_not_found_context(error: &ContextError) -> bool {
     matches!(error, ContextError::Identity(IdentityError::Io(io)) if io.kind() == io::ErrorKind::NotFound)
 }
 
-fn context_failure(error: ContextError) -> ReadFailure {
+pub(super) fn context_failure(error: ContextError) -> ReadFailure {
     match error {
         ContextError::Cancelled | ContextError::Kernel(ProcfsError::Cancelled) => {
             Stopped::Cancelled.into()
@@ -407,5 +449,6 @@ fn unsupported() -> ReadFailure {
 }
 
 mod guidance;
+mod list;
 #[cfg(test)]
 mod tests;
