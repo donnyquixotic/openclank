@@ -711,3 +711,36 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
     assert!(written.contains("allow_local = true"), "{written}");
     assert!(written.contains("unmetered = true"), "{written}");
 }
+
+#[test]
+fn exec_refuses_to_start_beside_user_rules_it_does_not_activate() {
+    let data = data_dir("exec-unactivated-rules");
+    std::fs::create_dir_all(data.join("rules")).unwrap();
+    std::fs::write(data.join("rules").join("mine.toml"), "").unwrap();
+    let output = exec(&data, &["Hello."], "");
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("does not activate yet"), "{stderr}");
+    assert!(!data.join("sessions").exists(), "no session starts");
+}
+
+#[test]
+fn exec_records_the_built_in_deny_floor() {
+    let data = data_dir("exec-deny-floor");
+    let output = exec(&data, &["Hello."], "");
+    assert!(output.status.success(), "{output:?}");
+    let policy: Value = session_lines(&data)
+        .iter()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["type"] == "policy")
+        .unwrap();
+    let ids: Vec<&str> = policy["deny_rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["builtin"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 12);
+    assert_eq!(ids[0], "deny.git.push-force");
+    assert_eq!(policy["rules"], serde_json::json!([]));
+}
