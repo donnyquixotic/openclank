@@ -72,7 +72,7 @@ impl Transcript {
         match &event.kind {
             EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
             EventKind::Record(appended) => self.record(&appended.record.body),
-            EventKind::ReasoningDelta { .. } | EventKind::Meter(_) => {}
+            EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Change { .. } => {}
         }
     }
 

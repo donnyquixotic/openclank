@@ -58,7 +58,9 @@ impl Status {
                 | RecordBody::Compaction(_)
                 | RecordBody::CompactionFailed(_) => {}
             },
-            EventKind::TextDelta { .. } | EventKind::ReasoningDelta { .. } => {}
+            EventKind::TextDelta { .. }
+            | EventKind::ReasoningDelta { .. }
+            | EventKind::Change { .. } => {}
         }
     }
 

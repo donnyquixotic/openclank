@@ -2,7 +2,8 @@
 //! sends and the events the engine emits. A record event carries the line
 //! the writer wrote, so the session file, the screen and headless output are
 //! three views of one stream; the transient events (text and reasoning as
-//! they stream, and the spending meter) are never persisted.
+//! they stream, the spending meter and the change an allowed edit makes)
+//! are never persisted.
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -48,8 +49,11 @@ pub struct Submission {
 pub enum PromptAnswer {
     Yes,
     No,
-    /// Yes, and a rule that allows calls like this one from now on.
+    /// Yes, and a rule that allows calls like this one from now on; never
+    /// offered for an edit.
     Always,
+    /// Yes, and edits are allowed without asking for the rest of the session.
+    AllowEdits,
 }
 
 /// Something the engine emits, in the session it belongs to.
@@ -73,6 +77,10 @@ pub enum EventKind {
     ReasoningDelta { op: Op, attempt: u32, text: String },
     /// The session's spending so far, charged and uncertain.
     Meter(Cost),
+    /// What an edit allowed without a prompt is about to change: screened
+    /// and bounded as a prompt's display is, shown once the decision is
+    /// recorded and before the change is installed.
+    Change { op: Op, display: String },
 }
 
 /// The JSON shape of a transient event; its `type` names no record type.
@@ -97,6 +105,12 @@ enum Transient<'a> {
         session: SessionId,
         depth: u8,
         cost_usd: Cost,
+    },
+    Change {
+        session: SessionId,
+        depth: u8,
+        op: Op,
+        display: &'a str,
     },
 }
 
@@ -136,6 +150,12 @@ impl Event {
                 session,
                 depth,
                 cost_usd: *cost_usd,
+            },
+            EventKind::Change { op, display } => Transient::Change {
+                session,
+                depth,
+                op: *op,
+                display,
             },
         };
         serde_json::to_string(&transient).map(Cow::Owned)

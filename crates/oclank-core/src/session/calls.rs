@@ -12,13 +12,14 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use super::admit::{Admitted, Ran, STOPPING};
+use super::edit::AdmittedWrite;
 use super::{Session, SessionError};
 use crate::provider::{ContentBlock, Disposition, RejectReason, ToolSpec};
 use crate::record::{
-    DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, Origin, RecordBody, Seq, ToolCall,
-    ToolStatus,
+    DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, Origin, PermissionMode, RecordBody, Seq,
+    ToolCall, ToolStatus,
 };
-use crate::tools::{ReadBackend, ReadTool};
+use crate::tools::{ReadBackend, ReadTool, WriteBackend, WriteTool};
 
 /// The engine's name for the user's own `!command`, which a model can never
 /// call.
@@ -53,6 +54,17 @@ impl Registry {
         self
     }
 
+    /// This registry with the edit tools `backend` performs.
+    pub(super) fn with_writes(mut self, backend: &dyn WriteBackend) -> Self {
+        self.names.extend(
+            WriteTool::ALL
+                .into_iter()
+                .filter(|tool| backend.implements(*tool))
+                .map(|tool| tool.name().to_owned()),
+        );
+        self
+    }
+
     /// What the model is told about a call naming `name`, which the turn
     /// did not offer.
     pub(super) fn not_offered(&self, name: &str) -> String {
@@ -76,24 +88,68 @@ const fn rejected(reason: RejectReason) -> &'static str {
     }
 }
 
-/// The read tools a turn offers, frozen with their definitions when it
-/// starts; a turn that offers none has no offering.
+/// A tool a turn offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tool {
+    Read(ReadTool),
+    Write(WriteTool),
+}
+
+impl Tool {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Read(tool) => tool.name(),
+            Self::Write(tool) => tool.name(),
+        }
+    }
+
+    fn spec(self) -> ToolSpec {
+        match self {
+            Self::Read(tool) => tool.spec(),
+            Self::Write(tool) => tool.spec(),
+        }
+    }
+}
+
+/// The tools a turn offers, frozen with their definitions when it starts;
+/// a turn that offers none has no offering.
 pub(super) struct Offering {
-    backend: Arc<dyn ReadBackend>,
-    /// Never empty, in offering order.
-    tools: Vec<ReadTool>,
+    reads: Option<Arc<dyn ReadBackend>>,
+    writes: Option<Arc<dyn WriteBackend>>,
+    /// Never empty, by the UTF-8 bytes of their names.
+    tools: Vec<Tool>,
     specs: Vec<ToolSpec>,
 }
 
 impl Offering {
-    /// The tools `backend` performs, or `None` when it performs none.
-    pub(super) fn of(backend: &Arc<dyn ReadBackend>) -> Option<Self> {
-        let tools: Vec<ReadTool> = ReadTool::ALL
+    /// The tools the backends perform that `mode` offers, or `None` when
+    /// there are none. The edit tools are offered only where the mode
+    /// allows edits without a prompt, since this build shows none.
+    pub(super) fn of(
+        reads: Option<&Arc<dyn ReadBackend>>,
+        writes: Option<&Arc<dyn WriteBackend>>,
+        mode: PermissionMode,
+    ) -> Option<Self> {
+        let writes = writes.filter(|_| allows_edits(mode));
+        let mut tools: Vec<Tool> = reads
             .into_iter()
-            .filter(|tool| backend.implements(*tool))
+            .flat_map(|backend| {
+                ReadTool::ALL
+                    .into_iter()
+                    .filter(|tool| backend.implements(*tool))
+                    .map(Tool::Read)
+            })
+            .chain(writes.into_iter().flat_map(|backend| {
+                WriteTool::ALL
+                    .into_iter()
+                    .filter(|tool| backend.implements(*tool))
+                    .map(Tool::Write)
+            }))
             .collect();
+        tools.sort_by_key(|tool| tool.name().as_bytes());
         (!tools.is_empty()).then(|| Self {
-            backend: Arc::clone(backend),
+            reads: reads.cloned(),
+            writes: writes.cloned(),
             specs: tools.iter().map(|tool| tool.spec()).collect(),
             tools,
         })
@@ -112,9 +168,37 @@ impl Offering {
         &self.specs
     }
 
-    /// The offered tool named exactly `name`.
-    fn offered(&self, name: &str) -> Option<ReadTool> {
-        self.tools.iter().copied().find(|tool| tool.name() == name)
+    /// The offered tool named exactly `name`, with the backend it runs on.
+    fn offered(&self, name: &str) -> Option<Offered> {
+        let tool = self
+            .tools
+            .iter()
+            .copied()
+            .find(|tool| tool.name() == name)?;
+        match tool {
+            Tool::Read(tool) => self
+                .reads
+                .clone()
+                .map(|backend| Offered::Read(tool, backend)),
+            Tool::Write(tool) => self
+                .writes
+                .clone()
+                .map(|backend| Offered::Write(tool, backend)),
+        }
+    }
+}
+
+/// An offered tool and the backend that performs it.
+enum Offered {
+    Read(ReadTool, Arc<dyn ReadBackend>),
+    Write(WriteTool, Arc<dyn WriteBackend>),
+}
+
+/// Whether `mode` allows an edit without asking.
+const fn allows_edits(mode: PermissionMode) -> bool {
+    match mode {
+        PermissionMode::AutoEdit | PermissionMode::FullAuto => true,
+        PermissionMode::ReadOnly | PermissionMode::Ask => false,
     }
 }
 
@@ -145,7 +229,7 @@ enum Call {
     /// An executable call of an offered tool in a turn already stopping.
     Stopping,
     /// An offered tool and the arguments the assembler validated.
-    Offered(ReadTool, JsonObject),
+    Offered(Offered, JsonObject),
 }
 
 /// The tool uses of `content`, in block order, as `offering` answers them;
@@ -178,7 +262,9 @@ pub(super) fn tool_uses(
                     }
                     (Disposition::Executable, None) => Call::NotOffered,
                     (Disposition::Executable, Some(_)) if stopping => Call::Stopping,
-                    (Disposition::Executable, Some(tool)) => Call::Offered(tool, args.clone()),
+                    (Disposition::Executable, Some(offered)) => {
+                        Call::Offered(offered, args.clone())
+                    }
                 },
             }),
             _ => None,
@@ -193,7 +279,8 @@ enum Route {
     NotOffered(String),
     /// The turn is stopping, so the offered call does not run.
     Stopping,
-    Offered(ReadTool, Arc<dyn ReadBackend>, JsonObject),
+    Read(ReadTool, Arc<dyn ReadBackend>, JsonObject),
+    Write(WriteTool, Arc<dyn WriteBackend>, JsonObject),
 }
 
 impl Session {
@@ -221,7 +308,7 @@ impl Session {
                     self.not_executed(op, Some(DenyReason::NotOffered), &text)?;
                 }
                 Route::Stopping => self.not_executed(op, None, STOPPING)?,
-                Route::Offered(tool, backend, args) => match tool.validate(&args) {
+                Route::Read(tool, backend, args) => match tool.validate(&args) {
                     Ok(call) => {
                         let admitted = Admitted {
                             op,
@@ -231,7 +318,14 @@ impl Session {
                         };
                         ran = self.run_read(backend, admitted, cancel).await?;
                     }
-                    Err(_) => self.invalid_arguments(op, tool)?,
+                    Err(_) => self.invalid_arguments(op, tool.name())?,
+                },
+                Route::Write(tool, backend, args) => match tool.validate(&args) {
+                    Ok(call) => {
+                        let admitted = AdmittedWrite { op, args, call };
+                        ran = self.run_write(backend, admitted, cancel).await?;
+                    }
+                    Err(_) => self.invalid_arguments(op, tool.name())?,
                 },
             }
         }
@@ -246,20 +340,19 @@ impl Session {
             name,
             call,
         } = tool_use;
-        let backend = self
-            .offering
-            .as_ref()
-            .map(|offering| Arc::clone(&offering.backend));
-        let (args_display, route) = match (call, backend) {
-            (Call::Rejected(reason, display), _) => (display, Route::Rejected(reason)),
-            (Call::NotOffered, _) | (Call::Offered(..), None) => (
+        let (args_display, route) = match call {
+            Call::Rejected(reason, display) => (display, Route::Rejected(reason)),
+            Call::NotOffered => (
                 String::new(),
                 Route::NotOffered(self.tools.not_offered(&name)),
             ),
-            (Call::Stopping, _) => (String::new(), Route::Stopping),
-            (Call::Offered(..), Some(_)) if stopping => (String::new(), Route::Stopping),
-            (Call::Offered(tool, args), Some(backend)) => {
-                (String::new(), Route::Offered(tool, backend, args))
+            Call::Stopping => (String::new(), Route::Stopping),
+            Call::Offered(..) if stopping => (String::new(), Route::Stopping),
+            Call::Offered(Offered::Read(tool, backend), args) => {
+                (String::new(), Route::Read(tool, backend, args))
+            }
+            Call::Offered(Offered::Write(tool, backend), args) => {
+                (String::new(), Route::Write(tool, backend, args))
             }
         };
         let call = ToolCall {
@@ -274,11 +367,8 @@ impl Session {
 
     /// Answers a call whose arguments fail its tool's schema, before any
     /// permission is decided.
-    fn invalid_arguments(&mut self, op: Op, tool: ReadTool) -> Result<(), SessionError> {
-        let text = format!(
-            "Invalid arguments for \"{}\"; follow the tool's parameter schema.",
-            tool.name()
-        );
+    fn invalid_arguments(&mut self, op: Op, name: &str) -> Result<(), SessionError> {
+        let text = format!("Invalid arguments for \"{name}\"; follow the tool's parameter schema.");
         let error = ErrorInfo {
             class: ErrorClass::PreExecution,
             message: text.clone(),

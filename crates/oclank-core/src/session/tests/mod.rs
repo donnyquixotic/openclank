@@ -18,6 +18,7 @@ use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, reply};
 mod behavior;
 mod bound;
 mod commands;
+mod edits;
 mod fake;
 mod reads;
 mod retry;
@@ -144,6 +145,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         max_steps: options.max_steps,
         tools: Registry::new(options.registered.iter().map(|&name| name.to_owned())),
         reads: None,
+        writes: None,
         pause: waits,
     }
 }
