@@ -23,10 +23,10 @@ fn fixture() -> Option<Fixture> {
 }
 
 #[test]
-fn source_installation_direct_checks_preserve_every_source_and_lock_at_each_added_cut() {
+fn source_installation_complete_checks_every_source_and_lock() {
     for present in [false, true] {
         for target in [ReplacementTarget::Repository, ReplacementTarget::Baseline] {
-            for stopped in 1..=if present { 12 } else { 8 } {
+            for stopped in 1..=if present { 43 } else { 20 } {
                 for changed in 0..6 {
                     let Some(fixture) = fixture() else { return };
                     let binding = fixture.ordinary().unwrap();
@@ -81,43 +81,39 @@ fn source_installation_direct_checks_preserve_every_source_and_lock_at_each_adde
                     let pending_path = fixture.scratch.join("data/rules").join(file.name());
                     let calls = Cell::new(0);
                     let error = snapshot
-                        .install_guarded(original, |observation: InstallationObservation<'_>| {
-                            calls.set(calls.get() + 1);
-                            if calls.get() == stopped {
-                                if changed < 4 {
-                                    fs::write(&changed_path, b"changed").unwrap();
-                                } else {
-                                    fs::set_permissions(
-                                        &changed_path,
-                                        fs::Permissions::from_mode(0o644),
-                                    )
-                                    .unwrap();
+                        .install_for_sources(
+                            original,
+                            |observation: InstallationObservation<'_>| {
+                                calls.set(calls.get() + 1);
+                                if calls.get() == stopped {
+                                    if changed < 4 {
+                                        fs::write(&changed_path, b"changed").unwrap();
+                                    } else {
+                                        fs::set_permissions(
+                                            &changed_path,
+                                            fs::Permissions::from_mode(0o644),
+                                        )
+                                        .unwrap();
+                                    }
                                 }
-                            }
-                            check_observation(
-                                target,
-                                sources.lock,
-                                [&global, &other],
-                                &mut project,
-                                observation,
-                            )
-                            .map_err(ReplacementError::from)
-                        })
+                                check_observation(
+                                    target,
+                                    sources.lock,
+                                    [&global, &other],
+                                    &mut project,
+                                    observation,
+                                )
+                                .map_err(ReplacementError::from)
+                            },
+                        )
                         .err()
                         .unwrap();
-                    match error {
-                        ReplacementError::Sources(SourcesError::Trusted { kind, .. }) => {
-                            assert!(changed < 4);
-                            assert_eq!(kind, kinds[changed]);
-                        }
-                        ReplacementError::Sources(SourcesError::Project(_)) => {
-                            assert_eq!(changed, 3);
-                        }
-                        ReplacementError::Sources(SourcesError::Lock(_)) => assert!(changed >= 4),
-                        error => panic!("source or lock attribution lost: {error:?}"),
-                    }
+                    assert_changed_owner(error, changed, kinds);
                     assert_eq!(calls.get(), stopped);
-                    assert_eq!(pending_path.exists(), stopped < if present { 6 } else { 4 });
+                    assert_eq!(
+                        pending_path.exists(),
+                        stopped < if present { 14 } else { 8 }
+                    );
                     assert!(matches!(sources.contents(), Err(SourcesError::Invalidated)));
                 }
             }
@@ -126,7 +122,7 @@ fn source_installation_direct_checks_preserve_every_source_and_lock_at_each_adde
 }
 
 #[test]
-fn source_installation_direct_native_failure_keeps_target_cause_over_changed_other_sources() {
+fn source_installation_complete_native_failure_keeps_target_cause_over_changed_other_sources() {
     for present in [false, true] {
         for target in [ReplacementTarget::Repository, ReplacementTarget::Baseline] {
             for raced_target in [false, true] {
@@ -167,9 +163,9 @@ fn source_installation_direct_native_failure_keeps_target_cause_over_changed_oth
                     ReplacementTarget::Baseline => (baseline, repository),
                 };
                 let calls = Cell::new(0);
-                let native_pre = if present { 5 } else { 3 };
+                let native_pre = if present { 13 } else { 7 };
                 let error = snapshot
-                    .install_guarded(original, |observation: InstallationObservation<'_>| {
+                    .install_for_sources(original, |observation: InstallationObservation<'_>| {
                         calls.set(calls.get() + 1);
                         check_observation(
                             target,
@@ -212,7 +208,7 @@ fn source_installation_direct_native_failure_keeps_target_cause_over_changed_oth
 }
 
 #[test]
-fn source_installation_direct_retains_old_bytes_profile_and_absence_through_the_final_cut() {
+fn source_installation_complete_retains_old_bytes_profile_and_absence_through_the_final_cut() {
     for changed in 0..4 {
         let Some(fixture) = fixture() else { return };
         let binding = fixture.ordinary().unwrap();
@@ -246,7 +242,7 @@ fn source_installation_direct_retains_old_bytes_profile_and_absence_through_the_
         } = sources.observations.take().unwrap();
         let calls = Cell::new(0);
         let error = snapshot
-            .install_guarded(repository, |observation: InstallationObservation<'_>| {
+            .install_for_sources(repository, |observation: InstallationObservation<'_>| {
                 calls.set(calls.get() + 1);
                 if let InstallationObservation::After {
                     retired,
@@ -256,7 +252,7 @@ fn source_installation_direct_retains_old_bytes_profile_and_absence_through_the_
                 } = observation
                 {
                     assert!(retired.is_some());
-                    if calls.get() == 12 {
+                    if calls.get() == 43 {
                         let pending_path = parent.outside().canonical_path().join(pending_name);
                         match changed {
                             0 => old_writer.write_all(b"bad").unwrap(),
@@ -287,6 +283,20 @@ fn source_installation_direct_retains_old_bytes_profile_and_absence_through_the_
                 ..
             })
         ));
-        assert_eq!(calls.get(), 12);
+        assert_eq!(calls.get(), 43);
+    }
+}
+
+fn assert_changed_owner(error: ReplacementError, changed: usize, kinds: [SourceKind; 4]) {
+    match error {
+        ReplacementError::Sources(SourcesError::Trusted { kind, .. }) => {
+            assert!(changed < 4);
+            assert_eq!(kind, kinds[changed]);
+        }
+        ReplacementError::Sources(SourcesError::Project(_)) => {
+            assert_eq!(changed, 3);
+        }
+        ReplacementError::Sources(SourcesError::Lock(_)) => assert!(changed >= 4),
+        error => panic!("source or lock attribution lost: {error:?}"),
     }
 }

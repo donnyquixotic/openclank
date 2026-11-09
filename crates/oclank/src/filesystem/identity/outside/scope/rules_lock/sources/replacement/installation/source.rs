@@ -83,7 +83,7 @@ fn install_selected(
     project: &mut ProjectSource,
 ) -> Result<SourceSnapshot, ReplacementError> {
     pending
-        .install_guarded(original, |observation: InstallationObservation<'_>| {
+        .install_for_sources(original, |observation: InstallationObservation<'_>| {
             check_observation(target, lock, others, project, observation)
                 .map_err(ReplacementError::from)
         })

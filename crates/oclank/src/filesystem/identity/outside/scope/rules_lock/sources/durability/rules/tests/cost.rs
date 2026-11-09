@@ -276,7 +276,7 @@ fn source_rules_durability_public_preparation_dispatches_complete_source_guards(
 }
 
 #[test]
-fn source_rules_durability_public_installation_dispatches_complete_direct_guards() {
+fn source_rules_durability_public_installation_dispatches_complete_original_guards() {
     use crate::filesystem::identity::outside::scope::rules_lock::sources::replacement::ReplacementTarget;
     let Some(fixture) = fixture().unwrap() else {
         return;
@@ -304,16 +304,14 @@ fn source_rules_durability_public_installation_dispatches_complete_direct_guards
         .count();
     let trusted_sync_cuts = 5 + 3 * (8 + 2 * ancestors);
     let outer_guards = 17 + 2 * 15;
-    let inherited_recipe = 2 + 2 + 4 + 4 + 2 + 2 + 2;
     // Pending-name statat probes are checked separately from named-entry opens.
-    let direct_guards = 5 * 17 + 7 * 15;
+    let recipe_guards = 13 * 17 + 30 * 15;
     assert_eq!(
         count.entries,
         required_rule_named_checks(&fixture).unwrap()
             + 15 * u64::try_from(trusted_sync_cuts).unwrap()
             + outer_guards
-            + inherited_recipe
-            + direct_guards
+            + recipe_guards
     );
     assert_eq!(
         installed
