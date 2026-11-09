@@ -24,7 +24,7 @@ mod offering;
 mod runtime;
 
 type Run = dyn Fn(&ReadCall, &Stop) -> Result<String, ReadFailure> + Send + Sync;
-type Prepare = dyn Fn(&ReadCall) -> bool + Send + Sync;
+type Prepare = dyn Fn(&ReadCall, &Stop) -> bool + Send + Sync;
 
 /// A backend whose preparation and reads a test scripts, logging each step.
 struct Backend {
@@ -38,7 +38,7 @@ struct Backend {
 impl Backend {
     fn new(
         implements: &[ReadTool],
-        prepare: impl Fn(&ReadCall) -> bool + Send + Sync + 'static,
+        prepare: impl Fn(&ReadCall, &Stop) -> bool + Send + Sync + 'static,
         run: impl Fn(&ReadCall, &Stop) -> Result<String, ReadFailure> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Self::sharing(Arc::new(Mutex::new(implements.to_vec())), prepare, run)
@@ -47,7 +47,7 @@ impl Backend {
     /// As [`Backend::new`], performing what `implements` holds when asked.
     fn sharing(
         implements: Arc<Mutex<Vec<ReadTool>>>,
-        prepare: impl Fn(&ReadCall) -> bool + Send + Sync + 'static,
+        prepare: impl Fn(&ReadCall, &Stop) -> bool + Send + Sync + 'static,
         run: impl Fn(&ReadCall, &Stop) -> Result<String, ReadFailure> + Send + Sync + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -62,7 +62,7 @@ impl Backend {
     fn plain() -> Arc<Self> {
         Self::new(
             &ReadTool::ALL,
-            |_| false,
+            |_, _| false,
             |call, _| Ok(format!("contents of {}", path(call))),
         )
     }
@@ -85,12 +85,12 @@ impl ReadBackend for Backend {
         self.implements.lock().unwrap().contains(&tool)
     }
 
-    fn prepare(&self, call: &ReadCall, _: &Stop) -> Prepared {
+    fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
         self.log
             .lock()
             .unwrap()
             .push(format!("prepare {}", path(call)));
-        if (self.prepare)(call) {
+        if (self.prepare)(call, stop) {
             return Prepared::Excluded;
         }
         Prepared::Ready(Box::new(Ready {

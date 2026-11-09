@@ -29,7 +29,7 @@ fn offering_is_frozen_and_recorded() {
     let narrowing = Arc::clone(&implements);
     let backend = Backend::sharing(
         implements,
-        |_| false,
+        |_, _| false,
         move |_, _| {
             *narrowing.lock().unwrap() = vec![ReadTool::Read];
             Ok("read".to_owned())
@@ -112,7 +112,7 @@ fn tool_capability_is_applied_before_freeze() {
     let switch = Arc::clone(&provider);
     let backend = Backend::new(
         &ReadTool::ALL,
-        |_| false,
+        |_, _| false,
         move |_, _| {
             switch
                 .tools
@@ -143,7 +143,7 @@ fn tool_capability_is_applied_before_freeze() {
 
 #[test]
 fn admission_order_has_no_argument_access() {
-    let backend = Backend::new(&[ReadTool::Read], |_| false, |_, _| Ok(String::new()));
+    let backend = Backend::new(&[ReadTool::Read], |_, _| false, |_, _| Ok(String::new()));
     let (_, _, bodies, _) = turn(
         vec![
             calls(&[

@@ -392,7 +392,8 @@ impl Session {
         let cost = self.cost(settled.accounting, &settled.usage, reservation)?;
         let (uses, output) = match settled.completion {
             Some(completion) if !completion.content.is_empty() => {
-                let uses = tool_uses(&completion.content);
+                let stopping = settled.end.is_some();
+                let uses = tool_uses(&completion.content, self.offering.as_ref(), stopping);
                 (uses, Some(self.write_output(op, attempt, completion)?))
             }
             _ => (Vec::new(), None),

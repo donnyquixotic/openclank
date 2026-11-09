@@ -8,7 +8,7 @@ fn a_cancel_while_preparing_stops_before_any_decision() {
     let cancelling = cancel.clone();
     let backend = Backend::new(
         &ReadTool::ALL,
-        move |_| {
+        move |_, _| {
             cancelling.cancel();
             false
         },
@@ -43,12 +43,66 @@ fn a_cancel_while_preparing_stops_before_any_decision() {
 }
 
 #[test]
+fn a_front_end_cancel_reaches_a_waiting_preparation() {
+    let fs = SimFs::new();
+    let (sender, commands) = mpsc::channel(64);
+    let sender = Mutex::new(Some(sender));
+    let backend = Backend::new(
+        &ReadTool::ALL,
+        move |_, stop| {
+            sender
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .try_send(Command::Cancel)
+                .unwrap();
+            // Preparation waits until the engine has delivered the cancel
+            // to its stop, as a slow metadata walk would.
+            let started = Instant::now();
+            while stop.check().is_ok() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(10),
+                    "no cancel arrived"
+                );
+                std::thread::yield_now();
+            }
+            false
+        },
+        |_, _| panic!("a cancelled read must not run"),
+    );
+    let provider = Arc::new(FakeProvider::new(vec![calls(&[
+        ("a", "read", r#"{"path":"a"}"#),
+        ("b", "read", r#"{"path":"b"}"#),
+    ])]));
+    let mut session = session_on(&fs, &provider, Some(Arc::clone(&backend)));
+    session
+        .submit("go".to_owned(), InputSource::ExecArg)
+        .unwrap();
+    block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    let bodies = bodies_of(&fs);
+    for op in ops(&bodies) {
+        assert!(!has_admission(&op_records(&bodies, op)));
+        let outcome = outcome(&bodies, op);
+        assert_eq!(
+            (outcome.status, outcome.reason),
+            (ToolStatus::NotExecuted, None)
+        );
+    }
+    assert!(bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::TurnFinished(finished) if finished.reason == TurnEnd::Cancelled
+    )));
+    assert_eq!(backend.log(), ["prepare a"]);
+}
+
+#[test]
 fn a_cancel_while_reading_settles_the_read_and_stops_the_turn() {
     let cancel = CancellationToken::new();
     let cancelling = cancel.clone();
     let backend = Backend::new(
         &ReadTool::ALL,
-        |_| false,
+        |_, _| false,
         move |_, stop| {
             cancelling.cancel();
             stop.check()?;
@@ -111,7 +165,7 @@ fn input_is_recorded_while_a_read_prepares_and_runs() {
     let running = (Mutex::new(Some(sender)), fs.clone());
     let backend = Backend::new(
         &ReadTool::ALL,
-        move |_| {
+        move |_, _| {
             let sender = preparing.0.lock().unwrap().take().unwrap();
             sender
                 .try_send(Command::Submit(submission("while preparing")))
@@ -160,7 +214,7 @@ fn a_crash_during_a_read_settles_it_as_interrupted_on_resume() {
     let kept = Arc::clone(&crashed);
     let backend = Backend::new(
         &ReadTool::ALL,
-        |_| false,
+        |_, _| false,
         move |_, _| {
             *kept.lock().unwrap() = Some(live.crash(0));
             Ok("read".to_owned())
@@ -200,7 +254,7 @@ fn a_crash_during_a_read_settles_it_as_interrupted_on_resume() {
 fn a_lost_worker_ends_the_session_with_the_call_open() {
     let backend = Backend::new(
         &ReadTool::ALL,
-        |_| panic!("prepare failed"),
+        |_, _| panic!("prepare failed"),
         |_, _| Ok(String::new()),
     );
     let fs = SimFs::new();

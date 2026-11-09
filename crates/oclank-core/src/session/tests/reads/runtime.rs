@@ -8,7 +8,7 @@ fn read_intent_precedes_runtime() {
     let durable = fs.clone();
     let backend = Backend::new(
         &ReadTool::ALL,
-        |_| false,
+        |_, _| false,
         move |_, _| {
             // What a crash right now would leave holds the intent.
             let crashed = durable.crash(0);
@@ -108,7 +108,7 @@ fn read_intent_precedes_runtime() {
 fn excluded_read_is_denied_before_intent() {
     let backend = Backend::new(
         &ReadTool::ALL,
-        |call| path(call) == ".env",
+        |call, _| path(call) == ".env",
         |_, _| panic!("an excluded read must not run"),
     );
     let (_, _, bodies, finished) = turn(
@@ -144,7 +144,7 @@ fn excluded_read_is_denied_before_intent() {
 fn failing_backend() -> Arc<Backend> {
     Backend::new(
         &ReadTool::ALL,
-        |_| false,
+        |_, _| false,
         |call, _| match path(call) {
             "io" => Err(io::Error::from(io::ErrorKind::NotFound).into()),
             "failed" => Err(ReadFailure::Failed("not a regular file".to_owned())),

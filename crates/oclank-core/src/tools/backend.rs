@@ -18,7 +18,10 @@ pub trait ReadBackend: Send + Sync {
     /// Prepares `call` without releasing any content: it may inspect
     /// metadata to find that the call reaches an excluded path. A failure
     /// to prepare is kept in the prepared read and reported when it runs,
-    /// so only an exclusion changes the permission decision.
+    /// so only an exclusion changes the permission decision. Preparation
+    /// checks `stop` at bounded steps and, once it says to stop, returns
+    /// promptly with the stop kept for the run to report: the engine waits
+    /// for preparation before it settles a cancelled call.
     fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared;
 }
 

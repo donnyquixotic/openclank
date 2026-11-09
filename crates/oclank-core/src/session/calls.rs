@@ -134,17 +134,27 @@ pub(super) struct ToolUse {
     call: Call,
 }
 
-/// What a tool use carries besides its name.
+/// What a tool use carries besides its name: only a call that may still
+/// run keeps a copy of its arguments.
 enum Call {
     /// The assembler rejected it; the display is the redacted copy of its
     /// arguments.
     Rejected(RejectReason, String),
-    /// Its arguments, as the assembler validated them.
-    Executable(JsonObject),
+    /// An executable call naming no tool the turn offers.
+    NotOffered,
+    /// An executable call of an offered tool in a turn already stopping.
+    Stopping,
+    /// An offered tool and the arguments the assembler validated.
+    Offered(ReadTool, JsonObject),
 }
 
-/// The tool uses of `content`, in block order.
-pub(super) fn tool_uses(content: &[ContentBlock]) -> Vec<ToolUse> {
+/// The tool uses of `content`, in block order, as `offering` answers them;
+/// in a `stopping` turn no call keeps its arguments.
+pub(super) fn tool_uses(
+    content: &[ContentBlock],
+    offering: Option<&Offering>,
+    stopping: bool,
+) -> Vec<ToolUse> {
     content
         .iter()
         .enumerate()
@@ -159,11 +169,16 @@ pub(super) fn tool_uses(content: &[ContentBlock]) -> Vec<ToolUse> {
                 index: u32::try_from(index).unwrap_or(u32::MAX),
                 id: id.clone(),
                 name: name.clone(),
-                call: match disposition {
-                    Disposition::Executable => Call::Executable(args.clone()),
-                    Disposition::NotExecutable(reason) => {
+                call: match (
+                    disposition,
+                    offering.and_then(|offering| offering.offered(name)),
+                ) {
+                    (Disposition::NotExecutable(reason), _) => {
                         Call::Rejected(*reason, display.clone().unwrap_or_default())
                     }
+                    (Disposition::Executable, None) => Call::NotOffered,
+                    (Disposition::Executable, Some(_)) if stopping => Call::Stopping,
+                    (Disposition::Executable, Some(tool)) => Call::Offered(tool, args.clone()),
                 },
             }),
             _ => None,
@@ -231,19 +246,19 @@ impl Session {
             name,
             call,
         } = tool_use;
-        let offered = self.offering.as_ref().and_then(|offering| {
-            offering
-                .offered(&name)
-                .map(|tool| (tool, Arc::clone(&offering.backend)))
-        });
-        let (args_display, route) = match (call, offered) {
+        let backend = self
+            .offering
+            .as_ref()
+            .map(|offering| Arc::clone(&offering.backend));
+        let (args_display, route) = match (call, backend) {
             (Call::Rejected(reason, display), _) => (display, Route::Rejected(reason)),
-            (Call::Executable(_), None) => (
+            (Call::NotOffered, _) | (Call::Offered(..), None) => (
                 String::new(),
                 Route::NotOffered(self.tools.not_offered(&name)),
             ),
-            (Call::Executable(_), Some(_)) if stopping => (String::new(), Route::Stopping),
-            (Call::Executable(args), Some((tool, backend))) => {
+            (Call::Stopping, _) => (String::new(), Route::Stopping),
+            (Call::Offered(..), Some(_)) if stopping => (String::new(), Route::Stopping),
+            (Call::Offered(tool, args), Some(backend)) => {
                 (String::new(), Route::Offered(tool, backend, args))
             }
         };
