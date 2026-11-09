@@ -1,0 +1,374 @@
+//! The Linux repository context and its `read`: every component is selected
+//! from the held worktree without following links, exclusions are decided
+//! from metadata before the permission decision, and content is acquired
+//! whole within its bound only after the intent is durable.
+
+use std::ffi::OsStr;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use oclank_core::permissions::SecretExclusions;
+use oclank_core::tools::{
+    Prepared, PreparedRead, ReadArgs, ReadBackend, ReadCall, ReadFailure, ReadTool, Stop, Stopped,
+};
+use tokio_util::sync::CancellationToken;
+
+use super::request::{self, OutsideWorktree};
+use super::{Opened, text};
+use crate::filesystem::identity::IdentityError;
+use crate::filesystem::identity::context::descendants::missing::MissingError;
+use crate::filesystem::identity::context::descendants::regular::content::ContentError;
+use crate::filesystem::identity::context::descendants::regular::{SelectedRegular, SelectionError};
+use crate::filesystem::identity::context::descendants::{ContextDirectory, DirectoryContext};
+use crate::filesystem::identity::context::{ContextError, ContextObservation, RootContext};
+use crate::filesystem::identity::discovery::RepositoryDiscovery;
+use crate::filesystem::identity::outside::binding_lock::{BindingLock, BindingLockError};
+use crate::filesystem::identity::outside::context_origins::ContextOrigins;
+use crate::filesystem::identity::procfs::{Procfs, ProcfsError};
+use crate::filesystem::identity::protection::InvocationUser;
+use crate::filesystem::identity::regular_file::RegularFileError;
+
+/// The largest file a read acquires; a larger one is refused whole, never
+/// read as a prefix.
+const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+
+/// How long launch spends observing the root's native context.
+const OBSERVE_FOR: Duration = Duration::from_secs(5);
+
+/// How often launch tries the data directory's lock, which another session
+/// holds only while it starts.
+const LOCK_ATTEMPTS: u32 = 20;
+
+/// What a model is told when a read reaches an excluded path after its
+/// decision allowed it.
+const EXCLUDED: &str = "The requested path is excluded from file tools.";
+
+/// Why a session in a repository offers no file tool.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ReadsUnavailable {
+    #[error(transparent)]
+    Lock(#[from] BindingLockError),
+    #[error(transparent)]
+    Context(#[from] ContextError),
+    #[error(transparent)]
+    Kernel(#[from] ProcfsError),
+    #[error("the worktree lies in an excluded location")]
+    Excluded,
+}
+
+/// The repository `cwd` lies in, or `None` outside a supported one.
+pub(super) fn open(cwd: &Path, data: &Path) -> Option<Opened> {
+    RepositoryDiscovery::open(cwd)
+        .ok()
+        .map(|discovery| opened(&discovery, data))
+}
+
+/// The session's binding to `discovery`'s roots, with read tools when the
+/// root's native context can be observed.
+fn opened(discovery: &RepositoryDiscovery, data: &Path) -> Opened {
+    let repository = discovery.repository().recorded_path().to_owned();
+    let worktree = discovery.worktree().recorded_path().to_owned();
+    // A session that cannot reach the repository's files still chats.
+    let reads = observe(discovery, data).ok().map(|reach| {
+        Arc::new(RepositoryReads::new(reach, worktree.clone())) as Arc<dyn ReadBackend>
+    });
+    Opened {
+        repository,
+        worktree,
+        reads,
+    }
+}
+
+/// The root's native context, observed under the data directory's lock,
+/// which is released once the origins are retained.
+pub(super) fn observe(
+    discovery: &RepositoryDiscovery,
+    data: &Path,
+) -> Result<Reach, ReadsUnavailable> {
+    let origins = {
+        let lock = lock(discovery, data)?;
+        ContextOrigins::retain(discovery, &lock)?
+    };
+    let deadline = Instant::now() + OBSERVE_FOR;
+    match RootContext::observe(origins, deadline, &CancellationToken::new())? {
+        RootContext::Excluded => Err(ReadsUnavailable::Excluded),
+        RootContext::NotExcluded(context) => Ok(Reach {
+            context,
+            kernel: Procfs::open()?,
+        }),
+    }
+}
+
+fn lock(discovery: &RepositoryDiscovery, data: &Path) -> Result<BindingLock, ReadsUnavailable> {
+    let mut attempt = 1;
+    loop {
+        match BindingLock::acquire(
+            data,
+            discovery.repository(),
+            discovery.worktree(),
+            InvocationUser::capture(),
+        ) {
+            Err(BindingLockError::LockBusy) if attempt < LOCK_ATTEMPTS => {
+                attempt += 1;
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return Ok(result?),
+        }
+    }
+}
+
+/// The observed root and the kernel route content is acquired through.
+pub(super) struct Reach {
+    context: ContextObservation,
+    kernel: Procfs,
+}
+
+/// The read tools on one repository's worktree.
+#[derive(Clone)]
+struct RepositoryReads {
+    reach: Arc<Reach>,
+    worktree: String,
+    exclusions: SecretExclusions,
+}
+
+impl RepositoryReads {
+    fn new(reach: Reach, worktree: String) -> Self {
+        Self {
+            reach: Arc::new(reach),
+            worktree,
+            exclusions: SecretExclusions::default(),
+        }
+    }
+}
+
+impl ReadBackend for RepositoryReads {
+    fn implements(&self, tool: ReadTool) -> bool {
+        // Scoped repository guidance is a prerequisite of offering `read`, and
+        // ignore rules of `list` and `grep`; none is offered without them.
+        match tool {
+            ReadTool::Grep | ReadTool::List | ReadTool::Read => false,
+        }
+    }
+
+    fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
+        match call {
+            ReadCall::Read(args) => match self.locate(args.path(), stop, |_| Ok(())) {
+                Ok(Located::Excluded) => Prepared::Excluded,
+                Ok(Located::Missing | Located::Found(())) => {
+                    Prepared::Ready(Box::new(PreparedFileRead {
+                        reads: self.clone(),
+                        args: args.clone(),
+                    }))
+                }
+                // The run reports what preparation found, even if the path
+                // has changed since.
+                Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
+            },
+            ReadCall::Grep(_) | ReadCall::List(_) => Prepared::Ready(Box::new(Refused(
+                ReadFailure::Failed("This tool is not available.".to_owned()),
+            ))),
+        }
+    }
+}
+
+/// What a request names once its components are selected.
+enum Located<T> {
+    Excluded,
+    Missing,
+    Found(T),
+}
+
+impl RepositoryReads {
+    /// Selects `requested` without following links and applies `found` to
+    /// the selected regular file.
+    fn locate<T>(
+        &self,
+        requested: &str,
+        stop: &Stop,
+        found: impl FnOnce(&SelectedRegular<'_, '_>) -> Result<T, ReadFailure>,
+    ) -> Result<Located<T>, ReadFailure> {
+        let names = request::components(requested, &self.worktree).map_err(outside)?;
+        if self
+            .exclusions
+            .as_slice()
+            .iter()
+            .any(|pattern| pattern.matches_components(names.iter().map(|name| name.as_bytes())))
+        {
+            return Ok(Located::Excluded);
+        }
+        let Some((file, parents)) = names.split_last() else {
+            return Err(ReadFailure::Failed(
+                "The path is the repository root, a directory; read a file in it.".to_owned(),
+            ));
+        };
+        let (deadline, cancel) = (stop.deadline(), stop.cancel());
+        let mut directory = self
+            .reach
+            .context
+            .directory(deadline, cancel)
+            .map_err(context_failure)?;
+        for (index, name) in parents.iter().enumerate() {
+            match directory.select_directory(OsStr::new(name), deadline, cancel) {
+                Ok(DirectoryContext::Excluded) => return Ok(Located::Excluded),
+                Ok(DirectoryContext::NotExcluded(next)) => directory = next,
+                Err(error) if is_not_found_context(&error) => {
+                    return missing(&directory, &names[index..], stop);
+                }
+                Err(error) => return Err(context_failure(error)),
+            }
+        }
+        match directory.select_regular(OsStr::new(file), deadline, cancel) {
+            Ok(None) => Ok(Located::Excluded),
+            Ok(Some(selected)) => found(&selected).map(Located::Found),
+            Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                missing(&directory, &names[parents.len()..], stop)
+            }
+            Err(error) => Err(selection_failure(error)),
+        }
+    }
+
+    fn read(&self, args: &ReadArgs, stop: &Stop) -> Result<String, ReadFailure> {
+        let located = self.locate(args.path(), stop, |selected| {
+            let content = selected
+                .acquire_complete(
+                    &self.reach.kernel,
+                    MAX_FILE_BYTES,
+                    stop.deadline(),
+                    stop.cancel(),
+                )
+                .map_err(content_failure)?;
+            stop.check()?;
+            text::render(content.bytes(), args.offset(), args.limit())
+                .map_err(|error| ReadFailure::Failed(error.to_string()))
+        })?;
+        match located {
+            Located::Found(shown) => Ok(shown),
+            Located::Missing => Ok(format!("The file {} does not exist.", args.path())),
+            Located::Excluded => Err(ReadFailure::Failed(EXCLUDED.to_owned())),
+        }
+    }
+}
+
+/// An absent first component, checked under its parent, of `names`.
+fn missing<T>(
+    parent: &ContextDirectory<'_>,
+    names: &[&str],
+    stop: &Stop,
+) -> Result<Located<T>, ReadFailure> {
+    let names: Vec<&OsStr> = names.iter().map(OsStr::new).collect();
+    match parent.select_missing(&names, stop.deadline(), stop.cancel()) {
+        Ok(Some(_)) => Ok(Located::Missing),
+        Ok(None) | Err(MissingError::Excluded) => Ok(Located::Excluded),
+        Err(MissingError::Changed) => Err(changed()),
+        Err(MissingError::TooLong) => Err(ReadFailure::Failed("The path is too long.".to_owned())),
+        Err(MissingError::Storage(_)) => Err(no_memory()),
+        Err(MissingError::Context(error)) => Err(context_failure(error)),
+        Err(MissingError::Io(error)) => Err(error.into()),
+    }
+}
+
+struct PreparedFileRead {
+    reads: RepositoryReads,
+    args: ReadArgs,
+}
+
+impl PreparedRead for PreparedFileRead {
+    fn run(self: Box<Self>, stop: &Stop) -> Result<String, ReadFailure> {
+        self.reads.read(&self.args, stop)
+    }
+}
+
+/// A call that failed before its decision, which reports that failure.
+struct Refused(ReadFailure);
+
+impl PreparedRead for Refused {
+    fn run(self: Box<Self>, _: &Stop) -> Result<String, ReadFailure> {
+        Err(self.0)
+    }
+}
+
+fn outside(error: OutsideWorktree) -> ReadFailure {
+    ReadFailure::Failed(error.to_string())
+}
+
+fn is_not_found_context(error: &ContextError) -> bool {
+    matches!(error, ContextError::Identity(IdentityError::Io(io)) if io.kind() == io::ErrorKind::NotFound)
+}
+
+fn context_failure(error: ContextError) -> ReadFailure {
+    match error {
+        ContextError::Cancelled | ContextError::Kernel(ProcfsError::Cancelled) => {
+            Stopped::Cancelled.into()
+        }
+        ContextError::TimedOut | ContextError::Kernel(ProcfsError::TimedOut) => {
+            Stopped::TimedOut.into()
+        }
+        ContextError::Identity(IdentityError::Io(error))
+            if error.kind() == io::ErrorKind::NotADirectory =>
+        {
+            ReadFailure::Failed("A component of the path is not a directory.".to_owned())
+        }
+        ContextError::Identity(IdentityError::Io(error)) => error.into(),
+        ContextError::Changed | ContextError::Identity(IdentityError::Changed) => changed(),
+        ContextError::Identity(_)
+        | ContextError::Storage(_)
+        | ContextError::Name(_)
+        | ContextError::Kernel(_) => unsupported(),
+    }
+}
+
+fn selection_failure(error: SelectionError) -> ReadFailure {
+    match error {
+        SelectionError::Context(error) => context_failure(error),
+        SelectionError::Profile(RegularFileError::WrongKind) => ReadFailure::Failed(
+            "The path is not a regular file; links are not followed and directories are listed, not read."
+                .to_owned(),
+        ),
+        SelectionError::Profile(RegularFileError::MultipleLinks) => ReadFailure::Failed(
+            "The file has more than one hard link, which file tools do not read yet.".to_owned(),
+        ),
+        SelectionError::Profile(RegularFileError::Io(error)) | SelectionError::Io(error) => {
+            error.into()
+        }
+        SelectionError::Changed | SelectionError::Profile(RegularFileError::Changed) => changed(),
+        SelectionError::Profile(RegularFileError::Cancelled) => Stopped::Cancelled.into(),
+        SelectionError::Profile(RegularFileError::TimedOut) => Stopped::TimedOut.into(),
+        SelectionError::Profile(
+            RegularFileError::Unsupported
+            | RegularFileError::ChangedMount
+            | RegularFileError::InvalidSize,
+        )
+        | SelectionError::Name(_)
+        | SelectionError::Kernel(_) => unsupported(),
+    }
+}
+
+fn content_failure(error: ContentError) -> ReadFailure {
+    match error {
+        ContentError::TooLarge => ReadFailure::Failed(format!(
+            "The file is larger than {} MiB, so it is not read.",
+            MAX_FILE_BYTES / (1024 * 1024)
+        )),
+        ContentError::Changed => changed(),
+        ContentError::Storage(_) => no_memory(),
+        ContentError::Selection(error) => selection_failure(error),
+    }
+}
+
+fn no_memory() -> ReadFailure {
+    ReadFailure::Failed("The file could not be held in memory.".to_owned())
+}
+
+fn changed() -> ReadFailure {
+    ReadFailure::Failed("The file changed while it was read; read it again.".to_owned())
+}
+
+fn unsupported() -> ReadFailure {
+    ReadFailure::Failed("This path cannot be read safely on this filesystem.".to_owned())
+}
+
+#[cfg(test)]
+mod tests;

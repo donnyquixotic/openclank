@@ -22,6 +22,7 @@ use crate::config::{self, ConfigError};
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, KeyStore};
 use crate::paths;
+use crate::repository;
 use crate::store::FileSystem;
 use sources::SourcesNotYetActivated;
 
@@ -124,25 +125,33 @@ pub(crate) fn start(connection: Connection, events: EventSink) -> Result<Session
     let data = paths::data_dir().ok_or(LaunchError::NoDataDir)?;
     let cwd = env::current_dir().map_err(LaunchError::WorkingDir)?;
     sources::refuse_unactivated(&data, &cwd)?;
-    let worktree = cwd.to_string_lossy().into_owned();
     // The record's identity fields are written as they are, so a path that
     // holds a key, or a credential's shape, starts no session.
-    if connection.redactor.finds_credential(&worktree) {
+    if connection.redactor.finds_credential(&cwd.to_string_lossy()) {
+        return Err(LaunchError::KeyInPath);
+    }
+    let opened = repository::open(&cwd, &data);
+    if [&opened.repository, &opened.worktree]
+        .iter()
+        .any(|path| connection.redactor.finds_credential(path))
+    {
         return Err(LaunchError::KeyInPath);
     }
     let id = SessionId::generate();
     let layout = Layout::new(data.join("sessions").join(id.to_string()));
     let new = NewSession {
         id,
-        repository: worktree.clone(),
-        worktree,
+        repository: opened.repository,
+        worktree: opened.worktree,
         git: None,
         branch: None,
         parent: None,
     };
     let redactor = Arc::clone(&connection.redactor);
     let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
-    Ok(Session::start(writer, setup(connection), events)?)
+    let mut setup = setup(connection);
+    setup.reads = opened.reads;
+    Ok(Session::start(writer, setup, events)?)
 }
 
 fn setup(connection: Connection) -> Setup {

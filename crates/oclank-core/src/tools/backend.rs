@@ -84,6 +84,18 @@ impl Stop {
         Self { cancel, deadline }
     }
 
+    /// The instant the read must stop by.
+    #[must_use]
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// The turn's cancellation, which a bounded native step observes.
+    #[must_use]
+    pub const fn cancel(&self) -> &CancellationToken {
+        &self.cancel
+    }
+
     /// Whether the read should stop now; cancellation wins over the
     /// deadline when both apply.
     ///
