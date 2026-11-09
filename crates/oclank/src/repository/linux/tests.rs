@@ -9,7 +9,7 @@ use crate::fixture::Scratch;
 
 /// A repository with `files` in its worktree, and its read tools, or `None`
 /// where this host's filesystem is outside the native profile.
-fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, RepositoryReads)> {
+pub(super) fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, RepositoryReads)> {
     let scratch = Scratch::created("repository-reads");
     let work = scratch.join("work");
     fs::create_dir_all(work.join(".git/objects")).unwrap();
@@ -34,7 +34,7 @@ fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, RepositoryReads)> {
     }
 }
 
-fn stop() -> Stop {
+pub(super) fn stop() -> Stop {
     Stop::new(
         CancellationToken::new(),
         Instant::now() + Duration::from_secs(10),
@@ -68,7 +68,7 @@ fn read(reads: &RepositoryReads, path: &str) -> Result<String, String> {
     read_whole(reads, path).map(|text| without_absences(&text))
 }
 
-fn without_absences(text: &str) -> String {
+pub(super) fn without_absences(text: &str) -> String {
     text.split_inclusive('\n')
         .filter(|line| !line.starts_with("Guidance source absent: "))
         .collect()
@@ -102,7 +102,7 @@ fn a_read_numbers_the_requested_lines_of_a_worktree_file() {
     );
     assert!(!prepared_excluded(&reads, "src/lib.rs"));
     assert!(reads.implements(ReadTool::Read));
-    assert!(!reads.implements(ReadTool::List));
+    assert!(reads.implements(ReadTool::List));
     assert!(!reads.implements(ReadTool::Grep));
 }
 
@@ -367,4 +367,28 @@ fn guidance_that_cannot_be_read_whole_stops_the_operation() {
             .contains("larger than 32 KiB")
     );
     drop(scratch);
+}
+
+#[test]
+fn excluded_guidance_is_omitted_without_being_read() {
+    // Not UTF-8, so acquiring either source would stop the operation.
+    let Some((_scratch, mut reads)) = repository(&[
+        ("AGENTS.md", b"\xff"),
+        ("src/AGENTS.md", b"\xff"),
+        ("src/lib.rs", b"x\n"),
+    ]) else {
+        return;
+    };
+    reads.exclusions = SecretExclusions::new([
+        "AGENTS.md".parse().unwrap(),
+        "src/AGENTS.md".parse().unwrap(),
+    ]);
+    assert_eq!(
+        reads.turn_guidance(&stop()).unwrap(),
+        "1 guidance source(s) omitted.\n"
+    );
+    assert_eq!(
+        read_whole(&reads, "src/lib.rs").unwrap(),
+        "2 guidance source(s) omitted.\n     1\tx\n"
+    );
 }

@@ -17,6 +17,7 @@ use crate::filesystem::identity::native::{
     NativeDirectory, require_child_name, same_directory_controlled,
 };
 
+pub(crate) mod entries;
 pub(crate) mod missing;
 pub(crate) mod regular;
 
