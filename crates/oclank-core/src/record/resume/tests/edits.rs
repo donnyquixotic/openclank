@@ -217,11 +217,6 @@ fn any_other_state_is_described_and_carries_no_change() {
                 ContentHash::of(b"before").as_str()
             ),
         ),
-        (
-            existing(Some(Mode::Regular)),
-            Inspected::Unavailable("a link is on the way".to_owned()),
-            "src/lib.rs could not be inspected: a link is on the way".to_owned(),
-        ),
     ];
     for (intent, inspected, described) in cases {
         let outcome = settled(intent, &At::new(inspected));
@@ -233,6 +228,19 @@ fn any_other_state_is_described_and_carries_no_change() {
         );
         assert_eq!(outcome.touched, None);
     }
+}
+
+#[test]
+fn a_failed_inspection_concludes_nothing() {
+    let outcome = settled(
+        existing(Some(Mode::Regular)),
+        &At::new(Inspected::Unavailable("a link is on the way".to_owned())),
+    );
+    assert_eq!(
+        found(&outcome),
+        "src/lib.rs could not be inspected: a link is on the way; whether the change was applied is unknown, so undo is unavailable for it."
+    );
+    assert_eq!(outcome.touched, None);
 }
 
 #[test]

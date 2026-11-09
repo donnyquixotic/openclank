@@ -8,6 +8,10 @@ use super::Inspector;
 use crate::record::{AfterImage, ContentHash, Mode, Preimage, ToolIntent, Touched};
 
 /// What resume finds at the path an interrupted edit or write recorded.
+#[expect(
+    missing_docs,
+    reason = "the variants are the states a path can be found in"
+)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Inspected {
     /// A regular file.
@@ -17,7 +21,6 @@ pub enum Inspected {
         /// Whether it is executable, as a Git mode.
         mode: Mode,
     },
-    /// Nothing is at the path.
     Absent,
     /// Anything else, in words the model reads: another kind of object, a
     /// link on the way, or a failure to look.
@@ -33,7 +36,6 @@ pub(super) struct Settlement {
 
 /// The path an intent changes, as its record names it.
 enum Target<'a> {
-    /// An existing file, with its recorded preimage.
     Existing(&'a Preimage),
     /// A new file, at the one path the intent found absent.
     Created(&'a str),
@@ -59,11 +61,11 @@ impl<'a> Target<'a> {
 
     /// The state before the change, as `touched` records it; `None` when an
     /// older record did not keep the mode, which is never guessed.
-    fn before(&self) -> Option<(Option<ContentHash>, Option<Mode>)> {
+    fn before(&self) -> Option<(Option<&'a ContentHash>, Option<Mode>)> {
         match self {
-            Self::Existing(preimage) => preimage
-                .mode
-                .map(|mode| (Some(preimage.hash.clone()), Some(mode))),
+            Self::Existing(preimage) => {
+                preimage.mode.map(|mode| (Some(&preimage.hash), Some(mode)))
+            }
             Self::Created(_) => Some((None, None)),
         }
     }
@@ -105,7 +107,7 @@ pub(super) fn settle(intent: &ToolIntent, inspector: &dyn Inspector) -> Settleme
             found: format!("{path} holds the intended result, so the change was applied."),
             touched: Some(Touched {
                 path: path.to_owned(),
-                before,
+                before: before.cloned(),
                 after: Some(after.hash.clone()),
                 mode_before,
                 mode_after: Some(after.mode),
@@ -113,6 +115,10 @@ pub(super) fn settle(intent: &ToolIntent, inspector: &dyn Inspector) -> Settleme
         };
     }
     let found = match target {
+        _ if matches!(found, Inspected::Unavailable(_)) => format!(
+            "{}; whether the change was applied is unknown, so undo is unavailable for it.",
+            described(path, &found)
+        ),
         _ if !target.holds_before(&found) => format!(
             "{}; this is neither the recorded state before the change nor the intended result, so undo is unavailable for it.",
             described(path, &found)

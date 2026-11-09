@@ -60,12 +60,15 @@ fn sandbox(available: bool) -> SandboxState {
     }
 }
 
-/// Finds nothing at any path.
+/// Finds every path at the intended result [`Builder::edit`] records.
 struct Found;
 
 impl Inspector for Found {
     fn inspect(&self, _: &str) -> Inspected {
-        Inspected::Absent
+        Inspected::File {
+            hash: ContentHash::of(b"after"),
+            mode: Mode::Regular,
+        }
     }
 }
 
