@@ -14,12 +14,15 @@ fn policy() -> Policy {
 }
 
 fn spelling(path: &str) -> Spelling {
-    Spelling::new(
-        path.split('/')
-            .map(|name| name.as_bytes().to_vec())
-            .collect(),
-    )
-    .unwrap()
+    as_role(path, SpellingRole::Created)
+}
+
+fn as_role(path: &str, role: SpellingRole) -> Spelling {
+    let names = path
+        .split('/')
+        .map(|name| name.as_bytes().to_vec())
+        .collect();
+    Spelling::new(names, role).unwrap()
 }
 
 fn denial(policy: &Policy, path: &str) -> Option<PolicyDenial> {
@@ -29,10 +32,17 @@ fn denial(policy: &Policy, path: &str) -> Option<PolicyDenial> {
 #[test]
 fn only_normal_components_make_a_spelling() {
     for bad in [&b""[..], b".", b"..", b"a/b", b"a\0b"] {
-        assert_eq!(Spelling::new(vec![b"src".to_vec(), bad.to_vec()]), None);
+        assert_eq!(
+            Spelling::new(vec![b"src".to_vec(), bad.to_vec()], SpellingRole::Traversed),
+            None
+        );
     }
     let names = vec![b"src".to_vec(), vec![0xff, b'x']];
-    assert_eq!(Spelling::new(names.clone()).unwrap().components(), names);
+    let spelling = Spelling::new(names.clone(), SpellingRole::Replaced).unwrap();
+    assert_eq!(
+        (spelling.components(), spelling.role()),
+        (&names[..], SpellingRole::Replaced)
+    );
 }
 
 #[test]
@@ -73,10 +83,30 @@ fn configured_exclusions_and_protected_paths_deny_from_the_policy() {
         denial(&policy, "gen/out.rs"),
         Some(PolicyDenial::ProtectedPath)
     );
+    for role in [SpellingRole::Traversed, SpellingRole::Created] {
+        assert_eq!(
+            file_denial(&policy, &Redactor::new(), &as_role("gen", role)),
+            None,
+            "a reserved location may be passed through or created ({role:?})"
+        );
+    }
     assert_eq!(
-        denial(&policy, "gen"),
+        file_denial(
+            &policy,
+            &Redactor::new(),
+            &as_role("gen", SpellingRole::Replaced)
+        ),
+        Some(PolicyDenial::ProtectedPath),
+        "replacing a reserved entry could remove protected descendants"
+    );
+    assert_eq!(
+        file_denial(
+            &policy,
+            &Redactor::new(),
+            &as_role("src/x.rs", SpellingRole::Replaced)
+        ),
         None,
-        "a directory a protected pattern reserves is not itself written"
+        "replacing an unreserved file is a content write"
     );
     assert_eq!(denial(&policy, "docs/open.md"), None);
 }

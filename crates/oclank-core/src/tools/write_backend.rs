@@ -155,14 +155,11 @@ pub enum InstallFailure {
         /// is then unproven.
         installed: bool,
     },
-    /// Stopped before the install started; nothing was installed.
-    #[error("{message}")]
-    Stopped {
-        /// Cancelled, or past the deadline.
-        stopped: Stopped,
-        /// Names any directories already created.
-        message: String,
-    },
+    /// Stopped before the install started; nothing was installed. The
+    /// message names any directories already created, and is empty when
+    /// there are none.
+    #[error("{1}")]
+    Stopped(Stopped, String),
 }
 
 /// The worktree lock, released when dropped.

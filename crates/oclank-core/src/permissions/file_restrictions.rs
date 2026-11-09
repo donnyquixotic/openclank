@@ -13,15 +13,32 @@ use super::{
 use crate::record::{Policy, PolicyDenial};
 use crate::redact::Redactor;
 
+/// What a change does to the entry a spelling names, which decides whether
+/// a location a protected pattern reserves may be touched (D59).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpellingRole {
+    /// An existing directory the change passes through.
+    Traversed,
+    /// A name that does not exist yet and the change creates.
+    Created,
+    /// An existing entry the change replaces or whose identity it changes;
+    /// a reserved location refuses it.
+    Replaced,
+}
+
 /// A path spelling a file tool classified: its normal components relative
-/// to the worktree, none empty, `.`, `..` or holding a slash or a NUL.
+/// to the worktree, none empty, `.`, `..` or holding a slash or a NUL, and
+/// what the change does to the entry it names.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Spelling(Vec<Vec<u8>>);
+pub struct Spelling {
+    components: Vec<Vec<u8>>,
+    role: SpellingRole,
+}
 
 impl Spelling {
     /// The spelling of `components`, or `None` when one is not normal.
     #[must_use]
-    pub fn new(components: Vec<Vec<u8>>) -> Option<Self> {
+    pub fn new(components: Vec<Vec<u8>>, role: SpellingRole) -> Option<Self> {
         components
             .iter()
             .all(|name| {
@@ -29,24 +46,31 @@ impl Spelling {
                     && !name.contains(&b'/')
                     && !name.contains(&0)
             })
-            .then_some(Self(components))
+            .then_some(Self { components, role })
     }
 
     /// The components, outermost first.
     #[must_use]
     pub fn components(&self) -> &[Vec<u8>] {
-        &self.0
+        &self.components
+    }
+
+    /// What the change does to the entry the spelling names.
+    #[must_use]
+    pub const fn role(&self) -> SpellingRole {
+        self.role
     }
 
     /// The spelling as the bytes of its slash-joined components.
     fn joined(&self) -> Vec<u8> {
-        self.0.join(&b'/')
+        self.components.join(&b'/')
     }
 }
 
 /// The first restriction `spelling` reaches under `policy`: a credential
 /// first, as for any derived value, then a secret exclusion, then a
-/// protected path. A protected pattern that does not parse protects
+/// protected path, which an entry the change replaces also reaches when a
+/// pattern reserves it. A protected pattern that does not parse protects
 /// everything, since the record holds what its source validated.
 #[must_use]
 pub fn file_denial(
@@ -60,17 +84,21 @@ pub fn file_denial(
     if is_secret(policy, spelling) {
         return Some(PolicyDenial::SecretExclusion);
     }
-    let components: Vec<&[u8]> = spelling.0.iter().map(Vec::as_slice).collect();
+    let components: Vec<&[u8]> = spelling.components.iter().map(Vec::as_slice).collect();
     let protected = policy.protected_paths.iter().any(|text| {
         ProtectedPattern::from_str(text)
             .and_then(|pattern| pattern.classify(&components))
-            .map_or(true, |location| location == ProtectedLocation::Protected)
+            .map_or(true, |location| match location {
+                ProtectedLocation::Protected => true,
+                ProtectedLocation::Reserved => spelling.role == SpellingRole::Replaced,
+                ProtectedLocation::Unprotected => false,
+            })
     });
     protected.then_some(PolicyDenial::ProtectedPath)
 }
 
 fn is_secret(policy: &Policy, spelling: &Spelling) -> bool {
-    let names = &spelling.0;
+    let names = &spelling.components;
     names
         .iter()
         .any(|name| matches_builtin_secret_component(name))

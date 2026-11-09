@@ -232,6 +232,70 @@ fn a_restriction_published_during_revalidation_is_checked_before_the_intent() {
 }
 
 #[test]
+fn a_restriction_published_during_a_failed_revalidation_wins_over_its_failure() {
+    let (_, writes, bodies) = published(|publisher| {
+        Writes::plain().revalidating(move |_| {
+            publisher.publish();
+            Err(WriteFailure::Edit {
+                class: EditClass::Stale,
+                message: "src/lib.rs changed since it was last read (edit class: stale)."
+                    .to_owned(),
+            })
+        })
+    });
+    let outcome = kept_decision(&bodies);
+    assert_eq!(
+        (outcome.status, outcome.reason, outcome.edit),
+        (ToolStatus::Denied, Some(DenyReason::SecretExclusion), None)
+    );
+    assert!(
+        !result_text(&outcome).contains("src/lib.rs"),
+        "class-only text"
+    );
+    assert_eq!(
+        writes.log(),
+        ["prepare src/lib.rs", "lock", "revalidate", "unlock"]
+    );
+}
+
+#[test]
+fn a_cancel_noticed_after_the_intent_installs_nothing_and_stops_the_output() {
+    let writes = Arc::new(Writes::plain());
+    let edits = Edits::new(
+        PermissionMode::AutoEdit,
+        vec![
+            outputs(&[edit("e", "src/lib.rs"), edit("f", "src/main.rs")]),
+            reply("done"),
+        ],
+        Arc::clone(&writes),
+    );
+    edits
+        .cancel_at_intent
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_, bodies) = edits.turn();
+    let [first, second] = ops(&bodies)[..] else {
+        panic!("expected two calls");
+    };
+    assert_eq!(intents(&op_records(&bodies, first)).len(), 1);
+    let cancelled = outcome(&bodies, first);
+    assert_eq!(
+        (
+            cancelled.status,
+            cancelled.error.as_ref().map(|error| error.class)
+        ),
+        (ToolStatus::Cancelled, Some(ErrorClass::Cancelled))
+    );
+    assert_eq!(result_text(&cancelled), "Edit cancelled.");
+    assert_eq!(cancelled.touched, None);
+    assert_eq!(outcome(&bodies, second).status, ToolStatus::NotExecuted);
+    assert_eq!(
+        writes.log(),
+        ["prepare src/lib.rs", "lock", "revalidate", "unlock"],
+        "the lock is released and nothing is installed"
+    );
+}
+
+#[test]
 fn how_an_install_ends_is_recorded_after_the_intent() {
     let touched = Some(vec![Touched {
         path: "src/lib.rs".to_owned(),
@@ -276,10 +340,7 @@ fn how_an_install_ends_is_recorded_after_the_intent() {
             false,
         ),
         (
-            InstallFailure::Stopped {
-                stopped: Stopped::TimedOut,
-                message: String::new(),
-            },
+            InstallFailure::Stopped(Stopped::TimedOut, String::new()),
             ToolStatus::Timeout,
             ErrorClass::Timeout,
             None,

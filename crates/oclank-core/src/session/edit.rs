@@ -19,11 +19,12 @@ use crate::frontend::EventKind;
 use crate::permissions::{Spelling, file_denial};
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, EditClass, EditOutcome, ErrorClass, ErrorInfo,
-    JsonObject, Op, PermissionDecided, PolicyDenial, RecordBody, SandboxKind, Spill, ToolIntent,
-    ToolOutcome, ToolStatus, Touched,
+    JsonObject, Op, PermissionDecided, PolicyDenial, RecordBody, SandboxKind, Seq, Spill,
+    ToolIntent, ToolOutcome, ToolStatus, Touched,
 };
 use crate::tools::{
     Change, InstallFailure, LockFailure, Stop, Stopped, WriteBackend, WriteCall, WriteFailure,
+    WriteTool,
 };
 
 /// The reason an edit's decision gives when the mode allows it.
@@ -45,6 +46,16 @@ pub(super) struct AdmittedWrite {
     pub(super) op: Op,
     pub(super) args: JsonObject,
     pub(super) call: WriteCall,
+}
+
+/// What every row before an intent reports a call by.
+#[derive(Clone, Copy)]
+struct Pending<'a> {
+    op: Op,
+    /// The requested spelling, which a failure's message names.
+    path: &'a str,
+    /// When preparation began, which a pre-execution outcome is timed from.
+    began: Instant,
 }
 
 /// How a call that did not reach its intent was settled.
@@ -74,12 +85,17 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
         let AdmittedWrite { op, args, call } = admitted;
-        let began = Instant::now();
-        let stop = Stop::new(cancel.clone(), began + call.tool().timeout());
+        let (tool, path) = (call.tool(), call.path().to_owned());
+        let pending = Pending {
+            op,
+            path: &path,
+            began: Instant::now(),
+        };
+        let stop = Stop::new(cancel.clone(), pending.began + tool.timeout());
         let mut worker =
-            WriteWorker::spawn(backend, call.clone(), stop).map_err(SessionError::ToolThread)?;
+            WriteWorker::spawn(backend, call, stop).map_err(SessionError::ToolThread)?;
         let Prepared { spellings, found } = self.wait_for(cancel, worker.prepared()).await?;
-        let change = match self.admit(op, &call, &spellings, found, began, cancel)? {
+        let change = match self.admit(&pending, &spellings, found, cancel)? {
             Ok(change) => change,
             Err(settled) => {
                 worker.finish();
@@ -90,13 +106,13 @@ impl Session {
         let display = change_display(&self.redactor, &change.display);
         self.emit(EventKind::Change { op, display });
         let launched = self
-            .launch(op, &call, &spellings, &worker, began, cancel)
+            .launch(&pending, tool, &spellings, &worker, cancel)
             .await?;
         if let Err(settled) = launched {
             worker.finish();
             return Ok(settled.into());
         }
-        let intent = self.write_intent(op, &call, args, &change);
+        let intent = self.write_intent(op, tool, args, &change);
         self.append(RecordBody::ToolIntent(intent))?;
         let started = Instant::now();
         if cancel.is_cancelled() {
@@ -117,13 +133,12 @@ impl Session {
     /// call goes on.
     fn admit(
         &mut self,
-        op: Op,
-        call: &WriteCall,
+        pending: &Pending<'_>,
         spellings: &[Spelling],
         found: Found,
-        began: Instant,
         cancel: &CancellationToken,
     ) -> Result<Result<Change, Settled>, SessionError> {
+        let op = pending.op;
         // Commands that already arrived act first, so a cancel or a
         // restriction published while the call was prepared applies here.
         self.drain_inbox(Some(cancel))?;
@@ -143,55 +158,70 @@ impl Session {
                 self.deny(op, denial)?;
                 Ok(Err(Settled::Finished))
             }
-            Ok(Err(failure)) => self.failed(op, call, failure, began).map(Err),
+            Ok(Err(failure)) => self.failed(pending, failure).map(Err),
             Ok(Ok(change)) => Ok(Ok(change)),
         }
     }
 
     /// The launch boundary: the worktree lock within a budget that starts
     /// now that the decision is final, then, holding it, the final check
-    /// against the latest restrictions and the revalidation, with no
-    /// restriction published between the last check and the intent. Every
-    /// failure keeps the decision and adds no second one.
+    /// against the latest restrictions and the revalidation. Waiting on the
+    /// worker serves the front-end, so what it reports is published only
+    /// after a restriction published meanwhile has been checked, and none
+    /// can be published between that check and the intent. Every failure
+    /// keeps the decision and adds no second one.
     async fn launch(
         &mut self,
-        op: Op,
-        call: &WriteCall,
+        pending: &Pending<'_>,
+        tool: WriteTool,
         spellings: &[Spelling],
         worker: &WriteWorker,
-        began: Instant,
         cancel: &CancellationToken,
     ) -> Result<Result<(), Settled>, SessionError> {
-        let stop = Stop::new(cancel.clone(), Instant::now() + call.tool().timeout());
+        let op = pending.op;
+        let stop = Stop::new(cancel.clone(), Instant::now() + tool.timeout());
         let locked = self.wait_for(cancel, &mut worker.lock(stop)).await?;
+        let mut checked = match self.check_at_launch(op, spellings, cancel)? {
+            Ok(checked) => checked,
+            // A restriction or a cancel wins over a lock failure.
+            Err(settled) => return Ok(Err(settled)),
+        };
         if let Err(failure) = locked {
-            return self.not_locked(op, call, &failure, began).map(Err);
+            return self.not_locked(pending, &failure).map(Err);
         }
-        let mut revalidated = false;
-        loop {
-            self.drain_inbox(Some(cancel))?;
-            if cancel.is_cancelled() {
-                self.not_executed(op, None, STOPPING)?;
-                return Ok(Err(Settled::Stopped));
-            }
-            let checked = self.live.seq;
-            if let Some(denial) = self.restricted(spellings) {
-                self.deny(op, denial)?;
-                return Ok(Err(Settled::Finished));
-            }
-            if !revalidated {
-                if let Err(failure) = self.wait_for(cancel, &mut worker.revalidate()).await? {
-                    return self.failed(op, call, failure, began).map(Err);
-                }
-                revalidated = true;
-            }
-            // Only waiting on the worker serves the front-end, so once no
-            // restriction was published since the check, none can be
-            // before the intent.
-            if self.live.seq == checked {
-                return Ok(Ok(()));
-            }
+        let revalidated = self.wait_for(cancel, &mut worker.revalidate()).await?;
+        while self.live.seq != checked {
+            checked = match self.check_at_launch(op, spellings, cancel)? {
+                Ok(checked) => checked,
+                Err(settled) => return Ok(Err(settled)),
+            };
         }
+        match revalidated {
+            Ok(()) => Ok(Ok(())),
+            Err(failure) => self.failed(pending, failure).map(Err),
+        }
+    }
+
+    /// Drains the inbox, then checks for a cancel and the latest
+    /// restrictions; returns the policy checked against when neither stops
+    /// the call.
+    fn check_at_launch(
+        &mut self,
+        op: Op,
+        spellings: &[Spelling],
+        cancel: &CancellationToken,
+    ) -> Result<Result<Seq, Settled>, SessionError> {
+        self.drain_inbox(Some(cancel))?;
+        if cancel.is_cancelled() {
+            self.not_executed(op, None, STOPPING)?;
+            return Ok(Err(Settled::Stopped));
+        }
+        let checked = self.live.seq;
+        if let Some(denial) = self.restricted(spellings) {
+            self.deny(op, denial)?;
+            return Ok(Err(Settled::Finished));
+        }
+        Ok(Ok(checked))
     }
 
     /// The first restriction a spelling reaches under the latest policy.
@@ -234,11 +264,10 @@ impl Session {
     /// naming the cause.
     fn failed(
         &mut self,
-        op: Op,
-        call: &WriteCall,
+        pending: &Pending<'_>,
         failure: WriteFailure,
-        began: Instant,
     ) -> Result<Settled, SessionError> {
+        let Pending { op, path, began } = *pending;
         let (message, class) = match failure {
             WriteFailure::Stopped(Stopped::Cancelled) => {
                 self.not_executed(op, None, STOPPING)?;
@@ -247,10 +276,7 @@ impl Session {
             WriteFailure::Stopped(Stopped::TimedOut) => (TIMED_OUT_BEFORE.to_owned(), None),
             WriteFailure::Edit { class, message } => (message, Some(class)),
             WriteFailure::Refused(message) => (message, None),
-            WriteFailure::Io(error) => (
-                format!("Could not read {}: {}.", call.path(), error.kind()),
-                None,
-            ),
+            WriteFailure::Io(error) => (format!("Could not read {path}: {}.", error.kind()), None),
         };
         self.pre_execution(op, &message, class, began)?;
         Ok(Settled::Finished)
@@ -259,11 +285,10 @@ impl Session {
     /// Settles a call whose worktree lock was not taken.
     fn not_locked(
         &mut self,
-        op: Op,
-        call: &WriteCall,
+        pending: &Pending<'_>,
         failure: &LockFailure,
-        began: Instant,
     ) -> Result<Settled, SessionError> {
+        let Pending { op, path, began } = *pending;
         let message = match failure {
             LockFailure::Cancelled => {
                 self.not_executed(op, None, STOPPING)?;
@@ -271,8 +296,7 @@ impl Session {
             }
             LockFailure::Busy => LOCKED.to_owned(),
             LockFailure::Io(error) => format!(
-                "Could not lock the worktree to change {}: {}.",
-                call.path(),
+                "Could not lock the worktree to change {path}: {}.",
                 error.kind()
             ),
         };
@@ -306,12 +330,11 @@ impl Session {
     fn write_intent(
         &self,
         op: Op,
-        call: &WriteCall,
+        tool: WriteTool,
         args: JsonObject,
         change: &Change,
     ) -> ToolIntent {
         let cwd = self.writer.worktree().to_owned();
-        let tool = call.tool();
         let preimage_hash = change.preimage.as_ref().map(|preimage| &preimage.hash);
         ToolIntent {
             op,
@@ -445,10 +468,7 @@ fn installed_outcome(
             touched: if installed { touched() } else { None },
             ..failed(ErrorClass::Io, message)
         },
-        Err(InstallFailure::Stopped {
-            stopped: kind,
-            message,
-        }) => {
+        Err(InstallFailure::Stopped(kind, message)) => {
             let message = if message.is_empty() {
                 match kind {
                     Stopped::Cancelled => CANCELLED.to_owned(),

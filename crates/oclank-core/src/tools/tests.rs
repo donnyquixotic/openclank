@@ -232,6 +232,7 @@ fn edit_messages_match_descriptions() {
         .as_str()
         .unwrap();
     assert!(described.contains(&MAX_WRITE_CONTENT_BYTES.to_string()));
+    assert_eq!(MAX_WRITE_CONTENT_BYTES, crate::provider::MAX_ARGS_BYTES);
 }
 
 #[test]

@@ -400,6 +400,27 @@ fn a_schema_failure_reaches_no_backend() {
 }
 
 #[test]
+fn a_write_as_long_as_one_call_can_carry_reaches_the_backend() {
+    let writes = Arc::new(Writes::plain());
+    let frame = json!({"path": "big.txt", "content": ""}).to_string().len();
+    let content = "x".repeat(crate::provider::MAX_ARGS_BYTES - frame);
+    let call = (
+        "w".to_owned(),
+        "write".to_owned(),
+        json!({"path": "big.txt", "content": content}).to_string(),
+    );
+    assert_eq!(call.2.len(), crate::provider::MAX_ARGS_BYTES);
+    let (_, bodies) = Edits::new(
+        PermissionMode::AutoEdit,
+        vec![outputs(&[call]), reply("done")],
+        Arc::clone(&writes),
+    )
+    .turn();
+    assert_eq!(outcome(&bodies, ops(&bodies)[0]).status, ToolStatus::Ok);
+    assert_eq!(writes.log()[0], "prepare big.txt");
+}
+
+#[test]
 fn exclusion_between_preparation_and_drain_denies() {
     for ready in [true, false] {
         let (sender, commands) = mpsc::channel(64);

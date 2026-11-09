@@ -1,8 +1,12 @@
 //! The display of a change an edit or a write is about to make, as a prompt
-//! shows it and the front-end receives it: screened, then bounded at a line
-//! boundary with a final line saying how many lines were left out.
+//! shows it and the front-end receives it: redacted, bounded at a line
+//! boundary with a final line saying how many lines were left out, and then
+//! screened whole, so neither a replacement's edge nor the closing line can
+//! leave a credential in it.
 
-use crate::redact::{Redactor, screened_cut};
+use std::borrow::Cow;
+
+use crate::redact::{Redactor, presentable};
 
 /// The longest display, in UTF-8 bytes, its closing line included.
 pub(super) const MAX_DISPLAY_BYTES: usize = 16 * 1024;
@@ -10,31 +14,34 @@ pub(super) const MAX_DISPLAY_BYTES: usize = 16 * 1024;
 /// Room kept for the closing line, which a line count of any size fits.
 const NOTE_RESERVE: usize = 64;
 
-/// `raw` redacted and, when longer than [`MAX_DISPLAY_BYTES`], cut after the
-/// last whole line that leaves room for `[… N more lines not shown]`.
+/// `raw` redacted, cut when longer than [`MAX_DISPLAY_BYTES`], and withheld
+/// whole when what is left still carries a credential.
 pub(super) fn change_display(redactor: &Redactor, raw: &str) -> String {
-    let screened = redactor.redact(raw);
-    if screened.len() <= MAX_DISPLAY_BYTES {
-        return screened.into_owned();
+    let redacted = redactor.redact(raw);
+    presentable(redactor, &bounded(&redacted))
+}
+
+/// `text` whole when it fits, and otherwise its lines up to the last one
+/// that leaves room for `[… N more lines not shown]`, then that line.
+fn bounded(text: &str) -> Cow<'_, str> {
+    if text.len() <= MAX_DISPLAY_BYTES {
+        return Cow::Borrowed(text);
     }
     let budget = MAX_DISPLAY_BYTES - NOTE_RESERVE;
     let mut shown = 0;
-    let mut lines = screened.split_inclusive('\n');
     let mut kept = 0;
-    for line in lines.by_ref() {
+    for line in text.split_inclusive('\n') {
         if shown + line.len() > budget {
             break;
         }
         shown += line.len();
         kept += 1;
     }
-    let omitted = screened.split_inclusive('\n').count() - kept;
-    // A cut can leave a credential's shape the whole text did not have.
-    let mut display = screened_cut(redactor, &screened, &screened[..shown]);
-    if !display.is_empty() && !display.ends_with('\n') {
-        display.push('\n');
-    }
-    format!("{display}[… {omitted} more lines not shown]")
+    let omitted = text.split_inclusive('\n').count() - kept;
+    Cow::Owned(format!(
+        "{}[… {omitted} more lines not shown]",
+        &text[..shown]
+    ))
 }
 
 #[cfg(test)]
@@ -61,6 +68,27 @@ mod tests {
         assert!(shown.lines().all(|kept| format!("{kept}\n") == line));
         assert_eq!(note, format!("[… {} more lines not shown]", 400 - kept));
         assert_eq!(kept, (MAX_DISPLAY_BYTES - NOTE_RESERVE) / line.len());
+    }
+
+    #[test]
+    fn a_credential_left_by_a_replacements_edge_withholds_the_display() {
+        let mut redactor = Redactor::new();
+        redactor.add_known_value("hunter2-hunter2").unwrap();
+        redactor.add_known_spelling("ntial] tail").unwrap();
+        let display = change_display(&redactor, "edit a\n+hunter2-hunter2 tail\n");
+        assert_eq!(display, crate::redact::WITHHELD);
+    }
+
+    #[test]
+    fn a_credential_spanning_the_cut_and_the_note_withholds_the_display() {
+        let mut redactor = Redactor::new();
+        redactor.add_known_spelling("zzzz\n[… 1 more").unwrap();
+        let mut raw = format!("{}zzzz\n", "y".repeat(MAX_DISPLAY_BYTES - NOTE_RESERVE - 5));
+        raw.push_str(&"x".repeat(NOTE_RESERVE + 10));
+        let display = change_display(&redactor, &raw);
+        assert_eq!(display, crate::redact::WITHHELD);
+        let clean = change_display(&Redactor::new(), &raw);
+        assert!(clean.ends_with("zzzz\n[… 1 more lines not shown]"));
     }
 
     #[test]

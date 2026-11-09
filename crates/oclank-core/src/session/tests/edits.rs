@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use super::reads::{bodies_of, offered, op_records, ops, outcome, result_text, submission};
 use super::*;
 use crate::frontend::Command;
-use crate::permissions::Spelling;
+use crate::permissions::{Spelling, SpellingRole};
 use crate::record::{
     AfterImage, Decision, DenyReason, EditClass, ErrorClass, Mode, Op, PermissionDecided,
     PolicyDenial, Preimage, Spill, ToolIntent, ToolOutcome, ToolStatus, Touched,
@@ -174,14 +174,11 @@ impl PreparedChange for Prepared {
 
 /// The one spelling of a plain relative path.
 fn spellings(path: &str) -> Vec<Spelling> {
-    vec![
-        Spelling::new(
-            path.split('/')
-                .map(|name| name.as_bytes().to_vec())
-                .collect(),
-        )
-        .unwrap(),
-    ]
+    let names = path
+        .split('/')
+        .map(|name| name.as_bytes().to_vec())
+        .collect();
+    vec![Spelling::new(names, SpellingRole::Replaced).unwrap()]
 }
 
 /// The edit of `src/lib.rs` from `before` to `after`, as a regular file.
@@ -227,6 +224,10 @@ struct Edits {
     events: Arc<Mutex<Vec<Event>>>,
     session: Session,
     publish: std_mpsc::Sender<Policy>,
+    /// The token [`Edits::turn`] runs under.
+    cancel: CancellationToken,
+    /// Set to cancel the turn as the first intent is written.
+    cancel_at_intent: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Edits {
@@ -241,11 +242,27 @@ impl Edits {
         setup.policy = policy;
         setup.writes = Some(writes);
         let events: Arc<Mutex<Vec<Event>>> = Arc::default();
-        let sink = Arc::clone(&events);
+        let cancel = CancellationToken::new();
+        let cancel_at_intent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (sink, turn, at_intent) = (
+            Arc::clone(&events),
+            cancel.clone(),
+            Arc::clone(&cancel_at_intent),
+        );
         let mut session = Session::start(
             writer(&fs),
             setup,
-            Box::new(move |event| sink.lock().unwrap().push(event)),
+            Box::new(move |event| {
+                let intent = matches!(
+                    &event.kind,
+                    EventKind::Record(appended)
+                        if matches!(appended.record.body, RecordBody::ToolIntent(_))
+                );
+                if intent && at_intent.load(std::sync::atomic::Ordering::SeqCst) {
+                    turn.cancel();
+                }
+                sink.lock().unwrap().push(event);
+            }),
         )
         .unwrap();
         let (publish, publications) = std_mpsc::channel();
@@ -256,6 +273,8 @@ impl Edits {
             events,
             session,
             publish,
+            cancel,
+            cancel_at_intent,
         }
     }
 
@@ -264,7 +283,7 @@ impl Edits {
         self.session
             .submit("go".to_owned(), InputSource::ExecArg)
             .unwrap();
-        block_on(self.session.run_turn(&CancellationToken::new())).unwrap();
+        block_on(self.session.run_turn(&self.cancel)).unwrap();
         let bodies = bodies_of(&self.fs);
         (self, bodies)
     }

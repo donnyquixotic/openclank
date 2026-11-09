@@ -9,14 +9,16 @@ use serde_json::{Value, json};
 
 use super::arguments::{only, path};
 use super::{InvalidArguments, MAX_PATH_CHARS};
-use crate::provider::ToolSpec;
+use crate::provider::{MAX_ARGS_BYTES, ToolSpec};
 use crate::record::JsonObject;
 
 /// The longest `old_string` or `new_string`, in UTF-8 bytes.
 pub const MAX_EDIT_STRING_BYTES: usize = 64 * 1024;
 
-/// The longest `content` of a `write`, in UTF-8 bytes.
-pub const MAX_WRITE_CONTENT_BYTES: usize = 1024 * 1024;
+/// The longest `content` of a `write`, in UTF-8 bytes: the bound a call's
+/// whole argument text has when it arrives, which escaping only grows, so
+/// no longer content can reach the validator.
+pub const MAX_WRITE_CONTENT_BYTES: usize = MAX_ARGS_BYTES;
 
 /// The largest file an edit or a write replaces, in bytes; a read of a
 /// larger file records no observation.
@@ -79,7 +81,7 @@ impl WriteTool {
                 json!({
                     "path": path_schema(),
                     "content": text(format!(
-                        "The whole new contents of the file; at most {MAX_WRITE_CONTENT_BYTES} bytes as UTF-8."
+                        "The whole new contents of the file; the call's arguments, as JSON, must stay within {MAX_ARGS_BYTES} bytes."
                     )),
                 }),
                 &["path", "content"],
