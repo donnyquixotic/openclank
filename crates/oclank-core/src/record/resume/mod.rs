@@ -9,6 +9,7 @@
 //! nothing twice.
 
 mod children;
+mod edit;
 mod grants;
 mod probe;
 mod read_proof;
@@ -22,25 +23,24 @@ use serde::Serialize;
 
 use super::{
     Cost, Effects, Layout, LedgerOverflow, Omitted, OpenError, Opened, Purpose, ReconcileEntry,
-    Record, RecordBody, Replay, Resumed, Seq, SessionId, ToolIntent, TurnEnd, TurnFinished, Usage,
-    WriteError, Writer, fitting, open,
+    Record, RecordBody, Replay, Resumed, Seq, SessionId, TurnEnd, TurnFinished, Usage, WriteError,
+    Writer, fitting, open,
 };
 use children::{OpenChild, Recovery};
 
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
+pub use edit::Inspected;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
 pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, STOP_WAIT, Unbound, probe};
 pub use reconcile::{Action, MAX_NOTE_BYTES, ReconcileError};
 
-/// Looks at what a confined operation left behind when a crash cut it.
-///
-/// An edit or a write compares the file with its intended result; nothing
-/// is changed.
+/// Looks at the path an edit or a write recorded when a crash cut it after
+/// its intent, so resume can tell whether the change was applied.
 pub trait Inspector {
-    /// What was found, in words the model reads; empty when there is nothing
-    /// to check.
-    fn inspect(&self, intent: &ToolIntent) -> String;
+    /// What the stored spelling `path`, relative to the session's worktree,
+    /// names now, walked without following links; nothing is changed.
+    fn inspect(&self, path: &str) -> Inspected;
 }
 
 /// A session resumed and ready for the user.

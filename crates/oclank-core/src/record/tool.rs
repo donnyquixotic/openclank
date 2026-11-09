@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::session::SandboxKind;
 use super::types::{
-    Capture, ContentHash, Envelope, ErrorInfo, JsonObject, Money, Op, PathRef, ProcessIdentity,
-    Rule, Seq, SessionId, SessionSeq, Spill, Touched,
+    Capture, ContentHash, Envelope, ErrorInfo, JsonObject, Mode, Money, Op, PathRef,
+    ProcessIdentity, Rule, Seq, SessionId, SessionSeq, Spill, Touched,
 };
 
 /// Where a tool call came from.
@@ -152,8 +152,16 @@ pub struct ApprovalAnswered {
 /// The expected content of a path about to be written.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preimage {
+    /// The stored spelling, relative to the worktree.
     pub path: PathRef,
     pub hash: ContentHash,
+    /// Read with the hash; absent in records written before modes were.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::present_value"
+    )]
+    pub mode: Option<Mode>,
 }
 
 /// The confinement a tool runs under.

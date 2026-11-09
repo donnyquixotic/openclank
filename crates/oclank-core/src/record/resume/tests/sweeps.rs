@@ -13,12 +13,14 @@ pub(super) fn cut_session() -> SimFs {
     b.turn(1);
     let request = b.reserve(Purpose::Turn, "0.1");
     b.settle_request(request, 1, "0.01");
-    let ids = ["a", "b", "c", "d", "e", "f", "g"];
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
     let output = b.tool_uses(request, &ids);
-    let calls: Vec<Seq> = ids[..6]
+    let tools = ["shell", "shell", "shell", "shell", "shell", "shell", "edit"];
+    let calls: Vec<Seq> = ids
         .iter()
+        .zip(tools)
         .zip(0..)
-        .map(|(id, index)| b.call(output, index, id, "shell"))
+        .map(|((id, tool), index)| b.call(output, index, id, tool))
         .collect();
     b.decide(calls[1], Decision::Deny, Some(PolicyDenial::Rule));
     b.decide(calls[2], Decision::Ask, None);
@@ -28,6 +30,7 @@ pub(super) fn cut_session() -> SimFs {
     b.intent(calls[4], "shell", sandboxed(false));
     b.process(calls[4]);
     b.intent(calls[5], "shell", unsandboxed());
+    b.edit(calls[6], "src/lib.rs");
     b.compaction();
     b.reserve(Purpose::Compaction, "0.2");
     b.input("later", InputState::Queued);
@@ -154,7 +157,7 @@ fn the_reference_resume_settles_every_automatic_row() {
             (&"f".to_owned(), &ToolState::Uncertain),
         ]
     );
-    assert_eq!(expected.tools.len(), 7, "the uncalled use has its call");
+    assert_eq!(expected.tools.len(), 8, "the uncalled use has its call");
     assert_eq!(
         (
             expected.open_turn,

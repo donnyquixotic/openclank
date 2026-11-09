@@ -8,7 +8,7 @@ mod sweeps;
 pub(super) struct NoEffects;
 
 impl Inspector for NoEffects {
-    fn inspect(&self, _: &ToolIntent) -> String {
+    fn inspect(&self, _: &str) -> Inspected {
         panic!("read recovery must not inspect");
     }
 }

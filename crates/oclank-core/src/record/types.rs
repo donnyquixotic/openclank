@@ -314,15 +314,25 @@ pub enum Mode {
     Symlink,
 }
 
+impl Mode {
+    /// The mode as Git writes it, as the record holds it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Regular => "100644",
+            Self::Executable => "100755",
+            Self::Symlink => "120000",
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for Mode {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mode = String::deserialize(deserializer)?;
-        match mode.as_str() {
-            "100644" => Ok(Self::Regular),
-            "100755" => Ok(Self::Executable),
-            "120000" => Ok(Self::Symlink),
-            _ => Err(serde::de::Error::custom("invalid file mode")),
-        }
+        [Self::Regular, Self::Executable, Self::Symlink]
+            .into_iter()
+            .find(|known| known.as_str() == mode)
+            .ok_or_else(|| serde::de::Error::custom("invalid file mode"))
     }
 }
 

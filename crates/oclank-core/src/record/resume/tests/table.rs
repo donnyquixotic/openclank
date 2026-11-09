@@ -126,8 +126,7 @@ fn a_confined_interrupted_command_settles_with_a_note_and_no_prompt() {
     assert_eq!(
         outcome.result,
         Spill::Inline(
-            "Interrupted by a crash and not run again. The command may still be running.\n\
-             checked shell"
+            "Interrupted by a crash and not run again. The command may still be running."
                 .to_owned()
         )
     );
@@ -140,19 +139,6 @@ fn a_confined_interrupted_command_settles_with_a_note_and_no_prompt() {
         })
     );
     assert_eq!(reconcile, [], "a confined effect needs no verdict");
-}
-
-#[test]
-fn an_interrupted_edit_is_settled_from_what_the_inspector_found() {
-    let (settled, reconcile) = settle(|b, op| b.intent(op, "edit", unsandboxed()));
-    let outcome = only_outcome(&settled);
-    assert_eq!(outcome.status, ToolStatus::Interrupted);
-    assert_eq!(
-        outcome.result,
-        Spill::Inline("Interrupted by a crash and not run again.\nchecked edit".to_owned())
-    );
-    assert_eq!(outcome.process, None, "an edit runs no command");
-    assert_eq!(reconcile, []);
 }
 
 #[test]

@@ -42,6 +42,7 @@ fn every_invalid_fixed_read_field_refuses_before_io() {
             value.preimage = Some(Some(Preimage {
                 path: "/work/proj/f".to_owned(),
                 hash: ContentHash::of(b"before"),
+                mode: Some(Mode::Regular),
             }));
         },
         |value| {

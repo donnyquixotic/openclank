@@ -156,6 +156,15 @@ impl ToolOperation {
         }
     }
 
+    /// The intent of an edit or a write, which the engine's own tools
+    /// perform on one file.
+    #[must_use]
+    pub fn file_change(&self) -> Option<&ToolIntent> {
+        self.intent
+            .as_ref()
+            .filter(|intent| CONFINED_TOOLS.contains(&intent.tool.as_str()))
+    }
+
     /// Whether the operation ran, or was about to run, a command.
     #[must_use]
     pub fn runs_command(&self) -> bool {
