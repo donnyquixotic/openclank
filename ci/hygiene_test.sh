@@ -105,6 +105,22 @@ git -C "$d" commit -q --allow-empty -m 'feat: change' -m 'Generated-by: a tool'
 expect 1 "trailer in a commit message" "$d" HEAD~1 HEAD
 expect 0 "empty range" "$d" HEAD~1 HEAD~1
 
+d=$(repo message-dependabot)
+git -C "$d" commit -q --allow-empty -m 'chore(deps): bump a crate' -m 'Signed-off-by: dependabot[bot] <support@github.com>'
+expect 0 "Dependabot's own sign-off" "$d" HEAD~1 HEAD
+
+d=$(repo message-other-signoff)
+git -C "$d" commit -q --allow-empty -m 'chore(deps): bump a crate' -m 'Signed-off-by: someone <someone@example.com>'
+expect 1 "another sign-off in a commit message" "$d" HEAD~1 HEAD
+
+d=$(repo message-dependabot-and-trailer)
+git -C "$d" commit -q --allow-empty -m 'chore(deps): bump a crate' -m $'Co-authored-by: a tool\nSigned-off-by: dependabot[bot] <support@github.com>'
+expect 1 "a trailer beside Dependabot's sign-off" "$d" HEAD~1 HEAD
+
+d=$(repo message-dependabot-in-line)
+git -C "$d" commit -q --allow-empty -m 'chore(deps): bump a crate' -m 'Signed-off-by: dependabot[bot] <support@github.com> and more'
+expect 1 "Dependabot's sign-off with more on its line" "$d" HEAD~1 HEAD
+
 d=$(repo message-path)
 git -C "$d" commit -q --allow-empty -m 'feat: change' -m 'built at /Users/someone/src'
 expect 1 "private path in a commit message" "$d" HEAD~1 HEAD
