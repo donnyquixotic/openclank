@@ -37,6 +37,8 @@ patterns=(
     '(openclank-notes|review outcome|closure review|acceptance review)'
 )
 
+DEPENDABOT_SIGNOFF='Signed-off-by: dependabot[bot] <support@github.com>'
+
 # report <source> <grep status> <hits> <label> <shape>: grep answers 0 for
 # matches, 1 for none and anything else for a failure, which must not pass
 # as clean. Only locations are printed, never the matching text, so that a
@@ -96,6 +98,11 @@ if [ "$#" -eq 2 ]; then
         git rev-parse --verify --quiet "$revision^{commit}" > /dev/null || abort "unknown revision $revision"
     done
     messages=$(git log --format='commit %h%n%B' "$1..$2") || abort "git log failed"
+    # Dependabot signs off every commit it writes. That exact line names the
+    # bot that opened the pull request, not a tool that wrote a change, so it
+    # alone is left out; any other trailer still fails.
+    messages=$(grep -v -x -F -e "$DEPENDABOT_SIGNOFF" <<< "$messages")
+    [ "$?" -le 1 ] || abort "filtering commit messages failed"
     scan_text "commit messages" "$messages"
 elif [ "$#" -ne 0 ]; then
     abort "usage: ci/hygiene.sh [<base> <head>]"
