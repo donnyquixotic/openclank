@@ -150,6 +150,7 @@ fn cap_std_name_attempts_describe_the_pinned_cap_primitives_release() {
     // The charge restates this release's retry and fallback loop; a new release needs that
     // loop reviewed before this pin moves.
     let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+    assert_eq!(lock.matches("name = \"cap-primitives\"\n").count(), 1);
     assert!(lock.contains("name = \"cap-primitives\"\nversion = \"4.0.3\"\n"));
     assert_eq!(counter::CAP_STD_NAME_ATTEMPTS, 4 + 1);
 }
