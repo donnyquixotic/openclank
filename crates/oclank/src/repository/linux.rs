@@ -61,18 +61,25 @@ pub(super) enum ReadsUnavailable {
 
 /// The repository `cwd` lies in, or `None` outside a supported one.
 pub(super) fn open(cwd: &Path, data: &Path) -> Option<Opened> {
-    let discovery = RepositoryDiscovery::open(cwd).ok()?;
+    RepositoryDiscovery::open(cwd)
+        .ok()
+        .map(|discovery| opened(&discovery, data))
+}
+
+/// The session's binding to `discovery`'s roots, with read tools when the
+/// root's native context can be observed.
+fn opened(discovery: &RepositoryDiscovery, data: &Path) -> Opened {
     let repository = discovery.repository().recorded_path().to_owned();
     let worktree = discovery.worktree().recorded_path().to_owned();
     // A session that cannot reach the repository's files still chats.
-    let reads = observe(&discovery, data).ok().map(|context| {
-        Arc::new(RepositoryReads::new(context, worktree.clone())) as Arc<dyn ReadBackend>
+    let reads = observe(discovery, data).ok().map(|reach| {
+        Arc::new(RepositoryReads::new(reach, worktree.clone())) as Arc<dyn ReadBackend>
     });
-    Some(Opened {
+    Opened {
         repository,
         worktree,
         reads,
-    })
+    }
 }
 
 /// The root's native context, observed under the data directory's lock,
@@ -289,8 +296,12 @@ fn is_not_found_context(error: &ContextError) -> bool {
 
 fn context_failure(error: ContextError) -> ReadFailure {
     match error {
-        ContextError::Cancelled => Stopped::Cancelled.into(),
-        ContextError::TimedOut => Stopped::TimedOut.into(),
+        ContextError::Cancelled | ContextError::Kernel(ProcfsError::Cancelled) => {
+            Stopped::Cancelled.into()
+        }
+        ContextError::TimedOut | ContextError::Kernel(ProcfsError::TimedOut) => {
+            Stopped::TimedOut.into()
+        }
         ContextError::Identity(IdentityError::Io(error))
             if error.kind() == io::ErrorKind::NotADirectory =>
         {

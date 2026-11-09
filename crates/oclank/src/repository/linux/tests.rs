@@ -202,12 +202,28 @@ fn launch_binds_the_worktree_root_from_a_subdirectory() {
     let work = scratch.join("work");
     fs::create_dir_all(work.join(".git/objects")).unwrap();
     fs::write(work.join(".git/HEAD"), b"head").unwrap();
+    fs::write(work.join(".git/config"), b"not evaluated").unwrap();
     fs::create_dir_all(work.join("src/deep")).unwrap();
     let canonical = fs::canonicalize(&work).unwrap();
-    // Discovery walks to the real root, so this host's own ancestors take
-    // part; a repository found above the scratch directory is fine too.
-    if let Some(opened) = open(&work.join("src/deep"), &scratch.join("data")) {
-        assert_eq!(opened.worktree, canonical.to_str().unwrap());
-        assert_eq!(opened.repository, canonical.to_str().unwrap());
-    }
+    let discovery = RepositoryDiscovery::within_fixture(&work.join("src/deep"), &scratch).unwrap();
+    let opened = opened(&discovery, &scratch.join("data"));
+    assert!(opened.reads.is_some());
+    assert_eq!(opened.worktree, canonical.to_str().unwrap());
+    assert_eq!(opened.repository, canonical.to_str().unwrap());
+}
+
+#[test]
+fn native_stops_keep_their_kind() {
+    assert!(matches!(
+        context_failure(ContextError::Kernel(ProcfsError::Cancelled)),
+        ReadFailure::Stopped(Stopped::Cancelled)
+    ));
+    assert!(matches!(
+        context_failure(ContextError::Kernel(ProcfsError::TimedOut)),
+        ReadFailure::Stopped(Stopped::TimedOut)
+    ));
+    assert!(matches!(
+        context_failure(ContextError::TimedOut),
+        ReadFailure::Stopped(Stopped::TimedOut)
+    ));
 }

@@ -12,20 +12,22 @@ const MAX_LINE_CHARS: usize = 2000;
 #[error("The file is not UTF-8 text, so it is not shown.")]
 pub(crate) struct NotText;
 
+/// Room kept within [`MAX_RESULT_BYTES`] for the note that more remains.
+const NOTE_BYTES: usize = 128;
+
 /// Lines `offset` to `offset + limit - 1` of `bytes`, numbered from 1,
-/// within [`MAX_RESULT_BYTES`].
+/// within [`MAX_RESULT_BYTES`], the note that more remains included.
 pub(crate) fn render(bytes: &[u8], offset: u32, limit: u32) -> Result<String, NotText> {
     let text = std::str::from_utf8(bytes).map_err(|_| NotText)?;
     if text.is_empty() {
         return Ok("The file is empty.".to_owned());
     }
-    let lines: Vec<&str> = text
-        .strip_suffix('\n')
-        .unwrap_or(text)
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .collect();
-    let total = lines.len();
+    let body = text.strip_suffix('\n').unwrap_or(text);
+    let lines = || {
+        body.split('\n')
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+    };
+    let total = lines().count();
     let first = usize::try_from(offset).unwrap_or(usize::MAX);
     if first > total {
         return Ok(format!(
@@ -35,9 +37,9 @@ pub(crate) fn render(bytes: &[u8], offset: u32, limit: u32) -> Result<String, No
     let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
     let mut shown = String::new();
     let mut last = first - 1;
-    for (number, line) in (first..).zip(&lines[first - 1..]).take(wanted) {
+    for (number, line) in (first..).zip(lines().skip(first - 1)).take(wanted) {
         let entry = numbered(number, line);
-        if shown.len() + entry.len() > MAX_RESULT_BYTES && last >= first {
+        if shown.len() + entry.len() > MAX_RESULT_BYTES - NOTE_BYTES && last >= first {
             break;
         }
         shown.push_str(&entry);
@@ -98,8 +100,8 @@ mod tests {
         let many = "x".repeat(99) + "\n";
         let file = many.repeat(2000);
         let shown = render(file.as_bytes(), 1, 2000).unwrap();
-        let (body, note) = shown.rsplit_once("[Lines 1-").unwrap();
-        assert!(body.len() <= MAX_RESULT_BYTES, "{}", body.len());
+        assert!(shown.len() <= MAX_RESULT_BYTES, "{}", shown.len());
+        let (_, note) = shown.rsplit_once("[Lines 1-").unwrap();
         assert!(note.ends_with("for more.]\n"), "{note}");
 
         // A single line past the bound is still shown, cut to its limit.

@@ -44,14 +44,11 @@ pub(crate) fn components<'a>(
 }
 
 /// The part of an absolute `requested` path after `worktree`, compared by
-/// whole components, so `/work-other` is not beneath `/work`.
+/// whole components, so `/work-other` is not beneath `/work` and repeated
+/// separators or `.` do not matter.
 fn beneath<'a>(requested: &'a str, worktree: &str) -> Option<&'a str> {
-    let rest = requested.strip_prefix(worktree.trim_end_matches('/'))?;
-    if rest.is_empty() {
-        Some(".")
-    } else {
-        rest.strip_prefix('/')
-    }
+    let rest = Path::new(requested).strip_prefix(worktree).ok()?.to_str()?;
+    Some(if rest.is_empty() { "." } else { rest })
 }
 
 #[cfg(test)]
@@ -97,5 +94,10 @@ mod tests {
             components("/work/proj/../other", work),
             Err(OutsideWorktree::Outside)
         );
+        assert_eq!(
+            components("/work/proj//src/./lib.rs", work),
+            Ok(vec!["src", "lib.rs"])
+        );
+        assert_eq!(components("//work//proj/", work), Ok(vec![]));
     }
 }
