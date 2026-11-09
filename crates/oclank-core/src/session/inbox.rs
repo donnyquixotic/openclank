@@ -36,10 +36,29 @@ impl Session {
     pub(super) async fn woken<T>(
         &mut self,
         mut cancelled: Pin<&mut WaitForCancellationFuture<'_>>,
+        other: impl FnMut(&mut Context<'_>) -> Poll<T>,
+    ) -> Woke<T> {
+        self.woken_by(|cx| cancelled.as_mut().poll(cx).is_ready(), other)
+            .await
+    }
+
+    /// Waits until a command arrives or `other` is ready, commands first,
+    /// for work that observes cancellation itself and must be waited out:
+    /// a cancel does not end this wait.
+    pub(super) async fn inbound_or<T>(
+        &mut self,
+        other: impl FnMut(&mut Context<'_>) -> Poll<T>,
+    ) -> Woke<T> {
+        self.woken_by(|_| false, other).await
+    }
+
+    async fn woken_by<T>(
+        &mut self,
+        mut cancelled: impl FnMut(&mut Context<'_>) -> bool,
         mut other: impl FnMut(&mut Context<'_>) -> Poll<T>,
     ) -> Woke<T> {
         let woke = poll_fn(|cx| {
-            if cancelled.as_mut().poll(cx).is_ready() {
+            if cancelled(cx) {
                 return Poll::Ready(Woke::Cancelled);
             }
             if let Some(inbox) = self.inbox.as_mut()
