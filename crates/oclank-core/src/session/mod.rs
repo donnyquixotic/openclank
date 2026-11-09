@@ -11,6 +11,7 @@
 //! that order.
 
 mod admit;
+mod approval;
 mod calls;
 mod change_display;
 mod commands;
@@ -35,9 +36,9 @@ use crate::frontend::{Command, Event, EventKind};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Bindings, ContentHash, ContextSummary, Cost, EngineError, InputSource, InputState,
-    LedgerOverflow, MAX_INLINE_BYTES, Money, OfferedTools, OfferedToolsError, Policy, Record,
-    RecordBody, Replay, Seq, TurnEnd, TurnFinished, TurnStarted, Usage, UserInput, WriteError,
-    Writer, fitting,
+    LedgerOverflow, MAX_INLINE_BYTES, Money, OfferedTools, OfferedToolsError, PermissionMode,
+    Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished, TurnStarted, Usage, UserInput,
+    WriteError, Writer, fitting,
 };
 use crate::redact::{Redactor, bounded, screened_cut};
 use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped, WriteBackend};
@@ -206,9 +207,16 @@ pub struct Session {
     /// The `policy` record the running turn's snapshot is; set when a turn
     /// starts.
     policy: Seq,
+    /// The mode of the running turn's snapshot; set when a turn starts.
+    mode: PermissionMode,
     /// The latest published `policy` record, which restrictions are checked
     /// against at once.
     live: Live,
+    /// The policy an answer at a prompt this turn published to allow edits
+    /// for the rest of the session, which governs the turn's later edits.
+    relaxed: Option<Seq>,
+    /// The approval prompt the running turn waits on, if any.
+    prompt: Option<approval::OpenPrompt>,
     /// The `bindings` record every turn runs under.
     bindings: Seq,
     /// What the front-end sends, once [`Session::run`] drives the session;
@@ -300,10 +308,13 @@ impl Session {
             offering: None,
             pause: setup.pause,
             policy: Seq(0),
+            mode: setup.policy.mode,
             live: Live {
                 seq: Seq(0),
                 policy: Arc::new(setup.policy.clone()),
             },
+            relaxed: None,
+            prompt: None,
             bindings: Seq(0),
             inbox: None,
             quitting: false,
@@ -406,6 +417,8 @@ impl Session {
     /// step will send. A model that takes no tools is offered none.
     fn start_turn(&mut self, turn: u32, inputs: Vec<Seq>) -> Result<(), SessionError> {
         self.policy = self.live.seq;
+        self.mode = self.live.policy.mode;
+        self.relaxed = None;
         self.offering = if self.capabilities().tools {
             Offering::of(
                 self.reads.as_ref(),

@@ -23,6 +23,7 @@ use crate::tools::{
 use fake::Scripted;
 
 mod admission;
+mod approval;
 mod launch;
 
 /// What a scripted preparation finds.
@@ -227,7 +228,14 @@ struct Edits {
     cancel: CancellationToken,
     /// Set to cancel the turn as the first intent is written.
     cancel_at_intent: Arc<std::sync::atomic::AtomicBool>,
+    /// Shown every record as it is written, as a front-end sees it.
+    hook: Arc<Mutex<Option<Hook>>>,
+    /// Where the hook's commands go, once the session runs interactively.
+    front: Arc<Mutex<Option<mpsc::Sender<Command>>>>,
 }
+
+/// A scripted front-end: sees each record and may send commands.
+type Hook = Box<dyn FnMut(&RecordBody, &mpsc::Sender<Command>) + Send>;
 
 impl Edits {
     fn new(mode: PermissionMode, responses: Vec<Vec<Scripted>>, writes: Arc<Writes>) -> Self {
@@ -243,10 +251,14 @@ impl Edits {
         let events: Arc<Mutex<Vec<Event>>> = Arc::default();
         let cancel = CancellationToken::new();
         let cancel_at_intent = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (sink, turn, at_intent) = (
+        let hook: Arc<Mutex<Option<Hook>>> = Arc::default();
+        let front: Arc<Mutex<Option<mpsc::Sender<Command>>>> = Arc::default();
+        let (sink, turn, at_intent, seen, sender) = (
             Arc::clone(&events),
             cancel.clone(),
             Arc::clone(&cancel_at_intent),
+            Arc::clone(&hook),
+            Arc::clone(&front),
         );
         let mut session = Session::start(
             writer(&fs),
@@ -259,6 +271,13 @@ impl Edits {
                 );
                 if intent && at_intent.load(std::sync::atomic::Ordering::SeqCst) {
                     turn.cancel();
+                }
+                if let (EventKind::Record(appended), Some(hook), Some(sender)) = (
+                    &event.kind,
+                    seen.lock().unwrap().as_mut(),
+                    sender.lock().unwrap().as_ref(),
+                ) {
+                    hook(&appended.record.body, sender);
                 }
                 sink.lock().unwrap().push(event);
             }),
@@ -274,6 +293,8 @@ impl Edits {
             publish,
             cancel,
             cancel_at_intent,
+            hook,
+            front,
         }
     }
 
@@ -299,6 +320,37 @@ impl Edits {
             .submit("go".to_owned(), InputSource::ExecArg)
             .unwrap();
         block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+        let bodies = bodies_of(&fs);
+        (fs, events, bodies)
+    }
+
+    /// Runs the session interactively on "go" with `front` as its
+    /// front-end, quitting once `turns` turns have finished.
+    fn interactive(
+        self,
+        turns: u32,
+        mut front: impl FnMut(&RecordBody, &mpsc::Sender<Command>) + Send + 'static,
+    ) -> (SimFs, Arc<Mutex<Vec<Event>>>, Vec<RecordBody>) {
+        let (sender, commands) = mpsc::channel(64);
+        *self.front.lock().unwrap() = Some(sender);
+        let mut finished = 0;
+        *self.hook.lock().unwrap() = Some(Box::new(move |body, sender| {
+            front(body, sender);
+            if matches!(body, RecordBody::TurnFinished(_)) {
+                finished += 1;
+                if finished == turns {
+                    sender.try_send(Command::Quit).unwrap();
+                }
+            }
+        }));
+        let Self {
+            fs,
+            events,
+            mut session,
+            ..
+        } = self;
+        session.submit("go".to_owned(), InputSource::Tui).unwrap();
+        block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
         let bodies = bodies_of(&fs);
         (fs, events, bodies)
     }
@@ -370,7 +422,7 @@ fn edit_offering_follows_the_mode() {
     for (mode, expected) in [
         (PermissionMode::AutoEdit, vec!["edit", "write"]),
         (PermissionMode::FullAuto, vec!["edit", "write"]),
-        (PermissionMode::Ask, vec![]),
+        (PermissionMode::Ask, vec!["edit", "write"]),
         (PermissionMode::ReadOnly, vec![]),
     ] {
         let (edits, bodies) =
