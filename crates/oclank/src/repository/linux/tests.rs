@@ -368,3 +368,27 @@ fn guidance_that_cannot_be_read_whole_stops_the_operation() {
     );
     drop(scratch);
 }
+
+#[test]
+fn excluded_guidance_is_omitted_without_being_read() {
+    // Not UTF-8, so acquiring either source would stop the operation.
+    let Some((_scratch, mut reads)) = repository(&[
+        ("AGENTS.md", b"\xff"),
+        ("src/AGENTS.md", b"\xff"),
+        ("src/lib.rs", b"x\n"),
+    ]) else {
+        return;
+    };
+    reads.exclusions = SecretExclusions::new([
+        "AGENTS.md".parse().unwrap(),
+        "src/AGENTS.md".parse().unwrap(),
+    ]);
+    assert_eq!(
+        reads.turn_guidance(&stop()).unwrap(),
+        "1 guidance source(s) omitted.\n"
+    );
+    assert_eq!(
+        read_whole(&reads, "src/lib.rs").unwrap(),
+        "2 guidance source(s) omitted.\n     1\tx\n"
+    );
+}

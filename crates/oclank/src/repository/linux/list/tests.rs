@@ -78,12 +78,16 @@ fn a_listing_sorts_entries_and_counts_what_it_leaves_out() {
 fn a_nested_rule_overrides_its_ancestors_and_braces_are_literal() {
     let nested = format!("{}x{}\n", "{".repeat(40_000), "}".repeat(40_000));
     let Some((_scratch, reads)) = repository(&[
-        (".gitignore", b"*.log\n{a,b}.txt\n"),
+        (".gitignore", b"*.log\n{a,b}.txt\n[x-}].md\n"),
         ("src/.gitignore", b"!keep.log\n"),
         ("src/keep.log", b"x"),
         ("src/other.log", b"x"),
         ("{a,b}.txt", b"x"),
         ("a.txt", b"x"),
+        ("y.md", b"x"),
+        ("bom/.gitignore", "\u{feff}*.txt\n".as_bytes()),
+        ("bom/kept.md", b"x"),
+        ("bom/dropped.txt", b"x"),
         ("deep/.gitignore", nested.as_bytes()),
         ("deep/x", b"x"),
     ]) else {
@@ -98,6 +102,13 @@ fn a_nested_rule_overrides_its_ancestors_and_braces_are_literal() {
     assert!(
         root.contains("a.txt\n") && !root.contains("{a,b}.txt"),
         "{root}"
+    );
+    // A class keeps its braces: `[x-}]` is a range that holds `y`.
+    assert!(!root.contains("y.md"), "{root}");
+    // A leading byte order mark is not part of the first rule.
+    assert_eq!(
+        list(&reads, "bom").unwrap(),
+        ".gitignore\nkept.md\n[Omitted: 1 ignored.]\n"
     );
     // A deeply nested group neither expands nor exhausts the stack.
     assert_eq!(list(&reads, "deep").unwrap(), ".gitignore\nx\n");

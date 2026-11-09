@@ -189,7 +189,9 @@ impl RepositoryReads {
                 other => content_failure(other),
             })?;
         let mut builder = GitignoreBuilder::new(Path::new(&self.worktree).join(scope.join("/")));
-        for line in String::from_utf8_lossy(content.bytes()).lines() {
+        let text = String::from_utf8_lossy(content.bytes());
+        // Git, like the matcher's own file loader, skips a leading BOM.
+        for line in text.strip_prefix('\u{feff}').unwrap_or(&text).lines() {
             // A malformed rule is skipped, as Git does.
             builder.add_line(None, &literal_braces(line)).ok();
         }
@@ -199,26 +201,39 @@ impl RepositoryReads {
     }
 }
 
-/// `line` with its unescaped braces escaped. Git's patterns have no brace
-/// alternation, and the matcher expands nested groups recursively, so a
-/// deeply nested rule could otherwise exhaust the stack.
+/// `line` with its braces escaped outside escapes and character classes.
+/// Git's patterns have no brace alternation, and the matcher expands nested
+/// groups recursively, so a deeply nested rule could otherwise exhaust the
+/// stack.
 fn literal_braces(line: &str) -> String {
     let mut escaped = String::with_capacity(line.len());
-    let mut chars = line.chars();
-    while let Some(next) = chars.next() {
-        match next {
-            '\\' => {
-                escaped.push(next);
-                escaped.extend(chars.next());
-            }
+    let mut rest = line;
+    while let Some(next) = rest.chars().next() {
+        let taken = match next {
+            '\\' => rest.chars().take(2).map(char::len_utf8).sum(),
+            // A class's members are literal, braces included.
+            '[' => class_len(rest).unwrap_or(1),
             '{' | '}' => {
                 escaped.push('\\');
-                escaped.push(next);
+                1
             }
-            _ => escaped.push(next),
-        }
+            _ => next.len_utf8(),
+        };
+        escaped.push_str(&rest[..taken]);
+        rest = &rest[taken..];
     }
     escaped
+}
+
+/// The length of the character class that `pattern` opens with `[`, its
+/// closing `]` included, or `None` when it is not closed.
+fn class_len(pattern: &str) -> Option<usize> {
+    let after = &pattern[1..];
+    let body = after.strip_prefix(['!', '^']).unwrap_or(after);
+    // A `]` first in the class is a member, not its end.
+    let first = usize::from(body.starts_with(']'));
+    let end = body[first..].find(']')?;
+    Some(pattern.len() - body.len() + first + end + 1)
 }
 
 /// Whether the deepest rule set that decides `path` ignores it.
