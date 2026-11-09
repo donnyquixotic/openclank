@@ -43,6 +43,8 @@ struct Summary {
     conversation: Vec<crate::provider::Message>,
     /// By call id, since a call resume writes takes whatever seq is next.
     tools: BTreeMap<String, ToolState>,
+    /// What each settled outcome says changed, by call id.
+    touched: BTreeMap<String, Option<Vec<Touched>>>,
     ledger: Ledger,
     queued_inputs: Vec<Seq>,
     open_turn: Option<u32>,
@@ -59,6 +61,14 @@ fn summary(replay: &Replay) -> Summary {
             .tools
             .values()
             .map(|tool| (tool.call.call_id.clone(), tool.state()))
+            .collect(),
+        touched: operations
+            .tools
+            .values()
+            .filter_map(|tool| {
+                let outcome = tool.outcome.as_ref()?;
+                Some((tool.call.call_id.clone(), outcome.touched.clone()))
+            })
             .collect(),
         ledger: replay.ledger,
         queued_inputs: replay.queued_inputs.clone(),
@@ -158,6 +168,17 @@ fn the_reference_resume_settles_every_automatic_row() {
         ]
     );
     assert_eq!(expected.tools.len(), 8, "the uncalled use has its call");
+    assert_eq!(
+        expected.touched["g"],
+        Some(vec![Touched {
+            path: "src/lib.rs".to_owned(),
+            before: Some(ContentHash::of(b"before")),
+            after: Some(ContentHash::of(b"after")),
+            mode_before: Some(Mode::Regular),
+            mode_after: Some(Mode::Regular),
+        }]),
+        "the interrupted edit is recovered with its recorded states"
+    );
     assert_eq!(
         (
             expected.open_turn,
