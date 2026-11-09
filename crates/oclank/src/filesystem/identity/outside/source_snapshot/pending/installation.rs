@@ -4,12 +4,13 @@ use super::{
     Observation, PendingFile, PrivateDirectory, PrivateFile, PrivateFileError, SourceSnapshot,
     SourceSnapshotError, SyncedPendingSourceSnapshot,
 };
-use crate::filesystem::identity::outside::private_file::pending::replacement::{
-    ReplacedFile, RetiredFile,
-};
+#[cfg(any(not(target_os = "linux"), test))]
+use crate::filesystem::identity::outside::private_file::pending::replacement::ReplacedFile;
+use crate::filesystem::identity::outside::private_file::pending::replacement::RetiredFile;
 use crate::filesystem::identity::outside::source_snapshot::{check_absent, read_body};
 use std::ffi::OsStr;
 use std::fs::File;
+#[cfg(any(not(target_os = "linux"), test))]
 use std::sync::Arc;
 
 impl SyncedPendingSourceSnapshot {
@@ -21,6 +22,11 @@ impl SyncedPendingSourceSnapshot {
         self,
         original: SourceSnapshot,
     ) -> Result<SourceSnapshot, SourceSnapshotError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.install_guarded(original, |_| Ok::<(), SourceSnapshotError>(()))
+        }
+        #[cfg(not(target_os = "linux"))]
         self.install_with_observation(
             original,
             PendingFile::install_new,
@@ -28,6 +34,7 @@ impl SyncedPendingSourceSnapshot {
         )
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn install_with_observation(
         mut self,
         mut original: SourceSnapshot,
@@ -100,3 +107,6 @@ fn require_pending_absence(
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+pub(in crate::filesystem::identity::outside) mod source;
