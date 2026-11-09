@@ -1,10 +1,14 @@
 //! Installation advances exactly one original source slot and repeats complete updated durability.
 
-use super::{PreparedReplacement, ReplacementError, ReplacementTarget};
+#[cfg(any(not(target_os = "linux"), test))]
+use super::ReplacementTarget;
+use super::{PreparedReplacement, ReplacementError};
 use crate::filesystem::identity::outside::scope::rules_lock::sources::{
     Observations, SourceSet, SourcesError,
 };
+#[cfg(any(not(target_os = "linux"), test))]
 use crate::filesystem::identity::outside::source_snapshot::pending::SyncedPendingSourceSnapshot;
+#[cfg(any(not(target_os = "linux"), test))]
 use crate::filesystem::identity::outside::source_snapshot::{SourceSnapshot, SourceSnapshotError};
 
 impl<'sources, 'scope, 'binding> PreparedReplacement<'sources, 'scope, 'binding> {
@@ -14,6 +18,11 @@ impl<'sources, 'scope, 'binding> PreparedReplacement<'sources, 'scope, 'binding>
     /// possibly leaving visible new bytes, without rollback or publication. Semantic validation,
     /// acknowledgements and fresh policy activation remain separate caller obligations.
     pub(crate) fn install(self) -> Result<SourceSet<'sources, 'scope, 'binding>, ReplacementError> {
+        #[cfg(target_os = "linux")]
+        {
+            self.install_owned()
+        }
+        #[cfg(not(target_os = "linux"))]
         self.install_with(
             SyncedPendingSourceSnapshot::install_observed,
             SourceSet::recheck,
@@ -21,6 +30,7 @@ impl<'sources, 'scope, 'binding> PreparedReplacement<'sources, 'scope, 'binding>
         )
     }
 
+    #[cfg(any(not(target_os = "linux"), test))]
     fn install_with(
         mut self,
         install: impl FnOnce(
@@ -45,6 +55,7 @@ impl<'sources, 'scope, 'binding> PreparedReplacement<'sources, 'scope, 'binding>
     }
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 impl Observations {
     fn install_target(
         self,
@@ -86,3 +97,6 @@ impl Observations {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(target_os = "linux")]
+mod source;

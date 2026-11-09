@@ -274,3 +274,52 @@ fn source_rules_durability_public_preparation_dispatches_complete_source_guards(
         Some(b"repository".as_slice())
     );
 }
+
+#[test]
+fn source_rules_durability_public_installation_dispatches_complete_direct_guards() {
+    use crate::filesystem::identity::outside::scope::rules_lock::sources::replacement::ReplacementTarget;
+    let Some(fixture) = fixture().unwrap() else {
+        return;
+    };
+    let discovery = fixture.discover(".").unwrap();
+    let lock = fixture.lock(&discovery).unwrap();
+    let binding = fixture.ordinary().unwrap();
+    store(&lock, &binding).unwrap();
+    let mut scope = BindingScope::select(&lock, discovery).unwrap();
+    let mut rules = scope.acquire_rules_lock(RulesAccess::Exclusive).unwrap();
+    seed(&mut rules).unwrap();
+    project(&binding, b"project").unwrap();
+    let prepared = rules
+        .collect_sources()
+        .unwrap()
+        .prepare_replacement(ReplacementTarget::Repository, b"proposed".to_vec())
+        .unwrap();
+    let count = OpenCountScope::start().unwrap();
+    let mut installed = prepared.install().unwrap();
+    let count = count.finish_counts().unwrap();
+    let ancestors = schedule::root(&fixture)
+        .unwrap()
+        .join("data/rules")
+        .ancestors()
+        .count();
+    let trusted_sync_cuts = 5 + 3 * (8 + 2 * ancestors);
+    let outer_guards = 17 + 2 * 15;
+    let inherited_recipe = 2 + 2 + 4 + 4 + 2 + 2 + 2;
+    // Pending-name statat probes are checked separately from named-entry opens.
+    let direct_guards = 5 * 17 + 7 * 15;
+    assert_eq!(
+        count.entries,
+        required_rule_named_checks(&fixture).unwrap()
+            + 15 * u64::try_from(trusted_sync_cuts).unwrap()
+            + outer_guards
+            + inherited_recipe
+            + direct_guards
+    );
+    assert_eq!(
+        installed
+            .contents()
+            .unwrap()
+            .get(super::super::super::super::SourceKind::Repository),
+        Some(b"proposed".as_slice())
+    );
+}

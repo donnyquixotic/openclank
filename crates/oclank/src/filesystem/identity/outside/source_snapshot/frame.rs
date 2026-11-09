@@ -144,3 +144,15 @@ impl<'source> SourceObservation<'source> {
         }
     }
 }
+
+/// Checks the original detached object and bytes without making a named-file claim.
+pub(in crate::filesystem::identity::outside) fn check_retired(
+    file: &crate::filesystem::identity::outside::private_file::pending::replacement::RetiredFile,
+    bytes: &[u8],
+    checked: &CheckedPrivateDirectory<'_, '_>,
+) -> Result<bool, SourceSnapshotError> {
+    file.recheck_within(checked)?;
+    let equal = compare_bytes(file.file(), bytes, checked.controls())?;
+    file.recheck_within(checked)?;
+    Ok(equal)
+}
