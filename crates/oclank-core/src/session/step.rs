@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use super::calls::tool_uses;
+use super::calls::{Called, tool_uses};
 use super::commands::Refusal;
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
@@ -165,8 +165,15 @@ impl Session {
             model: self.active.model.clone(),
             system: self.system.clone(),
             messages,
-            tools: Vec::new(),
-            tool_choice: ToolChoice::None,
+            tools: self
+                .offering
+                .as_ref()
+                .map_or_else(Vec::new, |offering| offering.specs().to_vec()),
+            tool_choice: if self.offering.is_some() {
+                ToolChoice::Auto
+            } else {
+                ToolChoice::None
+            },
             effort: self
                 .active
                 .effort
@@ -223,6 +230,14 @@ impl Session {
         // this loop.
         let mut attempt = 1;
         loop {
+            if self.offering.is_some() && !self.capabilities().tools {
+                self.append(RecordBody::Error(EngineError {
+                    class: Refusal::Unsupported.as_str().to_owned(),
+                    message: "the model no longer takes the tools this turn offers".to_owned(),
+                    op: None,
+                }))?;
+                return Ok(Next::End(TurnEnd::Error));
+            }
             let Some(spent) = self.reserve(op, attempt, reservation, output_limit)? else {
                 return Ok(Next::End(TurnEnd::Budget));
             };
@@ -233,9 +248,17 @@ impl Session {
             let outcome = self.stream(request.clone(), cancel).await?;
             let settled = Settled::of(outcome, &self.redactor, attempt + 1, self.pause.jitter());
             let retry = settled.retry;
-            let next = self.record_outcome(op, attempt, settled, reservation, totals, spent)?;
+            let (next, calls) =
+                self.record_outcome(op, attempt, settled, reservation, totals, spent)?;
+            if let Some(called) = calls {
+                let stopping = !matches!(next, Next::Continue);
+                self.answer(called, stopping, cancel).await?;
+            }
             let Some(delay) = retry else {
-                return Ok(next);
+                return Ok(match next {
+                    Next::Continue if cancel.is_cancelled() => Next::End(TurnEnd::Cancelled),
+                    next => next,
+                });
             };
             if !self.wait(delay, cancel).await? {
                 return Ok(Next::End(TurnEnd::Cancelled));
@@ -347,9 +370,9 @@ impl Session {
         }
     }
 
-    /// Writes the attempt's output and outcome, then answers its calls, and
-    /// says where the turn goes. `spent` is the session's spending before
-    /// this attempt.
+    /// Writes the attempt's output and outcome, and says where the turn goes
+    /// and which calls, of which output, it answers. `spent` is the
+    /// session's spending before this attempt.
     fn record_outcome(
         &mut self,
         op: Op,
@@ -358,7 +381,7 @@ impl Session {
         reservation: Money,
         totals: &mut Totals,
         spent: Cost,
-    ) -> Result<Next, SessionError> {
+    ) -> Result<(Next, Option<Called>), SessionError> {
         let cost = self.cost(settled.accounting, &settled.usage, reservation)?;
         let (uses, output) = match settled.completion {
             Some(completion) if !completion.content.is_empty() => {
@@ -382,14 +405,15 @@ impl Session {
             spent.checked_add(cost).ok_or(SessionError::Money)?,
         ));
         let called = !uses.is_empty();
-        if let Some(output) = output {
-            self.answer(output, uses)?;
-        }
-        Ok(match settled.end {
+        let next = match settled.end {
             Some(end) => Next::End(end),
             None if called => Next::Continue,
             None => Next::End(TurnEnd::Completed),
-        })
+        };
+        let calls = output
+            .filter(|_| called)
+            .map(|output| Called { output, uses });
+        Ok((next, calls))
     }
 
     /// What an attempt costs: nothing when it never left the host, its usage

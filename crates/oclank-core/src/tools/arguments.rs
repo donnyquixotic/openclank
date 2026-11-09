@@ -1,0 +1,180 @@
+//! Validated arguments of the read tools: each value is constructible only
+//! by its tool's validator, which agrees with the offered schema.
+
+use serde_json::Value;
+
+use crate::record::JsonObject;
+
+/// The longest path argument, in characters, as JSON Schema counts them.
+pub const MAX_PATH_CHARS: usize = 4096;
+
+/// The longest search pattern, in characters.
+pub const MAX_PATTERN_CHARS: usize = 1024;
+
+/// The most lines one read returns, and its default.
+pub const MAX_LINES: u32 = 2000;
+
+/// The path a listing or search starts from when the call names none.
+const ROOT: &str = ".";
+
+/// Arguments that do not satisfy the tool's schema; the model is told only
+/// to follow it, so no detail is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the arguments do not satisfy the tool's parameter schema")]
+pub struct InvalidArguments;
+
+/// A validated call of one read tool.
+#[expect(missing_docs, reason = "each variant carries its tool's arguments")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadCall {
+    Grep(GrepArgs),
+    List(ListArgs),
+    Read(ReadArgs),
+}
+
+/// A validated `read`: a path and a line range within [`MAX_LINES`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadArgs {
+    path: String,
+    offset: u32,
+    limit: u32,
+}
+
+impl ReadArgs {
+    pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
+        only(args, &["path", "offset", "limit"])?;
+        Ok(Self {
+            path: path(args)?.ok_or(InvalidArguments)?,
+            offset: integer(args, "offset", u32::MAX)?.unwrap_or(1),
+            limit: integer(args, "limit", MAX_LINES)?.unwrap_or(MAX_LINES),
+        })
+    }
+
+    /// As the model wrote it, relative to the repository root.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The first line to read, from 1.
+    #[must_use]
+    pub const fn offset(&self) -> u32 {
+        self.offset
+    }
+
+    /// The most lines to read, from 1 to [`MAX_LINES`].
+    #[must_use]
+    pub const fn limit(&self) -> u32 {
+        self.limit
+    }
+}
+
+/// A validated `list`: the directory to list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListArgs {
+    path: String,
+}
+
+impl ListArgs {
+    pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
+        only(args, &["path"])?;
+        Ok(Self {
+            path: path(args)?.unwrap_or_else(|| ROOT.to_owned()),
+        })
+    }
+
+    /// As the model wrote it, relative to the repository root; `.` when the
+    /// call named none.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+/// A validated `grep`: a pattern, where to search, and whether case counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrepArgs {
+    pattern: String,
+    path: String,
+    ignore_case: bool,
+}
+
+impl GrepArgs {
+    pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
+        only(args, &["pattern", "path", "ignore_case"])?;
+        Ok(Self {
+            pattern: string(args, "pattern", MAX_PATTERN_CHARS)?.ok_or(InvalidArguments)?,
+            path: path(args)?.unwrap_or_else(|| ROOT.to_owned()),
+            ignore_case: boolean(args, "ignore_case")?.unwrap_or(false),
+        })
+    }
+
+    /// A regular expression, unchecked: whether it compiles is the search's
+    /// to report.
+    #[must_use]
+    pub fn pattern(&self) -> &str {
+        &self.pattern
+    }
+
+    /// As the model wrote it, relative to the repository root; `.` when the
+    /// call named none.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether lines match without regard to case.
+    #[must_use]
+    pub const fn ignore_case(&self) -> bool {
+        self.ignore_case
+    }
+}
+
+/// Refuses any field outside `known`.
+fn only(args: &JsonObject, known: &[&str]) -> Result<(), InvalidArguments> {
+    if args.keys().all(|key| known.contains(&key.as_str())) {
+        Ok(())
+    } else {
+        Err(InvalidArguments)
+    }
+}
+
+fn path(args: &JsonObject) -> Result<Option<String>, InvalidArguments> {
+    string(args, "path", MAX_PATH_CHARS)
+}
+
+/// A string field of 1 to `max_chars` characters, if present.
+fn string(
+    args: &JsonObject,
+    key: &str,
+    max_chars: usize,
+) -> Result<Option<String>, InvalidArguments> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::String(text)) if !text.is_empty() && text.chars().count() <= max_chars => {
+            Ok(Some(text.clone()))
+        }
+        Some(_) => Err(InvalidArguments),
+    }
+}
+
+/// A whole-number field from 1 to `max`, if present.
+fn integer(args: &JsonObject, key: &str, max: u32) -> Result<Option<u32>, InvalidArguments> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|number| u32::try_from(number).ok())
+            .filter(|number| (1..=max).contains(number))
+            .map(Some)
+            .ok_or(InvalidArguments),
+    }
+}
+
+fn boolean(args: &JsonObject, key: &str) -> Result<Option<bool>, InvalidArguments> {
+    match args.get(key) {
+        None => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(InvalidArguments),
+    }
+}
