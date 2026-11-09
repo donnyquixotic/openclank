@@ -5,7 +5,7 @@ use super::*;
 struct NoInspection;
 
 impl Inspector for NoInspection {
-    fn inspect(&self, _: &ToolIntent) -> String {
+    fn inspect(&self, _: &str) -> Inspected {
         panic!("a refused child must not be inspected");
     }
 }

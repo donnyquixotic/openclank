@@ -13,12 +13,14 @@ pub(super) fn cut_session() -> SimFs {
     b.turn(1);
     let request = b.reserve(Purpose::Turn, "0.1");
     b.settle_request(request, 1, "0.01");
-    let ids = ["a", "b", "c", "d", "e", "f", "g"];
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
     let output = b.tool_uses(request, &ids);
-    let calls: Vec<Seq> = ids[..6]
+    let tools = ["shell", "shell", "shell", "shell", "shell", "shell", "edit"];
+    let calls: Vec<Seq> = ids
         .iter()
+        .zip(tools)
         .zip(0..)
-        .map(|(id, index)| b.call(output, index, id, "shell"))
+        .map(|((id, tool), index)| b.call(output, index, id, tool))
         .collect();
     b.decide(calls[1], Decision::Deny, Some(PolicyDenial::Rule));
     b.decide(calls[2], Decision::Ask, None);
@@ -28,6 +30,7 @@ pub(super) fn cut_session() -> SimFs {
     b.intent(calls[4], "shell", sandboxed(false));
     b.process(calls[4]);
     b.intent(calls[5], "shell", unsandboxed());
+    b.edit(calls[6], "src/lib.rs");
     b.compaction();
     b.reserve(Purpose::Compaction, "0.2");
     b.input("later", InputState::Queued);
@@ -40,6 +43,8 @@ struct Summary {
     conversation: Vec<crate::provider::Message>,
     /// By call id, since a call resume writes takes whatever seq is next.
     tools: BTreeMap<String, ToolState>,
+    /// What each settled outcome says changed, by call id.
+    touched: BTreeMap<String, Option<Vec<Touched>>>,
     ledger: Ledger,
     queued_inputs: Vec<Seq>,
     open_turn: Option<u32>,
@@ -56,6 +61,14 @@ fn summary(replay: &Replay) -> Summary {
             .tools
             .values()
             .map(|tool| (tool.call.call_id.clone(), tool.state()))
+            .collect(),
+        touched: operations
+            .tools
+            .values()
+            .filter_map(|tool| {
+                let outcome = tool.outcome.as_ref()?;
+                Some((tool.call.call_id.clone(), outcome.touched.clone()))
+            })
             .collect(),
         ledger: replay.ledger,
         queued_inputs: replay.queued_inputs.clone(),
@@ -154,7 +167,18 @@ fn the_reference_resume_settles_every_automatic_row() {
             (&"f".to_owned(), &ToolState::Uncertain),
         ]
     );
-    assert_eq!(expected.tools.len(), 7, "the uncalled use has its call");
+    assert_eq!(expected.tools.len(), 8, "the uncalled use has its call");
+    assert_eq!(
+        expected.touched["g"],
+        Some(vec![Touched {
+            path: "src/lib.rs".to_owned(),
+            before: Some(ContentHash::of(b"before")),
+            after: Some(ContentHash::of(b"after")),
+            mode_before: Some(Mode::Regular),
+            mode_after: Some(Mode::Regular),
+        }]),
+        "the interrupted edit is recovered with its recorded states"
+    );
     assert_eq!(
         (
             expected.open_turn,

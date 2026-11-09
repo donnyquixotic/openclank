@@ -10,6 +10,7 @@ use crate::record::*;
 use crate::redact::Redactor;
 
 mod children;
+mod edits;
 mod grants;
 mod read_proof;
 mod read_state;
@@ -59,12 +60,15 @@ fn sandbox(available: bool) -> SandboxState {
     }
 }
 
-/// Reports what it finds the same way every time.
+/// Finds every path at the intended result [`Builder::edit`] records.
 struct Found;
 
 impl Inspector for Found {
-    fn inspect(&self, intent: &ToolIntent) -> String {
-        format!("checked {}", intent.tool)
+    fn inspect(&self, _: &str) -> Inspected {
+        Inspected::File {
+            hash: ContentHash::of(b"after"),
+            mode: Mode::Regular,
+        }
     }
 }
 
@@ -98,8 +102,8 @@ impl Grants for Rules {
 struct FoundAtLength;
 
 impl Inspector for FoundAtLength {
-    fn inspect(&self, intent: &ToolIntent) -> String {
-        format!("checked {}: {}", intent.tool, "y".repeat(MAX_INLINE_BYTES))
+    fn inspect(&self, _: &str) -> Inspected {
+        Inspected::Unavailable("y".repeat(MAX_INLINE_BYTES))
     }
 }
 
@@ -329,6 +333,34 @@ impl Builder {
             sandbox,
             env_policy: hash(),
             timeout_ms: 10,
+            policy: Seq(2),
+            child: Some(None),
+            child_budget_usd: Some(None),
+        }));
+    }
+
+    /// The intent of an edit of `path`, read as a regular file.
+    fn edit(&mut self, op: Seq, path: &str) {
+        self.append(RecordBody::ToolIntent(ToolIntent {
+            after: Some(AfterImage {
+                hash: ContentHash::of(b"after"),
+                mode: Mode::Regular,
+            }),
+            read_execution: None,
+            op,
+            tool: "edit".to_owned(),
+            args: Spill::Inline(JsonObject::new()),
+            intent_hash: hash(),
+            cwd: "/work/proj".to_owned(),
+            preimage: Some(Some(Preimage {
+                path: path.to_owned(),
+                hash: ContentHash::of(b"before"),
+                mode: Some(Mode::Regular),
+            })),
+            observed_absent: Vec::new(),
+            sandbox: unsandboxed(),
+            env_policy: ContentHash::of(b"{}"),
+            timeout_ms: 30_000,
             policy: Seq(2),
             child: Some(None),
             child_budget_usd: Some(None),

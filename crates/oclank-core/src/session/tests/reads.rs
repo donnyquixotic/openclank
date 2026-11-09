@@ -253,7 +253,7 @@ fn resume_on(fs: &SimFs) -> crate::record::ResumedSession {
 struct NoRecoveryEffects;
 
 impl crate::record::Inspector for NoRecoveryEffects {
-    fn inspect(&self, _: &ToolIntent) -> String {
+    fn inspect(&self, _: &str) -> crate::record::Inspected {
         panic!("an evidenced read must not be inspected");
     }
 }

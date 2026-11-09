@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::children::Child;
 use super::grants::declined_text;
-use super::{Inspector, Session};
+use super::{Inspector, Session, edit};
 use crate::record::{
     Accounting, Answer, ApprovalAnswered, Attempt, CompactionFailed, CompactionFailure, Cost,
     DenyReason, Envelope, EnvelopeStatus, GrantDecline, Money, Op, Operations, Origin, Ownership,
@@ -369,24 +369,25 @@ fn settled_text(reconciled: &Reconciled) -> String {
     text
 }
 
-/// The outcome of a confined operation a crash cut: what the inspector
-/// found, and, for a command, that it may still be running.
+/// The outcome of a confined operation a crash cut: for an edit or a write,
+/// what its path holds, and for a command, that it may still be running.
 fn interrupted(tool: &ToolOperation, inspector: &dyn Inspector) -> ToolOutcome {
     let runs_command = tool.runs_command();
     let mut result = INTERRUPTED.to_owned();
     if runs_command {
         result.push_str(MAY_STILL_RUN);
     }
-    if let Some(intent) = &tool.intent {
-        let found = inspector.inspect(intent);
-        if !found.is_empty() {
-            result.push('\n');
-            result.push_str(&found);
-        }
+    let mut touched = None;
+    if let Some(intent) = tool.file_change() {
+        let settlement = edit::settle(intent, inspector);
+        result.push('\n');
+        result.push_str(&settlement.found);
+        touched = settlement.touched.map(|touched| vec![touched]);
     }
     ToolOutcome {
         status: ToolStatus::Interrupted,
         result: Spill::Inline(result),
+        touched,
         process: runs_command.then(|| ProcessOutcome {
             pgid: tool.process.as_ref().map(|process| process.pgid),
             reaped: false,

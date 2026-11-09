@@ -384,6 +384,7 @@ fn tool_bodies() -> Vec<RecordBody> {
             preimage: Some(Some(Preimage {
                 path: "src/lib.rs".to_owned(),
                 hash: hash('a'),
+                mode: Some(Mode::Executable),
             })),
             observed_absent: vec!["src/new.rs".to_owned()],
             sandbox: AppliedSandbox {

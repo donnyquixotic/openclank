@@ -60,6 +60,7 @@ fn raw_read_evidence_keeps_omission_null_and_values_distinct() {
         Some(Some(Preimage {
             path: "f".to_owned(),
             hash: ContentHash::of(b"before"),
+            mode: None,
         }))
     );
     assert_eq!(
@@ -122,5 +123,31 @@ fn raw_permission_evidence_keeps_omission_null_and_values_distinct() {
         };
         assert_eq!(decided.rule, rule);
         assert_eq!(decided.deny_reason, denial);
+    }
+}
+
+#[test]
+fn a_preimage_mode_is_kept_when_recorded_and_absent_otherwise() {
+    let hash = ContentHash::of(b"before");
+    let preimage = |mode: &str| {
+        format!(
+            r#", "preimage":{{"path":"src/lib.rs","hash":"{}"{mode}}}"#,
+            hash.as_str()
+        )
+    };
+    for (mode, expected) in [
+        ("", None),
+        (r#","mode":"100644""#, Some(Mode::Regular)),
+        (r#","mode":"100755""#, Some(Mode::Executable)),
+    ] {
+        let intent = read_intent(&raw_intent(&preimage(mode), ""));
+        let Some(Some(recorded)) = intent.preimage else {
+            panic!("no preimage");
+        };
+        assert_eq!(recorded.mode, expected);
+    }
+    for mode in [r#","mode":null"#, r#","mode":"100600""#, r#","mode":420"#] {
+        let raw = raw_intent(&preimage(mode), "");
+        assert!(serde_json::from_slice::<Record>(&raw).is_err(), "{mode}");
     }
 }
