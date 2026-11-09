@@ -77,7 +77,7 @@ impl Session {
         let began = Instant::now();
         let stop = Stop::new(cancel.clone(), began + call.tool().timeout());
         let mut worker =
-            WriteWorker::spawn(backend, call.clone(), stop).map_err(SessionError::ReadThread)?;
+            WriteWorker::spawn(backend, call.clone(), stop).map_err(SessionError::ToolThread)?;
         let Prepared { spellings, found } = self.wait_for(cancel, worker.prepared()).await?;
         let change = match self.admit(op, &call, &spellings, found, began, cancel)? {
             Ok(change) => change,
@@ -131,19 +131,20 @@ impl Session {
             self.not_executed(op, None, STOPPING)?;
             return Ok(Err(Settled::Stopped));
         }
-        let denial = match &found {
-            Found::Denied(denial) => Some(*denial),
-            Found::Failed(_) | Found::Ready(_) => self.restricted(spellings),
-        };
-        if let Some(denial) = denial {
-            self.decide_edit(op, Some(denial))?;
-            self.deny(op, denial)?;
-            return Ok(Err(Settled::Finished));
-        }
-        match found {
+        let found = match found {
+            Found::Denied(denial) => Err(denial),
+            Found::Failed(failure) => Ok(Err(failure)),
             Found::Ready(change) => Ok(Ok(change)),
-            Found::Failed(failure) => self.failed(op, call, failure, began).map(Err),
-            Found::Denied(_) => Ok(Err(Settled::Finished)),
+        };
+        // A restriction wins over a failure, whose text could name the path.
+        match found.and_then(|found| self.restricted(spellings).map_or(Ok(found), Err)) {
+            Err(denial) => {
+                self.decide_edit(op, Some(denial))?;
+                self.deny(op, denial)?;
+                Ok(Err(Settled::Finished))
+            }
+            Ok(Err(failure)) => self.failed(op, call, failure, began).map(Err),
+            Ok(Ok(change)) => Ok(Ok(change)),
         }
     }
 

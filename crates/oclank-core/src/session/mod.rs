@@ -160,11 +160,11 @@ pub enum SessionError {
     /// A tool's worker ended without its message; the operation stays
     /// open for resume to settle.
     #[error("a tool's worker stopped without reporting")]
-    ReadWorker,
+    ToolWorker,
     /// No thread could be started for a tool; its call stays open for
     /// resume to settle.
     #[error("a tool's worker could not start: {0}")]
-    ReadThread(#[source] std::io::Error),
+    ToolThread(#[source] std::io::Error),
     /// The turn's offered tool names cannot be recorded.
     #[error("the offered tools: {0}")]
     Offering(#[from] OfferedToolsError),
@@ -462,7 +462,7 @@ impl Session {
             .spawn(move || {
                 sender.send(reads.turn_guidance(&stop)).ok();
             })
-            .map_err(SessionError::ReadThread)?;
+            .map_err(SessionError::ToolThread)?;
         let loaded = self.wait_for(cancel, &mut receiver).await;
         // The thread sent its result or ended without one, which the wait
         // already reports.

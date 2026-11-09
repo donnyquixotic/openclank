@@ -89,7 +89,7 @@ impl Session {
             call,
         } = admitted;
         let stop = Stop::new(cancel.clone(), Instant::now() + tool.timeout());
-        let mut worker = Worker::spawn(backend, call, stop).map_err(SessionError::ReadThread)?;
+        let mut worker = Worker::spawn(backend, call, stop).map_err(SessionError::ToolThread)?;
         let excluded = self.wait_for(cancel, worker.excluded()).await?;
         // Commands that already arrived act before the decision, so a cancel
         // sent while the call was prepared stops it here.
@@ -137,7 +137,7 @@ impl Session {
                 .await
             {
                 Woke::Inbound(inbound) => self.handle(inbound, Some(cancel))?,
-                Woke::Other(message) => return message.map_err(|_| SessionError::ReadWorker),
+                Woke::Other(message) => return message.map_err(|_| SessionError::ToolWorker),
                 Woke::Cancelled => {}
             }
         }
