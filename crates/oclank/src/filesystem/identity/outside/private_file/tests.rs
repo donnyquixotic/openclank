@@ -411,3 +411,16 @@ mod operations;
 mod location;
 
 mod frame;
+
+#[test]
+fn private_file_exclusive_creation_counts_each_attempt_as_a_generic_lookup() {
+    use crate::filesystem::identity::directory_open::counter::OpenCountScope;
+
+    let scratch = Scratch::created("private-file-creation-count");
+    let directory = Directory::open(&scratch).unwrap();
+    let scope = OpenCountScope::start().unwrap();
+    create_private(&directory, OsStr::new("created")).unwrap();
+    assert!(create_private(&directory, OsStr::new("created")).is_err());
+    let counts = scope.finish_counts().unwrap();
+    assert_eq!((counts.directories, counts.entries), (0, 2));
+}

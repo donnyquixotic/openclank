@@ -8,6 +8,7 @@ use std::rc::Rc;
 thread_local! {
     static OPENS: Cell<Option<OpenCounts>> = const { Cell::new(None) };
     static CUTS: Cell<Option<Cuts>> = const { Cell::new(None) };
+    static SCOPES: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Attempted native opens, independent of lookup success or the selected object's eventual kind.
@@ -50,8 +51,10 @@ pub(crate) struct Measurement {
     pub(crate) cuts: CutLedger,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Cuts {
+    /// Distinguishes this scope from earlier and later scopes on the same thread.
+    scope: u64,
     ledger: CutLedger,
     running: u64,
 }
@@ -78,7 +81,18 @@ impl OpenCountScope {
                 return Err(CounterError::AlreadyActive);
             }
             count.set(Some(OpenCounts::default()));
-            CUTS.with(|cuts| cuts.set(Some(Cuts::default())));
+            let scope = SCOPES.with(|scopes| {
+                let next = scopes.get().wrapping_add(1);
+                scopes.set(next);
+                next
+            });
+            CUTS.with(|cuts| {
+                cuts.set(Some(Cuts {
+                    scope,
+                    ledger: CutLedger::default(),
+                    running: 0,
+                }));
+            });
             Ok(Self { owner: PhantomData })
         })
     }
@@ -122,8 +136,9 @@ impl Drop for OpenCountScope {
     }
 }
 
-/// One frame's position in the active scope; inert when no scope is active.
+/// One frame's position in the scope active when it started; inert when none was.
 pub(in crate::filesystem::identity) struct FrameMark {
+    scope: Option<u64>,
     nodes: u64,
     opened: u64,
 }
@@ -131,46 +146,50 @@ pub(in crate::filesystem::identity) struct FrameMark {
 impl FrameMark {
     /// Marks a frame over `nodes` retained selections before its opening sweep.
     pub(in crate::filesystem::identity) fn start(nodes: usize) -> Self {
-        update_cuts(|cuts| {
-            if cuts.running > 0 {
-                cuts.ledger.nested_frames += 1;
+        let scope = CUTS.with(|cuts| {
+            let mut value = cuts.get()?;
+            if value.running > 0 {
+                value.ledger.nested_frames += 1;
             }
-            cuts.running += 1;
+            value.running += 1;
+            cuts.set(Some(value));
+            Some(value.scope)
         });
         Self {
+            scope,
             nodes: u64::try_from(nodes).unwrap_or(u64::MAX),
             opened: attempted_opens(),
         }
     }
 
-    /// Records the frame after its closing sweep or its first failure.
+    /// Records the frame after its closing sweep or its first failure, only into its own scope.
     pub(in crate::filesystem::identity) fn finish(self) {
         let own = attempted_opens().saturating_sub(self.opened);
-        update_cuts(|cuts| {
-            cuts.running = cuts.running.saturating_sub(1);
-            let ledger = &mut cuts.ledger;
+        CUTS.with(|cuts| {
+            let Some(mut value) = cuts.get().filter(|value| Some(value.scope) == self.scope) else {
+                return;
+            };
+            value.running = value.running.saturating_sub(1);
+            let ledger = &mut value.ledger;
             ledger.frames += 1;
             ledger.frame_nodes += self.nodes;
             ledger.largest_frame = ledger.largest_frame.max(self.nodes);
             if own > self.nodes.saturating_mul(8).saturating_add(32) {
                 ledger.frames_over_bound += 1;
             }
-            if cuts.running == 0 {
+            if value.running == 0 {
                 ledger.frame_opens += own;
             }
+            cuts.set(Some(value));
         });
     }
 }
 
 /// Counts one attempted directory sync before its native call.
 pub(in crate::filesystem::identity) fn record_directory_sync() {
-    update_cuts(|cuts| cuts.ledger.directory_syncs += 1);
-}
-
-fn update_cuts(change: impl FnOnce(&mut Cuts)) {
     CUTS.with(|cuts| {
         if let Some(mut value) = cuts.get() {
-            change(&mut value);
+            value.ledger.directory_syncs += 1;
             cuts.set(Some(value));
         }
     });
@@ -191,7 +210,8 @@ pub(super) fn record() {
     });
 }
 
-pub(in crate::filesystem::identity) fn record_entry() {
+/// Counts one generic entry or regular-file lookup attempt before its native call.
+pub(in crate::filesystem) fn record_entry() {
     OPENS.with(|count| {
         if let Some(mut value) = count.get() {
             value.entries = value.entries.saturating_add(1);

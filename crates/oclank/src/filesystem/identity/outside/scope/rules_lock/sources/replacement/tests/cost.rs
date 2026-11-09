@@ -93,10 +93,6 @@ impl Requests {
         }
     }
 
-    const fn count(self) -> u64 {
-        self.worktrees + self.bindings + self.rules
-    }
-
     /// One directory sync per ancestor: the namespace directory, the data root and its
     /// inserted parents, scratch and each of its ancestors, then `/`.
     const fn directory_syncs(self, topology: Topology, scratch_depth: u64) -> u64 {
@@ -113,8 +109,10 @@ struct Schedule {
     other_frames: u64,
     /// Whether ancestor plans add scratch's physical ancestors and both selections of `/`.
     ancestry: bool,
-    /// Initial source selections opened outside any frame.
-    selections: u64,
+    /// Opens outside any frame other than ancestor plans and sync handles. Collection selects
+    /// the Project parent twice, opens its file for selection and two readbacks, and opens
+    /// each present trusted file; preparation creates the pending file.
+    direct_opens: u64,
 }
 
 impl Topology {
@@ -235,14 +233,13 @@ impl Topology {
                 requests: Requests::NONE,
                 other_frames: 47 - 6 * missing,
                 ancestry: false,
-                // The Project directory and file, and each present trusted source.
-                selections: 5 - 3 * missing,
+                direct_opens: 5 + 3 * (1 - missing),
             },
             Phase::Prepare => Schedule {
                 requests: self.rules_durability(),
                 other_frames: 46 + 13 * a,
                 ancestry: true,
-                selections: 0,
+                direct_opens: 1,
             },
             Phase::Complete => Schedule {
                 requests: self
@@ -251,19 +248,19 @@ impl Topology {
                     .and(Self::trusted_durability()),
                 other_frames: 136 + 26 * a - 27 * missing,
                 ancestry: true,
-                selections: 0,
+                direct_opens: 1,
             },
             Phase::Validation => Schedule {
                 requests: Requests::NONE,
                 other_frames: 1,
                 ancestry: false,
-                selections: 0,
+                direct_opens: 0,
             },
             Phase::Reuse => Schedule {
                 requests: self.rules_durability().and(Self::trusted_durability()),
                 other_frames: 44 + 13 * a - 4 * missing,
                 ancestry: true,
-                selections: 0,
+                direct_opens: 0,
             },
         }
     }
@@ -303,11 +300,15 @@ fn assert_sum_of_cuts(topology: Topology, phases: &Phases) {
         assert_eq!(cuts.largest_frame, largest, "{context}");
         assert_eq!(cuts.nested_frames, 0, "{context}");
         assert_eq!(cuts.frames_over_bound, 0, "{context}");
-        // Each request's plan may spend eight opens per selected parent plus eight, and each
-        // sync opens one readable handle.
-        let outside = 9 * syncs + 8 * schedule.requests.count() + schedule.selections;
+        // A plan over D directories selects D - 1 parents for at most 8 * (D - 1) + 8 opens, and
+        // each of its D syncs opens one readable handle: nine per synced directory.
+        let outside = 9 * syncs + schedule.direct_opens;
         let opens = measured.opens.directory_upper_bound();
-        assert!(opens - cuts.frame_opens <= outside, "{context}");
+        let uncut = opens - cuts.frame_opens;
+        if syncs == 0 {
+            assert_eq!(uncut, schedule.direct_opens, "{context}");
+        }
+        assert!(uncut <= outside, "{context}");
         assert!(opens <= frames * (8 * largest + 32) + outside, "{context}");
     }
 }
