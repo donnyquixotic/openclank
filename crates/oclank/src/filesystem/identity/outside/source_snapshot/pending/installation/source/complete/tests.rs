@@ -31,6 +31,11 @@ fn complete_source_recipe_retains_independent_pending_and_retired_readbacks() {
                     original,
                     |_| {
                         guards.set(guards.get() + 1);
+                        if wrong_bytes && guards.get() == if failed_read == 1 { 4 } else { 38 } {
+                            return Err(ReplacementError::Sources(
+                                crate::filesystem::identity::outside::scope::rules_lock::sources::SourcesError::Invalidated,
+                            ));
+                        }
                         Ok(())
                     },
                     |file| {
@@ -51,7 +56,7 @@ fn complete_source_recipe_retains_independent_pending_and_retired_readbacks() {
                     error,
                     ReplacementError::Snapshot(SourceSnapshotError::Changed)
                 ));
-                assert_eq!(guards.get(), if failed_read == 1 { 4 } else { 38 });
+                assert_eq!(guards.get(), if failed_read == 1 { 3 } else { 37 });
             } else {
                 assert!(
                     matches!(error, ReplacementError::Snapshot(SourceSnapshotError::Io(ref error)) if error.raw_os_error() == Some(5))
@@ -86,8 +91,8 @@ fn complete_source_recipe_retains_original_profile_and_absence_queries() {
                 .sync_file()
                 .unwrap();
         let stopped = match changed {
-            0 => 33,
-            1 => 37,
+            0 => 34,
+            1 => 36,
             _ => 39,
         };
         let calls = Cell::new(0);

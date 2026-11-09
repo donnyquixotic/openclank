@@ -33,10 +33,12 @@ impl SyncedPendingSourceSnapshot {
         };
         guard(before)?;
         guard(before)?;
-        let observed = read(self.0.file.checked().file())?;
+        {
+            let observed = read(self.0.file.checked().file())?;
+            guard(before)?;
+            require_bytes(&observed, &self.0.bytes)?;
+        }
         guard(before)?;
-        guard(before)?;
-        require_bytes(&observed, &self.0.bytes)?;
         if original.bytes().is_some() {
             guard(before)?;
         }
@@ -156,15 +158,15 @@ fn require_retired_read(
     read: &mut impl FnMut(&File) -> Result<Vec<u8>, SourceSnapshotError>,
 ) -> Result<(), ReplacementError> {
     after()?;
+    after()?;
     file.require_profile()?;
     after()?;
-    after()?;
     let observed = read(file.file())?;
-    after()?;
     after()?;
     file.require_profile()?;
     after()?;
     require_bytes(&observed, expected)?;
+    after()?;
     Ok(())
 }
 
