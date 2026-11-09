@@ -12,6 +12,7 @@ use serde_json::Value;
 
 fn oclank(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(args)
         .output()
         .expect("the oclank binary runs")
@@ -46,6 +47,14 @@ fn no_arguments_fails_with_a_message() {
     );
 }
 
+/// A working directory under the target directory, outside the checkout
+/// and the home, so no session probes their policy.
+fn worktree() -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-worktree");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 /// A data directory of its own under the target directory, never the home.
 fn data_dir(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -60,6 +69,7 @@ fn exec(data: &Path, args: &[&str], stdin: &str) -> Output {
 
 fn exec_bytes(data: &Path, args: &[&str], stdin: &[u8]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .arg("exec")
         .args(args)
         .env("OCLANK_DATA_DIR", data)
@@ -229,6 +239,7 @@ fn exec_reports_output_it_could_not_write_after_recording_the_session() {
         .open("/dev/full")
         .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", data.join("no-config"))
@@ -251,6 +262,7 @@ fn exec_reports_output_it_could_not_write_after_recording_the_session() {
 /// `data`, the model variable unset.
 fn doctor(config: &Path, data: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .arg("doctor")
         .env("OCLANK_CONFIG_DIR", config)
         .env("OCLANK_DATA_DIR", data)
@@ -386,6 +398,7 @@ reasoning = "none"
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(["exec", &format!("Say hi; the key is {KEY}.")])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", &config)
@@ -425,6 +438,7 @@ reasoning = "none"
 fn exec_without_a_configuration_says_where_it_looked() {
     let data = data_dir("exec-unconfigured");
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", data.join("config"))
@@ -446,6 +460,7 @@ fn exec_without_a_configuration_says_where_it_looked() {
 fn the_model_flag_wins_over_the_variable() {
     let data = data_dir("exec-flag");
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(["exec", "--model", "echo/echo", "Hello."])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", data.join("config"))
@@ -456,6 +471,7 @@ fn the_model_flag_wins_over_the_variable() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hello.\n");
     let malformed = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(["exec", "--model", "echo", "Hello."])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", data.join("config"))
@@ -468,6 +484,7 @@ fn the_model_flag_wins_over_the_variable() {
         "oclank: --model: `echo` is not `endpoint/model`"
     );
     let variable = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", data.join("config"))
@@ -490,6 +507,7 @@ fn exec_configured(name: &str, text: &str, extra: &[&str], variable: Option<&str
     std::fs::write(config.join("config.toml"), text).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_oclank"));
     command
+        .current_dir(worktree())
         .arg("exec")
         .args(extra)
         .arg("Hello.")
@@ -544,6 +562,7 @@ fn exec_withholds_a_key_it_read_from_a_later_error() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"), text).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", &config)
@@ -568,6 +587,7 @@ fn exec_screens_its_whole_error_with_the_key_it_read() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"), text).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", &config)
@@ -650,6 +670,7 @@ fn exec_does_not_recreate_a_refused_spelling_with_its_line_ending() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("config.toml"), text).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .args(["exec", "Hello."])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", &config)
@@ -678,6 +699,7 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
     let data = data_dir("setup-local");
     let config = data.join("config");
     let mut child = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
         .arg("setup")
         .env("OCLANK_CONFIG_DIR", &config)
         .env("OCLANK_NO_KEYCHAIN", "1")
@@ -710,4 +732,73 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
     );
     assert!(written.contains("allow_local = true"), "{written}");
     assert!(written.contains("unmetered = true"), "{written}");
+}
+
+#[test]
+fn exec_refuses_to_start_beside_user_rules_it_does_not_activate() {
+    let data = data_dir("exec-unactivated-rules");
+    std::fs::create_dir_all(data.join("rules")).unwrap();
+    std::fs::write(data.join("rules").join("mine.toml"), "").unwrap();
+    let output = exec(&data, &["Hello."], "");
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("does not activate yet"), "{stderr}");
+    assert!(!data.join("sessions").exists(), "no session starts");
+}
+
+#[test]
+fn exec_records_the_built_in_deny_floor() {
+    let data = data_dir("exec-deny-floor");
+    let output = exec(&data, &["Hello."], "");
+    assert!(output.status.success(), "{output:?}");
+    let policy: Value = session_lines(&data)
+        .iter()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["type"] == "policy")
+        .unwrap();
+    let ids: Vec<&str> = policy["deny_rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| rule["builtin"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 12);
+    assert_eq!(ids[0], "deny.git.push-force");
+    assert_eq!(policy["rules"], serde_json::json!([]));
+}
+
+#[test]
+fn exec_refuses_below_a_project_configuration_it_does_not_activate() {
+    let data = data_dir("exec-nested-project");
+    let worktree = data.join("work");
+    let nested = worktree.join("src");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir_all(worktree.join(".oclank")).unwrap();
+    std::fs::write(worktree.join(".oclank").join("config.toml"), "").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .current_dir(&nested)
+        .env("OCLANK_DATA_DIR", data.join("data"))
+        .env("OCLANK_CONFIG_DIR", data.join("no-config"))
+        .env("OCLANK_MODEL", "echo/echo")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        !data.join("data").join("sessions").exists(),
+        "no session starts"
+    );
+}
+
+#[test]
+fn exec_refuses_a_data_directory_that_detours_through_a_missing_one() {
+    let data = data_dir("exec-detoured-data");
+    std::fs::create_dir_all(data.join("rules")).unwrap();
+    std::fs::write(data.join("rules").join("mine.toml"), "").unwrap();
+    let detour = data.join("missing").join("..");
+    let output = exec(&detour, &["Hello."], "");
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!data.join("missing").exists(), "nothing is created");
+    assert!(!data.join("sessions").exists(), "no session starts");
 }

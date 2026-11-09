@@ -9,10 +9,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use oclank_core::permissions::builtin_policy;
 use oclank_core::provider::{Limits, ModelRefError};
 use oclank_core::record::{
-    Bindings, Budgets, ConfigSource, Layout, NewSession, PermissionMode, Policy, SandboxKind,
-    SandboxState, SessionId, WriteError, Writer,
+    Bindings, Budgets, ConfigSource, Layout, NewSession, PermissionMode, SandboxKind, SandboxState,
+    SessionId, WriteError, Writer,
 };
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Registry, Session, SessionError, Setup};
@@ -22,6 +23,9 @@ use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, KeyStore};
 use crate::paths;
 use crate::store::FileSystem;
+use sources::SourcesNotYetActivated;
+
+mod sources;
 
 /// The most output a request asks for; a model that allows less lowers it.
 const MAX_OUTPUT_TOKENS: u32 = 16_384;
@@ -62,6 +66,8 @@ pub(crate) enum LaunchError {
     Connect(#[from] ConnectError),
     #[error("the working directory: {0}")]
     WorkingDir(io::Error),
+    #[error(transparent)]
+    SourcesNotYetActivated(#[from] SourcesNotYetActivated),
     #[error(transparent)]
     Write(#[from] WriteError),
     #[error(transparent)]
@@ -116,10 +122,9 @@ pub(crate) fn connection(
 /// A new session in the data directory, on `connection`'s model.
 pub(crate) fn start(connection: Connection, events: EventSink) -> Result<Session, LaunchError> {
     let data = paths::data_dir().ok_or(LaunchError::NoDataDir)?;
-    let worktree = env::current_dir()
-        .map_err(LaunchError::WorkingDir)?
-        .to_string_lossy()
-        .into_owned();
+    let cwd = env::current_dir().map_err(LaunchError::WorkingDir)?;
+    sources::refuse_unactivated(&data, &cwd)?;
+    let worktree = cwd.to_string_lossy().into_owned();
     // The record's identity fields are written as they are, so a path that
     // holds a key, or a credential's shape, starts no session.
     if connection.redactor.finds_credential(&worktree) {
@@ -143,22 +148,14 @@ pub(crate) fn start(connection: Connection, events: EventSink) -> Result<Session
 fn setup(connection: Connection) -> Setup {
     let model = connection.binding;
     Setup {
-        policy: Policy {
-            mode: PermissionMode::Ask,
-            rules: Vec::new(),
-            deny_rules: Vec::new(),
-            protected_paths: Vec::new(),
-            secret_exclusions: Some(oclank_core::permissions::SecretExclusions::default()),
-            sandbox: SandboxState {
+        policy: builtin_policy(
+            PermissionMode::Ask,
+            SandboxState {
                 available: false,
                 kind: SandboxKind::None,
                 reason: Some(NO_SANDBOX_PROBE.to_owned()),
             },
-            no_sandbox_flag: false,
-            source: ConfigSource::Initial,
-            from_answer: None,
-            declined: None,
-        },
+        ),
         bindings: Bindings {
             planner: model.clone(),
             implementer: model.clone(),
