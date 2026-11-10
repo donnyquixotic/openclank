@@ -317,3 +317,21 @@ fn oversized_json_proposals_finish_validation_before_headroom_declines() {
     );
     assert!(!f.repo().exists());
 }
+
+#[test]
+fn a_deleted_baseline_with_an_empty_target_stays_absent() {
+    let f = Fixture::new();
+    fs::write(f.baseline(), "version=1\nprotected_paths=['old']").unwrap();
+    let observed = f.load();
+    fs::remove_file(f.baseline()).unwrap();
+    assert!(matches!(
+        f.update(&observed, None).unwrap(),
+        BaselineResult::Unchanged
+    ));
+    assert!(!f.baseline().exists());
+    assert!(
+        super::super::WriteEffects::try_lock(&Native, &f.repo().with_extension("lock"))
+            .unwrap()
+            .is_some()
+    );
+}

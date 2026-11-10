@@ -185,6 +185,9 @@ pub(crate) fn update_baseline(
         return Ok(BaselineResult::Reload { loss, target });
     }
     if current == target {
+        if tx.original().is_none() {
+            return Ok(BaselineResult::Unchanged);
+        }
         tx.reuse()?;
     } else {
         tx.replace(document::baseline(&target, redactor)?.as_bytes())?;
