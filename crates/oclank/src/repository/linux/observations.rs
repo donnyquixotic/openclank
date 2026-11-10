@@ -53,23 +53,54 @@ impl Observation {
     }
 }
 
-/// Observations by stored spelling, least recently recorded first.
+/// Observations by stored spelling, least recently recorded first, each
+/// with the other spellings it was read through.
 #[derive(Default)]
-pub(super) struct Observations(Vec<(PathRef, Observation)>);
+pub(super) struct Observations(Vec<Recorded>);
+
+struct Recorded {
+    path: PathRef,
+    /// Requested spellings that resolved to `path` through a link; a read
+    /// of any of them retires the observation.
+    aliases: Vec<PathRef>,
+    observation: Observation,
+}
 
 impl Observations {
-    /// Forgets the observation of `path`, a stored spelling.
+    /// Forgets the observation of `path`, as stored or as a spelling it was
+    /// read through.
     pub(super) fn retire(&mut self, path: &str) {
-        self.0.retain(|(observed, _)| observed != path);
+        self.0.retain(|recorded| {
+            recorded.path != path && !recorded.aliases.iter().any(|alias| alias == path)
+        });
     }
 
-    /// Records `observation` of `path`, replacing an earlier one.
-    pub(super) fn record(&mut self, path: PathRef, observation: Observation) {
-        self.retire(&path);
+    /// Records `observation` of `path`, read through `alias` when a link
+    /// was followed, replacing an earlier one and keeping its aliases.
+    pub(super) fn record(
+        &mut self,
+        path: PathRef,
+        alias: Option<PathRef>,
+        observation: Observation,
+    ) {
+        let mut aliases = Vec::new();
+        if let Some(index) = self.0.iter().position(|recorded| recorded.path == path) {
+            aliases = self.0.remove(index).aliases;
+        }
+        if let Some(alias) = alias
+            && alias != path
+            && !aliases.contains(&alias)
+        {
+            aliases.push(alias);
+        }
         if self.0.len() == MAX_OBSERVATIONS {
             self.0.remove(0);
         }
-        self.0.push((path, observation));
+        self.0.push(Recorded {
+            path,
+            aliases,
+            observation,
+        });
     }
 
     /// The observation of `path`, a stored spelling.
@@ -83,6 +114,6 @@ impl Observations {
     pub(super) fn get(&self, path: &str) -> Option<&Observation> {
         self.0
             .iter()
-            .find_map(|(observed, observation)| (observed == path).then_some(observation))
+            .find_map(|recorded| (recorded.path == path).then_some(&recorded.observation))
     }
 }

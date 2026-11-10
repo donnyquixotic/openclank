@@ -93,6 +93,7 @@ impl PreparedEdit {
             .map_err(|_| self.installed_but("this session's read state is unavailable", created))?
             .record(
                 self.stored().to_owned(),
+                None,
                 Observation::new(installed, self.change.after.hash.clone()),
             );
         let mut result = with_note(&self.result(), created);

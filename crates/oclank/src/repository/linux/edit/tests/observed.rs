@@ -93,7 +93,7 @@ fn an_observation_whose_hash_differs_is_stale() {
     reads
         .observations()
         .unwrap()
-        .record("a.txt".to_owned(), forged);
+        .record("a.txt".to_owned(), None, forged);
     let call = edit("a.txt", "text", "new");
     assert_eq!(
         failure(&reads, &call),

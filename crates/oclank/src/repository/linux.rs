@@ -182,7 +182,7 @@ impl ReadBackend for RepositoryReads {
 
     fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
         match call {
-            ReadCall::Read(args) => match self.forget(args.path()).and_then(|()| {
+            ReadCall::Read(args) => match self.forget(args.path()).and_then(|_| {
                 self.locate(
                     args.path(),
                     stop,
@@ -300,10 +300,7 @@ impl RepositoryReads {
         match directory.link_text(name, stop.deadline(), stop.cancel()) {
             Ok(None) => guidance::observe(directory, &self.reach.kernel, stop),
             Ok(Some(_)) => self.linked_guidance(scope, stop),
-            Err(_) => Err(ReadFailure::Failed(format!(
-                "Repository guidance {} cannot be read.",
-                guidance::FILE
-            ))),
+            Err(error) => Err(resolve::link_failure(error)),
         }
     }
 
@@ -319,8 +316,13 @@ impl RepositoryReads {
         path.push(guidance::FILE);
         let resolved = match self.resolved_names(&path, stop) {
             Ok(Some(resolved)) => resolved,
-            Err(ReadFailure::Stopped(stopped)) => return Err(stopped.into()),
-            Ok(None) | Err(_) => return Ok(guidance::Observed::Omitted),
+            // A target that is excluded or leaves the worktree is omitted,
+            // as an excluded source is; any other failure is the read's.
+            Ok(None) => return Ok(guidance::Observed::Omitted),
+            Err(ReadFailure::Failed(why)) if why == resolve::LEAVES || why == resolve::TOO_MANY => {
+                return Ok(guidance::Observed::Omitted);
+            }
+            Err(failure) => return Err(failure),
         };
         let names = resolved.names();
         let Some((last, parents)) = names.split_last() else {
@@ -386,7 +388,7 @@ impl RepositoryReads {
     }
 
     fn read(&self, args: &ReadArgs, stop: &Stop) -> Result<String, ReadFailure> {
-        self.forget(args.path())?;
+        let lexical = self.forget(args.path())?;
         let mut observed = Vec::new();
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
             let source = self.observe_guidance(directory, scope, stop)?;
@@ -412,13 +414,14 @@ impl RepositoryReads {
                 None => shown,
             };
             let observation = Observation::new(selected.retain()?, content.hash().clone());
-            Ok((shown, stored, observation))
+            let alias = resolved.followed.then(|| lexical.clone());
+            Ok((shown, stored, alias, observation))
         })?;
         match located {
-            Located::Found((shown, stored, observation)) => {
+            Located::Found((shown, stored, alias, observation)) => {
                 // Guidance is supplied only with the file it precedes.
                 let shown = self.turn()?.supply(observed)? + &shown;
-                self.observations()?.record(stored, observation);
+                self.observations()?.record(stored, alias, observation);
                 Ok(shown)
             }
             Located::Missing => Ok(format!("The file {} does not exist.", args.path())),
@@ -434,12 +437,13 @@ impl RepositoryReads {
 
     /// Retires the observation of `requested`, as written, as a read of it
     /// starts, so an attempt that fails, in preparation or when it runs,
-    /// leaves no earlier observation usable; a resolved read also retires
-    /// the file it resolves to.
-    fn forget(&self, requested: &str) -> Result<(), ReadFailure> {
+    /// leaves no earlier observation usable, and returns that spelling; a
+    /// resolved read also retires the file it resolves to, and an
+    /// observation made through a link is retired by its spelling too.
+    fn forget(&self, requested: &str) -> Result<String, ReadFailure> {
         let lexical = self.names(requested)?.join("/");
         self.observations()?.retire(&lexical);
-        Ok(())
+        Ok(lexical)
     }
 
     fn observations(&self) -> Result<MutexGuard<'_, Observations>, ReadFailure> {

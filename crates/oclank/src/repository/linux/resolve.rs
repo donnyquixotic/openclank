@@ -36,7 +36,6 @@ pub(super) struct Resolved {
     /// requested one, each expansion a link made, normalized lexically, and
     /// the final expanded and canonical ones.
     pub(super) spellings: Vec<Vec<String>>,
-    /// Whether a link was followed.
     pub(super) followed: bool,
 }
 
@@ -55,6 +54,31 @@ impl Resolved {
     pub(super) fn note(&self) -> Option<String> {
         self.followed
             .then(|| format!("Resolved {} through a link.", self.stored()))
+    }
+}
+
+/// The spellings a traversal's starting directory is also known by
+/// through links, which every entry beneath it is known by too.
+#[derive(Debug, Default)]
+pub(super) struct Aliases {
+    spellings: Vec<Vec<String>>,
+    /// The length of the starting directory's expanded components.
+    depth: usize,
+}
+
+impl Resolved {
+    /// The other spellings of the resolved directory, for a traversal from
+    /// it.
+    pub(super) fn aliases(&self) -> Aliases {
+        Aliases {
+            spellings: self
+                .spellings
+                .iter()
+                .filter(|spelling| **spelling != self.expanded)
+                .cloned()
+                .collect(),
+            depth: self.expanded.len(),
+        }
     }
 }
 
@@ -85,7 +109,15 @@ impl RepositoryReads {
             chain: vec![root],
             expanded: Vec::new(),
             pending: requested.iter().map(|name| (*name).to_owned()).collect(),
-            spellings: vec![requested.iter().map(|name| (*name).to_owned()).collect()],
+            spellings: lexical(
+                requested
+                    .iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<Vec<_>>()
+                    .iter(),
+            )
+            .into_iter()
+            .collect(),
             followed: 0,
         };
         while let Some(name) = walk.pending.pop_front() {
@@ -120,7 +152,32 @@ impl RepositoryReads {
         requested: &str,
         stop: &Stop,
     ) -> Result<Option<Resolved>, ReadFailure> {
-        self.resolved_names(&self.names(requested)?, stop)
+        self.resolved_names(&self.walked(requested)?, stop)
+    }
+
+    /// Whether the entry at `path`, its expanded components from the root,
+    /// is excluded under any other spelling `aliases` knows its traversal
+    /// root by.
+    pub(super) fn excluded_beneath(&self, aliases: &Aliases, path: &[&str]) -> bool {
+        let Some(suffix) = path.get(aliases.depth..) else {
+            return false;
+        };
+        aliases.spellings.iter().any(|spelling| {
+            let full: Vec<&str> = spelling
+                .iter()
+                .map(String::as_str)
+                .chain(suffix.iter().copied())
+                .collect();
+            self.excluded(&full) || builtin_excluded(&full)
+        })
+    }
+
+    /// The components of `requested` as resolution walks them: `..` kept
+    /// to be resolved physically, refused only when it climbs above the
+    /// worktree.
+    pub(super) fn walked<'a>(&self, requested: &'a str) -> Result<Vec<&'a str>, ReadFailure> {
+        super::super::request::walked_components(requested, &self.worktree)
+            .map_err(|error| ReadFailure::Failed(error.to_string()))
     }
 
     /// The components `names` resolved through their links, or `None`
@@ -315,7 +372,7 @@ fn lexical<'a>(names: impl Iterator<Item = &'a String>) -> Option<Vec<String>> {
     Some(normal)
 }
 
-fn link_failure(error: SymlinkMetadataError) -> ReadFailure {
+pub(super) fn link_failure(error: SymlinkMetadataError) -> ReadFailure {
     match error {
         SymlinkMetadataError::Cancelled => Stopped::Cancelled.into(),
         SymlinkMetadataError::TimedOut => Stopped::TimedOut.into(),

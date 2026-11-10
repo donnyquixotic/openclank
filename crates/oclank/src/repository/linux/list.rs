@@ -12,6 +12,7 @@ use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use oclank_core::tools::{ListArgs, ReadFailure, Stop};
 
+use super::resolve::Aliases;
 use super::{
     EXCLUDED, Located, RepositoryReads, content_failure, context_failure, selection_failure,
 };
@@ -36,7 +37,6 @@ const MAX_IGNORE_BYTES: usize = 256 * 1024;
 /// The name of a directory's ignore rules.
 const IGNORE_FILE: &str = ".gitignore";
 
-/// Why entries were left out of a listing.
 /// How a link entry is listed.
 enum Linked {
     Shown(String),
@@ -45,6 +45,7 @@ enum Linked {
     Unresolved,
 }
 
+/// Why entries were left out of a listing.
 #[derive(Default)]
 struct Omitted {
     ignored: usize,
@@ -68,6 +69,7 @@ impl RepositoryReads {
             return Err(ReadFailure::Failed(EXCLUDED.to_owned()));
         };
         let names = resolved.names();
+        let aliases = resolved.aliases();
         let mut observed = Vec::new();
         let rules = RefCell::new(Vec::new());
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
@@ -81,7 +83,7 @@ impl RepositoryReads {
             Ok(())
         };
         let located = self.descend(&names, &[], stop, visit, |directory| {
-            self.entries(directory, &names, &rules.borrow(), stop)
+            self.entries(directory, &names, &aliases, &rules.borrow(), stop)
                 .map(Located::Found)
         });
         match located? {
@@ -97,6 +99,7 @@ impl RepositoryReads {
         &self,
         directory: &ContextDirectory<'_>,
         names: &[&str],
+        aliases: &Aliases,
         rules: &[Gitignore],
         stop: &Stop,
     ) -> Result<String, ReadFailure> {
@@ -110,7 +113,7 @@ impl RepositoryReads {
         entries.sort_by(|left, right| left.0.as_encoded_bytes().cmp(right.0.as_encoded_bytes()));
         for (name, kind) in entries {
             stop.check()?;
-            match self.classify(directory, names, &name, kind, rules, stop)? {
+            match self.classify(directory, names, aliases, &name, kind, rules, stop)? {
                 Entry::Kept { name, is_dir } => {
                     shown.push(if is_dir { format!("{name}/") } else { name });
                 }
@@ -246,10 +249,15 @@ pub(super) enum Entry {
 impl RepositoryReads {
     /// How the entry `name` of `directory`, at `names` from the root, is
     /// treated under `rules` from the root down to it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an entry is classified by where it is, under which rules, as which spellings"
+    )]
     pub(super) fn classify(
         &self,
         directory: &ContextDirectory<'_>,
         names: &[&str],
+        aliases: &Aliases,
         name: &OsStr,
         kind: EntryKind,
         rules: &[Gitignore],
@@ -264,6 +272,9 @@ impl RepositoryReads {
         path.push(text);
         if text == ".git" || ignored(rules, &self.worktree, &path, is_dir) {
             return Ok(Entry::Ignored);
+        }
+        if self.excluded_beneath(aliases, &path) {
+            return Ok(Entry::Excluded);
         }
         let hidden = match kind {
             EntryKind::Other => return Ok(Entry::Other),

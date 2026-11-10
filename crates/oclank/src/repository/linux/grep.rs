@@ -13,6 +13,7 @@ use regex::{Regex, RegexBuilder};
 
 use super::guidance::Observed;
 use super::list::Entry;
+use super::resolve::Aliases;
 use super::{
     EXCLUDED, Located, RepositoryReads, content_failure, context_failure, is_not_found_context,
     missing, selection_failure,
@@ -88,6 +89,8 @@ struct Search<'a> {
     /// Set once a bound stopped the search.
     bounded: bool,
     unsearched: Unsearched,
+    /// The other spellings of the directory the search starts at.
+    aliases: Aliases,
 }
 
 impl RepositoryReads {
@@ -131,6 +134,7 @@ impl RepositoryReads {
             return Err(ReadFailure::Failed(EXCLUDED.to_owned()));
         };
         let names = resolved.names();
+        let aliases = resolved.aliases();
         let mut search = Search {
             reads: self,
             pattern,
@@ -140,6 +144,7 @@ impl RepositoryReads {
             files: 0,
             bounded: false,
             unsearched: Unsearched::default(),
+            aliases,
         };
         let observed = RefCell::new(Vec::new());
         let rules = RefCell::new(Vec::new());
@@ -289,10 +294,15 @@ impl Search<'_> {
             }
             self.stop.check()?;
             let names: Vec<&str> = path.iter().map(String::as_str).collect();
-            match self
-                .reads
-                .classify(directory, &names, &name, kind, rules, self.stop)?
-            {
+            match self.reads.classify(
+                directory,
+                &names,
+                &self.aliases,
+                &name,
+                kind,
+                rules,
+                self.stop,
+            )? {
                 Entry::Kept {
                     name,
                     is_dir: false,

@@ -176,7 +176,8 @@ struct Request<'a> {
 impl Request<'_> {
     fn prepare(&mut self) -> Result<PreparedEdit, Refusal> {
         let requested = self.reads.names(self.call.path())?;
-        let resolution = self.reads.resolve(&requested, self.stop);
+        let walked = self.reads.walked(self.call.path())?;
+        let resolution = self.reads.resolve(&walked, self.stop);
         let names = match &resolution {
             Ok(Resolution::Resolved(resolved)) => {
                 self.links = resolved

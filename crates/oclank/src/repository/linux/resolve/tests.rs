@@ -164,3 +164,93 @@ fn every_spelling_is_classified() {
         "the target itself is not excluded"
     );
 }
+
+fn call(tool: ReadTool, args: &serde_json::Value) -> ReadCall {
+    tool.validate(args.as_object().unwrap()).unwrap()
+}
+
+#[test]
+fn a_requested_parent_is_the_one_reached() {
+    let Some((scratch, reads)) = repository(&[
+        ("nested/child/x", b"x"),
+        ("nested/file.txt", b"nested\n"),
+        ("file.txt", b"root\n"),
+    ]) else {
+        return;
+    };
+    link(&scratch, "dir", "nested/child");
+    assert_eq!(
+        read(&reads, "dir/../file.txt").unwrap(),
+        "Resolved nested/file.txt through a link.\n     1\tnested\n"
+    );
+}
+
+#[test]
+fn entries_beneath_a_linked_root_keep_its_spellings() {
+    let Some((scratch, mut reads)) = repository(&[
+        ("public/private.txt", b"secret\n"),
+        ("public/open.txt", b"open\n"),
+        ("store/config.json", b"{}\n"),
+    ]) else {
+        return;
+    };
+    link(&scratch, "alias", "public");
+    link(&scratch, ".docker", "store");
+    reads.exclusions = SecretExclusions::new(["alias/private.txt".parse().unwrap()]);
+    let ReadCall::List(list) = call(ReadTool::List, &json!({"path": "alias"})) else {
+        unreachable!()
+    };
+    let listed = reads.list(&list, &stop()).unwrap();
+    assert!(
+        !listed.contains("private.txt") && listed.contains("open.txt"),
+        "{listed}"
+    );
+    let ReadCall::Grep(grep) = call(ReadTool::Grep, &json!({"pattern": ".", "path": "alias"}))
+    else {
+        unreachable!()
+    };
+    let found = reads.grep(&grep, &stop()).unwrap();
+    assert!(
+        !found.contains("secret") && found.contains("open"),
+        "{found}"
+    );
+    let ReadCall::List(docker) = call(ReadTool::List, &json!({"path": ".docker"})) else {
+        unreachable!()
+    };
+    let listed = reads.list(&docker, &stop()).unwrap_or_default();
+    assert!(!listed.contains("config.json"), "{listed}");
+}
+
+#[test]
+fn a_reread_through_a_link_retires_what_it_observed() {
+    let Some((scratch, reads)) = repository(&[("file.txt", b"text\n")]) else {
+        return;
+    };
+    link(&scratch, "alias", "file.txt");
+    read(&reads, "alias").unwrap();
+    assert!(reads.observations().unwrap().get("file.txt").is_some());
+    std::fs::remove_file(scratch.join("work/alias")).unwrap();
+    link(&scratch, "alias", "../../outside");
+    assert!(read(&reads, "alias").is_err());
+    assert!(
+        reads.observations().unwrap().get("file.txt").is_none(),
+        "the failed reread through the link retired the file's observation"
+    );
+}
+
+#[test]
+fn linked_guidance_that_cannot_be_read_stops_the_read() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some((scratch, reads)) =
+        repository(&[("rules/AGENTS.md", b"Rules.\n"), ("src/lib.rs", b"x")])
+    else {
+        return;
+    };
+    link(&scratch, "src/AGENTS.md", "../rules/AGENTS.md");
+    let rules = scratch.join("work/rules");
+    std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = read(&reads, "src/lib.rs");
+    std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(result.is_err(), "{result:?}");
+}
