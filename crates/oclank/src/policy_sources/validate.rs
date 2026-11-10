@@ -114,7 +114,7 @@ impl Validated {
     }
 }
 
-const fn rank(mode: PermissionMode) -> u8 {
+pub(super) const fn rank(mode: PermissionMode) -> u8 {
     match mode {
         PermissionMode::ReadOnly => 0,
         PermissionMode::Ask => 1,
