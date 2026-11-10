@@ -1,7 +1,8 @@
 //! The Linux repository context and its `read`: every component is selected
 //! from the held worktree without following links, exclusions are decided
 //! from metadata before the permission decision, and content is acquired
-//! whole within its bound only after the intent is durable.
+//! whole within its bound only after the intent is durable. Each complete
+//! read is kept as this session's observation of the file it returned.
 
 use std::ffi::OsStr;
 use std::io;
@@ -12,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use oclank_core::permissions::SecretExclusions;
 use oclank_core::tools::{
-    GrepArgs, ListArgs, Prepared, PreparedRead, ReadArgs, ReadBackend, ReadCall, ReadFailure,
-    ReadTool, Stop, Stopped,
+    GrepArgs, ListArgs, MAX_EDIT_BYTES, Prepared, PreparedRead, ReadArgs, ReadBackend, ReadCall,
+    ReadFailure, ReadTool, Stop, Stopped,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -32,10 +33,15 @@ use crate::filesystem::identity::procfs::{Procfs, ProcfsError};
 use crate::filesystem::identity::protection::InvocationUser;
 use crate::filesystem::identity::regular_file::RegularFileError;
 use guidance::TurnGuidance;
+use observations::{Observation, Observations};
 
 /// The largest file a read acquires; a larger one is refused whole, never
 /// read as a prefix.
 const MAX_FILE_BYTES: usize = 8 * 1024 * 1024;
+
+// Every file a read acquires is small enough to edit, so every complete
+// read is an observation.
+const _: () = assert!(MAX_FILE_BYTES as u64 <= MAX_EDIT_BYTES);
 
 /// How long launch spends observing the root's native context.
 const OBSERVE_FOR: Duration = Duration::from_secs(5);
@@ -136,6 +142,8 @@ struct RepositoryReads {
     exclusions: SecretExclusions,
     /// What the running turn has supplied, shared by every prepared read.
     guidance: Arc<Mutex<TurnGuidance>>,
+    /// What this session's reads found, which its edits must still find.
+    observations: Arc<Mutex<Observations>>,
 }
 
 impl RepositoryReads {
@@ -145,6 +153,7 @@ impl RepositoryReads {
             worktree,
             exclusions: SecretExclusions::default(),
             guidance: Arc::default(),
+            observations: Arc::default(),
         }
     }
 }
@@ -170,7 +179,9 @@ impl ReadBackend for RepositoryReads {
 
     fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
         match call {
-            ReadCall::Read(args) => match self.locate(args.path(), stop, |_, _| Ok(()), |_| Ok(()))
+            ReadCall::Read(args) => match self
+                .forget(args.path())
+                .and_then(|_| self.locate(args.path(), stop, |_, _| Ok(()), |_| Ok(())))
             {
                 Ok(Located::Excluded) => Prepared::Excluded,
                 Ok(Located::Missing | Located::Found(())) => {
@@ -314,6 +325,7 @@ impl RepositoryReads {
     }
 
     fn read(&self, args: &ReadArgs, stop: &Stop) -> Result<String, ReadFailure> {
+        let stored = self.forget(args.path())?;
         let mut observed = Vec::new();
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
             let source = self.observe_guidance(directory, scope, stop)?;
@@ -330,12 +342,20 @@ impl RepositoryReads {
                 )
                 .map_err(content_failure)?;
             stop.check()?;
-            text::render(content.bytes(), args.offset(), args.limit())
-                .map_err(|error| ReadFailure::Failed(error.to_string()))
+            let shown = text::render(content.bytes(), args.offset(), args.limit())
+                .map_err(|error| ReadFailure::Failed(error.to_string()))?;
+            Ok((
+                shown,
+                Observation::new(selected.retain()?, content.hash().clone()),
+            ))
         })?;
         match located {
-            // Guidance is supplied only with the file it precedes.
-            Located::Found(shown) => Ok(self.turn()?.supply(observed)? + &shown),
+            Located::Found((shown, observation)) => {
+                // Guidance is supplied only with the file it precedes.
+                let shown = self.turn()?.supply(observed)? + &shown;
+                self.observations()?.record(stored, observation);
+                Ok(shown)
+            }
             Located::Missing => Ok(format!("The file {} does not exist.", args.path())),
             Located::Excluded => Err(ReadFailure::Failed(EXCLUDED.to_owned())),
         }
@@ -344,6 +364,21 @@ impl RepositoryReads {
     fn turn(&self) -> Result<MutexGuard<'_, TurnGuidance>, ReadFailure> {
         self.guidance.lock().map_err(|_| {
             ReadFailure::Failed("Repository guidance state is unavailable.".to_owned())
+        })
+    }
+
+    /// Retires the observation of `requested` as a read of it starts, so an
+    /// attempt that fails, in preparation or when it runs, leaves no earlier
+    /// observation usable, and returns its stored spelling.
+    fn forget(&self, requested: &str) -> Result<String, ReadFailure> {
+        let stored = self.names(requested)?.join("/");
+        self.observations()?.retire(&stored);
+        Ok(stored)
+    }
+
+    fn observations(&self) -> Result<MutexGuard<'_, Observations>, ReadFailure> {
+        self.observations.lock().map_err(|_| {
+            ReadFailure::Failed("This session's read state is unavailable.".to_owned())
         })
     }
 }
@@ -488,8 +523,17 @@ fn unsupported() -> ReadFailure {
     ReadFailure::Failed("This path cannot be read safely on this filesystem.".to_owned())
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Sessions get no write backend until installation and undo baselines exist"
+    )
+)]
+mod edit;
 mod grep;
 mod guidance;
 mod list;
+mod observations;
 #[cfg(test)]
 mod tests;

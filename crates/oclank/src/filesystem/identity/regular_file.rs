@@ -52,6 +52,7 @@ impl From<IdentityError> for RegularFileError {
 }
 
 /// Full native content-change fields; reading may update atime, which is deliberately excluded.
+#[derive(Clone)]
 pub(crate) struct ChangeStamp {
     metadata: Stat,
     len: u64,
@@ -66,6 +67,12 @@ impl ChangeStamp {
     /// Returns the metadata byte length, without implying complete content acquisition.
     pub(crate) const fn byte_len(&self) -> u64 {
         self.len
+    }
+
+    /// Whether the owner may execute the file, which is what Git records
+    /// as an executable mode.
+    pub(crate) const fn owner_executable(&self) -> bool {
+        self.metadata.st_mode & 0o100 != 0
     }
 }
 

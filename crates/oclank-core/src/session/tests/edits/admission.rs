@@ -237,6 +237,12 @@ fn edit_admission_denies_before_content() {
         ),
     ];
     for (path, classified, script, expected) in cases {
+        // The backend is handed the restrictions its spelling reaches; a
+        // scripted denial stands for one the policy does not hold.
+        let mut log = vec![format!("prepare {path}")];
+        if !matches!(script, Script::Denied(_)) {
+            log.push(format!("restricted {expected:?}"));
+        }
         let script = Mutex::new(Some(script));
         let classified = spellings(classified);
         let writes = Arc::new(Writes::plain().preparing(move |_, _| {
@@ -270,11 +276,7 @@ fn edit_admission_denies_before_content() {
         );
         assert_eq!(intents(&records), Vec::<&ToolIntent>::new());
         assert_eq!(edits.displays(), [], "no display of a denied change");
-        assert_eq!(
-            writes.log(),
-            [format!("prepare {path}")],
-            "nothing past preparation"
-        );
+        assert_eq!(writes.log(), log, "nothing past preparation");
     }
 }
 

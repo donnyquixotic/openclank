@@ -9,7 +9,7 @@
 use std::io;
 
 use super::{Stop, Stopped, WriteCall, WriteTool};
-use crate::permissions::Spelling;
+use crate::permissions::{FileRestrictions, Spelling};
 use crate::record::{AfterImage, EditClass, PathRef, PolicyDenial, Preimage};
 
 /// Confined file access for the edit tools, supplied by the binary.
@@ -18,9 +18,15 @@ pub trait WriteBackend: Send + Sync {
     fn implements(&self, tool: WriteTool) -> bool;
 
     /// Classifies, selects and reads the target of `call` and computes the
-    /// change, releasing nothing to the model. Checks `stop` at bounded
-    /// steps and returns promptly once it says to stop.
-    fn prepare(&self, call: &WriteCall, stop: &Stop) -> PreparedWrite;
+    /// change, releasing nothing to the model. A spelling that reaches one
+    /// of `restrictions` is denied before any content is opened. Checks
+    /// `stop` at bounded steps and returns promptly once it says to stop.
+    fn prepare(
+        &self,
+        call: &WriteCall,
+        restrictions: &FileRestrictions,
+        stop: &Stop,
+    ) -> PreparedWrite;
 
     /// Takes the worktree lock, waiting until `stop` says to stop.
     ///

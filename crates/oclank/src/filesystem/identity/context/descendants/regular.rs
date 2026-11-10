@@ -124,10 +124,56 @@ impl<'root> ContextDirectory<'root> {
     }
 }
 
+/// A selected object kept beyond its selection: the engine's own metadata
+/// descriptor, which keeps the object from being reused while it is held,
+/// and the change stamp it had when selected.
+pub(crate) struct RetainedRegular {
+    metadata: OwnedFd,
+    stamp: ChangeStamp,
+}
+
+impl RetainedRegular {
+    /// Whether the owner could execute the object when it was selected.
+    pub(crate) const fn owner_executable(&self) -> bool {
+        self.stamp.owner_executable()
+    }
+}
+
 impl SelectedRegular<'_, '_> {
     /// Returns the original metadata length, without claiming complete content acquisition.
     pub(crate) const fn byte_len(&self) -> u64 {
         self.stamp.byte_len()
+    }
+
+    /// Keeps this selection's object and stamp beyond the selection.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a descriptor the system could not duplicate.
+    pub(crate) fn retain(&self) -> io::Result<RetainedRegular> {
+        Ok(RetainedRegular {
+            metadata: self.metadata.try_clone()?,
+            stamp: self.stamp.clone(),
+        })
+    }
+
+    /// Whether this selection is the `retained` object with its stamp
+    /// unchanged. Equal bytes in another object are not the same file.
+    pub(crate) fn is_unchanged(
+        &self,
+        retained: &RetainedRegular,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<bool, SelectionError> {
+        if self.stamp != retained.stamp {
+            return Ok(false);
+        }
+        let control = VerificationControl::bounded(deadline, cancel);
+        match require_same(&self.metadata, &retained.metadata, control) {
+            Ok(()) => Ok(true),
+            Err(SelectionError::Changed) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Repeats the full context, original no-follow name/object, profile and initial stamp checks.

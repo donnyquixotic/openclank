@@ -27,7 +27,7 @@ pub use command_options::{
 pub use command_selector::{
     CommandSelector, CommandSelectorError, LiteralCommandSelector, MAX_COMMAND_SELECTOR_BYTES,
 };
-pub use file_restrictions::{Spelling, SpellingRole, file_denial};
+pub use file_restrictions::{FileRestrictions, Spelling, SpellingRole, file_denial};
 pub use worktree_command_pattern::{
     MAX_WORKTREE_COMMAND_PATTERN_BYTES, WorktreeCommandPattern, WorktreeCommandPatternError,
 };

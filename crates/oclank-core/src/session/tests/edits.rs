@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use super::reads::{bodies_of, offered, op_records, ops, outcome, result_text, submission};
 use super::*;
 use crate::frontend::Command;
-use crate::permissions::{Spelling, SpellingRole};
+use crate::permissions::{FileRestrictions, Spelling, SpellingRole};
 use crate::record::{
     AfterImage, Decision, DenyReason, EditClass, ErrorClass, Mode, Op, PermissionDecided,
     PolicyDenial, Preimage, Spill, ToolIntent, ToolOutcome, ToolStatus, Touched,
@@ -115,9 +115,20 @@ impl WriteBackend for Writes {
         true
     }
 
-    fn prepare(&self, call: &WriteCall, stop: &Stop) -> PreparedWrite {
+    fn prepare(
+        &self,
+        call: &WriteCall,
+        restrictions: &FileRestrictions,
+        stop: &Stop,
+    ) -> PreparedWrite {
         self.push(&format!("prepare {}", call.path()));
         let (spellings, script) = (self.prepare)(call, stop);
+        if let Some(denial) = spellings
+            .iter()
+            .find_map(|spelling| restrictions.denial(spelling))
+        {
+            self.push(&format!("restricted {denial:?}"));
+        }
         let preparation = match script {
             Script::Denied(denial) => Preparation::Denied(denial),
             Script::Failed(failure) => Preparation::Failed(failure),
