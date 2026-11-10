@@ -75,8 +75,12 @@ impl PreparedChange for PreparedEdit {
             directories.push(directory);
         }
         let parent = directories.last().ok_or_else(|| self.stale(&created))?;
-        let temporary = self.stage(parent, &created, stop)?;
-        self.swap(parent, &temporary, &created)?;
+        if self.in_place {
+            self.overwrite(parent, stop)?;
+        } else {
+            let temporary = self.stage(parent, &created, stop)?;
+            self.swap(parent, &temporary, &created)?;
+        }
         self.finish(&directories, &created)
     }
 }
@@ -293,6 +297,7 @@ fn read_failure(failure: ReadFailure) -> WriteFailure {
 }
 
 mod finish;
+mod in_place;
 mod place;
 use finish::{created_note, with_note};
 #[cfg(test)]

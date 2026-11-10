@@ -35,6 +35,24 @@ impl Procfs {
         self.reopen_regular_using(selected, deadline, cancel, control, || {}, |_| {})
     }
 
+    /// Reopens the original descriptor for writing in place, with the same
+    /// checks as a readable reopen: only the selected object, unchanged.
+    pub(in crate::filesystem::identity) fn reopen_regular_writable(
+        &self,
+        selected: &SelectedRegular<'_, '_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<File, SelectionError> {
+        self.reopen_regular_with(
+            selected,
+            deadline,
+            cancel,
+            VerificationControl::bounded(deadline, cancel),
+            OFlags::WRONLY,
+            (|| {}, |_: &OwnedFd| {}),
+        )
+    }
+
     fn reopen_regular_using(
         &self,
         selected: &SelectedRegular<'_, '_>,
@@ -44,10 +62,29 @@ impl Procfs {
         before_open: impl FnOnce(),
         opened: impl FnOnce(&OwnedFd),
     ) -> Result<File, SelectionError> {
+        self.reopen_regular_with(
+            selected,
+            deadline,
+            cancel,
+            control,
+            OFlags::RDONLY,
+            (before_open, opened),
+        )
+    }
+
+    fn reopen_regular_with(
+        &self,
+        selected: &SelectedRegular<'_, '_>,
+        deadline: Instant,
+        cancel: &CancellationToken,
+        control: VerificationControl<'_>,
+        access: OFlags,
+        (before_open, opened): (impl FnOnce(), impl FnOnce(&OwnedFd)),
+    ) -> Result<File, SelectionError> {
         selected.recheck(deadline, cancel)?;
         self.recheck_controlled(control)?;
         before_open();
-        let readable = control.query(|| self.open_regular_descriptor(selected))?;
+        let readable = control.query(|| self.open_regular_descriptor(selected, access))?;
         opened(&readable);
         require_same(selected.metadata(), &readable, control)?;
         selected.require_stamp(&readable, control)?;
@@ -57,11 +94,15 @@ impl Procfs {
         Ok(File::from(readable))
     }
 
-    fn open_regular_descriptor(&self, selected: &SelectedRegular<'_, '_>) -> io::Result<OwnedFd> {
+    fn open_regular_descriptor(
+        &self,
+        selected: &SelectedRegular<'_, '_>,
+        access: OFlags,
+    ) -> io::Result<OwnedFd> {
         Ok(rustix::fs::openat(
             &self.descriptors,
             rustix::path::DecInt::from_fd(selected.metadata()).as_str(),
-            OFlags::RDONLY | OFlags::CLOEXEC,
+            access | OFlags::CLOEXEC,
             Mode::empty(),
         )?)
     }

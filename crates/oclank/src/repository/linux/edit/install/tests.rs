@@ -342,7 +342,9 @@ fn a_replacement_inherits_no_access_list_from_its_directory() {
 }
 
 #[test]
-fn a_file_with_an_access_list_is_not_replaced() {
+fn a_file_with_an_access_list_is_written_in_place() {
+    use std::os::unix::fs::MetadataExt;
+
     let Some((scratch, reads)) = repository(&[("a.txt", b"before\n")]) else {
         return;
     };
@@ -360,12 +362,31 @@ fn a_file_with_an_access_list_is_not_replaced() {
         Err(rustix::io::Errno::NOTSUP) => return,
         Err(error) => panic!("{error}"),
     }
+    let inode = fs::metadata(&path).unwrap().ino();
     read(&reads, "a.txt");
     assert_eq!(
-        prepared_failure(&reads, &edit("a.txt", "before", "after")),
-        "a.txt has an access control list, which a replacement would not keep; nothing was written."
+        applied(&reads, &edit("a.txt", "before", "after: longer")).unwrap(),
+        "Applied edit to a.txt: 1 line removed, 1 line added."
     );
-    assert_eq!(fs::read(&path).unwrap(), b"before\n");
+    assert_eq!(fs::read(&path).unwrap(), b"after: longer\n");
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode, "the same object");
+    let mut buffer = [0_u8; 256];
+    assert!(
+        rustix::fs::getxattr(&path, "system.posix_acl_access", &mut buffer).is_ok(),
+        "the access list is kept"
+    );
+    assert_eq!(
+        applied(&reads, &write("a.txt", "short\n")).unwrap(),
+        "Wrote a.txt (6 bytes).",
+        "the observation advanced, and a shorter write truncates"
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"short\n");
+    let mut change = prepared(&reads, &edit("a.txt", "short", "x"));
+    change.revalidate(&stop()).unwrap();
+    fs::write(&path, b"racer\n").unwrap();
+    let failure = install_failure(change.install(&stop()));
+    assert!(matches!(failure, InstallFailure::Stale(_)), "{failure:?}");
+    assert_eq!(fs::read(&path).unwrap(), b"racer\n");
 }
 
 mod races;

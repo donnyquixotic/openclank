@@ -85,6 +85,9 @@ pub(super) struct PreparedEdit {
     after: Vec<u8>,
     /// Lines the change removes and adds, as its diff counts them.
     lines: (usize, usize),
+    /// Whether the existing file is written in place rather than replaced,
+    /// because a replacement could not keep its access list or ownership.
+    in_place: bool,
     change: Change,
 }
 
@@ -264,23 +267,29 @@ impl Request<'_> {
             Err(error) => return Err(content_failure(error).into()),
         };
         self.stop.check().map_err(WriteFailure::from)?;
-        // Without the access list, the group bits that are its mask would
-        // grant the file's group what the list may deny it.
-        if selected
-            .has_access_list(&self.reads.reach.kernel, deadline, cancel)
-            .map_err(selection_failure)?
-        {
-            return Err(refused(&format!(
-                "{path} has an access control list, which a replacement would not keep; nothing was written."
-            )));
-        }
+        let object = selected.retain()?;
+        // A replacement cannot keep an access list, whose mask the group
+        // bits are, or an owner or group this process cannot give, and
+        // dropping either could widen access, so such a file is written
+        // in place, as peers write every file.
+        let in_place = !ownership_kept(object.ownership())
+            || selected
+                .has_access_list(&self.reads.reach.kernel, deadline, cancel)
+                .map_err(selection_failure)?;
         let target = Target::Existing(Preimage {
             path: stored,
             hash,
             mode: Some(mode),
         });
-        let found = Found::Existing(selected.retain()?);
-        self.ready(names, found, target, mode, Some(content.bytes()))
+        let mut prepared = self.ready(
+            names,
+            Found::Existing(object),
+            target,
+            mode,
+            Some(content.bytes()),
+        )?;
+        prepared.in_place = in_place;
+        Ok(prepared)
     }
 
     /// Prepares the creation of `names`, absent from the component at
@@ -339,6 +348,7 @@ impl Request<'_> {
             names: names.to_vec(),
             found,
             lines: (described.removed, described.added),
+            in_place: false,
             change: Change {
                 target,
                 after: AfterImage {
@@ -372,6 +382,16 @@ impl Request<'_> {
             Err(error) => context_failure(error).into(),
         }
     }
+}
+
+/// Whether a replacement created by this process can have the owner and
+/// group `(owner, group)`: the owner must be this process's, and the group
+/// one it belongs to.
+fn ownership_kept((owner, group): (u32, u32)) -> bool {
+    let groups = rustix::process::getgroups().unwrap_or_default();
+    owner == rustix::process::geteuid().as_raw()
+        && (group == rustix::process::getegid().as_raw()
+            || groups.iter().any(|member| member.as_raw() == group))
 }
 
 /// Whether acquisition failed because the file itself changed while it was

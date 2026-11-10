@@ -46,6 +46,17 @@ pub(crate) enum TemporaryError {
     Io(#[from] io::Error),
 }
 
+/// Why writing a file in place did not complete.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Overwrite {
+    /// The file could not be reopened unchanged; nothing was written.
+    #[error(transparent)]
+    Unopened(SelectionError),
+    /// Writing began; the file may hold part of the new contents.
+    #[error(transparent)]
+    Partial(io::Error),
+}
+
 /// A directory kept beyond its selection, held so that it cannot be reused.
 pub(crate) struct RetainedDirectory(cap_std::fs::Dir);
 
@@ -351,6 +362,33 @@ impl Temporary {
 }
 
 impl SelectedRegular<'_, '_> {
+    /// Writes `bytes` over the selected file's contents in place and syncs
+    /// it, for a file whose access list or ownership a replacement could
+    /// not keep: the object, its owner, group, permission bits and access
+    /// list stay as they are. The reopen requires the object unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Overwrite::Unopened`] when nothing was written, and
+    /// [`Overwrite::Partial`] when writing began and failed.
+    pub(crate) fn overwrite(
+        &self,
+        kernel: &Procfs,
+        bytes: &[u8],
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<(), Overwrite> {
+        let mut file = kernel
+            .reopen_regular_writable(self, deadline, cancel)
+            .map_err(Overwrite::Unopened)?;
+        let length = u64::try_from(bytes.len()).map_err(|_| {
+            Overwrite::Partial(io::Error::new(io::ErrorKind::InvalidInput, "too long"))
+        })?;
+        file.write_all(bytes).map_err(Overwrite::Partial)?;
+        file.set_len(length).map_err(Overwrite::Partial)?;
+        file.sync_all().map_err(Overwrite::Partial)
+    }
+
     /// Whether the selected file has an access list, which a replacement
     /// does not carry.
     ///
