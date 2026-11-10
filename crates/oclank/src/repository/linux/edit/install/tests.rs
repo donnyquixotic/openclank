@@ -374,3 +374,39 @@ fn a_file_with_an_access_list_keeps_it() {
 }
 
 mod races;
+
+#[test]
+fn a_redirected_lock_is_refused() {
+    use std::os::unix::fs::symlink;
+
+    let Some((scratch, reads)) = repository(&[]) else {
+        return;
+    };
+    let elsewhere = scratch.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    symlink(&elsewhere, scratch.join("data/locks")).unwrap();
+    assert!(
+        matches!(reads.lock(&stop()), Err(LockFailure::Io(_))),
+        "a linked lock directory"
+    );
+    assert_eq!(
+        fs::read_dir(&elsewhere).unwrap().count(),
+        0,
+        "nothing is made there"
+    );
+    fs::remove_file(scratch.join("data/locks")).unwrap();
+    drop(reads.lock(&stop()).unwrap());
+    let lock = fs::read_dir(scratch.join("data/locks"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(&lock).unwrap();
+    symlink(elsewhere.join("target"), &lock).unwrap();
+    assert!(
+        matches!(reads.lock(&stop()), Err(LockFailure::Io(_))),
+        "a linked lock file"
+    );
+    assert!(!elsewhere.join("target").exists());
+}

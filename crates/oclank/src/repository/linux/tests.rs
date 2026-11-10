@@ -25,7 +25,7 @@ pub(super) fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, Repository
     let worktree = discovery.worktree().recorded_path().to_owned();
     match observe(&discovery, &scratch.join("data")) {
         Ok(reach) => {
-            let reads = RepositoryReads::new(reach, worktree, &scratch.join("data"));
+            let reads = RepositoryReads::new(reach, worktree);
             Some((scratch, reads))
         }
         Err(

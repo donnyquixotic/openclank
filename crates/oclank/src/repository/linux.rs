@@ -6,7 +6,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -81,7 +81,7 @@ fn opened(discovery: &RepositoryDiscovery, data: &Path) -> Opened {
     let worktree = discovery.worktree().recorded_path().to_owned();
     // A session that cannot reach the repository's files still chats.
     let reads = observe(discovery, data).ok().map(|reach| {
-        Arc::new(RepositoryReads::new(reach, worktree.clone(), data)) as Arc<dyn ReadBackend>
+        Arc::new(RepositoryReads::new(reach, worktree.clone())) as Arc<dyn ReadBackend>
     });
     Opened {
         repository,
@@ -144,19 +144,15 @@ struct RepositoryReads {
     guidance: Arc<Mutex<TurnGuidance>>,
     /// What this session's reads found, which its edits must still find.
     observations: Arc<Mutex<Observations>>,
-    /// Where the worktree lock lives, shared by every session on the
-    /// worktree.
-    locks: PathBuf,
 }
 
 impl RepositoryReads {
     /// The tools on `reach`'s worktree `worktree`, whose edits take the
-    /// worktree lock in the data directory `data`.
-    fn new(reach: Reach, worktree: String, data: &Path) -> Self {
+    /// worktree lock beneath its data root.
+    fn new(reach: Reach, worktree: String) -> Self {
         Self {
             reach: Arc::new(reach),
             worktree,
-            locks: data.join("locks"),
             exclusions: SecretExclusions::default(),
             guidance: Arc::default(),
             observations: Arc::default(),

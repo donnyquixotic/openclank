@@ -8,13 +8,16 @@
 use std::io;
 use std::time::Instant;
 
-use oclank_core::tools::{InstallFailure, MAX_EDIT_BYTES, WriteTool};
+use oclank_core::tools::{InstallFailure, WriteTool};
 use tokio_util::sync::CancellationToken;
 
 use super::super::super::observations::Observation;
 use super::super::{Found, PreparedEdit, is_change};
 use super::FINISH_WITHIN;
+use crate::filesystem::identity::IdentityError;
+use crate::filesystem::identity::context::ContextError;
 use crate::filesystem::identity::context::descendants::ContextDirectory;
+use crate::filesystem::identity::context::descendants::regular::content::ContentError;
 use crate::filesystem::identity::context::descendants::regular::{RetainedRegular, SelectionError};
 use crate::filesystem::identity::context::descendants::write::{Filled, Given, Temporary};
 
@@ -111,8 +114,19 @@ impl PreparedEdit {
         mode: u32,
     ) -> Verified {
         let (deadline, never) = finishing();
-        if parent.recheck(deadline, &never).is_err() {
-            return Verified::Changed;
+        match parent.recheck(deadline, &never) {
+            Ok(()) => {}
+            // A name that no longer leads to the directory is a change;
+            // another failed lookup cannot tell.
+            Err(ContextError::Identity(IdentityError::Io(error)))
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Verified::Unknown(error);
+            }
+            Err(_) => return Verified::Changed,
         }
         // The identity is checked on the very selection whose bytes are
         // read and which is kept, so nothing can step in between.
@@ -135,13 +149,18 @@ impl PreparedEdit {
         if selected.permissions() != mode {
             return Verified::Changed;
         }
-        let limit = usize::try_from(MAX_EDIT_BYTES).unwrap_or(usize::MAX);
-        match selected.acquire_complete(&self.reads.reach.kernel, limit, deadline, &never) {
+        // Anything longer than the intended bytes is not them.
+        match selected.acquire_complete(
+            &self.reads.reach.kernel,
+            self.after.len(),
+            deadline,
+            &never,
+        ) {
             Ok(content) if *content.hash() == self.change.after.hash => match selected.retain() {
                 Ok(installed) => Verified::Installed(installed),
                 Err(error) => Verified::Unknown(error),
             },
-            Ok(_) => Verified::Changed,
+            Ok(_) | Err(ContentError::TooLarge) => Verified::Changed,
             Err(error) if is_change(&error) => Verified::Changed,
             Err(error) => Verified::Unknown(io::Error::other(error.to_string())),
         }

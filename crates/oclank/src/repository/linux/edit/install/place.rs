@@ -7,12 +7,14 @@
 
 use std::io;
 
-use oclank_core::tools::{InstallFailure, Stop, WriteFailure};
+use oclank_core::tools::{InstallFailure, Stop, Stopped, WriteFailure};
 
 use super::super::super::selection_failure;
 use super::super::{Found, PreparedEdit, Refusal, missing_failure};
 use super::finish::{Verified, created_note, with_note};
 use super::read_failure;
+use crate::filesystem::identity::IdentityError;
+use crate::filesystem::identity::context::ContextError;
 use crate::filesystem::identity::context::descendants::ContextDirectory;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
 use crate::filesystem::identity::context::descendants::regular::SelectionError;
@@ -30,8 +32,8 @@ impl PreparedEdit {
         stop: &Stop,
     ) -> Result<(Temporary, Filled), InstallFailure> {
         let (deadline, cancel) = (stop.deadline(), stop.cancel());
-        if parent.recheck(deadline, cancel).is_err() {
-            return Err(self.moved(created));
+        if let Err(error) = parent.recheck(deadline, cancel) {
+            return Err(self.chain_failed(error, created));
         }
         let access = match &self.found {
             Found::Existing(_) => Some(self.access_now(parent, stop)?),
@@ -107,8 +109,8 @@ impl PreparedEdit {
         stop: &Stop,
         created: &[String],
     ) -> Result<(), Checked> {
-        if parent.recheck(stop.deadline(), stop.cancel()).is_err() {
-            return Err(Checked::Refused(self.moved(created)));
+        if let Err(error) = parent.recheck(stop.deadline(), stop.cancel()) {
+            return Err(Checked::Refused(self.chain_failed(error, created)));
         }
         match parent.keeps_temporary(temporary) {
             Ok(true) => {}
@@ -231,6 +233,29 @@ impl PreparedEdit {
             ),
             created,
         ))
+    }
+
+    /// A chain check before the rename that did not pass: a stop as the
+    /// stop it is, a failed lookup as nothing written, and anything else as
+    /// F1.
+    fn chain_failed(&self, error: ContextError, created: &[String]) -> InstallFailure {
+        match error {
+            ContextError::Cancelled => {
+                InstallFailure::Stopped(Stopped::Cancelled, created_note(created))
+            }
+            ContextError::TimedOut => {
+                InstallFailure::Stopped(Stopped::TimedOut, created_note(created))
+            }
+            ContextError::Identity(IdentityError::Io(error))
+                if !matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                self.unwritten(&error, created)
+            }
+            _ => self.moved(created),
+        }
     }
 
     /// F1: a chain check failed before the rename.

@@ -91,11 +91,7 @@ pub(super) fn read(reads: &RepositoryReads, path: &str) {
 pub(super) fn another_session(scratch: &Scratch, reads: &RepositoryReads) -> RepositoryReads {
     let data = scratch.join("data");
     let discovery = RepositoryDiscovery::within_fixture(&scratch.join("work"), scratch).unwrap();
-    RepositoryReads::new(
-        observe(&discovery, &data).unwrap(),
-        reads.worktree.clone(),
-        &data,
-    )
+    RepositoryReads::new(observe(&discovery, &data).unwrap(), reads.worktree.clone())
 }
 
 pub(super) fn not_read_message(path: &str) -> String {
