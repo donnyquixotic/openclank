@@ -61,3 +61,7 @@ pub use source_document::{
     ScreenedSource, SourceCommandError, SourceCommandProblem, SourceProtectionError,
     SourceScreenError,
 };
+
+pub use source_document::{
+    LiteralProjection, ProjectedSource, RuleLocation, SourceProjectionError,
+};

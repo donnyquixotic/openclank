@@ -15,7 +15,7 @@ pub use types::{SourceEnvelopeError, SourceEnvelopeProblem, SourceField, SourceK
 /// A checked document envelope whose root values still require complete field and semantic validation.
 ///
 /// Parsing neither accepts a policy nor performs filesystem access, credential screening,
-/// acknowledgements or durability. The original native observations remain the caller's obligation.
+/// acknowledgements or durability. Filesystem source selection and literal classification remain the caller's obligation.
 pub struct SourceEnvelope {
     kind: SourceKind,
     fields: Table,
@@ -114,3 +114,10 @@ pub use protected::SourceProtectionError;
 
 mod commands;
 pub use commands::{SourceCommandError, SourceCommandProblem};
+
+#[expect(
+    missing_docs,
+    reason = "Projection fields and rule locations name plain data; types and methods are documented"
+)]
+mod projection;
+pub use projection::{LiteralProjection, ProjectedSource, RuleLocation, SourceProjectionError};

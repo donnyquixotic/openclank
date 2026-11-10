@@ -85,6 +85,11 @@ impl ParsedAllowRule {
     pub const fn fields(&self) -> &JsonObject {
         &self.0
     }
+
+    /// Transfers complete structural fields for fresh projection.
+    pub(crate) fn into_fields(self) -> JsonObject {
+        self.0
+    }
 }
 
 /// A structurally checked deny, preserving omission of its unconditional argument predicate.
@@ -122,6 +127,11 @@ impl ParsedDenyRule {
     #[must_use]
     pub const fn fields(&self) -> &JsonObject {
         &self.0
+    }
+
+    /// Transfers complete structural fields for fresh projection.
+    pub(crate) fn into_fields(self) -> JsonObject {
+        self.0
     }
 }
 

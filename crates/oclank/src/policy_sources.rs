@@ -6,8 +6,11 @@ use std::path::Path;
 use oclank_core::permissions::SourceKind;
 use oclank_core::record::ContentHash;
 
+mod literal;
 mod native;
 mod read;
+mod validate;
+pub(crate) use validate::{LoadError, Validated};
 
 /// Canonical, representable roots already selected by repository discovery.
 pub(crate) struct Scope<'a> {
@@ -21,6 +24,21 @@ pub(crate) struct Collected {
 }
 
 impl Collected {
+    /// Validates every source whole and projects literals once, without activating policy.
+    pub(crate) fn validate(
+        self,
+        scope: Option<&Scope<'_>>,
+        redactor: &oclank_core::redact::Redactor,
+    ) -> Result<Validated, LoadError> {
+        Validated::collect(self, redactor, |selector, field| {
+            literal::classify(
+                selector,
+                field,
+                scope.map(|scope| Path::new(scope.worktree)),
+            )
+        })
+    }
+
     /// Reads the selected sources once, refusing the complete collection on any failure.
     /// The data directory must exist; an unbound scope selects only Global.
     pub(crate) fn read(data: &Path, scope: Option<&Scope<'_>>) -> Result<Self, ReadError> {
