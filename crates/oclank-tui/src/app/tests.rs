@@ -292,3 +292,142 @@ fn a_listed_model_holding_a_known_value_is_screened() {
     let shown = finished(&mut app).join("\n");
     assert!(!shown.contains(value), "{shown}");
 }
+
+mod prompt {
+    use oclank_core::frontend::{EventKind, PromptAnswer};
+    use oclank_core::record::{
+        Answer, ApprovalAnswered, ApprovalRequested, ContentHash, Origin, Seq, Spill, ToolCall,
+        ToolOutcome, ToolStatus,
+    };
+
+    use super::*;
+    use crate::testing::event;
+
+    const DISPLAY: &str = "edit src/lib.rs\n@@ -1 +1 @@\n-one\n+two\n";
+
+    fn call(tool: &str) -> RecordBody {
+        RecordBody::ToolCall(ToolCall {
+            op: Seq(5),
+            call_id: "c".to_owned(),
+            tool: tool.to_owned(),
+            args_display: String::new(),
+            origin: Origin::Model {
+                output: Seq(4),
+                index: 0,
+            },
+        })
+    }
+
+    fn requested() -> RecordBody {
+        RecordBody::ApprovalRequested(ApprovalRequested {
+            op: Seq(5),
+            intent_hash: ContentHash::of(b"intent"),
+            display: DISPLAY.to_owned(),
+        })
+    }
+
+    fn finished_text(app: &mut App) -> String {
+        app.take_finished(80)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn screen(app: &App) -> String {
+        let (backend, _) = drawn(app, 80, 12);
+        format!("{backend:?}")
+    }
+
+    #[test]
+    fn an_approval_shows_the_change_and_a_menu_the_keys_answer() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("edit")));
+        app.apply(&record(requested()));
+        let shown = finished_text(&mut app);
+        assert!(shown.contains("edit src/lib.rs"), "{shown}");
+        assert!(shown.contains("+two"), "{shown}");
+        let menu = screen(&app);
+        assert!(menu.contains("Make this change?"), "{menu}");
+        assert!(menu.contains("› Yes (y)"), "{menu}");
+        assert_eq!(app.key(key(KeyCode::Char('x'))), None);
+        assert_eq!(app.key(key(KeyCode::Down)), None);
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::Answer {
+                op: Seq(5),
+                answer: PromptAnswer::AllowEdits,
+            })
+        );
+        assert!(!screen(&app).contains("Make this change?"), "answered once");
+        assert_eq!(
+            app.key(key(KeyCode::Char('y'))),
+            None,
+            "typed into the input"
+        );
+    }
+
+    #[test]
+    fn a_cancel_still_reaches_the_turn_while_the_prompt_is_open() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("write")));
+        app.apply(&record(requested()));
+        assert_eq!(app.key(ctrl('c')), Some(Command::Cancel));
+        app.apply(&record(RecordBody::ApprovalAnswered(ApprovalAnswered {
+            op: Seq(5),
+            intent_hash: ContentHash::of(b"intent"),
+            answer: Answer::No,
+            rule: None,
+        })));
+        assert!(!screen(&app).contains("Make this change?"));
+    }
+
+    #[test]
+    fn an_allowed_change_is_shown_once_then_its_result() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("edit")));
+        app.apply(&event(EventKind::Change {
+            op: Seq(5),
+            display: DISPLAY.to_owned(),
+        }));
+        app.apply(&event(EventKind::Change {
+            op: Seq(5),
+            display: DISPLAY.to_owned(),
+        }));
+        app.apply(&record(RecordBody::ToolOutcome(ToolOutcome {
+            op: Seq(5),
+            status: ToolStatus::Ok,
+            reason: None,
+            error: None,
+            exit: None,
+            duration_ms: 1,
+            result: Spill::Inline(
+                "Applied edit to src/lib.rs: 1 line removed, 1 line added.".to_owned(),
+            ),
+            capture: None,
+            touched: None,
+            process: None,
+            edit: None,
+            envelope: None,
+        })));
+        let shown = finished_text(&mut app);
+        assert_eq!(shown.matches("edit src/lib.rs").count(), 1, "{shown}");
+        assert!(shown.contains("Applied edit to src/lib.rs"), "{shown}");
+        assert!(!screen(&app).contains("Make this change?"));
+    }
+
+    #[test]
+    fn calls_of_other_tools_show_nothing() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("read")));
+        app.apply(&event(EventKind::Change {
+            op: Seq(5),
+            display: DISPLAY.to_owned(),
+        }));
+        assert_eq!(finished_text(&mut app), "");
+    }
+}

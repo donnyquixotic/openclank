@@ -1,0 +1,138 @@
+//! The approval prompt an edit opens while its change waits: a menu of its
+//! three answers under the change the transcript shows. While it is open
+//! the keys answer it: Up and Down move, Enter takes the selected answer,
+//! `y`, `a` and `n` take theirs, and Esc answers no.
+
+use oclank_core::frontend::{Command, PromptAnswer};
+use oclank_core::record::Op;
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use ratatui::style::{Modifier, Style};
+
+use crate::row::Row;
+
+/// The answers in the order the menu lists them, with their key and text.
+const ANSWERS: [(PromptAnswer, char, &str); 3] = [
+    (PromptAnswer::Yes, 'y', "Yes"),
+    (
+        PromptAnswer::AllowEdits,
+        'a',
+        "Yes, and allow edits for the rest of this session",
+    ),
+    (PromptAnswer::No, 'n', "No"),
+];
+
+/// An open prompt for the edit `op`.
+pub(crate) struct Prompt {
+    op: Op,
+    /// Index into [`ANSWERS`].
+    selected: usize,
+}
+
+impl Prompt {
+    /// A prompt for `op` with its first answer selected.
+    pub(crate) const fn new(op: Op) -> Self {
+        Self { op, selected: 0 }
+    }
+
+    /// The edit this prompt answers.
+    pub(crate) const fn op(&self) -> Op {
+        self.op
+    }
+
+    /// Applies one key, and returns the answer it sends, if any.
+    pub(crate) fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        let answer = match key.code {
+            KeyCode::Up => {
+                self.selected = self.selected.saturating_sub(1);
+                return None;
+            }
+            KeyCode::Down => {
+                self.selected = (self.selected + 1).min(ANSWERS.len() - 1);
+                return None;
+            }
+            KeyCode::Enter => ANSWERS[self.selected].0,
+            KeyCode::Esc => PromptAnswer::No,
+            KeyCode::Char(typed) => {
+                ANSWERS
+                    .iter()
+                    .find(|(_, key, _)| *key == typed.to_ascii_lowercase())?
+                    .0
+            }
+            _ => return None,
+        };
+        Some(Command::Answer {
+            op: self.op,
+            answer,
+        })
+    }
+
+    /// The menu's rows, the selected answer marked and bold.
+    pub(crate) fn rows(&self) -> Vec<Row> {
+        let mut rows = vec![Row::plain("Make this change?")];
+        for (index, (_, key, text)) in ANSWERS.iter().enumerate() {
+            let mut row = Row::default();
+            if index == self.selected {
+                row.push(
+                    &format!("› {text} ({key})"),
+                    Style::new().add_modifier(Modifier::BOLD),
+                );
+            } else {
+                row.push(&format!("  {text} ({key})"), Style::new());
+            }
+            rows.push(row);
+        }
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oclank_core::record::Seq;
+    use ratatui::crossterm::event::KeyModifiers;
+
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn answer(prompt: &mut Prompt, code: KeyCode) -> Option<PromptAnswer> {
+        match prompt.key(key(code)) {
+            Some(Command::Answer { op, answer }) => {
+                assert_eq!(op, Seq(7));
+                Some(answer)
+            }
+            Some(other) => panic!("{other:?}"),
+            None => None,
+        }
+    }
+
+    #[test]
+    fn each_key_takes_its_answer() {
+        for (code, expected) in [
+            (KeyCode::Char('y'), PromptAnswer::Yes),
+            (KeyCode::Char('A'), PromptAnswer::AllowEdits),
+            (KeyCode::Char('n'), PromptAnswer::No),
+            (KeyCode::Esc, PromptAnswer::No),
+            (KeyCode::Enter, PromptAnswer::Yes),
+        ] {
+            assert_eq!(answer(&mut Prompt::new(Seq(7)), code), Some(expected));
+        }
+        assert_eq!(answer(&mut Prompt::new(Seq(7)), KeyCode::Char('x')), None);
+    }
+
+    #[test]
+    fn the_arrows_move_the_selection_enter_takes() {
+        let mut prompt = Prompt::new(Seq(7));
+        assert_eq!(answer(&mut prompt, KeyCode::Up), None);
+        assert_eq!(answer(&mut prompt, KeyCode::Down), None);
+        assert!(
+            prompt.rows()[2]
+                .text()
+                .starts_with("› Yes, and allow edits")
+        );
+        assert_eq!(answer(&mut prompt, KeyCode::Down), None);
+        assert_eq!(answer(&mut prompt, KeyCode::Down), None);
+        assert_eq!(answer(&mut prompt, KeyCode::Enter), Some(PromptAnswer::No));
+    }
+}

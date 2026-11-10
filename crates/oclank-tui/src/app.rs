@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use oclank_core::frontend::{Command, Event, Submission};
+use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::ModelRef;
-use oclank_core::record::{Binding, InputSource};
+use oclank_core::record::{Binding, InputSource, RecordBody};
 use oclank_core::redact::Redactor;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -17,6 +17,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::command::{self, MODEL_USAGE, ModelCommand, Typed};
 use crate::input::{Edit, Input};
+use crate::prompt::Prompt;
 use crate::screen;
 use crate::status::Status;
 use crate::transcript::Transcript;
@@ -29,6 +30,8 @@ pub struct App {
     status: Status,
     /// What `/model` lists.
     models: Vec<ModelRef>,
+    /// The approval an edit waits for, which the keys answer while open.
+    prompt: Option<Prompt>,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -55,6 +58,7 @@ impl App {
             input: Input::default(),
             status: Status::default(),
             models: Vec::new(),
+            prompt: None,
         }
     }
 
@@ -69,6 +73,23 @@ impl App {
     pub fn apply(&mut self, event: &Event) {
         self.transcript.apply(event);
         self.status.apply(event);
+        if let EventKind::Record(appended) = &event.kind {
+            match &appended.record.body {
+                RecordBody::ApprovalRequested(requested) => {
+                    self.prompt = Some(Prompt::new(requested.op));
+                }
+                RecordBody::ApprovalAnswered(answered)
+                    if self
+                        .prompt
+                        .as_ref()
+                        .is_some_and(|prompt| prompt.op() == answered.op) =>
+                {
+                    self.prompt = None;
+                }
+                RecordBody::TurnFinished(_) => self.prompt = None,
+                _ => {}
+            }
+        }
     }
 
     /// Whether a turn is running, which decides what Esc and Ctrl+C do.
@@ -84,6 +105,16 @@ impl App {
     /// switches to one.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(prompt) = &mut self.prompt
+            && !ctrl
+        {
+            // One answer per prompt; the engine's record closes it.
+            let answer = prompt.key(key);
+            if answer.is_some() {
+                self.prompt = None;
+            }
+            return answer;
+        }
         match key.code {
             KeyCode::Esc if self.working() => Some(Command::Cancel),
             KeyCode::Char('c') if ctrl => {
@@ -152,11 +183,13 @@ impl App {
 
     fn view(&self, width: u16) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
+        let prompt = self.prompt.as_ref().map(Prompt::rows);
         View {
             live: self
                 .transcript
                 .live()
                 .iter()
+                .chain(prompt.as_ref())
                 .flat_map(|unit| screen::fit_unit(unit, width, &self.redactor))
                 .collect(),
             input,
