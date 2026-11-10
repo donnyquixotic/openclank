@@ -296,3 +296,33 @@ fn guidance_linked_to_a_directory_cannot_be_read() {
             .contains("not a regular file")
     );
 }
+
+#[test]
+fn guidance_stays_excluded_through_a_link_after_a_linked_directory() {
+    let Some((scratch, mut reads)) = repository(&[
+        ("public/AGENTS.md", b"Secret rules.\n"),
+        ("public/file.txt", b"text\n"),
+    ]) else {
+        return;
+    };
+    link(&scratch, "alias", "public");
+    link(&scratch, "public/shortcut", "file.txt");
+    reads.exclusions = SecretExclusions::new(["alias/AGENTS.md".parse().unwrap()]);
+    let shown = read(&reads, "alias/shortcut").unwrap();
+    assert!(!shown.contains("Secret rules"), "{shown}");
+}
+
+#[test]
+fn every_link_a_file_was_read_through_retires_it() {
+    let Some((scratch, reads)) = repository(&[("file.txt", b"text\n")]) else {
+        return;
+    };
+    link(&scratch, "a", "file.txt");
+    link(&scratch, "b", "file.txt");
+    read(&reads, "a").unwrap();
+    read(&reads, "b").unwrap();
+    std::fs::remove_file(scratch.join("work/a")).unwrap();
+    link(&scratch, "a", "../../outside");
+    assert!(read(&reads, "a").is_err());
+    assert!(reads.observations().unwrap().get("file.txt").is_none());
+}

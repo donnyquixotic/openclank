@@ -12,7 +12,7 @@ use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use oclank_core::tools::{ListArgs, ReadFailure, Stop};
 
-use super::resolve::Aliases;
+use super::resolve::{Aliases, link_failure};
 use super::{
     EXCLUDED, Located, RepositoryReads, content_failure, context_failure, selection_failure,
 };
@@ -187,7 +187,8 @@ impl RepositoryReads {
         // Git does not follow a linked ignore file, so it holds no rules.
         if directory
             .link_text(OsStr::new(IGNORE_FILE), stop.deadline(), stop.cancel())
-            .is_ok_and(|text| text.is_some())
+            .map_err(link_failure)?
+            .is_some()
         {
             return Ok(Gitignore::empty());
         }

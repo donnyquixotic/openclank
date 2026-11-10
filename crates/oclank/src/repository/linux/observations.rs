@@ -61,18 +61,22 @@ pub(super) struct Observations(Vec<Recorded>);
 struct Recorded {
     path: PathRef,
     /// Requested spellings that resolved to `path` through a link; a read
-    /// of any of them retires the observation.
+    /// of any of them retires the observation. Kept when it is retired, so
+    /// a later read through another of them still finds it.
     aliases: Vec<PathRef>,
-    observation: Observation,
+    /// `None` once retired.
+    observation: Option<Observation>,
 }
 
 impl Observations {
     /// Forgets the observation of `path`, as stored or as a spelling it was
-    /// read through.
+    /// read through; the spellings stay known.
     pub(super) fn retire(&mut self, path: &str) {
-        self.0.retain(|recorded| {
-            recorded.path != path && !recorded.aliases.iter().any(|alias| alias == path)
-        });
+        for recorded in &mut self.0 {
+            if recorded.path == path || recorded.aliases.iter().any(|alias| alias == path) {
+                recorded.observation = None;
+            }
+        }
     }
 
     /// Records `observation` of `path`, read through `alias` when a link
@@ -99,7 +103,7 @@ impl Observations {
         self.0.push(Recorded {
             path,
             aliases,
-            observation,
+            observation: Some(observation),
         });
     }
 
@@ -114,6 +118,7 @@ impl Observations {
     pub(super) fn get(&self, path: &str) -> Option<&Observation> {
         self.0
             .iter()
-            .find_map(|recorded| (recorded.path == path).then_some(&recorded.observation))
+            .find(|recorded| recorded.path == path)
+            .and_then(|recorded| recorded.observation.as_ref())
     }
 }

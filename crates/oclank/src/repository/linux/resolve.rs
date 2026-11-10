@@ -57,22 +57,27 @@ impl Resolved {
     }
 }
 
-/// The other spellings a resolved path is known by through links, each
-/// as the expanded directory it covers and the spelling that names it, so
-/// every entry beneath that directory, guidance and ignore files included,
-/// is known by the corresponding spelling too.
+/// The other spellings a resolved path is known by through links. Each
+/// is aligned with the expanded one on the components they share at their
+/// end, for the entries beneath a resolved directory, and every spelling's
+/// every prefix is kept, for the guidance and ignore files along the way.
 #[derive(Debug, Default)]
-pub(super) struct Aliases(Vec<(Vec<String>, Vec<String>)>);
+pub(super) struct Aliases {
+    beneath: Vec<(Vec<String>, Vec<String>)>,
+    prefixes: Vec<Vec<String>>,
+}
 
 impl Resolved {
-    /// The other spellings of the resolved path, aligned with the expanded
-    /// one on the components they share at their end.
+    /// The other spellings of the resolved path.
     pub(super) fn aliases(&self) -> Aliases {
         let expanded = &self.expanded;
-        Aliases(
+        let others = || {
             self.spellings
                 .iter()
                 .filter(|spelling| **spelling != *expanded)
+        };
+        Aliases {
+            beneath: others()
                 .map(|spelling| {
                     let shared = spelling
                         .iter()
@@ -86,7 +91,10 @@ impl Resolved {
                     )
                 })
                 .collect(),
-        )
+            prefixes: others()
+                .flat_map(|spelling| (0..=spelling.len()).map(|end| spelling[..end].to_vec()))
+                .collect(),
+        }
     }
 }
 
@@ -166,7 +174,7 @@ impl RepositoryReads {
     /// Whether the entry at `path`, its expanded components from the root,
     /// is excluded under a spelling `aliases` knows a directory above it by.
     pub(super) fn excluded_beneath(&self, aliases: &Aliases, path: &[&str]) -> bool {
-        aliases.0.iter().any(|(covered, spelling)| {
+        aliases.beneath.iter().any(|(covered, spelling)| {
             let Some(suffix) =
                 path.strip_prefix(&covered.iter().map(String::as_str).collect::<Vec<_>>()[..])
             else {
@@ -176,6 +184,22 @@ impl RepositoryReads {
                 .iter()
                 .map(String::as_str)
                 .chain(suffix.iter().copied())
+                .collect();
+            self.excluded(&full) || builtin_excluded(&full)
+        })
+    }
+
+    /// Whether a file named `name` in any directory the path was known by
+    /// on the way, under any spelling, is excluded. Which directory each
+    /// spelling's prefix names is not tracked, so a match drops a guidance
+    /// or ignore file that may belong to another directory, never the
+    /// other way round.
+    pub(super) fn excluded_along(&self, aliases: &Aliases, name: &str) -> bool {
+        aliases.prefixes.iter().any(|prefix| {
+            let full: Vec<&str> = prefix
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(name))
                 .collect();
             self.excluded(&full) || builtin_excluded(&full)
         })

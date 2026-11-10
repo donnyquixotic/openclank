@@ -285,7 +285,9 @@ impl RepositoryReads {
     fn excludes_file(&self, scope: &[&str], aliases: &Aliases, name: &str) -> bool {
         let mut path = scope.to_vec();
         path.push(name);
-        self.excluded(&path) || self.excluded_beneath(aliases, &path)
+        self.excluded(&path)
+            || self.excluded_beneath(aliases, &path)
+            || self.excluded_along(aliases, name)
     }
 
     /// The guidance source of `directory`, at `scope` from the root; one a
