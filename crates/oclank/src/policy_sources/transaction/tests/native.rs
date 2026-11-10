@@ -206,3 +206,54 @@ fn transaction_child() {
     bytes.extend_from_slice(format!("# {token}\n").as_bytes());
     tx.replace(&bytes).unwrap();
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nonregular_lock_acquisition_is_bounded_and_leaves_the_object_untouched() {
+    use std::os::unix::fs::FileTypeExt;
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.data.join("rules")).unwrap();
+    nix::unistd::mkfifo(&fixture.lock(), nix::sys::stat::Mode::S_IRUSR).unwrap();
+    let mut child = Running(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "policy_sources::transaction::tests::native::nonregular_lock_child",
+            ])
+            .env("OPENCLANK_SOURCE_LOCK_PATH", fixture.lock())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "nonregular lock acquisition blocked"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        fs::symlink_metadata(fixture.lock())
+            .unwrap()
+            .file_type()
+            .is_fifo()
+    );
+    fs::remove_file(fixture.lock()).unwrap();
+    fs::create_dir(fixture.lock()).unwrap();
+    assert!(WriteEffects::try_lock(&Native, &fixture.lock()).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nonregular_lock_child() {
+    let Some(path) = std::env::var_os("OPENCLANK_SOURCE_LOCK_PATH") else {
+        return;
+    };
+    assert!(WriteEffects::try_lock(&Native, Path::new(&path)).is_err());
+}

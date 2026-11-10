@@ -41,11 +41,22 @@ fn private_options() -> OpenOptions {
 impl WriteEffects for Native {
     type File = File;
     fn try_lock(&self, path: &Path) -> io::Result<Option<LockGuard>> {
-        let file = private_options()
-            .read(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
+        match fs::metadata(path) {
+            Ok(metadata) if !metadata.is_file() => return Err(io::ErrorKind::InvalidInput.into()),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let mut options = private_options();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = options.read(true).create(true).truncate(false).open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         match file.try_lock() {
             Ok(()) => Ok(Some(Box::new(file))),
             Err(TryLockError::WouldBlock) => Ok(None),
