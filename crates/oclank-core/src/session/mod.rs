@@ -22,6 +22,7 @@ mod step;
 mod worker;
 mod write_worker;
 
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::thread;
@@ -36,9 +37,9 @@ use crate::frontend::{Command, Event, EventKind};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Bindings, ContentHash, ContextSummary, Cost, EngineError, InputSource, InputState,
-    LedgerOverflow, MAX_INLINE_BYTES, Money, OfferedTools, OfferedToolsError, PermissionMode,
-    Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished, TurnStarted, Usage, UserInput,
-    WriteError, Writer, fitting,
+    LedgerOverflow, MAX_INLINE_BYTES, Money, OfferedTools, OfferedToolsError, PathRef,
+    PermissionMode, Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished, TurnStarted,
+    Usage, UserInput, WriteError, Writer, fitting,
 };
 use crate::redact::{Redactor, bounded, screened_cut};
 use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped, WriteBackend};
@@ -215,6 +216,9 @@ pub struct Session {
     /// The policy an answer at a prompt this turn published to allow edits
     /// for the rest of the session, which governs the turn's later edits.
     relaxed: Option<Seq>,
+    /// What this turn's own writes left each path holding, so a later
+    /// edit of the same path in the turn publishes no second baseline.
+    touched_this_turn: HashMap<PathRef, ContentHash>,
     /// Set while an edit waits for its answer, and cleared once the prompt
     /// is answered or left.
     prompt: Option<approval::OpenPrompt>,
@@ -318,6 +322,7 @@ impl Session {
                 policy: Arc::new(setup.policy.clone()),
             },
             relaxed: None,
+            touched_this_turn: HashMap::new(),
             prompt: None,
             bindings: Seq(0),
             inbox: None,
@@ -424,6 +429,7 @@ impl Session {
         self.policy = self.live.seq;
         self.mode = self.live.policy.mode;
         self.relaxed = None;
+        self.touched_this_turn.clear();
         self.offering = if self.capabilities().tools {
             Offering::of(
                 self.reads.as_ref(),

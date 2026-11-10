@@ -24,6 +24,7 @@ use fake::Scripted;
 
 mod admission;
 mod approval;
+mod baseline;
 mod launch;
 
 /// What a scripted preparation finds.
@@ -44,6 +45,8 @@ struct Writes {
     lock: Box<Lock>,
     revalidate: Arc<Revalidate>,
     install: Arc<Install>,
+    /// What an existing target holds when it is revalidated.
+    preimage: Arc<Vec<u8>>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -57,7 +60,16 @@ impl Writes {
             install: Arc::new(|_| {
                 Ok("Applied edit to src/lib.rs: 1 lines removed, 1 lines added.".to_owned())
             }),
+            preimage: Arc::new(b"before".to_vec()),
             log: Arc::default(),
+        }
+    }
+
+    /// Has an existing target hold `bytes` when it is revalidated.
+    fn holding(self, bytes: &[u8]) -> Self {
+        Self {
+            preimage: Arc::new(bytes.to_vec()),
+            ..self
         }
     }
 
@@ -136,6 +148,7 @@ impl WriteBackend for Writes {
                 change,
                 revalidate: Arc::clone(&self.revalidate),
                 install: Arc::clone(&self.install),
+                preimage: Arc::clone(&self.preimage),
                 log: Arc::clone(&self.log),
             })),
         };
@@ -165,6 +178,7 @@ struct Prepared {
     change: Change,
     revalidate: Arc<Revalidate>,
     install: Arc<Install>,
+    preimage: Arc<Vec<u8>>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -173,9 +187,10 @@ impl PreparedChange for Prepared {
         &self.change
     }
 
-    fn revalidate(&mut self, stop: &Stop) -> Result<(), WriteFailure> {
+    fn revalidate(&mut self, stop: &Stop) -> Result<Option<Vec<u8>>, WriteFailure> {
         self.log.lock().unwrap().push("revalidate".to_owned());
-        (self.revalidate)(stop)
+        (self.revalidate)(stop)?;
+        Ok(self.change.preimage().map(|_| self.preimage.to_vec()))
     }
 
     fn install(self: Box<Self>, stop: &Stop) -> Result<String, InstallFailure> {

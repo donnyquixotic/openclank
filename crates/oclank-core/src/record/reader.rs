@@ -19,8 +19,8 @@ use super::repair::{
 use super::segments::{Completion, Segment, Torn, Validated, load_segments, validate};
 use super::writer::ResumedWriter;
 use super::{
-    Effects, Header, Layout, Op, ReadIdentityErrorKind, Record, RecordBody, SCHEMA, SessionId,
-    WriteError, Writer, fields, read_identity,
+    Effects, Header, Layout, Op, PayloadKey, ReadIdentityErrorKind, Record, RecordBody, SCHEMA,
+    SessionId, WriteError, Writer, fields, read_identity,
 };
 use crate::redact::Redactor;
 
@@ -83,6 +83,13 @@ fn collect_garbage(
     for record in records {
         for reference in fields::payload_references(&record.body) {
             referenced.insert(Cow::Borrowed(reference.payload.as_str()));
+        }
+        // An intent owns the undo baseline published under its seq; one
+        // whose intent never became durable belongs to nothing.
+        if let RecordBody::ToolIntent(_) = &record.body {
+            referenced.insert(Cow::Owned(
+                PayloadKey::baseline(record.seq).as_str().to_owned(),
+            ));
         }
         if let RecordBody::ToolOutcome(outcome) = &record.body
             && let Some(capture) = outcome.capture

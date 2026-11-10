@@ -463,3 +463,33 @@ fn third_answer_crash_prefixes_recover_conservatively() {
         );
     }
 }
+
+#[test]
+fn resume_keeps_the_baselines_of_intents_and_removes_the_rest() {
+    let mut b = Builder::new(PermissionMode::AutoEdit);
+    let request = b.reserve(Purpose::Turn, "0.1");
+    b.settle_request(request, 1, "0.01");
+    let output = b.tool_uses(request, &["call_1"]);
+    let op = b.call(output, 0, "call_1", "edit");
+    b.decide(op, Decision::Allow, None);
+    let intent = b.append(RecordBody::ToolIntent(ToolIntent {
+        op,
+        ..existing(Some(Mode::Regular))
+    }));
+    let fs = b.crash();
+    let payload = |seq: u64| layout().payload(&PayloadKey::baseline(Seq(seq)));
+    let owned = payload(intent.0);
+    // A baseline published before a crash cut its intent.
+    let orphan = payload(intent.0 + 1);
+    fs.put_dir(&layout().payloads());
+    for path in [&owned, &orphan] {
+        fs.put(path, b"before");
+    }
+    drop(try_resume_with(&fs, &At::new(file(b"before", Mode::Regular))).unwrap());
+    let files = fs.snapshot();
+    assert!(files.contains_key(&owned), "the intent's baseline is kept");
+    assert!(
+        !files.contains_key(&orphan),
+        "a baseline without its intent is removed"
+    );
+}

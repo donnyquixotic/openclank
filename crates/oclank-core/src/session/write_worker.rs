@@ -36,7 +36,7 @@ pub(super) enum Found {
 /// A step the engine asks of the worker, with where its result goes.
 enum Step {
     Lock(Stop, oneshot::Sender<Result<(), LockFailure>>),
-    Revalidate(oneshot::Sender<Result<(), WriteFailure>>),
+    Revalidate(oneshot::Sender<Result<Option<Vec<u8>>, WriteFailure>>),
     Install(oneshot::Sender<Result<String, InstallFailure>>),
 }
 
@@ -91,8 +91,9 @@ impl WriteWorker {
         self.ask(|reply| Step::Lock(stop, reply))
     }
 
-    /// Asks the worker, holding the lock, to revalidate the change.
-    pub(super) fn revalidate(&self) -> oneshot::Receiver<Result<(), WriteFailure>> {
+    /// Asks the worker, holding the lock, to revalidate the change, which
+    /// returns the existing target's bytes.
+    pub(super) fn revalidate(&self) -> oneshot::Receiver<Result<Option<Vec<u8>>, WriteFailure>> {
         self.ask(Step::Revalidate)
     }
 

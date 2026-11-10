@@ -62,12 +62,14 @@ pub trait PreparedChange: Send {
     fn change(&self) -> &Change;
 
     /// Checks that the target and its missing ancestors are still as
-    /// preparation found them.
+    /// preparation found them, and returns the existing target's bytes,
+    /// read again whole and matching its preimage, which the engine keeps
+    /// as the undo baseline; `None` for a creation.
     ///
     /// # Errors
     ///
     /// Returns [`WriteFailure`] when they changed or could not be checked.
-    fn revalidate(&mut self, stop: &Stop) -> Result<(), WriteFailure>;
+    fn revalidate(&mut self, stop: &Stop) -> Result<Option<Vec<u8>>, WriteFailure>;
 
     /// Creates the missing directories, installs the new contents and makes
     /// every new entry durable, then returns the result the model receives.
