@@ -75,11 +75,11 @@ impl RepositoryReads {
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
             observed.push((
                 scope.join("/"),
-                self.observe_guidance(directory, scope, stop)?,
+                self.observe_guidance(directory, scope, &aliases, stop)?,
             ));
             rules
                 .borrow_mut()
-                .push(self.ignore_rules(directory, scope, stop)?);
+                .push(self.ignore_rules(directory, scope, &aliases, stop)?);
             Ok(())
         };
         let located = self.descend(&names, &[], stop, visit, |directory| {
@@ -176,11 +176,12 @@ impl RepositoryReads {
         &self,
         directory: &ContextDirectory<'_>,
         scope: &[&str],
+        aliases: &Aliases,
         stop: &Stop,
     ) -> Result<Gitignore, ReadFailure> {
         let unreadable =
             |why: String| ReadFailure::Failed(format!("The ignore rules {IGNORE_FILE} {why}."));
-        if self.excludes_file(scope, IGNORE_FILE) {
+        if self.excludes_file(scope, aliases, IGNORE_FILE) {
             return Ok(Gitignore::empty());
         }
         // Git does not follow a linked ignore file, so it holds no rules.

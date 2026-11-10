@@ -148,8 +148,15 @@ impl RepositoryReads {
         };
         let observed = RefCell::new(Vec::new());
         let rules = RefCell::new(Vec::new());
+        let scope_aliases = resolved.aliases();
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
-            search_scope(self, directory, scope, &observed, &rules, stop)
+            search_scope(
+                self,
+                (directory, scope, &scope_aliases),
+                &observed,
+                &rules,
+                stop,
+            )
         };
         let (parents, last) = match names.split_last() {
             Some((last, parents)) => (parents, Some(*last)),
@@ -231,17 +238,16 @@ fn skip_for(error: &SelectionError) -> Option<Skip> {
 /// Adds `directory`'s guidance and ignore rules, at `scope` from the root.
 fn search_scope(
     reads: &RepositoryReads,
-    directory: &ContextDirectory<'_>,
-    scope: &[&str],
+    (directory, scope, aliases): (&ContextDirectory<'_>, &[&str], &Aliases),
     observed: &RefCell<Vec<(String, Observed)>>,
     rules: &RefCell<Vec<Gitignore>>,
     stop: &Stop,
 ) -> Result<(), ReadFailure> {
-    let source = reads.observe_guidance(directory, scope, stop)?;
+    let source = reads.observe_guidance(directory, scope, aliases, stop)?;
     observed.borrow_mut().push((scope.join("/"), source));
     rules
         .borrow_mut()
-        .push(reads.ignore_rules(directory, scope, stop)?);
+        .push(reads.ignore_rules(directory, scope, aliases, stop)?);
     Ok(())
 }
 
@@ -258,7 +264,13 @@ impl Search<'_> {
     ) -> Result<Located<()>, ReadFailure> {
         match select_target(parent, last, self.stop)? {
             Located::Found(Target::Directory(directory)) => {
-                search_scope(self.reads, &directory, names, observed, rules, self.stop)?;
+                search_scope(
+                    self.reads,
+                    (&directory, names, &self.aliases),
+                    observed,
+                    rules,
+                    self.stop,
+                )?;
                 let mut path: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
                 self.directory(&directory, &mut path, &mut rules.borrow_mut())?;
             }
@@ -358,7 +370,10 @@ impl Search<'_> {
             Ok(DirectoryContext::NotExcluded(child)) => {
                 path.push(name);
                 let scope: Vec<&str> = path.iter().map(String::as_str).collect();
-                rules.push(self.reads.ignore_rules(&child, &scope, self.stop)?);
+                rules.push(
+                    self.reads
+                        .ignore_rules(&child, &scope, &self.aliases, self.stop)?,
+                );
                 let searched = self.directory(&child, path, rules);
                 rules.pop();
                 path.pop();

@@ -406,7 +406,6 @@ fn edits_through_links_are_prepared_for_their_target() {
     let work = scratch.join("work");
     symlink("src/lib.rs", work.join("cfg")).unwrap();
     symlink("made/file.txt", work.join("dangling")).unwrap();
-    // A read through the link observes its target.
     read(&reads, "cfg");
     let prepared = prepare(&reads, &edit("cfg", "one", "two"));
     assert_eq!(

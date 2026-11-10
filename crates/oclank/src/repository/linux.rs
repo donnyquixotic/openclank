@@ -34,7 +34,7 @@ use failures::{
 use guidance::TurnGuidance;
 use observations::{Observation, Observations};
 use prepared::{PreparedFileRead, PreparedGrep, PreparedList, Refused};
-use resolve::Resolved;
+use resolve::{Aliases, Resolved};
 
 /// The largest file a read acquires; a larger one is refused whole, never
 /// read as a prefix.
@@ -174,7 +174,7 @@ impl ReadBackend for RepositoryReads {
             .context
             .directory(stop.deadline(), stop.cancel())
             .map_err(context_failure)?;
-        let observed = self.observe_guidance(&root, &[], stop)?;
+        let observed = self.observe_guidance(&root, &[], &Aliases::default(), stop)?;
         let mut turn = self.turn()?;
         turn.reset();
         turn.supply(vec![(String::new(), observed)])
@@ -186,7 +186,7 @@ impl ReadBackend for RepositoryReads {
                 self.locate(
                     args.path(),
                     stop,
-                    |_, _| Ok(()),
+                    |_, _, _| Ok(()),
                     |_, resolved| {
                         self.observations()?.retire(&resolved.stored());
                         Ok(())
@@ -240,7 +240,7 @@ impl RepositoryReads {
         &self,
         requested: &str,
         stop: &Stop,
-        visit: impl FnMut(&ContextDirectory<'_>, &[&str]) -> Result<(), ReadFailure>,
+        mut visit: impl FnMut(&ContextDirectory<'_>, &[&str], &Aliases) -> Result<(), ReadFailure>,
         found: impl FnOnce(&SelectedRegular<'_, '_>, &Resolved) -> Result<T, ReadFailure>,
     ) -> Result<Located<T>, ReadFailure> {
         let Some(resolved) = self.resolved(requested, stop)? else {
@@ -252,6 +252,9 @@ impl RepositoryReads {
                 "The path is the repository root, a directory; read a file in it.".to_owned(),
             ));
         };
+        let aliases = resolved.aliases();
+        let visit =
+            |directory: &ContextDirectory<'_>, scope: &[&str]| visit(directory, scope, &aliases);
         self.descend(parents, &[file], stop, visit, |directory| {
             match directory.select_regular(OsStr::new(file), stop.deadline(), stop.cancel()) {
                 Ok(None) => Ok(Located::Excluded),
@@ -279,10 +282,10 @@ impl RepositoryReads {
 
     /// Whether a configured exclusion covers the file `name` in the
     /// directory at `scope` from the root.
-    fn excludes_file(&self, scope: &[&str], name: &str) -> bool {
+    fn excludes_file(&self, scope: &[&str], aliases: &Aliases, name: &str) -> bool {
         let mut path = scope.to_vec();
         path.push(name);
-        self.excluded(&path)
+        self.excluded(&path) || self.excluded_beneath(aliases, &path)
     }
 
     /// The guidance source of `directory`, at `scope` from the root; one a
@@ -291,9 +294,10 @@ impl RepositoryReads {
         &self,
         directory: &ContextDirectory<'_>,
         scope: &[&str],
+        aliases: &Aliases,
         stop: &Stop,
     ) -> Result<guidance::Observed, ReadFailure> {
-        if self.excludes_file(scope, guidance::FILE) {
+        if self.excludes_file(scope, aliases, guidance::FILE) {
             return Ok(guidance::Observed::Omitted);
         }
         let name = OsStr::new(guidance::FILE);
@@ -326,7 +330,10 @@ impl RepositoryReads {
         };
         let names = resolved.names();
         let Some((last, parents)) = names.split_last() else {
-            return Ok(guidance::Observed::Omitted);
+            return Err(ReadFailure::Failed(format!(
+                "Repository guidance {} cannot be read: it is not a regular file.",
+                guidance::FILE
+            )));
         };
         let located = self.descend(
             parents,
@@ -390,8 +397,8 @@ impl RepositoryReads {
     fn read(&self, args: &ReadArgs, stop: &Stop) -> Result<String, ReadFailure> {
         let lexical = self.forget(args.path())?;
         let mut observed = Vec::new();
-        let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
-            let source = self.observe_guidance(directory, scope, stop)?;
+        let visit = |directory: &ContextDirectory<'_>, scope: &[&str], aliases: &Aliases| {
+            let source = self.observe_guidance(directory, scope, aliases, stop)?;
             observed.push((scope.join("/"), source));
             Ok(())
         };

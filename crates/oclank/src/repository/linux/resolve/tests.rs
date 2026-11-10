@@ -217,8 +217,9 @@ fn entries_beneath_a_linked_root_keep_its_spellings() {
     let ReadCall::List(docker) = call(ReadTool::List, &json!({"path": ".docker"})) else {
         unreachable!()
     };
-    let listed = reads.list(&docker, &stop()).unwrap_or_default();
+    let listed = reads.list(&docker, &stop()).unwrap();
     assert!(!listed.contains("config.json"), "{listed}");
+    assert!(listed.contains("1 excluded"), "{listed}");
 }
 
 #[test]
@@ -253,4 +254,45 @@ fn linked_guidance_that_cannot_be_read_stops_the_read() {
     let result = read(&reads, "src/lib.rs");
     std::fs::set_permissions(&rules, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
+fn guidance_beneath_a_linked_root_keeps_its_spellings() {
+    let Some((scratch, mut reads)) = repository(&[
+        ("public/AGENTS.md", b"Secret rules.\n"),
+        ("public/open.txt", b"open\n"),
+    ]) else {
+        return;
+    };
+    link(&scratch, "alias", "public");
+    reads.exclusions = SecretExclusions::new(["alias/AGENTS.md".parse().unwrap()]);
+    let ReadCall::List(list) = call(ReadTool::List, &json!({"path": "alias"})) else {
+        unreachable!()
+    };
+    let listed = reads.list(&list, &stop()).unwrap();
+    assert!(!listed.contains("Secret rules"), "{listed}");
+    let ReadCall::Grep(grep) = call(ReadTool::Grep, &json!({"pattern": "open", "path": "alias"}))
+    else {
+        unreachable!()
+    };
+    let found = reads.grep(&grep, &stop()).unwrap();
+    assert!(
+        !found.contains("Secret rules") && found.contains("open"),
+        "{found}"
+    );
+    let shown = read(&reads, "alias/open.txt").unwrap();
+    assert!(!shown.contains("Secret rules"), "{shown}");
+}
+
+#[test]
+fn guidance_linked_to_a_directory_cannot_be_read() {
+    let Some((scratch, reads)) = repository(&[("src/lib.rs", b"x")]) else {
+        return;
+    };
+    link(&scratch, "src/AGENTS.md", ".");
+    assert!(
+        read(&reads, "src/lib.rs")
+            .unwrap_err()
+            .contains("not a regular file")
+    );
 }

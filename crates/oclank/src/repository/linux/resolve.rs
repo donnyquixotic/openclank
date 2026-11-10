@@ -57,28 +57,36 @@ impl Resolved {
     }
 }
 
-/// The spellings a traversal's starting directory is also known by
-/// through links, which every entry beneath it is known by too.
+/// The other spellings a resolved path is known by through links, each
+/// as the expanded directory it covers and the spelling that names it, so
+/// every entry beneath that directory, guidance and ignore files included,
+/// is known by the corresponding spelling too.
 #[derive(Debug, Default)]
-pub(super) struct Aliases {
-    spellings: Vec<Vec<String>>,
-    /// The length of the starting directory's expanded components.
-    depth: usize,
-}
+pub(super) struct Aliases(Vec<(Vec<String>, Vec<String>)>);
 
 impl Resolved {
-    /// The other spellings of the resolved directory, for a traversal from
-    /// it.
+    /// The other spellings of the resolved path, aligned with the expanded
+    /// one on the components they share at their end.
     pub(super) fn aliases(&self) -> Aliases {
-        Aliases {
-            spellings: self
-                .spellings
+        let expanded = &self.expanded;
+        Aliases(
+            self.spellings
                 .iter()
-                .filter(|spelling| **spelling != self.expanded)
-                .cloned()
+                .filter(|spelling| **spelling != *expanded)
+                .map(|spelling| {
+                    let shared = spelling
+                        .iter()
+                        .rev()
+                        .zip(expanded.iter().rev())
+                        .take_while(|(left, right)| left == right)
+                        .count();
+                    (
+                        expanded[..expanded.len() - shared].to_vec(),
+                        spelling[..spelling.len() - shared].to_vec(),
+                    )
+                })
                 .collect(),
-            depth: self.expanded.len(),
-        }
+        )
     }
 }
 
@@ -156,13 +164,14 @@ impl RepositoryReads {
     }
 
     /// Whether the entry at `path`, its expanded components from the root,
-    /// is excluded under any other spelling `aliases` knows its traversal
-    /// root by.
+    /// is excluded under a spelling `aliases` knows a directory above it by.
     pub(super) fn excluded_beneath(&self, aliases: &Aliases, path: &[&str]) -> bool {
-        let Some(suffix) = path.get(aliases.depth..) else {
-            return false;
-        };
-        aliases.spellings.iter().any(|spelling| {
+        aliases.0.iter().any(|(covered, spelling)| {
+            let Some(suffix) =
+                path.strip_prefix(&covered.iter().map(String::as_str).collect::<Vec<_>>()[..])
+            else {
+                return false;
+            };
             let full: Vec<&str> = spelling
                 .iter()
                 .map(String::as_str)
