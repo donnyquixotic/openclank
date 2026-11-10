@@ -29,6 +29,16 @@ pub(crate) struct Validated {
 }
 
 impl Validated {
+    /// Supplies the independently validated, locked Repository target omitted from collection.
+    pub(super) fn set_repository(&mut self, source: Option<ProjectedSource>) {
+        self.sources[1] = source;
+    }
+
+    /// Borrows the complete Repository projection for a checked grant append.
+    pub(super) const fn repository_mut(&mut self) -> Option<&mut ProjectedSource> {
+        self.sources[1].as_mut()
+    }
+
     /// Consumes one collection pass; a failure exposes no partial source set.
     pub(super) fn collect(
         bytes: Collected,

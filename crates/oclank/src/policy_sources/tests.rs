@@ -75,6 +75,24 @@ struct Observed {
     refused: Option<PathBuf>,
 }
 
+#[test]
+fn grant_collection_reads_only_the_three_other_sources_once() {
+    let fixture = Fixture::new();
+    fixture.populate();
+    let observed = Observed::default();
+    let sources = Collected::selected(
+        &observed,
+        &fixture.data,
+        Some(&fixture.scope()),
+        Selection::WithoutRepository,
+    )
+    .unwrap();
+    assert!(sources.get(SourceKind::Repository).is_none());
+    assert_eq!(observed.reads.borrow().len(), 3);
+    assert!(!observed.reads.borrow().contains_key(&fixture.paths()[1]));
+    assert!(observed.reads.borrow().values().all(|count| *count == 1));
+}
+
 impl Filesystem for Observed {
     fn kind(&self, path: &Path, follow: bool) -> io::Result<Kind> {
         if self.refused.as_deref() == Some(path) {
