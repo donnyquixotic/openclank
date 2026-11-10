@@ -41,8 +41,34 @@ pub(super) fn containing_dir(path: &Path) -> Option<&Path> {
     }
 }
 
-fn try_create_dir(effects: &dyn Effects, dir: &Path) -> io::Result<bool> {
-    match effects.create_dir(dir) {
+/// Directory creation and sync operations shared by durable record and policy writers.
+pub trait DirectoryEffects {
+    /// Creates one directory, returning `AlreadyExists` for an existing name.
+    ///
+    /// # Errors
+    ///
+    /// Returns the operating system's directory-creation failure.
+    fn create_directory(&self, dir: &Path) -> io::Result<()>;
+
+    /// Makes the directory's current entries durable.
+    ///
+    /// # Errors
+    ///
+    /// Returns the operating system's directory-sync failure.
+    fn sync_directory(&self, dir: &Path) -> io::Result<()>;
+}
+
+impl<T: Effects + ?Sized> DirectoryEffects for T {
+    fn create_directory(&self, dir: &Path) -> io::Result<()> {
+        Effects::create_dir(self, dir)
+    }
+    fn sync_directory(&self, dir: &Path) -> io::Result<()> {
+        Effects::sync_dir(self, dir)
+    }
+}
+
+fn try_create_dir(effects: &(impl DirectoryEffects + ?Sized), dir: &Path) -> io::Result<bool> {
+    match effects.create_directory(dir) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
         Err(error) => Err(error),
@@ -55,13 +81,22 @@ fn try_create_dir(effects: &dyn Effects, dir: &Path) -> io::Result<bool> {
 /// an earlier attempt may have failed that very sync. Only denied permission
 /// excuses that, on the ground that a parent we may not read is not one we
 /// made.
-pub(super) fn create_dir_durably(effects: &dyn Effects, dir: &Path) -> io::Result<()> {
+///
+/// # Errors
+///
+/// Returns a creation or parent-sync failure, except permission denied syncing
+/// the parent of an already existing name. A failed attempt may leave visible
+/// directories; retrying establishes their durability before success.
+pub fn create_dir_durably(
+    effects: &(impl DirectoryEffects + ?Sized),
+    dir: &Path,
+) -> io::Result<()> {
     let Some(parent) = containing_dir(dir) else {
         return Ok(());
     };
     create_dir_durably(effects, parent)?;
     let created = try_create_dir(effects, dir)?;
-    match effects.sync_dir(parent) {
+    match effects.sync_directory(parent) {
         Err(error) if !created && error.kind() == io::ErrorKind::PermissionDenied => Ok(()),
         synced => synced,
     }

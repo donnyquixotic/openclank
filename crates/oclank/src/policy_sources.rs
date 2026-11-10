@@ -9,6 +9,7 @@ use oclank_core::record::ContentHash;
 mod literal;
 mod native;
 mod read;
+mod transaction;
 mod validate;
 pub(crate) use validate::{LoadError, Validated};
 
