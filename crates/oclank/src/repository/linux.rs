@@ -6,7 +6,7 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,15 +14,13 @@ use std::time::{Duration, Instant};
 use oclank_core::permissions::SecretExclusions;
 use oclank_core::tools::{
     GrepArgs, ListArgs, MAX_EDIT_BYTES, Prepared, PreparedRead, ReadArgs, ReadBackend, ReadCall,
-    ReadFailure, ReadTool, Stop, Stopped,
+    ReadFailure, ReadTool, Stop,
 };
 use tokio_util::sync::CancellationToken;
 
 use super::request::{self, OutsideWorktree};
 use super::{Opened, text};
-use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
-use crate::filesystem::identity::context::descendants::regular::content::ContentError;
 use crate::filesystem::identity::context::descendants::regular::{SelectedRegular, SelectionError};
 use crate::filesystem::identity::context::descendants::{ContextDirectory, DirectoryContext};
 use crate::filesystem::identity::context::{ContextError, ContextObservation, RootContext};
@@ -31,7 +29,9 @@ use crate::filesystem::identity::outside::binding_lock::{BindingLock, BindingLoc
 use crate::filesystem::identity::outside::context_origins::ContextOrigins;
 use crate::filesystem::identity::procfs::{Procfs, ProcfsError};
 use crate::filesystem::identity::protection::InvocationUser;
-use crate::filesystem::identity::regular_file::RegularFileError;
+use failures::{
+    changed, content_failure, context_failure, is_not_found_context, no_memory, selection_failure,
+};
 use guidance::TurnGuidance;
 use observations::{Observation, Observations};
 
@@ -81,7 +81,7 @@ fn opened(discovery: &RepositoryDiscovery, data: &Path) -> Opened {
     let worktree = discovery.worktree().recorded_path().to_owned();
     // A session that cannot reach the repository's files still chats.
     let reads = observe(discovery, data).ok().map(|reach| {
-        Arc::new(RepositoryReads::new(reach, worktree.clone())) as Arc<dyn ReadBackend>
+        Arc::new(RepositoryReads::new(reach, worktree.clone(), data)) as Arc<dyn ReadBackend>
     });
     Opened {
         repository,
@@ -144,13 +144,19 @@ struct RepositoryReads {
     guidance: Arc<Mutex<TurnGuidance>>,
     /// What this session's reads found, which its edits must still find.
     observations: Arc<Mutex<Observations>>,
+    /// Where the worktree lock lives, shared by every session on the
+    /// worktree.
+    locks: PathBuf,
 }
 
 impl RepositoryReads {
-    fn new(reach: Reach, worktree: String) -> Self {
+    /// The tools on `reach`'s worktree `worktree`, whose edits take the
+    /// worktree lock in the data directory `data`.
+    fn new(reach: Reach, worktree: String, data: &Path) -> Self {
         Self {
             reach: Arc::new(reach),
             worktree,
+            locks: data.join("locks"),
             exclusions: SecretExclusions::default(),
             guidance: Arc::default(),
             observations: Arc::default(),
@@ -447,82 +453,6 @@ fn outside(error: OutsideWorktree) -> ReadFailure {
     ReadFailure::Failed(error.to_string())
 }
 
-pub(super) fn is_not_found_context(error: &ContextError) -> bool {
-    matches!(error, ContextError::Identity(IdentityError::Io(io)) if io.kind() == io::ErrorKind::NotFound)
-}
-
-pub(super) fn context_failure(error: ContextError) -> ReadFailure {
-    match error {
-        ContextError::Cancelled | ContextError::Kernel(ProcfsError::Cancelled) => {
-            Stopped::Cancelled.into()
-        }
-        ContextError::TimedOut | ContextError::Kernel(ProcfsError::TimedOut) => {
-            Stopped::TimedOut.into()
-        }
-        ContextError::Identity(IdentityError::Io(error))
-            if error.kind() == io::ErrorKind::NotADirectory =>
-        {
-            ReadFailure::Failed("A component of the path is not a directory.".to_owned())
-        }
-        ContextError::Identity(IdentityError::Io(error)) => error.into(),
-        ContextError::Changed | ContextError::Identity(IdentityError::Changed) => changed(),
-        ContextError::Identity(_)
-        | ContextError::Storage(_)
-        | ContextError::Name(_)
-        | ContextError::Kernel(_) => unsupported(),
-    }
-}
-
-pub(super) fn selection_failure(error: SelectionError) -> ReadFailure {
-    match error {
-        SelectionError::Context(error) => context_failure(error),
-        SelectionError::Profile(RegularFileError::WrongKind) => ReadFailure::Failed(
-            "The path is not a regular file; links are not followed and directories are listed, not read."
-                .to_owned(),
-        ),
-        SelectionError::Profile(RegularFileError::MultipleLinks) => ReadFailure::Failed(
-            "The file has more than one hard link, which file tools do not read yet.".to_owned(),
-        ),
-        SelectionError::Profile(RegularFileError::Io(error)) | SelectionError::Io(error) => {
-            error.into()
-        }
-        SelectionError::Changed | SelectionError::Profile(RegularFileError::Changed) => changed(),
-        SelectionError::Profile(RegularFileError::Cancelled) => Stopped::Cancelled.into(),
-        SelectionError::Profile(RegularFileError::TimedOut) => Stopped::TimedOut.into(),
-        SelectionError::Profile(
-            RegularFileError::Unsupported
-            | RegularFileError::ChangedMount
-            | RegularFileError::InvalidSize,
-        )
-        | SelectionError::Name(_)
-        | SelectionError::Kernel(_) => unsupported(),
-    }
-}
-
-pub(super) fn content_failure(error: ContentError) -> ReadFailure {
-    match error {
-        ContentError::TooLarge => ReadFailure::Failed(format!(
-            "The file is larger than {} MiB, so it is not read.",
-            MAX_FILE_BYTES / (1024 * 1024)
-        )),
-        ContentError::Changed => changed(),
-        ContentError::Storage(_) => no_memory(),
-        ContentError::Selection(error) => selection_failure(error),
-    }
-}
-
-fn no_memory() -> ReadFailure {
-    ReadFailure::Failed("The file could not be held in memory.".to_owned())
-}
-
-fn changed() -> ReadFailure {
-    ReadFailure::Failed("The file changed while it was read; read it again.".to_owned())
-}
-
-fn unsupported() -> ReadFailure {
-    ReadFailure::Failed("This path cannot be read safely on this filesystem.".to_owned())
-}
-
 #[cfg_attr(
     not(test),
     expect(
@@ -531,6 +461,7 @@ fn unsupported() -> ReadFailure {
     )
 )]
 mod edit;
+mod failures;
 mod grep;
 mod guidance;
 mod list;

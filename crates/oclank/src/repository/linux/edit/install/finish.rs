@@ -1,0 +1,225 @@
+//! Verifying and finishing an installed change: steps S7 to S9 of D71's
+//! Install guarantees. Nothing is claimed until the final name is shown to
+//! hold the engine's object with one link, its mode and the intended
+//! bytes; then the replaced object is inspected, every directory whose
+//! entries changed is synced, the session's observation advances, and the
+//! result names what changed. Nothing is ever undone.
+
+use std::io;
+use std::time::Instant;
+
+use oclank_core::tools::{InstallFailure, MAX_EDIT_BYTES, WriteTool};
+use tokio_util::sync::CancellationToken;
+
+use super::super::super::observations::Observation;
+use super::super::{Found, PreparedEdit, is_change};
+use super::FINISH_WITHIN;
+use crate::filesystem::identity::context::descendants::ContextDirectory;
+use crate::filesystem::identity::context::descendants::regular::{RetainedRegular, SelectionError};
+use crate::filesystem::identity::context::descendants::write::{Given, Temporary};
+
+/// What verification found at the target.
+pub(super) enum Verified {
+    /// The engine's object, as installed.
+    Installed(RetainedRegular),
+    /// Something else, or the directory moved.
+    Changed,
+    /// A lookup failed, so it cannot be told.
+    Unknown(io::Error),
+}
+
+impl PreparedEdit {
+    /// Steps S7 to S9 after a rename that happened.
+    pub(super) fn finish(
+        &self,
+        directories: &[ContextDirectory<'_>],
+        temporary: &Temporary,
+        given: Given,
+        created: &[String],
+    ) -> Result<String, InstallFailure> {
+        let Some(parent) = directories.last() else {
+            return Err(self.uncertain(None, created));
+        };
+        let installed = match self.verify(parent, temporary) {
+            Verified::Installed(installed) => installed,
+            Verified::Changed => {
+                self.retire_observation();
+                return Err(self.uncertain(None, created));
+            }
+            Verified::Unknown(error) => {
+                self.retire_observation();
+                return Err(self.uncertain(Some(&error), created));
+            }
+        };
+        if let Found::Existing(object) = &self.found
+            && !matches!(object.retired(), Ok(true))
+        {
+            self.retire_observation();
+            return Err(self.installed_but(
+                "another process wrote to the previous version while it was installed; that write was replaced",
+                created,
+            ));
+        }
+        let (deadline, never) = finishing();
+        for directory in directories.iter().rev() {
+            directory.sync(deadline, &never).map_err(|error| {
+                self.installed_but(
+                    &format!(
+                        "a directory sync failed: {error}; whether it survives a crash is unproven"
+                    ),
+                    created,
+                )
+            })?;
+        }
+        if let Ok(mut observations) = self.reads.observations() {
+            observations.record(
+                self.stored().to_owned(),
+                Observation::new(installed, self.change.after.hash.clone()),
+            );
+        }
+        let result = with_note(&self.result(), created);
+        if given != Given::Copied {
+            return Ok(result);
+        }
+        Ok(format!(
+            "{result} {} belonged to another user, or its group or access list could not be kept; the edited file belongs to you with its permission bits copied.",
+            self.requested
+        ))
+    }
+
+    /// Step S7: the parent's chain, the engine's object at the final name
+    /// and none at the temporary's, one link, the mode the temporary was
+    /// given and bytes hashing to the intended after-image.
+    pub(super) fn verify(&self, parent: &ContextDirectory<'_>, temporary: &Temporary) -> Verified {
+        let (deadline, never) = finishing();
+        if parent.recheck(deadline, &never).is_err() {
+            return Verified::Changed;
+        }
+        let lookups = parent
+            .holds_temporary(self.file(), temporary)
+            .and_then(|held| Ok(held && parent.lacks(temporary.name())?))
+            .and_then(|placed| Ok((placed, temporary.mode()?)));
+        let mode = match lookups {
+            Ok((true, mode)) => mode,
+            Ok((false, _)) => return Verified::Changed,
+            Err(error) => return Verified::Unknown(error),
+        };
+        let selected = match parent.select_regular(self.file(), deadline, &never) {
+            Ok(Some(selected)) => selected,
+            Ok(None) | Err(SelectionError::Profile(_) | SelectionError::Changed) => {
+                return Verified::Changed;
+            }
+            Err(SelectionError::Io(error)) => return Verified::Unknown(error),
+            Err(error) => return Verified::Unknown(io::Error::other(error.to_string())),
+        };
+        if selected.permissions() != mode {
+            return Verified::Changed;
+        }
+        let limit = usize::try_from(MAX_EDIT_BYTES).unwrap_or(usize::MAX);
+        match selected.acquire_complete(&self.reads.reach.kernel, limit, deadline, &never) {
+            Ok(content) if *content.hash() == self.change.after.hash => match selected.retain() {
+                Ok(installed) => Verified::Installed(installed),
+                Err(error) => Verified::Unknown(error),
+            },
+            Ok(_) => Verified::Changed,
+            Err(error) if is_change(&error) => Verified::Changed,
+            Err(error) => Verified::Unknown(io::Error::other(error.to_string())),
+        }
+    }
+
+    pub(super) fn retire_observation(&self) {
+        if let Ok(mut observations) = self.reads.observations() {
+            observations.retire(self.stored());
+        }
+    }
+
+    /// F3, or F4 when a lookup failed with `error`: the target may not hold
+    /// the edit, and nothing is claimed.
+    pub(super) fn uncertain(
+        &self,
+        error: Option<&io::Error>,
+        created: &[String],
+    ) -> InstallFailure {
+        match error {
+            None => InstallFailure::Execution(with_note(
+                &format!(
+                    "{} was changed by another process while the edit was being installed and may not hold the edit; read it again.",
+                    self.requested
+                ),
+                created,
+            )),
+            Some(error) => InstallFailure::Io {
+                message: with_note(
+                    &format!(
+                        "{} could not be verified after the rename: {}; read it again.",
+                        self.requested,
+                        error.kind()
+                    ),
+                    created,
+                ),
+                installed: false,
+            },
+        }
+    }
+
+    /// The edit is verified at the name, but `what` went wrong after it.
+    fn installed_but(&self, what: &str, created: &[String]) -> InstallFailure {
+        InstallFailure::Io {
+            message: with_note(
+                &format!("{} now holds the edit, but {what}.", self.requested),
+                created,
+            ),
+            installed: true,
+        }
+    }
+
+    fn result(&self) -> String {
+        let path = &self.requested;
+        match (self.tool, &self.found) {
+            (WriteTool::Edit, _) => format!(
+                "Applied edit to {path}: {} removed, {} added.",
+                counted(self.lines.0, "line"),
+                counted(self.lines.1, "line")
+            ),
+            (WriteTool::Write, Found::Existing(_)) => {
+                format!("Wrote {path} ({}).", counted(self.after.len(), "byte"))
+            }
+            (WriteTool::Write, Found::Absent { .. }) => {
+                format!("Created {path} ({}).", counted(self.after.len(), "byte"))
+            }
+        }
+    }
+}
+
+/// The bound of the steps after a rename, which run to completion whatever
+/// the turn does.
+fn finishing() -> (Instant, CancellationToken) {
+    (Instant::now() + FINISH_WITHIN, CancellationToken::new())
+}
+
+/// `n` of `unit`, pluralized.
+fn counted(n: usize, unit: &str) -> String {
+    if n == 1 {
+        format!("1 {unit}")
+    } else {
+        format!("{n} {unit}s")
+    }
+}
+
+/// The sentence naming the directories created, empty when there are none.
+pub(super) fn created_note(created: &[String]) -> String {
+    if created.is_empty() {
+        String::new()
+    } else {
+        format!("Created directories: {}.", created.join(", "))
+    }
+}
+
+pub(super) fn with_note(message: &str, created: &[String]) -> String {
+    let note = created_note(created);
+    if note.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{message} {note}")
+    }
+}

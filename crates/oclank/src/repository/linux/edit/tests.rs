@@ -5,14 +5,15 @@ use std::sync::Arc;
 use oclank_core::permissions::{SecretExclusions, builtin_policy};
 use oclank_core::record::{EditClass, PermissionMode, Policy, SandboxKind, SandboxState};
 use oclank_core::redact::Redactor;
-use oclank_core::tools::{Prepared as ReadPrepared, ReadBackend, ReadCall, ReadTool, WriteTool};
+use oclank_core::tools::{ReadCall, ReadTool, WriteTool};
 use serde_json::json;
 
 use super::super::tests::{repository, stop};
-use super::super::{Observation, RepositoryDiscovery, observe};
+use super::super::{RepositoryDiscovery, observe};
 use super::*;
+use crate::fixture::Scratch;
 
-fn policy() -> Policy {
+pub(super) fn policy() -> Policy {
     builtin_policy(
         PermissionMode::AutoEdit,
         SandboxState {
@@ -23,7 +24,7 @@ fn policy() -> Policy {
     )
 }
 
-fn restrictions(policy: Policy) -> FileRestrictions {
+pub(super) fn restrictions(policy: Policy) -> FileRestrictions {
     FileRestrictions::new(Arc::new(policy), Arc::new(Redactor::new()))
 }
 
@@ -31,14 +32,14 @@ fn validated(tool: WriteTool, args: &serde_json::Value) -> WriteCall {
     tool.validate(args.as_object().unwrap()).unwrap()
 }
 
-fn edit(path: &str, old: &str, new: &str) -> WriteCall {
+pub(super) fn edit(path: &str, old: &str, new: &str) -> WriteCall {
     validated(
         WriteTool::Edit,
         &json!({"path": path, "old_string": old, "new_string": new}),
     )
 }
 
-fn write(path: &str, content: &str) -> WriteCall {
+pub(super) fn write(path: &str, content: &str) -> WriteCall {
     validated(WriteTool::Write, &json!({"path": path, "content": content}))
 }
 
@@ -54,7 +55,7 @@ fn ready(reads: &RepositoryReads, call: &WriteCall) -> PreparedEdit {
 }
 
 /// The class and message of a call that cannot apply.
-fn failure(reads: &RepositoryReads, call: &WriteCall) -> (Option<EditClass>, String) {
+pub(super) fn failure(reads: &RepositoryReads, call: &WriteCall) -> (Option<EditClass>, String) {
     match prepare(reads, call).result {
         Err(Refusal::Failed(WriteFailure::Edit { class, message })) => (Some(class), message),
         Err(Refusal::Failed(failure)) => (None, failure.to_string()),
@@ -72,7 +73,7 @@ fn denial(reads: &RepositoryReads, call: &WriteCall, policy: Policy) -> Option<P
     }
 }
 
-fn read(reads: &RepositoryReads, path: &str) {
+pub(super) fn read(reads: &RepositoryReads, path: &str) {
     let call = ReadTool::Read
         .validate(
             json!({"path": path, "offset": 1, "limit": 1})
@@ -86,11 +87,22 @@ fn read(reads: &RepositoryReads, path: &str) {
     reads.read(&args, &stop()).unwrap();
 }
 
-fn not_read_message(path: &str) -> String {
+/// The tools of another session on the same worktree.
+pub(super) fn another_session(scratch: &Scratch, reads: &RepositoryReads) -> RepositoryReads {
+    let data = scratch.join("data");
+    let discovery = RepositoryDiscovery::within_fixture(&scratch.join("work"), scratch).unwrap();
+    RepositoryReads::new(
+        observe(&discovery, &data).unwrap(),
+        reads.worktree.clone(),
+        &data,
+    )
+}
+
+pub(super) fn not_read_message(path: &str) -> String {
     format!("{path} was not read in this session; read it before editing (edit class: stale).")
 }
 
-fn changed_message(path: &str) -> String {
+pub(super) fn changed_message(path: &str) -> String {
     format!(
         "{path} changed since it was last read; read it again before editing (edit class: stale)."
     )
@@ -121,7 +133,7 @@ fn an_edit_of_a_file_read_in_this_session_is_computed_and_described() {
     let call = edit("src/lib.rs", "two", "2");
     let prepared = ready(&reads, &call);
     assert_eq!(prepared.names, ["src", "lib.rs"]);
-    assert!(matches!(prepared.found, Found::Existing));
+    assert!(matches!(prepared.found, Found::Existing(_)));
     assert_eq!(prepared.after, b"one\n2\nthree\n");
     assert_eq!(
         prepared.change,
@@ -192,11 +204,7 @@ fn only_a_complete_read_in_this_session_is_an_observation() {
         "a write replacing an existing file needs a read too"
     );
     read(&reads, "src/lib.rs");
-    let discovery = RepositoryDiscovery::within_fixture(&scratch.join("work"), &scratch).unwrap();
-    let other = RepositoryReads::new(
-        observe(&discovery, &scratch.join("data")).unwrap(),
-        reads.worktree.clone(),
-    );
+    let other = another_session(&scratch, &reads);
     assert_eq!(
         failure(&other, &call).0,
         Some(EditClass::Stale),
@@ -232,64 +240,6 @@ fn a_file_changed_since_its_read_is_stale_and_its_observation_retired() {
         failure(&reads, &call),
         (Some(EditClass::Stale), changed_message("a.txt"))
     );
-}
-
-/// Prepares and runs the read of `path` as a session does.
-fn read_through_backend(reads: &RepositoryReads, path: &str) -> Result<String, ReadFailure> {
-    let call = ReadTool::Read
-        .validate(json!({"path": path}).as_object().unwrap())
-        .unwrap();
-    match reads.prepare(&call, &stop()) {
-        ReadPrepared::Ready(read) => read.run(&stop()),
-        ReadPrepared::Excluded => panic!("{path} is not excluded"),
-    }
-}
-
-#[test]
-fn a_failed_read_retires_the_earlier_observation() {
-    let Some((scratch, reads)) = repository(&[("a.txt", b"text\n"), ("src/b.txt", b"text\n")])
-    else {
-        return;
-    };
-    let work = scratch.join("work");
-    // A read that fails when it runs: the file is a link by then.
-    read(&reads, "a.txt");
-    fs::rename(work.join("a.txt"), work.join("aside")).unwrap();
-    symlink("aside", work.join("a.txt")).unwrap();
-    assert!(read_through_backend(&reads, "a.txt").is_err());
-    fs::remove_file(work.join("a.txt")).unwrap();
-    fs::rename(work.join("aside"), work.join("a.txt")).unwrap();
-    assert_eq!(
-        failure(&reads, &edit("a.txt", "text", "new")),
-        (Some(EditClass::Stale), not_read_message("a.txt"))
-    );
-    // A read that fails in preparation: its parent is a link by then, and
-    // moving the directory leaves the file's own stamp unchanged.
-    read(&reads, "src/b.txt");
-    fs::rename(work.join("src"), work.join("moved")).unwrap();
-    symlink("moved", work.join("src")).unwrap();
-    assert!(read_through_backend(&reads, "src/b.txt").is_err());
-    fs::remove_file(work.join("src")).unwrap();
-    fs::rename(work.join("moved"), work.join("src")).unwrap();
-    assert_eq!(
-        failure(&reads, &edit("src/b.txt", "text", "new")),
-        (Some(EditClass::Stale), not_read_message("src/b.txt"))
-    );
-}
-
-#[test]
-fn a_change_the_acquisition_detects_is_a_change_since_the_read() {
-    for change in [
-        ContentError::Changed,
-        ContentError::Selection(SelectionError::Changed),
-        ContentError::Selection(SelectionError::Profile(RegularFileError::Changed)),
-    ] {
-        assert!(is_change(&change), "{change:?}");
-    }
-    assert!(!is_change(&ContentError::TooLarge));
-    assert!(!is_change(&ContentError::Selection(SelectionError::Io(
-        io::ErrorKind::PermissionDenied.into()
-    ))));
 }
 
 #[test]
@@ -332,7 +282,7 @@ fn a_write_creates_an_absent_file_and_its_missing_directories_without_a_read() {
         ]
     );
     let prepared = prepared.result.unwrap();
-    assert!(matches!(prepared.found, Found::Absent(1)));
+    assert!(matches!(prepared.found, Found::Absent { missing: 1, .. }));
     assert_eq!(prepared.after, b"fn new() {}\n");
     assert_eq!(
         prepared.change.target,
@@ -346,7 +296,7 @@ fn a_write_creates_an_absent_file_and_its_missing_directories_without_a_read() {
     );
     assert!(matches!(
         ready(&reads, &write("top.rs", "")).found,
-        Found::Absent(0)
+        Found::Absent { missing: 0, .. }
     ));
 }
 
@@ -463,36 +413,4 @@ fn a_cancelled_preparation_stops() {
     );
 }
 
-#[test]
-fn an_observation_whose_hash_differs_is_stale() {
-    let Some((_scratch, reads)) = repository(&[("a.txt", b"text\n")]) else {
-        return;
-    };
-    let stop = stop();
-    let root = reads
-        .reach
-        .context
-        .directory(stop.deadline(), stop.cancel())
-        .unwrap();
-    let selected = root
-        .select_regular(OsStr::new("a.txt"), stop.deadline(), stop.cancel())
-        .unwrap()
-        .unwrap();
-    // The same object with the same stamp but other bytes, which no change
-    // on disk can leave behind, is still not what was read.
-    let forged = Observation::new(selected.retain().unwrap(), ContentHash::of(b"other\n"));
-    reads
-        .observations()
-        .unwrap()
-        .record("a.txt".to_owned(), forged);
-    let call = edit("a.txt", "text", "new");
-    assert_eq!(
-        failure(&reads, &call),
-        (Some(EditClass::Stale), changed_message("a.txt"))
-    );
-    assert_eq!(
-        failure(&reads, &call),
-        (Some(EditClass::Stale), not_read_message("a.txt")),
-        "a change found in the bytes retires the observation"
-    );
-}
+mod observed;

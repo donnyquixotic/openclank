@@ -34,6 +34,11 @@ impl CompleteContent {
         &self.bytes
     }
 
+    /// The original complete raw bytes, owned.
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
     /// Borrows the hash of every raw byte, independent of a consumer's displayed range.
     pub(crate) const fn hash(&self) -> &ContentHash {
         &self.hash
