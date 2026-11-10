@@ -213,7 +213,11 @@ fn nonregular_lock_acquisition_is_bounded_and_leaves_the_object_untouched() {
     use std::os::unix::fs::FileTypeExt;
     let fixture = Fixture::new();
     fs::create_dir_all(fixture.data.join("rules")).unwrap();
-    nix::unistd::mkfifo(&fixture.lock(), nix::sys::stat::Mode::S_IRUSR).unwrap();
+    nix::unistd::mkfifo(
+        &fixture.lock(),
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .unwrap();
     let mut child = Running(
         Command::new(std::env::current_exe().unwrap())
             .args([
@@ -255,5 +259,11 @@ fn nonregular_lock_child() {
     let Some(path) = std::env::var_os("OPENCLANK_SOURCE_LOCK_PATH") else {
         return;
     };
-    assert!(WriteEffects::try_lock(&Native, Path::new(&path)).is_err());
+    assert_eq!(
+        WriteEffects::try_lock(&Native, Path::new(&path))
+            .err()
+            .unwrap()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
 }
