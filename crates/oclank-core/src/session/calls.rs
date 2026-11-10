@@ -123,14 +123,14 @@ pub(super) struct Offering {
 
 impl Offering {
     /// The tools the backends perform that `mode` offers, or `None` when
-    /// there are none. The edit tools are offered only where the mode
-    /// allows edits without a prompt, since this build shows none.
+    /// there are none. Read-only offers no edit tool, so no offered call is
+    /// ever denied by its mode.
     pub(super) fn of(
         reads: Option<&Arc<dyn ReadBackend>>,
         writes: Option<&Arc<dyn WriteBackend>>,
         mode: PermissionMode,
     ) -> Option<Self> {
-        let writes = writes.filter(|_| allows_edits(mode));
+        let writes = writes.filter(|_| offers_edits(mode));
         let mut tools: Vec<Tool> = reads
             .into_iter()
             .flat_map(|backend| {
@@ -194,11 +194,11 @@ enum Offered {
     Write(WriteTool, Arc<dyn WriteBackend>),
 }
 
-/// Whether `mode` allows an edit without asking.
-const fn allows_edits(mode: PermissionMode) -> bool {
+/// Whether `mode` offers the edit tools.
+const fn offers_edits(mode: PermissionMode) -> bool {
     match mode {
-        PermissionMode::AutoEdit | PermissionMode::FullAuto => true,
-        PermissionMode::ReadOnly | PermissionMode::Ask => false,
+        PermissionMode::Ask | PermissionMode::AutoEdit | PermissionMode::FullAuto => true,
+        PermissionMode::ReadOnly => false,
     }
 }
 

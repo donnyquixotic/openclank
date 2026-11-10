@@ -19,8 +19,8 @@ use crate::frontend::EventKind;
 use crate::permissions::{Spelling, file_denial};
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, EditClass, EditOutcome, ErrorClass, ErrorInfo,
-    JsonObject, Op, PermissionDecided, PolicyDenial, RecordBody, SandboxKind, Seq, Spill,
-    ToolIntent, ToolOutcome, ToolStatus, Touched,
+    JsonObject, Op, PermissionDecided, PermissionMode, PolicyDenial, RecordBody, SandboxKind, Seq,
+    Spill, ToolIntent, ToolOutcome, ToolStatus, Touched,
 };
 use crate::redact::Redactor;
 use crate::tools::{
@@ -30,6 +30,12 @@ use crate::tools::{
 
 /// The reason an edit's decision gives when the mode allows it.
 const ALLOWED: &str = "Edit-class tool allowed.";
+
+/// The reason when an answer at a prompt this turn allowed edits.
+const ALLOWED_AT_PROMPT: &str = "Edit-class tool allowed by the mode chosen at a prompt this turn.";
+
+/// The reason when the mode asks.
+const ASKS: &str = "Edit-class tool asks.";
 
 /// What the model is told when the worktree lock stays busy; used for lock
 /// contention only.
@@ -60,20 +66,31 @@ struct Pending<'a> {
 }
 
 /// How a call that did not reach its intent was settled.
-enum Settled {
+pub(super) enum Settled {
     /// Its outcome is written; the next call may run.
     Finished,
     /// The turn is stopping; the stopping row is written.
     Stopped,
+    /// A quit left its prompt open, with no outcome, for resume to expire.
+    Unanswered,
 }
 
 impl From<Settled> for Ran {
     fn from(settled: Settled) -> Self {
         match settled {
             Settled::Finished => Self::Finished,
-            Settled::Stopped => Self::Stopped,
+            Settled::Stopped | Settled::Unanswered => Self::Stopped,
         }
     }
+}
+
+/// The one permission decision an edit gets.
+#[derive(Clone, Copy)]
+enum Verdict {
+    /// With the reason the decision gives.
+    Allowed(&'static str),
+    Asks,
+    Denied(PolicyDenial),
 }
 
 impl Session {
@@ -103,9 +120,21 @@ impl Session {
                 return Ok(settled.into());
             }
         };
-        self.decide_edit(op, None)?;
+        let hash = self.change_hash(tool, &args, &change);
         let display = change_display(&self.redactor, &change.display);
-        self.emit(EventKind::Change { op, display });
+        let verdict = self.edit_verdict();
+        self.decide_edit(op, verdict)?;
+        match verdict {
+            Verdict::Asks => {
+                if let Err(settled) = self.approve(op, &hash, display, cancel).await? {
+                    worker.finish();
+                    return Ok(settled.into());
+                }
+            }
+            Verdict::Allowed(_) | Verdict::Denied(_) => {
+                self.emit(EventKind::Change { op, display });
+            }
+        }
         let launched = self
             .launch(&pending, tool, &spellings, &worker, cancel)
             .await?;
@@ -113,7 +142,7 @@ impl Session {
             worker.finish();
             return Ok(settled.into());
         }
-        let intent = self.write_intent(op, tool, args, &change);
+        let intent = self.write_intent(op, tool, args, &change, hash);
         self.append(RecordBody::ToolIntent(intent))?;
         let started = Instant::now();
         if cancel.is_cancelled() {
@@ -155,7 +184,7 @@ impl Session {
         // A restriction wins over a failure, whose text could name the path.
         match found.and_then(|found| self.restricted(spellings).map_or(Ok(found), Err)) {
             Err(denial) => {
-                self.decide_edit(op, Some(denial))?;
+                self.decide_edit(op, Verdict::Denied(denial))?;
                 self.deny(op, denial)?;
                 Ok(Err(Settled::Finished))
             }
@@ -238,12 +267,26 @@ impl Session {
             .find_map(|spelling| file_denial(&self.live.policy, &self.redactor, spelling))
     }
 
-    /// Writes the call's one permission decision: denied for `denial`, and
-    /// otherwise allowed, as the mode that offered the call allows edits.
-    fn decide_edit(&mut self, op: Op, denial: Option<PolicyDenial>) -> Result<(), SessionError> {
-        let (decision, reason) = match denial {
-            Some(denial) => (Decision::Deny, denied_text(denial)),
-            None => (Decision::Allow, ALLOWED),
+    /// What the turn's mode decides about an edit that passed the live
+    /// check: allowed under auto-edit and full-auto, or once an answer at a
+    /// prompt this turn allowed edits, and asked about otherwise. Read-only
+    /// offers no edit, so it never decides one.
+    const fn edit_verdict(&self) -> Verdict {
+        match self.mode {
+            PermissionMode::AutoEdit | PermissionMode::FullAuto => Verdict::Allowed(ALLOWED),
+            PermissionMode::Ask | PermissionMode::ReadOnly if self.relaxed.is_some() => {
+                Verdict::Allowed(ALLOWED_AT_PROMPT)
+            }
+            PermissionMode::Ask | PermissionMode::ReadOnly => Verdict::Asks,
+        }
+    }
+
+    /// Writes the call's one permission decision.
+    fn decide_edit(&mut self, op: Op, verdict: Verdict) -> Result<(), SessionError> {
+        let (decision, reason, denial) = match verdict {
+            Verdict::Allowed(reason) => (Decision::Allow, reason, None),
+            Verdict::Asks => (Decision::Ask, ASKS, None),
+            Verdict::Denied(denial) => (Decision::Deny, denied_text(denial), Some(denial)),
         };
         self.append(RecordBody::PermissionDecided(PermissionDecided {
             op,
@@ -340,21 +383,14 @@ impl Session {
         tool: WriteTool,
         args: JsonObject,
         change: &Change,
+        intent_hash: ContentHash,
     ) -> ToolIntent {
-        let cwd = self.writer.worktree().to_owned();
-        let preimage_hash = change.preimage().map(|preimage| &preimage.hash);
         ToolIntent {
             op,
             tool: tool.name().to_owned(),
-            intent_hash: intent_hash(
-                tool.name(),
-                &args,
-                &cwd,
-                preimage_hash,
-                change.observed_absent(),
-            ),
+            intent_hash,
             args: Spill::Inline(args),
-            cwd,
+            cwd: self.writer.worktree().to_owned(),
             preimage: Some(change.preimage().cloned()),
             after: Some(change.after.clone()),
             observed_absent: change.observed_absent().to_vec(),
@@ -370,6 +406,18 @@ impl Session {
             child: Some(None),
             child_budget_usd: Some(None),
         }
+    }
+
+    /// The hash binding the change's intent to its approval: computed once,
+    /// so the prompt and the intent carry the same one.
+    fn change_hash(&self, tool: WriteTool, args: &JsonObject, change: &Change) -> ContentHash {
+        intent_hash(
+            tool.name(),
+            args,
+            self.writer.worktree(),
+            change.preimage().map(|preimage| &preimage.hash),
+            change.observed_absent(),
+        )
     }
 
     fn write_outcome(&mut self, outcome: ToolOutcome) -> Result<(), SessionError> {

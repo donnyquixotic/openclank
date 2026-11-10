@@ -37,6 +37,8 @@ pub(super) enum Refusal {
     Model,
     /// A command or a request this build does not support.
     Unsupported,
+    /// An answer no open prompt takes.
+    Answer,
 }
 
 impl Refusal {
@@ -45,6 +47,7 @@ impl Refusal {
             Self::Input => "input",
             Self::Model => "model",
             Self::Unsupported => "unsupported",
+            Self::Answer => "answer",
         }
     }
 }
@@ -71,6 +74,7 @@ impl Session {
         quit: CancellationToken,
     ) -> Result<Option<TurnEnd>, SessionError> {
         self.inbox = Some(commands);
+        self.quit = Some(quit.clone());
         self.ending = ending;
         let mut last = None;
         loop {
@@ -183,10 +187,7 @@ impl Session {
                 }
                 Ok(())
             }
-            Command::Answer { .. } => self.refuse(
-                Refusal::Unsupported,
-                "approvals are not available in this build",
-            ),
+            Command::Answer { op, answer } => self.answer_prompt(op, answer),
             Command::SetModel(binding) => self.set_model(binding),
             Command::SetMode(_) => self.refuse(
                 Refusal::Unsupported,

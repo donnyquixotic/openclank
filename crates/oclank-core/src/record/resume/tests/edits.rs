@@ -396,3 +396,70 @@ fn every_prefix_of_an_edit_admission_settles_once_without_rerunning() {
         }
     }
 }
+
+#[test]
+fn third_answer_crash_prefixes_recover_conservatively() {
+    for kept in 0..=2 {
+        let mut b = Builder::new(PermissionMode::Ask);
+        b.turn(1);
+        let request = b.reserve(Purpose::Turn, "0.1");
+        b.settle_request(request, 1, "0.01");
+        let output = b.tool_uses(request, &["call_1"]);
+        let op = b.call(output, 0, "call_1", "edit");
+        b.decide(op, Decision::Ask, None);
+        b.prompt(op);
+        b.answer(op, Answer::Yes);
+        if kept >= 1 {
+            b.append(RecordBody::Command(Command {
+                name: "permissions".to_owned(),
+                args: "auto-edit".to_owned(),
+                source: InputSource::Tui,
+            }));
+        }
+        if kept >= 2 {
+            b.append(RecordBody::Policy(Policy {
+                mode: PermissionMode::AutoEdit,
+                rules: Vec::new(),
+                deny_rules: Vec::new(),
+                protected_paths: vec![".env".to_owned()],
+                secret_exclusions: None,
+                sandbox: sandbox(true),
+                no_sandbox_flag: true,
+                source: ConfigSource::Command,
+                from_answer: None,
+                declined: None,
+            }));
+        }
+        let fs = b.crash();
+        let from = last_seq(&fs);
+        let resumed = try_resume_with(&fs, &Untouched).unwrap();
+        let mode = resumed
+            .replay
+            .policy
+            .as_ref()
+            .map(|(_, policy)| policy.mode);
+        let expected = if kept == 2 {
+            PermissionMode::AutoEdit
+        } else {
+            PermissionMode::Ask
+        };
+        assert_eq!(mode, Some(expected), "{kept} records after the yes kept");
+        drop(resumed);
+        let written = written_after(&fs, from);
+        assert!(
+            !written
+                .iter()
+                .any(|body| matches!(body, RecordBody::Policy(_))),
+            "resume reconstructs no grant"
+        );
+        let settled: Vec<_> = outcomes(&written)
+            .iter()
+            .map(|outcome| (outcome.op, outcome.status, outcome.reason))
+            .collect();
+        assert_eq!(
+            settled,
+            [(op, ToolStatus::NotExecuted, Some(DenyReason::Resumed))],
+            "the approved edit is never rerun"
+        );
+    }
+}

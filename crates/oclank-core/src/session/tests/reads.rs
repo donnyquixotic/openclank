@@ -175,6 +175,8 @@ pub(super) fn op_records(bodies: &[RecordBody], op: Op) -> Vec<&RecordBody> {
         .filter(|body| match body {
             RecordBody::ToolCall(record) => record.op == op,
             RecordBody::PermissionDecided(record) => record.op == op,
+            RecordBody::ApprovalRequested(record) => record.op == op,
+            RecordBody::ApprovalAnswered(record) => record.op == op,
             RecordBody::ToolIntent(record) => record.op == op,
             RecordBody::ToolOutcome(record) => record.op == op,
             _ => false,
@@ -238,7 +240,7 @@ pub(super) fn submission(text: &str) -> crate::frontend::Submission {
 }
 
 /// Resumes the session on `fs`, which no evidenced read may need inspected.
-fn resume_on(fs: &SimFs) -> crate::record::ResumedSession {
+pub(super) fn resume_on(fs: &SimFs) -> crate::record::ResumedSession {
     let effects: Arc<dyn crate::record::Effects> = Arc::new(fs.clone());
     crate::record::resume(
         &effects,
