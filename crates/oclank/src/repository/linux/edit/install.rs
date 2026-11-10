@@ -12,17 +12,15 @@ use std::time::{Duration, Instant};
 
 use oclank_core::tools::{
     Change, InstallFailure, MAX_EDIT_BYTES, PreparedChange, ReadFailure, Stop, WriteFailure,
-    WriteTool, changed_since_read,
+    changed_since_read,
 };
 use tokio_util::sync::CancellationToken;
 
-use super::super::observations::Observation;
 use super::super::{RepositoryReads, context_failure, is_not_found_context, selection_failure};
 use super::{Found, PreparedEdit, Refusal, is_change, is_not_directory, missing_failure};
 use crate::filesystem::identity::context::ContextError;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
 use crate::filesystem::identity::context::descendants::regular::{RetainedRegular, SelectionError};
-use crate::filesystem::identity::context::descendants::write::{NoReplaceError, Temporary};
 use crate::filesystem::identity::context::descendants::{ContextDirectory, DirectoryContext};
 use crate::filesystem::identity::regular_file::RegularFileError;
 
@@ -69,8 +67,9 @@ impl PreparedChange for PreparedEdit {
             directories.push(directory);
         }
         let parent = directories.last().ok_or_else(|| self.stale(&created))?;
-        let temporary = self.place(parent, &created, stop)?;
-        self.finish(&directories, &temporary, &created)
+        let temporary = self.stage(parent, &created, stop)?;
+        self.swap(parent, &temporary, &created)?;
+        self.finish(&directories, &created)
     }
 }
 
@@ -184,193 +183,6 @@ impl PreparedEdit {
         }
     }
 
-    /// Writes the new contents to a temporary file in `parent`, checks the
-    /// target once more and renames the temporary into place. Nothing is
-    /// installed when this fails.
-    fn place(
-        &self,
-        parent: &ContextDirectory<'_>,
-        created: &[String],
-        stop: &Stop,
-    ) -> Result<Temporary, InstallFailure> {
-        let permissions = match &self.found {
-            Found::Existing(object) => Some(object.permissions()),
-            Found::Absent(_) => None,
-        };
-        let temporary = parent
-            .create_temporary(&self.after, permissions)
-            .map_err(|error| InstallFailure::Io {
-                message: with_note(
-                    &format!(
-                        "Could not write {}: {}; nothing was written.",
-                        self.requested,
-                        error.kind()
-                    ),
-                    created,
-                ),
-                installed: false,
-            })?;
-        let refusal = match (stop.check(), self.target_unchanged(parent, stop)) {
-            (Err(stopped), _) => Some(InstallFailure::Stopped(stopped, created_note(created))),
-            (Ok(()), Err(failure)) => Some(self.not_installed(failure, created)),
-            (Ok(()), Ok(false)) => Some(self.stale(created)),
-            (Ok(()), Ok(true)) => self.rename(parent, &temporary, created).err(),
-        };
-        match refusal {
-            None => Ok(temporary),
-            Some(refusal) => {
-                // Only the engine's own name is removed, and a failed
-                // removal leaves nothing but that name behind.
-                parent.remove_temporary(&temporary).ok();
-                Err(refusal)
-            }
-        }
-    }
-
-    /// Whether the target is still as revalidation found it, rechecked
-    /// with the parent's whole chain just before the rename.
-    fn target_unchanged(
-        &self,
-        parent: &ContextDirectory<'_>,
-        stop: &Stop,
-    ) -> Result<bool, WriteFailure> {
-        let (deadline, cancel) = (stop.deadline(), stop.cancel());
-        let selection = |error| read_failure(selection_failure(error));
-        match &self.found {
-            Found::Existing(object) => match parent.select_regular(self.file(), deadline, cancel) {
-                Ok(Some(selected)) => selected
-                    .is_unchanged(object, deadline, cancel)
-                    .map_err(selection),
-                Ok(None) | Err(SelectionError::Profile(RegularFileError::WrongKind)) => Ok(false),
-                Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                    Ok(false)
-                }
-                Err(error) => Err(selection(error)),
-            },
-            Found::Absent(_) => match parent.select_missing(&[self.file()], deadline, cancel) {
-                Ok(Some(_)) => Ok(true),
-                Ok(None) | Err(MissingError::Changed | MissingError::Excluded) => Ok(false),
-                Err(error) => match missing_failure(error) {
-                    Refusal::Failed(failure) => Err(failure),
-                    Refusal::Denied(_) => Ok(false),
-                },
-            },
-        }
-    }
-
-    fn rename(
-        &self,
-        parent: &ContextDirectory<'_>,
-        temporary: &Temporary,
-        created: &[String],
-    ) -> Result<(), InstallFailure> {
-        let nothing_written = |error: io::Error| InstallFailure::Io {
-            message: with_note(
-                &format!(
-                    "Could not install {}: {}; nothing was written.",
-                    self.requested,
-                    error.kind()
-                ),
-                created,
-            ),
-            installed: false,
-        };
-        match &self.found {
-            Found::Existing(_) => parent
-                .install_replacing(temporary, self.file())
-                .map_err(nothing_written),
-            Found::Absent(_) => match parent.install_new(temporary, self.file()) {
-                Ok(()) => Ok(()),
-                Err(NoReplaceError::Exists) => Err(InstallFailure::Execution(with_note(
-                    &format!(
-                        "{} appeared before it could be created; nothing was written. Read it to see what is there.",
-                        self.requested
-                    ),
-                    created,
-                ))),
-                Err(NoReplaceError::Unsupported) => Err(InstallFailure::Execution(with_note(
-                    "This filesystem cannot create a file without risking replacing another; nothing was written.",
-                    created,
-                ))),
-                Err(NoReplaceError::Io(error)) => Err(nothing_written(error)),
-            },
-        }
-    }
-
-    /// Verifies the installed object, syncs every directory whose entries
-    /// changed, deepest first, and advances the observation. Runs to
-    /// completion under its own bound, since the rename is visible.
-    fn finish(
-        &self,
-        directories: &[ContextDirectory<'_>],
-        temporary: &Temporary,
-        created: &[String],
-    ) -> Result<String, InstallFailure> {
-        let (deadline, never) = (Instant::now() + FINISH_WITHIN, CancellationToken::new());
-        let unproven = |what: &str| InstallFailure::Io {
-            message: with_note(
-                &format!(
-                    "{} now holds the new contents, but {what}; whether they survive a crash is unproven.",
-                    self.requested
-                ),
-                created,
-            ),
-            installed: true,
-        };
-        let parent = directories
-            .last()
-            .ok_or_else(|| unproven("the directory was lost"))?;
-        let selected = parent
-            .select_regular(self.file(), deadline, &never)
-            .ok()
-            .flatten()
-            .filter(|selected| {
-                selected
-                    .is_temporary(temporary, deadline, &never)
-                    .unwrap_or(false)
-            })
-            .ok_or_else(|| unproven("the installed file could not be verified"))?;
-        let retired = match &self.found {
-            Found::Existing(object) => object.lost_one_link().unwrap_or(false),
-            Found::Absent(_) => true,
-        };
-        if !retired || !parent.lacks_temporary(temporary).unwrap_or(false) {
-            return Err(unproven("the installation could not be verified"));
-        }
-        for directory in directories.iter().rev() {
-            directory
-                .sync(deadline, &never)
-                .map_err(|error| unproven(&format!("a directory sync failed: {error}")))?;
-        }
-        if let Ok(mut observations) = self.reads.observations() {
-            match selected.retain() {
-                Ok(object) => observations.record(
-                    self.stored().to_owned(),
-                    Observation::new(object, self.change.after.hash.clone()),
-                ),
-                Err(_) => observations.retire(self.stored()),
-            }
-        }
-        Ok(with_note(&self.result(), created))
-    }
-
-    fn result(&self) -> String {
-        let path = &self.requested;
-        match (self.tool, &self.found) {
-            (WriteTool::Edit, _) => format!(
-                "Applied edit to {path}: {} removed, {} added.",
-                counted(self.lines.0, "line"),
-                counted(self.lines.1, "line")
-            ),
-            (WriteTool::Write, Found::Existing(_)) => {
-                format!("Wrote {path} ({}).", counted(self.after.len(), "byte"))
-            }
-            (WriteTool::Write, Found::Absent(_)) => {
-                format!("Created {path} ({}).", counted(self.after.len(), "byte"))
-            }
-        }
-    }
-
     fn stale(&self, created: &[String]) -> InstallFailure {
         InstallFailure::Stale(with_note(
             &format!(
@@ -443,32 +255,7 @@ fn read_failure(failure: ReadFailure) -> WriteFailure {
     }
 }
 
-/// `n` of `unit`, pluralized.
-fn counted(n: usize, unit: &str) -> String {
-    if n == 1 {
-        format!("1 {unit}")
-    } else {
-        format!("{n} {unit}s")
-    }
-}
-
-/// The sentence naming the directories created, empty when there are none.
-fn created_note(created: &[String]) -> String {
-    if created.is_empty() {
-        String::new()
-    } else {
-        format!("Created directories: {}.", created.join(", "))
-    }
-}
-
-fn with_note(message: &str, created: &[String]) -> String {
-    let note = created_note(created);
-    if note.is_empty() {
-        message.to_owned()
-    } else {
-        format!("{message} {note}")
-    }
-}
-
+mod place;
+use place::{created_note, with_note};
 #[cfg(test)]
 mod tests;
