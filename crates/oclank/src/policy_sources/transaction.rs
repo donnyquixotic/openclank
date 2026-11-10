@@ -11,6 +11,7 @@ use oclank_core::record::{
 
 use super::{Filesystem, ReadError, Scope, failure, read};
 
+pub(crate) mod document;
 mod native;
 
 /// Only the two engine-owned policy documents can be publication targets.

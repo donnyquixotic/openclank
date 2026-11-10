@@ -31,7 +31,8 @@ thiserror = { workspace = true }
 # The runtime the engine task runs on, and Ctrl-C.
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time"] }
 tokio-util = { workspace = true }
-toml = { workspace = true }
+# Complete policy documents are serialized by the source writer.
+toml = { workspace = true, features = ["display"] }
 toml_edit = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
