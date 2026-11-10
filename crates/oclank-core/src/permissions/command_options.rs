@@ -55,18 +55,29 @@ impl<'a> CommandOptions<'a> {
         allow: &'a [String],
         deny: &'a [String],
     ) -> Result<Self, OptionDeclarationError> {
+        Self::compile_texts(
+            allow.iter().map(String::as_str),
+            deny.iter().map(String::as_str),
+        )
+    }
+
+    /// Compiles borrowed declarations from string arrays or checked JSON fields.
+    pub(crate) fn compile_texts(
+        allow: impl IntoIterator<Item = &'a str>,
+        deny: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, OptionDeclarationError> {
         let mut result = Self {
             allowed: BTreeMap::new(),
             denied: BTreeSet::new(),
         };
         let mut prefixes = BTreeMap::new();
-        for (index, text) in allow.iter().enumerate() {
+        for (index, text) in allow.into_iter().enumerate() {
             let check =
                 |problem| OptionDeclarationError::new(OptionDeclarationList::Allow, index, problem);
             validate_text(text).map_err(check)?;
             let (name, value) = text
                 .split_once('=')
-                .map_or((text.as_str(), None), |(name, value)| (name, Some(value)));
+                .map_or((text, None), |(name, value)| (name, Some(value)));
             validate_name(name, &mut prefixes).map_err(check)?;
             if name == "--" && value.is_some() {
                 return Err(check(OptionDeclarationProblem::TerminatorValue));
@@ -88,7 +99,7 @@ impl<'a> CommandOptions<'a> {
                 }
             }
         }
-        for (index, text) in deny.iter().enumerate() {
+        for (index, text) in deny.into_iter().enumerate() {
             let check =
                 |problem| OptionDeclarationError::new(OptionDeclarationList::Deny, index, problem);
             validate_text(text).map_err(check)?;
