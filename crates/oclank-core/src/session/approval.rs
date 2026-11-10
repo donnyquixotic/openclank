@@ -115,8 +115,14 @@ impl Session {
             if let Some(answered) = self.prompt.as_ref().and_then(|prompt| prompt.answer) {
                 break Some(answered);
             }
-            // A quit cancels the turn too, so it is told apart first.
-            if self.quitting {
+            // A quit cancels the turn too, so it is told apart first, whether
+            // it came as a command or through the session's quit token.
+            if self.quitting
+                || self
+                    .quit
+                    .as_ref()
+                    .is_some_and(CancellationToken::is_cancelled)
+            {
                 break None;
             }
             if cancel.is_cancelled() {

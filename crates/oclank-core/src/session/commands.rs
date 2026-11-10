@@ -74,6 +74,7 @@ impl Session {
         quit: CancellationToken,
     ) -> Result<Option<TurnEnd>, SessionError> {
         self.inbox = Some(commands);
+        self.quit = Some(quit.clone());
         self.ending = ending;
         let mut last = None;
         loop {

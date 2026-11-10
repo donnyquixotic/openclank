@@ -309,12 +309,37 @@ fn a_cancel_while_the_prompt_is_open_answers_no_and_stops_the_output() {
 
 #[test]
 fn a_quit_leaves_the_prompt_for_resume_to_expire() {
-    let writes = Arc::new(Writes::plain());
-    let (fs, _, bodies) = asked(&writes, |body, sender| {
+    let by_command = |body: &RecordBody, sender: &mpsc::Sender<Command>| {
         if matches!(body, RecordBody::ApprovalRequested(_)) {
             sender.try_send(Command::Quit).unwrap();
         }
+    };
+    quit_at_the_prompt(CancellationToken::new(), by_command);
+    let quit = CancellationToken::new();
+    let token = quit.clone();
+    quit_at_the_prompt(quit, move |body, _| {
+        if matches!(body, RecordBody::ApprovalRequested(_)) {
+            token.cancel();
+        }
     });
+}
+
+/// Two edits under ask whose first prompt `front` quits at, through a
+/// command or through `quit`, the session's token.
+fn quit_at_the_prompt(
+    quit: CancellationToken,
+    front: impl FnMut(&RecordBody, &mpsc::Sender<Command>) + Send + 'static,
+) {
+    let writes = Arc::new(Writes::plain());
+    let (fs, _, bodies) = Edits::new(
+        PermissionMode::Ask,
+        vec![
+            outputs(&[edit("e", "src/lib.rs"), edit("f", "src/main.rs")]),
+            reply("done"),
+        ],
+        Arc::clone(&writes),
+    )
+    .interactive_until(1, quit, front);
     let op = ops(&bodies)[0];
     let records = op_records(&bodies, op);
     assert_eq!(requested(&records).len(), 1);

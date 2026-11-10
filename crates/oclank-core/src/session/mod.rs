@@ -215,7 +215,8 @@ pub struct Session {
     /// The policy an answer at a prompt this turn published to allow edits
     /// for the rest of the session, which governs the turn's later edits.
     relaxed: Option<Seq>,
-    /// The approval prompt the running turn waits on, if any.
+    /// Set while an edit waits for its answer, and cleared once the prompt
+    /// is answered or left.
     prompt: Option<approval::OpenPrompt>,
     /// The `bindings` record every turn runs under.
     bindings: Seq,
@@ -224,6 +225,9 @@ pub struct Session {
     inbox: Option<Receiver<Command>>,
     /// Set by a quit: no further turn starts.
     quitting: bool,
+    /// The token [`Session::run`] quits on, which cancels the running turn
+    /// before the quit is seen between turns.
+    quit: Option<CancellationToken>,
     ending: Ending,
     /// Whether this run recorded any input yet.
     received_input: bool,
@@ -318,6 +322,7 @@ impl Session {
             bindings: Seq(0),
             inbox: None,
             quitting: false,
+            quit: None,
             ending: Ending::Interactive,
             received_input: false,
             held: false,

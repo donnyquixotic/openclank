@@ -329,6 +329,16 @@ impl Edits {
     fn interactive(
         self,
         turns: u32,
+        front: impl FnMut(&RecordBody, &mpsc::Sender<Command>) + Send + 'static,
+    ) -> (SimFs, Arc<Mutex<Vec<Event>>>, Vec<RecordBody>) {
+        self.interactive_until(turns, CancellationToken::new(), front)
+    }
+
+    /// As [`Edits::interactive`], with `quit` as the session's quit token.
+    fn interactive_until(
+        self,
+        turns: u32,
+        quit: CancellationToken,
         mut front: impl FnMut(&RecordBody, &mpsc::Sender<Command>) + Send + 'static,
     ) -> (SimFs, Arc<Mutex<Vec<Event>>>, Vec<RecordBody>) {
         let (sender, commands) = mpsc::channel(64);
@@ -350,7 +360,7 @@ impl Edits {
             ..
         } = self;
         session.submit("go".to_owned(), InputSource::Tui).unwrap();
-        block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+        block_on(session.run(commands, Ending::Interactive, quit)).unwrap();
         let bodies = bodies_of(&fs);
         (fs, events, bodies)
     }
