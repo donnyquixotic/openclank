@@ -10,6 +10,22 @@ use super::{Filesystem, Kind};
 
 pub(super) struct Native;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn execute_access(path: &Path) -> io::Result<()> {
+    rustix::fs::accessat(
+        rustix::fs::CWD,
+        path,
+        rustix::fs::Access::EXEC_OK,
+        rustix::fs::AtFlags::EACCESS,
+    )
+    .map_err(io::Error::from)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) fn execute_access(_path: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 impl Filesystem for Native {
     fn kind(&self, path: &Path, follow: bool) -> io::Result<Kind> {
         let metadata = if follow {

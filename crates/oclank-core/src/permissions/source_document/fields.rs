@@ -17,6 +17,10 @@ pub struct DecodedSource {
 }
 
 impl DecodedSource {
+    pub(super) fn into_parts(self) -> (SourceFields, Vec<String>) {
+        (self.fields, self.ignored_project_keys)
+    }
+
     /// Reports the original source family for the next validation stage.
     #[must_use]
     pub const fn kind(&self) -> SourceKind {

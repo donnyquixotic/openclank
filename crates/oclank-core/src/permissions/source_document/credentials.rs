@@ -32,13 +32,18 @@ pub enum SourceScreenError {
 /// Supplied source text screened against one credential set, with canonical user exclusions.
 ///
 /// This is not authority: native selectors and other normalized projections still require
-/// credential checks, semantic validation, policy bounds, acknowledgements and fresh durability.
+/// credential checks, semantic validation, policy bounds and acknowledgements before activation.
 pub struct ScreenedSource {
     decoded: DecodedSource,
     user_exclusions: Option<SecretExclusions>,
 }
 
 impl ScreenedSource {
+    pub(super) fn into_parts(self) -> (SourceFields, Vec<String>, Option<SecretExclusions>) {
+        let (fields, ignored) = self.decoded.into_parts();
+        (fields, ignored, self.user_exclusions)
+    }
+
     /// Borrows the unchanged supplied data, including original strings, order and duplicates.
     #[must_use]
     pub const fn decoded(&self) -> &DecodedSource {
