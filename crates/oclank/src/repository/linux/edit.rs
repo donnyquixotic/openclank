@@ -326,11 +326,6 @@ impl Request<'_> {
             WriteCall::Edit(args) => apply_edit(args, before.unwrap_or_default())?,
             WriteCall::Write(args) => args.content().as_bytes().to_vec(),
         };
-        if u64::try_from(after.len()).map_or(true, |length| length > MAX_EDIT_BYTES) {
-            return Err(refused(
-                "The edit would make the file larger than an edit can replace (16 MiB).",
-            ));
-        }
         let described = describe(self.call, before, &after);
         self.stop.check().map_err(WriteFailure::from)?;
         Ok(PreparedEdit {

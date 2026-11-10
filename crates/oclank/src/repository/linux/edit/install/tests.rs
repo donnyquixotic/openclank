@@ -410,3 +410,19 @@ fn a_redirected_lock_is_refused() {
     );
     assert!(!elsewhere.join("target").exists());
 }
+
+#[test]
+fn a_stopped_call_takes_no_lock_even_when_it_is_free() {
+    let Some((_scratch, reads)) = repository(&[]) else {
+        return;
+    };
+    let cancelled = stop();
+    cancelled.cancel().cancel();
+    assert!(matches!(
+        reads.lock(&cancelled),
+        Err(LockFailure::Cancelled)
+    ));
+    let expired = Stop::new(CancellationToken::new(), Instant::now());
+    assert!(matches!(reads.lock(&expired), Err(LockFailure::Busy)));
+    assert!(reads.lock(&stop()).is_ok());
+}

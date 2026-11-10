@@ -19,6 +19,7 @@ use crate::filesystem::identity::context::descendants::ContextDirectory;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
 use crate::filesystem::identity::context::descendants::regular::SelectionError;
 use crate::filesystem::identity::context::descendants::write::{Filled, RenameError, Temporary};
+use crate::filesystem::identity::procfs::ProcfsError;
 use crate::filesystem::identity::regular_file::RegularFileError;
 
 impl PreparedEdit {
@@ -240,10 +241,10 @@ impl PreparedEdit {
     /// F1.
     fn chain_failed(&self, error: ContextError, created: &[String]) -> InstallFailure {
         match error {
-            ContextError::Cancelled => {
+            ContextError::Cancelled | ContextError::Kernel(ProcfsError::Cancelled) => {
                 InstallFailure::Stopped(Stopped::Cancelled, created_note(created))
             }
-            ContextError::TimedOut => {
+            ContextError::TimedOut | ContextError::Kernel(ProcfsError::TimedOut) => {
                 InstallFailure::Stopped(Stopped::TimedOut, created_note(created))
             }
             ContextError::Identity(IdentityError::Io(error))

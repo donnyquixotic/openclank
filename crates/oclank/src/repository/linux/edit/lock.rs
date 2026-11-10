@@ -36,6 +36,7 @@ pub(super) fn worktree(
     worktree: &str,
     stop: &Stop,
 ) -> Result<WorktreeLock, LockFailure> {
+    give_up_if_stopped(stop)?;
     let locks = data.private_child(LOCKS)?;
     let name = format!(
         "worktree-{}.lock",
@@ -47,6 +48,8 @@ pub(super) fn worktree(
             // A name that no longer holds the locked file was replaced
             // meanwhile, so the lock is taken again on what it holds now.
             Ok(()) if names(&locks, &name, &file)? => {
+                // A stop that came while the lock was taken releases it.
+                give_up_if_stopped(stop)?;
                 return Ok(WorktreeLock::new(Box::new(file)));
             }
             Ok(()) | Err(TryLockError::WouldBlock) => {}
@@ -57,6 +60,15 @@ pub(super) fn worktree(
             Err(Stopped::Cancelled) => return Err(LockFailure::Cancelled),
             Err(Stopped::TimedOut) => return Err(LockFailure::Busy),
         }
+    }
+}
+
+/// The failure a stop that has come means for the wait.
+fn give_up_if_stopped(stop: &Stop) -> Result<(), LockFailure> {
+    match stop.check() {
+        Ok(()) => Ok(()),
+        Err(Stopped::Cancelled) => Err(LockFailure::Cancelled),
+        Err(Stopped::TimedOut) => Err(LockFailure::Busy),
     }
 }
 

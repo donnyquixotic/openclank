@@ -20,6 +20,7 @@ use crate::filesystem::identity::context::descendants::ContextDirectory;
 use crate::filesystem::identity::context::descendants::regular::content::ContentError;
 use crate::filesystem::identity::context::descendants::regular::{RetainedRegular, SelectionError};
 use crate::filesystem::identity::context::descendants::write::{Filled, Given, Temporary};
+use crate::filesystem::identity::regular_file::RegularFileError;
 
 /// What verification found at the target.
 pub(super) enum Verified {
@@ -132,10 +133,23 @@ impl PreparedEdit {
         // read and which is kept, so nothing can step in between.
         let selected = match parent.select_regular(self.file(), deadline, &never) {
             Ok(Some(selected)) => selected,
-            Ok(None) | Err(SelectionError::Profile(_) | SelectionError::Changed) => {
+            Ok(None)
+            | Err(
+                SelectionError::Changed
+                | SelectionError::Profile(
+                    RegularFileError::Changed
+                    | RegularFileError::WrongKind
+                    | RegularFileError::MultipleLinks,
+                ),
+            ) => return Verified::Changed,
+            Err(
+                SelectionError::Io(error) | SelectionError::Profile(RegularFileError::Io(error)),
+            ) if !matches!(error.kind(), io::ErrorKind::NotFound) => {
+                return Verified::Unknown(error);
+            }
+            Err(SelectionError::Io(_) | SelectionError::Profile(RegularFileError::Io(_))) => {
                 return Verified::Changed;
             }
-            Err(SelectionError::Io(error)) => return Verified::Unknown(error),
             Err(error) => return Verified::Unknown(io::Error::other(error.to_string())),
         };
         let placed = selected
