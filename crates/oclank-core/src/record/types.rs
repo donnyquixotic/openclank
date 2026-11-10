@@ -265,7 +265,37 @@ impl PayloadKey {
     pub fn of_field(seq: Seq, field: &str) -> Result<Self, InvalidValue> {
         Self::try_from(format!("{}-{field}", seq.0))
     }
+
+    /// The key of the undo baseline the `tool_intent` at `seq` owns,
+    /// `<seq>-preimage`.
+    #[must_use]
+    pub fn baseline(seq: Seq) -> Self {
+        Self(format!("{}{BASELINE_SUFFIX}", seq.0))
+    }
+
+    /// What the payload holds: the first name after its owner's seq, such
+    /// as `block` in `12-block-3`.
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        self.0.split('-').nth(1).unwrap_or_default()
+    }
+
+    /// The seq of the intent owning this key, when it names an undo
+    /// baseline.
+    #[must_use]
+    pub fn baseline_owner(&self) -> Option<Seq> {
+        self.0.strip_suffix(BASELINE_SUFFIX)?.parse().ok().map(Seq)
+    }
 }
+
+impl From<PayloadKey> for String {
+    fn from(key: PayloadKey) -> Self {
+        key.0
+    }
+}
+
+/// What follows the owning seq in an undo baseline's key.
+const BASELINE_SUFFIX: &str = "-preimage";
 
 impl TryFrom<String> for PayloadKey {
     type Error = InvalidValue;

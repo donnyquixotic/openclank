@@ -397,10 +397,22 @@ fn unreferenced_payloads_are_deleted_and_referenced_ones_kept() {
     let kept = layout().payloads().join("2-block-0");
     let orphan = layout().payloads().join("3-block-0");
     fs.put(&orphan, b"from a crash");
+    // A kind this build does not write belongs to a newer build, which
+    // knows what refers to it.
+    let newer = layout().payloads().join("3-thumbnail-0");
+    fs.put(&newer, b"from a newer build");
     reopen(&fs);
     let files = fs.snapshot();
     assert!(files.contains_key(&kept));
     assert!(!files.contains_key(&orphan));
+    assert!(files.contains_key(&newer), "an unknown kind is kept");
+    let junk = layout().payloads().join("not a key");
+    fs.put(&junk, b"junk");
+    reopen(&fs);
+    assert!(
+        !fs.snapshot().contains_key(&junk),
+        "a name that is no key is removed"
+    );
     assert!(
         !fs.crash(0).snapshot().contains_key(&orphan),
         "a deleted payload stays deleted through a crash"

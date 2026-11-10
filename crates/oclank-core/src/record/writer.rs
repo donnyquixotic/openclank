@@ -11,7 +11,7 @@ use std::borrow::Cow;
 use std::io;
 use std::sync::Arc;
 
-use super::durable::{encode_line, publish, publish_segment};
+use super::durable::{encode_line, publish, publish_segment, remove_if_present, write_durably};
 use super::fields::{self, Slot};
 use super::replay::Payloads;
 use super::{
@@ -260,6 +260,30 @@ impl Writer {
         self.check_usable()?;
         publish(self.effects.as_ref(), &self.layout, key, bytes)
             .map_err(|error| self.damaged(io_damage("publishing a payload", &error)))
+    }
+
+    /// Publishes an undo baseline: the bytes a file held before the
+    /// operation whose intent is the next record, under that intent's seq.
+    /// It is written, synced and its directory synced before the intent is
+    /// appended. Unlike a payload a record already refers to, a baseline
+    /// that cannot be published leaves the writer usable, since nothing
+    /// refers to it yet and the operation is refused before its intent;
+    /// for the same reason a retry replaces whatever an earlier attempt
+    /// left under the name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WriteError`] when the writer is unusable, and the inner
+    /// [`io::Error`] when the baseline could not be published.
+    pub fn publish_baseline(&mut self, bytes: &[u8]) -> Result<io::Result<PayloadKey>, WriteError> {
+        self.check_usable()?;
+        let key = PayloadKey::baseline(self.next_seq);
+        let path = self.layout.payload(&key);
+        let effects = self.effects.as_ref();
+        Ok(remove_if_present(effects, &path)
+            .and_then(|()| write_durably(effects, &path, bytes))
+            .and_then(|()| effects.sync_dir(&self.layout.payloads()))
+            .map(|()| key))
     }
 
     /// Makes every record written so far durable.

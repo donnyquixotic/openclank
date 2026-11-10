@@ -20,13 +20,12 @@ use crate::permissions::{FileRestrictions, Spelling, file_denial};
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, EditClass, EditOutcome, ErrorClass, ErrorInfo,
     JsonObject, Op, PermissionDecided, PermissionMode, PolicyDenial, RecordBody, SandboxKind, Seq,
-    Spill, ToolIntent, ToolOutcome, ToolStatus, Touched,
+    Spill, ToolIntent, ToolOutcome, ToolStatus,
 };
-use crate::redact::Redactor;
 use crate::tools::{
-    Change, InstallFailure, LockFailure, Stop, Stopped, WriteBackend, WriteCall, WriteFailure,
-    WriteTool,
+    Change, LockFailure, Stop, Stopped, WriteBackend, WriteCall, WriteFailure, WriteTool,
 };
+use outcome::installed_outcome;
 
 /// The reason an edit's decision gives when the mode allows it.
 const ALLOWED: &str = "Edit-class tool allowed.";
@@ -44,6 +43,10 @@ const LOCKED: &str = "The worktree is locked by another session; try again.";
 const CANCELLED: &str = "Edit cancelled.";
 
 const TIMED_OUT: &str = "Edit timed out.";
+
+/// What a result adds when the path's contents could not be kept for undo.
+const UNDO_UNAVAILABLE: &str =
+    "Undo is unavailable for this path: it holds a credential, which is never stored.";
 
 /// What the model is told when preparation or revalidation ran out of time.
 const TIMED_OUT_BEFORE: &str = "The edit timed out before it could run; nothing was written.";
@@ -137,13 +140,20 @@ impl Session {
                 self.emit(EventKind::Change { op, display });
             }
         }
-        let launched = self
+        let launched = match self
             .launch(&pending, tool, &spellings, &worker, cancel)
-            .await?;
-        if let Err(settled) = launched {
-            worker.finish();
-            return Ok(settled.into());
-        }
+            .await?
+        {
+            Ok(preimage) => self.baseline(&pending, &change, preimage)?,
+            Err(settled) => Err(settled),
+        };
+        let undo = match launched {
+            Ok(undo) => undo,
+            Err(settled) => {
+                worker.finish();
+                return Ok(settled.into());
+            }
+        };
         let intent = self.write_intent(op, tool, args, &change, hash);
         self.append(RecordBody::ToolIntent(intent))?;
         let started = Instant::now();
@@ -155,7 +165,14 @@ impl Session {
         let installed = self.wait_for(cancel, &mut worker.install()).await;
         worker.finish();
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (outcome, ran) = installed_outcome(&self.redactor, op, &change, installed?, elapsed);
+        let (outcome, ran) =
+            installed_outcome(&self.redactor, op, &change, installed?, elapsed, undo);
+        for touched in outcome.touched.iter().flatten() {
+            if let Some(after) = &touched.after {
+                self.touched_this_turn
+                    .insert(touched.path.clone(), after.clone());
+            }
+        }
         self.write_outcome(outcome)?;
         Ok(ran)
     }
@@ -209,7 +226,7 @@ impl Session {
         spellings: &[Spelling],
         worker: &WriteWorker,
         cancel: &CancellationToken,
-    ) -> Result<Result<(), Settled>, SessionError> {
+    ) -> Result<Result<Option<Vec<u8>>, Settled>, SessionError> {
         let op = pending.op;
         let stop = Stop::new(cancel.clone(), Instant::now() + tool.timeout());
         let locked = self.wait_for(cancel, &mut worker.lock(stop)).await?;
@@ -235,8 +252,47 @@ impl Session {
             checked = latest;
         }
         match revalidated {
-            Ok(()) => Ok(Ok(())),
+            Ok(preimage) => Ok(Ok(preimage)),
             Err(failure) => self.failed(pending, failure).map(Err),
+        }
+    }
+
+    /// Publishes the undo baseline of `change`, the bytes `preimage` its
+    /// existing target held at revalidation, before its intent, unless the
+    /// file is as this turn's own last write left it. Returns the note a
+    /// result adds when undo is unavailable for the path; a baseline that
+    /// cannot be stored refuses the call before its intent.
+    fn baseline(
+        &mut self,
+        pending: &Pending<'_>,
+        change: &Change,
+        preimage: Option<Vec<u8>>,
+    ) -> Result<Result<Option<&'static str>, Settled>, SessionError> {
+        let Some(observed) = change.preimage() else {
+            return Ok(Ok(None));
+        };
+        if self.touched_this_turn.get(&observed.path) == Some(&observed.hash) {
+            return Ok(Ok(None));
+        }
+        let path = pending.path;
+        let failed = |why: &str| {
+            WriteFailure::Refused(format!(
+                "Could not store the undo baseline for {path}: {why}; nothing was written."
+            ))
+        };
+        let Some(bytes) = preimage else {
+            let failure = failed("its contents were not kept");
+            return self.failed(pending, failure).map(Err);
+        };
+        if self.redactor.finds_credential_bytes(&bytes) {
+            return Ok(Ok(Some(UNDO_UNAVAILABLE)));
+        }
+        match self.writer.publish_baseline(&bytes)? {
+            Ok(_) => Ok(Ok(None)),
+            Err(error) => {
+                let failure = failed(&error.kind().to_string());
+                self.failed(pending, failure).map(Err)
+            }
         }
     }
 
@@ -477,68 +533,4 @@ fn stopped(op: Op, stopped: Stopped, message: String, duration_ms: u64) -> ToolO
     }
 }
 
-/// The outcome of an install, and whether later calls of the output run.
-/// An error's message is bounded as every error record's is, since it
-/// cannot spill.
-fn installed_outcome(
-    redactor: &Redactor,
-    op: Op,
-    change: &Change,
-    installed: Result<String, InstallFailure>,
-    duration_ms: u64,
-) -> (ToolOutcome, Ran) {
-    let touched = || {
-        Some(vec![Touched {
-            path: change.path().to_owned(),
-            before: change.preimage().map(|preimage| preimage.hash.clone()),
-            after: Some(change.after.hash.clone()),
-            mode_before: change.preimage().and_then(|preimage| preimage.mode),
-            mode_after: Some(change.after.mode),
-        }])
-    };
-    let failed = |class: ErrorClass, message: &str| {
-        let message = error_message(redactor, message);
-        ToolOutcome {
-            status: ToolStatus::Error,
-            error: Some(ErrorInfo {
-                class,
-                message: message.clone(),
-            }),
-            duration_ms,
-            ..outcome(op, message)
-        }
-    };
-    let outcome = match installed {
-        Ok(result) => ToolOutcome {
-            duration_ms,
-            touched: touched(),
-            edit: Some(EditOutcome {
-                class: EditClass::Applied,
-            }),
-            ..outcome(op, result)
-        },
-        Err(InstallFailure::Stale(message)) => ToolOutcome {
-            edit: Some(EditOutcome {
-                class: EditClass::Stale,
-            }),
-            ..failed(ErrorClass::Execution, &message)
-        },
-        Err(InstallFailure::Execution(message)) => failed(ErrorClass::Execution, &message),
-        Err(InstallFailure::Io { message, installed }) => ToolOutcome {
-            touched: if installed { touched() } else { None },
-            ..failed(ErrorClass::Io, &message)
-        },
-        Err(InstallFailure::Stopped(kind, message)) => {
-            let message = if message.is_empty() {
-                match kind {
-                    Stopped::Cancelled => CANCELLED.to_owned(),
-                    Stopped::TimedOut => TIMED_OUT.to_owned(),
-                }
-            } else {
-                error_message(redactor, &message)
-            };
-            return (stopped(op, kind, message, duration_ms), Ran::Stopped);
-        }
-    };
-    (outcome, Ran::Finished)
-}
+mod outcome;

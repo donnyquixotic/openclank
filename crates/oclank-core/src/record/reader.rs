@@ -19,8 +19,8 @@ use super::repair::{
 use super::segments::{Completion, Segment, Torn, Validated, load_segments, validate};
 use super::writer::ResumedWriter;
 use super::{
-    Effects, Header, Layout, Op, ReadIdentityErrorKind, Record, RecordBody, SCHEMA, SessionId,
-    WriteError, Writer, fields, read_identity,
+    Effects, Header, Layout, Op, PayloadKey, ReadIdentityErrorKind, Record, RecordBody, SCHEMA,
+    SessionId, WriteError, Writer, fields, read_identity,
 };
 use crate::redact::Redactor;
 
@@ -73,7 +73,8 @@ pub struct Opened {
     pub writer: Writer,
 }
 
-/// Deletes payload files no record references, which a crash left behind.
+/// Deletes payload files of the kinds this build writes that no record
+/// references, which a crash left behind; a payload of another kind is kept.
 fn collect_garbage(
     effects: &dyn Effects,
     layout: &Layout,
@@ -83,6 +84,11 @@ fn collect_garbage(
     for record in records {
         for reference in fields::payload_references(&record.body) {
             referenced.insert(Cow::Borrowed(reference.payload.as_str()));
+        }
+        // An intent owns the undo baseline published under its seq; one
+        // whose intent never became durable belongs to nothing.
+        if let RecordBody::ToolIntent(_) = &record.body {
+            referenced.insert(Cow::Owned(PayloadKey::baseline(record.seq).into()));
         }
         if let RecordBody::ToolOutcome(outcome) = &record.body
             && let Some(capture) = outcome.capture
@@ -101,12 +107,35 @@ fn collect_garbage(
         Err(error) => return Err(error.into()),
     };
     for name in names {
-        if !name.to_str().is_some_and(|key| referenced.contains(key)) {
-            effects.remove(&payloads.join(name))?;
+        // A name that is not text is no payload key of any build.
+        let kept = name
+            .to_str()
+            .is_some_and(|key| referenced.contains(key) || of_a_newer_kind(key));
+        if !kept {
+            effects.remove(&payloads.join(&name))?;
         }
     }
     effects.sync_dir(&payloads)?;
     Ok(())
+}
+
+/// The kinds of payload this build writes and knows the references of.
+const KNOWN_KINDS: [&str; 9] = [
+    "args",
+    "attachment",
+    "block",
+    "findings",
+    "preimage",
+    "result",
+    "stderr",
+    "stdout",
+    "summary",
+];
+
+/// Whether `name` is a payload of a kind this build does not write, which
+/// a newer build wrote and knows the references of, so it is kept.
+fn of_a_newer_kind(name: &str) -> bool {
+    PayloadKey::try_from(name.to_owned()).is_ok_and(|key| !KNOWN_KINDS.contains(&key.kind()))
 }
 
 fn remove_stale_segment_tmp(
