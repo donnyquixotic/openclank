@@ -9,7 +9,7 @@ use oclank_core::record::ContentHash;
 mod literal;
 mod native;
 mod read;
-mod transaction;
+pub(crate) mod transaction;
 mod validate;
 pub(crate) use validate::{LoadError, Validated};
 
@@ -25,6 +25,16 @@ pub(crate) struct Collected {
 }
 
 impl Collected {
+    /// Collects the other inputs while a grant transaction owns the Repository read.
+    fn for_grant(data: &Path, scope: &Scope<'_>) -> Result<Self, ReadError> {
+        Self::selected(
+            &native::Native,
+            data,
+            Some(scope),
+            Selection::WithoutRepository,
+        )
+    }
+
     /// Validates every source whole and projects literals once, without activating policy.
     pub(crate) fn validate(
         self,
@@ -51,6 +61,15 @@ impl Collected {
         data: &Path,
         scope: Option<&Scope<'_>>,
     ) -> Result<Self, ReadError> {
+        Self::selected(fs, data, scope, Selection::All)
+    }
+
+    fn selected(
+        fs: &impl Filesystem,
+        data: &Path,
+        scope: Option<&Scope<'_>>,
+        selection: Selection,
+    ) -> Result<Self, ReadError> {
         let mut sources = [const { None }; 4];
         let data = fs
             .canonicalize(data)
@@ -71,12 +90,14 @@ impl Collected {
             }
             if let Some(scope) = scope {
                 let key = ContentHash::of(scope.repository.as_bytes());
-                sources[1] = read::source(
-                    fs,
-                    &rules.join(format!("{}.toml", key.as_str())),
-                    false,
-                    SourceKind::Repository,
-                )?;
+                if selection == Selection::All {
+                    sources[1] = read::source(
+                        fs,
+                        &rules.join(format!("{}.toml", key.as_str())),
+                        false,
+                        SourceKind::Repository,
+                    )?;
+                }
                 sources[2] = read::source(
                     fs,
                     &rules.join(format!("{}.project.toml", key.as_str())),
@@ -105,6 +126,12 @@ impl Collected {
         };
         self.sources[index].as_deref()
     }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Selection {
+    All,
+    WithoutRepository,
 }
 
 /// Fixed causes never retain source text, filesystem paths or native error messages.

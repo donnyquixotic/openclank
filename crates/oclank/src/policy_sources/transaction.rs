@@ -13,6 +13,7 @@ use super::{Filesystem, ReadError, Scope, failure, read};
 
 pub(crate) mod document;
 mod native;
+pub(crate) mod update;
 
 /// Only the two engine-owned policy documents can be publication targets.
 #[derive(Clone, Copy)]
@@ -38,7 +39,7 @@ impl Target {
 
 /// Write failures retain only source identity, fixed stages and operating-system error kinds.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum TransactionError {
+pub(crate) enum TransactionError {
     #[error(transparent)]
     Read(#[from] ReadError),
     #[error("policy source lock is busy")]

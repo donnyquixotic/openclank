@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use oclank_core::permissions::{
     ProjectedSource, SourceEnvelope, SourceFields, SourceKind, SourceProjectionError,
 };
-use oclank_core::record::{JsonObject, PermissionMode, Rule};
+use oclank_core::record::{PermissionMode, Rule};
 use oclank_core::redact::Redactor;
 use serde::Serialize;
 
@@ -131,20 +131,6 @@ struct BaselineDocument<'a> {
     version: u8,
     #[serde(flatten)]
     restrictions: &'a Restrictions,
-}
-
-#[derive(Serialize)]
-struct Proposal<'a> {
-    version: u8,
-    rule: [&'a JsonObject; 1],
-}
-
-pub(super) fn proposed(fields: &JsonObject) -> Result<String, DocumentError> {
-    toml::to_string(&Proposal {
-        version: 1,
-        rule: [fields],
-    })
-    .map_err(|_| DocumentError::Encoding)
 }
 
 pub(super) fn repository(

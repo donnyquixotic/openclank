@@ -17,6 +17,24 @@ pub struct DecodedSource {
 }
 
 impl DecodedSource {
+    /// Wraps one structurally checked JSON grant for the remaining source validation stages.
+    ///
+    /// This does not apply TOML input limits to a JSON proposal. Credential, grammar, native
+    /// classification and policy-budget checks still precede storage or activation.
+    #[must_use]
+    pub fn proposed_rule(rule: ParsedAllowRule) -> Self {
+        Self {
+            kind: SourceKind::Repository,
+            fields: SourceFields::User(UserSourceFields {
+                rules: vec![rule],
+                deny: Vec::new(),
+                protected_paths: Vec::new(),
+                secret_exclusions: Vec::new(),
+            }),
+            ignored_project_keys: Vec::new(),
+        }
+    }
+
     pub(super) fn into_parts(self) -> (SourceFields, Vec<String>) {
         (self.fields, self.ignored_project_keys)
     }
