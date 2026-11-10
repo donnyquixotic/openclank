@@ -18,6 +18,7 @@ use crate::filesystem::identity::native::{
 };
 
 pub(crate) mod entries;
+pub(crate) mod link;
 pub(crate) mod missing;
 pub(crate) mod regular;
 pub(crate) mod write;

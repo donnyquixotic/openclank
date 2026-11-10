@@ -50,7 +50,7 @@ const MAX_PATTERN_BYTES: usize = 1024 * 1024;
 const LINES_PER_CHECK: u64 = 4096;
 
 /// What a search's final path component names.
-enum Target<'parent, 'root> {
+pub(super) enum Target<'parent, 'root> {
     Directory(ContextDirectory<'root>),
     File(SelectedRegular<'parent, 'root>),
 }
@@ -72,6 +72,7 @@ struct Unsearched {
     unsupported: usize,
     changed: usize,
     excluded: usize,
+    links: usize,
     /// Set when a directory had more than [`MAX_ENTRIES`] entries.
     cut: bool,
 }
@@ -97,10 +98,10 @@ impl RepositoryReads {
         requested: &str,
         stop: &Stop,
     ) -> Result<bool, ReadFailure> {
-        let names = self.names(requested)?;
-        if self.excluded(&names) {
+        let Some(resolved) = self.resolved(requested, stop)? else {
             return Ok(true);
-        }
+        };
+        let names = resolved.names();
         let located = match names.split_last() {
             None => self.descend(&[], &[], stop, |_, _| Ok(()), |_| Ok(Located::Found(())))?,
             Some((last, parents)) => self.descend(
@@ -126,10 +127,10 @@ impl RepositoryReads {
             .size_limit(MAX_PATTERN_BYTES)
             .build()
             .map_err(|error| ReadFailure::Failed(format!("The pattern is not valid: {error}")))?;
-        let names = self.names(args.path())?;
-        if self.excluded(&names) {
+        let Some(resolved) = self.resolved(args.path(), stop)? else {
             return Err(ReadFailure::Failed(EXCLUDED.to_owned()));
-        }
+        };
+        let names = resolved.names();
         let mut search = Search {
             reads: self,
             pattern,
@@ -172,7 +173,7 @@ impl RepositoryReads {
 
 /// Selects `last` beneath `parent` without following links: a directory,
 /// or else a regular file.
-fn select_target<'parent, 'root>(
+pub(super) fn select_target<'parent, 'root>(
     parent: &'parent ContextDirectory<'root>,
     last: &str,
     stop: &Stop,
@@ -300,6 +301,7 @@ impl Search<'_> {
                     self.kept_directory(directory, path, rules, name)?;
                 }
                 Entry::Excluded => self.unsearched.excluded += 1,
+                Entry::Link(_) => self.unsearched.links += 1,
                 Entry::Ignored | Entry::Other => {}
             }
         }
@@ -472,6 +474,7 @@ impl Unsearched {
             ),
             (self.changed, "files skipped that changed during the search"),
             (self.excluded, "excluded entries not searched"),
+            (self.links, "links not followed"),
         ];
         for (count, why) in counted {
             if count > 0 {

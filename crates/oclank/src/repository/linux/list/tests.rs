@@ -43,9 +43,13 @@ fn a_listing_sorts_entries_and_counts_what_it_leaves_out() {
     };
     let work = scratch.join("work");
     symlink(work.join("README.md"), work.join("linked.md")).unwrap();
+    symlink("src", work.join("linked-dir")).unwrap();
+    symlink(".env", work.join("secret-link")).unwrap();
+    symlink("../../outside", work.join("leaving")).unwrap();
+    symlink("missing", work.join("dangling")).unwrap();
     assert_eq!(
         list(&reads, ".").unwrap(),
-        ".gitignore\nREADME.md\nkeep.log\nprivate/\nsrc/\n[Omitted: 3 ignored; 1 excluded; 1 links or other kinds.]\n"
+        ".gitignore\nREADME.md\nkeep.log\nlinked-dir -> src/\nlinked.md -> README.md\nprivate/\nsrc/\n[Omitted: 3 ignored; 2 excluded; 2 links or other kinds.]\n"
     );
     assert_eq!(
         list(&reads, "src").unwrap(),
@@ -65,7 +69,7 @@ fn a_listing_sorts_entries_and_counts_what_it_leaves_out() {
     assert!(list(&reads, "..").unwrap_err().contains("outside"));
 
     reads.exclusions = SecretExclusions::new(["private".parse().unwrap()]);
-    assert!(list(&reads, ".").unwrap().contains("2 excluded"));
+    assert!(list(&reads, ".").unwrap().contains("3 excluded"));
     assert_eq!(list(&reads, "private").unwrap_err(), EXCLUDED);
     assert!(matches!(
         reads.prepare(&ReadCall::List(args("private")), &stop()),
@@ -175,9 +179,9 @@ fn a_failure_found_while_preparing_a_listing_is_what_it_reports() {
         return;
     };
     let work = scratch.join("work");
-    symlink(work.join("real"), work.join("swap")).unwrap();
+    symlink("../../outside", work.join("swap")).unwrap();
     let Prepared::Ready(prepared) = reads.prepare(&ReadCall::List(args("swap")), &stop()) else {
-        panic!("a link is refused, not excluded");
+        panic!("a link leaving the worktree is refused, not excluded");
     };
     // The link becomes a directory before the listing runs.
     fs::remove_file(work.join("swap")).unwrap();
@@ -200,4 +204,15 @@ fn a_listing_attaches_guidance_of_its_scope() {
         reads.list(&args("docs"), &stop()).unwrap(),
         "Repository guidance from docs/AGENTS.md (applies to docs/):\nDocs.\n\nAGENTS.md\na.md\n"
     );
+}
+
+#[test]
+fn a_linked_ignore_file_applies_no_rules() {
+    let Some((scratch, reads)) = repository(&[("rules.txt", b"*.log\n"), ("app.log", b"x")]) else {
+        return;
+    };
+    symlink("rules.txt", scratch.join("work/.gitignore")).unwrap();
+    let listed = list(&reads, ".").unwrap();
+    assert!(listed.contains("app.log\n"), "{listed}");
+    assert!(listed.contains(".gitignore -> rules.txt\n"), "{listed}");
 }

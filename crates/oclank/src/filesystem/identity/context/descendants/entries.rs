@@ -16,7 +16,9 @@ pub(crate) const MAX_ENTRIES: usize = 100_000;
 pub(crate) enum EntryKind {
     Directory,
     File,
-    /// A symbolic link, socket, FIFO, device or anything else.
+    /// A symbolic link, which only its consumer may resolve.
+    Link,
+    /// A socket, FIFO, device or anything else.
     Other,
 }
 
@@ -55,6 +57,7 @@ impl ContextDirectory<'_> {
             let kind = match entry.file_type() {
                 Ok(kind) if kind.is_dir() => EntryKind::Directory,
                 Ok(kind) if kind.is_file() => EntryKind::File,
+                Ok(kind) if kind.is_symlink() => EntryKind::Link,
                 Ok(_) => EntryKind::Other,
                 Err(error) => return Err(ContextError::Identity(error.into())),
             };

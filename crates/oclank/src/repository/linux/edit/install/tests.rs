@@ -426,3 +426,32 @@ fn a_stopped_call_takes_no_lock_even_when_it_is_free() {
     assert!(matches!(reads.lock(&expired), Err(LockFailure::Busy)));
     assert!(reads.lock(&stop()).is_ok());
 }
+
+#[test]
+fn edits_through_links_change_the_target() {
+    use std::os::unix::fs::symlink;
+
+    let Some((scratch, reads)) = repository(&[("src/lib.rs", b"one\n")]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    symlink("src/lib.rs", work.join("cfg")).unwrap();
+    symlink("made/file.txt", work.join("dangling")).unwrap();
+    read(&reads, "cfg");
+    assert_eq!(
+        applied(&reads, &edit("cfg", "one", "two")).unwrap(),
+        "Applied edit to cfg: 1 line removed, 1 line added. Resolved src/lib.rs through a link."
+    );
+    assert_eq!(fs::read(work.join("src/lib.rs")).unwrap(), b"two\n");
+    assert!(fs::symlink_metadata(work.join("cfg")).unwrap().is_symlink());
+    assert_eq!(
+        applied(&reads, &write("dangling", "new\n")).unwrap(),
+        "Created dangling (4 bytes). Created directories: made. Resolved made/file.txt through a link."
+    );
+    assert_eq!(fs::read(work.join("made/file.txt")).unwrap(), b"new\n");
+    assert!(
+        fs::symlink_metadata(work.join("dangling"))
+            .unwrap()
+            .is_symlink()
+    );
+}
