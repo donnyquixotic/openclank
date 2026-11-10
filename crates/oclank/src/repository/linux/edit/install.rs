@@ -78,9 +78,9 @@ impl PreparedChange for PreparedEdit {
             directories.push(directory);
         }
         let parent = directories.last().ok_or_else(|| self.stale(&created))?;
-        let (temporary, given) = self.stage(parent, &created, stop)?;
-        self.rename(parent, &temporary, &created)?;
-        self.finish(&directories, &temporary, given, &created)
+        let (temporary, filled) = self.stage(parent, &created, stop)?;
+        self.rename(parent, &temporary, filled, &created)?;
+        self.finish(&directories, &temporary, filled, &created)
     }
 }
 

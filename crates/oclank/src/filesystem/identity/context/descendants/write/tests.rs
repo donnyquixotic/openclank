@@ -39,9 +39,14 @@ fn a_replacement_is_private_until_filled_and_then_has_the_original_access() {
         0o600,
         "private before any content is written"
     );
-    assert_eq!(temporary.fill(b"new").unwrap(), Given::Exact);
+    assert_eq!(
+        temporary.fill(b"new").unwrap(),
+        Filled {
+            given: Given::Exact,
+            mode: 0o640,
+        }
+    );
     assert_eq!(mode(&staged), 0o640);
-    assert_eq!(temporary.mode().unwrap(), 0o640);
     directory
         .install_replacing(&temporary, OsStr::new("original"))
         .unwrap();
@@ -65,7 +70,7 @@ fn a_creation_never_replaces_and_cleanup_removes_only_its_own_object() {
     let work = worktree(&fixture);
     fs::write(work.join("taken"), b"racer").unwrap();
     let temporary = directory.create_temporary(None).unwrap();
-    assert_eq!(temporary.fill(b"mine").unwrap(), Given::Default);
+    assert_eq!(temporary.fill(b"mine").unwrap().given, Given::Default);
     assert!(matches!(
         directory.install_new(&temporary, OsStr::new("taken")),
         Err(RenameError::Exists)

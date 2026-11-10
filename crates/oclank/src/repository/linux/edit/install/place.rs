@@ -16,7 +16,7 @@ use super::read_failure;
 use crate::filesystem::identity::context::descendants::ContextDirectory;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
 use crate::filesystem::identity::context::descendants::regular::SelectionError;
-use crate::filesystem::identity::context::descendants::write::{Given, RenameError, Temporary};
+use crate::filesystem::identity::context::descendants::write::{Filled, RenameError, Temporary};
 use crate::filesystem::identity::regular_file::RegularFileError;
 
 impl PreparedEdit {
@@ -28,7 +28,7 @@ impl PreparedEdit {
         parent: &ContextDirectory<'_>,
         created: &[String],
         stop: &Stop,
-    ) -> Result<(Temporary, Given), InstallFailure> {
+    ) -> Result<(Temporary, Filled), InstallFailure> {
         let (deadline, cancel) = (stop.deadline(), stop.cancel());
         if parent.recheck(deadline, cancel).is_err() {
             return Err(self.moved(created));
@@ -40,8 +40,8 @@ impl PreparedEdit {
         let temporary = parent
             .create_temporary(access)
             .map_err(|error| self.unwritten(&error, created))?;
-        let given = match temporary.fill(&self.after) {
-            Ok(given) => given,
+        let filled = match temporary.fill(&self.after) {
+            Ok(filled) => filled,
             Err(error) => {
                 return Err(discarded(
                     parent,
@@ -55,7 +55,7 @@ impl PreparedEdit {
             return Err(discarded(parent, &temporary, failure));
         }
         match self.final_check(parent, &temporary, stop, created) {
-            Ok(()) => Ok((temporary, given)),
+            Ok(()) => Ok((temporary, filled)),
             // Another object at the temporary's name is left alone.
             Err(failure @ Checked::Foreign(_)) => Err(failure.into()),
             Err(Checked::Refused(failure)) => Err(discarded(parent, &temporary, failure)),
@@ -71,10 +71,23 @@ impl PreparedEdit {
     {
         let (deadline, cancel) = (stop.deadline(), stop.cancel());
         let selection = |error| self.not_installed(read_failure(selection_failure(error)), &[]);
+        let Found::Existing(object) = &self.found else {
+            return Err(self.stale(&[]));
+        };
         match parent.select_regular(self.file(), deadline, cancel) {
-            Ok(Some(selected)) => selected
-                .access(&self.reads.reach.kernel, deadline, cancel)
-                .map_err(selection),
+            // Only the observed original, unchanged, says what access the
+            // prepared contents may have.
+            Ok(Some(selected)) => {
+                if !selected
+                    .is_unchanged(object, deadline, cancel)
+                    .map_err(selection)?
+                {
+                    return Err(self.stale(&[]));
+                }
+                selected
+                    .access(&self.reads.reach.kernel, deadline, cancel)
+                    .map_err(selection)
+            }
             Ok(None) | Err(SelectionError::Profile(RegularFileError::WrongKind)) => {
                 Err(self.stale(&[]))
             }
@@ -146,6 +159,7 @@ impl PreparedEdit {
         &self,
         parent: &ContextDirectory<'_>,
         temporary: &Temporary,
+        filled: Filled,
         created: &[String],
     ) -> Result<(), InstallFailure> {
         let renamed = match &self.found {
@@ -176,23 +190,26 @@ impl PreparedEdit {
         };
         match renamed {
             Ok(()) => Ok(()),
-            Err(error) => self.settle(parent, temporary, &error, created),
+            Err(error) => self.settle(parent, temporary, filled, &error, created),
         }
     }
 
     /// Step S6e: after a rename error, the outcome is decided by looking,
     /// exhaustively: installed, not renamed, or uncertain, in which case
     /// nothing is touched.
-    fn settle(
+    pub(super) fn settle(
         &self,
         parent: &ContextDirectory<'_>,
         temporary: &Temporary,
+        filled: Filled,
         error: &io::Error,
         created: &[String],
     ) -> Result<(), InstallFailure> {
-        if matches!(self.verify(parent, temporary), Verified::Installed(_)) {
-            return Ok(());
-        }
+        let lookup = match self.verify(parent, temporary, filled.mode) {
+            Verified::Installed(_) => return Ok(()),
+            Verified::Changed => None,
+            Verified::Unknown(lookup) => Some(lookup),
+        };
         let never_ran = Stop::new(
             tokio_util::sync::CancellationToken::new(),
             std::time::Instant::now() + super::FINISH_WITHIN,
@@ -203,7 +220,7 @@ impl PreparedEdit {
             return Err(discarded(parent, temporary, self.unwritten(error, created)));
         }
         self.retire_observation();
-        Err(self.uncertain(Some(error), created))
+        Err(self.uncertain(lookup.as_ref(), created))
     }
 
     pub(super) fn stale(&self, created: &[String]) -> InstallFailure {

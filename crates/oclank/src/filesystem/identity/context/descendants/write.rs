@@ -47,6 +47,15 @@ pub(crate) enum RenameError {
     Io(#[from] io::Error),
 }
 
+/// A filled temporary: how its access was given, and the permission bits
+/// it had then, which verification expects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Filled {
+    pub(crate) given: Given,
+    /// Set-id and sticky bits included.
+    pub(crate) mode: u32,
+}
+
 /// A directory kept beyond its selection, held so that it cannot be reused.
 pub(crate) struct RetainedDirectory(cap_std::fs::Dir);
 
@@ -268,7 +277,7 @@ impl Temporary {
     ///
     /// Returns the error of a write, an access step or a sync, or of a file
     /// that gained a link.
-    pub(crate) fn fill(&self, bytes: &[u8]) -> io::Result<Given> {
+    pub(crate) fn fill(&self, bytes: &[u8]) -> io::Result<Filled> {
         let mut file = &self.file;
         file.write_all(bytes)?;
         let given = match &self.access {
@@ -276,22 +285,30 @@ impl Temporary {
             None => Given::Default,
         };
         file.sync_all()?;
-        let links = rustix::fs::fstat(&self.file)?.st_nlink;
-        if links != 1 {
+        let filled = rustix::fs::fstat(&self.file)?;
+        if filled.st_nlink != 1 {
             return Err(io::Error::other(format!(
-                "the temporary file has {links} links"
+                "the temporary file has {} links",
+                filled.st_nlink
             )));
         }
-        Ok(given)
+        Ok(Filled {
+            given,
+            mode: filled.st_mode & 0o7777,
+        })
     }
+}
 
-    /// The permission bits the file has now, set-id and sticky included.
+impl super::regular::SelectedRegular<'_, '_> {
+    /// Whether this selection is the object `temporary` created.
     ///
     /// # Errors
     ///
     /// Returns the error of a metadata query that failed.
-    pub(crate) fn mode(&self) -> io::Result<u32> {
-        Ok(rustix::fs::fstat(&self.file)?.st_mode & 0o7777)
+    pub(crate) fn is_temporary(&self, temporary: &Temporary) -> io::Result<bool> {
+        let selected = rustix::fs::fstat(self.metadata())?;
+        let created = rustix::fs::fstat(&temporary.file)?;
+        Ok(selected.st_dev == created.st_dev && selected.st_ino == created.st_ino)
     }
 }
 

@@ -16,7 +16,7 @@ use super::super::{Found, PreparedEdit, is_change};
 use super::FINISH_WITHIN;
 use crate::filesystem::identity::context::descendants::ContextDirectory;
 use crate::filesystem::identity::context::descendants::regular::{RetainedRegular, SelectionError};
-use crate::filesystem::identity::context::descendants::write::{Given, Temporary};
+use crate::filesystem::identity::context::descendants::write::{Filled, Given, Temporary};
 
 /// What verification found at the target.
 pub(super) enum Verified {
@@ -34,13 +34,13 @@ impl PreparedEdit {
         &self,
         directories: &[ContextDirectory<'_>],
         temporary: &Temporary,
-        given: Given,
+        filled: Filled,
         created: &[String],
     ) -> Result<String, InstallFailure> {
         let Some(parent) = directories.last() else {
             return Err(self.uncertain(None, created));
         };
-        let installed = match self.verify(parent, temporary) {
+        let installed = match self.verify(parent, temporary, filled.mode) {
             Verified::Installed(installed) => installed,
             Verified::Changed => {
                 self.retire_observation();
@@ -51,14 +51,27 @@ impl PreparedEdit {
                 return Err(self.uncertain(Some(&error), created));
             }
         };
-        if let Found::Existing(object) = &self.found
-            && !matches!(object.retired(), Ok(true))
-        {
-            self.retire_observation();
-            return Err(self.installed_but(
-                "another process wrote to the previous version while it was installed; that write was replaced",
-                created,
-            ));
+        if let Found::Existing(object) = &self.found {
+            match object.retired() {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.retire_observation();
+                    return Err(self.installed_but(
+                        "another process wrote to the previous version while it was installed; that write was replaced",
+                        created,
+                    ));
+                }
+                Err(error) => {
+                    self.retire_observation();
+                    return Err(self.installed_but(
+                        &format!(
+                            "the previous version could not be inspected: {}",
+                            error.kind()
+                        ),
+                        created,
+                    ));
+                }
+            }
         }
         let (deadline, never) = finishing();
         for directory in directories.iter().rev() {
@@ -71,14 +84,15 @@ impl PreparedEdit {
                 )
             })?;
         }
-        if let Ok(mut observations) = self.reads.observations() {
-            observations.record(
+        self.reads
+            .observations()
+            .map_err(|_| self.installed_but("this session's read state is unavailable", created))?
+            .record(
                 self.stored().to_owned(),
                 Observation::new(installed, self.change.after.hash.clone()),
             );
-        }
         let result = with_note(&self.result(), created);
-        if given != Given::Copied {
+        if filled.given != Given::Copied {
             return Ok(result);
         }
         Ok(format!(
@@ -90,20 +104,18 @@ impl PreparedEdit {
     /// Step S7: the parent's chain, the engine's object at the final name
     /// and none at the temporary's, one link, the mode the temporary was
     /// given and bytes hashing to the intended after-image.
-    pub(super) fn verify(&self, parent: &ContextDirectory<'_>, temporary: &Temporary) -> Verified {
+    pub(super) fn verify(
+        &self,
+        parent: &ContextDirectory<'_>,
+        temporary: &Temporary,
+        mode: u32,
+    ) -> Verified {
         let (deadline, never) = finishing();
         if parent.recheck(deadline, &never).is_err() {
             return Verified::Changed;
         }
-        let lookups = parent
-            .holds_temporary(self.file(), temporary)
-            .and_then(|held| Ok(held && parent.lacks(temporary.name())?))
-            .and_then(|placed| Ok((placed, temporary.mode()?)));
-        let mode = match lookups {
-            Ok((true, mode)) => mode,
-            Ok((false, _)) => return Verified::Changed,
-            Err(error) => return Verified::Unknown(error),
-        };
+        // The identity is checked on the very selection whose bytes are
+        // read and which is kept, so nothing can step in between.
         let selected = match parent.select_regular(self.file(), deadline, &never) {
             Ok(Some(selected)) => selected,
             Ok(None) | Err(SelectionError::Profile(_) | SelectionError::Changed) => {
@@ -112,6 +124,14 @@ impl PreparedEdit {
             Err(SelectionError::Io(error)) => return Verified::Unknown(error),
             Err(error) => return Verified::Unknown(io::Error::other(error.to_string())),
         };
+        let placed = selected
+            .is_temporary(temporary)
+            .and_then(|ours| Ok(ours && parent.lacks(temporary.name())?));
+        match placed {
+            Ok(true) => {}
+            Ok(false) => return Verified::Changed,
+            Err(error) => return Verified::Unknown(error),
+        }
         if selected.permissions() != mode {
             return Verified::Changed;
         }

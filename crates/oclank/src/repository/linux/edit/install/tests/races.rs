@@ -30,10 +30,10 @@ fn raced(
     let parent = walk(reads, parents, stop.deadline(), stop.cancel())
         .unwrap()
         .unwrap();
-    let (temporary, given) = prepared.stage(&parent, &[], &stop)?;
+    let (temporary, filled) = prepared.stage(&parent, &[], &stop)?;
     race(&temporary.name().to_string_lossy());
-    prepared.rename(&parent, &temporary, &[])?;
-    prepared.finish(std::slice::from_ref(&parent), &temporary, given, &[])
+    prepared.rename(&parent, &temporary, filled, &[])?;
+    prepared.finish(std::slice::from_ref(&parent), &temporary, filled, &[])
 }
 
 const CHANGED_DURING: &str = "was changed by another process while the edit was being installed and may not hold the edit; read it again.";
@@ -199,4 +199,106 @@ fn a_substituted_object_with_the_intended_bytes_is_still_not_the_edit() {
         fs::rename(work.join("same"), work.join(name)).unwrap();
     }));
     assert!(failure.to_string().ends_with(CHANGED_DURING), "{failure}");
+}
+
+#[test]
+fn a_mode_change_to_the_staged_file_is_not_the_edit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some((scratch, reads)) = repository(&[("a.txt", b"before\n")]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    read(&reads, "a.txt");
+    let failure = install_failure(raced(&reads, &edit("a.txt", "before", "after"), |name| {
+        let staged = work.join(name);
+        let mode = fs::metadata(&staged).unwrap().permissions().mode();
+        fs::set_permissions(&staged, fs::Permissions::from_mode(mode | 0o100)).unwrap();
+    }));
+    assert!(failure.to_string().ends_with(CHANGED_DURING), "{failure}");
+}
+
+/// The rename error settlement, driven with a reported error and each
+/// state it is settled by.
+mod settled {
+    use std::io;
+
+    use super::*;
+
+    fn staged(
+        reads: &RepositoryReads,
+        call: &WriteCall,
+        then: impl FnOnce(
+            &crate::filesystem::identity::context::descendants::ContextDirectory<'_>,
+            &crate::filesystem::identity::context::descendants::write::Temporary,
+        ),
+    ) -> Result<(), InstallFailure> {
+        let prepared = reads
+            .prepare_edit(call, &restrictions(policy()), &stop())
+            .result
+            .unwrap();
+        let stop = stop();
+        let parents = &prepared.names[..prepared.names.len() - 1];
+        let parent = walk(reads, parents, stop.deadline(), stop.cancel())
+            .unwrap()
+            .unwrap();
+        let (temporary, filled) = prepared.stage(&parent, &[], &stop)?;
+        then(&parent, &temporary);
+        let reported = io::Error::other("reported after the fact");
+        prepared.settle(&parent, &temporary, filled, &reported, &[])
+    }
+
+    #[test]
+    fn a_rename_that_happened_is_installed() {
+        let Some((_scratch, reads)) = repository(&[]) else {
+            return;
+        };
+        let result = staged(&reads, &write("new.txt", "x"), |parent, temporary| {
+            parent
+                .install_new(temporary, std::ffi::OsStr::new("new.txt"))
+                .unwrap();
+        });
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn a_rename_that_did_not_happen_writes_nothing_and_cleans_up() {
+        let Some((scratch, reads)) = repository(&[]) else {
+            return;
+        };
+        let failure = staged(&reads, &write("new.txt", "x"), |_, _| {}).unwrap_err();
+        assert!(
+            matches!(
+                failure,
+                InstallFailure::Io {
+                    installed: false,
+                    ..
+                }
+            ),
+            "{failure:?}"
+        );
+        assert!(
+            failure.to_string().ends_with("nothing was written."),
+            "{failure}"
+        );
+        assert_eq!(temporaries(&scratch.join("work")), Vec::<String>::new());
+    }
+
+    #[test]
+    fn anything_else_is_uncertain_and_touched_by_nothing() {
+        let Some((scratch, reads)) = repository(&[]) else {
+            return;
+        };
+        let work = scratch.join("work");
+        let failure = staged(&reads, &write("new.txt", "x"), |_, temporary| {
+            // Another object where the edit would be, and the engine's
+            // temporary still at its name.
+            fs::write(work.join("new.txt"), b"other").unwrap();
+            let _ = temporary;
+        })
+        .unwrap_err();
+        assert!(failure.to_string().ends_with(CHANGED_DURING), "{failure}");
+        assert_eq!(fs::read(work.join("new.txt")).unwrap(), b"other");
+        assert_eq!(temporaries(&work).len(), 1, "nothing is removed");
+    }
 }
