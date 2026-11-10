@@ -75,19 +75,24 @@ pub(super) fn open(cwd: &Path, data: &Path) -> Option<Opened> {
         .map(|discovery| opened(&discovery, data))
 }
 
-/// The session's binding to `discovery`'s roots, with read tools when the
+/// The session's binding to `discovery`'s roots, with file tools when the
 /// root's native context can be observed.
 fn opened(discovery: &RepositoryDiscovery, data: &Path) -> Opened {
     let repository = discovery.repository().recorded_path().to_owned();
     let worktree = discovery.worktree().recorded_path().to_owned();
     // A session that cannot reach the repository's files still chats.
-    let reads = observe(discovery, data).ok().map(|reach| {
-        Arc::new(RepositoryReads::new(reach, worktree.clone())) as Arc<dyn ReadBackend>
-    });
+    let backend = observe(discovery, data)
+        .ok()
+        .map(|reach| Arc::new(RepositoryReads::new(reach, worktree.clone())));
+    let reads = backend
+        .as_ref()
+        .map(|backend| Arc::clone(backend) as Arc<dyn ReadBackend>);
+    let writes = backend.map(|backend| backend as Arc<dyn oclank_core::tools::WriteBackend>);
     Opened {
         repository,
         worktree,
         reads,
+        writes,
     }
 }
 
@@ -489,13 +494,6 @@ fn outside(error: OutsideWorktree) -> ReadFailure {
     ReadFailure::Failed(error.to_string())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Sessions get no write backend until installation and undo baselines exist"
-    )
-)]
 mod edit;
 mod failures;
 mod grep;

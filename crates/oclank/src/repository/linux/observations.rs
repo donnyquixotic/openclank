@@ -23,16 +23,6 @@ impl Observation {
     pub(super) const fn new(object: RetainedRegular, hash: ContentHash) -> Self {
         Self { object, hash }
     }
-}
-
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Sessions get no write backend until installation and undo baselines exist"
-    )
-)]
-impl Observation {
     /// The object read, held so that it cannot be reused for another file.
     pub(super) const fn object(&self) -> &RetainedRegular {
         &self.object
@@ -108,13 +98,6 @@ impl Observations {
     }
 
     /// The observation of `path`, a stored spelling.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Sessions get no write backend until installation and undo baselines exist"
-        )
-    )]
     pub(super) fn get(&self, path: &str) -> Option<&Observation> {
         self.0
             .iter()

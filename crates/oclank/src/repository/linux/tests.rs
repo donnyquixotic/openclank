@@ -230,14 +230,72 @@ fn launch_binds_the_worktree_root_from_a_subdirectory() {
     let discovery = RepositoryDiscovery::within_fixture(&work.join("src/deep"), &scratch).unwrap();
     let opened = opened(&discovery, &scratch.join("data"));
     // Where this host's filesystem is outside the native profile, the
-    // session is still bound, without read tools.
+    // session is still bound, without file tools.
     let supported = observe(&discovery, &scratch.join("data")).is_ok();
     assert_eq!(opened.reads.is_some(), supported);
+    assert_eq!(opened.writes.is_some(), supported);
     if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_some() {
         assert!(supported);
     }
     assert_eq!(opened.worktree, canonical.to_str().unwrap());
     assert_eq!(opened.repository, canonical.to_str().unwrap());
+}
+
+#[test]
+fn launch_shares_read_observations_with_its_write_backend() {
+    use oclank_core::permissions::{FileRestrictions, builtin_policy};
+    use oclank_core::record::{PermissionMode, SandboxKind, SandboxState};
+    use oclank_core::redact::Redactor;
+    use oclank_core::tools::{Preparation, WriteTool};
+
+    let Some((scratch, _reads)) = repository(&[("file.txt", b"before\n")]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    let discovery = RepositoryDiscovery::within_fixture(&work, &scratch).unwrap();
+    let opened = opened(&discovery, &scratch.join("data"));
+    let reads = opened.reads.unwrap();
+    let writes = opened.writes.unwrap();
+    assert!(
+        WriteTool::ALL
+            .into_iter()
+            .all(|tool| writes.implements(tool))
+    );
+    let call = WriteTool::Edit
+        .validate(
+            serde_json::json!({"path": "file.txt", "old_string": "before", "new_string": "after"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+    let restrictions = FileRestrictions::new(
+        Arc::new(builtin_policy(
+            PermissionMode::AutoEdit,
+            SandboxState {
+                available: false,
+                kind: SandboxKind::None,
+                reason: None,
+            },
+        )),
+        Arc::new(Redactor::new()),
+    );
+    assert!(matches!(
+        writes.prepare(&call, &restrictions, &stop()).preparation,
+        Preparation::Failed(_)
+    ));
+    let Prepared::Ready(read) = reads.prepare(&ReadCall::Read(args("file.txt", 1, 1)), &stop())
+    else {
+        panic!("the file must be readable");
+    };
+    read.run(&stop()).unwrap();
+    let Preparation::Ready(mut change) = writes.prepare(&call, &restrictions, &stop()).preparation
+    else {
+        panic!("the read must supply the edit's observation");
+    };
+    let _lock = writes.lock(&stop()).unwrap();
+    assert_eq!(change.revalidate(&stop()).unwrap().unwrap(), b"before\n");
+    change.install(&stop()).unwrap();
+    assert_eq!(fs::read(work.join("file.txt")).unwrap(), b"after\n");
 }
 
 #[test]

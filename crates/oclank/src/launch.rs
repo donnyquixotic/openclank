@@ -156,6 +156,7 @@ pub(crate) fn start(
     let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
     let mut setup = setup(connection, mode);
     setup.reads = opened.reads;
+    setup.writes = opened.writes;
     Ok(Session::start(writer, setup, events)?)
 }
 
