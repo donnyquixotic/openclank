@@ -3,6 +3,7 @@
 //! confined file access implements. Admission, records and dispatch belong
 //! to the session; nothing here opens a path or decides a permission.
 
+mod apply;
 mod arguments;
 mod backend;
 mod write;
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
+pub use apply::{apply_edit, changed_since_read, describe, not_read, too_large_to_edit};
 pub use arguments::{
     GrepArgs, InvalidArguments, ListArgs, MAX_LINES, MAX_PATH_CHARS, MAX_PATTERN_CHARS, ReadArgs,
     ReadCall,

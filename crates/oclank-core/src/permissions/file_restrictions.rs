@@ -5,6 +5,7 @@
 //! again, after preparation and under the worktree lock.
 
 use std::str::FromStr;
+use std::sync::Arc;
 
 use super::{
     ProtectedLocation, ProtectedPattern, matches_builtin_secret_component,
@@ -95,6 +96,28 @@ pub fn file_denial(
             })
     });
     protected.then_some(PolicyDenial::ProtectedPath)
+}
+
+/// The restrictions as one policy holds them, which preparation checks
+/// every spelling against before it opens any content.
+#[derive(Clone)]
+pub struct FileRestrictions {
+    policy: Arc<Policy>,
+    redactor: Arc<Redactor>,
+}
+
+impl FileRestrictions {
+    /// The restrictions `policy` publishes, with credentials `redactor` finds.
+    #[must_use]
+    pub const fn new(policy: Arc<Policy>, redactor: Arc<Redactor>) -> Self {
+        Self { policy, redactor }
+    }
+
+    /// The first restriction `spelling` reaches, as [`file_denial`] finds it.
+    #[must_use]
+    pub fn denial(&self, spelling: &Spelling) -> Option<PolicyDenial> {
+        file_denial(&self.policy, &self.redactor, spelling)
+    }
 }
 
 fn is_secret(policy: &Policy, spelling: &Spelling) -> bool {

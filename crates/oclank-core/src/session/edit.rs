@@ -16,7 +16,7 @@ use super::change_display::change_display;
 use super::write_worker::{Found, Prepared, WriteWorker};
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
-use crate::permissions::{Spelling, file_denial};
+use crate::permissions::{FileRestrictions, Spelling, file_denial};
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, EditClass, EditOutcome, ErrorClass, ErrorInfo,
     JsonObject, Op, PermissionDecided, PermissionMode, PolicyDenial, RecordBody, SandboxKind, Seq,
@@ -110,8 +110,10 @@ impl Session {
             began: Instant::now(),
         };
         let stop = Stop::new(cancel.clone(), pending.began + tool.timeout());
-        let mut worker =
-            WriteWorker::spawn(backend, call, stop).map_err(SessionError::ToolThread)?;
+        let restrictions =
+            FileRestrictions::new(Arc::clone(&self.live.policy), Arc::clone(&self.redactor));
+        let mut worker = WriteWorker::spawn(backend, call, restrictions, stop)
+            .map_err(SessionError::ToolThread)?;
         let Prepared { spellings, found } = self.wait_for(cancel, worker.prepared()).await?;
         let change = match self.admit(&pending, &spellings, found, cancel)? {
             Ok(change) => change,

@@ -1,0 +1,142 @@
+//! What an edit or a write changes, computed from the target's bytes alone:
+//! the edit's one exact replacement, classified when it cannot apply, and
+//! the description shown before the change is installed. Pure, so every
+//! platform's backend classifies and describes a change alike.
+
+use std::time::Duration;
+
+use memchr::memmem;
+use similar::TextDiff;
+
+use super::{EditArgs, WriteCall, WriteFailure};
+use crate::record::EditClass;
+
+/// Lines of unchanged context around each changed run in a description.
+const CONTEXT_LINES: usize = 3;
+
+/// How long a description refines its diff before it settles for coarser
+/// runs, which are still a correct diff.
+const DIFF_TIME: Duration = Duration::from_millis(500);
+
+/// The file `before` with the one occurrence of `args`' `old_string`
+/// replaced by its `new_string`, every other byte kept as it is.
+///
+/// # Errors
+///
+/// Returns a classified [`WriteFailure::Edit`]: `malformed` when
+/// `old_string` is empty or equals `new_string`, `no_match` when it does
+/// not occur in `before`, and `ambiguous` when it occurs more than once,
+/// overlapping occurrences counted.
+pub fn apply_edit(args: &EditArgs, before: &[u8]) -> Result<Vec<u8>, WriteFailure> {
+    let (old, new) = (args.old_string(), args.new_string());
+    if old.is_empty() {
+        return Err(malformed("old_string is empty"));
+    }
+    if old == new {
+        return Err(malformed("old_string and new_string are identical"));
+    }
+    let finder = memmem::Finder::new(old);
+    let mut found = None;
+    let mut count = 0_usize;
+    let mut from = 0;
+    while let Some(offset) = finder.find(&before[from..]) {
+        found.get_or_insert(from + offset);
+        count += 1;
+        from += offset + 1;
+    }
+    let path = args.path();
+    match (found, count) {
+        (Some(at), 1) => Ok([&before[..at], new.as_bytes(), &before[at + old.len()..]].concat()),
+        (None, _) => Err(edit_failure(
+            EditClass::NoMatch,
+            format!(
+                "old_string was not found in {path}; read the file again and copy the text exactly (edit class: no_match)."
+            ),
+        )),
+        (Some(_), count) => Err(edit_failure(
+            EditClass::Ambiguous,
+            format!(
+                "old_string occurs {count} times in {path}; include enough surrounding text to make it unique (edit class: ambiguous)."
+            ),
+        )),
+    }
+}
+
+/// The failure of a change to `path`, as the model wrote it, that has no
+/// observation from a read in this session.
+#[must_use]
+pub fn not_read(path: &str) -> WriteFailure {
+    edit_failure(
+        EditClass::Stale,
+        format!("{path} was not read in this session; read it before editing (edit class: stale)."),
+    )
+}
+
+/// The failure of a change to `path`, as the model wrote it, whose file no
+/// longer matches its last read.
+#[must_use]
+pub fn changed_since_read(path: &str) -> WriteFailure {
+    edit_failure(
+        EditClass::Stale,
+        format!(
+            "{path} changed since it was last read; read it again before editing (edit class: stale)."
+        ),
+    )
+}
+
+/// The failure of a change to a file larger than an edit replaces.
+#[must_use]
+pub fn too_large_to_edit() -> WriteFailure {
+    WriteFailure::Refused("File is too large to edit.".to_owned())
+}
+
+/// The description of `call`'s change from `before`, `None` for a new
+/// file, to `after`: a header naming the tool and the path as the model
+/// wrote it, then a unified diff of the changed lines with three lines of
+/// context. Lines are compared after lossy UTF-8 decoding, which only the
+/// description sees.
+#[must_use]
+pub fn describe(call: &WriteCall, before: Option<&[u8]>, after: &[u8]) -> String {
+    let path = call.path();
+    let mut description = match (call, before) {
+        (WriteCall::Edit(_), _) => format!("edit {path}\n"),
+        (WriteCall::Write(_), Some(_)) => format!("write {path}\n"),
+        (WriteCall::Write(_), None) => match line_count(after) {
+            1 => format!("write {path} (new file, 1 line)\n"),
+            lines => format!("write {path} (new file, {lines} lines)\n"),
+        },
+    };
+    let before = String::from_utf8_lossy(before.unwrap_or_default());
+    let after = String::from_utf8_lossy(after);
+    let diff = TextDiff::configure()
+        .timeout(DIFF_TIME)
+        .diff_lines(&*before, &*after);
+    description.push_str(
+        &diff
+            .unified_diff()
+            .context_radius(CONTEXT_LINES)
+            .missing_newline_hint(true)
+            .to_string(),
+    );
+    description
+}
+
+/// The lines of `bytes`, a last one without a newline included.
+fn line_count(bytes: &[u8]) -> usize {
+    let unterminated = !bytes.is_empty() && !bytes.ends_with(b"\n");
+    memchr::memchr_iter(b'\n', bytes).count() + usize::from(unterminated)
+}
+
+fn malformed(what: &str) -> WriteFailure {
+    edit_failure(
+        EditClass::Malformed,
+        format!("{what} (edit class: malformed)."),
+    )
+}
+
+const fn edit_failure(class: EditClass, message: String) -> WriteFailure {
+    WriteFailure::Edit { class, message }
+}
+
+#[cfg(test)]
+mod tests;

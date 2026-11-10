@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 
 use tokio::sync::oneshot;
 
-use crate::permissions::Spelling;
+use crate::permissions::{FileRestrictions, Spelling};
 use crate::record::PolicyDenial;
 use crate::tools::{
     Change, InstallFailure, LockFailure, Preparation, PreparedWrite, Stop, WriteBackend, WriteCall,
@@ -48,7 +48,8 @@ pub(super) struct WriteWorker {
 }
 
 impl WriteWorker {
-    /// Starts preparing `call` on `backend`, stopping as `stop` says.
+    /// Starts preparing `call` on `backend` under `restrictions`, stopping
+    /// as `stop` says.
     ///
     /// # Errors
     ///
@@ -56,13 +57,23 @@ impl WriteWorker {
     pub(super) fn spawn(
         backend: Arc<dyn WriteBackend>,
         call: WriteCall,
+        restrictions: FileRestrictions,
         stop: Stop,
     ) -> io::Result<Self> {
         let (prepared_tx, prepared) = oneshot::channel();
         let (steps, steps_rx) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("oclank-edit".to_owned())
-            .spawn(move || run(&*backend, &call, &stop, prepared_tx, &steps_rx))?;
+            .spawn(move || {
+                run(
+                    &*backend,
+                    &call,
+                    &restrictions,
+                    &stop,
+                    prepared_tx,
+                    &steps_rx,
+                );
+            })?;
         Ok(Self {
             prepared,
             steps,
@@ -115,6 +126,7 @@ impl WriteWorker {
 fn run(
     backend: &dyn WriteBackend,
     call: &WriteCall,
+    restrictions: &FileRestrictions,
     stop: &Stop,
     prepared: oneshot::Sender<Prepared>,
     steps: &mpsc::Receiver<Step>,
@@ -122,7 +134,7 @@ fn run(
     let PreparedWrite {
         spellings,
         preparation,
-    } = backend.prepare(call, stop);
+    } = backend.prepare(call, restrictions, stop);
     let (found, change) = match preparation {
         Preparation::Denied(denial) => (Found::Denied(denial), None),
         Preparation::Failed(failure) => (Found::Failed(failure), None),
