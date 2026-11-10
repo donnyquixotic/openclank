@@ -485,8 +485,14 @@ fn an_observation_whose_hash_differs_is_stale() {
         .observations()
         .unwrap()
         .record("a.txt".to_owned(), forged);
+    let call = edit("a.txt", "text", "new");
     assert_eq!(
-        failure(&reads, &edit("a.txt", "text", "new")),
+        failure(&reads, &call),
         (Some(EditClass::Stale), changed_message("a.txt"))
+    );
+    assert_eq!(
+        failure(&reads, &call),
+        (Some(EditClass::Stale), not_read_message("a.txt")),
+        "a change found in the bytes retires the observation"
     );
 }

@@ -38,8 +38,8 @@ pub fn apply_edit(args: &EditArgs, before: &[u8]) -> Result<Vec<u8>, WriteFailur
     let finder = memmem::Finder::new(old);
     let path = args.path();
     // Each search is linear, so a repetitive file and string cannot make
-    // the count quadratic; an occurrence overlapping the first still makes
-    // the edit ambiguous, and the count reports at least two.
+    // the check quadratic; an occurrence overlapping the first still makes
+    // the edit ambiguous.
     let first = finder.find(before);
     let second = first.and_then(|at| finder.find(&before[at + 1..]));
     match (first, second) {
@@ -54,10 +54,42 @@ pub fn apply_edit(args: &EditArgs, before: &[u8]) -> Result<Vec<u8>, WriteFailur
             EditClass::Ambiguous,
             format!(
                 "old_string occurs {} times in {path}; include enough surrounding text to make it unique (edit class: ambiguous).",
-                finder.find_iter(before).count().max(2)
+                occurrences(old.as_bytes(), before)
             ),
         )),
     }
+}
+
+/// The occurrences of the nonempty `needle` in `haystack`, overlapping
+/// ones included, counted in one linear pass (Knuth-Morris-Pratt).
+fn occurrences(needle: &[u8], haystack: &[u8]) -> usize {
+    // `borders[i]` is the length of the longest proper prefix of
+    // `needle[..=i]` that is also its suffix.
+    let mut borders = vec![0; needle.len()];
+    let mut border = 0;
+    for (end, &byte) in needle.iter().enumerate().skip(1) {
+        while border > 0 && byte != needle[border] {
+            border = borders[border - 1];
+        }
+        if byte == needle[border] {
+            border += 1;
+        }
+        borders[end] = border;
+    }
+    let (mut matched, mut count) = (0, 0);
+    for &byte in haystack {
+        while matched > 0 && byte != needle[matched] {
+            matched = borders[matched - 1];
+        }
+        if byte == needle[matched] {
+            matched += 1;
+        }
+        if matched == needle.len() {
+            count += 1;
+            matched = borders[matched - 1];
+        }
+    }
+    count
 }
 
 /// The failure of a change to `path`, as the model wrote it, that has no

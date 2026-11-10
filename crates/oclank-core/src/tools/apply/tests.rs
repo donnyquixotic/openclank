@@ -76,12 +76,19 @@ fn a_repeated_string_is_ambiguous_with_its_count() {
 
 #[test]
 fn overlapping_occurrences_are_ambiguous() {
-    let (class, message) = failure(apply_edit(&edit("aa", "b"), b"aaa"));
-    assert_eq!(class, EditClass::Ambiguous);
-    assert!(
-        message.starts_with("old_string occurs 2 times"),
-        "{message}"
-    );
+    for (old, before, count) in [
+        ("aa", &b"aaa"[..], 2),
+        ("aa", b"aaaaa", 4),
+        ("abab", b"xabababab", 3),
+        ("aab", b"aaabaab aab", 3),
+    ] {
+        let (class, message) = failure(apply_edit(&edit(old, "b"), before));
+        assert_eq!(class, EditClass::Ambiguous);
+        assert!(
+            message.starts_with(&format!("old_string occurs {count} times")),
+            "{old} in {before:?}: {message}"
+        );
+    }
 }
 
 #[test]
@@ -89,8 +96,10 @@ fn a_repetitive_file_and_string_are_counted_in_linear_time() {
     let old = "a".repeat(crate::tools::MAX_EDIT_STRING_BYTES);
     let before = vec![b'a'; 8 * 1024 * 1024];
     let started = std::time::Instant::now();
-    let (class, _) = failure(apply_edit(&edit(&old, "b"), &before));
+    let (class, message) = failure(apply_edit(&edit(&old, "b"), &before));
     assert_eq!(class, EditClass::Ambiguous);
+    let count = before.len() - old.len() + 1;
+    assert!(message.starts_with(&format!("old_string occurs {count} times")));
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 

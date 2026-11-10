@@ -203,20 +203,23 @@ impl Request<'_> {
             (observation.hash().clone(), observation.mode())
         };
         let limit = usize::try_from(MAX_EDIT_BYTES).unwrap_or(usize::MAX);
-        let content =
-            match selected.acquire_complete(&self.reads.reach.kernel, limit, deadline, cancel) {
-                Ok(content) if *content.hash() == hash => content,
-                Ok(_) => {
-                    self.reads.observations()?.retire(&stored);
-                    return Err(changed_since_read(path).into());
-                }
-                Err(error) if is_change(&error) => {
-                    self.reads.observations()?.retire(&stored);
-                    return Err(changed_since_read(path).into());
-                }
-                Err(ContentError::TooLarge) => return Err(too_large_to_edit().into()),
-                Err(error) => return Err(content_failure(error).into()),
-            };
+        // Other bytes in the observed object are a change like any other.
+        let acquired = selected
+            .acquire_complete(&self.reads.reach.kernel, limit, deadline, cancel)
+            .and_then(|content| {
+                (*content.hash() == hash)
+                    .then_some(content)
+                    .ok_or(ContentError::Changed)
+            });
+        let content = match acquired {
+            Ok(content) => content,
+            Err(error) if is_change(&error) => {
+                self.reads.observations()?.retire(&stored);
+                return Err(changed_since_read(path).into());
+            }
+            Err(ContentError::TooLarge) => return Err(too_large_to_edit().into()),
+            Err(error) => return Err(content_failure(error).into()),
+        };
         self.stop.check().map_err(WriteFailure::from)?;
         let after = self.after(Some(content.bytes()))?;
         let change = Change {
