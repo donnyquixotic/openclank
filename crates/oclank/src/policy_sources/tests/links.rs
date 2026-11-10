@@ -109,3 +109,47 @@ fn fifo_sources_refuse_without_opening_the_body() {
     assert!(Collected::with(&observed, &fixture.data, None).is_err());
     assert!(observed.reads.borrow().is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_fifo_acquisition_never_waits_for_a_writer() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let fixture = Fixture::new();
+    let fifo = fixture.root.join("fifo");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRUSR).unwrap();
+    for follow in ["yes", "no"] {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "policy_sources::tests::links::native_fifo_child"])
+            .env("OPENCLANK_TEST_FIFO_PATH", &fifo)
+            .env("OPENCLANK_TEST_FIFO_FOLLOW", follow)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "native FIFO refusal failed ({follow})");
+                break;
+            }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("native FIFO acquisition blocked ({follow})");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_fifo_child() {
+    let Some(path) = std::env::var_os("OPENCLANK_TEST_FIFO_PATH") else {
+        return;
+    };
+    let follow = std::env::var_os("OPENCLANK_TEST_FIFO_FOLLOW").unwrap() == "yes";
+    assert!(native::Native.read(Path::new(&path), follow).is_err());
+}

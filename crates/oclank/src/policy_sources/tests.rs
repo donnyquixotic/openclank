@@ -22,6 +22,7 @@ impl Fixture {
         let root = Scratch::created("policy-source-collection");
         let data = root.join("data");
         fs::create_dir(&data).unwrap();
+        let data = fs::canonicalize(data).unwrap();
         let repository = root.join("repo");
         let worktree = root.join("branch");
         fs::create_dir(&repository).unwrap();
