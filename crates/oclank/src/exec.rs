@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
-use oclank_core::record::{InputSource, RecordBody, TurnEnd};
+use oclank_core::record::{InputSource, PermissionMode, RecordBody, TurnEnd};
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc::{self, Sender};
@@ -49,6 +49,26 @@ pub(crate) struct Args {
     /// configured model.
     #[arg(long, value_name = "ENDPOINT/MODEL")]
     model: Option<String>,
+    /// How edits are decided: `ask` denies every edit, since nobody can
+    /// answer a prompt here; `auto-edit` allows them.
+    #[arg(long, value_enum, default_value_t = Mode::Ask)]
+    mode: Mode,
+}
+
+/// The permission modes a headless session can start in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum Mode {
+    Ask,
+    AutoEdit,
+}
+
+impl From<Mode> for PermissionMode {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Ask => Self::Ask,
+            Mode::AutoEdit => Self::AutoEdit,
+        }
+    }
 }
 
 /// Why `exec` could not run its session.
@@ -95,6 +115,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let lines = Arc::clone(&connection.redactor);
     let session = launch::start(
         connection,
+        args.mode.into(),
         printer(args.json, args.stream, output.clone(), lines),
     )?;
     // The interrupt listener runs on the worker, so a session that never
