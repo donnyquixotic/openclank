@@ -45,8 +45,9 @@ struct Writes {
     lock: Box<Lock>,
     revalidate: Arc<Revalidate>,
     install: Arc<Install>,
-    /// What an existing target holds when it is revalidated.
-    preimage: Arc<Vec<u8>>,
+    /// What an existing target holds when it is revalidated, by the hash
+    /// its preimage records.
+    preimages: Arc<HashMap<ContentHash, Vec<u8>>>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -60,15 +61,21 @@ impl Writes {
             install: Arc::new(|_| {
                 Ok("Applied edit to src/lib.rs: 1 lines removed, 1 lines added.".to_owned())
             }),
-            preimage: Arc::new(b"before".to_vec()),
+            preimages: Arc::new(HashMap::from([(
+                ContentHash::of(b"before"),
+                b"before".to_vec(),
+            )])),
             log: Arc::default(),
         }
     }
 
-    /// Has an existing target hold `bytes` when it is revalidated.
+    /// Has an existing target whose preimage is `bytes` hold them when it
+    /// is revalidated.
     fn holding(self, bytes: &[u8]) -> Self {
+        let mut preimages = (*self.preimages).clone();
+        preimages.insert(ContentHash::of(bytes), bytes.to_vec());
         Self {
-            preimage: Arc::new(bytes.to_vec()),
+            preimages: Arc::new(preimages),
             ..self
         }
     }
@@ -148,7 +155,7 @@ impl WriteBackend for Writes {
                 change,
                 revalidate: Arc::clone(&self.revalidate),
                 install: Arc::clone(&self.install),
-                preimage: Arc::clone(&self.preimage),
+                preimages: Arc::clone(&self.preimages),
                 log: Arc::clone(&self.log),
             })),
         };
@@ -178,7 +185,7 @@ struct Prepared {
     change: Change,
     revalidate: Arc<Revalidate>,
     install: Arc<Install>,
-    preimage: Arc<Vec<u8>>,
+    preimages: Arc<HashMap<ContentHash, Vec<u8>>>,
     log: Arc<Mutex<Vec<String>>>,
 }
 
@@ -190,7 +197,10 @@ impl PreparedChange for Prepared {
     fn revalidate(&mut self, stop: &Stop) -> Result<Option<Vec<u8>>, WriteFailure> {
         self.log.lock().unwrap().push("revalidate".to_owned());
         (self.revalidate)(stop)?;
-        Ok(self.change.preimage().map(|_| self.preimage.to_vec()))
+        Ok(self
+            .change
+            .preimage()
+            .map(|preimage| self.preimages[&preimage.hash].clone()))
     }
 
     fn install(self: Box<Self>, stop: &Stop) -> Result<String, InstallFailure> {

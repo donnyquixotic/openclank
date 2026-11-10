@@ -281,6 +281,12 @@ impl PayloadKey {
     }
 }
 
+impl From<PayloadKey> for String {
+    fn from(key: PayloadKey) -> Self {
+        key.0
+    }
+}
+
 /// What follows the owning seq in an undo baseline's key.
 const BASELINE_SUFFIX: &str = "-preimage";
 

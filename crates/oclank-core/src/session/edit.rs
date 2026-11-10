@@ -588,10 +588,17 @@ fn installed_outcome(
             ..failed(ErrorClass::Execution, &message)
         },
         Err(InstallFailure::Execution(message)) => failed(ErrorClass::Execution, &message),
-        Err(InstallFailure::Io { message, installed }) => ToolOutcome {
-            touched: if installed { touched() } else { None },
-            ..failed(ErrorClass::Io, &message)
-        },
+        Err(InstallFailure::Io { message, installed }) => {
+            // Contents that may be installed without a baseline say so.
+            let message = match undo {
+                Some(note) if installed => format!("{message} {note}"),
+                _ => message,
+            };
+            ToolOutcome {
+                touched: if installed { touched() } else { None },
+                ..failed(ErrorClass::Io, &message)
+            }
+        }
         Err(InstallFailure::Stopped(kind, message)) => {
             let message = if message.is_empty() {
                 match kind {

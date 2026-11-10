@@ -87,9 +87,7 @@ fn collect_garbage(
         // An intent owns the undo baseline published under its seq; one
         // whose intent never became durable belongs to nothing.
         if let RecordBody::ToolIntent(_) = &record.body {
-            referenced.insert(Cow::Owned(
-                PayloadKey::baseline(record.seq).as_str().to_owned(),
-            ));
+            referenced.insert(Cow::Owned(PayloadKey::baseline(record.seq).into()));
         }
         if let RecordBody::ToolOutcome(outcome) = &record.body
             && let Some(capture) = outcome.capture

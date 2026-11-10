@@ -92,7 +92,13 @@ fn a_baseline_that_cannot_be_stored_refuses_the_edit_before_its_intent() {
 
 #[test]
 fn a_file_holding_a_credential_keeps_no_baseline_and_says_so() {
-    let writes = Arc::new(Writes::plain().holding(format!("key = {KNOWN}\n").as_bytes()));
+    let held = format!("key = {KNOWN}\n").into_bytes();
+    let change = edit_of(&held, b"after");
+    let writes = Arc::new(
+        Writes::plain()
+            .holding(&held)
+            .preparing(move |call, _| (spellings(call.path()), Script::Ready(change.clone()))),
+    );
     let (edits, bodies) = Edits::new(
         PermissionMode::AutoEdit,
         vec![outputs(&[edit("e", "src/lib.rs")]), reply("done")],
@@ -140,10 +146,15 @@ fn a_path_left_by_this_turn_publishes_no_second_baseline() {
         edit_of(b"after", b"second"),
         edit_of(b"before", b"after"),
     ]);
-    let writes = Arc::new(Writes::plain().preparing(move |call, _| {
-        let change = changes.lock().unwrap().pop().unwrap();
-        (spellings(call.path()), Script::Ready(change))
-    }));
+    let writes = Arc::new(
+        Writes::plain()
+            .holding(b"after")
+            .holding(b"other")
+            .preparing(move |call, _| {
+                let change = changes.lock().unwrap().pop().unwrap();
+                (spellings(call.path()), Script::Ready(change))
+            }),
+    );
     let (edits, _) = Edits::new(
         PermissionMode::AutoEdit,
         vec![
@@ -160,13 +171,12 @@ fn a_path_left_by_this_turn_publishes_no_second_baseline() {
     let [first, _, third] = intent_seqs(&edits.fs)[..] else {
         panic!("expected three intents");
     };
-    let keys: Vec<String> = baselines(&edits.fs)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect();
-    let mut expected = vec![format!("{first}-preimage"), format!("{third}-preimage")];
+    let mut expected = vec![
+        (format!("{first}-preimage"), b"before".to_vec()),
+        (format!("{third}-preimage"), b"other".to_vec()),
+    ];
     expected.sort();
-    assert_eq!(keys, expected);
+    assert_eq!(baselines(&edits.fs), expected);
 }
 
 #[test]
@@ -177,7 +187,7 @@ fn each_turn_keeps_its_own_baseline() {
         edit_of(b"after", b"second"),
         edit_of(b"before", b"after"),
     ]);
-    let writes = Arc::new(Writes::plain().preparing(move |call, _| {
+    let writes = Arc::new(Writes::plain().holding(b"after").preparing(move |call, _| {
         let change = changes.lock().unwrap().pop().unwrap();
         (spellings(call.path()), Script::Ready(change))
     }));
@@ -193,6 +203,43 @@ fn each_turn_keeps_its_own_baseline() {
     )
     .turn();
     let (edits, _) = edits.turn();
-    assert_eq!(intent_seqs(&edits.fs).len(), 2);
-    assert_eq!(baselines(&edits.fs).len(), 2);
+    let [first, second] = intent_seqs(&edits.fs)[..] else {
+        panic!("expected two intents");
+    };
+    let mut expected = vec![
+        (format!("{first}-preimage"), b"before".to_vec()),
+        (format!("{second}-preimage"), b"after".to_vec()),
+    ];
+    expected.sort();
+    assert_eq!(baselines(&edits.fs), expected);
+}
+
+#[test]
+fn contents_possibly_installed_without_a_baseline_say_so() {
+    let held = format!("key = {KNOWN}\n").into_bytes();
+    let change = edit_of(&held, b"after");
+    let writes = Arc::new(
+        Writes::plain()
+            .holding(&held)
+            .preparing(move |call, _| (spellings(call.path()), Script::Ready(change.clone())))
+            .installing(|_| {
+                Err(InstallFailure::Io {
+                    message: "src/lib.rs now holds the new contents, but a sync failed.".to_owned(),
+                    installed: true,
+                })
+            }),
+    );
+    let (_, bodies) = Edits::new(
+        PermissionMode::AutoEdit,
+        vec![outputs(&[edit("e", "src/lib.rs")]), reply("done")],
+        writes,
+    )
+    .turn();
+    let outcome = outcome(&bodies, ops(&bodies)[0]);
+    assert_eq!(outcome.status, ToolStatus::Error);
+    assert!(
+        result_text(&outcome).ends_with("it holds a credential, which is never stored."),
+        "{}",
+        result_text(&outcome)
+    );
 }
