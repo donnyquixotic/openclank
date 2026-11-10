@@ -360,18 +360,29 @@ fn targets_that_are_not_regular_files_are_refused() {
     let Some((scratch, reads)) = repository(&[("src/lib.rs", b"x")]) else {
         return;
     };
-    symlink("lib.rs", scratch.join("work/src/link.rs")).unwrap();
-    symlink("src", scratch.join("work/linked")).unwrap();
+    let work = scratch.join("work");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        work.join("src/pipe"),
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::RWXU,
+        0,
+    )
+    .unwrap();
+    symlink("src", work.join("linked")).unwrap();
+    symlink("../../outside.rs", work.join("src/leaving.rs")).unwrap();
     let refusal = |path: &str| failure(&reads, &write(path, "y"));
     assert_eq!(refusal("src"), (None, DIRECTORY.to_owned()));
     assert_eq!(refusal("."), (None, DIRECTORY.to_owned()));
-    assert_eq!(refusal("src/link.rs"), (None, NOT_REGULAR.to_owned()));
     assert_eq!(
-        refusal("linked/lib.rs"),
-        (
-            None,
-            "A component of the path is not a directory.".to_owned()
-        )
+        refusal("linked"),
+        (None, DIRECTORY.to_owned()),
+        "a link to a directory"
+    );
+    assert_eq!(refusal("src/pipe"), (None, NOT_REGULAR.to_owned()));
+    assert_eq!(
+        refusal("src/leaving.rs"),
+        (None, super::super::resolve::LEAVES.to_owned())
     );
     assert_eq!(
         refusal("../outside.rs"),
@@ -381,10 +392,67 @@ fn targets_that_are_not_regular_files_are_refused() {
         )
     );
     assert_eq!(
-        spelled(&prepare(&reads, &write("src/link.rs", "y"))),
-        [("src/link.rs".to_owned(), SpellingRole::Replaced)],
+        spelled(&prepare(&reads, &write("src/leaving.rs", "y"))),
+        [("src/leaving.rs".to_owned(), SpellingRole::Replaced)],
         "a refusal is published only after its spelling passes the live check"
     );
+}
+
+#[test]
+fn edits_through_links_are_prepared_for_their_target() {
+    let Some((scratch, reads)) = repository(&[("src/lib.rs", b"one\n")]) else {
+        return;
+    };
+    let work = scratch.join("work");
+    symlink("src/lib.rs", work.join("cfg")).unwrap();
+    symlink("made/file.txt", work.join("dangling")).unwrap();
+    read(&reads, "cfg");
+    let prepared = prepare(&reads, &edit("cfg", "one", "two"));
+    assert_eq!(
+        spelled(&prepared),
+        [
+            ("src/lib.rs".to_owned(), SpellingRole::Replaced),
+            ("cfg".to_owned(), SpellingRole::Replaced),
+        ]
+    );
+    let change = prepared.result.unwrap().change;
+    assert_eq!(change.path(), "src/lib.rs");
+    assert_eq!(
+        change.display,
+        "edit cfg\nResolved src/lib.rs through a link.\n@@ -1 +1 @@\n-one\n+two\n"
+    );
+    let creation = ready(&reads, &write("dangling", "x"));
+    assert_eq!(
+        creation.change.target,
+        Target::Created("made/file.txt".to_owned())
+    );
+    assert!(matches!(creation.found, Found::Absent { missing: 0, .. }));
+    assert!(fs::symlink_metadata(work.join("cfg")).unwrap().is_symlink());
+}
+
+#[test]
+fn every_spelling_of_a_linked_target_is_restricted() {
+    let Some((scratch, reads)) = repository(&[("vendor/lib.rs", b"x"), ("public/item", b"x")])
+    else {
+        return;
+    };
+    let work = scratch.join("work");
+    symlink("vendor/lib.rs", work.join("v")).unwrap();
+    symlink("guarded", work.join("a")).unwrap();
+    symlink("public", work.join("guarded")).unwrap();
+    let mut restricted = policy();
+    restricted.protected_paths = vec!["vendor".to_owned(), "guarded".to_owned()];
+    assert_eq!(
+        denial(&reads, &write("v", "y"), restricted.clone()),
+        Some(PolicyDenial::ProtectedPath),
+        "the target's spelling"
+    );
+    assert_eq!(
+        denial(&reads, &write("a/item", "y"), restricted),
+        Some(PolicyDenial::ProtectedPath),
+        "a spelling met on the way"
+    );
+    read(&reads, "v");
 }
 
 #[test]
@@ -410,3 +478,21 @@ fn a_cancelled_preparation_stops() {
 }
 
 mod observed;
+
+#[test]
+fn a_retargeted_link_needs_a_read_of_its_new_target() {
+    let Some((scratch, reads)) = repository(&[("first.rs", b"one\n"), ("second.rs", b"one\n")])
+    else {
+        return;
+    };
+    let link = scratch.join("work/current.rs");
+    symlink("first.rs", &link).unwrap();
+    read(&reads, "current.rs");
+    fs::remove_file(&link).unwrap();
+    symlink("second.rs", &link).unwrap();
+    assert_eq!(
+        failure(&reads, &edit("current.rs", "one", "two")),
+        (Some(EditClass::Stale), not_read_message("current.rs")),
+        "an observation of the old target never authorizes the new one"
+    );
+}

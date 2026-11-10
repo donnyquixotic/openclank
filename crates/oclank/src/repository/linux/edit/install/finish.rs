@@ -93,16 +93,20 @@ impl PreparedEdit {
             .map_err(|_| self.installed_but("this session's read state is unavailable", created))?
             .record(
                 self.stored().to_owned(),
+                None,
                 Observation::new(installed, self.change.after.hash.clone()),
             );
-        let result = with_note(&self.result(), created);
-        if filled.given != Given::Copied {
-            return Ok(result);
+        let mut result = with_note(&self.result(), created);
+        if filled.given == Given::Copied {
+            result = format!(
+                "{result} {} belonged to another user, or its group or access list could not be kept; the edited file belongs to you with its permission bits copied.",
+                self.requested
+            );
         }
-        Ok(format!(
-            "{result} {} belonged to another user, or its group or access list could not be kept; the edited file belongs to you with its permission bits copied.",
-            self.requested
-        ))
+        Ok(match &self.note {
+            Some(note) => format!("{result} {note}"),
+            None => result,
+        })
     }
 
     /// Step S7: the parent's chain, the engine's object at the final name

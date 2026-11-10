@@ -16,6 +16,7 @@ use oclank_core::tools::{
     describe, not_read, too_large_to_edit,
 };
 
+use super::resolve::Resolution;
 use super::{
     RepositoryReads, content_failure, context_failure, is_not_found_context, selection_failure,
 };
@@ -33,9 +34,9 @@ use crate::filesystem::identity::regular_file::RegularFileError;
 /// What the model is told of a change whose target is a directory.
 const DIRECTORY: &str = "The path is a directory.";
 
-/// What the model is told of a change whose target is a link, a device or
+/// What the model is told of a change whose target is a device, a FIFO or
 /// another entry that is not a regular file.
-const NOT_REGULAR: &str = "The path is not a regular file; links are not followed.";
+const NOT_REGULAR: &str = "The path is not a regular file.";
 
 /// What preparing a call found, with every spelling it classified.
 pub(super) struct Prepared {
@@ -85,6 +86,8 @@ pub(super) struct PreparedEdit {
     after: Vec<u8>,
     /// Lines the change removes and adds, as its diff counts them.
     lines: (usize, usize),
+    /// The line naming the resolved path, when a link was followed.
+    note: Option<String>,
     change: Change,
 }
 
@@ -146,6 +149,8 @@ impl RepositoryReads {
             restrictions,
             stop,
             spellings: Vec::new(),
+            links: Vec::new(),
+            note: None,
         };
         let result = request.prepare();
         Prepared {
@@ -162,22 +167,42 @@ struct Request<'a> {
     restrictions: &'a FileRestrictions,
     stop: &'a Stop,
     spellings: Vec<Spelling>,
+    /// The target's other spellings, through the links it was resolved by.
+    links: Vec<Vec<String>>,
+    /// The line naming the resolved path, when a link was followed.
+    note: Option<String>,
 }
 
 impl Request<'_> {
     fn prepare(&mut self) -> Result<PreparedEdit, Refusal> {
-        let names: Vec<String> = self
-            .reads
-            .names(self.call.path())?
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        let result = self.select(&names);
+        let requested = self.reads.names(self.call.path())?;
+        let walked = self.reads.walked(self.call.path())?;
+        let resolution = self.reads.resolve(&walked, self.stop);
+        let names = match &resolution {
+            Ok(Resolution::Resolved(resolved)) => {
+                self.links = resolved
+                    .spellings
+                    .iter()
+                    .filter(|spelling| **spelling != resolved.expanded)
+                    .cloned()
+                    .collect();
+                self.note = resolved.note();
+                resolved.expanded.clone()
+            }
+            Ok(Resolution::Excluded) | Err(_) => {
+                requested.iter().map(|name| (*name).to_owned()).collect()
+            }
+        };
+        let result = match resolution {
+            Ok(Resolution::Resolved(_)) => self.select(&names),
+            Ok(Resolution::Excluded) => Err(Refusal::Denied(PolicyDenial::SecretExclusion)),
+            Err(failure) => Err(failure.into()),
+        };
         // A refusal found before the target's kind was known is published
         // only once the requested spelling passes the live check, which
         // treats it as replaced, the stricter role.
         if result.is_err() && self.spellings.is_empty() && !names.is_empty() {
-            self.classify(&names, SpellingRole::Replaced)?;
+            self.classify_target(&names, SpellingRole::Replaced)?;
         }
         result
     }
@@ -227,7 +252,7 @@ impl Request<'_> {
         names: &[String],
         selected: &SelectedRegular<'_, '_>,
     ) -> Result<PreparedEdit, Refusal> {
-        self.classify(names, SpellingRole::Replaced)?;
+        self.classify_target(names, SpellingRole::Replaced)?;
         let (deadline, cancel) = (self.stop.deadline(), self.stop.cancel());
         let path = self.call.path();
         let stored = names.join("/");
@@ -287,9 +312,10 @@ impl Request<'_> {
         missing: usize,
         parent: &ContextDirectory<'_>,
     ) -> Result<PreparedEdit, Refusal> {
-        for end in missing + 1..=names.len() {
+        for end in missing + 1..names.len() {
             self.classify(&names[..end], SpellingRole::Created)?;
         }
+        self.classify_target(names, SpellingRole::Created)?;
         let absent: Vec<&OsStr> = names[missing..].iter().map(OsStr::new).collect();
         match parent.select_missing(&absent, self.stop.deadline(), self.stop.cancel()) {
             Ok(Some(_)) => {}
@@ -341,10 +367,22 @@ impl Request<'_> {
                     hash: ContentHash::of(&after),
                     mode,
                 },
-                display: described.display,
+                display: with_resolution(described.display, self.note.as_deref()),
             },
+            note: self.note.clone(),
             after,
         })
+    }
+
+    /// Records the target's spelling `names`, and each spelling of it
+    /// through a link, with `role`, and denies them when one reaches a
+    /// restriction.
+    fn classify_target(&mut self, names: &[String], role: SpellingRole) -> Result<(), Refusal> {
+        self.classify(names, role)?;
+        for link in std::mem::take(&mut self.links) {
+            self.classify(&link, role)?;
+        }
+        Ok(())
     }
 
     /// Records the spelling of `names` with `role`, and denies it when it
@@ -384,6 +422,17 @@ const fn is_change(error: &ContentError) -> bool {
 
 fn is_not_directory(error: &ContextError) -> bool {
     matches!(error, ContextError::Identity(IdentityError::Io(io)) if io.kind() == io::ErrorKind::NotADirectory)
+}
+
+/// `display` with `note`, when there is one, after its header line.
+fn with_resolution(display: String, note: Option<&str>) -> String {
+    let Some(note) = note else {
+        return display;
+    };
+    match display.split_once('\n') {
+        Some((header, rest)) => format!("{header}\n{note}\n{rest}"),
+        None => format!("{display}\n{note}\n"),
+    }
 }
 
 fn missing_failure(error: MissingError) -> Refusal {

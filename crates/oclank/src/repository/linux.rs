@@ -13,8 +13,7 @@ use std::time::{Duration, Instant};
 
 use oclank_core::permissions::SecretExclusions;
 use oclank_core::tools::{
-    GrepArgs, ListArgs, MAX_EDIT_BYTES, Prepared, PreparedRead, ReadArgs, ReadBackend, ReadCall,
-    ReadFailure, ReadTool, Stop,
+    MAX_EDIT_BYTES, Prepared, ReadArgs, ReadBackend, ReadCall, ReadFailure, ReadTool, Stop,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -34,6 +33,8 @@ use failures::{
 };
 use guidance::TurnGuidance;
 use observations::{Observation, Observations};
+use prepared::{PreparedFileRead, PreparedGrep, PreparedList, Refused};
+use resolve::{Aliases, Resolved};
 
 /// The largest file a read acquires; a larger one is refused whole, never
 /// read as a prefix.
@@ -173,7 +174,7 @@ impl ReadBackend for RepositoryReads {
             .context
             .directory(stop.deadline(), stop.cancel())
             .map_err(context_failure)?;
-        let observed = self.observe_guidance(&root, &[], stop)?;
+        let observed = self.observe_guidance(&root, &[], &Aliases::default(), stop)?;
         let mut turn = self.turn()?;
         turn.reset();
         turn.supply(vec![(String::new(), observed)])
@@ -181,10 +182,17 @@ impl ReadBackend for RepositoryReads {
 
     fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
         match call {
-            ReadCall::Read(args) => match self
-                .forget(args.path())
-                .and_then(|_| self.locate(args.path(), stop, |_, _| Ok(()), |_| Ok(())))
-            {
+            ReadCall::Read(args) => match self.forget(args.path()).and_then(|_| {
+                self.locate(
+                    args.path(),
+                    stop,
+                    |_, _, _| Ok(()),
+                    |_, resolved| {
+                        self.observations()?.retire(&resolved.stored());
+                        Ok(())
+                    },
+                )
+            }) {
                 Ok(Located::Excluded) => Prepared::Excluded,
                 Ok(Located::Missing | Located::Found(())) => {
                     Prepared::Ready(Box::new(PreparedFileRead {
@@ -224,29 +232,33 @@ pub(super) enum Located<T> {
 }
 
 impl RepositoryReads {
-    /// Selects `requested` without following links, showing `visit` each
-    /// directory on the way with its path from the root, and applies
-    /// `found` to the selected regular file.
+    /// Resolves `requested` through its links and selects it without
+    /// following any, showing `visit` each directory on the way with its
+    /// path from the root, and applies `found` to the selected regular file
+    /// and the resolution.
     fn locate<T>(
         &self,
         requested: &str,
         stop: &Stop,
-        visit: impl FnMut(&ContextDirectory<'_>, &[&str]) -> Result<(), ReadFailure>,
-        found: impl FnOnce(&SelectedRegular<'_, '_>) -> Result<T, ReadFailure>,
+        mut visit: impl FnMut(&ContextDirectory<'_>, &[&str], &Aliases) -> Result<(), ReadFailure>,
+        found: impl FnOnce(&SelectedRegular<'_, '_>, &Resolved) -> Result<T, ReadFailure>,
     ) -> Result<Located<T>, ReadFailure> {
-        let names = self.names(requested)?;
-        if self.excluded(&names) {
+        let Some(resolved) = self.resolved(requested, stop)? else {
             return Ok(Located::Excluded);
-        }
+        };
+        let names = resolved.names();
         let Some((file, parents)) = names.split_last() else {
             return Err(ReadFailure::Failed(
                 "The path is the repository root, a directory; read a file in it.".to_owned(),
             ));
         };
+        let aliases = resolved.aliases();
+        let visit =
+            |directory: &ContextDirectory<'_>, scope: &[&str]| visit(directory, scope, &aliases);
         self.descend(parents, &[file], stop, visit, |directory| {
             match directory.select_regular(OsStr::new(file), stop.deadline(), stop.cancel()) {
                 Ok(None) => Ok(Located::Excluded),
-                Ok(Some(selected)) => found(&selected).map(Located::Found),
+                Ok(Some(selected)) => found(&selected, &resolved).map(Located::Found),
                 Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                     missing(directory, &[file], stop)
                 }
@@ -270,10 +282,12 @@ impl RepositoryReads {
 
     /// Whether a configured exclusion covers the file `name` in the
     /// directory at `scope` from the root.
-    fn excludes_file(&self, scope: &[&str], name: &str) -> bool {
+    fn excludes_file(&self, scope: &[&str], aliases: &Aliases, name: &str) -> bool {
         let mut path = scope.to_vec();
         path.push(name);
         self.excluded(&path)
+            || self.excluded_beneath(aliases, &path)
+            || self.excluded_along(aliases, name)
     }
 
     /// The guidance source of `directory`, at `scope` from the root; one a
@@ -282,12 +296,73 @@ impl RepositoryReads {
         &self,
         directory: &ContextDirectory<'_>,
         scope: &[&str],
+        aliases: &Aliases,
         stop: &Stop,
     ) -> Result<guidance::Observed, ReadFailure> {
-        if self.excludes_file(scope, guidance::FILE) {
+        if self.excludes_file(scope, aliases, guidance::FILE) {
             return Ok(guidance::Observed::Omitted);
         }
-        guidance::observe(directory, &self.reach.kernel, stop)
+        let name = OsStr::new(guidance::FILE);
+        match directory.link_text(name, stop.deadline(), stop.cancel()) {
+            Ok(None) => guidance::observe(directory, &self.reach.kernel, stop),
+            Ok(Some(_)) => self.linked_guidance(scope, stop),
+            Err(error) => Err(resolve::link_failure(error)),
+        }
+    }
+
+    /// The guidance source a link named `AGENTS.md` in the directory at
+    /// `scope` resolves to, which keeps that directory's scope; a target
+    /// that is excluded or leaves the worktree is omitted.
+    fn linked_guidance(
+        &self,
+        scope: &[&str],
+        stop: &Stop,
+    ) -> Result<guidance::Observed, ReadFailure> {
+        let mut path = scope.to_vec();
+        path.push(guidance::FILE);
+        let resolved = match self.resolved_names(&path, stop) {
+            Ok(Some(resolved)) => resolved,
+            // A target that is excluded or leaves the worktree is omitted,
+            // as an excluded source is; any other failure is the read's.
+            Ok(None) => return Ok(guidance::Observed::Omitted),
+            Err(ReadFailure::Failed(why)) if why == resolve::LEAVES || why == resolve::TOO_MANY => {
+                return Ok(guidance::Observed::Omitted);
+            }
+            Err(failure) => return Err(failure),
+        };
+        let names = resolved.names();
+        let Some((last, parents)) = names.split_last() else {
+            return Err(ReadFailure::Failed(format!(
+                "Repository guidance {} cannot be read: it is not a regular file.",
+                guidance::FILE
+            )));
+        };
+        let located = self.descend(
+            parents,
+            &[last],
+            stop,
+            |_, _| Ok(()),
+            |parent| match parent.select_regular(OsStr::new(last), stop.deadline(), stop.cancel()) {
+                Ok(None) => Ok(Located::Excluded),
+                Ok(Some(selected)) => {
+                    guidance::content(&selected, &self.reach.kernel, stop).map(Located::Found)
+                }
+                Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                    Ok(Located::Missing)
+                }
+                Err(error) => Err(guidance::unselectable(error)),
+            },
+        )?;
+        Ok(match located {
+            Located::Found(observed) => observed,
+            Located::Missing => {
+                return Err(ReadFailure::Failed(format!(
+                    "Repository guidance {} cannot be read: its link's target does not exist.",
+                    guidance::FILE
+                )));
+            }
+            Located::Excluded => guidance::Observed::Omitted,
+        })
     }
 
     /// Selects the directories `names` from the root without following
@@ -327,14 +402,16 @@ impl RepositoryReads {
     }
 
     fn read(&self, args: &ReadArgs, stop: &Stop) -> Result<String, ReadFailure> {
-        let stored = self.forget(args.path())?;
+        let lexical = self.forget(args.path())?;
         let mut observed = Vec::new();
-        let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
-            let source = self.observe_guidance(directory, scope, stop)?;
+        let visit = |directory: &ContextDirectory<'_>, scope: &[&str], aliases: &Aliases| {
+            let source = self.observe_guidance(directory, scope, aliases, stop)?;
             observed.push((scope.join("/"), source));
             Ok(())
         };
-        let located = self.locate(args.path(), stop, visit, |selected| {
+        let located = self.locate(args.path(), stop, visit, |selected, resolved| {
+            let stored = resolved.stored();
+            self.observations()?.retire(&stored);
             let content = selected
                 .acquire_complete(
                     &self.reach.kernel,
@@ -346,16 +423,19 @@ impl RepositoryReads {
             stop.check()?;
             let shown = text::render(content.bytes(), args.offset(), args.limit())
                 .map_err(|error| ReadFailure::Failed(error.to_string()))?;
-            Ok((
-                shown,
-                Observation::new(selected.retain()?, content.hash().clone()),
-            ))
+            let shown = match resolved.note() {
+                Some(note) => format!("{note}\n{shown}"),
+                None => shown,
+            };
+            let observation = Observation::new(selected.retain()?, content.hash().clone());
+            let alias = resolved.followed.then(|| lexical.clone());
+            Ok((shown, stored, alias, observation))
         })?;
         match located {
-            Located::Found((shown, observation)) => {
+            Located::Found((shown, stored, alias, observation)) => {
                 // Guidance is supplied only with the file it precedes.
                 let shown = self.turn()?.supply(observed)? + &shown;
-                self.observations()?.record(stored, observation);
+                self.observations()?.record(stored, alias, observation);
                 Ok(shown)
             }
             Located::Missing => Ok(format!("The file {} does not exist.", args.path())),
@@ -369,13 +449,15 @@ impl RepositoryReads {
         })
     }
 
-    /// Retires the observation of `requested` as a read of it starts, so an
-    /// attempt that fails, in preparation or when it runs, leaves no earlier
-    /// observation usable, and returns its stored spelling.
+    /// Retires the observation of `requested`, as written, as a read of it
+    /// starts, so an attempt that fails, in preparation or when it runs,
+    /// leaves no earlier observation usable, and returns that spelling; a
+    /// resolved read also retires the file it resolves to, and an
+    /// observation made through a link is retired by its spelling too.
     fn forget(&self, requested: &str) -> Result<String, ReadFailure> {
-        let stored = self.names(requested)?.join("/");
-        self.observations()?.retire(&stored);
-        Ok(stored)
+        let lexical = self.names(requested)?.join("/");
+        self.observations()?.retire(&lexical);
+        Ok(lexical)
     }
 
     fn observations(&self) -> Result<MutexGuard<'_, Observations>, ReadFailure> {
@@ -403,48 +485,6 @@ pub(super) fn missing<T>(
     }
 }
 
-struct PreparedGrep {
-    reads: RepositoryReads,
-    args: GrepArgs,
-}
-
-impl PreparedRead for PreparedGrep {
-    fn run(self: Box<Self>, stop: &Stop) -> Result<String, ReadFailure> {
-        self.reads.grep(&self.args, stop)
-    }
-}
-
-struct PreparedList {
-    reads: RepositoryReads,
-    args: ListArgs,
-}
-
-impl PreparedRead for PreparedList {
-    fn run(self: Box<Self>, stop: &Stop) -> Result<String, ReadFailure> {
-        self.reads.list(&self.args, stop)
-    }
-}
-
-struct PreparedFileRead {
-    reads: RepositoryReads,
-    args: ReadArgs,
-}
-
-impl PreparedRead for PreparedFileRead {
-    fn run(self: Box<Self>, stop: &Stop) -> Result<String, ReadFailure> {
-        self.reads.read(&self.args, stop)
-    }
-}
-
-/// A call that failed before its decision, which reports that failure.
-struct Refused(ReadFailure);
-
-impl PreparedRead for Refused {
-    fn run(self: Box<Self>, _: &Stop) -> Result<String, ReadFailure> {
-        Err(self.0)
-    }
-}
-
 fn outside(error: OutsideWorktree) -> ReadFailure {
     ReadFailure::Failed(error.to_string())
 }
@@ -462,5 +502,7 @@ mod grep;
 mod guidance;
 mod list;
 mod observations;
+mod prepared;
+mod resolve;
 #[cfg(test)]
 mod tests;

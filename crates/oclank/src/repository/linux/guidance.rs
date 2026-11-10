@@ -13,8 +13,8 @@ use oclank_core::tools::{ReadFailure, Stop};
 
 use super::{content_failure, selection_failure};
 use crate::filesystem::identity::context::descendants::ContextDirectory;
-use crate::filesystem::identity::context::descendants::regular::SelectionError;
 use crate::filesystem::identity::context::descendants::regular::content::ContentError;
+use crate::filesystem::identity::context::descendants::regular::{SelectedRegular, SelectionError};
 use crate::filesystem::identity::procfs::Procfs;
 
 /// The name of a directory's guidance source.
@@ -145,7 +145,6 @@ pub(super) fn observe(
     kernel: &Procfs,
     stop: &Stop,
 ) -> Result<Observed, ReadFailure> {
-    let unreadable = |why: &str| ReadFailure::Failed(format!("Repository guidance {FILE} {why}."));
     let selected = match directory.select_regular(OsStr::new(FILE), stop.deadline(), stop.cancel())
     {
         Ok(None) => return Ok(Observed::Omitted),
@@ -153,13 +152,28 @@ pub(super) fn observe(
         Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(Observed::Absent);
         }
-        Err(error) => {
-            return Err(match selection_failure(error) {
-                ReadFailure::Failed(why) => unreadable(&format!("cannot be read: {why}")),
-                other => other,
-            });
-        }
+        Err(error) => return Err(unselectable(error)),
     };
+    content(&selected, kernel, stop)
+}
+
+/// Why a guidance source that exists cannot be selected.
+pub(super) fn unselectable(error: SelectionError) -> ReadFailure {
+    match selection_failure(error) {
+        ReadFailure::Failed(why) => {
+            ReadFailure::Failed(format!("Repository guidance {FILE} cannot be read: {why}."))
+        }
+        other => other,
+    }
+}
+
+/// The text of the selected guidance source `selected`, read whole.
+pub(super) fn content(
+    selected: &SelectedRegular<'_, '_>,
+    kernel: &Procfs,
+    stop: &Stop,
+) -> Result<Observed, ReadFailure> {
+    let unreadable = |why: &str| ReadFailure::Failed(format!("Repository guidance {FILE} {why}."));
     let content = selected
         .acquire_complete(kernel, MAX_FILE_BYTES, stop.deadline(), stop.cancel())
         .map_err(|error| match error {

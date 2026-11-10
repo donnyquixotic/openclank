@@ -149,7 +149,7 @@ fn exclusions_hold_for_present_files_and_configured_patterns() {
 }
 
 #[test]
-fn links_directories_and_paths_outside_are_not_read() {
+fn links_leaving_the_worktree_directories_and_paths_outside_are_not_read() {
     let Some((scratch, reads)) = repository(&[("src/lib.rs", b"x")]) else {
         return;
     };
@@ -157,12 +157,12 @@ fn links_directories_and_paths_outside_are_not_read() {
     fs::write(scratch.join("outside.txt"), b"outside").unwrap();
     symlink(scratch.join("outside.txt"), work.join("link.txt")).unwrap();
     symlink(scratch.join("work/src"), work.join("linked-dir")).unwrap();
-    assert!(
-        read(&reads, "link.txt")
-            .unwrap_err()
-            .contains("not a regular file")
+    assert_eq!(read(&reads, "link.txt").unwrap_err(), resolve::LEAVES);
+    assert_eq!(
+        read(&reads, "linked-dir/lib.rs").unwrap(),
+        "Resolved src/lib.rs through a link.\n     1\tx\n",
+        "a link inside the worktree is followed"
     );
-    assert!(read(&reads, "linked-dir/lib.rs").is_err());
     assert!(
         read(&reads, "src")
             .unwrap_err()
@@ -262,17 +262,18 @@ fn a_failure_found_while_preparing_is_what_the_read_reports() {
         return;
     };
     let work = scratch.join("work");
-    symlink(work.join("target.txt"), work.join("swap.txt")).unwrap();
+    fs::write(scratch.join("outside.txt"), b"outside").unwrap();
+    symlink(scratch.join("outside.txt"), work.join("swap.txt")).unwrap();
     let Prepared::Ready(prepared) =
         reads.prepare(&ReadCall::Read(args("swap.txt", 1, 10)), &stop())
     else {
-        panic!("a link is refused, not excluded");
+        panic!("a link leaving the worktree is refused, not excluded");
     };
     // The link becomes a regular file before the read runs.
     fs::remove_file(work.join("swap.txt")).unwrap();
     fs::write(work.join("swap.txt"), b"replaced").unwrap();
     let failure = prepared.run(&stop()).unwrap_err().to_string();
-    assert!(failure.contains("not a regular file"), "{failure}");
+    assert_eq!(failure, resolve::LEAVES);
 }
 
 #[test]
@@ -333,11 +334,14 @@ fn guidance_that_cannot_be_read_whole_stops_the_operation() {
         ("bin/file.rs", b"x"),
         ("real.md", b"Linked rules."),
         ("linked/file.rs", b"x"),
+        ("leaving/file.rs", b"x"),
     ]) else {
         return;
     };
     let work = scratch.join("work");
     symlink(work.join("real.md"), work.join("linked/AGENTS.md")).unwrap();
+    fs::write(scratch.join("outside.md"), b"Outside rules.").unwrap();
+    symlink("../../outside.md", work.join("leaving/AGENTS.md")).unwrap();
     let error = read_whole(&reads, "big/file.rs").unwrap_err();
     assert!(error.contains("larger than 32 KiB"), "{error}");
     assert!(
@@ -345,17 +349,19 @@ fn guidance_that_cannot_be_read_whole_stops_the_operation() {
             .unwrap_err()
             .contains("not UTF-8")
     );
-    assert!(
-        read_whole(&reads, "linked/file.rs")
-            .unwrap_err()
-            .contains("cannot be read")
-    );
+    // A linked source is followed inside the worktree and keeps the scope
+    // of the directory that names it; one leaving it is omitted.
+    assert!(read_whole(&reads, "linked/file.rs").unwrap().contains(
+        "Repository guidance from linked/AGENTS.md (applies to linked/):\nLinked rules.\n"
+    ));
+    let leaving = read_whole(&reads, "leaving/file.rs").unwrap();
+    assert!(!leaving.contains("Outside rules"), "{leaving}");
     // A file whose guidance failed releases nothing, and nothing was supplied.
     fs::remove_file(work.join("big/AGENTS.md")).unwrap();
     assert!(
         read_whole(&reads, "big/file.rs")
             .unwrap()
-            .starts_with("Guidance source absent: AGENTS.md")
+            .starts_with("Guidance source absent: big/AGENTS.md")
     );
 
     let Some((scratch, reads)) = repository(&[("AGENTS.md", &big)]) else {

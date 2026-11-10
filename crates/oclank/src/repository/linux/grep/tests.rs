@@ -41,7 +41,7 @@ fn a_search_matches_lines_under_the_listing_rules() {
     symlink(work.join("src/lib.rs"), work.join("linked.rs")).unwrap();
     assert_eq!(
         grep(&reads, &serde_json::json!({"pattern": "alpha"})).unwrap(),
-        "src/deep/mod.rs:1: // alpha again\nsrc/lib.rs:1: fn alpha() {}\n[1 files skipped as too large or not text; 1 excluded entries not searched.]\n"
+        "src/deep/mod.rs:1: // alpha again\nsrc/lib.rs:1: fn alpha() {}\n[1 files skipped as too large or not text; 1 excluded entries not searched; 1 links not followed.]\n"
     );
     assert_eq!(
         grep(
@@ -61,7 +61,7 @@ fn a_search_matches_lines_under_the_listing_rules() {
     );
     assert_eq!(
         grep(&reads, &serde_json::json!({"pattern": "zeta"})).unwrap(),
-        "No matches.\n[1 files skipped as too large or not text; 1 excluded entries not searched.]\n"
+        "No matches.\n[1 files skipped as too large or not text; 1 excluded entries not searched; 1 links not followed.]\n"
     );
     assert!(
         grep(&reads, &serde_json::json!({"pattern": "("}))
@@ -164,12 +164,12 @@ fn a_failure_found_while_preparing_a_search_is_what_it_reports() {
         return;
     };
     let work = scratch.join("work");
-    symlink(work.join("real"), work.join("swap")).unwrap();
+    symlink("../../outside", work.join("swap")).unwrap();
     let call = ReadCall::Grep(grep_args(
         &serde_json::json!({"pattern": "alpha", "path": "swap/a.txt"}),
     ));
     let Prepared::Ready(prepared) = reads.prepare(&call, &stop()) else {
-        panic!("a link is refused, not excluded");
+        panic!("a link leaving the worktree is refused, not excluded");
     };
     // What preparation found stands even though the path now resolves.
     fs::remove_file(work.join("swap")).unwrap();

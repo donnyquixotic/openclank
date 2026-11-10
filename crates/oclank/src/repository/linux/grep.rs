@@ -13,6 +13,7 @@ use regex::{Regex, RegexBuilder};
 
 use super::guidance::Observed;
 use super::list::Entry;
+use super::resolve::Aliases;
 use super::{
     EXCLUDED, Located, RepositoryReads, content_failure, context_failure, is_not_found_context,
     missing, selection_failure,
@@ -50,7 +51,7 @@ const MAX_PATTERN_BYTES: usize = 1024 * 1024;
 const LINES_PER_CHECK: u64 = 4096;
 
 /// What a search's final path component names.
-enum Target<'parent, 'root> {
+pub(super) enum Target<'parent, 'root> {
     Directory(ContextDirectory<'root>),
     File(SelectedRegular<'parent, 'root>),
 }
@@ -72,6 +73,7 @@ struct Unsearched {
     unsupported: usize,
     changed: usize,
     excluded: usize,
+    links: usize,
     /// Set when a directory had more than [`MAX_ENTRIES`] entries.
     cut: bool,
 }
@@ -87,6 +89,8 @@ struct Search<'a> {
     /// Set once a bound stopped the search.
     bounded: bool,
     unsearched: Unsearched,
+    /// The other spellings of the directory the search starts at.
+    aliases: Aliases,
 }
 
 impl RepositoryReads {
@@ -97,10 +101,10 @@ impl RepositoryReads {
         requested: &str,
         stop: &Stop,
     ) -> Result<bool, ReadFailure> {
-        let names = self.names(requested)?;
-        if self.excluded(&names) {
+        let Some(resolved) = self.resolved(requested, stop)? else {
             return Ok(true);
-        }
+        };
+        let names = resolved.names();
         let located = match names.split_last() {
             None => self.descend(&[], &[], stop, |_, _| Ok(()), |_| Ok(Located::Found(())))?,
             Some((last, parents)) => self.descend(
@@ -126,10 +130,11 @@ impl RepositoryReads {
             .size_limit(MAX_PATTERN_BYTES)
             .build()
             .map_err(|error| ReadFailure::Failed(format!("The pattern is not valid: {error}")))?;
-        let names = self.names(args.path())?;
-        if self.excluded(&names) {
+        let Some(resolved) = self.resolved(args.path(), stop)? else {
             return Err(ReadFailure::Failed(EXCLUDED.to_owned()));
-        }
+        };
+        let names = resolved.names();
+        let aliases = resolved.aliases();
         let mut search = Search {
             reads: self,
             pattern,
@@ -139,11 +144,19 @@ impl RepositoryReads {
             files: 0,
             bounded: false,
             unsearched: Unsearched::default(),
+            aliases,
         };
         let observed = RefCell::new(Vec::new());
         let rules = RefCell::new(Vec::new());
+        let scope_aliases = resolved.aliases();
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
-            search_scope(self, directory, scope, &observed, &rules, stop)
+            search_scope(
+                self,
+                (directory, scope, &scope_aliases),
+                &observed,
+                &rules,
+                stop,
+            )
         };
         let (parents, last) = match names.split_last() {
             Some((last, parents)) => (parents, Some(*last)),
@@ -172,7 +185,7 @@ impl RepositoryReads {
 
 /// Selects `last` beneath `parent` without following links: a directory,
 /// or else a regular file.
-fn select_target<'parent, 'root>(
+pub(super) fn select_target<'parent, 'root>(
     parent: &'parent ContextDirectory<'root>,
     last: &str,
     stop: &Stop,
@@ -225,17 +238,16 @@ fn skip_for(error: &SelectionError) -> Option<Skip> {
 /// Adds `directory`'s guidance and ignore rules, at `scope` from the root.
 fn search_scope(
     reads: &RepositoryReads,
-    directory: &ContextDirectory<'_>,
-    scope: &[&str],
+    (directory, scope, aliases): (&ContextDirectory<'_>, &[&str], &Aliases),
     observed: &RefCell<Vec<(String, Observed)>>,
     rules: &RefCell<Vec<Gitignore>>,
     stop: &Stop,
 ) -> Result<(), ReadFailure> {
-    let source = reads.observe_guidance(directory, scope, stop)?;
+    let source = reads.observe_guidance(directory, scope, aliases, stop)?;
     observed.borrow_mut().push((scope.join("/"), source));
     rules
         .borrow_mut()
-        .push(reads.ignore_rules(directory, scope, stop)?);
+        .push(reads.ignore_rules(directory, scope, aliases, stop)?);
     Ok(())
 }
 
@@ -252,7 +264,13 @@ impl Search<'_> {
     ) -> Result<Located<()>, ReadFailure> {
         match select_target(parent, last, self.stop)? {
             Located::Found(Target::Directory(directory)) => {
-                search_scope(self.reads, &directory, names, observed, rules, self.stop)?;
+                search_scope(
+                    self.reads,
+                    (&directory, names, &self.aliases),
+                    observed,
+                    rules,
+                    self.stop,
+                )?;
                 let mut path: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
                 self.directory(&directory, &mut path, &mut rules.borrow_mut())?;
             }
@@ -288,10 +306,15 @@ impl Search<'_> {
             }
             self.stop.check()?;
             let names: Vec<&str> = path.iter().map(String::as_str).collect();
-            match self
-                .reads
-                .classify(directory, &names, &name, kind, rules, self.stop)?
-            {
+            match self.reads.classify(
+                directory,
+                &names,
+                &self.aliases,
+                &name,
+                kind,
+                rules,
+                self.stop,
+            )? {
                 Entry::Kept {
                     name,
                     is_dir: false,
@@ -300,6 +323,7 @@ impl Search<'_> {
                     self.kept_directory(directory, path, rules, name)?;
                 }
                 Entry::Excluded => self.unsearched.excluded += 1,
+                Entry::Link(_) => self.unsearched.links += 1,
                 Entry::Ignored | Entry::Other => {}
             }
         }
@@ -346,7 +370,10 @@ impl Search<'_> {
             Ok(DirectoryContext::NotExcluded(child)) => {
                 path.push(name);
                 let scope: Vec<&str> = path.iter().map(String::as_str).collect();
-                rules.push(self.reads.ignore_rules(&child, &scope, self.stop)?);
+                rules.push(
+                    self.reads
+                        .ignore_rules(&child, &scope, &self.aliases, self.stop)?,
+                );
                 let searched = self.directory(&child, path, rules);
                 rules.pop();
                 path.pop();
@@ -472,6 +499,7 @@ impl Unsearched {
             ),
             (self.changed, "files skipped that changed during the search"),
             (self.excluded, "excluded entries not searched"),
+            (self.links, "links not followed"),
         ];
         for (count, why) in counted {
             if count > 0 {

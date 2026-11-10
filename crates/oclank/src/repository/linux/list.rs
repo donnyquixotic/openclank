@@ -12,6 +12,7 @@ use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use oclank_core::tools::{ListArgs, ReadFailure, Stop};
 
+use super::resolve::{Aliases, link_failure};
 use super::{
     EXCLUDED, Located, RepositoryReads, content_failure, context_failure, selection_failure,
 };
@@ -36,6 +37,14 @@ const MAX_IGNORE_BYTES: usize = 256 * 1024;
 /// The name of a directory's ignore rules.
 const IGNORE_FILE: &str = ".gitignore";
 
+/// How a link entry is listed.
+enum Linked {
+    Shown(String),
+    Excluded,
+    /// It leaves the worktree, dangles, loops or is refused otherwise.
+    Unresolved,
+}
+
 /// Why entries were left out of a listing.
 #[derive(Default)]
 struct Omitted {
@@ -47,33 +56,34 @@ struct Omitted {
 impl RepositoryReads {
     /// Whether `requested` names an excluded directory, from metadata alone.
     pub(super) fn list_excluded(&self, requested: &str, stop: &Stop) -> Result<bool, ReadFailure> {
-        let names = self.names(requested)?;
-        if self.excluded(&names) {
+        let Some(resolved) = self.resolved(requested, stop)? else {
             return Ok(true);
-        }
+        };
+        let names = resolved.names();
         let located = self.descend(&names, &[], stop, |_, _| Ok(()), |_| Ok(Located::Found(())))?;
         Ok(matches!(located, Located::Excluded))
     }
 
     pub(super) fn list(&self, args: &ListArgs, stop: &Stop) -> Result<String, ReadFailure> {
-        let names = self.names(args.path())?;
-        if self.excluded(&names) {
+        let Some(resolved) = self.resolved(args.path(), stop)? else {
             return Err(ReadFailure::Failed(EXCLUDED.to_owned()));
-        }
+        };
+        let names = resolved.names();
+        let aliases = resolved.aliases();
         let mut observed = Vec::new();
         let rules = RefCell::new(Vec::new());
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
             observed.push((
                 scope.join("/"),
-                self.observe_guidance(directory, scope, stop)?,
+                self.observe_guidance(directory, scope, &aliases, stop)?,
             ));
             rules
                 .borrow_mut()
-                .push(self.ignore_rules(directory, scope, stop)?);
+                .push(self.ignore_rules(directory, scope, &aliases, stop)?);
             Ok(())
         };
         let located = self.descend(&names, &[], stop, visit, |directory| {
-            self.entries(directory, &names, &rules.borrow(), stop)
+            self.entries(directory, &names, &aliases, &rules.borrow(), stop)
                 .map(Located::Found)
         });
         match located? {
@@ -89,6 +99,7 @@ impl RepositoryReads {
         &self,
         directory: &ContextDirectory<'_>,
         names: &[&str],
+        aliases: &Aliases,
         rules: &[Gitignore],
         stop: &Stop,
     ) -> Result<String, ReadFailure> {
@@ -102,10 +113,15 @@ impl RepositoryReads {
         entries.sort_by(|left, right| left.0.as_encoded_bytes().cmp(right.0.as_encoded_bytes()));
         for (name, kind) in entries {
             stop.check()?;
-            match self.classify(directory, names, &name, kind, rules, stop)? {
+            match self.classify(directory, names, aliases, &name, kind, rules, stop)? {
                 Entry::Kept { name, is_dir } => {
                     shown.push(if is_dir { format!("{name}/") } else { name });
                 }
+                Entry::Link(name) => match self.linked(names, &name, stop)? {
+                    Linked::Shown(entry) => shown.push(entry),
+                    Linked::Excluded => omitted.excluded += 1,
+                    Linked::Unresolved => omitted.other += 1,
+                },
                 Entry::Ignored => omitted.ignored += 1,
                 Entry::Excluded => omitted.excluded += 1,
                 Entry::Other => omitted.other += 1,
@@ -114,17 +130,66 @@ impl RepositoryReads {
         Ok(render(&shown, &omitted, read.cut))
     }
 
+    /// How the link `name` in the directory at `names` from the root is
+    /// listed: as `name -> target`, its target resolved from the
+    /// worktree, with `/` for a directory.
+    fn linked(&self, names: &[&str], name: &str, stop: &Stop) -> Result<Linked, ReadFailure> {
+        let mut path = names.to_vec();
+        path.push(name);
+        let Some(resolved) = (match self.resolved_names(&path, stop) {
+            Ok(resolved) => resolved,
+            Err(ReadFailure::Stopped(stopped)) => return Err(stopped.into()),
+            Err(_) => return Ok(Linked::Unresolved),
+        }) else {
+            return Ok(Linked::Excluded);
+        };
+        let expanded = resolved.names();
+        let Some((last, parents)) = expanded.split_last() else {
+            return Ok(Linked::Shown(format!("{name} -> /")));
+        };
+        let found = self.descend(
+            parents,
+            &[last],
+            stop,
+            |_, _| Ok(()),
+            |parent| {
+                super::grep::select_target(parent, last, stop).map(|target| match target {
+                    Located::Found(super::grep::Target::Directory(_)) => Located::Found(true),
+                    Located::Found(super::grep::Target::File(_)) => Located::Found(false),
+                    Located::Missing => Located::Missing,
+                    Located::Excluded => Located::Excluded,
+                })
+            },
+        );
+        Ok(match found {
+            Ok(Located::Found(true)) => Linked::Shown(format!("{name} -> {}/", resolved.stored())),
+            Ok(Located::Found(false)) => Linked::Shown(format!("{name} -> {}", resolved.stored())),
+            Ok(Located::Excluded) => Linked::Excluded,
+            Err(ReadFailure::Stopped(stopped)) => return Err(stopped.into()),
+            Ok(Located::Missing) | Err(_) => Linked::Unresolved,
+        })
+    }
+
     /// The `.gitignore` rules of `directory`, at `scope` from the root; an
     /// absent or excluded file has none, and an excluded one is never read.
     pub(super) fn ignore_rules(
         &self,
         directory: &ContextDirectory<'_>,
         scope: &[&str],
+        aliases: &Aliases,
         stop: &Stop,
     ) -> Result<Gitignore, ReadFailure> {
         let unreadable =
             |why: String| ReadFailure::Failed(format!("The ignore rules {IGNORE_FILE} {why}."));
-        if self.excludes_file(scope, IGNORE_FILE) {
+        if self.excludes_file(scope, aliases, IGNORE_FILE) {
+            return Ok(Gitignore::empty());
+        }
+        // Git does not follow a linked ignore file, so it holds no rules.
+        if directory
+            .link_text(OsStr::new(IGNORE_FILE), stop.deadline(), stop.cancel())
+            .map_err(link_failure)?
+            .is_some()
+        {
             return Ok(Gitignore::empty());
         }
         let selected =
@@ -176,17 +241,25 @@ pub(super) enum Entry {
     },
     Ignored,
     Excluded,
-    /// A link, another kind, or a name that is not UTF-8.
+    /// A symbolic link, which a listing resolves and a search does not
+    /// follow.
+    Link(String),
+    /// Another kind, or a name that is not UTF-8.
     Other,
 }
 
 impl RepositoryReads {
     /// How the entry `name` of `directory`, at `names` from the root, is
     /// treated under `rules` from the root down to it.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "an entry is classified by where it is, under which rules, as which spellings"
+    )]
     pub(super) fn classify(
         &self,
         directory: &ContextDirectory<'_>,
         names: &[&str],
+        aliases: &Aliases,
         name: &OsStr,
         kind: EntryKind,
         rules: &[Gitignore],
@@ -202,8 +275,12 @@ impl RepositoryReads {
         if text == ".git" || ignored(rules, &self.worktree, &path, is_dir) {
             return Ok(Entry::Ignored);
         }
+        if self.excluded_beneath(aliases, &path) {
+            return Ok(Entry::Excluded);
+        }
         let hidden = match kind {
             EntryKind::Other => return Ok(Entry::Other),
+            EntryKind::Link => return Ok(Entry::Link(text.to_owned())),
             EntryKind::File => {
                 self.excluded(&path)
                     || directory

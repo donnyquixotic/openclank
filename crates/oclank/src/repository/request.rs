@@ -43,6 +43,41 @@ pub(crate) fn components<'a>(
     Ok(names)
 }
 
+/// The components of `requested` beneath `worktree` as a walk takes them:
+/// `.` dropped and `..` kept, for the walk to resolve physically from
+/// what it reached. A `..` that would climb above the worktree, counted
+/// lexically, is refused before anything is opened.
+pub(crate) fn walked_components<'a>(
+    requested: &'a str,
+    worktree: &str,
+) -> Result<Vec<&'a str>, OutsideWorktree> {
+    if requested.contains('\0') {
+        return Err(OutsideWorktree::Nul);
+    }
+    let relative = if Path::new(requested).is_absolute() {
+        beneath(requested, worktree).ok_or(OutsideWorktree::Outside)?
+    } else {
+        requested
+    };
+    let mut names = Vec::new();
+    let mut depth = 0_usize;
+    for component in Path::new(relative).components() {
+        match component {
+            Component::Normal(name) => {
+                names.push(name.to_str().ok_or(OutsideWorktree::Outside)?);
+                depth += 1;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                depth = depth.checked_sub(1).ok_or(OutsideWorktree::Outside)?;
+                names.push("..");
+            }
+            Component::RootDir | Component::Prefix(_) => return Err(OutsideWorktree::Outside),
+        }
+    }
+    Ok(names)
+}
+
 /// The part of an absolute `requested` path after `worktree`, compared by
 /// whole components, so `/work-other` is not beneath `/work` and repeated
 /// separators or `.` do not matter.

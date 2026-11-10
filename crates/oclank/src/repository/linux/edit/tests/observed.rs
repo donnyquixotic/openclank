@@ -30,10 +30,11 @@ fn a_failed_read_retires_the_earlier_observation() {
         return;
     };
     let work = scratch.join("work");
-    // A read that fails when it runs: the file is a link by then.
+    // A read that fails when it runs: the file is a link out of the
+    // worktree by then.
     read(&reads, "a.txt");
     fs::rename(work.join("a.txt"), work.join("aside")).unwrap();
-    symlink("aside", work.join("a.txt")).unwrap();
+    symlink("../../outside", work.join("a.txt")).unwrap();
     assert!(read_through_backend(&reads, "a.txt").is_err());
     fs::remove_file(work.join("a.txt")).unwrap();
     fs::rename(work.join("aside"), work.join("a.txt")).unwrap();
@@ -41,11 +42,12 @@ fn a_failed_read_retires_the_earlier_observation() {
         failure(&reads, &edit("a.txt", "text", "new")),
         (Some(EditClass::Stale), not_read_message("a.txt"))
     );
-    // A read that fails in preparation: its parent is a link by then, and
-    // moving the directory leaves the file's own stamp unchanged.
+    // A read that fails in preparation: its parent is a link out of the
+    // worktree by then, and moving the directory leaves the file's own
+    // stamp unchanged.
     read(&reads, "src/b.txt");
     fs::rename(work.join("src"), work.join("moved")).unwrap();
-    symlink("moved", work.join("src")).unwrap();
+    symlink("../../outside", work.join("src")).unwrap();
     assert!(read_through_backend(&reads, "src/b.txt").is_err());
     fs::remove_file(work.join("src")).unwrap();
     fs::rename(work.join("moved"), work.join("src")).unwrap();
@@ -91,7 +93,7 @@ fn an_observation_whose_hash_differs_is_stale() {
     reads
         .observations()
         .unwrap()
-        .record("a.txt".to_owned(), forged);
+        .record("a.txt".to_owned(), None, forged);
     let call = edit("a.txt", "text", "new");
     assert_eq!(
         failure(&reads, &call),
