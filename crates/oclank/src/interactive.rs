@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock, mpsc as std_mpsc};
 use std::thread;
 
 use oclank_core::frontend::Command;
+use oclank_core::record::PermissionMode;
 use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
 use oclank_core::session::{Ending, EventSink, SessionError};
 use oclank_tui::App;
@@ -97,7 +98,7 @@ fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<(), Intera
         process_tests::on_event(&event);
         let _ = sink.send(event);
     });
-    let session = launch::start(connection, events_sink)?;
+    let session = launch::start(connection, PermissionMode::Ask, events_sink)?;
     let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let (sender, commands) = mpsc::channel(64);
     let engine = thread::spawn(move || {

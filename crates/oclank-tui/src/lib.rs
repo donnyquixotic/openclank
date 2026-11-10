@@ -8,6 +8,7 @@ mod app;
 mod command;
 mod input;
 mod markdown;
+mod prompt;
 mod row;
 mod screen;
 mod status;

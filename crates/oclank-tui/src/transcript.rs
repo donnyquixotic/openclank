@@ -14,6 +14,7 @@
 //! piece whose rendered text the screen would change is shown as its source
 //! text instead, which the engine already redacted.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::{iter, mem};
 
@@ -40,6 +41,9 @@ pub(crate) struct Transcript {
     /// until the turn ends.
     queued: Vec<Vec<Row>>,
     running: bool,
+    /// The edits and writes of the turn, by call, and whether their change
+    /// has been shown.
+    edits: BTreeMap<Op, bool>,
 }
 
 /// The text of one attempt's reply, and how much of it is finished.
@@ -64,6 +68,7 @@ impl Transcript {
             reply: None,
             queued: Vec::new(),
             running: false,
+            edits: BTreeMap::new(),
         }
     }
 
@@ -72,7 +77,8 @@ impl Transcript {
         match &event.kind {
             EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
             EventKind::Record(appended) => self.record(&appended.record.body),
-            EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Change { .. } => {}
+            EventKind::Change { op, display } => self.change(*op, display),
+            EventKind::ReasoningDelta { .. } | EventKind::Meter(_) => {}
         }
     }
 
@@ -141,6 +147,11 @@ impl Transcript {
                 let model = &bindings.session_model;
                 self.notice(&[format!("switched to {model}, from the next turn")]);
             }
+            RecordBody::ToolCall(call) => self.edit_call(call),
+            RecordBody::ApprovalRequested(requested) => {
+                self.change(requested.op, &requested.display);
+            }
+            RecordBody::ToolOutcome(outcome) => self.edit_outcome(outcome),
             RecordBody::TurnStarted(_) => self.running = true,
             RecordBody::TurnFinished(finished) => {
                 self.running = false;
@@ -162,13 +173,10 @@ impl Transcript {
             | RecordBody::Bindings(_)
             | RecordBody::Command(_)
             | RecordBody::RequestReserved(_)
-            | RecordBody::ToolCall(_)
             | RecordBody::PermissionDecided(_)
-            | RecordBody::ApprovalRequested(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
             | RecordBody::ProcessStarted(_)
-            | RecordBody::ToolOutcome(_)
             | RecordBody::Reconciled(_)
             | RecordBody::Checkpoint(_)
             | RecordBody::UndoIntent(_)
@@ -215,7 +223,7 @@ impl Transcript {
     }
 
     /// Finishes the reply streaming now, if one is.
-    fn end_reply(&mut self) {
+    pub(super) fn end_reply(&mut self) {
         if let Some(reply) = self.reply.take() {
             self.close(&reply);
         }
@@ -256,7 +264,7 @@ impl Transcript {
 
     /// Adds one entry's rows to the finished ones as a unit, after a blank
     /// row when an entry came before.
-    fn finish(&mut self, rows: Vec<Row>) {
+    pub(super) fn finish(&mut self, rows: Vec<Row>) {
         if rows.is_empty() {
             return;
         }
@@ -282,7 +290,7 @@ impl Transcript {
 
     /// `rows` as they may be shown: unchanged when the screen leaves their
     /// text alone, or else the screened text, unstyled.
-    fn composed(&self, rows: Vec<Row>) -> Vec<Row> {
+    pub(super) fn composed(&self, rows: Vec<Row>) -> Vec<Row> {
         if self.passes(&rows) {
             return rows;
         }
@@ -300,13 +308,13 @@ impl Transcript {
     }
 }
 
-fn error_row(message: &str) -> Row {
+pub(super) fn error_row(message: &str) -> Row {
     let mut row = Row::default();
     row.push(&format!("error: {message}"), Style::new().fg(Color::Red));
     row
 }
 
-fn note_row(text: &str) -> Row {
+pub(super) fn note_row(text: &str) -> Row {
     let mut row = Row::default();
     row.push(
         text,
@@ -411,5 +419,6 @@ fn fence_after(line: &str, open: Option<(char, usize)>) -> Option<(char, usize)>
     }
 }
 
+mod changes;
 #[cfg(test)]
 mod tests;

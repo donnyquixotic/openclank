@@ -152,6 +152,28 @@ fn exec_json_prints_every_record_exactly_as_the_file_holds_it() {
 }
 
 #[test]
+fn exec_starts_in_the_mode_it_is_given() {
+    let mode_of = |data: &Path| -> Value {
+        let policy: Value = serde_json::from_str(&session_lines(data)[1]).unwrap();
+        policy["mode"].clone()
+    };
+    let data = data_dir("exec-mode-default");
+    assert!(exec(&data, &["Hello."], "").status.success());
+    assert_eq!(mode_of(&data), "ask");
+    let data = data_dir("exec-mode-auto-edit");
+    assert!(
+        exec(&data, &["--mode", "auto-edit", "Hello."], "")
+            .status
+            .success()
+    );
+    assert_eq!(mode_of(&data), "auto-edit");
+    let data = data_dir("exec-mode-refused");
+    let refused = exec(&data, &["--mode", "full-auto", "Hello."], "");
+    assert!(!refused.status.success());
+    assert!(!data.join("sessions").exists(), "no session starts");
+}
+
+#[test]
 fn exec_stream_adds_the_transient_events() {
     let data = data_dir("exec-stream");
     let output = exec(&data, &["--json", "--stream", "Hello."], "");

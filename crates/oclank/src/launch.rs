@@ -120,8 +120,13 @@ pub(crate) fn connection(
     Ok(connect::connect(&model, config, &keys, redactor)?)
 }
 
-/// A new session in the data directory, on `connection`'s model.
-pub(crate) fn start(connection: Connection, events: EventSink) -> Result<Session, LaunchError> {
+/// A new session in the data directory, on `connection`'s model, whose
+/// initial policy has `mode`.
+pub(crate) fn start(
+    connection: Connection,
+    mode: PermissionMode,
+    events: EventSink,
+) -> Result<Session, LaunchError> {
     let data = paths::data_dir().ok_or(LaunchError::NoDataDir)?;
     let cwd = env::current_dir().map_err(LaunchError::WorkingDir)?;
     sources::refuse_unactivated(&data, &cwd)?;
@@ -149,16 +154,16 @@ pub(crate) fn start(connection: Connection, events: EventSink) -> Result<Session
     };
     let redactor = Arc::clone(&connection.redactor);
     let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
-    let mut setup = setup(connection);
+    let mut setup = setup(connection, mode);
     setup.reads = opened.reads;
     Ok(Session::start(writer, setup, events)?)
 }
 
-fn setup(connection: Connection) -> Setup {
+fn setup(connection: Connection, mode: PermissionMode) -> Setup {
     let model = connection.binding;
     Setup {
         policy: builtin_policy(
-            PermissionMode::Ask,
+            mode,
             SandboxState {
                 available: false,
                 kind: SandboxKind::None,
@@ -219,8 +224,9 @@ mod tests {
     #[test]
     fn shared_startup_supplies_the_literal_behavior_and_records_normal_style() {
         let connection = connect::echo(&"echo/echo".parse().unwrap()).unwrap();
-        let setup = setup(connection);
+        let setup = setup(connection, PermissionMode::AutoEdit);
         assert_eq!(setup.system, oclank_core::behavior::implementer_prefix());
         assert_eq!(setup.bindings.style, "normal");
+        assert_eq!(setup.policy.mode, PermissionMode::AutoEdit);
     }
 }
