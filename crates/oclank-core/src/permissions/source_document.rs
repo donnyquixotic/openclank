@@ -111,3 +111,6 @@ pub use credentials::{ScreenedSource, SourceScreenError};
 
 mod protected;
 pub use protected::SourceProtectionError;
+
+mod commands;
+pub use commands::{SourceCommandError, SourceCommandProblem};

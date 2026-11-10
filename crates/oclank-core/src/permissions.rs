@@ -57,4 +57,7 @@ pub use source_document::{
     UserSourceFields,
 };
 
-pub use source_document::{ScreenedSource, SourceProtectionError, SourceScreenError};
+pub use source_document::{
+    ScreenedSource, SourceCommandError, SourceCommandProblem, SourceProtectionError,
+    SourceScreenError,
+};
