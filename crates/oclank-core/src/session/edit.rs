@@ -20,13 +20,12 @@ use crate::permissions::{FileRestrictions, Spelling, file_denial};
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, EditClass, EditOutcome, ErrorClass, ErrorInfo,
     JsonObject, Op, PermissionDecided, PermissionMode, PolicyDenial, RecordBody, SandboxKind, Seq,
-    Spill, ToolIntent, ToolOutcome, ToolStatus, Touched,
+    Spill, ToolIntent, ToolOutcome, ToolStatus,
 };
-use crate::redact::Redactor;
 use crate::tools::{
-    Change, InstallFailure, LockFailure, Stop, Stopped, WriteBackend, WriteCall, WriteFailure,
-    WriteTool,
+    Change, LockFailure, Stop, Stopped, WriteBackend, WriteCall, WriteFailure, WriteTool,
 };
+use outcome::installed_outcome;
 
 /// The reason an edit's decision gives when the mode allows it.
 const ALLOWED: &str = "Edit-class tool allowed.";
@@ -534,82 +533,4 @@ fn stopped(op: Op, stopped: Stopped, message: String, duration_ms: u64) -> ToolO
     }
 }
 
-/// The outcome of an install, and whether later calls of the output run.
-/// An error's message is bounded as every error record's is, since it
-/// cannot spill.
-fn installed_outcome(
-    redactor: &Redactor,
-    op: Op,
-    change: &Change,
-    installed: Result<String, InstallFailure>,
-    duration_ms: u64,
-    undo: Option<&str>,
-) -> (ToolOutcome, Ran) {
-    let touched = || {
-        Some(vec![Touched {
-            path: change.path().to_owned(),
-            before: change.preimage().map(|preimage| preimage.hash.clone()),
-            after: Some(change.after.hash.clone()),
-            mode_before: change.preimage().and_then(|preimage| preimage.mode),
-            mode_after: Some(change.after.mode),
-        }])
-    };
-    let failed = |class: ErrorClass, message: &str| {
-        let message = error_message(redactor, message);
-        ToolOutcome {
-            status: ToolStatus::Error,
-            error: Some(ErrorInfo {
-                class,
-                message: message.clone(),
-            }),
-            duration_ms,
-            ..outcome(op, message)
-        }
-    };
-    let outcome = match installed {
-        Ok(result) => ToolOutcome {
-            duration_ms,
-            touched: touched(),
-            edit: Some(EditOutcome {
-                class: EditClass::Applied,
-            }),
-            ..outcome(
-                op,
-                match undo {
-                    Some(note) => format!("{result} {note}"),
-                    None => result,
-                },
-            )
-        },
-        Err(InstallFailure::Stale(message)) => ToolOutcome {
-            edit: Some(EditOutcome {
-                class: EditClass::Stale,
-            }),
-            ..failed(ErrorClass::Execution, &message)
-        },
-        Err(InstallFailure::Execution(message)) => failed(ErrorClass::Execution, &message),
-        Err(InstallFailure::Io { message, installed }) => {
-            // Contents that may be installed without a baseline say so.
-            let message = match undo {
-                Some(note) if installed => format!("{message} {note}"),
-                _ => message,
-            };
-            ToolOutcome {
-                touched: if installed { touched() } else { None },
-                ..failed(ErrorClass::Io, &message)
-            }
-        }
-        Err(InstallFailure::Stopped(kind, message)) => {
-            let message = if message.is_empty() {
-                match kind {
-                    Stopped::Cancelled => CANCELLED.to_owned(),
-                    Stopped::TimedOut => TIMED_OUT.to_owned(),
-                }
-            } else {
-                error_message(redactor, &message)
-            };
-            return (stopped(op, kind, message, duration_ms), Ran::Stopped);
-        }
-    };
-    (outcome, Ran::Finished)
-}
+mod outcome;

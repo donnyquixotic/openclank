@@ -243,3 +243,31 @@ fn contents_possibly_installed_without_a_baseline_say_so() {
         result_text(&outcome)
     );
 }
+
+#[test]
+fn the_note_survives_a_long_diagnostic() {
+    let held = format!("key = {KNOWN}\n").into_bytes();
+    let change = edit_of(&held, b"after");
+    let writes = Arc::new(
+        Writes::plain()
+            .holding(&held)
+            .preparing(move |call, _| (spellings(call.path()), Script::Ready(change.clone())))
+            .installing(|_| {
+                Err(InstallFailure::Io {
+                    message: "x".repeat(10 * 1024),
+                    installed: true,
+                })
+            }),
+    );
+    let (_, bodies) = Edits::new(
+        PermissionMode::AutoEdit,
+        vec![outputs(&[edit("e", "src/lib.rs")]), reply("done")],
+        writes,
+    )
+    .turn();
+    let outcome = outcome(&bodies, ops(&bodies)[0]);
+    assert!(
+        result_text(&outcome).ends_with("it holds a credential, which is never stored."),
+        "the note is kept when the diagnostic is cut"
+    );
+}

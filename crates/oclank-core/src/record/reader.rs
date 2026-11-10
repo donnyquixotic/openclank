@@ -107,10 +107,11 @@ fn collect_garbage(
         Err(error) => return Err(error.into()),
     };
     for name in names {
-        let Some(key) = name.to_str() else {
-            continue;
-        };
-        if !referenced.contains(key) && !of_a_newer_kind(key) {
+        // A name that is not text is no payload key of any build.
+        let kept = name
+            .to_str()
+            .is_some_and(|key| referenced.contains(key) || of_a_newer_kind(key));
+        if !kept {
             effects.remove(&payloads.join(&name))?;
         }
     }
