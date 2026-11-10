@@ -35,19 +35,6 @@ impl Restrictions {
             },
         )
     }
-
-    fn source(&self) -> ProjectedSource {
-        ProjectedSource {
-            kind: SourceKind::Baseline,
-            rules: Vec::new(),
-            deny: self.deny.clone(),
-            protected_paths: self.protected_paths.clone(),
-            max_mode: self.max_mode,
-            secret_exclusions: None,
-            ignored_project_keys: Vec::new(),
-            inactive: Vec::new(),
-        }
-    }
 }
 
 /// Exact lost members and cap, independent of duplicate counts and display ordering.
@@ -181,7 +168,7 @@ pub(super) fn repository(
         secret_exclusions,
     })
     .map_err(|_| DocumentError::Encoding)?;
-    round_trip(SourceKind::Repository, text.as_bytes(), source, redactor)?;
+    round_trip(text.as_bytes(), Expected::Repository(source), redactor)?;
     Ok(text)
 }
 
@@ -194,21 +181,24 @@ pub(super) fn baseline(
         restrictions: target,
     })
     .map_err(|_| DocumentError::Encoding)?;
-    round_trip(
-        SourceKind::Baseline,
-        text.as_bytes(),
-        &target.source(),
-        redactor,
-    )?;
+    round_trip(text.as_bytes(), Expected::Baseline(target), redactor)?;
     Ok(text)
 }
 
+enum Expected<'a> {
+    Repository(&'a ProjectedSource),
+    Baseline(&'a Restrictions),
+}
+
 fn round_trip(
-    kind: SourceKind,
     bytes: &[u8],
-    expected: &ProjectedSource,
+    expected: Expected<'_>,
     redactor: &Redactor,
 ) -> Result<(), DocumentError> {
+    let kind = match expected {
+        Expected::Repository(_) => SourceKind::Repository,
+        Expected::Baseline(_) => SourceKind::Baseline,
+    };
     let source = SourceEnvelope::parse(kind, Some(bytes))
         .map_err(LoadError::from)?
         .ok_or(DocumentError::Mismatch)?
@@ -226,8 +216,8 @@ fn round_trip(
             error,
         ))
     })?;
-    let same = match source.decoded().fields() {
-        SourceFields::User(fields) => {
+    let same = match (source.decoded().fields(), expected) {
+        (SourceFields::User(fields), Expected::Repository(expected)) => {
             fields
                 .rules
                 .iter()
@@ -241,16 +231,17 @@ fn round_trip(
                 && fields.protected_paths == expected.protected_paths
                 && source.user_exclusions() == expected.secret_exclusions.as_ref()
         }
-        SourceFields::Restrictions(fields) => {
-            expected.rules.is_empty()
-                && fields
-                    .deny
-                    .iter()
-                    .map(oclank_core::permissions::ParsedDenyRule::fields)
-                    .eq(expected.deny.iter().map(|rule| &rule.0))
+        (SourceFields::Restrictions(fields), Expected::Baseline(expected)) => {
+            fields
+                .deny
+                .iter()
+                .map(oclank_core::permissions::ParsedDenyRule::fields)
+                .eq(expected.deny.iter().map(|rule| &rule.0))
                 && fields.protected_paths == expected.protected_paths
                 && fields.max_mode == expected.max_mode
         }
+        (SourceFields::User(_), Expected::Baseline(_))
+        | (SourceFields::Restrictions(_), Expected::Repository(_)) => false,
     };
     if same {
         Ok(())
