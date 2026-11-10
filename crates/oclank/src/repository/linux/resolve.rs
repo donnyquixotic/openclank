@@ -64,7 +64,8 @@ impl Resolved {
 #[derive(Debug, Default)]
 pub(super) struct Aliases {
     beneath: Vec<(Vec<String>, Vec<String>)>,
-    prefixes: Vec<Vec<String>>,
+    /// Every other spelling once, whose prefixes are checked in place.
+    spellings: Vec<Vec<String>>,
 }
 
 impl Resolved {
@@ -91,9 +92,7 @@ impl Resolved {
                     )
                 })
                 .collect(),
-            prefixes: others()
-                .flat_map(|spelling| (0..=spelling.len()).map(|end| spelling[..end].to_vec()))
-                .collect(),
+            spellings: others().cloned().collect(),
         }
     }
 }
@@ -195,13 +194,15 @@ impl RepositoryReads {
     /// or ignore file that may belong to another directory, never the
     /// other way round.
     pub(super) fn excluded_along(&self, aliases: &Aliases, name: &str) -> bool {
-        aliases.prefixes.iter().any(|prefix| {
-            let full: Vec<&str> = prefix
-                .iter()
-                .map(String::as_str)
-                .chain(std::iter::once(name))
-                .collect();
-            self.excluded(&full) || builtin_excluded(&full)
+        aliases.spellings.iter().any(|spelling| {
+            (0..=spelling.len()).any(|end| {
+                let full: Vec<&str> = spelling[..end]
+                    .iter()
+                    .map(String::as_str)
+                    .chain(std::iter::once(name))
+                    .collect();
+                self.excluded(&full) || builtin_excluded(&full)
+            })
         })
     }
 

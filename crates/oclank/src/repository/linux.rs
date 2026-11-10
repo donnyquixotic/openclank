@@ -355,7 +355,12 @@ impl RepositoryReads {
         )?;
         Ok(match located {
             Located::Found(observed) => observed,
-            Located::Missing => guidance::Observed::Absent,
+            Located::Missing => {
+                return Err(ReadFailure::Failed(format!(
+                    "Repository guidance {} cannot be read: its link's target does not exist.",
+                    guidance::FILE
+                )));
+            }
             Located::Excluded => guidance::Observed::Omitted,
         })
     }

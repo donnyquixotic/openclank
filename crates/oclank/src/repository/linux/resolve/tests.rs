@@ -326,3 +326,19 @@ fn every_link_a_file_was_read_through_retires_it() {
     assert!(read(&reads, "a").is_err());
     assert!(reads.observations().unwrap().get("file.txt").is_none());
 }
+
+#[test]
+fn guidance_linked_to_nothing_cannot_be_read() {
+    let Some((scratch, reads)) = repository(&[("a/lib.rs", b"x"), ("b/lib.rs", b"x")]) else {
+        return;
+    };
+    link(&scratch, "a/AGENTS.md", "missing.md");
+    link(&scratch, "b/AGENTS.md", "gone/missing.md");
+    for path in ["a/lib.rs", "b/lib.rs"] {
+        let failure = read(&reads, path).unwrap_err();
+        assert!(
+            failure.contains("target does not exist"),
+            "{path}: {failure}"
+        );
+    }
+}
