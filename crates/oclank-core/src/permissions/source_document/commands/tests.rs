@@ -1,6 +1,6 @@
 use super::*;
 use crate::permissions::{
-    OptionDeclarationList, OptionDeclarationProblem, ParsedAllowRule, SourceEnvelope,
+    OptionDeclarationList, OptionDeclarationProblem, ParsedAllowRule, SourceEnvelope, SourceKind,
 };
 use crate::redact::Redactor;
 use std::error::Error;

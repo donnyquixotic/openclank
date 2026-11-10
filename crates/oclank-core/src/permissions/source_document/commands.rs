@@ -2,46 +2,16 @@
 
 use serde_json::Value;
 
-use super::{ScreenedSource, SourceField, SourceFields, SourceKind};
-use crate::permissions::{
-    CommandOptions, CommandSelector, CommandSelectorError, OptionDeclarationError,
-};
+use super::{ScreenedSource, SourceField, SourceFields};
+use crate::permissions::{CommandOptions, CommandSelector};
 use crate::record::JsonObject;
 
-/// A source rule's fixed semantic failure, without rejected names or values.
-#[derive(Debug, thiserror::Error)]
-pub enum SourceCommandProblem {
-    /// The prior structural representation cannot supply a required field.
-    #[error("the command rule lacks its checked structural fields")]
-    Structure,
-    /// No existence or native identity is inferred from a selector's syntax.
-    #[error("invalid executable selector: {0}")]
-    Selector(#[from] CommandSelectorError),
-    /// Worktree code may only be allowed with the execute effect.
-    #[error("a worktree command allow requires the execute effect")]
-    WorktreeEffect,
-    /// Declared roots require a separate isolation consumer before support.
-    #[error("nonempty command cache roots are unsupported")]
-    UnsupportedCacheRoots,
-    /// The nested cause contains only a list, numeric index and fixed condition.
-    #[error("invalid command options: {0}")]
-    Options(#[from] OptionDeclarationError),
-}
-
-/// A whole-source refusal at an original rule position.
 #[expect(
     missing_docs,
     reason = "source family, field and zero-based index locate the rule"
 )]
-#[derive(Debug, thiserror::Error)]
-#[error("{kind:?} source {field:?} item {index}: {problem}")]
-pub struct SourceCommandError {
-    pub kind: SourceKind,
-    pub field: SourceField,
-    pub index: usize,
-    #[source]
-    pub problem: SourceCommandProblem,
-}
+mod error;
+pub use error::{SourceCommandError, SourceCommandProblem};
 
 impl ScreenedSource {
     /// Validates every allow and deny against the supported command grammar.
