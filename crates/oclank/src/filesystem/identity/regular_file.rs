@@ -74,6 +74,25 @@ impl ChangeStamp {
     pub(crate) const fn owner_executable(&self) -> bool {
         self.metadata.st_mode & 0o100 != 0
     }
+
+    /// The permission bits, set-id and sticky bits included.
+    pub(crate) const fn permissions(&self) -> u32 {
+        self.metadata.st_mode & 0o7777
+    }
+
+    /// The owner and group.
+    pub(crate) const fn ownership(&self) -> (u32, u32) {
+        (self.metadata.st_uid, self.metadata.st_gid)
+    }
+
+    /// Whether `now` shows the object as a replacement leaves it: exactly
+    /// one link fewer, and the same size and modification time.
+    pub(crate) fn retired_as(&self, now: &Stat) -> bool {
+        now.st_nlink.checked_add(1) == Some(self.metadata.st_nlink)
+            && now.st_size == self.metadata.st_size
+            && now.st_mtime == self.metadata.st_mtime
+            && now.st_mtime_nsec == self.metadata.st_mtime_nsec
+    }
 }
 
 impl PartialEq for ChangeStamp {

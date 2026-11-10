@@ -129,7 +129,7 @@ fn an_edit_is_described_by_its_changed_lines_with_context() {
     let call = WriteCall::Edit(edit("5", "five"));
     let after = apply_edit(&edit("5", "five"), before).unwrap();
     assert_eq!(
-        describe(&call, Some(before), &after),
+        describe(&call, Some(before), &after).display,
         "edit src/lib.rs\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n"
     );
 }
@@ -143,15 +143,15 @@ fn a_new_file_is_described_whole_with_its_line_count() {
         )
     };
     assert_eq!(
-        describe(&write("one"), None, b"one"),
+        describe(&write("one"), None, b"one").display,
         "write new.txt (new file, 1 line)\n@@ -0,0 +1 @@\n+one\n\\ No newline at end of file\n"
     );
     assert_eq!(
-        describe(&write("a\nb\n"), None, b"a\nb\n"),
+        describe(&write("a\nb\n"), None, b"a\nb\n").display,
         "write new.txt (new file, 2 lines)\n@@ -0,0 +1,2 @@\n+a\n+b\n"
     );
     assert_eq!(
-        describe(&write(""), None, b""),
+        describe(&write(""), None, b"").display,
         "write new.txt (new file, 0 lines)\n"
     );
 }
@@ -163,7 +163,11 @@ fn a_replaced_file_is_described_by_its_diff() {
         json!({"path": "a.txt", "content": "a\nc\n"}),
     );
     assert_eq!(
-        describe(&call, Some(b"a\nb\n"), b"a\nc\n"),
-        "write a.txt\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n"
+        describe(&call, Some(b"a\nb\nd\n"), b"a\nc\n"),
+        Described {
+            display: "write a.txt\n@@ -1,3 +1,2 @@\n a\n-b\n-d\n+c\n".to_owned(),
+            removed: 2,
+            added: 1,
+        }
     );
 }

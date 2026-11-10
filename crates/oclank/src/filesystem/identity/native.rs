@@ -210,6 +210,38 @@ impl NativeDirectory {
         self.recheck_named_controlled(&selected, &canonical, control)
     }
 
+    /// The child directory `name` of this held directory, made readable
+    /// and writable by its owner alone when absent, opened without
+    /// following a link, and refused unless this user owns it and nobody
+    /// else may write it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the creation or the open, or of a child that
+    /// is not private to this user.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn private_child(&self, name: &str) -> io::Result<std::os::fd::OwnedFd> {
+        use rustix::fs::{Mode, OFlags};
+
+        match rustix::fs::mkdirat(&self.directory.0, name, Mode::RWXU) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let child = rustix::fs::openat(
+            &self.directory.0,
+            name,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let found = rustix::fs::fstat(&child)?;
+        if found.st_uid != rustix::process::geteuid().as_raw() || found.st_mode & 0o022 != 0 {
+            return Err(io::Error::other(format!(
+                "{name} is not private to this user"
+            )));
+        }
+        Ok(child)
+    }
+
     /// Synchronizes this checked directory's entries, preserving alias failures.
     pub(crate) fn sync_all(&self) -> Result<(), IdentityError> {
         #[cfg(target_os = "linux")]

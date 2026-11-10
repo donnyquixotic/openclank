@@ -20,6 +20,7 @@ use crate::filesystem::identity::native::{
 pub(crate) mod entries;
 pub(crate) mod missing;
 pub(crate) mod regular;
+pub(crate) mod write;
 
 /// A directory floor result; an excluded ancestor cannot produce a descendant context.
 pub(crate) enum DirectoryContext<'root> {

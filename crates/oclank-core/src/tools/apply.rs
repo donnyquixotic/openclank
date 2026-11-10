@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use memchr::memmem;
-use similar::TextDiff;
+use similar::{ChangeTag, TextDiff};
 
 use super::{EditArgs, WriteCall, WriteFailure};
 use crate::record::EditClass;
@@ -120,13 +120,25 @@ pub fn too_large_to_edit() -> WriteFailure {
     WriteFailure::Refused("File is too large to edit.".to_owned())
 }
 
+/// A change as it is shown before it is installed, and how many lines it
+/// removes and adds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Described {
+    /// A header naming the tool and the path, then the unified diff.
+    pub display: String,
+    /// Lines of the old contents the diff removes.
+    pub removed: usize,
+    /// Lines of the new contents the diff adds.
+    pub added: usize,
+}
+
 /// The description of `call`'s change from `before`, `None` for a new
 /// file, to `after`: a header naming the tool and the path as the model
 /// wrote it, then a unified diff of the changed lines with three lines of
 /// context. Lines are compared after lossy UTF-8 decoding, which only the
 /// description sees.
 #[must_use]
-pub fn describe(call: &WriteCall, before: Option<&[u8]>, after: &[u8]) -> String {
+pub fn describe(call: &WriteCall, before: Option<&[u8]>, after: &[u8]) -> Described {
     let path = call.path();
     let mut description = match (call, before) {
         (WriteCall::Edit(_), _) => format!("edit {path}\n"),
@@ -148,7 +160,16 @@ pub fn describe(call: &WriteCall, before: Option<&[u8]>, after: &[u8]) -> String
             .missing_newline_hint(true)
             .to_string(),
     );
-    description
+    let tagged = |tag| {
+        diff.iter_all_changes()
+            .filter(|change| change.tag() == tag)
+            .count()
+    };
+    Described {
+        removed: tagged(ChangeTag::Delete),
+        added: tagged(ChangeTag::Insert),
+        display: description,
+    }
 }
 
 /// The lines of `bytes`, a last one without a newline included.
