@@ -212,7 +212,10 @@ impl PreparedEdit {
                     ),
                     created,
                 ),
-                installed: false,
+                // What the name holds now decides what the record claims;
+                // when it cannot be told, the change counts as installed,
+                // so recovery and undo compare before acting.
+                installed: !matches!(parent.holds_temporary(self.file(), temporary), Ok(false)),
             },
         }
     }
@@ -363,11 +366,13 @@ impl PreparedEdit {
                 ),
                 created,
             ),
-            installed: false,
+            // Unknown counts as installed, so recovery and undo compare
+            // before acting.
+            installed: true,
         }
     }
 
-    fn moved(&self, created: &[String]) -> InstallFailure {
+    pub(super) fn moved(&self, created: &[String]) -> InstallFailure {
         InstallFailure::Execution(with_note(
             &format!(
                 "The directory of {} moved during the change; nothing was written.",

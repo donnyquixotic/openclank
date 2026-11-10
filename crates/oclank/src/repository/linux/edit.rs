@@ -264,6 +264,16 @@ impl Request<'_> {
             Err(error) => return Err(content_failure(error).into()),
         };
         self.stop.check().map_err(WriteFailure::from)?;
+        // Without the access list, the group bits that are its mask would
+        // grant the file's group what the list may deny it.
+        if selected
+            .has_access_list(&self.reads.reach.kernel, deadline, cancel)
+            .map_err(selection_failure)?
+        {
+            return Err(refused(&format!(
+                "{path} has an access control list, which a replacement would not keep; nothing was written."
+            )));
+        }
         let target = Target::Existing(Preimage {
             path: stored,
             hash,

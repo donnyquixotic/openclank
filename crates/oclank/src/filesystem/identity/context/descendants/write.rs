@@ -16,10 +16,11 @@ use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags};
 use tokio_util::sync::CancellationToken;
 
 use super::ContextDirectory;
-use super::regular::RetainedRegular;
+use super::regular::{RetainedRegular, SelectedRegular, SelectionError};
 use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::native::sync_directory_controlled;
+use crate::filesystem::identity::procfs::Procfs;
 
 /// The prefix of every temporary file the engine creates in a worktree.
 const TEMPORARY_PREFIX: &str = ".oclank-write-";
@@ -266,6 +267,19 @@ impl ContextDirectory<'_> {
         }
     }
 
+    /// Removes the empty directory `name`, which this engine created.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the removal; a directory with entries is kept.
+    pub(crate) fn remove_directory(&self, name: &OsStr) -> io::Result<()> {
+        Ok(rustix::fs::unlinkat(
+            &self.native().directory().0,
+            name,
+            AtFlags::REMOVEDIR,
+        )?)
+    }
+
     /// Makes this directory's entries durable.
     ///
     /// # Errors
@@ -333,6 +347,37 @@ impl Temporary {
             )));
         }
         Ok(())
+    }
+}
+
+impl SelectedRegular<'_, '_> {
+    /// Whether the selected file has an access list, which a replacement
+    /// does not carry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SelectionError`] when the file could not be opened or
+    /// queried.
+    pub(crate) fn has_access_list(
+        &self,
+        kernel: &Procfs,
+        deadline: Instant,
+        cancel: &CancellationToken,
+    ) -> Result<bool, SelectionError> {
+        self.with_reader(
+            kernel,
+            deadline,
+            cancel,
+            |file| match rustix::fs::fgetxattr(
+                &*file,
+                "system.posix_acl_access",
+                &mut [0_u8; 0][..],
+            ) {
+                Ok(_) | Err(rustix::io::Errno::RANGE) => Ok(true),
+                Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(false),
+                Err(error) => Err(SelectionError::Io(error.into())),
+            },
+        )
     }
 }
 

@@ -168,9 +168,19 @@ impl PreparedEdit {
         let (deadline, cancel) = (stop.deadline(), stop.cancel());
         let spelled = self.names[..end].join("/");
         let name = OsStr::new(&self.names[end - 1]);
-        match parent.create_directory(name) {
-            Ok(true) => created.push(spelled.clone()),
-            Ok(false) => {}
+        // The parent's chain to the worktree is checked just before the
+        // creation and the new directory's just after, so a parent moved
+        // out of the worktree keeps nothing the engine made.
+        if let Err(error) = parent.recheck(deadline, cancel) {
+            return Err(match walk_failure(error) {
+                WriteFailure::Stopped(stopped) => {
+                    InstallFailure::Stopped(stopped, created_note(created))
+                }
+                _ => self.moved(created),
+            });
+        }
+        let made = match parent.create_directory(name) {
+            Ok(made) => made,
             Err(error) => {
                 return Err(InstallFailure::Io {
                     message: with_note(
@@ -183,9 +193,20 @@ impl PreparedEdit {
                     installed: false,
                 });
             }
+        };
+        if made {
+            created.push(spelled.clone());
         }
         match parent.select_directory(name, deadline, cancel) {
-            Ok(DirectoryContext::NotExcluded(directory)) => Ok(directory),
+            Ok(DirectoryContext::NotExcluded(directory)) => {
+                if directory.recheck(deadline, cancel).is_ok() {
+                    return Ok(directory);
+                }
+                if made && parent.remove_directory(name).is_ok() {
+                    created.pop();
+                }
+                Err(self.moved(created))
+            }
             Ok(DirectoryContext::Excluded) => Err(self.stale(created)),
             Err(error) if is_not_directory(&error) || is_not_found_context(&error) => {
                 Err(InstallFailure::Execution(with_note(
