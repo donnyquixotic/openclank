@@ -6,3 +6,5 @@ extend-exclude = ["Cargo.lock", "*.snap"]
 oclank = "oclank"
 # The terminal interface library.
 ratatui = "ratatui"
+# The POSIX open flag for writing only.
+WRONLY = "WRONLY"

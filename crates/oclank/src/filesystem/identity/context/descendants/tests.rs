@@ -8,7 +8,9 @@ use super::*;
 use crate::filesystem::identity::context::RootContext;
 use crate::filesystem::identity::context::tests::{Fixture, deadline, observed};
 
-fn root(fixture: &Fixture) -> Result<Option<ContextObservation>, Box<dyn std::error::Error>> {
+pub(super) fn root(
+    fixture: &Fixture,
+) -> Result<Option<ContextObservation>, Box<dyn std::error::Error>> {
     let Some(origins) = fixture.origins(Path::new("data"))? else {
         return Ok(None);
     };

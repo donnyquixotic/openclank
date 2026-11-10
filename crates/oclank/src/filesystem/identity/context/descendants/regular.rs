@@ -137,6 +137,19 @@ impl RetainedRegular {
     pub(crate) const fn owner_executable(&self) -> bool {
         self.stamp.owner_executable()
     }
+
+    /// The object's permission bits when it was selected.
+    pub(crate) const fn permissions(&self) -> u32 {
+        self.stamp.permissions()
+    }
+
+    pub(in crate::filesystem::identity) const fn metadata(&self) -> &OwnedFd {
+        &self.metadata
+    }
+
+    pub(in crate::filesystem::identity) const fn stamp(&self) -> &ChangeStamp {
+        &self.stamp
+    }
 }
 
 impl SelectedRegular<'_, '_> {

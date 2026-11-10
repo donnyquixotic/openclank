@@ -11,8 +11,9 @@ use std::io;
 use oclank_core::permissions::{FileRestrictions, Spelling, SpellingRole};
 use oclank_core::record::{AfterImage, ContentHash, Mode, PolicyDenial, Preimage};
 use oclank_core::tools::{
-    Change, MAX_EDIT_BYTES, ReadFailure, Stop, Target, WriteCall, WriteFailure, apply_edit,
-    changed_since_read, describe, not_read, too_large_to_edit,
+    Change, LockFailure, MAX_EDIT_BYTES, Preparation, PreparedWrite, ReadFailure, Stop, Target,
+    WorktreeLock, WriteBackend, WriteCall, WriteFailure, WriteTool, apply_edit, changed_since_read,
+    describe, not_read, too_large_to_edit,
 };
 
 use super::{
@@ -22,7 +23,9 @@ use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::context::ContextError;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
 use crate::filesystem::identity::context::descendants::regular::content::ContentError;
-use crate::filesystem::identity::context::descendants::regular::{SelectedRegular, SelectionError};
+use crate::filesystem::identity::context::descendants::regular::{
+    RetainedRegular, SelectedRegular, SelectionError,
+};
 use crate::filesystem::identity::context::descendants::{ContextDirectory, DirectoryContext};
 use crate::filesystem::identity::regular_file::RegularFileError;
 
@@ -70,21 +73,57 @@ impl From<io::Error> for Refusal {
 
 /// A change computed from its target, held until it is installed.
 pub(super) struct PreparedEdit {
+    reads: RepositoryReads,
+    tool: WriteTool,
+    /// The path as the model wrote it, which results name.
+    requested: String,
     /// The target's components beneath the worktree.
     names: Vec<String>,
     found: Found,
     /// The new contents, whose hash `change.after` records.
     after: Vec<u8>,
+    /// Lines the change removes and adds, as its diff counts them.
+    lines: (usize, usize),
     change: Change,
 }
 
 /// The target as preparation found it.
 enum Found {
     /// An existing file, the object this session's last read observed.
-    Existing,
+    Existing(RetainedRegular),
     /// Absent from the component at this index on; the ones before it are
     /// existing directories.
     Absent(usize),
+}
+
+impl WriteBackend for RepositoryReads {
+    fn implements(&self, tool: WriteTool) -> bool {
+        match tool {
+            WriteTool::Edit | WriteTool::Write => true,
+        }
+    }
+
+    fn prepare(
+        &self,
+        call: &WriteCall,
+        restrictions: &FileRestrictions,
+        stop: &Stop,
+    ) -> PreparedWrite {
+        let Prepared { spellings, result } = self.prepare_edit(call, restrictions, stop);
+        let preparation = match result {
+            Ok(prepared) => Preparation::Ready(Box::new(prepared)),
+            Err(Refusal::Denied(denial)) => Preparation::Denied(denial),
+            Err(Refusal::Failed(failure)) => Preparation::Failed(failure),
+        };
+        PreparedWrite {
+            spellings,
+            preparation,
+        }
+    }
+
+    fn lock(&self, stop: &Stop) -> Result<WorktreeLock, LockFailure> {
+        lock::worktree(&self.locks, &self.worktree, stop)
+    }
 }
 
 impl RepositoryReads {
@@ -221,20 +260,13 @@ impl Request<'_> {
             Err(error) => return Err(content_failure(error).into()),
         };
         self.stop.check().map_err(WriteFailure::from)?;
-        let after = self.after(Some(content.bytes()))?;
-        let change = Change {
-            after: AfterImage {
-                hash: ContentHash::of(&after),
-                mode,
-            },
-            display: describe(self.call, Some(content.bytes()), &after),
-            target: Target::Existing(Preimage {
-                path: stored,
-                hash,
-                mode: Some(mode),
-            }),
-        };
-        self.ready(names, Found::Existing, after, change)
+        let target = Target::Existing(Preimage {
+            path: stored,
+            hash,
+            mode: Some(mode),
+        });
+        let found = Found::Existing(selected.retain()?);
+        self.ready(names, found, target, mode, Some(content.bytes()))
     }
 
     /// Prepares the creation of `names`, absent from the component at
@@ -262,39 +294,42 @@ impl Request<'_> {
                 self.call.path()
             )));
         }
-        let after = self.after(None)?;
-        let change = Change {
-            after: AfterImage {
-                hash: ContentHash::of(&after),
-                mode: Mode::Regular,
-            },
-            display: describe(self.call, None, &after),
-            target: Target::Created(names.join("/")),
-        };
-        self.ready(names, Found::Absent(missing), after, change)
+        let target = Target::Created(names.join("/"));
+        self.ready(names, Found::Absent(missing), target, Mode::Regular, None)
     }
 
-    /// The new contents of the target, which holds `before` or is absent.
-    fn after(&self, before: Option<&[u8]>) -> Result<Vec<u8>, WriteFailure> {
-        match self.call {
-            WriteCall::Edit(args) => apply_edit(args, before.unwrap_or_default()),
-            WriteCall::Write(args) => Ok(args.content().as_bytes().to_vec()),
-        }
-    }
-
+    /// The change of `target`, which holds `before` or is absent, to the
+    /// new contents with `mode`.
     fn ready(
         &self,
         names: &[String],
         found: Found,
-        after: Vec<u8>,
-        change: Change,
+        target: Target,
+        mode: Mode,
+        before: Option<&[u8]>,
     ) -> Result<PreparedEdit, Refusal> {
+        let after = match self.call {
+            WriteCall::Edit(args) => apply_edit(args, before.unwrap_or_default())?,
+            WriteCall::Write(args) => args.content().as_bytes().to_vec(),
+        };
+        let described = describe(self.call, before, &after);
         self.stop.check().map_err(WriteFailure::from)?;
         Ok(PreparedEdit {
+            reads: self.reads.clone(),
+            tool: self.call.tool(),
+            requested: self.call.path().to_owned(),
             names: names.to_vec(),
             found,
+            lines: (described.removed, described.added),
+            change: Change {
+                target,
+                after: AfterImage {
+                    hash: ContentHash::of(&after),
+                    mode,
+                },
+                display: described.display,
+            },
             after,
-            change,
         })
     }
 
@@ -352,5 +387,7 @@ fn refused(message: &str) -> Refusal {
     Refusal::Failed(WriteFailure::Refused(message.to_owned()))
 }
 
+mod install;
+mod lock;
 #[cfg(test)]
 mod tests;

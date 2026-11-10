@@ -74,6 +74,16 @@ impl ChangeStamp {
     pub(crate) const fn owner_executable(&self) -> bool {
         self.metadata.st_mode & 0o100 != 0
     }
+
+    /// The permission bits, set-id and sticky bits included.
+    pub(crate) const fn permissions(&self) -> u32 {
+        self.metadata.st_mode & 0o7777
+    }
+
+    /// Whether the object had exactly one more link than `now` shows.
+    pub(crate) fn has_one_link_more_than(&self, now: &Stat) -> bool {
+        now.st_nlink.checked_add(1) == Some(self.metadata.st_nlink)
+    }
 }
 
 impl PartialEq for ChangeStamp {

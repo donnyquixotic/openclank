@@ -6,6 +6,7 @@ use crate::filesystem::identity::name_profile::NameProfileError;
 use crate::filesystem::identity::outside::private::PrivateError;
 use crate::filesystem::identity::protection::ProtectionError;
 use crate::fixture::Scratch;
+use oclank_core::tools::Stopped;
 
 /// A repository with `files` in its worktree, and its read tools, or `None`
 /// where this host's filesystem is outside the native profile.
@@ -23,7 +24,10 @@ pub(super) fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, Repository
     let discovery = RepositoryDiscovery::within_fixture(&work, &scratch).unwrap();
     let worktree = discovery.worktree().recorded_path().to_owned();
     match observe(&discovery, &scratch.join("data")) {
-        Ok(reach) => Some((scratch, RepositoryReads::new(reach, worktree))),
+        Ok(reach) => {
+            let reads = RepositoryReads::new(reach, worktree, &scratch.join("data"));
+            Some((scratch, reads))
+        }
         Err(
             ReadsUnavailable::Lock(BindingLockError::Directory(PrivateError::Protection(
                 ProtectionError::UnsupportedProtection,
