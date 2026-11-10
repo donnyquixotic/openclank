@@ -13,6 +13,11 @@ mod interactive;
 mod keys;
 mod launch;
 mod paths;
+#[expect(
+    dead_code,
+    reason = "Source collection precedes session policy activation"
+)]
+mod policy_sources;
 mod report;
 mod repository;
 mod setup;
