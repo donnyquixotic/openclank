@@ -85,6 +85,16 @@ fn overlapping_occurrences_are_ambiguous() {
 }
 
 #[test]
+fn a_repetitive_file_and_string_are_counted_in_linear_time() {
+    let old = "a".repeat(crate::tools::MAX_EDIT_STRING_BYTES);
+    let before = vec![b'a'; 8 * 1024 * 1024];
+    let started = std::time::Instant::now();
+    let (class, _) = failure(apply_edit(&edit(&old, "b"), &before));
+    assert_eq!(class, EditClass::Ambiguous);
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn stale_failures_name_the_path_and_the_class() {
     let WriteFailure::Edit { class, message } = not_read("a.rs") else {
         unreachable!()

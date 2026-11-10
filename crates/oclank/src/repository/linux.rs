@@ -179,7 +179,9 @@ impl ReadBackend for RepositoryReads {
 
     fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
         match call {
-            ReadCall::Read(args) => match self.locate(args.path(), stop, |_, _| Ok(()), |_| Ok(()))
+            ReadCall::Read(args) => match self
+                .forget(args.path())
+                .and_then(|_| self.locate(args.path(), stop, |_, _| Ok(()), |_| Ok(())))
             {
                 Ok(Located::Excluded) => Prepared::Excluded,
                 Ok(Located::Missing | Located::Found(())) => {
@@ -323,9 +325,7 @@ impl RepositoryReads {
     }
 
     fn read(&self, args: &ReadArgs, stop: &Stop) -> Result<String, ReadFailure> {
-        // An attempt that fails leaves no earlier observation usable.
-        let stored = self.names(args.path())?.join("/");
-        self.observations()?.retire(&stored);
+        let stored = self.forget(args.path())?;
         let mut observed = Vec::new();
         let visit = |directory: &ContextDirectory<'_>, scope: &[&str]| {
             let source = self.observe_guidance(directory, scope, stop)?;
@@ -365,6 +365,15 @@ impl RepositoryReads {
         self.guidance.lock().map_err(|_| {
             ReadFailure::Failed("Repository guidance state is unavailable.".to_owned())
         })
+    }
+
+    /// Retires the observation of `requested` as a read of it starts, so an
+    /// attempt that fails, in preparation or when it runs, leaves no earlier
+    /// observation usable, and returns its stored spelling.
+    fn forget(&self, requested: &str) -> Result<String, ReadFailure> {
+        let stored = self.names(requested)?.join("/");
+        self.observations()?.retire(&stored);
+        Ok(stored)
     }
 
     fn observations(&self) -> Result<MutexGuard<'_, Observations>, ReadFailure> {

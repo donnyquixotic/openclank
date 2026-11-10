@@ -18,6 +18,8 @@ use oclank_core::tools::{
 use super::{
     RepositoryReads, content_failure, context_failure, is_not_found_context, selection_failure,
 };
+use crate::filesystem::identity::IdentityError;
+use crate::filesystem::identity::context::ContextError;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
 use crate::filesystem::identity::context::descendants::regular::content::ContentError;
 use crate::filesystem::identity::context::descendants::regular::{SelectedRegular, SelectionError};
@@ -204,7 +206,11 @@ impl Request<'_> {
         let content =
             match selected.acquire_complete(&self.reads.reach.kernel, limit, deadline, cancel) {
                 Ok(content) if *content.hash() == hash => content,
-                Ok(_) | Err(ContentError::Changed) => {
+                Ok(_) => {
+                    self.reads.observations()?.retire(&stored);
+                    return Err(changed_since_read(path).into());
+                }
+                Err(error) if is_change(&error) => {
                     self.reads.observations()?.retire(&stored);
                     return Err(changed_since_read(path).into());
                 }
@@ -306,9 +312,26 @@ impl Request<'_> {
         match parent.select_directory(OsStr::new(name), deadline, cancel) {
             Ok(DirectoryContext::NotExcluded(_)) => refused(DIRECTORY),
             Ok(DirectoryContext::Excluded) => Refusal::Denied(PolicyDenial::SecretExclusion),
-            Err(_) => refused(NOT_REGULAR),
+            Err(error) if is_not_directory(&error) => refused(NOT_REGULAR),
+            Err(error) => context_failure(error).into(),
         }
     }
+}
+
+/// Whether acquisition failed because the file itself changed while it was
+/// read, which is a change since the observation.
+const fn is_change(error: &ContentError) -> bool {
+    matches!(
+        error,
+        ContentError::Changed
+            | ContentError::Selection(
+                SelectionError::Changed | SelectionError::Profile(RegularFileError::Changed)
+            )
+    )
+}
+
+fn is_not_directory(error: &ContextError) -> bool {
+    matches!(error, ContextError::Identity(IdentityError::Io(io)) if io.kind() == io::ErrorKind::NotADirectory)
 }
 
 fn missing_failure(error: MissingError) -> Refusal {

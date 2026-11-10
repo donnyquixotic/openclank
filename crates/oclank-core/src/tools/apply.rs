@@ -26,7 +26,7 @@ const DIFF_TIME: Duration = Duration::from_millis(500);
 /// Returns a classified [`WriteFailure::Edit`]: `malformed` when
 /// `old_string` is empty or equals `new_string`, `no_match` when it does
 /// not occur in `before`, and `ambiguous` when it occurs more than once,
-/// overlapping occurrences counted.
+/// overlapping occurrences included.
 pub fn apply_edit(args: &EditArgs, before: &[u8]) -> Result<Vec<u8>, WriteFailure> {
     let (old, new) = (args.old_string(), args.new_string());
     if old.is_empty() {
@@ -36,27 +36,25 @@ pub fn apply_edit(args: &EditArgs, before: &[u8]) -> Result<Vec<u8>, WriteFailur
         return Err(malformed("old_string and new_string are identical"));
     }
     let finder = memmem::Finder::new(old);
-    let mut found = None;
-    let mut count = 0_usize;
-    let mut from = 0;
-    while let Some(offset) = finder.find(&before[from..]) {
-        found.get_or_insert(from + offset);
-        count += 1;
-        from += offset + 1;
-    }
     let path = args.path();
-    match (found, count) {
-        (Some(at), 1) => Ok([&before[..at], new.as_bytes(), &before[at + old.len()..]].concat()),
+    // Each search is linear, so a repetitive file and string cannot make
+    // the count quadratic; an occurrence overlapping the first still makes
+    // the edit ambiguous, and the count reports at least two.
+    let first = finder.find(before);
+    let second = first.and_then(|at| finder.find(&before[at + 1..]));
+    match (first, second) {
+        (Some(at), None) => Ok([&before[..at], new.as_bytes(), &before[at + old.len()..]].concat()),
         (None, _) => Err(edit_failure(
             EditClass::NoMatch,
             format!(
                 "old_string was not found in {path}; read the file again and copy the text exactly (edit class: no_match)."
             ),
         )),
-        (Some(_), count) => Err(edit_failure(
+        (Some(_), Some(_)) => Err(edit_failure(
             EditClass::Ambiguous,
             format!(
-                "old_string occurs {count} times in {path}; include enough surrounding text to make it unique (edit class: ambiguous)."
+                "old_string occurs {} times in {path}; include enough surrounding text to make it unique (edit class: ambiguous).",
+                finder.find_iter(before).count().max(2)
             ),
         )),
     }

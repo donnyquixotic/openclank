@@ -5,7 +5,7 @@ use std::sync::Arc;
 use oclank_core::permissions::{SecretExclusions, builtin_policy};
 use oclank_core::record::{EditClass, PermissionMode, Policy, SandboxKind, SandboxState};
 use oclank_core::redact::Redactor;
-use oclank_core::tools::{ReadCall, ReadTool, WriteTool};
+use oclank_core::tools::{Prepared as ReadPrepared, ReadBackend, ReadCall, ReadTool, WriteTool};
 use serde_json::json;
 
 use super::super::tests::{repository, stop};
@@ -234,28 +234,62 @@ fn a_file_changed_since_its_read_is_stale_and_its_observation_retired() {
     );
 }
 
+/// Prepares and runs the read of `path` as a session does.
+fn read_through_backend(reads: &RepositoryReads, path: &str) -> Result<String, ReadFailure> {
+    let call = ReadTool::Read
+        .validate(json!({"path": path}).as_object().unwrap())
+        .unwrap();
+    match reads.prepare(&call, &stop()) {
+        ReadPrepared::Ready(read) => read.run(&stop()),
+        ReadPrepared::Excluded => panic!("{path} is not excluded"),
+    }
+}
+
 #[test]
 fn a_failed_read_retires_the_earlier_observation() {
-    let Some((scratch, reads)) = repository(&[("a.txt", b"text\n")]) else {
+    let Some((scratch, reads)) = repository(&[("a.txt", b"text\n"), ("src/b.txt", b"text\n")])
+    else {
         return;
     };
-    let (path, aside) = (scratch.join("work/a.txt"), scratch.join("work/aside"));
+    let work = scratch.join("work");
+    // A read that fails when it runs: the file is a link by then.
     read(&reads, "a.txt");
-    fs::rename(&path, &aside).unwrap();
-    symlink("aside", &path).unwrap();
-    let call = ReadTool::Read
-        .validate(json!({"path": "a.txt"}).as_object().unwrap())
-        .unwrap();
-    let ReadCall::Read(args) = call else {
-        unreachable!("a read validates as a read")
-    };
-    assert!(reads.read(&args, &stop()).is_err());
-    fs::remove_file(&path).unwrap();
-    fs::rename(&aside, &path).unwrap();
+    fs::rename(work.join("a.txt"), work.join("aside")).unwrap();
+    symlink("aside", work.join("a.txt")).unwrap();
+    assert!(read_through_backend(&reads, "a.txt").is_err());
+    fs::remove_file(work.join("a.txt")).unwrap();
+    fs::rename(work.join("aside"), work.join("a.txt")).unwrap();
     assert_eq!(
         failure(&reads, &edit("a.txt", "text", "new")),
         (Some(EditClass::Stale), not_read_message("a.txt"))
     );
+    // A read that fails in preparation: its parent is a link by then, and
+    // moving the directory leaves the file's own stamp unchanged.
+    read(&reads, "src/b.txt");
+    fs::rename(work.join("src"), work.join("moved")).unwrap();
+    symlink("moved", work.join("src")).unwrap();
+    assert!(read_through_backend(&reads, "src/b.txt").is_err());
+    fs::remove_file(work.join("src")).unwrap();
+    fs::rename(work.join("moved"), work.join("src")).unwrap();
+    assert_eq!(
+        failure(&reads, &edit("src/b.txt", "text", "new")),
+        (Some(EditClass::Stale), not_read_message("src/b.txt"))
+    );
+}
+
+#[test]
+fn a_change_the_acquisition_detects_is_a_change_since_the_read() {
+    for change in [
+        ContentError::Changed,
+        ContentError::Selection(SelectionError::Changed),
+        ContentError::Selection(SelectionError::Profile(RegularFileError::Changed)),
+    ] {
+        assert!(is_change(&change), "{change:?}");
+    }
+    assert!(!is_change(&ContentError::TooLarge));
+    assert!(!is_change(&ContentError::Selection(SelectionError::Io(
+        io::ErrorKind::PermissionDenied.into()
+    ))));
 }
 
 #[test]
