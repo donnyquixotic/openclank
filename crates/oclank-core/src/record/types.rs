@@ -273,6 +273,13 @@ impl PayloadKey {
         Self(format!("{}{BASELINE_SUFFIX}", seq.0))
     }
 
+    /// What the payload holds: the first name after its owner's seq, such
+    /// as `block` in `12-block-3`.
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        self.0.split('-').nth(1).unwrap_or_default()
+    }
+
     /// The seq of the intent owning this key, when it names an undo
     /// baseline.
     #[must_use]

@@ -73,7 +73,8 @@ pub struct Opened {
     pub writer: Writer,
 }
 
-/// Deletes payload files no record references, which a crash left behind.
+/// Deletes payload files of the kinds this build writes that no record
+/// references, which a crash left behind; a payload of another kind is kept.
 fn collect_garbage(
     effects: &dyn Effects,
     layout: &Layout,
@@ -106,12 +107,34 @@ fn collect_garbage(
         Err(error) => return Err(error.into()),
     };
     for name in names {
-        if !name.to_str().is_some_and(|key| referenced.contains(key)) {
-            effects.remove(&payloads.join(name))?;
+        let Some(key) = name.to_str() else {
+            continue;
+        };
+        if !referenced.contains(key) && !of_a_newer_kind(key) {
+            effects.remove(&payloads.join(&name))?;
         }
     }
     effects.sync_dir(&payloads)?;
     Ok(())
+}
+
+/// The kinds of payload this build writes and knows the references of.
+const KNOWN_KINDS: [&str; 9] = [
+    "args",
+    "attachment",
+    "block",
+    "findings",
+    "preimage",
+    "result",
+    "stderr",
+    "stdout",
+    "summary",
+];
+
+/// Whether `name` is a payload of a kind this build does not write, which
+/// a newer build wrote and knows the references of, so it is kept.
+fn of_a_newer_kind(name: &str) -> bool {
+    PayloadKey::try_from(name.to_owned()).is_ok_and(|key| !KNOWN_KINDS.contains(&key.kind()))
 }
 
 fn remove_stale_segment_tmp(
