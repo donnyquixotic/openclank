@@ -80,6 +80,11 @@ impl ChangeStamp {
         self.metadata.st_mode & 0o7777
     }
 
+    /// The owner and group.
+    pub(crate) const fn ownership(&self) -> (u32, u32) {
+        (self.metadata.st_uid, self.metadata.st_gid)
+    }
+
     /// Whether the object had exactly one more link than `now` shows.
     pub(crate) fn has_one_link_more_than(&self, now: &Stat) -> bool {
         now.st_nlink.checked_add(1) == Some(self.metadata.st_nlink)

@@ -24,7 +24,15 @@ fn a_temporary_is_installed_only_where_nothing_is() {
     let directory = root.directory(deadline(), &cancel).unwrap();
     let work = worktree(&fixture);
     fs::write(work.join("taken"), b"racer").unwrap();
-    let temporary = directory.create_temporary(Some(0o640)).unwrap();
+    fs::write(work.join("original"), b"old").unwrap();
+    fs::set_permissions(work.join("original"), fs::Permissions::from_mode(0o640)).unwrap();
+    let original = directory
+        .select_regular(OsStr::new("original"), deadline(), &cancel)
+        .unwrap()
+        .unwrap()
+        .retain()
+        .unwrap();
+    let temporary = directory.create_temporary(Some(&original)).unwrap();
     let staged = work.join(temporary.name());
     assert_eq!(
         mode(&staged),
@@ -86,7 +94,11 @@ fn an_exchange_keeps_the_old_object_unwritten_until_it_is_removed() {
         "the old object is kept at the temporary's name"
     );
     assert!(!old.lost_one_link().unwrap());
-    directory.remove_temporary(&temporary).unwrap();
+    assert!(
+        !directory.remove_temporary(&temporary).unwrap(),
+        "the temporary's name no longer holds the engine's own object"
+    );
+    assert!(directory.remove_displaced(&temporary, &old).unwrap());
     assert!(old.lost_one_link().unwrap());
     let mut previous = Vec::new();
     io::Read::read_to_end(&mut &kept, &mut previous).unwrap();

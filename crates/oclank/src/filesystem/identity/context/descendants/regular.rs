@@ -143,6 +143,11 @@ impl RetainedRegular {
         self.stamp.permissions()
     }
 
+    /// The object's owner and group when it was selected.
+    pub(crate) const fn ownership(&self) -> (u32, u32) {
+        self.stamp.ownership()
+    }
+
     pub(in crate::filesystem::identity) const fn metadata(&self) -> &OwnedFd {
         &self.metadata
     }
@@ -156,6 +161,11 @@ impl SelectedRegular<'_, '_> {
     /// Returns the original metadata length, without claiming complete content acquisition.
     pub(crate) const fn byte_len(&self) -> u64 {
         self.stamp.byte_len()
+    }
+
+    /// The object's permission bits as selected.
+    pub(crate) const fn permissions(&self) -> u32 {
+        self.stamp.permissions()
     }
 
     /// Keeps this selection's object and stamp beyond the selection.

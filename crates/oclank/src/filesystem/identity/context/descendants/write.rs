@@ -33,6 +33,21 @@ pub(crate) struct Temporary {
     permissions: Option<u32>,
 }
 
+/// Why a replacement's temporary file cannot take the original's place
+/// without granting anyone more access than the original did.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TemporaryError {
+    #[error("the file belongs to another user")]
+    Owner,
+    #[error("the file's group cannot be given to its replacement")]
+    Group,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+/// A directory kept beyond its selection, held so that it cannot be reused.
+pub(crate) struct RetainedDirectory(cap_std::fs::Dir);
+
 /// Why an atomic rename did not happen.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RenameError {
@@ -55,46 +70,102 @@ impl From<rustix::io::Errno> for RenameError {
 }
 
 impl ContextDirectory<'_> {
-    /// Creates an empty temporary file in this directory for contents that
-    /// will have the permission bits `permissions`, or the process default
-    /// for a new file when `None`. A replacement's temporary is readable by
-    /// its owner alone until [`Temporary::fill`] gives it its final bits,
-    /// so its contents are never more widely readable than the original's.
+    /// Creates an empty temporary file in this directory: for a new file
+    /// with the process defaults, or to replace `original` with its owner,
+    /// group and, once [`Temporary::fill`] has run, permission bits, and no
+    /// access list the directory would have it inherit. A replacement's
+    /// temporary is readable by its owner alone until then, so its contents
+    /// are never more widely readable than the original's.
     ///
     /// # Errors
     ///
-    /// Returns the error of a name that could not be drawn or a file that
-    /// could not be created.
-    pub(crate) fn create_temporary(&self, permissions: Option<u32>) -> io::Result<Temporary> {
+    /// Returns [`TemporaryError`] when the name could not be drawn, the
+    /// file could not be created, or it could not be given the original's
+    /// owner and group.
+    pub(crate) fn create_temporary(
+        &self,
+        original: Option<&RetainedRegular>,
+    ) -> Result<Temporary, TemporaryError> {
         let mut entropy = [0_u8; 8];
         getrandom::fill(&mut entropy).map_err(io::Error::other)?;
         let suffix = u64::from_le_bytes(entropy);
         let name = OsString::from(format!("{TEMPORARY_PREFIX}{suffix:016x}"));
-        let creation = if permissions.is_some() { 0o600 } else { 0o666 };
+        let creation = if original.is_some() { 0o600 } else { 0o666 };
         let fd = rustix::fs::openat(
             &self.native().directory().0,
             &name,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(creation),
-        )?;
-        Ok(Temporary {
+        )
+        .map_err(io::Error::from)?;
+        let temporary = Temporary {
             name,
             file: File::from(fd),
-            permissions,
-        })
+            permissions: original.map(RetainedRegular::permissions),
+        };
+        if let Some(original) = original
+            && let Err(error) = temporary.take_place_of(original)
+        {
+            // The engine's own empty file; a failed removal leaves only it.
+            self.remove_temporary(&temporary).ok();
+            return Err(error);
+        }
+        Ok(temporary)
     }
 
-    /// Removes `temporary`, which was never installed.
+    /// Keeps this directory beyond its selection.
     ///
     /// # Errors
     ///
-    /// Returns the error of the removal.
-    pub(crate) fn remove_temporary(&self, temporary: &Temporary) -> io::Result<()> {
-        Ok(rustix::fs::unlinkat(
-            &self.native().directory().0,
-            &temporary.name,
-            AtFlags::empty(),
-        )?)
+    /// Returns the error of a descriptor that could not be duplicated.
+    pub(crate) fn retain(&self) -> io::Result<RetainedDirectory> {
+        Ok(RetainedDirectory(self.native().directory().0.try_clone()?))
+    }
+
+    /// Whether this is the `retained` directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a metadata query that failed.
+    pub(crate) fn is_retained(&self, retained: &RetainedDirectory) -> io::Result<bool> {
+        let this = rustix::fs::fstat(&self.native().directory().0)?;
+        let kept = rustix::fs::fstat(&retained.0)?;
+        Ok(this.st_dev == kept.st_dev && this.st_ino == kept.st_ino)
+    }
+
+    /// Removes `temporary`'s name when it still holds the engine's own
+    /// object; `false` when another object is there, which is left alone.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the lookup or the removal.
+    pub(crate) fn remove_temporary(&self, temporary: &Temporary) -> io::Result<bool> {
+        self.remove_holding(&temporary.name, &temporary.file)
+    }
+
+    /// Removes `temporary`'s name when it holds `displaced`, the object an
+    /// exchange moved there; `false` when another object is there.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the lookup or the removal.
+    pub(crate) fn remove_displaced(
+        &self,
+        temporary: &Temporary,
+        displaced: &RetainedRegular,
+    ) -> io::Result<bool> {
+        self.remove_holding(&temporary.name, displaced.metadata())
+    }
+
+    // Linux offers no removal conditional on the object, so the window
+    // between the check and the removal remains; it holds only the
+    // engine's random name.
+    fn remove_holding(&self, name: &OsStr, object: &impl AsFd) -> io::Result<bool> {
+        if !self.holds(name, object)? {
+            return Ok(false);
+        }
+        rustix::fs::unlinkat(&self.native().directory().0, name, AtFlags::empty())?;
+        Ok(true)
     }
 
     /// Installs `temporary` as `name`, which must be absent; an entry that
@@ -214,6 +285,28 @@ impl ContextDirectory<'_> {
 }
 
 impl Temporary {
+    fn take_place_of(&self, original: &RetainedRegular) -> Result<(), TemporaryError> {
+        let (owner, group) = original.ownership();
+        let created = rustix::fs::fstat(&self.file).map_err(io::Error::from)?;
+        if created.st_uid != owner {
+            return Err(TemporaryError::Owner);
+        }
+        if created.st_gid != group {
+            rustix::fs::fchown(&self.file, None, Some(rustix::fs::Gid::from_raw(group))).map_err(
+                |error| match error {
+                    rustix::io::Errno::PERM => TemporaryError::Group,
+                    error => TemporaryError::Io(error.into()),
+                },
+            )?;
+        }
+        // An access list inherited from the directory would grant entries
+        // the original never had once its group bits are restored.
+        match rustix::fs::fremovexattr(&self.file, "system.posix_acl_access") {
+            Ok(()) | Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(()),
+            Err(error) => Err(TemporaryError::Io(error.into())),
+        }
+    }
+
     /// The engine's name for the temporary file, as results report it.
     pub(crate) fn name(&self) -> &OsStr {
         &self.name

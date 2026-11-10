@@ -282,7 +282,7 @@ fn a_write_creates_an_absent_file_and_its_missing_directories_without_a_read() {
         ]
     );
     let prepared = prepared.result.unwrap();
-    assert!(matches!(prepared.found, Found::Absent(1)));
+    assert!(matches!(prepared.found, Found::Absent { missing: 1, .. }));
     assert_eq!(prepared.after, b"fn new() {}\n");
     assert_eq!(
         prepared.change.target,
@@ -296,7 +296,7 @@ fn a_write_creates_an_absent_file_and_its_missing_directories_without_a_read() {
     );
     assert!(matches!(
         ready(&reads, &write("top.rs", "")).found,
-        Found::Absent(0)
+        Found::Absent { missing: 0, .. }
     ));
 }
 

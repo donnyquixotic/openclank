@@ -21,6 +21,7 @@ use super::{Found, PreparedEdit, Refusal, is_change, is_not_directory, missing_f
 use crate::filesystem::identity::context::ContextError;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
 use crate::filesystem::identity::context::descendants::regular::{RetainedRegular, SelectionError};
+use crate::filesystem::identity::context::descendants::write::RetainedDirectory;
 use crate::filesystem::identity::context::descendants::{ContextDirectory, DirectoryContext};
 use crate::filesystem::identity::regular_file::RegularFileError;
 
@@ -36,7 +37,7 @@ impl PreparedChange for PreparedEdit {
     fn revalidate(&mut self, stop: &Stop) -> Result<(), WriteFailure> {
         let unchanged = match &self.found {
             Found::Existing(object) => self.existing_unchanged(object, stop)?,
-            Found::Absent(missing) => self.still_absent(*missing, stop)?,
+            Found::Absent { missing, ancestor } => self.still_absent(*missing, ancestor, stop)?,
         };
         if unchanged {
             return Ok(());
@@ -51,11 +52,18 @@ impl PreparedChange for PreparedEdit {
         let (deadline, cancel) = (stop.deadline(), stop.cancel());
         let existing = match &self.found {
             Found::Existing(_) => self.names.len() - 1,
-            Found::Absent(missing) => *missing,
+            Found::Absent { missing, .. } => *missing,
         };
         let ancestor = walk(&self.reads, &self.names[..existing], deadline, cancel)
             .map_err(|error| self.not_installed(walk_failure(error), &[]))?
             .ok_or_else(|| self.stale(&[]))?;
+        if let Found::Absent { ancestor: kept, .. } = &self.found
+            && !ancestor
+                .is_retained(kept)
+                .map_err(|error| self.not_installed(WriteFailure::Io(error), &[]))?
+        {
+            return Err(self.stale(&[]));
+        }
         let mut created = Vec::new();
         let mut directories = vec![ancestor];
         for end in existing + 1..self.names.len() {
@@ -122,13 +130,21 @@ impl PreparedEdit {
 
     /// Whether the target and every missing directory above it, from the
     /// component at `missing` on, are still absent.
-    fn still_absent(&self, missing: usize, stop: &Stop) -> Result<bool, WriteFailure> {
+    fn still_absent(
+        &self,
+        missing: usize,
+        ancestor: &RetainedDirectory,
+        stop: &Stop,
+    ) -> Result<bool, WriteFailure> {
         let (deadline, cancel) = (stop.deadline(), stop.cancel());
         let Some(parent) =
             walk(&self.reads, &self.names[..missing], deadline, cancel).map_err(walk_failure)?
         else {
             return Ok(false);
         };
+        if !parent.is_retained(ancestor)? {
+            return Ok(false);
+        }
         let absent: Vec<&OsStr> = self.names[missing..].iter().map(OsStr::new).collect();
         match parent.select_missing(&absent, deadline, cancel) {
             Ok(Some(_)) => Ok(true),
@@ -255,7 +271,8 @@ fn read_failure(failure: ReadFailure) -> WriteFailure {
     }
 }
 
+mod finish;
 mod place;
-use place::{created_note, with_note};
+use finish::{created_note, with_note};
 #[cfg(test)]
 mod tests;

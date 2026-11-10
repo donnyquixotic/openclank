@@ -26,6 +26,7 @@ use crate::filesystem::identity::context::descendants::regular::content::Content
 use crate::filesystem::identity::context::descendants::regular::{
     RetainedRegular, SelectedRegular, SelectionError,
 };
+use crate::filesystem::identity::context::descendants::write::RetainedDirectory;
 use crate::filesystem::identity::context::descendants::{ContextDirectory, DirectoryContext};
 use crate::filesystem::identity::regular_file::RegularFileError;
 
@@ -91,9 +92,12 @@ pub(super) struct PreparedEdit {
 enum Found {
     /// An existing file, the object this session's last read observed.
     Existing(RetainedRegular),
-    /// Absent from the component at this index on; the ones before it are
-    /// existing directories.
-    Absent(usize),
+    /// Absent from the component `missing` on; the ones before it are
+    /// existing directories, the deepest of which is `ancestor`.
+    Absent {
+        missing: usize,
+        ancestor: RetainedDirectory,
+    },
 }
 
 impl WriteBackend for RepositoryReads {
@@ -295,7 +299,11 @@ impl Request<'_> {
             )));
         }
         let target = Target::Created(names.join("/"));
-        self.ready(names, Found::Absent(missing), target, Mode::Regular, None)
+        let found = Found::Absent {
+            missing,
+            ancestor: parent.retain()?,
+        };
+        self.ready(names, found, target, Mode::Regular, None)
     }
 
     /// The change of `target`, which holds `before` or is absent, to the

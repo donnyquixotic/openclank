@@ -1,25 +1,30 @@
 //! Placing a change's contents at its target. The temporary file is staged
-//! and the target checked once more; an existing file is then exchanged
-//! with the temporary in one atomic rename, so the displaced object stays
-//! reachable until it is verified to be the one observed, and an absent
-//! name receives the temporary without replacing anything. Nothing is
-//! claimed as installed until the final name is verified to hold the
-//! engine's object, and an entry another writer put there is given back,
-//! never removed.
+//! with the original's owner, group and permission bits, and the target
+//! checked once more. An existing file is then exchanged with the
+//! temporary in one atomic rename, so the displaced object stays reachable
+//! at the temporary's name; the exchange is kept only when the name holds
+//! the engine's object, the directory is still where it was, and the
+//! displaced object is the one observed with its bytes and mode, and it is
+//! undone otherwise. An absent name receives the temporary without
+//! replacing anything. A name is only ever removed while it holds the
+//! object the engine expects there.
 
 use std::io;
 use std::time::Instant;
 
-use oclank_core::tools::{InstallFailure, Stop, WriteFailure, WriteTool};
+use oclank_core::tools::{InstallFailure, MAX_EDIT_BYTES, Stop, WriteFailure};
 use tokio_util::sync::CancellationToken;
 
-use super::super::super::observations::Observation;
-use super::super::{Found, PreparedEdit, Refusal, missing_failure};
+use super::super::super::{content_failure, selection_failure};
+use super::super::{Found, PreparedEdit, Refusal, is_change, missing_failure};
+use super::finish::{created_note, with_note};
 use super::{FINISH_WITHIN, read_failure};
 use crate::filesystem::identity::context::descendants::ContextDirectory;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
 use crate::filesystem::identity::context::descendants::regular::{RetainedRegular, SelectionError};
-use crate::filesystem::identity::context::descendants::write::{RenameError, Temporary};
+use crate::filesystem::identity::context::descendants::write::{
+    RenameError, Temporary, TemporaryError,
+};
 use crate::filesystem::identity::regular_file::RegularFileError;
 
 impl PreparedEdit {
@@ -31,13 +36,13 @@ impl PreparedEdit {
         created: &[String],
         stop: &Stop,
     ) -> Result<Temporary, InstallFailure> {
-        let permissions = match &self.found {
-            Found::Existing(object) => Some(object.permissions()),
-            Found::Absent(_) => None,
+        let original = match &self.found {
+            Found::Existing(object) => Some(object),
+            Found::Absent { .. } => None,
         };
         let temporary = parent
-            .create_temporary(permissions)
-            .map_err(|error| self.unwritten("write", &error, created))?;
+            .create_temporary(original)
+            .map_err(|error| self.not_taken(error, created))?;
         let refusal = if let Err(error) = temporary.fill(&self.after) {
             Some(self.unwritten("write", &error, created))
         } else if let Err(stopped) = stop.check() {
@@ -64,13 +69,10 @@ impl PreparedEdit {
     ) -> Result<(), InstallFailure> {
         match &self.found {
             Found::Existing(object) => self.replace(parent, temporary, object, created),
-            Found::Absent(_) => self.create(parent, temporary, created),
+            Found::Absent { .. } => self.create(parent, temporary, created),
         }
     }
 
-    /// Exchanges the temporary with the existing file; keeps the exchange
-    /// only when the name holds the engine's object and the displaced one
-    /// is the object observed, which is then removed.
     fn replace(
         &self,
         parent: &ContextDirectory<'_>,
@@ -91,60 +93,127 @@ impl PreparedEdit {
             };
             return Err(discarded(parent, temporary, failure));
         }
-        let at = temporary.name().to_string_lossy();
+        let (deadline, never) = finishing();
         match parent.holds_temporary(self.file(), temporary) {
             Ok(true) => {}
             Ok(false) => return Err(self.foreign_installed(parent, temporary, created)),
-            Err(error) => {
-                return Err(InstallFailure::Io {
-                    message: with_note(
-                        &format!(
-                            "{} could not be verified after the rename: {}; the previous file may be at {at}.",
-                            self.requested,
-                            error.kind()
-                        ),
-                        created,
-                    ),
-                    installed: false,
-                });
+            Err(error) => return Err(self.unverified(&error, temporary, created)),
+        }
+        if parent.recheck(deadline, &never).is_err() {
+            return Err(self.exchanged_back(parent, temporary, created, self.moved(created)));
+        }
+        match self.displaced_unchanged(parent, temporary, object, deadline, &never) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(self.exchanged_back(parent, temporary, created, self.stale(created)));
+            }
+            Err(failure) => {
+                let failure = self.not_installed(failure, created);
+                return Err(self.exchanged_back(parent, temporary, created, failure));
             }
         }
-        if !parent.temporary_holds(temporary, object).unwrap_or(false) {
-            return Err(self.racer_restored(parent, temporary, created));
+        self.retire_displaced(parent, temporary, object, created)
+    }
+
+    /// Removes the verified displaced object from the temporary's name.
+    fn retire_displaced(
+        &self,
+        parent: &ContextDirectory<'_>,
+        temporary: &Temporary,
+        object: &RetainedRegular,
+        created: &[String],
+    ) -> Result<(), InstallFailure> {
+        let at = temporary.name().to_string_lossy();
+        match parent.remove_displaced(temporary, object) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(self.installed_but(
+                    &format!("the previous version at {at} changed and was kept there"),
+                    created,
+                ));
+            }
+            Err(error) => {
+                return Err(self.installed_but(
+                    &format!(
+                        "the previous version could not be removed from {at}: {}",
+                        error.kind()
+                    ),
+                    created,
+                ));
+            }
         }
-        parent.remove_temporary(temporary).map_err(|error| {
-            self.installed_but(
+        match object.lost_one_link() {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                Err(self.installed_but("the previous version still has another link", created))
+            }
+            Err(error) => Err(self.installed_but(
                 &format!(
-                    "the previous version could not be removed from {at}: {}",
+                    "the previous version's links could not be checked: {}",
                     error.kind()
                 ),
                 created,
-            )
-        })?;
-        if !object.lost_one_link().unwrap_or(false) {
-            return Err(self.installed_but(
-                "the previous version's links could not be verified",
-                created,
-            ));
+            )),
         }
-        Ok(())
     }
 
-    /// Another writer replaced the file after the last check: its entry
-    /// goes back to the name, and only the engine's own object is removed.
-    fn racer_restored(
+    /// Whether the object the exchange moved to the temporary's name is
+    /// the one observed, with the observed bytes and permission bits.
+    fn displaced_unchanged(
+        &self,
+        parent: &ContextDirectory<'_>,
+        temporary: &Temporary,
+        object: &RetainedRegular,
+        deadline: Instant,
+        never: &CancellationToken,
+    ) -> Result<bool, WriteFailure> {
+        if !parent.temporary_holds(temporary, object)? {
+            return Ok(false);
+        }
+        let selected = match parent.select_regular(temporary.name(), deadline, never) {
+            Ok(Some(selected)) => selected,
+            Ok(None) | Err(SelectionError::Profile(RegularFileError::WrongKind)) => {
+                return Ok(false);
+            }
+            Err(SelectionError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(false);
+            }
+            Err(error) => return Err(read_failure(selection_failure(error))),
+        };
+        if selected.permissions() != object.permissions() {
+            return Ok(false);
+        }
+        let limit = usize::try_from(MAX_EDIT_BYTES).unwrap_or(usize::MAX);
+        let expected = self.change.preimage().map(|preimage| &preimage.hash);
+        match selected.acquire_complete(&self.reads.reach.kernel, limit, deadline, never) {
+            Ok(content) => Ok(Some(content.hash()) == expected),
+            Err(error) if is_change(&error) => Ok(false),
+            Err(error) => Err(read_failure(content_failure(error))),
+        }
+    }
+
+    /// Undoes the exchange, so the name holds again what was there, and
+    /// removes the engine's own object; reports `failure` when that worked.
+    fn exchanged_back(
         &self,
         parent: &ContextDirectory<'_>,
         temporary: &Temporary,
         created: &[String],
+        failure: InstallFailure,
     ) -> InstallFailure {
         let at = temporary.name().to_string_lossy();
         match parent.exchange(temporary, self.file()) {
-            Ok(()) => discarded(parent, temporary, self.stale(created)),
-            Err(_) => self.installed_but(
-                &format!("the entry another writer saved there is kept at {at}"),
-                created,
-            ),
+            Ok(()) => discarded(parent, temporary, failure),
+            Err(error) => InstallFailure::Io {
+                message: with_note(
+                    &format!(
+                        "{failure} The rename could not be undone: {}; the previous file is at {at}.",
+                        error_kind(&error)
+                    ),
+                    created,
+                ),
+                installed: false,
+            },
         }
     }
 
@@ -160,7 +229,7 @@ impl PreparedEdit {
         let at = temporary.name().to_string_lossy();
         let undone = match &self.found {
             Found::Existing(_) => parent.exchange(temporary, self.file()),
-            Found::Absent(_) => parent.withdraw(temporary, self.file()),
+            Found::Absent { .. } => parent.withdraw(temporary, self.file()),
         };
         match undone {
             Ok(()) => InstallFailure::Execution(with_note(
@@ -183,7 +252,7 @@ impl PreparedEdit {
     }
 
     /// Renames the temporary into the absent name, keeping any entry that
-    /// appeared there.
+    /// appeared there, and undoes it if the directory moved meanwhile.
     fn create(
         &self,
         parent: &ContextDirectory<'_>,
@@ -208,9 +277,28 @@ impl PreparedEdit {
             return Err(discarded(parent, temporary, failure));
         }
         match parent.holds_temporary(self.file(), temporary) {
-            Ok(true) => Ok(()),
-            Ok(false) | Err(_) => Err(self.foreign_installed(parent, temporary, created)),
+            Ok(true) => {}
+            Ok(false) => return Err(self.foreign_installed(parent, temporary, created)),
+            Err(error) => return Err(self.unverified(&error, temporary, created)),
         }
+        let (deadline, never) = finishing();
+        if parent.recheck(deadline, &never).is_ok() {
+            return Ok(());
+        }
+        Err(match parent.withdraw(temporary, self.file()) {
+            Ok(()) => discarded(parent, temporary, self.moved(created)),
+            Err(error) => InstallFailure::Io {
+                message: with_note(
+                    &format!(
+                        "The directory of {} moved during the change, and the new file in it could not be withdrawn: {}.",
+                        self.requested,
+                        error_kind(&error)
+                    ),
+                    created,
+                ),
+                installed: false,
+            },
+        })
     }
 
     /// Whether the target is still as revalidation found it, rechecked
@@ -221,7 +309,7 @@ impl PreparedEdit {
         stop: &Stop,
     ) -> Result<bool, WriteFailure> {
         let (deadline, cancel) = (stop.deadline(), stop.cancel());
-        let selection = |error| read_failure(super::super::super::selection_failure(error));
+        let selection = |error| read_failure(selection_failure(error));
         match &self.found {
             Found::Existing(object) => match parent.select_regular(self.file(), deadline, cancel) {
                 Ok(Some(selected)) => selected
@@ -233,7 +321,7 @@ impl PreparedEdit {
                 }
                 Err(error) => Err(selection(error)),
             },
-            Found::Absent(_) => match parent.select_missing(&[self.file()], deadline, cancel) {
+            Found::Absent { .. } => match parent.select_missing(&[self.file()], deadline, cancel) {
                 Ok(Some(_)) => Ok(true),
                 Ok(None) | Err(MissingError::Changed | MissingError::Excluded) => Ok(false),
                 Err(error) => match missing_failure(error) {
@@ -244,58 +332,8 @@ impl PreparedEdit {
         }
     }
 
-    /// Syncs every directory whose entries changed, deepest first, then
-    /// advances the observation; the contents are verified at the name by
-    /// now, so a failure only leaves their durability unproven.
-    pub(super) fn finish(
-        &self,
-        directories: &[ContextDirectory<'_>],
-        created: &[String],
-    ) -> Result<String, InstallFailure> {
-        let (deadline, never) = (Instant::now() + FINISH_WITHIN, CancellationToken::new());
-        for directory in directories.iter().rev() {
-            directory.sync(deadline, &never).map_err(|error| {
-                self.installed_but(&format!("a directory sync failed: {error}"), created)
-            })?;
-        }
-        if let Ok(mut observations) = self.reads.observations() {
-            let installed = directories.last().and_then(|parent| {
-                parent
-                    .select_regular(self.file(), deadline, &never)
-                    .ok()
-                    .flatten()
-                    .and_then(|selected| selected.retain().ok())
-            });
-            match installed {
-                Some(object) => observations.record(
-                    self.stored().to_owned(),
-                    Observation::new(object, self.change.after.hash.clone()),
-                ),
-                None => observations.retire(self.stored()),
-            }
-        }
-        Ok(with_note(&self.result(), created))
-    }
-
-    fn result(&self) -> String {
-        let path = &self.requested;
-        match (self.tool, &self.found) {
-            (WriteTool::Edit, _) => format!(
-                "Applied edit to {path}: {} removed, {} added.",
-                counted(self.lines.0, "line"),
-                counted(self.lines.1, "line")
-            ),
-            (WriteTool::Write, Found::Existing(_)) => {
-                format!("Wrote {path} ({}).", counted(self.after.len(), "byte"))
-            }
-            (WriteTool::Write, Found::Absent(_)) => {
-                format!("Created {path} ({}).", counted(self.after.len(), "byte"))
-            }
-        }
-    }
-
     /// The new contents are verified at the name, but `what` went wrong.
-    fn installed_but(&self, what: &str, created: &[String]) -> InstallFailure {
+    pub(super) fn installed_but(&self, what: &str, created: &[String]) -> InstallFailure {
         InstallFailure::Io {
             message: with_note(
                 &format!(
@@ -305,6 +343,58 @@ impl PreparedEdit {
                 created,
             ),
             installed: true,
+        }
+    }
+
+    /// The name could not be checked after the rename.
+    fn unverified(
+        &self,
+        error: &io::Error,
+        temporary: &Temporary,
+        created: &[String],
+    ) -> InstallFailure {
+        InstallFailure::Io {
+            message: with_note(
+                &format!(
+                    "{} could not be verified after the rename: {}; its previous entry may be at {}.",
+                    self.requested,
+                    error.kind(),
+                    temporary.name().to_string_lossy()
+                ),
+                created,
+            ),
+            installed: false,
+        }
+    }
+
+    fn moved(&self, created: &[String]) -> InstallFailure {
+        InstallFailure::Execution(with_note(
+            &format!(
+                "The directory of {} moved during the change; nothing was written.",
+                self.requested
+            ),
+            created,
+        ))
+    }
+
+    /// The temporary could not take the original's place.
+    fn not_taken(&self, error: TemporaryError, created: &[String]) -> InstallFailure {
+        match error {
+            TemporaryError::Owner => InstallFailure::Execution(with_note(
+                &format!(
+                    "{} belongs to another user, so replacing it would change its owner; nothing was written.",
+                    self.requested
+                ),
+                created,
+            )),
+            TemporaryError::Group => InstallFailure::Execution(with_note(
+                &format!(
+                    "The group of {} cannot be given to its replacement; nothing was written.",
+                    self.requested
+                ),
+                created,
+            )),
+            TemporaryError::Io(error) => self.unwritten("write", &error, created),
         }
     }
 
@@ -324,21 +414,35 @@ impl PreparedEdit {
     }
 }
 
+/// The bound of the steps after a rename, which run to completion whatever
+/// the turn does.
+pub(super) fn finishing() -> (Instant, CancellationToken) {
+    (Instant::now() + FINISH_WITHIN, CancellationToken::new())
+}
+
+fn error_kind(error: &RenameError) -> String {
+    match error {
+        RenameError::Io(error) => error.kind().to_string(),
+        other => other.to_string(),
+    }
+}
+
 /// Removes the engine's own `temporary`, never installed, and adds to
-/// `failure` that its removal failed, naming it, when it did.
+/// `failure` what was left at its name when it could not.
 fn discarded(
     parent: &ContextDirectory<'_>,
     temporary: &Temporary,
     failure: InstallFailure,
 ) -> InstallFailure {
-    let Err(error) = parent.remove_temporary(temporary) else {
-        return failure;
+    let at = temporary.name().to_string_lossy();
+    let left = match parent.remove_temporary(temporary) {
+        Ok(true) => return failure,
+        Ok(false) => format!("An entry the engine did not write is at {at}; it was left there."),
+        Err(error) => format!(
+            "The temporary file {at} could not be removed: {}.",
+            error.kind()
+        ),
     };
-    let left = format!(
-        "The temporary file {} could not be removed: {}.",
-        temporary.name().to_string_lossy(),
-        error.kind()
-    );
     let joined = |message: String| {
         if message.is_empty() {
             left.clone()
@@ -356,32 +460,5 @@ fn discarded(
         InstallFailure::Stopped(stopped, message) => {
             InstallFailure::Stopped(stopped, joined(message))
         }
-    }
-}
-
-/// `n` of `unit`, pluralized.
-fn counted(n: usize, unit: &str) -> String {
-    if n == 1 {
-        format!("1 {unit}")
-    } else {
-        format!("{n} {unit}s")
-    }
-}
-
-/// The sentence naming the directories created, empty when there are none.
-pub(super) fn created_note(created: &[String]) -> String {
-    if created.is_empty() {
-        String::new()
-    } else {
-        format!("Created directories: {}.", created.join(", "))
-    }
-}
-
-pub(super) fn with_note(message: &str, created: &[String]) -> String {
-    let note = created_note(created);
-    if note.is_empty() {
-        message.to_owned()
-    } else {
-        format!("{message} {note}")
     }
 }
