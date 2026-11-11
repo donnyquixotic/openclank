@@ -26,6 +26,15 @@ fn candidate() -> Policy {
     policy
 }
 
+fn final_policy() -> Policy {
+    Policy {
+        source: ConfigSource::Resume,
+        from_answer: None,
+        declined: None,
+        ..candidate()
+    }
+}
+
 fn child_grant() -> (SimFs, Seq, Seq) {
     let (root, parent) = delegating();
     let mut child = root.child(parent);
@@ -84,10 +93,7 @@ fn assert_published(fs: &SimFs, parent: Seq, answer: Seq) {
     else {
         unreachable!()
     };
-    assert_eq!(
-        (last.source, last.from_answer, last.declined),
-        (ConfigSource::Resume, None, None)
-    );
+    assert_eq!(last, &final_policy());
 }
 
 #[test]
@@ -109,6 +115,17 @@ fn root_closures_and_unchanged_resume_policies_are_durable_and_normalized() {
     assert_eq!(closed[0].lowered_from, Some(PermissionMode::AutoEdit));
     let second = resumed.publish_policy(candidate()).unwrap();
     assert!(second > first);
+    for seq in [first, second] {
+        assert_eq!(
+            resumed
+                .records()
+                .iter()
+                .find(|record| record.seq == seq)
+                .unwrap()
+                .body,
+            RecordBody::Policy(final_policy())
+        );
+    }
     assert_eq!(closures(resumed.records(), key).len(), 1);
     assert_eq!(resumed.records().iter().filter(|record| matches!(&record.body, RecordBody::Policy(policy) if policy.source==ConfigSource::Resume)).count(), 2);
     assert_eq!(
