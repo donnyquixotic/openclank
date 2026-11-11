@@ -173,7 +173,7 @@ fn mixed_changes_install_additions_and_hold_all_accepted_removals_together() {
 fn unknown_historical_cap_is_not_inferred_and_a_known_cap_raise_preserves_mode() {
     let f = Fixture::new();
     let mut current = policy(&f, &[]);
-    current.lowered_from = Some(PermissionMode::FullAuto);
+    current.lowered_from = Some(PermissionMode::AutoEdit);
     assert!(matches!(
         step(&f, &current, Activity::SafeBoundary, None, None).unwrap(),
         Attempt::Ready(_)

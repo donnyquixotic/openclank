@@ -41,18 +41,15 @@ impl CurrentChange {
             protected_paths: source.protected_paths.clone(),
             max_mode,
         };
-        let previous = current.map_or_else(
-            || target.clone(),
-            |current| Restrictions {
-                deny: current.policy.deny_rules.clone(),
-                protected_paths: current.policy.protected_paths.clone(),
-                max_mode: current.max_mode.unwrap_or(max_mode),
-            },
-        );
+        let previous = current.map(|current| Restrictions {
+            deny: current.policy.deny_rules.clone(),
+            protected_paths: current.policy.protected_paths.clone(),
+            max_mode: current.max_mode.unwrap_or(max_mode),
+        });
         let held = current.and_then(|current| current.policy.secret_exclusions.as_ref());
         Self {
             restrictions: Change {
-                loss: Relaxation::between(&previous, &target),
+                loss: Relaxation::between(previous.as_ref().unwrap_or(&target), &target),
                 target,
             },
             removed: held.map_or_else(SecretExclusions::default, |held| {
