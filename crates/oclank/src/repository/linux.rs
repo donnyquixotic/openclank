@@ -11,9 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use oclank_core::permissions::SecretExclusions;
-use oclank_core::tools::{
-    MAX_EDIT_BYTES, Prepared, ReadArgs, ReadBackend, ReadCall, ReadFailure, ReadTool, Stop,
-};
+use oclank_core::tools::{MAX_EDIT_BYTES, ReadArgs, ReadBackend, ReadFailure, Stop};
 use tokio_util::sync::CancellationToken;
 
 use super::request::{self, OutsideWorktree};
@@ -32,7 +30,6 @@ use failures::{
 };
 use guidance::TurnGuidance;
 use observations::{Observation, Observations};
-use prepared::{PreparedFileRead, PreparedGrep, PreparedList, Refused};
 use resolve::{Aliases, Resolved};
 
 /// The largest file a read acquires; a larger one is refused whole, never
@@ -66,7 +63,7 @@ pub(super) enum ReadsUnavailable {
 }
 
 /// Constructs file tools from the same roots that selected policy sources.
-pub(super) fn open(selection: &Selection, data: &Path, exclusions: &SecretExclusions) -> Opened {
+pub(super) fn open(selection: &Selection, data: &Path) -> Opened {
     let (reach, worktree) = match selection {
         Selection::Repository(discovery) => (
             observe(discovery, data),
@@ -84,9 +81,7 @@ pub(super) fn open(selection: &Selection, data: &Path, exclusions: &SecretExclus
     };
     match reach {
         Ok(reach) => {
-            let mut backend = RepositoryReads::new(reach, worktree.to_owned());
-            backend.exclusions = exclusions.clone();
-            let backend = Arc::new(backend);
+            let backend = Arc::new(RepositoryReads::new(reach, worktree.to_owned()));
             Opened {
                 reads: Some(Arc::clone(&backend) as Arc<dyn ReadBackend>),
                 writes: Some(backend),
@@ -144,69 +139,6 @@ impl RepositoryReads {
             exclusions: SecretExclusions::default(),
             guidance: Arc::default(),
             observations: Arc::default(),
-        }
-    }
-}
-
-impl ReadBackend for RepositoryReads {
-    fn implements(&self, tool: ReadTool) -> bool {
-        match tool {
-            ReadTool::Grep | ReadTool::List | ReadTool::Read => true,
-        }
-    }
-
-    fn turn_guidance(&self, stop: &Stop) -> Result<String, ReadFailure> {
-        let root = self
-            .reach
-            .context
-            .directory(stop.deadline(), stop.cancel())
-            .map_err(context_failure)?;
-        let observed = self.observe_guidance(&root, &[], &Aliases::default(), stop)?;
-        let mut turn = self.turn()?;
-        turn.reset();
-        turn.supply(vec![(String::new(), observed)])
-    }
-
-    fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
-        match call {
-            ReadCall::Read(args) => match self.forget(args.path()).and_then(|_| {
-                self.locate(
-                    args.path(),
-                    stop,
-                    |_, _, _| Ok(()),
-                    |_, resolved| {
-                        self.observations()?.retire(&resolved.stored());
-                        Ok(())
-                    },
-                )
-            }) {
-                Ok(Located::Excluded) => Prepared::Excluded,
-                Ok(Located::Missing | Located::Found(())) => {
-                    Prepared::Ready(Box::new(PreparedFileRead {
-                        reads: self.clone(),
-                        args: args.clone(),
-                    }))
-                }
-                // The run reports what preparation found, even if the path
-                // has changed since.
-                Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
-            },
-            ReadCall::List(args) => match self.list_excluded(args.path(), stop) {
-                Ok(true) => Prepared::Excluded,
-                Ok(false) => Prepared::Ready(Box::new(PreparedList {
-                    reads: self.clone(),
-                    args: args.clone(),
-                })),
-                Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
-            },
-            ReadCall::Grep(args) => match self.search_excluded(args.path(), stop) {
-                Ok(true) => Prepared::Excluded,
-                Ok(false) => Prepared::Ready(Box::new(PreparedGrep {
-                    reads: self.clone(),
-                    args: args.clone(),
-                })),
-                Err(failure) => Prepared::Ready(Box::new(Refused(failure))),
-            },
         }
     }
 }
@@ -476,6 +408,7 @@ fn outside(error: OutsideWorktree) -> ReadFailure {
     ReadFailure::Failed(error.to_string())
 }
 
+mod backend;
 mod edit;
 mod failures;
 mod grep;

@@ -177,12 +177,12 @@ impl ReadBackend for Stopping {
         false
     }
 
-    fn turn_guidance(&self, stop: &Stop) -> Result<String, ReadFailure> {
+    fn turn_guidance(&self, _: &SecretExclusions, stop: &Stop) -> Result<String, ReadFailure> {
         stop.check()?;
         Ok(String::new())
     }
 
-    fn prepare(&self, _: &ReadCall, _: &Stop) -> Prepared {
+    fn prepare(&self, _: &ReadCall, _: &SecretExclusions, _: &Stop) -> Prepared {
         Prepared::Excluded
     }
 }
@@ -240,7 +240,7 @@ impl ReadBackend for Waiting {
         false
     }
 
-    fn turn_guidance(&self, stop: &Stop) -> Result<String, ReadFailure> {
+    fn turn_guidance(&self, _: &SecretExclusions, stop: &Stop) -> Result<String, ReadFailure> {
         if let Some(sender) = self.sender.lock().unwrap().take() {
             for command in &self.commands {
                 sender.try_send(command.clone()).unwrap();
@@ -265,7 +265,7 @@ impl ReadBackend for Waiting {
         self.finish.clone().map_err(ReadFailure::Failed)
     }
 
-    fn prepare(&self, _: &ReadCall, _: &Stop) -> Prepared {
+    fn prepare(&self, _: &ReadCall, _: &SecretExclusions, _: &Stop) -> Prepared {
         Prepared::Excluded
     }
 }

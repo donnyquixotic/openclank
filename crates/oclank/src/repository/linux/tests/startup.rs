@@ -6,11 +6,12 @@ use oclank_core::redact::Redactor;
 
 fn invoke(
     reads: &dyn ReadBackend,
+    exclusions: &SecretExclusions,
     tool: ReadTool,
     value: &serde_json::Value,
 ) -> Result<String, String> {
     let call = tool.validate(value.as_object().unwrap()).unwrap();
-    match reads.prepare(&call, &stop()) {
+    match reads.prepare(&call, exclusions, &stop()) {
         Prepared::Excluded => Err(EXCLUDED.into()),
         Prepared::Ready(read) => read.run(&stop()).map_err(|error| error.to_string()),
     }
@@ -53,20 +54,18 @@ fn loaded_initial_exclusions_reach_guidance_reads_lists_search_and_aliases() {
     .unwrap();
     let selection =
         Selection::Repository(RepositoryDiscovery::within_fixture(&work, &scratch).unwrap());
-    let opened = open(
-        &selection,
-        &data,
-        loaded.policy.secret_exclusions.as_ref().unwrap(),
-    );
+    let exclusions = loaded.policy.secret_exclusions.unwrap();
+    let opened = open(&selection, &data);
     let reads = opened.reads.unwrap();
     assert_eq!(
-        reads.turn_guidance(&stop()).unwrap(),
+        reads.turn_guidance(&exclusions, &stop()).unwrap(),
         "1 guidance source(s) omitted.\n"
     );
     for path in ["private/secret.txt", "innocent.txt"] {
         assert_eq!(
             invoke(
                 reads.as_ref(),
+                &exclusions,
                 ReadTool::Read,
                 &serde_json::json!({"path":path})
             )
@@ -76,6 +75,7 @@ fn loaded_initial_exclusions_reach_guidance_reads_lists_search_and_aliases() {
     }
     let listed = invoke(
         reads.as_ref(),
+        &exclusions,
         ReadTool::List,
         &serde_json::json!({"path":"private"}),
     )
@@ -83,6 +83,7 @@ fn loaded_initial_exclusions_reach_guidance_reads_lists_search_and_aliases() {
     assert_eq!(listed, EXCLUDED);
     let searched = invoke(
         reads.as_ref(),
+        &exclusions,
         ReadTool::Grep,
         &serde_json::json!({"pattern":"canary"}),
     )
@@ -104,13 +105,15 @@ fn plain_file_tools_exclude_the_data_identity_and_its_aliases() {
     fs::write(data.join("secret.txt"), "hidden-canary").unwrap();
     symlink("state", work.join("alias")).unwrap();
     let selection = Selection::Plain(DirectoryIdentity::open(&work).unwrap());
-    let opened = open(&selection, &data, &SecretExclusions::default());
+    let opened = open(&selection, &data);
     let reads = opened.reads.unwrap();
+    let exclusions = SecretExclusions::default();
     assert!(opened.writes.is_some());
     for path in ["state/secret.txt", "alias/secret.txt"] {
         assert!(
             invoke(
                 reads.as_ref(),
+                &exclusions,
                 ReadTool::Read,
                 &serde_json::json!({"path":path})
             )
@@ -119,6 +122,7 @@ fn plain_file_tools_exclude_the_data_identity_and_its_aliases() {
     }
     let listed = invoke(
         reads.as_ref(),
+        &exclusions,
         ReadTool::List,
         &serde_json::json!({"path":"."}),
     )
@@ -127,6 +131,7 @@ fn plain_file_tools_exclude_the_data_identity_and_its_aliases() {
     assert!(!listed.contains("alias"), "{listed}");
     let searched = invoke(
         reads.as_ref(),
+        &exclusions,
         ReadTool::Grep,
         &serde_json::json!({"pattern":"canary"}),
     )

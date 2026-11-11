@@ -72,7 +72,7 @@ fn a_listing_sorts_entries_and_counts_what_it_leaves_out() {
     assert!(list(&reads, ".").unwrap().contains("3 excluded"));
     assert_eq!(list(&reads, "private").unwrap_err(), EXCLUDED);
     assert!(matches!(
-        reads.prepare(&ReadCall::List(args("private")), &stop()),
+        reads.prepare(&ReadCall::List(args("private")), &reads.exclusions, &stop()),
         Prepared::Excluded
     ));
     assert!(reads.implements(ReadTool::List));
@@ -180,7 +180,9 @@ fn a_failure_found_while_preparing_a_listing_is_what_it_reports() {
     };
     let work = scratch.join("work");
     symlink("../../outside", work.join("swap")).unwrap();
-    let Prepared::Ready(prepared) = reads.prepare(&ReadCall::List(args("swap")), &stop()) else {
+    let Prepared::Ready(prepared) =
+        reads.prepare(&ReadCall::List(args("swap")), &reads.exclusions, &stop())
+    else {
         panic!("a link leaving the worktree is refused, not excluded");
     };
     // The link becomes a directory before the listing runs.
@@ -199,7 +201,7 @@ fn a_listing_attaches_guidance_of_its_scope() {
     ]) else {
         return;
     };
-    reads.turn_guidance(&stop()).unwrap();
+    reads.turn_guidance(&reads.exclusions, &stop()).unwrap();
     assert_eq!(
         reads.list(&args("docs"), &stop()).unwrap(),
         "Repository guidance from docs/AGENTS.md (applies to docs/):\nDocs.\n\nAGENTS.md\na.md\n"

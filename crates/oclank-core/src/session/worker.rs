@@ -10,6 +10,7 @@ use std::thread::{self, JoinHandle};
 
 use tokio::sync::oneshot;
 
+use crate::permissions::SecretExclusions;
 use crate::tools::{Prepared, ReadBackend, ReadCall, ReadFailure, Stop};
 
 /// What a read produced: its bounded result, or why it has none.
@@ -33,6 +34,7 @@ impl Worker {
     pub(super) fn spawn(
         backend: Arc<dyn ReadBackend>,
         call: ReadCall,
+        exclusions: SecretExclusions,
         stop: Stop,
     ) -> io::Result<Self> {
         let (excluded_tx, excluded) = oneshot::channel();
@@ -41,7 +43,7 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("oclank-read".to_owned())
             .spawn(move || {
-                let prepared = match backend.prepare(&call, &stop) {
+                let prepared = match backend.prepare(&call, &exclusions, &stop) {
                     Prepared::Excluded => {
                         // The engine denies the call; nothing is left to do.
                         excluded_tx.send(true).ok();

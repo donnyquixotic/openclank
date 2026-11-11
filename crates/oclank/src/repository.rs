@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use oclank_core::permissions::SecretExclusions;
 use oclank_core::tools::{ReadBackend, WriteBackend};
 
 #[cfg(target_os = "linux")]
@@ -32,8 +31,8 @@ impl Opened {
     }
 }
 
-/// Opens native backends with the initial policy's exclusions and no source/binding lock.
-pub(crate) fn open(selection: &Selection, data: &Path, exclusions: &SecretExclusions) -> Opened {
+/// Opens native backends from fixed roots without a source or binding lock.
+pub(crate) fn open(selection: &Selection, data: &Path) -> Opened {
     match selection {
         Selection::Unbound { reason, .. } => {
             Opened::unavailable(Unavailable::Native(reason.to_string()))
@@ -42,7 +41,7 @@ pub(crate) fn open(selection: &Selection, data: &Path, exclusions: &SecretExclus
             Opened::unavailable(Unavailable::Root)
         }
         Selection::Repository(_) | Selection::Plain(_) => match std::fs::metadata(data) {
-            Ok(_) => native(selection, data, exclusions),
+            Ok(_) => native(selection, data),
             Err(error) => Opened::unavailable(if error.kind() == std::io::ErrorKind::NotFound {
                 Unavailable::DataMissing
             } else {
@@ -53,12 +52,12 @@ pub(crate) fn open(selection: &Selection, data: &Path, exclusions: &SecretExclus
 }
 
 #[cfg(target_os = "linux")]
-fn native(selection: &Selection, data: &Path, exclusions: &SecretExclusions) -> Opened {
-    linux::open(selection, data, exclusions)
+fn native(selection: &Selection, data: &Path) -> Opened {
+    linux::open(selection, data)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn native(_selection: &Selection, _data: &Path, _exclusions: &SecretExclusions) -> Opened {
+fn native(_selection: &Selection, _data: &Path) -> Opened {
     Opened::unavailable(Unavailable::Native(
         "native file access is unsupported on this platform".to_owned(),
     ))

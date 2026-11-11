@@ -17,7 +17,7 @@ fn read_through_backend(reads: &RepositoryReads, path: &str) -> Result<String, R
     let call = ReadTool::Read
         .validate(json!({"path": path}).as_object().unwrap())
         .unwrap();
-    match ReadBackend::prepare(reads, &call, &stop()) {
+    match ReadBackend::prepare(reads, &call, &reads.exclusions, &stop()) {
         ReadPrepared::Ready(read) => read.run(&stop()),
         ReadPrepared::Excluded => panic!("{path} is not excluded"),
     }

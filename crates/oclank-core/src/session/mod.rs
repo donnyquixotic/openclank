@@ -485,10 +485,16 @@ impl Session {
         };
         let stop = Stop::new(cancel.clone(), Instant::now() + GUIDANCE_TIMEOUT);
         let (sender, mut receiver) = oneshot::channel();
+        let exclusions = self
+            .live
+            .policy
+            .secret_exclusions
+            .clone()
+            .unwrap_or_default();
         let thread = thread::Builder::new()
             .name("oclank-guidance".to_owned())
             .spawn(move || {
-                sender.send(reads.turn_guidance(&stop)).ok();
+                sender.send(reads.turn_guidance(&exclusions, &stop)).ok();
             })
             .map_err(SessionError::ToolThread)?;
         let loaded = self.wait_for(cancel, &mut receiver).await;
