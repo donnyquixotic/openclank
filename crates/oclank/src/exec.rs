@@ -50,7 +50,7 @@ pub(crate) struct Args {
     #[arg(long, value_name = "ENDPOINT/MODEL")]
     model: Option<String>,
     /// How edits are decided: `ask` denies every edit, since nobody can
-    /// answer a prompt here; `auto-edit` allows them.
+    /// answer a prompt here; `auto-edit` permits edits within the loaded policy.
     #[arg(long, value_enum, default_value_t = Mode::Ask)]
     mode: Mode,
 }
@@ -100,7 +100,11 @@ pub(crate) fn main(args: &Args) -> ExitCode {
         Err(error) => {
             let unscreenable = matches!(&error, ExecError::Launch(launch) if launch.unscreenable());
             report::failure(&error, unscreenable, &redactor);
-            ExitCode::from(ERROR)
+            let code = match &error {
+                ExecError::Launch(launch) => launch.exit_code(),
+                _ => ERROR,
+            };
+            ExitCode::from(code)
         }
     }
 }
@@ -117,7 +121,9 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         connection,
         args.mode.into(),
         printer(args.json, args.stream, output.clone(), lines),
-    )?;
+        launch::Interaction::Headless,
+    )?
+    .session;
     // The interrupt listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C from being seen.
     let runtime = launch::runtime().map_err(ExecError::Runtime)?;

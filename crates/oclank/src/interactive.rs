@@ -98,7 +98,14 @@ fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<(), Intera
         process_tests::on_event(&event);
         let _ = sink.send(event);
     });
-    let session = launch::start(connection, PermissionMode::Ask, events_sink)?;
+    let started = launch::start(
+        connection,
+        PermissionMode::Ask,
+        events_sink,
+        launch::Interaction::Terminal,
+    )?;
+    app = app.with_mode_cap(started.max_mode);
+    let session = started.session;
     let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
     let (sender, commands) = mpsc::channel(64);
     let engine = thread::spawn(move || {

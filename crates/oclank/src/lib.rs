@@ -13,9 +13,12 @@ mod interactive;
 mod keys;
 mod launch;
 mod paths;
-#[expect(
-    dead_code,
-    reason = "Source collection precedes session policy activation"
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Pending-grant source adapters are not connected to resume"
+    )
 )]
 mod policy_sources;
 mod report;

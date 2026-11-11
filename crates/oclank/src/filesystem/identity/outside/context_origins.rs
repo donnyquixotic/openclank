@@ -32,6 +32,17 @@ impl ContextOrigins {
         Ok(origins)
     }
 
+    /// Retains one plain root as both R and W, allowing the data directory beneath it.
+    pub(crate) fn plain(root: &Arc<DirectoryIdentity>, data: &Path) -> Result<Self, IdentityError> {
+        let origins = Self {
+            repository: Arc::clone(root),
+            worktree: Arc::clone(root),
+            data: NativeDirectory::open(data)?,
+        };
+        origins.recheck()?;
+        Ok(origins)
+    }
+
     /// Retains metadata from the same discovery and actual data selection that acquired the lock.
     ///
     /// No lock or source token is retained; publication and contextual classification remain separate.

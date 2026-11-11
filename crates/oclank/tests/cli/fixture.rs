@@ -11,7 +11,9 @@ pub(super) struct Scratch(PathBuf);
 
 impl Scratch {
     fn named(label: &str) -> Self {
-        Self(std::env::temp_dir().join(format!("oclank-cli-{label}-{}", SessionId::generate())))
+        let parent =
+            std::env::var_os("OCLANK_TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        Self(parent.join(format!("oclank-cli-{label}-{}", SessionId::generate())))
     }
 }
 impl Deref for Scratch {

@@ -19,6 +19,7 @@ pub(super) fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, Repository
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
     }
+    crate::filesystem::create_data_directory(&scratch.join("data")).unwrap();
     let discovery = RepositoryDiscovery::within_fixture(&work, &scratch).unwrap();
     let worktree = discovery.worktree().recorded_path().to_owned();
     match observe(&discovery, &scratch.join("data")) {
@@ -225,17 +226,28 @@ fn launch_binds_the_worktree_root_from_a_subdirectory() {
     fs::create_dir_all(work.join("src/deep")).unwrap();
     let canonical = fs::canonicalize(&work).unwrap();
     let discovery = RepositoryDiscovery::within_fixture(&work.join("src/deep"), &scratch).unwrap();
-    let opened = opened(&discovery, &scratch.join("data"));
+    crate::filesystem::create_data_directory(&scratch.join("data")).unwrap();
+    let selection = Selection::Repository(discovery);
+    let opened = open(
+        &selection,
+        &scratch.join("data"),
+        &SecretExclusions::default(),
+    );
     // Where this host's filesystem is outside the native profile, the
     // session is still bound, without file tools.
-    let supported = observe(&discovery, &scratch.join("data")).is_ok();
+    let Selection::Repository(discovery) = &selection else {
+        unreachable!()
+    };
+    let supported = observe(discovery, &scratch.join("data")).is_ok();
     assert_eq!(opened.reads.is_some(), supported);
     assert_eq!(opened.writes.is_some(), supported);
     if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_some() {
         assert!(supported);
     }
-    assert_eq!(opened.worktree, canonical.to_str().unwrap());
-    assert_eq!(opened.repository, canonical.to_str().unwrap());
+    let binding = selection.binding().unwrap();
+    let sources = binding.sources().unwrap();
+    assert_eq!(sources.worktree, canonical.to_str().unwrap());
+    assert_eq!(sources.repository, canonical.to_str().unwrap());
 }
 
 #[test]
@@ -250,7 +262,13 @@ fn launch_shares_read_observations_with_its_write_backend() {
     };
     let work = scratch.join("work");
     let discovery = RepositoryDiscovery::within_fixture(&work, &scratch).unwrap();
-    let opened = opened(&discovery, &scratch.join("data"));
+    crate::filesystem::create_data_directory(&scratch.join("data")).unwrap();
+    let selection = Selection::Repository(discovery);
+    let opened = open(
+        &selection,
+        &scratch.join("data"),
+        &SecretExclusions::default(),
+    );
     let reads = opened.reads.unwrap();
     let writes = opened.writes.unwrap();
     assert!(
@@ -457,3 +475,4 @@ fn excluded_guidance_is_omitted_without_being_read() {
 }
 
 mod data;
+mod startup;

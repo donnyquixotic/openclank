@@ -17,6 +17,18 @@ use cap_std::fs::{Dir, OpenOptions};
 )]
 pub(crate) mod identity;
 
+/// Creates a missing data directory privately without changing existing permissions.
+pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
 /// A caller-selected root; obtaining a handle does not grant tool permission.
 pub(crate) struct Directory(Dir);
 

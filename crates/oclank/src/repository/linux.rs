@@ -5,9 +5,7 @@
 //! read is kept as this session's observation of the file it returned.
 
 use std::ffi::OsStr;
-use std::fs::DirBuilder;
 use std::io;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -19,7 +17,8 @@ use oclank_core::tools::{
 use tokio_util::sync::CancellationToken;
 
 use super::request::{self, OutsideWorktree};
-use super::{Opened, text};
+use super::{Opened, Selection, Unavailable, text};
+use crate::filesystem::identity::IdentityError;
 use crate::filesystem::identity::context::descendants::missing::MissingError;
 use crate::filesystem::identity::context::descendants::regular::{SelectedRegular, SelectionError};
 use crate::filesystem::identity::context::descendants::{ContextDirectory, DirectoryContext};
@@ -56,8 +55,8 @@ pub(super) const EXCLUDED: &str = "The requested path is excluded from file tool
 pub(super) enum ReadsUnavailable {
     #[error(transparent)]
     Origins(#[from] OutsideError),
-    #[error("opening the data directory: {0}")]
-    Data(#[from] io::Error),
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
     #[error(transparent)]
     Context(#[from] ContextError),
     #[error(transparent)]
@@ -66,31 +65,35 @@ pub(super) enum ReadsUnavailable {
     Excluded,
 }
 
-/// The repository `cwd` lies in, or `None` outside a supported one.
-pub(super) fn open(cwd: &Path, data: &Path) -> Option<Opened> {
-    RepositoryDiscovery::open(cwd)
-        .ok()
-        .map(|discovery| opened(&discovery, data))
-}
-
-/// The session's binding to `discovery`'s roots, with file tools when the
-/// root's native context can be observed.
-fn opened(discovery: &RepositoryDiscovery, data: &Path) -> Opened {
-    let repository = discovery.repository().recorded_path().to_owned();
-    let worktree = discovery.worktree().recorded_path().to_owned();
-    // A session that cannot reach the repository's files still chats.
-    let backend = observe(discovery, data)
-        .ok()
-        .map(|reach| Arc::new(RepositoryReads::new(reach, worktree.clone())));
-    let reads = backend
-        .as_ref()
-        .map(|backend| Arc::clone(backend) as Arc<dyn ReadBackend>);
-    let writes = backend.map(|backend| backend as Arc<dyn oclank_core::tools::WriteBackend>);
-    Opened {
-        repository,
-        worktree,
-        reads,
-        writes,
+/// Constructs file tools from the same roots that selected policy sources.
+pub(super) fn open(selection: &Selection, data: &Path, exclusions: &SecretExclusions) -> Opened {
+    let (reach, worktree) = match selection {
+        Selection::Repository(discovery) => (
+            observe(discovery, data),
+            discovery.worktree().recorded_path(),
+        ),
+        Selection::Plain(root) => (
+            ContextOrigins::plain(root, data)
+                .map_err(ReadsUnavailable::from)
+                .and_then(observe_origins),
+            root.recorded_path(),
+        ),
+        Selection::Unbound { reason, .. } => {
+            return Opened::unavailable(Unavailable::Native(reason.to_string()));
+        }
+    };
+    match reach {
+        Ok(reach) => {
+            let mut backend = RepositoryReads::new(reach, worktree.to_owned());
+            backend.exclusions = exclusions.clone();
+            let backend = Arc::new(backend);
+            Opened {
+                reads: Some(Arc::clone(&backend) as Arc<dyn ReadBackend>),
+                writes: Some(backend),
+                unavailable: None,
+            }
+        }
+        Err(error) => Opened::unavailable(Unavailable::Native(error.to_string())),
     }
 }
 
@@ -99,8 +102,10 @@ pub(super) fn observe(
     discovery: &RepositoryDiscovery,
     data: &Path,
 ) -> Result<Reach, ReadsUnavailable> {
-    DirBuilder::new().recursive(true).mode(0o700).create(data)?;
-    let origins = ContextOrigins::open(discovery, data)?;
+    observe_origins(ContextOrigins::open(discovery, data)?)
+}
+
+fn observe_origins(origins: ContextOrigins) -> Result<Reach, ReadsUnavailable> {
     let deadline = Instant::now() + OBSERVE_FOR;
     match RootContext::observe(origins, deadline, &CancellationToken::new())? {
         RootContext::Excluded => Err(ReadsUnavailable::Excluded),

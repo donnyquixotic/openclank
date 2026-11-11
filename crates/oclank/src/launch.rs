@@ -9,11 +9,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oclank_core::permissions::builtin_policy;
+use oclank_core::permissions::SecretExclusions;
 use oclank_core::provider::{Limits, ModelRefError};
 use oclank_core::record::{
-    Bindings, Budgets, ConfigSource, Layout, NewSession, PermissionMode, SandboxKind, SandboxState,
-    SessionId, WriteError, Writer,
+    Bindings, Budgets, ConfigSource, IdentityPathError, Layout, PermissionMode, Policy,
+    SandboxKind, SandboxState, SessionId, WriteError, Writer,
 };
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Registry, Session, SessionError, Setup};
@@ -22,11 +22,12 @@ use crate::config::{self, ConfigError};
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, KeyStore};
 use crate::paths;
+use crate::policy_sources::start::StartError;
 use crate::repository;
 use crate::store::FileSystem;
-use sources::SourcesNotYetActivated;
 
-mod sources;
+mod interaction;
+pub(crate) use interaction::Interaction;
 
 /// The most output a request asks for; a model that allows less lowers it.
 const MAX_OUTPUT_TOKENS: u32 = 16_384;
@@ -57,9 +58,7 @@ pub(crate) enum LaunchError {
     NoModel(PathBuf),
     #[error("--model: {0}")]
     ModelArg(ModelRefError),
-    #[error(
-        "the working directory's path holds a key or a credential's shape, and a session records it as it is; run from another directory"
-    )]
+    #[error("a session identity path holds a key or a credential's shape and cannot be recorded")]
     KeyInPath,
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -68,7 +67,15 @@ pub(crate) enum LaunchError {
     #[error("the working directory: {0}")]
     WorkingDir(io::Error),
     #[error(transparent)]
-    SourcesNotYetActivated(#[from] SourcesNotYetActivated),
+    Sources(#[from] StartError),
+    #[error(transparent)]
+    Scope(#[from] repository::ScopeError),
+    #[error(transparent)]
+    Identity(#[from] IdentityPathError),
+    #[error("the data directory: {0}")]
+    DataDirectory(io::Error),
+    #[error("startup output: {0}")]
+    Output(io::Error),
     #[error(transparent)]
     Write(#[from] WriteError),
     #[error(transparent)]
@@ -76,6 +83,15 @@ pub(crate) enum LaunchError {
 }
 
 impl LaunchError {
+    /// Headless relaxation needs a distinct status before any session record exists.
+    pub(crate) const fn exit_code(&self) -> u8 {
+        if matches!(self, Self::Sources(StartError::Headless)) {
+            2
+        } else {
+            1
+        }
+    }
+
     /// Whether the failure is that a value read could not be withheld, which
     /// nothing may quote.
     pub(crate) const fn unscreenable(&self) -> bool {
@@ -120,58 +136,87 @@ pub(crate) fn connection(
     Ok(connect::connect(&model, config, &keys, redactor)?)
 }
 
-/// A new session in the data directory, on `connection`'s model, whose
-/// initial policy has `mode`.
+/// The session and the validated cap its interface must present.
+pub(crate) struct Started {
+    pub(crate) session: Session,
+    pub(crate) max_mode: PermissionMode,
+}
+
+/// Starts only after the selected source load and any baseline update complete.
 pub(crate) fn start(
     connection: Connection,
     mode: PermissionMode,
     events: EventSink,
-) -> Result<Session, LaunchError> {
+    interaction: Interaction,
+) -> Result<Started, LaunchError> {
     let data = paths::data_dir().ok_or(LaunchError::NoDataDir)?;
     let cwd = env::current_dir().map_err(LaunchError::WorkingDir)?;
-    sources::refuse_unactivated(&data, &cwd)?;
-    // The record's identity fields are written as they are, so a path that
-    // holds a key, or a credential's shape, starts no session.
     if connection.redactor.finds_credential(&cwd.to_string_lossy()) {
         return Err(LaunchError::KeyInPath);
     }
-    let opened = repository::open(&cwd, &data);
-    if [&opened.repository, &opened.worktree]
-        .iter()
-        .any(|path| connection.redactor.finds_credential(path))
+    crate::filesystem::create_data_directory(&data).map_err(LaunchError::DataDirectory)?;
+    let data = std::fs::canonicalize(data).map_err(LaunchError::DataDirectory)?;
+    let selection = repository::Selection::discover(&cwd, &data)?;
+    let binding = selection.binding()?;
+    if selection.credential_in_locators(&connection.redactor)?
+        || binding
+            .identities()
+            .into_iter()
+            .any(|path| connection.redactor.finds_credential(path))
     {
         return Err(LaunchError::KeyInPath);
     }
+    let loaded = crate::policy_sources::start::load(
+        &data,
+        binding.sources().as_ref(),
+        mode,
+        &sandbox(),
+        &connection.redactor,
+        |loss, target| interaction.confirm(loss, target, &connection.redactor),
+    )?;
+    let empty = SecretExclusions::default();
+    let opened = repository::open(
+        &selection,
+        &data,
+        loaded.policy.secret_exclusions.as_ref().unwrap_or(&empty),
+    );
+    interaction::diagnostics(&loaded.diagnostics, &connection.redactor)
+        .map_err(LaunchError::Output)?;
+    if let Some(reason) = opened.unavailable {
+        interaction::notice(
+            &format!("File tools are off: {reason}."),
+            &connection.redactor,
+        )
+        .map_err(LaunchError::Output)?;
+    }
     let id = SessionId::generate();
     let layout = Layout::new(data.join("sessions").join(id.to_string()));
-    let new = NewSession {
-        id,
-        repository: opened.repository,
-        worktree: opened.worktree,
-        git: None,
-        branch: None,
-        parent: None,
-    };
+    let new = binding.session(id);
     let redactor = Arc::clone(&connection.redactor);
     let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
-    let mut setup = setup(connection, mode);
+    let max_mode = loaded.max_mode;
+    let mut setup = setup(connection, loaded.policy, max_mode);
     setup.reads = opened.reads;
     setup.writes = opened.writes;
-    Ok(Session::start(writer, setup, events)?)
+    Ok(Started {
+        session: Session::start(writer, setup, events)?,
+        max_mode,
+    })
 }
 
-fn setup(connection: Connection, mode: PermissionMode) -> Setup {
+fn sandbox() -> SandboxState {
+    SandboxState {
+        available: false,
+        kind: SandboxKind::None,
+        reason: Some(NO_SANDBOX_PROBE.to_owned()),
+    }
+}
+
+fn setup(connection: Connection, policy: Policy, max_mode: PermissionMode) -> Setup {
     let model = connection.binding;
     Setup {
-        max_mode: PermissionMode::FullAuto,
-        policy: builtin_policy(
-            mode,
-            SandboxState {
-                available: false,
-                kind: SandboxKind::None,
-                reason: Some(NO_SANDBOX_PROBE.to_owned()),
-            },
-        ),
+        max_mode,
+        policy,
         bindings: Bindings {
             planner: model.clone(),
             implementer: model.clone(),
@@ -226,7 +271,11 @@ mod tests {
     #[test]
     fn shared_startup_supplies_the_literal_behavior_and_records_normal_style() {
         let connection = connect::echo(&"echo/echo".parse().unwrap()).unwrap();
-        let setup = setup(connection, PermissionMode::AutoEdit);
+        let setup = setup(
+            connection,
+            oclank_core::permissions::builtin_policy(PermissionMode::AutoEdit, sandbox()),
+            PermissionMode::FullAuto,
+        );
         assert_eq!(setup.system, oclank_core::behavior::implementer_prefix());
         assert_eq!(setup.bindings.style, "normal");
         assert_eq!(setup.policy.mode, PermissionMode::AutoEdit);
