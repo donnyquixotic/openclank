@@ -351,3 +351,38 @@ fn checked_directory_sync_propagates_an_actual_path_only_descriptor_sync_failure
         Err(IdentityError::Io(error)) if error.raw_os_error() == Some(libc::EBADF)
     ));
 }
+
+#[test]
+fn native_graph_alias_failures_preserve_original_duplicate_root_positions() {
+    use std::cell::Cell;
+    use std::os::unix::fs::symlink;
+
+    for closing in [false, true] {
+        let fixture = Scratch::created("native-portable-attribution");
+        fs::create_dir(fixture.join("tree")).unwrap();
+        symlink("tree", fixture.join("a")).unwrap();
+        symlink("tree", fixture.join("b")).unwrap();
+        let a = NativeDirectory::open(&fixture.join("a")).unwrap();
+        let b = NativeDirectory::open(&fixture.join("b")).unwrap();
+        if !closing {
+            fs::remove_file(fixture.join("b")).unwrap();
+        }
+        let called = Cell::new(false);
+        let error = graph::verify_roots_attributed_controlled(
+            [a.as_ref(), a.as_ref(), b.as_ref()],
+            VerificationControl::unbounded(),
+            |checked| {
+                called.set(true);
+                checked.require(&a)?;
+                checked.require(&b)?;
+                fs::remove_file(fixture.join("b")).unwrap();
+                Ok::<_, IdentityError>(())
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, graph::GraphFailure::Directory {root: 2, error: IdentityError::Io(error)} if error.kind() == io::ErrorKind::NotFound)
+        );
+        assert_eq!(called.get(), closing);
+    }
+}
