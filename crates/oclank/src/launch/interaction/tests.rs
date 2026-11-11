@@ -23,7 +23,14 @@ fn loss() -> (Relaxation, Restrictions) {
 fn headless_lists_every_loss_without_reading_an_answer() {
     let mut input = Cursor::new(b"yes\n".to_vec());
     let mut output = Vec::new();
-    let (mut loss, target) = loss();
+    let (mut loss, mut target) = loss();
+    target.deny = vec![Rule(
+        json!({"name":"remaining-rule","executable":"/missing/remaining"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    )];
+    target.protected_paths = vec!["remaining-path".into()];
     loss.deny[0].0.insert("name".into(), json!("kept\u{9b}2J"));
     assert!(matches!(
         confirm(
@@ -40,7 +47,15 @@ fn headless_lists_every_loss_without_reading_an_answer() {
     assert_eq!(input.position(), 0);
     let text = String::from_utf8(output).unwrap();
     assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
-    for member in ["kept", "first", "second", "ask", "full-auto"] {
+    for member in [
+        "kept",
+        "first",
+        "second",
+        "ask",
+        "full-auto",
+        "remaining-rule",
+        "remaining-path",
+    ] {
         assert!(text.contains(member));
     }
 }

@@ -1,6 +1,4 @@
-//! Comparison-only values for fixed-scope policy source loads. Answers bind
-//! complete targets and exact lost restrictions; deferred exclusion consent
-//! carries no authority until a fresh safe-boundary load succeeds.
+//! Policy source loads exchange complete results and exact comparison evidence. Questions retain values without source buffers or locks, and shared user presentations screen raw credentials before formatting.
 
 use std::collections::HashSet;
 
@@ -235,4 +233,9 @@ mod tests;
 mod attempt;
 pub use attempt::{
     Attempt, Diagnostic, Loaded, PolicySource, Ready, Request, SourceError, SourceFuture,
+};
+
+mod presentation;
+pub use presentation::{
+    diagnostic_display, project_relaxation_display, question_display, screened_notice,
 };
