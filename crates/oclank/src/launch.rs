@@ -9,7 +9,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oclank_core::permissions::SecretExclusions;
 use oclank_core::provider::{Limits, ModelRefError};
 use oclank_core::record::{
     Bindings, Budgets, ConfigSource, IdentityPathError, Layout, PermissionMode, Policy,
@@ -174,12 +173,7 @@ pub(crate) fn start(
         &connection.redactor,
         |loss, target| interaction.confirm(loss, target, &connection.redactor),
     )?;
-    let empty = SecretExclusions::default();
-    let opened = repository::open(
-        &selection,
-        &data,
-        loaded.policy.secret_exclusions.as_ref().unwrap_or(&empty),
-    );
+    let opened = repository::open(&selection, &data);
     interaction::diagnostics(&loaded.diagnostics, &connection.redactor)
         .map_err(LaunchError::Output)?;
     if let Some(reason) = opened.unavailable {

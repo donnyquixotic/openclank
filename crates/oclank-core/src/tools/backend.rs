@@ -9,6 +9,7 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{ReadCall, ReadTool};
+use crate::permissions::SecretExclusions;
 
 /// Confined repository access for the read tools, supplied by the binary.
 pub trait ReadBackend: Send + Sync {
@@ -17,22 +18,27 @@ pub trait ReadBackend: Send + Sync {
 
     /// Starts a turn: forgets the guidance earlier turns were given, and
     /// returns the repository guidance the turn's prefix carries, labeled
-    /// by source, or nothing when there is none.
+    /// by source, or nothing when there is none. `exclusions` is the live policy set.
     ///
     /// # Errors
     ///
     /// Returns [`ReadFailure`] when applicable guidance cannot be read
     /// whole, which starts no turn.
-    fn turn_guidance(&self, stop: &Stop) -> Result<String, ReadFailure>;
+    fn turn_guidance(
+        &self,
+        exclusions: &SecretExclusions,
+        stop: &Stop,
+    ) -> Result<String, ReadFailure>;
 
-    /// Prepares `call` without releasing any content: it may inspect
+    /// Prepares `call` under immutable effective user `exclusions` without releasing any content: it may inspect
     /// metadata to find that the call reaches an excluded path. A failure
     /// to prepare is kept in the prepared read and reported when it runs,
     /// so only an exclusion changes the permission decision. Preparation
     /// checks `stop` at bounded steps and, once it says to stop, returns
     /// promptly with the stop kept for the run to report: the engine waits
-    /// for preparation before it settles a cancelled call.
-    fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared;
+    /// for preparation before it settles a cancelled call. Prepared work owns its exclusion
+    /// snapshot; later calls cannot change it.
+    fn prepare(&self, call: &ReadCall, exclusions: &SecretExclusions, stop: &Stop) -> Prepared;
 }
 
 /// What preparing a call found.

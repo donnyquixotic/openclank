@@ -135,11 +135,7 @@ fn file_tools(data: Option<&Path>, redactor: &Redactor) -> Check {
             "session paths cannot be recorded",
         );
     }
-    let opened = crate::repository::open(
-        &selection,
-        data,
-        &oclank_core::permissions::SecretExclusions::default(),
-    );
+    let opened = crate::repository::open(&selection, data);
     match opened.unavailable {
         Some(reason) => Check::new(
             Status::Note,

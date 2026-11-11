@@ -81,6 +81,7 @@ fn a_search_matches_lines_under_the_listing_rules() {
             &ReadCall::Grep(grep_args(
                 &serde_json::json!({"pattern": "a", "path": ".env"})
             )),
+            &reads.exclusions,
             &stop()
         ),
         Prepared::Excluded
@@ -168,7 +169,7 @@ fn a_failure_found_while_preparing_a_search_is_what_it_reports() {
     let call = ReadCall::Grep(grep_args(
         &serde_json::json!({"pattern": "alpha", "path": "swap/a.txt"}),
     ));
-    let Prepared::Ready(prepared) = reads.prepare(&call, &stop()) else {
+    let Prepared::Ready(prepared) = reads.prepare(&call, &reads.exclusions, &stop()) else {
         panic!("a link leaving the worktree is refused, not excluded");
     };
     // What preparation found stands even though the path now resolves.
@@ -200,7 +201,7 @@ fn a_named_file_or_directory_is_prepared_and_searched() {
         let call = ReadCall::Grep(grep_args(
             &serde_json::json!({"pattern": "alpha", "path": path}),
         ));
-        let Prepared::Ready(prepared) = reads.prepare(&call, &stop()) else {
+        let Prepared::Ready(prepared) = reads.prepare(&call, &reads.exclusions, &stop()) else {
             panic!("{path} is not excluded");
         };
         let result = prepared.run(&stop()).unwrap();
@@ -245,7 +246,7 @@ fn a_named_hard_linked_file_is_refused_as_read_refuses_it() {
     let call = ReadCall::Grep(grep_args(
         &serde_json::json!({"pattern": "alpha", "path": "a.txt"}),
     ));
-    let Prepared::Ready(prepared) = reads.prepare(&call, &stop()) else {
+    let Prepared::Ready(prepared) = reads.prepare(&call, &reads.exclusions, &stop()) else {
         panic!("a hard-linked file is refused, not excluded");
     };
     // The refusal stands though the file has a single link by the run.

@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use super::inbox::Woke;
 use super::worker::{ReadResult, Worker};
 use super::{Session, SessionError, error_message};
+use crate::permissions::SecretExclusions;
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, DenyReason, ErrorClass, ErrorInfo, JsonObject, Op,
     PathRef, PermissionDecided, PolicyDenial, ReadExecution, RecordBody, SandboxKind, SessionSeq,
@@ -89,7 +90,8 @@ impl Session {
             call,
         } = admitted;
         let stop = Stop::new(cancel.clone(), Instant::now() + tool.timeout());
-        let mut worker = Worker::spawn(backend, call, stop).map_err(SessionError::ToolThread)?;
+        let mut worker = Worker::spawn(backend, call, self.read_exclusions(), stop)
+            .map_err(SessionError::ToolThread)?;
         let excluded = self.wait_for(cancel, worker.excluded()).await?;
         // Commands that already arrived act before the decision, so a cancel
         // sent while the call was prepared stops it here.
@@ -192,6 +194,21 @@ impl Session {
             live_policy: self.live_policy(),
         }))?;
         Ok(())
+    }
+
+    /// A call retains its turn's additions alongside every current live restriction.
+    pub(super) fn read_exclusions(&self) -> SecretExclusions {
+        let snapshot = self.records.iter().find_map(|record| match &record.body {
+            RecordBody::Policy(policy) if record.seq == self.policy => {
+                policy.secret_exclusions.as_ref()
+            }
+            _ => None,
+        });
+        match (snapshot, self.live.policy.secret_exclusions.as_ref()) {
+            (Some(snapshot), Some(live)) => snapshot.union(live),
+            (Some(exclusions), None) | (None, Some(exclusions)) => exclusions.clone(),
+            (None, None) => SecretExclusions::default(),
+        }
     }
 
     /// The policy a decision's restrictions were checked against: the

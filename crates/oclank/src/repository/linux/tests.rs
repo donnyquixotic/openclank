@@ -4,7 +4,7 @@ use std::os::unix::fs::symlink;
 use super::*;
 use crate::filesystem::identity::name_profile::NameProfileError;
 use crate::fixture::Scratch;
-use oclank_core::tools::Stopped;
+use oclank_core::tools::{Prepared, ReadCall, ReadTool, Stopped};
 
 /// A repository with `files` in its worktree, and its read tools, or `None`
 /// where this host's filesystem is outside the native profile.
@@ -78,7 +78,11 @@ pub(super) fn without_absences(text: &str) -> String {
 
 fn prepared_excluded(reads: &RepositoryReads, path: &str) -> bool {
     matches!(
-        reads.prepare(&ReadCall::Read(args(path, 1, 2000)), &stop()),
+        reads.prepare(
+            &ReadCall::Read(args(path, 1, 2000)),
+            &reads.exclusions,
+            &stop()
+        ),
         Prepared::Excluded
     )
 }
@@ -228,11 +232,7 @@ fn launch_binds_the_worktree_root_from_a_subdirectory() {
     let discovery = RepositoryDiscovery::within_fixture(&work.join("src/deep"), &scratch).unwrap();
     crate::filesystem::create_data_directory(&scratch.join("data")).unwrap();
     let selection = Selection::Repository(discovery);
-    let opened = open(
-        &selection,
-        &scratch.join("data"),
-        &SecretExclusions::default(),
-    );
+    let opened = open(&selection, &scratch.join("data"));
     // Where this host's filesystem is outside the native profile, the
     // session is still bound, without file tools.
     let Selection::Repository(discovery) = &selection else {
@@ -264,11 +264,7 @@ fn launch_shares_read_observations_with_its_write_backend() {
     let discovery = RepositoryDiscovery::within_fixture(&work, &scratch).unwrap();
     crate::filesystem::create_data_directory(&scratch.join("data")).unwrap();
     let selection = Selection::Repository(discovery);
-    let opened = open(
-        &selection,
-        &scratch.join("data"),
-        &SecretExclusions::default(),
-    );
+    let opened = open(&selection, &scratch.join("data"));
     let reads = opened.reads.unwrap();
     let writes = opened.writes.unwrap();
     assert!(
@@ -298,8 +294,11 @@ fn launch_shares_read_observations_with_its_write_backend() {
         writes.prepare(&call, &restrictions, &stop()).preparation,
         Preparation::Failed(_)
     ));
-    let Prepared::Ready(read) = reads.prepare(&ReadCall::Read(args("file.txt", 1, 1)), &stop())
-    else {
+    let Prepared::Ready(read) = reads.prepare(
+        &ReadCall::Read(args("file.txt", 1, 1)),
+        &SecretExclusions::default(),
+        &stop(),
+    ) else {
         panic!("the file must be readable");
     };
     read.run(&stop()).unwrap();
@@ -337,9 +336,11 @@ fn a_failure_found_while_preparing_is_what_the_read_reports() {
     let work = scratch.join("work");
     fs::write(scratch.join("outside.txt"), b"outside").unwrap();
     symlink(scratch.join("outside.txt"), work.join("swap.txt")).unwrap();
-    let Prepared::Ready(prepared) =
-        reads.prepare(&ReadCall::Read(args("swap.txt", 1, 10)), &stop())
-    else {
+    let Prepared::Ready(prepared) = reads.prepare(
+        &ReadCall::Read(args("swap.txt", 1, 10)),
+        &reads.exclusions,
+        &stop(),
+    ) else {
         panic!("a link leaving the worktree is refused, not excluded");
     };
     // The link becomes a regular file before the read runs.
@@ -361,7 +362,7 @@ fn a_turn_starts_from_the_root_guidance_and_reads_attach_what_changed() {
     };
     let work = scratch.join("work");
     assert_eq!(
-        reads.turn_guidance(&stop()).unwrap(),
+        reads.turn_guidance(&reads.exclusions, &stop()).unwrap(),
         "Repository guidance from AGENTS.md (applies to the whole repository):\nRoot rules.\n\n"
     );
     assert_eq!(
@@ -387,7 +388,7 @@ fn a_turn_starts_from_the_root_guidance_and_reads_attach_what_changed() {
     // A new turn forgets what earlier turns were given.
     fs::remove_file(work.join("AGENTS.md")).unwrap();
     assert_eq!(
-        reads.turn_guidance(&stop()).unwrap(),
+        reads.turn_guidance(&reads.exclusions, &stop()).unwrap(),
         "Guidance source absent: AGENTS.md; earlier text from this source no longer applies.\n"
     );
     assert!(
@@ -442,7 +443,7 @@ fn guidance_that_cannot_be_read_whole_stops_the_operation() {
     };
     assert!(
         reads
-            .turn_guidance(&stop())
+            .turn_guidance(&reads.exclusions, &stop())
             .unwrap_err()
             .to_string()
             .contains("larger than 32 KiB")
@@ -465,7 +466,7 @@ fn excluded_guidance_is_omitted_without_being_read() {
         "src/AGENTS.md".parse().unwrap(),
     ]);
     assert_eq!(
-        reads.turn_guidance(&stop()).unwrap(),
+        reads.turn_guidance(&reads.exclusions, &stop()).unwrap(),
         "1 guidance source(s) omitted.\n"
     );
     assert_eq!(
@@ -475,4 +476,5 @@ fn excluded_guidance_is_omitted_without_being_read() {
 }
 
 mod data;
+mod exclusions;
 mod startup;

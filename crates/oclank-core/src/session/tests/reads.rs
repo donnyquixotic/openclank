@@ -10,6 +10,7 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::frontend::Command;
+use crate::permissions::SecretExclusions;
 use crate::provider::{StreamEvent, ToolChoice};
 use crate::record::{
     Decision, DenyReason, ErrorClass, ErrorInfo, Op, PermissionDecided, PolicyDenial,
@@ -21,6 +22,7 @@ use crate::tools::{
 use fake::Scripted;
 
 mod control;
+mod exclusions;
 mod guidance;
 mod offering;
 mod runtime;
@@ -97,7 +99,7 @@ impl ReadBackend for Backend {
         self.implements.lock().unwrap().contains(&tool)
     }
 
-    fn turn_guidance(&self, _: &Stop) -> Result<String, ReadFailure> {
+    fn turn_guidance(&self, _: &SecretExclusions, _: &Stop) -> Result<String, ReadFailure> {
         self.log.lock().unwrap().push("guidance".to_owned());
         match self.guidance.lock().unwrap().pop_front() {
             Some(Ok(text)) => Ok(text),
@@ -106,7 +108,7 @@ impl ReadBackend for Backend {
         }
     }
 
-    fn prepare(&self, call: &ReadCall, stop: &Stop) -> Prepared {
+    fn prepare(&self, call: &ReadCall, _: &SecretExclusions, stop: &Stop) -> Prepared {
         self.log
             .lock()
             .unwrap()
