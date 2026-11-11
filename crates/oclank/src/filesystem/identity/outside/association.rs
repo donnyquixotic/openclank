@@ -221,4 +221,5 @@ impl<'observations> AssociationVerification<'observations> {
 mod tests;
 
 mod absence;
+#[cfg(target_os = "linux")]
 pub(super) use absence::{AssociationAbsence, AssociationAbsenceError};
