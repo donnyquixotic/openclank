@@ -10,6 +10,7 @@
 
 mod children;
 mod edit;
+mod grant_stores;
 mod grants;
 mod probe;
 mod read_proof;
@@ -31,6 +32,7 @@ use children::{OpenChild, Recovery};
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
 pub use edit::Inspected;
+pub use grant_stores::GrantStores;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
 pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, STOP_WAIT, Unbound, probe};
 pub use reconcile::{Action, MAX_NOTE_BYTES, ReconcileError};
@@ -161,6 +163,28 @@ pub fn resume(
     layout: &Layout,
     inspector: &dyn Inspector,
     grants: &dyn Grants,
+) -> Result<ResumedSession, ResumeError> {
+    resume_with_stores(
+        effects,
+        redactor,
+        layout,
+        inspector,
+        &grant_stores::OneStore(grants),
+    )
+}
+
+/// Resumes records while selecting a scoped grant store independently for each affected session.
+///
+/// # Errors
+///
+/// Returns [`ResumeError`] for record failures. Store selection failures leave answers pending
+/// while record-only recovery continues.
+pub fn resume_with_stores(
+    effects: &Arc<dyn Effects>,
+    redactor: &Arc<Redactor>,
+    layout: &Layout,
+    inspector: &dyn Inspector,
+    grants: &dyn GrantStores,
 ) -> Result<ResumedSession, ResumeError> {
     let Opened {
         records,

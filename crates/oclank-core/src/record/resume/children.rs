@@ -14,7 +14,9 @@ use std::sync::Arc;
 
 use super::grants::{self, StoredGrants};
 use super::reconcile::ReconcileError;
-use super::{Grants, Inspector, ResumeError, Session, bound, finish_open_turn, read_proof, settle};
+use super::{
+    GrantStores, Inspector, ResumeError, Session, bound, finish_open_turn, read_proof, settle,
+};
 use crate::provider::{ContentBlock, Message, MessageRole};
 use crate::record::replay::Payloads;
 use crate::record::{
@@ -42,7 +44,7 @@ pub(super) struct Recovery<'a> {
     pub(super) effects: &'a Arc<dyn Effects>,
     pub(super) redactor: &'a Arc<Redactor>,
     pub(super) inspector: &'a dyn Inspector,
-    pub(super) grants: &'a dyn Grants,
+    pub(super) grants: &'a dyn GrantStores,
 }
 
 /// What recovery found across every open delegate.
