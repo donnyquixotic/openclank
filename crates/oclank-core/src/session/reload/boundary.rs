@@ -73,7 +73,7 @@ impl Session {
         let Some(mut reload) = self.reload.take() else {
             return Ok(());
         };
-        if self.quitting {
+        if self.source_stopping() {
             self.reload = Some(reload);
             return Ok(());
         }

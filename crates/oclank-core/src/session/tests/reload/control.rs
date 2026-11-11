@@ -250,3 +250,88 @@ fn root_finish_waits_for_pending_source_io_and_retains_active_version_until_it_d
             .any(|b| matches!(b, RecordBody::TurnFinished(_)))
     );
 }
+
+#[test]
+fn signalled_quit_discards_completions_during_a_worker_drain_without_repeating() {
+    for (repeat, restart) in [(false, false), (true, false), (false, true)] {
+        let fs = SimFs::new();
+        let (source_send, source_recv) = oneshot::channel();
+        let (worker_send, mut worker_recv) = oneshot::channel();
+        let source = serial(vec![Box::pin(async move {
+            let result = source_recv.await.unwrap();
+            worker_send.send(37).unwrap();
+            result
+        })]);
+        let mut session = with_sources(&fs, source.clone());
+        let quit = CancellationToken::new();
+        let turn = quit.child_token();
+        session.quit = Some(quit.clone());
+        let old_seq = session.live.seq;
+        let old_policy = Arc::clone(&session.live.policy);
+        let events: Arc<Mutex<Vec<PermissionEvent>>> = Arc::default();
+        let seen = Arc::clone(&events);
+        session.events = Box::new(move |event| {
+            if let EventKind::Permissions(progress) = event.kind {
+                seen.lock().unwrap().push(progress);
+            }
+        });
+        session.reload_permissions().unwrap();
+        if repeat {
+            session.reload_permissions().unwrap();
+        }
+        quit.cancel();
+        let mut candidate = policy();
+        candidate
+            .protected_paths
+            .push("discarded-after-quit".into());
+        assert!(
+            source_send
+                .send(if restart {
+                    Ok(Attempt::Restart)
+                } else {
+                    Ok(ready(candidate, PermissionMode::Ask))
+                })
+                .is_ok()
+        );
+        assert_eq!(
+            block_on(session.wait_for(&turn, &mut worker_recv)).unwrap(),
+            37
+        );
+        assert_eq!(session.live.seq, old_seq);
+        assert_eq!(*session.live.policy, *old_policy);
+        assert_eq!(session.max_mode, PermissionMode::FullAuto);
+        assert!(session.quitting);
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, PermissionEvent::Applied { .. }))
+        );
+        session.reload_permissions().unwrap();
+        assert_eq!(source.requests.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_signalled_quit_does_not_start_a_fresh_load_or_an_answered_recollection() {
+    let fs = SimFs::new();
+    let mut held = policy();
+    held.secret_exclusions = Some(excluded(&["held/**"]));
+    let asked = comparison(&held, &[], Activity::SafeBoundary);
+    let source = Script::new(vec![Ok(Attempt::Question(asked))]);
+    let mut session = with_sources(&fs, source.clone());
+    let quit = CancellationToken::new();
+    session.quit = Some(quit.clone());
+    let (_sender, commands) = mpsc::channel(4);
+    session.inbox = Some(commands);
+    session.reload_permissions().unwrap();
+    block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
+    quit.cancel();
+    session
+        .answer_permissions(crate::frontend::PermissionPromptId(1), true)
+        .unwrap();
+    session.reload_permissions().unwrap();
+    assert_eq!(source.requests.lock().unwrap().len(), 1);
+    assert!(session.quitting);
+}

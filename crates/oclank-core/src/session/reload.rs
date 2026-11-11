@@ -125,6 +125,15 @@ impl Reload {
 }
 
 impl Session {
+    /// Source dispatch observes the session quit signal, independently of turn cancellation.
+    fn source_stopping(&mut self) -> bool {
+        self.quitting |= self
+            .quit
+            .as_ref()
+            .is_some_and(tokio_util::sync::CancellationToken::is_cancelled);
+        self.quitting
+    }
+
     const fn source_version(&self, activity: Activity) -> Version {
         Version {
             policy: self.live.seq,
@@ -134,6 +143,10 @@ impl Session {
     }
 
     pub(super) fn reload_permissions(&mut self) -> Result<(), SessionError> {
+        if self.source_stopping() {
+            self.cancel_reload();
+            return Ok(());
+        }
         let Some(mut reload) = self.reload.take() else {
             return self.refuse(
                 Refusal::Unsupported,
@@ -160,6 +173,10 @@ impl Session {
         id: PermissionPromptId,
         accepted: bool,
     ) -> Result<(), SessionError> {
+        if self.source_stopping() {
+            self.cancel_reload();
+            return Ok(());
+        }
         let Some(mut reload) = self.reload.take() else {
             return self.refuse(Refusal::Answer, "no permission comparison is waiting");
         };
@@ -230,6 +247,12 @@ impl Session {
         let Some(mut reload) = self.reload.take() else {
             return Ok(());
         };
+        if self.source_stopping() {
+            reload.pending = None;
+            reload.deferred = None;
+            self.reload = Some(reload);
+            return Ok(());
+        }
         let version = self.source_version(reload.activity);
         match completion.disposition {
             Disposition::Cancel => {

@@ -382,3 +382,27 @@ fn cancelling_automatic_question_recollection_revokes_matching_prior_deferred() 
         .answer_permissions(crate::frontend::PermissionPromptId(3), false)
         .unwrap();
 }
+
+#[test]
+fn a_signalled_quit_prevents_an_automatic_deferred_load_from_starting() {
+    let fs = SimFs::new();
+    let mut held = policy();
+    held.secret_exclusions = Some(excluded(&["held/**"]));
+    let a = comparison(&held, &[], Activity::Active);
+    let source = Script::new(vec![
+        Ok(Attempt::Question(a.clone())),
+        Ok(active_ready(&a, held.clone())),
+    ]);
+    let mut session = holding(&fs, source.clone(), held.clone());
+    let quit = CancellationToken::new();
+    session.quit = Some(quit.clone());
+    let (_sender, commands) = mpsc::channel(4);
+    session.inbox = Some(commands);
+    answer(&mut session, 1);
+    session.set_source_activity(Activity::SafeBoundary);
+    quit.cancel();
+    block_on(session.source_boundary(false, &CancellationToken::new())).unwrap();
+    assert_eq!(source.requests.lock().unwrap().len(), 2);
+    assert_eq!(*session.live.policy, held);
+    assert!(session.quitting);
+}
