@@ -12,7 +12,7 @@ use crate::provider::{ContentBlock, IdError, Message, MessageRole, Prices};
 use crate::record::sim::SimFs;
 use crate::record::{
     Binding, Budgets, ConfigSource, Layout, MAX_LINE_BYTES, NewSession, PermissionMode,
-    SandboxKind, SandboxState,
+    SandboxKind, SandboxState, TurnEnd, TurnFinished,
 };
 use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, reply};
 
@@ -130,6 +130,7 @@ fn setup(provider: Arc<FakeProvider>, options: &Options) -> Setup {
 
 fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>) -> Setup {
     Setup {
+        sources: None,
         max_mode: PermissionMode::FullAuto,
         policy: policy(),
         bindings: bindings("fake", options.budget),
@@ -477,3 +478,5 @@ fn a_binding_that_names_no_usable_model_starts_no_session() {
     );
     assert_eq!(lines_of(&fs).len(), 1, "only the header");
 }
+
+mod reload;

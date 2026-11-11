@@ -14,6 +14,7 @@ struct Refresh {
     sender: mpsc::Sender<Command>,
     next: Policy,
     scenario: Scenario,
+    source_load: bool,
     attempts: Mutex<Vec<Instant>>,
     prepared: Arc<Mutex<bool>>,
 }
@@ -28,10 +29,14 @@ impl Refresh {
         attempts.push(stop.deadline());
         if attempts.len() == 1 {
             assert_eq!(exclusions.as_slice(), []);
-            self.publish.send(self.next.clone()).unwrap();
+            if !self.source_load {
+                self.publish.send(self.next.clone()).unwrap();
+            }
             self.sender
                 .try_send(if matches!(self.scenario, Scenario::Cancel) {
                     Command::Cancel
+                } else if self.source_load {
+                    Command::ReloadPermissions
                 } else {
                     Command::Submit(submission("queued"))
                 })
@@ -102,7 +107,7 @@ impl ReadBackend for Refresh {
     }
 }
 
-fn refresh(scenario: Scenario) {
+fn refresh(scenario: Scenario, source_load: bool) {
     let guidance = matches!(scenario, Scenario::Guidance | Scenario::GuidanceFailure);
     let fs = SimFs::new();
     let responses = if guidance {
@@ -117,6 +122,13 @@ fn refresh(scenario: Scenario) {
     let mut config = setup(Arc::clone(&provider), &PLAIN);
     let mut next = config.policy.clone();
     next.secret_exclusions = Some(SecretExclusions::new(["private/**".parse().unwrap()]));
+    if source_load {
+        use super::super::reload::{Script, ready};
+        config.sources = Some(Script::new(vec![Ok(ready(
+            next.clone(),
+            PermissionMode::FullAuto,
+        ))]));
+    }
     let (publish, publications) = std::sync::mpsc::channel();
     let (sender, commands) = mpsc::channel(8);
     let backend = Arc::new(Refresh {
@@ -124,6 +136,7 @@ fn refresh(scenario: Scenario) {
         sender,
         next,
         scenario,
+        source_load,
         attempts: Mutex::default(),
         prepared: Arc::default(),
     });
@@ -185,23 +198,34 @@ fn refresh(scenario: Scenario) {
 
 #[test]
 fn policy_change_refreshes_a_read_and_joins_its_discarded_preparation() {
-    refresh(Scenario::Read);
+    refresh(Scenario::Read, false);
 }
 #[test]
 fn policy_change_discards_stale_guidance_before_the_turn() {
-    refresh(Scenario::Guidance);
+    refresh(Scenario::Guidance, false);
 }
 #[test]
 fn policy_change_discards_a_stale_guidance_failure() {
-    refresh(Scenario::GuidanceFailure);
+    refresh(Scenario::GuidanceFailure, false);
 }
 
 #[test]
 fn cancellation_with_a_policy_change_stops_without_refresh_or_decision() {
-    refresh(Scenario::Cancel);
+    refresh(Scenario::Cancel, false);
 }
 
 #[test]
 fn cancellation_during_stale_preparation_drop_stops_without_refresh_or_decision() {
-    refresh(Scenario::CancelOnDrop);
+    refresh(Scenario::CancelOnDrop, false);
+}
+
+#[test]
+fn source_reload_refreshes_reads_and_guidance_before_exposure_or_decision() {
+    for scenario in [
+        Scenario::Read,
+        Scenario::Guidance,
+        Scenario::GuidanceFailure,
+    ] {
+        refresh(scenario, true);
+    }
 }

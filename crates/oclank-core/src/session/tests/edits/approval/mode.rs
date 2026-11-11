@@ -150,3 +150,89 @@ fn a_project_cap_keeps_later_edits_asking_after_an_unoffered_answer() {
         )
     );
 }
+
+#[test]
+fn a_source_cap_tightening_refuses_a_stale_allow_edits_answer() {
+    use crate::frontend::PermissionEvent;
+    use crate::session::reload::Reload;
+    use crate::session::tests::reload::{Script as Sources, ready};
+
+    let writes = Arc::new(Writes::plain());
+    let mut edits = Edits::new(
+        PermissionMode::Ask,
+        vec![outputs(&[edit("e", "src/lib.rs")]), reply("done")],
+        writes,
+    );
+    edits.session.reload = Some(Reload::new(Sources::new(vec![Ok(ready(
+        (*edits.session.live.policy).clone(),
+        PermissionMode::Ask,
+    ))])));
+    let (sender, commands) = mpsc::channel(8);
+    let op = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&op);
+    edits.session.events = Box::new(move |event| match event.kind {
+        EventKind::Record(appended) => match appended.record.body {
+            RecordBody::ApprovalRequested(prompt) => {
+                *seen.lock().unwrap() = Some(prompt.op);
+                sender.try_send(Command::ReloadPermissions).unwrap();
+            }
+            RecordBody::TurnFinished(_) => {
+                sender.try_send(Command::Quit).unwrap();
+            }
+            _ => {}
+        },
+        EventKind::Permissions(PermissionEvent::Applied { max_mode, .. }) => {
+            assert_eq!(max_mode, PermissionMode::Ask);
+            let op = seen.lock().unwrap().unwrap();
+            sender
+                .try_send(Command::Answer {
+                    op,
+                    answer: PromptAnswer::AllowEdits,
+                })
+                .unwrap();
+            sender
+                .try_send(Command::Answer {
+                    op,
+                    answer: PromptAnswer::Yes,
+                })
+                .unwrap();
+        }
+        _ => {}
+    });
+    edits
+        .session
+        .submit("go".into(), InputSource::ExecArg)
+        .unwrap();
+    block_on(
+        edits
+            .session
+            .run(commands, Ending::Interactive, CancellationToken::new()),
+    )
+    .unwrap();
+    let bodies = bodies_of(&edits.fs);
+    assert!(
+        bodies
+            .iter()
+            .any(|b| matches!(b, RecordBody::Error(e) if e.class == "answer"))
+    );
+    assert_eq!(
+        bodies
+            .iter()
+            .filter(|b| matches!(b, RecordBody::ApprovalAnswered(_)))
+            .count(),
+        1
+    );
+    assert!(
+        bodies
+            .iter()
+            .filter_map(|b| match b {
+                RecordBody::Policy(p) => Some(p.mode),
+                _ => None,
+            })
+            .all(|m| m == PermissionMode::Ask)
+    );
+    assert_eq!(
+        outcome(&bodies, op.lock().unwrap().unwrap()).status,
+        ToolStatus::Ok
+    );
+}

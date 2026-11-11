@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oclank_core::record::{
-    Action, ConfigSource, Effects, GitUpgradeError, Inspector, Layout, PermissionMode, Policy,
+    Action, ConfigSource, Effects, GitUpgradeError, Inspector, Layout, PermissionMode,
     PolicyPublicationError, ReconcileEntry, ReconcileError, Record, RecordBody, ResumeError,
     ResumedSession, Shutdown, ShutdownReason, Writer, resume_with_stores,
 };
@@ -16,6 +16,7 @@ use super::load::{self, Activity, Context, Current, Deferred, Question};
 use super::resume_scope::{ResumedScope, ScopeFailure};
 use super::start::{Consent, Diagnostic, StartError};
 use crate::repository::Binding;
+use oclank_core::permissions::source_load::same_policy_settings as unchanged;
 
 /// Fresh source metadata is separate from reconciliation and transient boundary consent.
 struct Authority {
@@ -258,30 +259,6 @@ fn safe(session: &ResumedSession) -> bool {
         && session.grants.iter().all(|grant| session.records().iter().any(|record| {
             matches!(&record.body, RecordBody::Policy(policy) if policy.from_answer == Some(grant.answer))
         }))
-}
-
-/// Causal and lowering notices alone do not require another ordinary reload record.
-fn unchanged(previous: &Policy, candidate: &Policy) -> bool {
-    let Policy {
-        mode,
-        lowered_from: _,
-        rules,
-        deny_rules,
-        protected_paths,
-        secret_exclusions,
-        sandbox,
-        no_sandbox_flag,
-        source: _,
-        from_answer: _,
-        declined: _,
-    } = previous;
-    *mode == candidate.mode
-        && *rules == candidate.rules
-        && *deny_rules == candidate.deny_rules
-        && *protected_paths == candidate.protected_paths
-        && *secret_exclusions == candidate.secret_exclusions
-        && *sandbox == candidate.sandbox
-        && *no_sandbox_flag == candidate.no_sandbox_flag
 }
 
 #[cfg(test)]

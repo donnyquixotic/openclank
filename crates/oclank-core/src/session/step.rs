@@ -329,6 +329,7 @@ impl Session {
                 .await
             {
                 Woke::Cancelled => return Ok(false),
+                Woke::Reload(complete) => self.complete_reload(*complete)?,
                 Woke::Other(()) => return Ok(true),
                 Woke::Inbound(inbound) => self.handle(inbound, Some(cancel))?,
             }
@@ -358,6 +359,10 @@ impl Session {
                 Woke::Other(Some(item)) => (assembler.push(item), false),
                 Woke::Other(None) => (assembler.end(), true),
                 Woke::Cancelled => (assembler.cancel(), true),
+                Woke::Reload(complete) => {
+                    self.complete_reload(*complete)?;
+                    continue;
+                }
                 Woke::Inbound(inbound) => {
                     self.handle(inbound, Some(cancel))?;
                     continue;

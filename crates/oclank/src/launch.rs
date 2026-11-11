@@ -188,11 +188,17 @@ pub(crate) fn start(
     }
     let id = SessionId::generate();
     let layout = Layout::new(data.join("sessions").join(id.to_string()));
+    let sources = Arc::new(crate::policy_sources::asynchronous::Sources::new(
+        data,
+        binding.clone(),
+        Arc::clone(&connection.redactor),
+    ));
     let new = binding.session(id);
     let redactor = Arc::clone(&connection.redactor);
     let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
     let max_mode = loaded.max_mode;
     let mut setup = setup(connection, loaded.policy, max_mode);
+    setup.sources = Some(sources);
     setup.reads = opened.reads;
     setup.writes = opened.writes;
     Ok(Started {
@@ -212,6 +218,7 @@ pub(crate) fn sandbox() -> SandboxState {
 fn setup(connection: Connection, policy: Policy, max_mode: PermissionMode) -> Setup {
     let model = connection.binding;
     Setup {
+        sources: None,
         max_mode,
         policy,
         bindings: Bindings {
@@ -264,6 +271,8 @@ impl Pause for Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod sources;
 
     #[test]
     fn shared_startup_supplies_the_literal_behavior_and_records_normal_style() {

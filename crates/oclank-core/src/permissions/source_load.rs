@@ -239,3 +239,28 @@ mod presentation;
 pub use presentation::{
     diagnostic_display, project_relaxation_display, question_display, screened_notice,
 };
+
+/// Whether an ordinary reload needs a new policy record, ignoring publication provenance.
+#[must_use]
+pub fn same_policy_settings(previous: &Policy, candidate: &Policy) -> bool {
+    let Policy {
+        mode,
+        lowered_from: _,
+        rules,
+        deny_rules,
+        protected_paths,
+        secret_exclusions,
+        sandbox,
+        no_sandbox_flag,
+        source: _,
+        from_answer: _,
+        declined: _,
+    } = previous;
+    *mode == candidate.mode
+        && *rules == candidate.rules
+        && *deny_rules == candidate.deny_rules
+        && *protected_paths == candidate.protected_paths
+        && *secret_exclusions == candidate.secret_exclusions
+        && *sandbox == candidate.sandbox
+        && *no_sandbox_flag == candidate.no_sandbox_flag
+}

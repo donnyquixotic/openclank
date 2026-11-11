@@ -35,11 +35,13 @@ impl Session {
                 stop.clone(),
             )
             .map_err(SessionError::ToolThread)?;
-            let prepared = self.wait_for(cancel, worker.excluded()).await;
-            let prepared = prepared.and_then(|excluded| {
+            let prepared = async {
+                let excluded = self.wait_for(cancel, worker.excluded()).await?;
                 self.drain_inbox(Some(cancel))?;
+                self.wait_reload(cancel, true).await?;
                 Ok(excluded)
-            });
+            }
+            .await;
             match prepared {
                 Err(error) => {
                     worker.abandon();
@@ -80,11 +82,13 @@ impl Session {
                 stop.clone(),
             )
             .map_err(SessionError::ToolThread)?;
-            let prepared = self.wait_for(cancel, worker.prepared()).await;
-            let prepared = prepared.and_then(|prepared| {
+            let prepared = async {
+                let prepared = self.wait_for(cancel, worker.prepared()).await?;
                 self.drain_inbox(Some(cancel))?;
+                self.wait_reload(cancel, true).await?;
                 Ok(prepared)
-            });
+            }
+            .await;
             match prepared {
                 Err(error) => {
                     worker.finish();
@@ -133,6 +137,7 @@ impl Session {
             thread.join().ok();
             let loaded = loaded?;
             self.drain_inbox(Some(cancel))?;
+            self.wait_reload(cancel, true).await?;
             if cancel.is_cancelled() || revision == (self.live.seq, self.max_mode) {
                 return Ok(loaded);
             }
