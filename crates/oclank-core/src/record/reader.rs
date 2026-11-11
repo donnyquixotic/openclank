@@ -306,7 +306,7 @@ pub fn open(
         &validated.records,
     )?;
     if upgrade {
-        writer.rotate()?;
+        validated.records.extend(writer.rotate_records()?);
     }
     Ok(Opened {
         records: validated.records,

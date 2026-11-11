@@ -17,8 +17,12 @@ impl Writer {
     ///
     /// Returns [`WriteError::Damaged`] when any step fails.
     pub fn rotate(&mut self) -> Result<(), WriteError> {
+        self.rotate_records().map(|_| ())
+    }
+
+    pub(in crate::record) fn rotate_records(&mut self) -> Result<[Record; 2], WriteError> {
         self.check_usable()?;
-        self.rotate_header(self.header.clone()).map(|_| ())
+        self.rotate_header(self.header.clone())
     }
 
     pub(in crate::record) fn rotate_with_git(

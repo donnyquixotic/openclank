@@ -52,6 +52,48 @@ fn assert_introduced(records: &[Record]) {
 }
 
 #[test]
+fn schema_upgrade_records_are_complete_before_and_after_git_introduction() {
+    for resume_directly in [false, true] {
+        let fs = Builder::new(PermissionMode::Ask).crash();
+        let bytes = fs.snapshot()[&layout().segment(1)].clone();
+        let mut output = Vec::new();
+        for (index, line) in String::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .take(2)
+            .enumerate()
+        {
+            let mut value: Value = serde_json::from_str(line).unwrap();
+            if index == 0 {
+                value["schema"] = json!(0);
+            }
+            serde_json::to_writer(&mut output, &value).unwrap();
+            output.push(b'\n');
+        }
+        fs.put(&layout().segment(1), &output);
+        let records = if resume_directly {
+            let mut resumed = try_resume(&fs).unwrap();
+            resumed.upgrade_git(git()).unwrap();
+            assert_eq!(resumed.records().len(), 7);
+            assert_eq!(
+                resumed.replay,
+                Replay::fold(resumed.records(), &Payloads::new(&fs, &layout())).unwrap()
+            );
+            resumed.records().to_vec()
+        } else {
+            let opened = open(Arc::new(fs.clone()), Arc::new(Redactor::new()), layout()).unwrap();
+            assert_eq!(opened.records.len(), 4);
+            opened.records
+        };
+        assert_eq!(
+            records.iter().map(|record| record.seq).collect::<Vec<_>>(),
+            (1..=records.len() as u64).map(Seq).collect::<Vec<_>>()
+        );
+        assert_eq!(records_of(&fs), records);
+    }
+}
+
+#[test]
 fn upgrade_git_keeps_records_replay_and_original_header_consistent() {
     let fs = Builder::new(PermissionMode::Ask).crash();
     let mut resumed = try_resume(&fs).unwrap();
