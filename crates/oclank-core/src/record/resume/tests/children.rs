@@ -8,6 +8,7 @@ mod grants;
 mod read_identity;
 mod read_proof;
 mod read_state;
+mod stores;
 
 fn rule() -> Rule {
     Rule(serde_json::from_value(json!({"executable": "/usr/bin/cargo"})).unwrap())

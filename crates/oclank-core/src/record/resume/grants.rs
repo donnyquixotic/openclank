@@ -5,12 +5,34 @@
 //! `policy {from_answer}`. Storing is idempotent, so a resume cut before
 //! that closure stores the same rules again and closes nothing twice.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error;
+use std::fmt;
 use std::io;
+use std::sync::Arc;
+
+use super::GrantStores;
 
 use crate::record::{
     Answer, GrantDecline, Op, Record, RecordBody, Rule, Seq, SessionId, SessionSeq,
 };
+
+#[derive(Debug)]
+struct SelectionFailure(Arc<io::Error>);
+
+impl fmt::Display for SelectionFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.0.as_ref(), formatter)
+    }
+}
+
+impl Error for SelectionFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        // Arc's delegated source would hide the original I/O error.
+        Some(self.0.as_ref())
+    }
+}
 
 /// The repository rules file, where an `always` rule is kept.
 ///
@@ -75,13 +97,14 @@ pub(super) fn store_unclosed(
     records: &[Record],
     session: SessionId,
     root: &[Record],
-    grants: &dyn Grants,
+    factory: &dyn GrantStores,
 ) -> StoredGrants {
     let closed = closed_answers(root, session);
     let same_repository = repository(records)
         .zip(repository(root))
         .is_some_and(|(child, root)| child == root);
     let mut found = StoredGrants::default();
+    let scoped = OnceCell::new();
     for record in records {
         let RecordBody::ApprovalAnswered(answered) = &record.body else {
             continue;
@@ -94,12 +117,18 @@ pub(super) fn store_unclosed(
             seq: record.seq,
         };
         let stored = if same_repository {
-            answered
-                .rule
-                .as_ref()
-                .map_or(Ok(Stored::Declined(GrantDecline::Invalid)), |rule| {
-                    grants.store(rule)
-                })
+            match scoped.get_or_init(|| factory.for_session(root, records).map_err(Arc::new)) {
+                Ok(grants) => answered
+                    .rule
+                    .as_ref()
+                    .map_or(Ok(Stored::Declined(GrantDecline::Invalid)), |rule| {
+                        grants.store(rule)
+                    }),
+                Err(error) => Err(io::Error::new(
+                    error.kind(),
+                    SelectionFailure(Arc::clone(error)),
+                )),
+            }
         } else {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

@@ -12,7 +12,7 @@ fn resume_with(fs: &SimFs, rules: &Rules) -> ResumedSession {
     .unwrap()
 }
 
-fn rewrite_first_header(fs: &SimFs, child: &Layout, change: impl FnOnce(&mut Header)) {
+pub(super) fn rewrite_first_header(fs: &SimFs, child: &Layout, change: impl FnOnce(&mut Header)) {
     let bytes = fs.read(&child.segment(1)).unwrap();
     let mut records: Vec<Record> = String::from_utf8(bytes)
         .unwrap()
