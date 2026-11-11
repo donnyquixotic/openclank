@@ -243,16 +243,6 @@ impl Session {
             }
             Disposition::Apply => {}
         }
-        if version != completion.version {
-            reload.start(
-                version,
-                Arc::clone(&self.live.policy),
-                completion.accepted,
-                completion.origin,
-            );
-            self.reload = Some(reload);
-            return Ok(());
-        }
         match completion.result {
             Err(error) => {
                 reload.deferred = None;
@@ -264,6 +254,14 @@ impl Session {
                 None,
                 completion.origin,
             ),
+            Ok(_) if version != completion.version => {
+                reload.start(
+                    version,
+                    Arc::clone(&self.live.policy),
+                    completion.accepted,
+                    completion.origin,
+                );
+            }
             Ok(Attempt::Question(question)) => {
                 if reload
                     .deferred

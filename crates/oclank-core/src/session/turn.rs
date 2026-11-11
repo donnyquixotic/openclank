@@ -18,9 +18,10 @@ impl Session {
     /// Returns [`SessionError::NoInput`] or [`SessionError::TurnOpen`] with
     /// nothing written, and [`SessionError::Guidance`] after its error
     /// record with no turn started and the input still queued, for a later
-    /// attempt. Any other error leaves the turn open, and the session starts
-    /// no further turn: the caller ends the process, and resume settles what
-    /// the turn left.
+    /// attempt. Source-boundary failures can precede turn admission or follow
+    /// its finished record. Execution errors may leave the turn open. No
+    /// further turn is dispatched after these failures; the caller ends the
+    /// process, and resume settles any unfinished work.
     pub async fn run_turn(
         &mut self,
         cancel: &CancellationToken,

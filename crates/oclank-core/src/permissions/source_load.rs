@@ -240,7 +240,7 @@ pub use presentation::{
     diagnostic_display, project_relaxation_display, question_display, screened_notice,
 };
 
-/// Whether an ordinary reload needs a new policy record, ignoring publication provenance.
+/// Whether ordinary reload settings match, ignoring publication provenance.
 #[must_use]
 pub fn same_policy_settings(previous: &Policy, candidate: &Policy) -> bool {
     let Policy {

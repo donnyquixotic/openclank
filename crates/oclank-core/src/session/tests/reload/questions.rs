@@ -185,30 +185,38 @@ fn invalid_input_clears_earlier_deferred_consent_before_the_root_boundary() {
 
 #[test]
 fn baseline_restart_discards_the_previous_answer_before_recollection() {
-    let fs = SimFs::new();
-    let mut held = policy();
-    held.secret_exclusions = Some(excluded(&["held/**"]));
-    let asked = comparison(&held, &[], Activity::SafeBoundary);
-    let source = Script::new(vec![
-        Ok(Attempt::Question(asked.clone())),
-        Ok(Attempt::Restart),
-        Ok(Attempt::Question(asked.clone())),
-    ]);
-    let mut session = with_sources(&fs, source.clone());
-    let (_sender, commands) = mpsc::channel(4);
-    session.inbox = Some(commands);
-    session.reload_permissions().unwrap();
-    block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
-    session
-        .answer_permissions(crate::frontend::PermissionPromptId(1), true)
-        .unwrap();
-    block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
-    let requests = source.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    assert_eq!(requests[1].acknowledged, Some(asked));
-    assert!(requests[2].acknowledged.is_none());
-    drop(requests);
-    session
-        .answer_permissions(crate::frontend::PermissionPromptId(2), false)
-        .unwrap();
+    for stale in [false, true] {
+        let fs = SimFs::new();
+        let mut held = policy();
+        held.secret_exclusions = Some(excluded(&["held/**"]));
+        let asked = comparison(&held, &[], Activity::SafeBoundary);
+        let source = Script::new(vec![
+            Ok(Attempt::Question(asked.clone())),
+            Ok(Attempt::Restart),
+            Ok(Attempt::Question(asked.clone())),
+        ]);
+        let mut session = with_sources(&fs, source.clone());
+        session.publish_policy(held.clone()).unwrap();
+        let (_sender, commands) = mpsc::channel(4);
+        session.inbox = Some(commands);
+        session.reload_permissions().unwrap();
+        block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
+        session
+            .answer_permissions(crate::frontend::PermissionPromptId(1), true)
+            .unwrap();
+        if stale {
+            let mut changed = (*session.live.policy).clone();
+            changed.protected_paths.push("new-live-protection".into());
+            session.publish_policy(changed).unwrap();
+        }
+        block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
+        let requests = source.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[1].acknowledged, Some(asked));
+        assert!(requests[2].acknowledged.is_none());
+        drop(requests);
+        session
+            .answer_permissions(crate::frontend::PermissionPromptId(2), false)
+            .unwrap();
+    }
 }

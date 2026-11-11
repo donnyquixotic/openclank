@@ -294,3 +294,91 @@ fn a_finished_turn_cancel_is_not_reinterpreted_as_revoking_its_safe_boundary_loa
         Some(&target)
     );
 }
+
+#[test]
+fn a_stale_error_revokes_earlier_deferred_before_any_recollection_or_boundary() {
+    let fs = SimFs::new();
+    let mut held = policy();
+    held.secret_exclusions = Some(excluded(&["held/**"]));
+    let a = comparison(&held, &[], Activity::Active);
+    let source = Script::new(vec![
+        Ok(Attempt::Question(a.clone())),
+        Ok(active_ready(&a, held.clone())),
+        Err(SourceError::Load("invalid sources".into())),
+        Ok(Attempt::Question(a)),
+    ]);
+    let mut session = holding(&fs, source.clone(), held);
+    let (_sender, commands) = mpsc::channel(4);
+    session.inbox = Some(commands);
+    answer(&mut session, 1);
+    session.reload_permissions().unwrap();
+    let mut next = (*session.live.policy).clone();
+    next.protected_paths.push("changed-live-policy".into());
+    session.publish_policy(next).unwrap();
+    block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
+    assert_eq!(
+        source.requests.lock().unwrap().len(),
+        3,
+        "invalid pass does not retry with old consent"
+    );
+    session.set_source_activity(Activity::SafeBoundary);
+    block_on(session.source_boundary(false, &CancellationToken::new())).unwrap();
+    assert_eq!(
+        source.requests.lock().unwrap().len(),
+        3,
+        "invalidated consent does not complete"
+    );
+    session.reload_permissions().unwrap();
+    block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
+    assert!(source.requests.lock().unwrap()[3].deferred.is_none());
+    session
+        .answer_permissions(crate::frontend::PermissionPromptId(2), false)
+        .unwrap();
+}
+
+#[test]
+fn cancelling_automatic_question_recollection_revokes_matching_prior_deferred() {
+    let fs = SimFs::new();
+    let mut held = policy();
+    held.secret_exclusions = Some(excluded(&["held/**"]));
+    let a = comparison(&held, &[], Activity::Active);
+    let mut later = a.clone();
+    later.exclusions_acknowledged = true;
+    later
+        .project
+        .loss
+        .protected_paths
+        .push("another-project-loss".into());
+    assert!(later.required());
+    let mut target = policy();
+    target.secret_exclusions = Some(excluded(&[]));
+    let source = Script::new(vec![
+        Ok(Attempt::Question(a.clone())),
+        Ok(active_ready(&a, held.clone())),
+        Ok(Attempt::Question(later)),
+        Ok(ready(target, PermissionMode::FullAuto)),
+        Ok(Attempt::Question(a)),
+    ]);
+    let mut session = holding(&fs, source.clone(), held.clone());
+    let (sender, commands) = mpsc::channel(4);
+    session.inbox = Some(commands);
+    answer(&mut session, 1);
+    session.reload_permissions().unwrap();
+    block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
+    session.set_source_activity(Activity::SafeBoundary);
+    sender.try_send(Command::Cancel).unwrap();
+    block_on(session.source_boundary(false, &CancellationToken::new())).unwrap();
+    assert_eq!(*session.live.policy, held);
+    block_on(session.source_boundary(false, &CancellationToken::new())).unwrap();
+    assert_eq!(
+        source.requests.lock().unwrap().len(),
+        4,
+        "automatic cancellation revokes rather than reschedules"
+    );
+    session.reload_permissions().unwrap();
+    block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
+    assert!(source.requests.lock().unwrap()[4].deferred.is_none());
+    session
+        .answer_permissions(crate::frontend::PermissionPromptId(3), false)
+        .unwrap();
+}

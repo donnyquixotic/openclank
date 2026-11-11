@@ -96,7 +96,7 @@ impl Session {
                         self.source_version(Activity::SafeBoundary),
                         std::sync::Arc::clone(&self.live.policy),
                         None,
-                        origin,
+                        Origin::Boundary,
                     );
                 }
             }
