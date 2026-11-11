@@ -78,6 +78,20 @@ impl Validated {
         self.sources[index].as_ref()
     }
 
+    /// Returns the canonical source union without restrictions retained from a durable policy.
+    pub(super) fn source_exclusions(&self) -> SecretExclusions {
+        [
+            SourceKind::Global,
+            SourceKind::Repository,
+            SourceKind::Project,
+        ]
+        .into_iter()
+        .filter_map(|kind| self.get(kind)?.secret_exclusions.as_ref())
+        .fold(SecretExclusions::default(), |union, source| {
+            union.union(source)
+        })
+    }
+
     /// Builds both bounded source and effective candidates, preserving held exclusions.
     /// Neither baseline comparison nor acknowledgement/publication happens here.
     pub(crate) fn candidate(
@@ -93,7 +107,6 @@ impl Validated {
         {
             candidate.rules.extend_from_slice(&source.rules);
         }
-        let mut exclusions = SecretExclusions::default();
         for source in [
             SourceKind::Global,
             SourceKind::Repository,
@@ -106,15 +119,13 @@ impl Validated {
             candidate
                 .protected_paths
                 .extend_from_slice(&source.protected_paths);
-            if let Some(user) = &source.secret_exclusions {
-                exclusions = exclusions.union(user);
-            }
         }
         if let Some(project) = self.get(SourceKind::Project)
             && rank(project.max_mode) < rank(candidate.mode)
         {
             candidate.mode = project.max_mode;
         }
+        let exclusions = self.source_exclusions();
         let effective_exclusions = exclusions.union(held_exclusions);
         candidate.secret_exclusions = Some(exclusions);
         candidate.validate_size()?;
