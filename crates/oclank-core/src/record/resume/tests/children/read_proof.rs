@@ -89,6 +89,7 @@ fn complete_child_read_proof_is_synced_before_the_delegate_envelope() {
 fn policy_mutations() -> Vec<(&'static str, serde_json::Value)> {
     vec![
         ("mode", json!("read-only")),
+        ("lowered_from", json!("auto-edit")),
         ("rules", json!([rule()])),
         ("deny_rules", json!([rule()])),
         ("protected_paths", json!(["other"])),
@@ -268,4 +269,19 @@ fn child_rotation_cannot_replace_the_original_directory_binding() {
             resumed.sync_pending().unwrap();
         }
     }
+}
+
+#[test]
+fn matching_lowered_mode_history_preserves_the_original_child_read_proof() {
+    let (fs, parent, op) = prepared();
+    let mut root = values(&fs, &layout());
+    let mut child = values(&fs, &child_layout());
+    root[1]["lowered_from"] = json!("auto-edit");
+    child[1]["lowered_from"] = json!("auto-edit");
+    put(&fs, &layout(), &root);
+    put(&fs, &child_layout(), &child);
+    let resumed = try_resume_with(&fs, &NoEffects).unwrap();
+    assert_eq!(resumed.reconcile, []);
+    assert!(resumed.replay.operations.tools[&parent].outcome.is_some());
+    assert_eq!(child_outcomes(&fs, op)[0].status, ToolStatus::Interrupted);
 }

@@ -121,6 +121,7 @@ fn always_in_child_with_rule(child: &mut Builder, rule: Option<Rule>) -> Seq {
 fn closure(answer: Seq, declined: Option<GrantDecline>, rules: Vec<Rule>) -> RecordBody {
     RecordBody::Policy(Policy {
         mode: PermissionMode::Ask,
+        lowered_from: None,
         rules,
         deny_rules: Vec::new(),
         protected_paths: vec![".env".to_owned()],

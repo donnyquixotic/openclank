@@ -41,6 +41,7 @@ fn prices() -> Prices {
 fn policy() -> Policy {
     Policy {
         mode: PermissionMode::Ask,
+        lowered_from: None,
         rules: Vec::new(),
         deny_rules: Vec::new(),
         protected_paths: Vec::new(),

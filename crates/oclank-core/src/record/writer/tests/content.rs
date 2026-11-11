@@ -235,6 +235,7 @@ fn every_diagnostic_string_is_redacted_and_flagged() {
     let bodies = [
         RecordBody::Policy(Policy {
             mode: PermissionMode::Ask,
+            lowered_from: None,
             rules: Vec::new(),
             deny_rules: Vec::new(),
             protected_paths: Vec::new(),
@@ -311,6 +312,7 @@ fn a_credential_in_executable_text_is_refused_and_nothing_changes() {
         intent(json!({}), &credential),
         RecordBody::Policy(Policy {
             mode: PermissionMode::Ask,
+            lowered_from: None,
             rules: vec![rule],
             deny_rules: Vec::new(),
             protected_paths: Vec::new(),

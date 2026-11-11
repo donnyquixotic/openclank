@@ -170,6 +170,7 @@ fn an_over_bound_policy_or_copy_refuses_before_io_without_damaging_the_writer() 
 #[test]
 fn newly_known_exclusions_refuse_fresh_writes_but_history_and_copies_stay_verbatim() {
     let original = Policy {
+        lowered_from: Some(PermissionMode::AutoEdit),
         secret_exclusions: Some(exclusions(&["private-canary"])),
         ..policy()
     };
@@ -239,4 +240,52 @@ fn corrupt_exclusions_or_policy_budget_precede_tail_repair_and_payload_collectio
         after.remove(&layout.lock());
         assert_eq!(after, before);
     }
+}
+
+#[test]
+fn lowered_mode_history_preserves_absence_and_valid_string_values() {
+    let original = policy();
+    assert_eq!(original.lowered_from, None);
+    assert!(
+        serde_json::to_value(&original)
+            .unwrap()
+            .get("lowered_from")
+            .is_none()
+    );
+    let mut null = serde_json::to_value(&original).unwrap();
+    null["lowered_from"] = serde_json::Value::Null;
+    assert_eq!(serde_json::from_value::<Policy>(null).unwrap(), original);
+    for mode in [
+        PermissionMode::ReadOnly,
+        PermissionMode::Ask,
+        PermissionMode::AutoEdit,
+        PermissionMode::FullAuto,
+    ] {
+        let recorded = Policy {
+            lowered_from: Some(mode),
+            ..original.clone()
+        };
+        let value = serde_json::to_value(&recorded).unwrap();
+        assert_eq!(value["lowered_from"], serde_json::to_value(mode).unwrap());
+        assert_eq!(serde_json::from_value::<Policy>(value).unwrap(), recorded);
+    }
+}
+
+#[test]
+fn lowered_mode_rejects_unknown_non_string_and_duplicate_values() {
+    for field in [
+        json!("unknown"),
+        json!(17),
+        json!(true),
+        json!([]),
+        json!({"ask":null}),
+    ] {
+        let mut value = serde_json::to_value(policy()).unwrap();
+        value["lowered_from"] = field;
+        assert!(serde_json::from_value::<Policy>(value).is_err());
+    }
+    let mut duplicate = serde_json::to_string(&policy()).unwrap();
+    duplicate.pop();
+    duplicate.push_str(",\"lowered_from\":\"auto-edit\",\"lowered_from\":\"full-auto\"}");
+    assert!(serde_json::from_str::<Policy>(&duplicate).is_err());
 }

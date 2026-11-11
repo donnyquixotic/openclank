@@ -165,6 +165,7 @@ impl Builder {
         let mut builder = Self { fs, writer };
         builder.append(RecordBody::Policy(Policy {
             mode,
+            lowered_from: None,
             rules: Vec::new(),
             deny_rules: Vec::new(),
             protected_paths: vec![".env".to_owned()],

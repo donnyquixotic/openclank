@@ -52,6 +52,7 @@ fn original_ceiling(root: &[Record], header: &Header, parent: ParentRef) -> Opti
 fn same_policy(copy: &Policy, root: &Policy) -> bool {
     let Policy {
         mode,
+        lowered_from,
         rules,
         deny_rules,
         protected_paths,
@@ -63,6 +64,7 @@ fn same_policy(copy: &Policy, root: &Policy) -> bool {
         declined,
     } = copy;
     *mode == root.mode
+        && *lowered_from == root.lowered_from
         && *rules == root.rules
         && *deny_rules == root.deny_rules
         && *protected_paths == root.protected_paths

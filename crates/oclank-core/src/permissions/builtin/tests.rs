@@ -86,6 +86,7 @@ fn builtin_policy_grants_nothing_beyond_its_mode() {
         policy,
         Policy {
             mode: PermissionMode::Ask,
+            lowered_from: None,
             rules: Vec::new(),
             deny_rules: deny_floor(),
             protected_paths: Vec::new(),

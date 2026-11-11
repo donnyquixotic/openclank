@@ -88,6 +88,7 @@ fn an_answer_its_root_policy_closes_is_left_alone() {
     writer
         .append(RecordBody::Policy(Policy {
             mode: PermissionMode::Ask,
+            lowered_from: None,
             rules: vec![rule()],
             deny_rules: Vec::new(),
             protected_paths: Vec::new(),

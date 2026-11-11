@@ -3,8 +3,12 @@ use super::*;
 #[test]
 fn allowing_edits_at_a_prompt_governs_the_rest_of_the_turn_and_later_turns() {
     let writes = Arc::new(Writes::plain());
-    let edits = Edits::new(
-        PermissionMode::Ask,
+    let edits = Edits::with_policy(
+        Policy {
+            mode: PermissionMode::Ask,
+            lowered_from: Some(PermissionMode::AutoEdit),
+            ..policy()
+        },
         vec![
             outputs(&[edit("e", "src/lib.rs"), edit("f", "src/main.rs")]),
             reply("done"),
@@ -56,6 +60,7 @@ fn allowing_edits_at_a_prompt_governs_the_rest_of_the_turn_and_later_turns() {
         (relaxed.mode, relaxed.source),
         (PermissionMode::AutoEdit, ConfigSource::Command)
     );
+    assert_eq!(relaxed.lowered_from, None);
     let relaxed_seq = latest_policy(&fs);
     let second = op_records(&bodies, ops[1]);
     let decided = the_decision(&second);
