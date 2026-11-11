@@ -40,6 +40,7 @@ fn questions_show_independent_losses_complete_targets_and_deferred_exclusions() 
     assert!(current < display.find("current-target-rule").unwrap());
     assert!(display.find("current-target-path").unwrap() < project);
     assert!(project < display.find("project-target-rule").unwrap());
+    assert!(display[project..].contains("Target permission cap: full-auto"));
     prompt.exclusions_acknowledged = true;
     assert!(
         question_display(&prompt, &Redactor::new())
