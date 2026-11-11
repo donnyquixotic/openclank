@@ -5,10 +5,11 @@
 //! read is kept as this session's observation of the file it returned.
 
 use std::ffi::OsStr;
+use std::fs::DirBuilder;
 use std::io;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use oclank_core::permissions::SecretExclusions;
@@ -24,10 +25,9 @@ use crate::filesystem::identity::context::descendants::regular::{SelectedRegular
 use crate::filesystem::identity::context::descendants::{ContextDirectory, DirectoryContext};
 use crate::filesystem::identity::context::{ContextError, ContextObservation, RootContext};
 use crate::filesystem::identity::discovery::RepositoryDiscovery;
-use crate::filesystem::identity::outside::binding_lock::{BindingLock, BindingLockError};
+use crate::filesystem::identity::outside::OutsideError;
 use crate::filesystem::identity::outside::context_origins::ContextOrigins;
 use crate::filesystem::identity::procfs::{Procfs, ProcfsError};
-use crate::filesystem::identity::protection::InvocationUser;
 use failures::{
     changed, content_failure, context_failure, is_not_found_context, no_memory, selection_failure,
 };
@@ -47,10 +47,6 @@ const _: () = assert!(MAX_FILE_BYTES as u64 <= MAX_EDIT_BYTES);
 /// How long launch spends observing the root's native context.
 const OBSERVE_FOR: Duration = Duration::from_secs(5);
 
-/// How often launch tries the data directory's lock, which another session
-/// holds only while it starts.
-const LOCK_ATTEMPTS: u32 = 20;
-
 /// What a model is told when a read reaches an excluded path after its
 /// decision allowed it.
 pub(super) const EXCLUDED: &str = "The requested path is excluded from file tools.";
@@ -59,7 +55,9 @@ pub(super) const EXCLUDED: &str = "The requested path is excluded from file tool
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ReadsUnavailable {
     #[error(transparent)]
-    Lock(#[from] BindingLockError),
+    Origins(#[from] OutsideError),
+    #[error("opening the data directory: {0}")]
+    Data(#[from] io::Error),
     #[error(transparent)]
     Context(#[from] ContextError),
     #[error(transparent)]
@@ -96,16 +94,13 @@ fn opened(discovery: &RepositoryDiscovery, data: &Path) -> Opened {
     }
 }
 
-/// The root's native context, observed under the data directory's lock,
-/// which is released once the origins are retained.
+/// Observes the root's native context with the data directory held independently of source locks.
 pub(super) fn observe(
     discovery: &RepositoryDiscovery,
     data: &Path,
 ) -> Result<Reach, ReadsUnavailable> {
-    let origins = {
-        let lock = lock(discovery, data)?;
-        ContextOrigins::retain(discovery, &lock)?
-    };
+    DirBuilder::new().recursive(true).mode(0o700).create(data)?;
+    let origins = ContextOrigins::open(discovery, data)?;
     let deadline = Instant::now() + OBSERVE_FOR;
     match RootContext::observe(origins, deadline, &CancellationToken::new())? {
         RootContext::Excluded => Err(ReadsUnavailable::Excluded),
@@ -113,24 +108,6 @@ pub(super) fn observe(
             context,
             kernel: Procfs::open()?,
         }),
-    }
-}
-
-fn lock(discovery: &RepositoryDiscovery, data: &Path) -> Result<BindingLock, ReadsUnavailable> {
-    let mut attempt = 1;
-    loop {
-        match BindingLock::acquire(
-            data,
-            discovery.repository(),
-            discovery.worktree(),
-            InvocationUser::capture(),
-        ) {
-            Err(BindingLockError::LockBusy) if attempt < LOCK_ATTEMPTS => {
-                attempt += 1;
-                thread::sleep(Duration::from_millis(50));
-            }
-            result => return Ok(result?),
-        }
     }
 }
 

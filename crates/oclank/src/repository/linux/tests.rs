@@ -3,8 +3,6 @@ use std::os::unix::fs::symlink;
 
 use super::*;
 use crate::filesystem::identity::name_profile::NameProfileError;
-use crate::filesystem::identity::outside::private::PrivateError;
-use crate::filesystem::identity::protection::ProtectionError;
 use crate::fixture::Scratch;
 use oclank_core::tools::Stopped;
 
@@ -28,12 +26,11 @@ pub(super) fn repository(files: &[(&str, &[u8])]) -> Option<(Scratch, Repository
             let reads = RepositoryReads::new(reach, worktree);
             Some((scratch, reads))
         }
-        Err(
-            ReadsUnavailable::Lock(BindingLockError::Directory(PrivateError::Protection(
-                ProtectionError::UnsupportedProtection,
-            )))
-            | ReadsUnavailable::Context(ContextError::Name(NameProfileError::Unsupported)),
-        ) if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_none() => None,
+        Err(ReadsUnavailable::Context(ContextError::Name(NameProfileError::Unsupported)))
+            if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_none() =>
+        {
+            None
+        }
         Err(error) => panic!("{error}"),
     }
 }
@@ -458,3 +455,5 @@ fn excluded_guidance_is_omitted_without_being_read() {
         "2 guidance source(s) omitted.\n     1\tx\n"
     );
 }
+
+mod data;
