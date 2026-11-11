@@ -3,8 +3,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::binding_lock::{BindingLock, BindingLockError};
-use super::private_file::PrivateFileError;
 use super::{OutsideDirectory, OutsideError};
 use crate::filesystem::identity::discovery::RepositoryDiscovery;
 use crate::filesystem::identity::native::control::VerificationControl;
@@ -40,30 +38,6 @@ impl ContextOrigins {
             data: NativeDirectory::open(data)?,
         };
         origins.recheck()?;
-        Ok(origins)
-    }
-
-    /// Retains metadata from the same discovery and actual data selection that acquired the lock.
-    ///
-    /// No lock or source token is retained; publication and contextual classification remain separate.
-    pub(crate) fn retain(
-        discovery: &RepositoryDiscovery,
-        lock: &BindingLock,
-    ) -> Result<Self, BindingLockError> {
-        lock.require_roots(discovery.repository(), discovery.worktree())?;
-        let data = lock.data();
-        if !Arc::ptr_eq(discovery.repository(), &data.repository)
-            || !Arc::ptr_eq(discovery.worktree(), &data.worktree)
-        {
-            return Err(BindingLockError::WrongRoots);
-        }
-        let origins = Self {
-            repository: Arc::clone(discovery.repository()),
-            worktree: Arc::clone(discovery.worktree()),
-            data: Arc::clone(&data.native),
-        };
-        origins.recheck().map_err(PrivateFileError::from)?;
-        lock.recheck()?;
         Ok(origins)
     }
 

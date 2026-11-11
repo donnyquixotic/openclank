@@ -1,14 +1,12 @@
 //! User-authority directories must remain natively outside the selected repository roots.
 
-use std::ffi::OsStr;
-use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::native::NativeDirectory;
 use super::native::control::VerificationControl;
 use super::native::graph::{self, CheckedDirectories};
-use super::native::{NativeDirectory, require_child_name};
-use super::{Directory, DirectoryIdentity, IdentityError};
+use super::{DirectoryIdentity, IdentityError};
 
 /// Why an existing directory cannot provide the required outside-root proof.
 #[derive(Debug, thiserror::Error)]
@@ -36,40 +34,6 @@ impl OutsideDirectory {
         repository.recheck()?;
         worktree.recheck()?;
         Self::bind(NativeDirectory::open(path)?, repository, worktree)
-    }
-
-    /// Selects a real namespace child and proves that child also remains outside.
-    pub(crate) fn open_child(&self, name: &OsStr) -> Result<Self, OutsideError> {
-        self.recheck()?;
-        Self::bind(
-            self.native.open_child(name)?,
-            &self.repository,
-            &self.worktree,
-        )
-    }
-
-    /// Creates a private child or reuses a real child after checking containment.
-    ///
-    /// The caller synchronizes the child and its ancestors before publication.
-    pub(crate) fn create_private_child(&self, name: &OsStr) -> Result<Self, OutsideError> {
-        self.create_private_child_with(name, create_private_directory)
-    }
-
-    fn create_private_child_with(
-        &self,
-        name: &OsStr,
-        create: impl FnOnce(&Directory, &OsStr) -> io::Result<()>,
-    ) -> Result<Self, OutsideError> {
-        require_child_name(name)?;
-        self.recheck()?;
-        let proposed = self.native.canonical_path().join(name);
-        require_outside(&proposed, &self.repository, &self.worktree)?;
-        if let Err(error) = create(self.native.directory(), name)
-            && error.kind() != io::ErrorKind::AlreadyExists
-        {
-            return Err(IdentityError::Io(error).into());
-        }
-        self.open_child(name)
     }
 
     /// Borrows the exact native canonical path without a record or display conversion.
@@ -112,38 +76,6 @@ impl OutsideDirectory {
         )
     }
 
-    /// Borrows the retained native allocation without selecting its path again.
-    #[cfg(target_os = "linux")]
-    pub(in crate::filesystem::identity) const fn native_selection(&self) -> &Arc<NativeDirectory> {
-        &self.native
-    }
-
-    /// Checks one retained ancestor against this same original outside owner.
-    #[cfg(target_os = "linux")]
-    pub(in crate::filesystem::identity) fn recheck_ancestor_within(
-        &self,
-        ancestor: &NativeDirectory,
-        checked: &CheckedDirectories<'_, '_>,
-    ) -> Result<(), OutsideError> {
-        self.recheck_within(checked)?;
-        checked.require(ancestor)?;
-        require_outside(ancestor.canonical_path(), &self.repository, &self.worktree)
-    }
-
-    /// Synchronizes this held directory while rechecking the outside-root selections.
-    pub(crate) fn sync_all(&self) -> Result<(), OutsideError> {
-        self.sync_with(NativeDirectory::sync_all)
-    }
-
-    fn sync_with(
-        &self,
-        synchronize: impl FnOnce(&NativeDirectory) -> Result<(), IdentityError>,
-    ) -> Result<(), OutsideError> {
-        self.recheck()?;
-        synchronize(&self.native)?;
-        self.recheck()
-    }
-
     fn bind(
         native: Arc<NativeDirectory>,
         repository: &Arc<DirectoryIdentity>,
@@ -160,19 +92,6 @@ impl OutsideDirectory {
     }
 }
 
-fn create_private_directory(directory: &Directory, name: &OsStr) -> io::Result<()> {
-    let builder = cap_std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    let builder = {
-        use cap_std::fs::DirBuilderExt;
-
-        let mut builder = builder;
-        builder.mode(0o700);
-        builder
-    };
-    directory.0.create_dir_with(name, &builder)
-}
-
 fn require_outside(
     path: &Path,
     repository: &DirectoryIdentity,
@@ -184,49 +103,14 @@ fn require_outside(
     Ok(())
 }
 
-mod ancestors;
 #[cfg_attr(
     not(target_os = "linux"),
     expect(
         dead_code,
-        reason = "Unsupported native protection cannot select a stored association"
-    )
-)]
-pub(crate) mod association;
-pub(crate) mod binding_file;
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "Unsupported native protection cannot acquire a binding lock"
-    )
-)]
-pub(crate) mod binding_lock;
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "Unsupported native protection cannot retain binding-selected context origins"
+        reason = "Unsupported native file context cannot retain selected roots"
     )
 )]
 pub(crate) mod context_origins;
-mod creation;
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "Unsupported native protection cannot construct a private namespace witness"
-    )
-)]
-pub(crate) mod private;
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "Unsupported protection cannot establish a held private file"
-    )
-)]
-pub(crate) mod private_file;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;

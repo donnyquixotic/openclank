@@ -1,4 +1,4 @@
-//! Fixed source, locator and association readers compare complete bounded bytes under each native IO guard.
+//! Locator readers compare complete bounded bytes under each native IO guard.
 
 use std::fs::File;
 use std::io::{self, Read, Seek};
@@ -13,16 +13,6 @@ pub(in crate::filesystem::identity) enum ComparisonError {
     Native(IdentityError),
     #[error("bounded byte input exceeds its limit")]
     TooLarge,
-}
-
-/// Compares every byte through EOF, observing at most the fixed owner's limit plus one byte.
-pub(in crate::filesystem::identity) fn compare<const LIMIT: usize>(
-    file: &File,
-    expected: &[u8],
-    control: VerificationControl<'_>,
-) -> Result<bool, ComparisonError> {
-    let mut borrowed = file;
-    compare_reader::<LIMIT>(&mut borrowed, expected, control)
 }
 
 /// Compares complete bytes while preserving the locator owner's exclusive reader borrow.

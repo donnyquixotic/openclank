@@ -1,7 +1,6 @@
 //! Canonical names are checked against retained native directory objects.
 
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,7 +50,6 @@ pub(crate) mod outside;
 pub(crate) mod present_path;
 #[cfg(target_os = "linux")]
 pub(crate) mod procfs;
-pub(crate) mod protection;
 #[cfg(target_os = "linux")]
 pub(crate) mod regular_file;
 #[cfg(target_os = "linux")]
@@ -182,20 +180,6 @@ fn same_directory(first: &Directory, second: &Directory) -> Result<bool, Identit
 
 #[cfg(windows)]
 const fn same_directory(_first: &Directory, _second: &Directory) -> Result<bool, IdentityError> {
-    Err(IdentityError::UnsupportedNativeIdentity)
-}
-
-#[cfg(unix)]
-fn same_file(first: &File, second: &File) -> Result<bool, IdentityError> {
-    use std::os::unix::fs::MetadataExt;
-
-    let first = first.metadata()?;
-    let second = second.metadata()?;
-    Ok(first.dev() == second.dev() && first.ino() == second.ino())
-}
-
-#[cfg(windows)]
-const fn same_file(_first: &File, _second: &File) -> Result<bool, IdentityError> {
     Err(IdentityError::UnsupportedNativeIdentity)
 }
 

@@ -7,7 +7,6 @@ mod command_selector;
 mod component_pattern;
 mod file_restrictions;
 mod protected_pattern;
-mod repository_binding;
 mod secret_exclusions;
 mod secret_names;
 mod secret_pattern;
@@ -42,7 +41,6 @@ pub use protected_pattern::{
 };
 pub use source_nesting::{MAX_POLICY_SOURCE_BYTES, SourceNestingError, check_source_nesting};
 
-pub use repository_binding::{BindingDecodeError, MAX_REPOSITORY_BINDING_BYTES, RepositoryBinding};
 pub use secret_exclusions::{SecretExclusionSourceError, SecretExclusions};
 pub use secret_names::{
     matches_builtin_secret_component, matches_builtin_secret_name, matches_builtin_secret_pair,
