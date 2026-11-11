@@ -160,6 +160,12 @@ fn sibling_worktrees_share_only_the_repository_and_common_git_directory() {
     )
     .unwrap();
     assert!(plain.shares_repository(&plain));
+    let other_plain = scope(
+        &[header("/other", "/other", None)],
+        Binding::Plain("/other".to_owned()),
+    )
+    .unwrap();
+    assert!(!plain.shares_repository(&other_plain));
     assert!(!child.shares_repository(&plain));
 }
 
@@ -237,6 +243,53 @@ fn native_discovery_uses_recorded_worktree_and_refuses_changed_or_nested_scope()
     assert!(matches!(
         ResumedScope::discover(&records, &data, &Redactor::new()),
         Err(ScopeFailure::Discovery(_))
+    ));
+    assert!(!data.join("rules").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn original_locator_credentials_cannot_hide_behind_clean_canonical_git_paths() {
+    use std::os::unix::fs::symlink;
+    use std::{env, fs, path::PathBuf};
+    let parent = env::var_os("OCLANK_TEST_TMPDIR").map_or_else(env::temp_dir, PathBuf::from);
+    let scratch = crate::fixture::Scratch::created_in(&parent, "resume-locator");
+    let canonical = fs::canonicalize(&scratch).unwrap();
+    let main = canonical.join("main");
+    let work = canonical.join("branch");
+    let private = main.join(".git/worktrees/branch");
+    let data = canonical.join("data");
+    fs::create_dir_all(main.join(".git/objects")).unwrap();
+    fs::write(main.join(".git/HEAD"), "not read").unwrap();
+    fs::write(main.join(".git/config"), "not evaluated").unwrap();
+    fs::create_dir_all(&private).unwrap();
+    fs::create_dir(&work).unwrap();
+    fs::create_dir(&data).unwrap();
+    fs::write(private.join("HEAD"), "not read").unwrap();
+    fs::write(private.join("commondir"), "../..").unwrap();
+    fs::write(
+        private.join("gitdir"),
+        work.join(".git").as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    let alias = canonical.join(crate::fixture::KEY);
+    symlink(&private, &alias).unwrap();
+    fs::write(work.join(".git"), format!("gitdir: {}", alias.display())).unwrap();
+    let git = GitDirectories::new(
+        private.to_str().unwrap().to_owned(),
+        main.join(".git").to_str().unwrap().to_owned(),
+    )
+    .unwrap();
+    let records = [header(
+        main.to_str().unwrap(),
+        work.to_str().unwrap(),
+        Some(git),
+    )];
+    let mut redactor = Redactor::new();
+    redactor.add_known_value(crate::fixture::KEY).unwrap();
+    assert!(matches!(
+        ResumedScope::discover(&records, &data, &redactor),
+        Err(ScopeFailure::Credential)
     ));
     assert!(!data.join("rules").exists());
 }
