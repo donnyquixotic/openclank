@@ -63,9 +63,7 @@ pub enum OpenError {
 
 /// A session ready to continue.
 pub struct Opened {
-    /// Every record in order, all durable, a repair's own record included. A
-    /// rotation into the current schema follows them, so `writer` may be
-    /// further on; it adds only a closing record and a header.
+    /// Every record in order, all durable, including repair and schema-rotation records.
     pub records: Vec<Record>,
     /// Whether a torn tail was removed.
     pub repaired: bool,

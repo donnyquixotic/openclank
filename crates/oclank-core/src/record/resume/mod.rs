@@ -49,9 +49,7 @@ pub trait Inspector {
 
 /// A session resumed and ready for the user.
 pub struct ResumedSession {
-    /// The root session, its writer positioned after the `resumed` record.
-    /// Every append goes through [`ResumedSession::append`], so `replay`
-    /// folds every record written.
+    /// Successful recovery operations refold replay from these exact records.
     session: Session,
     /// The state after settlement, which is what a model is sent.
     pub replay: Replay,
