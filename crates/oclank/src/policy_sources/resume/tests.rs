@@ -2,6 +2,7 @@ use super::*;
 use crate::fixture::Scratch;
 use crate::store::FileSystem;
 use oclank_core::permissions::{SecretExclusions, builtin_policy};
+use oclank_core::record::Policy;
 use oclank_core::record::*;
 use serde_json::json;
 use std::{env, fs, path::PathBuf};

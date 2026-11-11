@@ -102,6 +102,7 @@ pub(crate) fn main(args: &Args) -> ExitCode {
             report::failure(&error, unscreenable, &redactor);
             let code = match &error {
                 ExecError::Launch(launch) => launch.exit_code(),
+                ExecError::Session(SessionError::PermissionAcknowledgement(_)) => 2,
                 _ => ERROR,
             };
             ExitCode::from(code)

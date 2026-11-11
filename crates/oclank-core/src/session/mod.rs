@@ -19,7 +19,9 @@ mod edit;
 mod inbox;
 mod model;
 mod preparation;
+mod reload;
 mod step;
+mod turn;
 mod worker;
 mod write_worker;
 
@@ -35,10 +37,9 @@ use tokio_util::sync::CancellationToken;
 use crate::frontend::{Command, Event, EventKind};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
-    Bindings, ContentHash, ContextSummary, Cost, EngineError, InputSource, InputState,
-    LedgerOverflow, MAX_INLINE_BYTES, Money, OfferedTools, OfferedToolsError, PathRef,
-    PermissionMode, Policy, Record, RecordBody, Replay, Seq, TurnEnd, TurnFinished, TurnStarted,
-    Usage, UserInput, WriteError, Writer, fitting,
+    Bindings, ContentHash, Cost, EngineError, InputSource, InputState, LedgerOverflow,
+    MAX_INLINE_BYTES, Money, OfferedToolsError, PathRef, PermissionMode, Policy, Record,
+    RecordBody, Replay, Seq, Usage, UserInput, WriteError, Writer,
 };
 use crate::redact::{Redactor, bounded, screened_cut};
 use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped, WriteBackend};
@@ -116,6 +117,8 @@ pub struct Setup {
     /// The confined file access the edit tools run on; without one, a turn
     /// offers no edit tool.
     pub writes: Option<Arc<dyn WriteBackend>>,
+    /// The fixed-scope source loader; `None` disables permission reloads.
+    pub sources: Option<Arc<dyn crate::permissions::source_load::PolicySource>>,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -160,6 +163,15 @@ pub enum SessionError {
     /// no turn started and the input stays queued.
     #[error("repository guidance: {0}")]
     Guidance(String),
+    /// A headless load needs a user acknowledgement; no further call is admitted.
+    #[error("permission acknowledgement required: {0}")]
+    PermissionAcknowledgement(String),
+    /// A displayed comparison token cannot be allocated without reuse.
+    #[error("permission comparison tokens exhausted")]
+    PermissionPromptsExhausted,
+    /// A user-facing comparison could not be encoded.
+    #[error("permission presentation: {0}")]
+    PermissionPresentation(#[from] serde_json::Error),
     /// A tool's worker ended without its message; the operation stays
     /// open for resume to settle.
     #[error("a tool's worker stopped without reporting")]
@@ -184,6 +196,8 @@ impl From<LedgerOverflow> for SessionError {
 
 /// One session, driven by its engine task.
 pub struct Session {
+    // Native source work drains before the session writer releases its lock.
+    reload: Option<reload::Reload>,
     writer: Writer,
     /// Every record this process wrote, which the fold reads.
     records: Vec<Record>,
@@ -295,6 +309,7 @@ impl Session {
             });
         }
         let mut session = Self {
+            reload: setup.sources.map(reload::Reload::new),
             redactor: Arc::clone(writer.redactor()),
             writer,
             records: Vec::new(),
@@ -373,103 +388,6 @@ impl Session {
             source,
             state,
         }))
-    }
-
-    /// Runs one turn: delivers the oldest waiting inputs that fit the list
-    /// bound, then steps until the turn ends, and records how it ended.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SessionError::NoInput`] or [`SessionError::TurnOpen`] with
-    /// nothing written, and [`SessionError::Guidance`] after its error
-    /// record with no turn started and the input still queued, for a later
-    /// attempt. Any other error leaves the turn open, and the session starts
-    /// no further turn: the caller ends the process, and resume settles what
-    /// the turn left.
-    pub async fn run_turn(
-        &mut self,
-        cancel: &CancellationToken,
-    ) -> Result<TurnFinished, SessionError> {
-        let replay = self.fold()?;
-        if let Some(turn) = replay.open_turn {
-            return Err(SessionError::TurnOpen(turn));
-        }
-        let mut inputs = replay.queued_inputs;
-        inputs.truncate(fitting(&inputs));
-        if inputs.is_empty() {
-            return Err(SessionError::NoInput);
-        }
-        // A model switched while guidance loads still applies to this turn,
-        // its requests and its recorded bindings alike.
-        self.load_guidance(cancel).await?;
-        self.take_next_model();
-        let turn = replay.turn + 1;
-        self.start_turn(turn, inputs)?;
-        let mut totals = Totals::default();
-        let reason = loop {
-            if totals.steps == self.max_steps {
-                break TurnEnd::MaxSteps;
-            }
-            if let step::Next::End(reason) = self.step(cancel, &mut totals).await? {
-                break reason;
-            }
-        };
-        let finished = TurnFinished {
-            turn,
-            reason,
-            steps: totals.steps,
-            usage: totals.usage,
-            cost_usd: totals.cost,
-        };
-        self.append(RecordBody::TurnFinished(finished))?;
-        Ok(finished)
-    }
-
-    /// Freezes the turn's offering and writes the `turn_started` that
-    /// delivers `inputs`, its context sized by the request the turn's first
-    /// step will send. A model that takes no tools is offered none.
-    fn start_turn(&mut self, turn: u32, inputs: Vec<Seq>) -> Result<(), SessionError> {
-        self.policy = self.live.seq;
-        self.mode = self.live.policy.mode;
-        self.relaxed = None;
-        self.touched_this_turn.clear();
-        self.offering = if self.capabilities().tools {
-            Offering::of(
-                self.reads.as_ref(),
-                self.writes.as_ref(),
-                self.live.policy.mode,
-            )
-        } else {
-            None
-        };
-        let names = self.offering.as_ref().map(Offering::names);
-        let mut started = TurnStarted {
-            tools: Some(OfferedTools::new(names.unwrap_or_default())?),
-            turn,
-            inputs,
-            policy: self.policy,
-            bindings: self.bindings,
-            depth: 0,
-            context: ContextSummary {
-                prefix_hash: self.prefix_hash(),
-                estimated_tokens: 0,
-            },
-        };
-        // The fold delivers inputs only at their `turn_started`, so the size
-        // is measured with a copy of this one in place, then taken out again.
-        self.records.push(Record {
-            seq: self.writer.next_seq(),
-            at: String::new(),
-            body: RecordBody::TurnStarted(started.clone()),
-            redacted: false,
-        });
-        let replay = self.fold();
-        self.records.pop();
-        let request = self.request(replay?.conversation, &self.capabilities(), Seq(0));
-        started.context.estimated_tokens =
-            self.active.provider.estimate_input_tokens(&request).tokens;
-        self.append(RecordBody::TurnStarted(started))?;
-        Ok(())
     }
 
     /// Sets the turn's prefix to the system prompt with the backend's

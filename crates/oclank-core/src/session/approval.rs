@@ -131,6 +131,7 @@ impl Session {
             match self.woken(cancelled, |_| Poll::<Infallible>::Pending).await {
                 Woke::Inbound(inbound) => self.handle(inbound, Some(cancel))?,
                 Woke::Cancelled => {}
+                Woke::Reload(complete) => self.complete_reload(*complete)?,
                 Woke::Other(never) => match never {},
             }
         };

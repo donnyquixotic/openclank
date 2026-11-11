@@ -139,6 +139,7 @@ impl Session {
                 Woke::Inbound(inbound) => self.handle(inbound, Some(cancel))?,
                 Woke::Other(message) => return message.map_err(|_| SessionError::ToolWorker),
                 Woke::Cancelled => {}
+                Woke::Reload(complete) => self.complete_reload(*complete)?,
             }
         }
     }

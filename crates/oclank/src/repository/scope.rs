@@ -25,6 +25,7 @@ pub(crate) enum Selection {
 }
 
 /// Only bound scopes select repository and Project sources.
+#[derive(Clone)]
 pub(crate) enum Binding {
     Repository {
         repository: String,

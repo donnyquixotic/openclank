@@ -91,12 +91,12 @@ impl Session {
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
             }
-            if self.quitting || self.inbox.is_none() {
+            if self.quitting || (self.inbox.is_none() && !self.reload_loading()) {
                 break;
             }
-            match self.next_command(&quit).await {
+            match self.next_command(&quit).await? {
                 Some(command) => self.handle(command, None)?,
-                None => self.quitting = true,
+                None => self.quitting |= quit.is_cancelled() || self.ending == Ending::Interactive,
             }
             self.drain_inbox(None)?;
         }
@@ -111,13 +111,21 @@ impl Session {
 
     /// The next command or the end of the channel, or `None` when `quit`
     /// fires first or the channel already ended.
-    async fn next_command(&mut self, quit: &CancellationToken) -> Option<Inbound> {
-        self.inbox.as_ref()?;
-        let cancelled = pin!(quit.cancelled());
-        match self.woken(cancelled, |_| Poll::<Infallible>::Pending).await {
-            Woke::Cancelled => None,
-            Woke::Inbound(inbound) => Some(inbound),
-            Woke::Other(never) => match never {},
+    async fn next_command(
+        &mut self,
+        quit: &CancellationToken,
+    ) -> Result<Option<Inbound>, SessionError> {
+        loop {
+            if self.inbox.is_none() && !self.reload_loading() {
+                return Ok(None);
+            }
+            let cancelled = pin!(quit.cancelled());
+            match self.woken(cancelled, |_| Poll::<Infallible>::Pending).await {
+                Woke::Cancelled => return Ok(None),
+                Woke::Inbound(inbound) => return Ok(Some(inbound)),
+                Woke::Reload(complete) => self.complete_reload(*complete)?,
+                Woke::Other(never) => match never {},
+            }
         }
     }
 
@@ -175,22 +183,22 @@ impl Session {
                 self.accept(submission, state)
             }
             Command::Cancel => {
+                self.cancel_reload();
                 if let Some(turn) = turn {
                     turn.cancel();
                 }
                 Ok(())
             }
             Command::Quit => {
+                self.cancel_reload();
                 self.quitting = true;
                 if let Some(turn) = turn {
                     turn.cancel();
                 }
                 Ok(())
             }
-            Command::ReloadPermissions | Command::AnswerPermissions { .. } => self.refuse(
-                Refusal::Unsupported,
-                "permission source reload is not available in this build",
-            ),
+            Command::ReloadPermissions => self.reload_permissions(),
+            Command::AnswerPermissions { id, accepted } => self.answer_permissions(id, accepted),
             Command::Answer { op, answer } => self.answer_prompt(op, answer),
             Command::SetModel(binding) => self.set_model(binding),
             Command::SetMode(_) => self.refuse(
