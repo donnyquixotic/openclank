@@ -16,7 +16,7 @@ use super::change_display::change_display;
 use super::write_worker::{Found, Prepared, WriteWorker};
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
-use crate::permissions::{FileRestrictions, Spelling, file_denial};
+use crate::permissions::{Spelling, file_denial};
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, EditClass, EditOutcome, ErrorClass, ErrorInfo,
     JsonObject, Op, PermissionDecided, PermissionMode, PolicyDenial, RecordBody, SandboxKind, Seq,
@@ -113,11 +113,12 @@ impl Session {
             began: Instant::now(),
         };
         let stop = Stop::new(cancel.clone(), pending.began + tool.timeout());
-        let restrictions =
-            FileRestrictions::new(Arc::clone(&self.live.policy), Arc::clone(&self.redactor));
-        let mut worker = WriteWorker::spawn(backend, call, restrictions, stop)
-            .map_err(SessionError::ToolThread)?;
-        let Prepared { spellings, found } = self.wait_for(cancel, worker.prepared()).await?;
+        let Some((worker, Prepared { spellings, found })) =
+            self.prepare_write(backend, call, stop, cancel).await?
+        else {
+            self.not_executed(op, None, STOPPING)?;
+            return Ok(Ran::Stopped);
+        };
         let change = match self.admit(&pending, &spellings, found, cancel)? {
             Ok(change) => change,
             Err(settled) => {
@@ -177,9 +178,8 @@ impl Session {
         Ok(ran)
     }
 
-    /// The rows between preparation and the decision: the drain, the live
-    /// check, then a failure preparation found. Returns the change when the
-    /// call goes on.
+    /// Checks cancellation and live restrictions after preparation has drained
+    /// the inbox, then reports any preparation failure or returns the change.
     fn admit(
         &mut self,
         pending: &Pending<'_>,
@@ -188,9 +188,6 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<Result<Change, Settled>, SessionError> {
         let op = pending.op;
-        // Commands that already arrived act first, so a cancel or a
-        // restriction published while the call was prepared applies here.
-        self.drain_inbox(Some(cancel))?;
         if cancel.is_cancelled() {
             self.not_executed(op, None, STOPPING)?;
             return Ok(Err(Settled::Stopped));
