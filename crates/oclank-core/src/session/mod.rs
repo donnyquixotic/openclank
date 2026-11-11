@@ -18,6 +18,7 @@ mod commands;
 mod edit;
 mod inbox;
 mod model;
+mod preparation;
 mod step;
 mod worker;
 mod write_worker;
@@ -25,12 +26,10 @@ mod write_worker;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::sync::mpsc::Receiver;
-use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
@@ -484,25 +483,7 @@ impl Session {
             return Ok(());
         };
         let stop = Stop::new(cancel.clone(), Instant::now() + GUIDANCE_TIMEOUT);
-        let (sender, mut receiver) = oneshot::channel();
-        let exclusions = self
-            .live
-            .policy
-            .secret_exclusions
-            .clone()
-            .unwrap_or_default();
-        let thread = thread::Builder::new()
-            .name("oclank-guidance".to_owned())
-            .spawn(move || {
-                sender.send(reads.turn_guidance(&exclusions, &stop)).ok();
-            })
-            .map_err(SessionError::ToolThread)?;
-        let loaded = self.wait_for(cancel, &mut receiver).await;
-        // The thread sent its result or ended without one, which the wait
-        // already reports.
-        thread.join().ok();
-        let loaded = loaded?;
-        // A cancel that arrived while the load finished still wins.
+        let loaded = self.prepare_guidance(reads, stop, cancel).await?;
         if cancel.is_cancelled() {
             return Ok(());
         }

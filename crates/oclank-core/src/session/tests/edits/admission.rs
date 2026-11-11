@@ -429,20 +429,18 @@ fn exclusion_between_preparation_and_drain_denies() {
         let publish: Arc<Mutex<Option<std_mpsc::Sender<Policy>>>> = Arc::default();
         let publisher = Arc::clone(&publish);
         let writes = Arc::new(Writes::plain().preparing(move |call, _| {
-            let policy = excluding(PermissionMode::AutoEdit, "src/**");
-            publisher
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .send(policy)
-                .unwrap();
-            // A command the engine handles while the call is prepared, which
-            // publishes the policy before the drain.
-            let sender = sender.lock().unwrap().take().unwrap();
-            sender
-                .try_send(Command::Submit(submission("later")))
-                .unwrap();
+            if let Some(sender) = sender.lock().unwrap().take() {
+                publisher
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .send(excluding(PermissionMode::AutoEdit, "src/**"))
+                    .unwrap();
+                sender
+                    .try_send(Command::Submit(submission("later")))
+                    .unwrap();
+            }
             let script = if ready {
                 Script::Ready(change())
             } else {
@@ -487,6 +485,13 @@ fn exclusion_between_preparation_and_drain_denies() {
         );
         assert_eq!(displays(&events), []);
         assert_eq!(intents(&records), Vec::<&ToolIntent>::new());
-        assert_eq!(writes.log(), ["prepare src/lib.rs"]);
+        assert_eq!(
+            writes.log(),
+            [
+                "prepare src/lib.rs",
+                "prepare src/lib.rs",
+                "restricted SecretExclusion"
+            ]
+        );
     }
 }

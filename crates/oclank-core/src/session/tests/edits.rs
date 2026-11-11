@@ -26,6 +26,7 @@ mod admission;
 mod approval;
 mod baseline;
 mod launch;
+mod refresh;
 
 /// What a scripted preparation finds.
 enum Script {

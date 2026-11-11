@@ -13,7 +13,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::inbox::Woke;
-use super::worker::{ReadResult, Worker};
+use super::worker::ReadResult;
 use super::{Session, SessionError, error_message};
 use crate::permissions::SecretExclusions;
 use crate::record::{
@@ -90,12 +90,7 @@ impl Session {
             call,
         } = admitted;
         let stop = Stop::new(cancel.clone(), Instant::now() + tool.timeout());
-        let mut worker = Worker::spawn(backend, call, self.read_exclusions(), stop)
-            .map_err(SessionError::ToolThread)?;
-        let excluded = self.wait_for(cancel, worker.excluded()).await?;
-        // Commands that already arrived act before the decision, so a cancel
-        // sent while the call was prepared stops it here.
-        self.drain_inbox(Some(cancel))?;
+        let (worker, excluded) = self.prepare_read(backend, call, stop, cancel).await?;
         if cancel.is_cancelled() {
             worker.abandon();
             self.not_executed(op, None, STOPPING)?;
