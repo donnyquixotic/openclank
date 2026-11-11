@@ -80,6 +80,7 @@ impl Fixture {
     fn policy(&self, exclusions: SecretExclusions) -> Record {
         let mut policy = builtin_policy(PermissionMode::Ask, self.sandbox.clone());
         policy.secret_exclusions = Some(exclusions);
+        policy.validate_size().unwrap();
         Record {
             seq: Seq(2),
             at: "2026-11-10T00:00:00.000Z".into(),
@@ -130,14 +131,14 @@ fn plain_grants_use_the_recorded_repository_and_validate_sources_before_declines
     assert_eq!(fs::read(f.rules()).unwrap(), original);
 }
 
-#[test]
-fn latest_durable_root_exclusions_participate_in_the_effective_budget() {
-    let f = Fixture::new();
+fn retained_exclusions(f: &Fixture) -> SecretExclusions {
     let patterns: Vec<_> = (0..40)
         .map(|index| format!("{index}{}", "x".repeat(4000)))
         .collect();
-    let held =
-        SecretExclusions::from_source(patterns.iter().map(String::as_str), &f.redactor).unwrap();
+    SecretExclusions::from_source(patterns.iter().map(String::as_str), &f.redactor).unwrap()
+}
+
+fn write_current_exclusions(f: &Fixture) {
     let source: Vec<_> = (0..40)
         .map(|index| format!("source-{index}{}", "y".repeat(1500)))
         .collect();
@@ -150,13 +151,15 @@ fn latest_durable_root_exclusions_participate_in_the_effective_budget() {
         ),
     )
     .unwrap();
-    let held_policy = f.policy(held.clone());
-    let RecordBody::Policy(policy) = &held_policy.body else {
-        unreachable!()
-    };
-    policy.validate_size().unwrap();
+}
+
+#[test]
+fn latest_durable_root_exclusions_participate_in_the_effective_budget() {
+    let f = Fixture::new();
+    let held = retained_exclusions(&f);
+    write_current_exclusions(&f);
     let mut records = f.records();
-    records.push(held_policy);
+    records.push(f.policy(held.clone()));
     records.push(f.policy(SecretExclusions::default()));
     let stores = f.stores();
     assert_eq!(
@@ -285,6 +288,33 @@ mod children {
                 ))
                 .exists()
         );
+    }
+
+    #[test]
+    fn child_grants_use_root_exclusions_in_the_effective_budget() {
+        let f = Fixture::new();
+        let (_, _, mut child) = child(&f);
+        let mut root = f.records();
+        root.push(f.policy(retained_exclusions(&f)));
+        child.push(f.policy(SecretExclusions::default()));
+        write_current_exclusions(&f);
+        let global = f.data.join("rules/global.toml");
+        let original = fs::read(&global).unwrap();
+        let stores = f.stores();
+        let error = stores
+            .for_session(&root, &child)
+            .unwrap()
+            .store(&invalid())
+            .unwrap_err();
+        assert!(matches!(
+            error
+                .get_ref()
+                .unwrap()
+                .downcast_ref::<update::UpdateError>(),
+            Some(update::UpdateError::ExistingPolicy(_))
+        ));
+        assert_eq!(fs::read(global).unwrap(), original);
+        assert!(!f.rules().exists());
     }
 }
 
