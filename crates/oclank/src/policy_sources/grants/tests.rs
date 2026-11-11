@@ -336,3 +336,25 @@ fn sync_failure_stays_an_error_and_retry_stores_the_rule() {
     assert!(!f.rules().exists());
     assert_eq!(selected.store(&rule("./bin/*")).unwrap(), Stored::Stored);
 }
+
+#[test]
+fn independently_valid_incompatible_scopes_select_no_store() {
+    let f = Fixture::new();
+    let other = f.work.parent().unwrap().join("other");
+    fs::create_dir(&other).unwrap();
+    let path = other.to_str().unwrap();
+    let root = f.records();
+    let child = [header(path, path, None)];
+    assert!(ResumedScope::discover(&root, &f.data, &f.redactor).is_ok());
+    assert!(ResumedScope::discover(&child, &f.data, &f.redactor).is_ok());
+    let stores = f.stores();
+    let Err(error) = stores.for_session(&root, &child) else {
+        panic!("incompatible scopes selected a grant store")
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(matches!(
+        error.get_ref().unwrap().downcast_ref::<ScopeFailure>(),
+        Some(ScopeFailure::Mismatch)
+    ));
+    assert!(!f.data.join("rules").exists());
+}
