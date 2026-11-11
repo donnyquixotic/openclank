@@ -6,6 +6,8 @@ use oclank_core::record::*;
 use serde_json::json;
 use std::{env, fs, path::PathBuf};
 
+mod boundary;
+mod effects;
 mod fixture;
 mod scope;
 use fixture::Fixture;
@@ -48,6 +50,7 @@ fn unchanged_resume_publishes_once_and_without_deferred_work_loads_once() {
     );
     assert_eq!(continuation.max_mode, PermissionMode::FullAuto);
     assert!(continuation.diagnostics.is_empty());
+    assert!(continuation.warning.is_none());
     drop(continuation);
     let again = f.recover(|_| panic!("no new loss"));
     assert!(again.records().len() > resumed_count);
@@ -204,27 +207,4 @@ fn outstanding_reconciliation_blocks_the_consuming_writer_handoff() {
         )
         .unwrap();
     assert!(again.into_ready().is_ok());
-}
-
-#[test]
-fn accepted_deferred_removal_stays_held_until_boundary_completion() {
-    let f = Fixture::new(PermissionMode::Ask, &["private/**"]);
-    f.always();
-    let recovered = f.recover(|question| {
-        assert_eq!(question.activity, Activity::Active);
-        Ok(Consent::Accepted)
-    });
-    assert!(recovered.failure().is_none());
-    assert_eq!(latest(recovered.records()).source, ConfigSource::Resume);
-    assert_eq!(
-        latest(recovered.records())
-            .secret_exclusions
-            .as_ref()
-            .unwrap()
-            .as_slice()
-            .len(),
-        1
-    );
-    assert!(recovered.authority.as_ref().unwrap().deferred.is_some());
-    assert!(matches!(recovered.into_ready(), Err(Failure::Continuation)));
 }
