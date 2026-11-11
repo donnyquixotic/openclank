@@ -1,12 +1,13 @@
 //! Each load attempt drops its complete source pass before returning a question or a bounded policy.
 
+use std::io;
 use std::path::Path;
 
 use oclank_core::permissions::{SecretExclusions, SourceKind};
 use oclank_core::record::{PermissionMode, SandboxState};
 use oclank_core::redact::Redactor;
 
-use super::start::{Diagnostic, Loaded, StartError};
+use super::start::{Consent, Diagnostic, Loaded, StartError};
 use super::transaction::document::{Acknowledgement, Relaxation, Restrictions};
 use super::transaction::update::{self, BaselineResult, Budget};
 use super::{Collected, Scope, Validated};
@@ -42,6 +43,36 @@ pub(crate) enum Attempt {
     Question(Question),
     /// The locked baseline acquired new loss; discard consent and recollect every source.
     Restart,
+}
+
+/// Completes a load, recollecting after each answer or locked baseline change.
+pub(crate) fn complete(
+    data: &Path,
+    scope: Option<&Scope<'_>>,
+    context: &Context<'_>,
+    redactor: &Redactor,
+    deferred: Option<&Deferred>,
+    mut confirm: impl FnMut(&Question) -> io::Result<Consent>,
+) -> Result<Ready, StartError> {
+    let mut acknowledged = None;
+    loop {
+        match attempt(
+            data,
+            scope,
+            context,
+            redactor,
+            acknowledged.as_ref(),
+            deferred,
+        )? {
+            Attempt::Ready(ready) => return Ok(ready),
+            Attempt::Restart => acknowledged = None,
+            Attempt::Question(question) => match confirm(&question)? {
+                Consent::Accepted => acknowledged = Some(question),
+                Consent::Refused => return Err(StartError::Refused),
+                Consent::Headless => return Err(StartError::Headless),
+            },
+        }
+    }
 }
 
 /// Recollects sources and checks both comparisons before any baseline or policy publication.

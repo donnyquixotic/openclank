@@ -17,7 +17,7 @@ mod paths;
     not(test),
     expect(
         dead_code,
-        reason = "Pending-grant source adapters are not connected to resume"
+        reason = "The resume coordinator is not connected to the recovery interface"
     )
 )]
 mod policy_sources;
