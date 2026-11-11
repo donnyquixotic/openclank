@@ -102,7 +102,7 @@ impl Acknowledgement {
     pub(crate) const fn new(loss: Relaxation, target: Restrictions) -> Self {
         Self { loss, target }
     }
-    pub(super) fn matches(&self, loss: &Relaxation, target: &Restrictions) -> bool {
+    pub(crate) fn matches(&self, loss: &Relaxation, target: &Restrictions) -> bool {
         self.loss == *loss && self.target == *target
     }
 }
