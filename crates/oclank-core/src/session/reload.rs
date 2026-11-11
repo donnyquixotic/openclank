@@ -148,6 +148,7 @@ impl Session {
             return Ok(());
         }
         let Some(mut reload) = self.reload.take() else {
+            self.permission_stopped("Permission source reload is unavailable.");
             return self.refuse(
                 Refusal::Unsupported,
                 "permission source reload is unavailable",

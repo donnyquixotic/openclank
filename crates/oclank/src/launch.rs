@@ -272,6 +272,7 @@ impl Pause for Clock {
 mod tests {
     use super::*;
 
+    mod permissions;
     mod sources;
 
     #[test]

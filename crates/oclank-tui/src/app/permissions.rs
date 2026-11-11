@@ -49,7 +49,7 @@ impl Permissions {
             id: *id,
             accepted: answer,
         };
-        *self = Self::Idle;
+        *self = Self::Loading;
         Some(command)
     }
 

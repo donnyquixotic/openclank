@@ -237,3 +237,34 @@ mod questions;
 mod control;
 
 mod deferred;
+
+#[test]
+fn unavailable_sources_complete_frontend_progress_while_refusing_the_command() {
+    let fs = SimFs::new();
+    let config = setup(Arc::new(FakeProvider::new(vec![])), &PLAIN);
+    let progress: Arc<Mutex<Vec<PermissionEvent>>> = Arc::default();
+    let seen = Arc::clone(&progress);
+    let mut session = Session::start(
+        writer(&fs),
+        config,
+        Box::new(move |event| {
+            if let EventKind::Permissions(event) = event.kind {
+                seen.lock().unwrap().push(event);
+            }
+        }),
+    )
+    .unwrap();
+    session.reload_permissions().unwrap();
+    assert!(
+        progress
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PermissionEvent::Stopped { .. }))
+    );
+    assert!(
+        bodies_of(&fs)
+            .iter()
+            .any(|b| matches!(b, RecordBody::Error(e) if e.class == "unsupported"))
+    );
+}

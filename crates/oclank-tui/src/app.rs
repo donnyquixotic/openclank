@@ -125,8 +125,9 @@ impl App {
     /// Applies one key, and returns the command it sends, if any. Esc stops
     /// the running turn; Ctrl+C stops it, or else clears the input, or else
     /// quits; Ctrl+D quits when the input is empty. A submitted line is
-    /// input for the model, unless it is `/model`, which lists the models or
-    /// switches to one.
+    /// input for the model, except `/model` and `/permissions`. Source
+    /// questions take answer keys before edit approvals and default to No;
+    /// pending source commands remain cancellable until acknowledged.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.permissions.question() && !ctrl {
@@ -164,7 +165,10 @@ impl App {
 
     fn submitted(&mut self, text: String) -> Option<Command> {
         match command::parse(text) {
-            Typed::Permissions(PermissionCommand::Reload) => Some(Command::ReloadPermissions),
+            Typed::Permissions(PermissionCommand::Reload) => {
+                self.permissions = permissions::Permissions::Loading;
+                Some(Command::ReloadPermissions)
+            }
             Typed::Permissions(PermissionCommand::Usage) => {
                 self.transcript.notice(&[command::PERMISSIONS_USAGE]);
                 None

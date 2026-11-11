@@ -10,6 +10,19 @@ fn permissions_reload_is_an_engine_command_and_loading_can_be_cancelled_between_
         submit(&mut app, "/permissions"),
         Some(Command::ReloadPermissions)
     );
+    app.paste("draft");
+    assert!(
+        app.working(),
+        "dispatch stays pending before any engine event"
+    );
+    assert_eq!(app.key(ctrl('c')), Some(Command::Cancel));
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
+    app.apply(&event(EventKind::Permissions(PermissionEvent::Stopped {
+        message: "declined".into(),
+    })));
+    assert!(
+        matches!(app.key(key(KeyCode::Enter)), Some(Command::Submit(Submission {text, ..})) if text == "draft")
+    );
     assert_eq!(submit(&mut app, "/permissions auto-edit"), None);
     assert!(
         finished(&mut app)

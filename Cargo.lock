@@ -1773,6 +1773,7 @@ dependencies = [
  "oclank-providers",
  "oclank-tui",
  "portable-pty",
+ "ratatui",
  "regex",
  "rpassword",
  "rustix",
