@@ -66,6 +66,8 @@ pub(crate) enum ScopeError {
     Identity(#[from] IdentityPathError),
     #[error(transparent)]
     Locator(#[from] LocatorError),
+    #[error("the data directory: {0}")]
+    DataDirectory(io::Error),
 }
 
 impl Selection {
@@ -95,9 +97,9 @@ impl Selection {
         };
         match discovery {
             Ok(discovery) => {
-                if let Ok(data) = fs::canonicalize(data)
-                    && (data.starts_with(discovery.repository().recorded_path())
-                        || data.starts_with(discovery.worktree().recorded_path()))
+                let data = data_location(data).map_err(ScopeError::DataDirectory)?;
+                if data.starts_with(discovery.repository().recorded_path())
+                    || data.starts_with(discovery.worktree().recorded_path())
                 {
                     return Ok(unbound(Unavailable::DataInsideScope));
                 }
@@ -156,6 +158,34 @@ impl Selection {
             Self::Unbound { invocation, .. } => Binding::Unbound(invocation.clone()),
         })
     }
+}
+
+fn data_location(data: &Path) -> io::Result<PathBuf> {
+    let data = std::path::absolute(data)?;
+    for ancestor in data.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                let parent = fs::canonicalize(ancestor)?;
+                if !fs::metadata(&parent)?.is_dir() {
+                    return Err(io::Error::from(io::ErrorKind::NotADirectory));
+                }
+                let suffix = data.strip_prefix(ancestor).map_err(io::Error::other)?;
+                if suffix
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "an unresolved data path contains '..'",
+                    ));
+                }
+                return Ok(parent.join(suffix));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::from(io::ErrorKind::NotFound))
 }
 
 impl Binding {

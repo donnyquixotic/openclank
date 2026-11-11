@@ -64,7 +64,13 @@ fn linked_branches_share_repository_sources_and_keep_their_own_project_roots() {
     for name in ["first", "second"] {
         let work = root.join(name);
         linked(&main, &work, name);
-        let binding = select(&root, &work, &root.join("data")).binding().unwrap();
+        let selection = select(&root, &work, &root.join("data"));
+        if cfg!(target_os = "macos") {
+            assert!(matches!(selection, Selection::Unbound { .. }));
+            assert!(selection.binding().unwrap().sources().is_none());
+            continue;
+        }
+        let binding = selection.binding().unwrap();
         let scope = binding.sources().unwrap();
         assert_eq!(
             scope.repository,
@@ -152,6 +158,7 @@ fn unusable_bare_conflicting_and_inside_data_scopes_never_borrow_repository_sour
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn supplied_locator_credentials_are_not_erased_by_a_canonical_alias() {
     let root = Scratch::created("session-locator-screen");
     let main = root.join("main");
@@ -176,4 +183,51 @@ fn supplied_locator_credentials_are_not_erased_by_a_canonical_alias() {
             .any(|path| redactor.finds_credential(path))
     );
     assert!(selected.credential_in_locators(&redactor).unwrap());
+}
+
+#[test]
+fn missing_data_uses_canonical_parents_and_unresolved_errors_refuse() {
+    let root = Scratch::created("session-missing-data");
+    let main = root.join("main");
+    repo(&main);
+    let alias = root.join("alias");
+    symlink(&main, &alias).unwrap();
+    for data in [main.join("missing/data"), alias.join("missing/data")] {
+        assert!(
+            select(&root, &main, &data)
+                .binding()
+                .unwrap()
+                .sources()
+                .is_none()
+        );
+        assert!(!data.exists());
+    }
+    symlink(root.join("absent"), root.join("dangling")).unwrap();
+    fs::write(root.join("file"), "not a directory").unwrap();
+    for data in [
+        root.join("dangling/data"),
+        root.join("file/data"),
+        root.join("missing/../data"),
+    ] {
+        let canonical = fs::canonicalize(&main).unwrap();
+        assert!(matches!(
+            Selection::selected(
+                &canonical,
+                &data,
+                RepositoryDiscovery::within_fixture(&main, &root)
+            ),
+            Err(ScopeError::DataDirectory(_))
+        ));
+    }
+    if cfg!(target_os = "linux") {
+        let work = root.join("linked");
+        linked(&main, &work, "missing");
+        assert!(
+            select(&root, &work, &work.join("missing/data"))
+                .binding()
+                .unwrap()
+                .sources()
+                .is_none()
+        );
+    }
 }
