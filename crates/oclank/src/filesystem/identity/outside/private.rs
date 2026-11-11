@@ -200,19 +200,10 @@ mod file;
 mod binding_lock;
 
 #[cfg(target_os = "linux")]
-mod rules_lock;
-
-#[cfg(target_os = "linux")]
-mod source_bytes;
-
-#[cfg(target_os = "linux")]
 mod association_bytes;
 
 #[cfg(target_os = "linux")]
 mod ancestors;
-
-#[cfg(target_os = "linux")]
-mod source_absence;
 
 mod verification;
 
@@ -221,12 +212,3 @@ mod stored_association;
 
 #[cfg(target_os = "linux")]
 mod association_absence;
-
-#[cfg(target_os = "linux")]
-mod scope;
-
-#[cfg(target_os = "linux")]
-mod rules_scope;
-
-#[cfg(target_os = "linux")]
-mod source_set;

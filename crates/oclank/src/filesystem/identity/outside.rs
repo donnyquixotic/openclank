@@ -227,31 +227,6 @@ pub(crate) mod private;
     )
 )]
 pub(crate) mod private_file;
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "Unsupported native protection cannot establish an association scope"
-    )
-)]
-pub(crate) mod scope;
-
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "Unsupported native protection cannot select sources under a binding lock"
-    )
-)]
-pub(crate) mod source_names;
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "Unsupported native protection cannot construct a trusted source snapshot"
-    )
-)]
-pub(crate) mod source_snapshot;
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests;

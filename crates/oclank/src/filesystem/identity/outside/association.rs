@@ -108,11 +108,6 @@ impl<'lock> StoredAssociation<'lock> {
         Ok(selected)
     }
 
-    /// Borrows the original worktree anchor for bounded layout checks at that root.
-    pub(super) const fn directory(&self) -> &Arc<DirectoryIdentity> {
-        &self.worktree
-    }
-
     /// Borrows the original represented tuple after repeating its native and byte checks.
     pub(crate) fn binding(&mut self) -> Result<&RepositoryBinding, AssociationError> {
         self.recheck()?;
@@ -209,11 +204,6 @@ impl<'observations> AssociationVerification<'observations> {
             return Err(ProtectedSnapshotError::from(PrivateFileError::Changed).into());
         }
         Ok(())
-    }
-
-    /// Borrows the original held snapshot object for an enclosing owner's guarded sync.
-    pub(super) fn original_file(&mut self) -> &super::private_file::PrivateFile {
-        self.snapshot.original_parts().0
     }
 
     /// Compares the original snapshot only inside its exact owner's current private frame.

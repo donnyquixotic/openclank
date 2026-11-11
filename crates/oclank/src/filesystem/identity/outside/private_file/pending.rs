@@ -159,10 +159,4 @@ mod tests;
 mod unsupported;
 
 #[cfg(target_os = "linux")]
-mod creation;
-
-#[cfg(target_os = "linux")]
 pub(in crate::filesystem::identity::outside) mod transition;
-
-#[cfg(target_os = "linux")]
-mod source;

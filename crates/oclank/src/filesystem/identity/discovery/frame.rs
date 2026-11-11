@@ -69,24 +69,6 @@ impl<'observations> DiscoveryVerification<'observations> {
         ]
     }
 
-    /// Borrows every original represented and marker root without checked state.
-    pub(in crate::filesystem::identity) fn original_directories(
-        &self,
-    ) -> impl Iterator<Item = &'observations NativeDirectory> + '_ {
-        self.represented_directories().into_iter().chain(
-            self.markers
-                .iter()
-                .flat_map(|marker| marker.original_directories().into_iter().flatten()),
-        )
-    }
-
-    /// Borrows original repository and worktree inputs for lock agreement.
-    pub(in crate::filesystem::identity) fn root_pair(
-        &self,
-    ) -> [&'observations DirectoryIdentity; 2] {
-        [&self.roots.repository, &self.roots.worktree]
-    }
-
     /// Checks the original discovery leaves within its current complete owner frame.
     pub(in crate::filesystem::identity) fn recheck_within(
         &mut self,
