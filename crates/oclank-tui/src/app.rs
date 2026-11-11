@@ -166,6 +166,11 @@ impl App {
     fn submitted(&mut self, text: String) -> Option<Command> {
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Reload) => {
+                if self.permissions.active() {
+                    self.transcript
+                        .notice(&["A permissions update is already in progress."]);
+                    return None;
+                }
                 self.permissions = permissions::Permissions::Loading;
                 Some(Command::ReloadPermissions)
             }

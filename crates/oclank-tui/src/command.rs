@@ -22,6 +22,7 @@ pub(crate) enum PermissionCommand {
     Usage,
 }
 
+/// Shown when `/permissions` receives unsupported arguments.
 pub(crate) const PERMISSIONS_USAGE: &str = "reload with /permissions";
 
 /// What `/model` asks for.
