@@ -3,7 +3,7 @@
 //! a crash at any point leaves a prefix that the next resume completes
 //! without asking again, and the same action repeated writes nothing.
 
-use super::{Probe, Processes, ResumedSession, Session, probe, settle};
+use super::{Probe, Processes, ResumedSession, Session, children, probe, settle};
 use crate::record::{
     LedgerOverflow, Money, Op, OwnershipSettled, ReconcileEntry, ReconcileKind, Reconciled,
     RecordBody, Replay, SessionId, StopObserved, ToolOperation, ToolState, UndoOutcome, UndoStatus,
@@ -49,6 +49,15 @@ pub enum ReconcileError {
     /// The recorded spending passes the range of money.
     #[error(transparent)]
     Ledger(#[from] LedgerOverflow),
+}
+
+impl From<children::CompletionError> for ReconcileError {
+    fn from(error: children::CompletionError) -> Self {
+        match error {
+            children::CompletionError::Write(error) => Self::Write(error),
+            children::CompletionError::Ledger(error) => Self::Ledger(error),
+        }
+    }
 }
 
 impl ResumedSession {

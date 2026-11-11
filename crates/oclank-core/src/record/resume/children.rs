@@ -13,16 +13,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::grants::{self, StoredGrants};
-use super::reconcile::ReconcileError;
 use super::{
     GrantStores, Inspector, ResumeError, Session, bound, finish_open_turn, read_proof, settle,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 use crate::record::replay::Payloads;
 use crate::record::{
-    ConfigSource, Effects, Envelope, EnvelopeStatus, Layout, Op, Opened, Operations, ParentRef,
-    PathRef, ReconcileEntry, Record, RecordBody, Replay, SessionId, Spill, ToolState, Usage,
-    WriteError, open,
+    ConfigSource, Effects, Envelope, EnvelopeStatus, Layout, LedgerOverflow, Op, Opened,
+    Operations, ParentRef, PathRef, ReconcileEntry, Record, RecordBody, Replay, SessionId, Spill,
+    ToolState, Usage, WriteError, open,
 };
 use crate::redact::Redactor;
 
@@ -68,6 +67,15 @@ pub(super) struct OpenChild {
     delegate: Op,
 }
 
+/// Failures while copying closures or completing a child's delegate.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CompletionError {
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    #[error(transparent)]
+    Ledger(#[from] LedgerOverflow),
+}
+
 /// What recovering one readable child found.
 struct Recovered {
     child: Child,
@@ -90,7 +98,7 @@ impl OpenChild {
         &mut self,
         root: &mut Session,
         listed: bool,
-    ) -> Result<bool, ReconcileError> {
+    ) -> Result<bool, CompletionError> {
         copy_closures(&mut self.session, &root.records)?;
         self.replay = Replay::fold(&self.session.records, &self.session.writer.payloads())?;
         if listed || grants::has_unclosed(&self.session.records, self.session.id(), &root.records) {
@@ -243,7 +251,7 @@ fn spawned_by(records: &[Record], session: SessionId, spawned: ParentRef) -> boo
 /// Copies into the child each root closure of one of its answers that no
 /// `policy {parent_update}` in the child names yet, verbatim apart from
 /// `source`, merging and closing nothing again.
-fn copy_closures(child: &mut Session, root: &[Record]) -> Result<(), WriteError> {
+pub(super) fn copy_closures(child: &mut Session, root: &[Record]) -> Result<(), WriteError> {
     let mut copied: BTreeSet<_> = child
         .records
         .iter()

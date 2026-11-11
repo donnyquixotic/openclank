@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::*;
 
 mod grants;
+mod policy;
 mod read_identity;
 mod read_proof;
 mod read_state;
