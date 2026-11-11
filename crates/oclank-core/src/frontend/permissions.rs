@@ -17,6 +17,9 @@ pub struct PermissionPromptId(pub(crate) u64);
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum PermissionEvent {
+    /// One local permission command was handled, after its synchronous progress or refusal.
+    /// Automatic source attempts emit no acknowledgement; asynchronous completion may follow.
+    CommandHandled,
     Loading,
     Question {
         id: PermissionPromptId,

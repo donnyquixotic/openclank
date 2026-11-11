@@ -15,7 +15,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use crate::command::{self, MODEL_USAGE, ModelCommand, Typed};
+use crate::command::{self, MODEL_USAGE, ModelCommand, PermissionCommand, Typed};
 use crate::input::{Edit, Input};
 use crate::prompt::Prompt;
 use crate::screen;
@@ -33,6 +33,7 @@ pub struct App {
     /// The approval an edit waits for, which the keys answer while open.
     prompt: Option<Prompt>,
     max_mode: oclank_core::record::PermissionMode,
+    permissions: permissions::Permissions,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -61,6 +62,7 @@ impl App {
             models: Vec::new(),
             prompt: None,
             max_mode: oclank_core::record::PermissionMode::FullAuto,
+            permissions: permissions::Permissions::default(),
         }
     }
 
@@ -82,6 +84,9 @@ impl App {
     pub fn apply(&mut self, event: &Event) {
         self.transcript.apply(event);
         self.status.apply(event);
+        if let EventKind::Permissions(progress) = &event.kind {
+            self.permissions.apply(progress);
+        }
         if let EventKind::Permissions(oclank_core::frontend::PermissionEvent::Applied {
             max_mode,
             ..
@@ -111,19 +116,23 @@ impl App {
         }
     }
 
-    /// Whether a turn is running, which decides what Esc and Ctrl+C do.
+    /// Whether a turn or source reload is active, which decides what Esc and Ctrl+C do.
     #[must_use]
     pub const fn working(&self) -> bool {
-        self.status.working()
+        self.status.working() || self.permissions.active()
     }
 
     /// Applies one key, and returns the command it sends, if any. Esc stops
     /// the running turn; Ctrl+C stops it, or else clears the input, or else
     /// quits; Ctrl+D quits when the input is empty. A submitted line is
-    /// input for the model, unless it is `/model`, which lists the models or
-    /// switches to one.
+    /// input for the model, except `/model` and `/permissions`. Source
+    /// questions take answer keys before edit approvals and default to No;
+    /// pending source commands remain cancellable until acknowledged.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.permissions.owns_keys() && !ctrl {
+            return self.permissions.key(key);
+        }
         if let Some(prompt) = &mut self.prompt
             && !ctrl
         {
@@ -156,6 +165,19 @@ impl App {
 
     fn submitted(&mut self, text: String) -> Option<Command> {
         match command::parse(text) {
+            Typed::Permissions(PermissionCommand::Reload) => {
+                if self.permissions.active() {
+                    self.transcript
+                        .notice(&["A permissions update is already in progress."]);
+                    return None;
+                }
+                self.permissions.dispatched();
+                Some(Command::ReloadPermissions)
+            }
+            Typed::Permissions(PermissionCommand::Usage) => {
+                self.transcript.notice(&[command::PERMISSIONS_USAGE]);
+                None
+            }
             Typed::Input(text) => Some(Command::Submit(Submission {
                 text,
                 attachments: Vec::new(),
@@ -202,7 +224,10 @@ impl App {
 
     fn view(&self, width: u16) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
-        let prompt = self.prompt.as_ref().map(Prompt::rows);
+        let prompt = self
+            .permissions
+            .rows()
+            .or_else(|| self.prompt.as_ref().map(Prompt::rows));
         View {
             live: self
                 .transcript
@@ -255,3 +280,5 @@ impl App {
 
 #[cfg(test)]
 mod tests;
+
+mod permissions;

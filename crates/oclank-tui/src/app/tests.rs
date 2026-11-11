@@ -505,3 +505,5 @@ mod prompt {
         assert_eq!(finished_text(&mut app), "");
     }
 }
+
+mod permissions;

@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::inbox::{Inbound, Woke};
 use super::{Session, SessionError, error_message};
-use crate::frontend::{Command, Submission};
+use crate::frontend::{Command, PermissionEvent, Submission};
 use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
 
 /// What a closed command channel means to a running session.
@@ -172,7 +172,11 @@ impl Session {
         };
         // Any command is the user acting after a refused turn.
         self.held = false;
-        match command {
+        let permission_command = matches!(
+            command,
+            Command::ReloadPermissions | Command::AnswerPermissions { .. }
+        );
+        let result = match command {
             Command::Submit(submission) => {
                 let headless_later = self.ending == Ending::Exec && self.received_input;
                 let state = if turn.is_some() || headless_later {
@@ -209,7 +213,13 @@ impl Session {
                 Refusal::Unsupported,
                 "compaction is not available in this build",
             ),
+        };
+        if permission_command {
+            self.emit(crate::frontend::EventKind::Permissions(
+                PermissionEvent::CommandHandled,
+            ));
         }
+        result
     }
 
     /// Records a submission, or tells the user why it was not; input too

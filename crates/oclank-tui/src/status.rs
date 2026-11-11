@@ -28,7 +28,8 @@ impl Status {
                 oclank_core::frontend::PermissionEvent::Applied { mode, .. } => {
                     self.mode = Some(*mode);
                 }
-                oclank_core::frontend::PermissionEvent::Loading
+                oclank_core::frontend::PermissionEvent::CommandHandled
+                | oclank_core::frontend::PermissionEvent::Loading
                 | oclank_core::frontend::PermissionEvent::Question { .. }
                 | oclank_core::frontend::PermissionEvent::Stopped { .. } => {}
             },
@@ -110,7 +111,8 @@ impl Status {
     }
 }
 
-const fn mode_name(mode: PermissionMode) -> &'static str {
+/// Command-line spellings shared by status and reload notices.
+pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::ReadOnly => "read-only",
         PermissionMode::Ask => "ask",

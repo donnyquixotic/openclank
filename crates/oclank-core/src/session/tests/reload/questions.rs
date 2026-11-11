@@ -31,7 +31,7 @@ fn displayed_answer_recollects_before_publishing_and_no_retains_the_old_policy()
                     PermissionEvent::Applied { .. } | PermissionEvent::Stopped { .. } => {
                         sender.try_send(Command::Quit).unwrap();
                     }
-                    PermissionEvent::Loading => {}
+                    PermissionEvent::Loading | PermissionEvent::CommandHandled => {}
                 }
                 seen.lock().unwrap().push(progress);
             }

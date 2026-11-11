@@ -305,11 +305,15 @@ fn source_diagnostics_render_the_shared_newline_terminated_output_as_lines() {
     let display =
         diagnostic_display(&Diagnostic::IgnoredProjectKey("unknown".into()), &redactor).unwrap();
     assert!(display.ends_with('\n'));
-    let expected: Vec<String> = display.lines().map(str::to_owned).collect();
+    let mut expected = vec![
+        "Permissions: ask; Project cap: auto-edit.".to_owned(),
+        String::new(),
+    ];
+    expected.extend(display.lines().map(str::to_owned));
     let mut transcript = transcript();
     transcript.apply(&event(EventKind::Permissions(PermissionEvent::Applied {
         mode: PermissionMode::Ask,
-        max_mode: PermissionMode::Ask,
+        max_mode: PermissionMode::AutoEdit,
         diagnostics: vec![display],
     })));
     assert_eq!(finished(&mut transcript), expected);

@@ -1,5 +1,5 @@
 //! The interface's own commands. A submitted line that starts with the name
-//! of one, `/model` so far, is read here; every other line, a `/` the
+//! of one is read here; every other line, a `/` the
 //! interface does not know included, goes to the model as written.
 
 use std::iter;
@@ -12,7 +12,18 @@ pub(crate) enum Typed {
     /// Text for the model.
     Input(String),
     Model(ModelCommand),
+    Permissions(PermissionCommand),
 }
+
+/// What `/permissions` asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum PermissionCommand {
+    Reload,
+    Usage,
+}
+
+/// Shown when `/permissions` receives unsupported arguments.
+pub(crate) const PERMISSIONS_USAGE: &str = "reload with /permissions";
 
 /// What `/model` asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,6 +43,11 @@ pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 pub(crate) fn parse(text: String) -> Typed {
     match command(&text) {
         Some(("model", rest)) => Typed::Model(model(rest)),
+        Some(("permissions", rest)) => Typed::Permissions(if rest.trim().is_empty() {
+            PermissionCommand::Reload
+        } else {
+            PermissionCommand::Usage
+        }),
         _ => Typed::Input(text),
     }
 }
@@ -138,5 +154,28 @@ mod tests {
             model_list(&[]),
             ["no model to switch to is configured", MODEL_USAGE]
         );
+    }
+
+    #[test]
+    fn permissions_is_reload_only_and_other_spellings_stay_model_input() {
+        for text in ["/permissions", "/permissions ", "/permissions\n"] {
+            assert_eq!(
+                parse(text.to_owned()),
+                Typed::Permissions(PermissionCommand::Reload)
+            );
+        }
+        for text in [
+            "/permissions ask",
+            "/permissions auto-edit",
+            "/permissions --yes",
+        ] {
+            assert_eq!(
+                parse(text.to_owned()),
+                Typed::Permissions(PermissionCommand::Usage)
+            );
+        }
+        for text in ["/permissionsx", " /permissions", "permissions"] {
+            assert_eq!(parse(text.to_owned()), Typed::Input(text.to_owned()));
+        }
     }
 }

@@ -48,6 +48,8 @@ rustix = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }
+# Composes real session question events with the public interface key boundary.
+ratatui = { workspace = true }
 
 # Drives the binary at a terminal: the interactive session needs one.
 [target.'cfg(unix)'.dev-dependencies]
