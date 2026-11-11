@@ -14,6 +14,11 @@ use oclank_core::tools::{ReadBackend, WriteBackend};
 mod linux;
 #[cfg(target_os = "linux")]
 mod request;
+#[expect(
+    dead_code,
+    reason = "Fresh startup will consume the selected source scope"
+)]
+mod scope;
 #[cfg(target_os = "linux")]
 mod text;
 
