@@ -49,7 +49,7 @@ fn unchanged_resume_publishes_once_and_without_deferred_work_loads_once() {
         f.work.to_str().unwrap()
     );
     assert_eq!(continuation.max_mode, PermissionMode::FullAuto);
-    assert!(continuation.diagnostics.is_empty());
+    assert_eq!(continuation.diagnostics, Vec::<Diagnostic>::new());
     assert!(continuation.warning.is_none());
     drop(continuation);
     let again = f.recover(|_| panic!("no new loss"));

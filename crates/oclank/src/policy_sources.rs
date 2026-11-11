@@ -6,6 +6,7 @@ use std::path::Path;
 use oclank_core::permissions::SourceKind;
 use oclank_core::record::ContentHash;
 
+pub(crate) mod asynchronous;
 pub(crate) mod grants;
 mod literal;
 pub(crate) mod load;

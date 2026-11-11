@@ -190,3 +190,5 @@ fn prior_exclusion_consent_never_acknowledges_other_restriction_losses() {
         "activity changes invalidate an unanswered comparison"
     );
 }
+
+mod attempts;
