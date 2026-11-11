@@ -93,6 +93,7 @@ pub(crate) fn attempt(
     if question.required() && acknowledged != Some(&question) {
         return Ok(Attempt::Question(question));
     }
+    let deferred = question.deferred();
     if let Some(scope) = scope {
         #[cfg(test)]
         super::start::tests::before_baseline();
@@ -101,10 +102,7 @@ pub(crate) fn attempt(
             sandbox: context.sandbox,
             held_exclusions: held,
         };
-        let answer = Acknowledgement::new(
-            question.project.loss.clone(),
-            question.project.target.clone(),
-        );
+        let answer = Acknowledgement::new(question.project.loss, question.project.target);
         match update::update_baseline(data, scope, &sources, redactor, &budget, Some(&answer))? {
             BaselineResult::Unchanged | BaselineResult::Written => {}
             BaselineResult::Reload { .. } => return Ok(Attempt::Restart),
@@ -116,7 +114,7 @@ pub(crate) fn attempt(
             max_mode,
             diagnostics: diagnostics(&sources),
         },
-        deferred: question.deferred(),
+        deferred,
     }))
 }
 

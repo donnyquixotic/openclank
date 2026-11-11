@@ -337,3 +337,23 @@ fn each_current_nonsecret_loss_requires_consent_without_baseline_or_secret_loss(
         );
     }
 }
+
+#[test]
+fn an_activity_change_alone_invalidates_the_previous_answer() {
+    let f = Fixture::new();
+    let current = policy(&f, &["old/**"]);
+    for (before, after) in [
+        (Activity::SafeBoundary, Activity::Active),
+        (Activity::Active, Activity::SafeBoundary),
+    ] {
+        let prompt = question(step(&f, &current, before, None, None).unwrap());
+        let changed = question(step(&f, &current, after, Some(&prompt), None).unwrap());
+        assert_eq!(prompt.current, changed.current);
+        assert_eq!(prompt.project, changed.project);
+        assert_eq!(
+            prompt.exclusions_acknowledged,
+            changed.exclusions_acknowledged
+        );
+        assert_eq!(changed.activity, after);
+    }
+}
