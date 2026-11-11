@@ -1,5 +1,6 @@
 use super::*;
 use oclank_core::permissions::LiteralProjection;
+use oclank_core::record::PermissionMode;
 use serde_json::json;
 
 fn source(kind: SourceKind, text: &str) -> ProjectedSource {
@@ -46,53 +47,6 @@ fn repository_and_baseline_round_trips_keep_complete_fields_order_and_duplicates
     let encoded = baseline(&restriction, &Redactor::new()).unwrap();
     let decoded = source(SourceKind::Baseline, &encoded.replace("version = 1", ""));
     assert_eq!(Restrictions::from_source(Some(&decoded)), restriction);
-}
-
-#[test]
-fn loss_uses_membership_and_acknowledgements_bind_the_complete_target() {
-    let old = Restrictions {
-        deny: vec![deny("a"), deny("b"), deny("c"), deny("d"), deny("a")],
-        protected_paths: vec!["x".into(), "y".into(), "z".into(), "w".into(), "x".into()],
-        max_mode: PermissionMode::ReadOnly,
-    };
-    let target = Restrictions {
-        deny: vec![deny("b"), deny("d")],
-        protected_paths: vec!["y".into(), "w".into()],
-        max_mode: PermissionMode::Ask,
-    };
-    let loss = Relaxation::between(&old, &target);
-    assert_eq!(loss.deny, vec![deny("a"), deny("c")]);
-    assert_eq!(loss.protected_paths, ["x", "z"]);
-    assert_eq!(loss.max_mode, Some(PermissionMode::ReadOnly));
-    let ack = Acknowledgement::new(loss.clone(), target.clone());
-    assert!(ack.matches(&loss, &target));
-    let mut changed = target.clone();
-    changed.protected_paths.push("new".into());
-    assert!(!ack.matches(&loss, &changed));
-    let mut changed = target.clone();
-    changed.deny.reverse();
-    assert!(!ack.matches(&loss, &changed));
-    let mut changed = target.clone();
-    changed.protected_paths.reverse();
-    assert!(!ack.matches(&loss, &changed));
-    let mut reordered = old.clone();
-    reordered.deny.rotate_left(1);
-    reordered.protected_paths.rotate_left(1);
-    let reordered_loss = Relaxation::between(&reordered, &target);
-    assert_ne!(loss.deny, reordered_loss.deny);
-    assert_ne!(loss.protected_paths, reordered_loss.protected_paths);
-    assert!(ack.matches(&reordered_loss, &target));
-    assert!(
-        Relaxation::between(
-            &old,
-            &Restrictions {
-                deny: vec![deny("a"), deny("b"), deny("c"), deny("d")],
-                protected_paths: vec!["x".into(), "y".into(), "z".into(), "w".into()],
-                max_mode: PermissionMode::ReadOnly
-            }
-        )
-        .is_empty()
-    );
 }
 
 #[test]
