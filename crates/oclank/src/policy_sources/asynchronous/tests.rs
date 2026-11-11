@@ -2,8 +2,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
-use oclank_core::permissions::source_load::{Activity, Question};
-use oclank_core::permissions::{SecretExclusions, builtin_policy};
+use oclank_core::permissions::builtin_policy;
+use oclank_core::permissions::source_load::Activity;
 use oclank_core::record::{PermissionMode, SandboxKind, SandboxState};
 
 fn wait(future: SourceFuture) -> Result<Attempt, SourceError> {
@@ -62,17 +62,23 @@ fn drains(poll: bool, deliver: bool) {
     inside.recv_timeout(Duration::from_secs(10)).unwrap();
     let (starting, started) = mpsc::channel();
     let owner = thread::spawn(move || {
-        let future: SourceFuture = Box::pin(Working {
+        let mut future: SourceFuture = Box::pin(Working {
             receiver,
             worker: Some(worker),
         });
         starting.send(()).unwrap();
         if poll {
-            assert!(matches!(wait(future), Ok(Attempt::Restart)));
+            let result = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(future.as_mut());
+            assert!(matches!(result, Ok(Attempt::Restart)));
+            completed.send(()).unwrap();
+            drop(future);
         } else {
             drop(future);
+            completed.send(()).unwrap();
         }
-        completed.send(()).unwrap();
     });
     started.recv_timeout(Duration::from_secs(10)).unwrap();
     let premature = done.recv_timeout(Duration::from_millis(100));
@@ -136,4 +142,20 @@ fn an_attempt_starts_on_its_owned_worker_before_the_future_is_polled() {
         caller
     );
     assert!(matches!(wait(future), Ok(Attempt::Restart)));
+}
+
+#[test]
+fn worker_panic_wins_over_a_successfully_delivered_result() {
+    let (sender, receiver) = oneshot::channel();
+    let worker = thread::spawn(move || {
+        sender.send(Ok(Attempt::Restart)).ok();
+        panic!("worker panic after delivery");
+    });
+    assert!(matches!(
+        wait(Box::pin(Working {
+            receiver,
+            worker: Some(worker)
+        })),
+        Err(SourceError::Panicked)
+    ));
 }
