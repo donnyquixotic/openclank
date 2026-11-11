@@ -60,9 +60,9 @@ pub use replay::{
 };
 pub use request::*;
 pub use resume::{
-    Action, BoundSupervisor, GrantClosure, GrantStores, Grants, Inspected, Inspector,
-    MAX_NOTE_BYTES, PendingGrant, Probe, ProcessHandle, Processes, ReconcileError, ResumeError,
-    ResumedSession, STOP_WAIT, Stored, Unbound, probe, resume, resume_with_stores,
+    Action, BoundSupervisor, GitUpgradeError, GrantClosure, GrantStores, Grants, Inspected,
+    Inspector, MAX_NOTE_BYTES, PendingGrant, Probe, ProcessHandle, Processes, ReconcileError,
+    ResumeError, ResumedSession, STOP_WAIT, Stored, Unbound, probe, resume, resume_with_stores,
 };
 pub use session::*;
 pub use tool::*;

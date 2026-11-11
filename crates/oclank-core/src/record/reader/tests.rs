@@ -349,8 +349,8 @@ fn an_older_segment_is_read_and_continued_in_a_new_one_at_this_schema() {
     let last = opened.records.last().unwrap().seq;
     assert_eq!(
         opened.writer.next_seq(),
-        Seq(last.0 + 3),
-        "past the closing record and the new header"
+        Seq(last.0 + 1),
+        "past every returned record, including rotation"
     );
     opened.writer.append(input("later")).unwrap();
     drop(opened);
