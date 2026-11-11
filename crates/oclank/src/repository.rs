@@ -1,71 +1,87 @@
-//! The repository a session starts in, and the confined file access its
-//! file tools run on. Launch discovers the repository from the working
-//! directory without running Git, binds the session to the worktree root,
-//! and observes the root's native context once. Outside a repository, or
-//! where the native checks are unsupported, the session still starts: it
-//! is bound to the working directory and offers no file tool.
+//! Discovery fixes a session's source scope; native file access is constructed separately under its policy.
 
 use std::path::Path;
 use std::sync::Arc;
 
+use oclank_core::permissions::SecretExclusions;
 use oclank_core::tools::{ReadBackend, WriteBackend};
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 mod request;
-#[expect(
-    dead_code,
-    reason = "Fresh startup will consume the selected source scope"
-)]
 mod scope;
 #[cfg(target_os = "linux")]
 mod text;
+pub(crate) use scope::{ScopeError, Selection, Unavailable};
 
-/// Where a session starts and what its file tools reach.
+/// Tool availability never changes the sources a selected scope loads.
 pub(crate) struct Opened {
-    /// The canonical main repository, or the working directory outside one.
-    pub(crate) repository: String,
-    /// The canonical worktree root, or the working directory outside one.
-    pub(crate) worktree: String,
     pub(crate) reads: Option<Arc<dyn ReadBackend>>,
     pub(crate) writes: Option<Arc<dyn WriteBackend>>,
+    pub(crate) unavailable: Option<Unavailable>,
 }
 
 impl Opened {
-    /// A session bound to `cwd` that offers no file tool.
-    fn without_file_tools(cwd: &Path) -> Self {
-        let cwd = cwd.to_string_lossy().into_owned();
+    fn unavailable(reason: Unavailable) -> Self {
         Self {
-            repository: cwd.clone(),
-            worktree: cwd,
             reads: None,
             writes: None,
+            unavailable: Some(reason),
         }
     }
 }
 
-/// The repository `cwd` lies in, with its data directory `data`.
-#[cfg(target_os = "linux")]
-pub(crate) fn open(cwd: &Path, data: &Path) -> Opened {
-    linux::open(cwd, data).unwrap_or_else(|| Opened::without_file_tools(cwd))
+/// Opens native backends with the initial policy's exclusions and no source/binding lock.
+pub(crate) fn open(selection: &Selection, data: &Path, exclusions: &SecretExclusions) -> Opened {
+    match selection {
+        Selection::Unbound { reason, .. } => {
+            Opened::unavailable(Unavailable::Native(reason.to_string()))
+        }
+        Selection::Plain(root) if Path::new(root.recorded_path()).parent().is_none() => {
+            Opened::unavailable(Unavailable::Root)
+        }
+        Selection::Repository(_) | Selection::Plain(_) => match std::fs::metadata(data) {
+            Ok(_) => native(selection, data, exclusions),
+            Err(error) => Opened::unavailable(if error.kind() == std::io::ErrorKind::NotFound {
+                Unavailable::DataMissing
+            } else {
+                Unavailable::Native(error.to_string())
+            }),
+        },
+    }
 }
 
-/// The working directory, without file tools: this platform's native
-/// checks are not implemented yet.
+#[cfg(target_os = "linux")]
+fn native(selection: &Selection, data: &Path, exclusions: &SecretExclusions) -> Opened {
+    linux::open(selection, data, exclusions)
+}
+
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn open(cwd: &Path, _data: &Path) -> Opened {
-    Opened::without_file_tools(cwd)
+fn native(_selection: &Selection, _data: &Path, _exclusions: &SecretExclusions) -> Opened {
+    Opened::unavailable(Unavailable::Native(
+        "native file access is unsupported on this platform".to_owned(),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
 
     #[test]
-    fn unsupported_file_access_supplies_neither_backend() {
-        let opened = Opened::without_file_tools(Path::new("work"));
-        assert!(opened.reads.is_none());
-        assert!(opened.writes.is_none());
+    fn unavailable_notices_escape_controls_without_hiding_known_credentials() {
+        let mut redactor = Redactor::new();
+        for reason in [
+            Unavailable::Bare("path-\u{1b}[31m\u{9b}next".into()),
+            Unavailable::Native("failure\r\n\u{1b}]0;title\u{7}".into()),
+        ] {
+            let notice = reason.notice(&redactor);
+            assert!(!notice.chars().any(char::is_control), "{notice:?}");
+        }
+        let key = "fixture-credential\u{1b}[31m";
+        redactor.add_known_value(key).unwrap();
+        let reason = Unavailable::Native(format!("failure: {key}"));
+        assert_eq!(reason.notice(&redactor), WITHHELD_MESSAGE);
     }
 }

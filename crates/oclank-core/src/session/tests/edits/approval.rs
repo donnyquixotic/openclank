@@ -318,7 +318,7 @@ fn headless_ask_denies_edits_and_the_turn_continues() {
         );
         assert_eq!(
             result_text(&denied),
-            "Approval required; a headless session cannot ask. Run with --mode auto-edit to allow edits."
+            "Approval required; a headless session cannot ask. Use an interactive session, or --mode auto-edit if the loaded policy permits it."
         );
     }
     assert_eq!(writes.log(), ["prepare src/lib.rs", "prepare src/main.rs"]);

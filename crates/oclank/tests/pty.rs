@@ -28,13 +28,18 @@ const ROWS: u16 = 30;
 /// The cursor-position query a terminal answers.
 const QUERY: &[u8] = b"\x1b[6n";
 
+#[path = "pty/sources.rs"]
+mod sources;
+
 /// A fresh directory for one test, under the system's temporary one.
 fn scratch(name: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("oclank-pty-{name}-{nanos}"));
+    let parent =
+        std::env::var_os("OCLANK_TEST_TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+    let dir = parent.join(format!("oclank-pty-{name}-{nanos}"));
     for sub in ["config", "data", "work"] {
         fs::create_dir_all(dir.join(sub)).unwrap();
     }

@@ -57,6 +57,8 @@ mod fixture;
 use fixture::{data_dir, worktree};
 #[path = "cli/configuration.rs"]
 mod configuration;
+#[path = "cli/sources.rs"]
+mod sources;
 
 /// Runs `oclank exec` with `args`, `stdin` piped in, sessions under `data`.
 fn exec(data: &Path, args: &[&str], stdin: &str) -> Output {
@@ -228,8 +230,8 @@ fn exec_without_a_prompt_fails_with_a_message() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(
-        stderr.trim_end(),
-        "oclank: no prompt: give one, or pipe it on standard input"
+        stderr.lines().last(),
+        Some("oclank: no prompt: give one, or pipe it on standard input")
     );
 }
 
@@ -240,7 +242,9 @@ fn exec_reports_a_line_of_standard_input_it_cannot_read() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.starts_with("oclank: reading standard input: "),
+        stderr
+            .lines()
+            .any(|line| line.starts_with("oclank: reading standard input: ")),
         "{stderr}"
     );
     let stdout = String::from_utf8(output.stdout).unwrap();
@@ -269,7 +273,9 @@ fn exec_reports_output_it_could_not_write_after_recording_the_session() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.starts_with("oclank: writing the output: "),
+        stderr
+            .lines()
+            .any(|line| line.starts_with("oclank: writing the output: ")),
         "{stderr}"
     );
     let last: Value = serde_json::from_str(session_lines(&data).last().unwrap()).unwrap();
@@ -333,21 +339,19 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
             "ok endpoint",
             "note keychain",
             "ok data",
-            "note sandbox"
+            "note sandbox",
+            "note file"
         ]
     );
 }
 
 #[test]
-fn exec_refuses_to_start_beside_user_rules_it_does_not_activate() {
-    let data = data_dir("exec-unactivated-rules");
+fn exec_ignores_unselected_rules_files() {
+    let data = data_dir("exec-unselected-rules");
     std::fs::create_dir_all(data.join("rules")).unwrap();
-    std::fs::write(data.join("rules").join("mine.toml"), "").unwrap();
+    std::fs::write(data.join("rules/mine.toml"), "not a selected source").unwrap();
     let output = exec(&data, &["Hello."], "");
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("does not activate yet"), "{stderr}");
-    assert!(!data.join("sessions").exists(), "no session starts");
+    assert!(output.status.success(), "{output:?}");
 }
 
 #[test]
@@ -372,7 +376,7 @@ fn exec_records_the_built_in_deny_floor() {
 }
 
 #[test]
-fn exec_refuses_below_a_project_configuration_it_does_not_activate() {
+fn a_plain_subdirectory_selects_its_own_project_source() {
     let data = data_dir("exec-nested-project");
     let worktree = data.join("work");
     let nested = worktree.join("src");
@@ -388,21 +392,21 @@ fn exec_refuses_below_a_project_configuration_it_does_not_activate() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(!output.status.success(), "{output:?}");
-    assert!(
-        !data.join("data").join("sessions").exists(),
-        "no session starts"
+    assert!(output.status.success(), "{output:?}");
+    let header: Value = serde_json::from_str(&session_lines(&data.join("data"))[0]).unwrap();
+    assert_eq!(
+        header["worktree"],
+        std::fs::canonicalize(nested).unwrap().to_str().unwrap()
     );
 }
 
 #[test]
-fn exec_refuses_a_data_directory_that_detours_through_a_missing_one() {
+fn a_data_directory_detour_never_hides_an_invalid_selected_source() {
     let data = data_dir("exec-detoured-data");
     std::fs::create_dir_all(data.join("rules")).unwrap();
-    std::fs::write(data.join("rules").join("mine.toml"), "").unwrap();
-    let detour = data.join("missing").join("..");
+    std::fs::write(data.join("rules/global.toml"), "version='bad'").unwrap();
+    let detour = data.join("missing/..");
     let output = exec(&detour, &["Hello."], "");
     assert!(!output.status.success(), "{output:?}");
-    assert!(!data.join("missing").exists(), "nothing is created");
-    assert!(!data.join("sessions").exists(), "no session starts");
+    assert!(!data.join("sessions").exists());
 }

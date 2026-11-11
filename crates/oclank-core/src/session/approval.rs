@@ -26,8 +26,7 @@ use crate::record::{
 const DENIED: &str = "The user denied this edit.";
 
 /// What the model is told when a headless session cannot ask.
-const HEADLESS: &str =
-    "Approval required; a headless session cannot ask. Run with --mode auto-edit to allow edits.";
+const HEADLESS: &str = "Approval required; a headless session cannot ask. Use an interactive session, or --mode auto-edit if the loaded policy permits it.";
 
 /// The approval prompt the running turn waits on.
 pub(super) struct OpenPrompt {
