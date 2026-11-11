@@ -141,7 +141,11 @@ fn file_tools(data: Option<&Path>, redactor: &Redactor) -> Check {
         &oclank_core::permissions::SecretExclusions::default(),
     );
     match opened.unavailable {
-        Some(reason) => Check::new(Status::Note, "file tools", format!("off: {reason}")),
+        Some(reason) => Check::new(
+            Status::Note,
+            "file tools",
+            format!("off: {}", reason.notice(redactor)),
+        ),
         None => Check::new(Status::Ok, "file tools", "available"),
     }
 }

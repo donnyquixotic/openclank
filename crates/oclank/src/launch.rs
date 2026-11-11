@@ -184,7 +184,10 @@ pub(crate) fn start(
         .map_err(LaunchError::Output)?;
     if let Some(reason) = opened.unavailable {
         interaction::notice(
-            &format!("File tools are off: {reason}."),
+            &format!(
+                "File tools are off: {}.",
+                reason.notice(&connection.redactor)
+            ),
             &connection.redactor,
         )
         .map_err(LaunchError::Output)?;

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use oclank_core::record::{
     GitDirectories, IdentityPathError, MAX_IDENTITY_PATH_BYTES, NewSession, SessionId,
 };
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{Redactor, WITHHELD_MESSAGE, presentation_withheld};
 
 use crate::filesystem::identity::discovery::{DiscoveryError, RepositoryDiscovery};
 use crate::filesystem::identity::metadata::LocatorError;
@@ -55,6 +55,18 @@ pub(crate) enum Unavailable {
     Unsupported,
     #[error("{0}")]
     Native(String),
+}
+
+impl Unavailable {
+    /// Screens the raw diagnostic before escaping characters that can control a terminal.
+    pub(crate) fn notice(&self, redactor: &Redactor) -> String {
+        let raw = self.to_string();
+        if presentation_withheld(redactor, &raw) {
+            WITHHELD_MESSAGE.to_owned()
+        } else {
+            raw.escape_debug().to_string()
+        }
+    }
 }
 
 /// A fresh Header cannot persist an unrepresentable invocation identity.

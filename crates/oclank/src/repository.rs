@@ -63,3 +63,25 @@ fn native(_selection: &Selection, _data: &Path, _exclusions: &SecretExclusions) 
         "native file access is unsupported on this platform".to_owned(),
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
+
+    #[test]
+    fn unavailable_notices_escape_controls_without_hiding_known_credentials() {
+        let mut redactor = Redactor::new();
+        for reason in [
+            Unavailable::Bare("path-\u{1b}[31m\u{9b}next".into()),
+            Unavailable::Native("failure\r\n\u{1b}]0;title\u{7}".into()),
+        ] {
+            let notice = reason.notice(&redactor);
+            assert!(!notice.chars().any(char::is_control), "{notice:?}");
+        }
+        let key = "fixture-credential\u{1b}[31m";
+        redactor.add_known_value(key).unwrap();
+        let reason = Unavailable::Native(format!("failure: {key}"));
+        assert_eq!(reason.notice(&redactor), WITHHELD_MESSAGE);
+    }
+}

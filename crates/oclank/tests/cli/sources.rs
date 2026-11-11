@@ -340,9 +340,17 @@ mod native {
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains(&f.work.join(".git").display().to_string()));
         assert!(stderr.contains("Fix or remove it"));
+        let controlled = f.work.join("control-\u{1b}[31m");
+        fs::create_dir(&controlled).unwrap();
+        fs::write(controlled.join(".git"), "broken locator").unwrap();
+        let startup = f.run(&controlled);
+        assert!(startup.status.success(), "{startup:?}");
+        let stderr = String::from_utf8(startup.stderr).unwrap();
+        assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+        assert!(stderr.contains("control-\\u{1b}[31m"), "{stderr}");
         let absent = f.data.join("missing");
         let report = Command::new(env!("CARGO_BIN_EXE_oclank"))
-            .current_dir(&f.work)
+            .current_dir(&controlled)
             .arg("doctor")
             .env("OCLANK_DATA_DIR", &absent)
             .env("OCLANK_CONFIG_DIR", f.data.join("missing-config"))
@@ -353,10 +361,8 @@ mod native {
         let stdout = String::from_utf8(report.stdout).unwrap();
         assert!(stdout.contains("file tools"), "{stdout}");
         assert!(stdout.contains("Fix or remove it"), "{stdout}");
-        assert!(
-            stdout.contains(&f.work.join(".git").display().to_string()),
-            "{stdout}"
-        );
+        assert!(stdout.contains("control-\\u{1b}[31m"), "{stdout}");
+        assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
         assert!(!absent.exists());
         assert!(!f.data.join("bindings").exists());
     }
