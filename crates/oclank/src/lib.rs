@@ -17,7 +17,7 @@ mod paths;
     not(test),
     expect(
         dead_code,
-        reason = "The resume coordinator is not connected to the recovery interface"
+        reason = "The resume coordinator and asynchronous source adapter are not connected to session interfaces"
     )
 )]
 mod policy_sources;

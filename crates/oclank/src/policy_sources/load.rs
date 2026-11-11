@@ -23,19 +23,7 @@ pub(crate) struct Context<'a> {
     pub(crate) activity: Activity,
 }
 
-/// A caller installs the candidate and deferred consent together after durable publication.
-pub(crate) struct Ready {
-    pub(crate) loaded: Loaded,
-    pub(crate) deferred: Option<Deferred>,
-}
-
-/// An attempt never retains source bytes, a candidate or a lock while awaiting an answer.
-pub(crate) enum Attempt {
-    Ready(Ready),
-    Question(Question),
-    /// The locked baseline acquired new loss; discard consent and recollect every source.
-    Restart,
-}
+pub(crate) use oclank_core::permissions::source_load::{Attempt, Ready};
 
 /// Completes a load, recollecting after each answer or locked baseline change.
 pub(crate) fn complete(

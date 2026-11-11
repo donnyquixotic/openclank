@@ -3,31 +3,15 @@
 use std::io;
 use std::path::Path;
 
-use oclank_core::permissions::{RuleLocation, SourceKind};
-use oclank_core::record::{PermissionMode, Policy, PolicyTooLarge, SandboxState};
+use oclank_core::permissions::SourceKind;
+use oclank_core::record::{PermissionMode, PolicyTooLarge, SandboxState};
 use oclank_core::redact::Redactor;
 
 use super::transaction::document::{Relaxation, Restrictions};
 use super::transaction::update::UpdateError;
 use super::{LoadError, ReadError, Scope};
 
-/// The initial durable policy and the cap subsequent permission changes must retain.
-pub(crate) struct Loaded {
-    pub(crate) policy: Policy,
-    pub(crate) max_mode: PermissionMode,
-    pub(crate) diagnostics: Vec<Diagnostic>,
-}
-
-/// Presentation inputs are separate from authority and must be screened by the frontend.
-#[derive(Eq, PartialEq)]
-pub(crate) enum Diagnostic {
-    /// The untrusted decoded key; never its ignored value.
-    IgnoredProjectKey(String),
-    Inactive {
-        kind: SourceKind,
-        location: RuleLocation,
-    },
-}
+pub(crate) use oclank_core::permissions::source_load::{Diagnostic, Loaded};
 
 /// A startup interaction never supplies authority until a matching fresh pass succeeds.
 pub(crate) enum Consent {

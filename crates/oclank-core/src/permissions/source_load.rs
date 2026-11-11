@@ -231,3 +231,8 @@ const fn rank(mode: PermissionMode) -> u8 {
 
 #[cfg(test)]
 mod tests;
+
+mod attempt;
+pub use attempt::{
+    Attempt, Diagnostic, Loaded, PolicySource, Ready, Request, SourceError, SourceFuture,
+};
