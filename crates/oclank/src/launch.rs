@@ -207,7 +207,7 @@ pub(crate) fn start(
     })
 }
 
-fn sandbox() -> SandboxState {
+pub(crate) fn sandbox() -> SandboxState {
     SandboxState {
         available: false,
         kind: SandboxKind::None,

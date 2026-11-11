@@ -72,20 +72,10 @@ pub(crate) fn load(
         current: None,
         activity: super::load::Activity::SafeBoundary,
     };
-    let mut acknowledged = None;
-    loop {
-        match super::load::attempt(data, scope, &context, redactor, acknowledged.as_ref(), None)? {
-            super::load::Attempt::Ready(ready) => return Ok(ready.loaded),
-            super::load::Attempt::Restart => acknowledged = None,
-            super::load::Attempt::Question(question) => {
-                match confirm(&question.project.loss, &question.project.target)? {
-                    Consent::Accepted => acknowledged = Some(question),
-                    Consent::Refused => return Err(StartError::Refused),
-                    Consent::Headless => return Err(StartError::Headless),
-                }
-            }
-        }
-    }
+    super::load::complete(data, scope, &context, redactor, None, |question| {
+        confirm(&question.project.loss, &question.project.target)
+    })
+    .map(|ready| ready.loaded)
 }
 
 #[cfg(test)]

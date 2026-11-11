@@ -1,0 +1,81 @@
+use super::*;
+use crate::fixture::Scratch;
+use crate::store::FileSystem;
+use oclank_core::record::{Inspected, NewSession, Seq, SessionId, UndoIntent};
+use std::fs;
+
+struct NoInspection;
+impl Inspector for NoInspection {
+    fn inspect(&self, _: &str) -> Inspected {
+        panic!("no edit was recorded")
+    }
+}
+
+#[test]
+fn unsupported_scope_keeps_recovery_readable_and_never_hands_off_a_writer() {
+    let scratch = Scratch::created("resume-unsupported");
+    let root = fs::canonicalize(&scratch).unwrap();
+    let data = root.join("data");
+    let work = root.join("work");
+    fs::create_dir(&data).unwrap();
+    fs::create_dir(&work).unwrap();
+    let id = SessionId::generate();
+    let layout = Layout::new(data.join("sessions").join(id.to_string()));
+    let effects: Arc<dyn Effects> = Arc::new(FileSystem);
+    let redactor = Arc::new(Redactor::new());
+    let mut writer = Writer::create(
+        Arc::clone(&effects),
+        Arc::clone(&redactor),
+        layout.clone(),
+        NewSession {
+            id,
+            repository: work.to_str().unwrap().into(),
+            worktree: work.to_str().unwrap().into(),
+            git: None,
+            branch: None,
+            parent: None,
+        },
+    )
+    .unwrap();
+    writer
+        .append(RecordBody::UndoIntent(UndoIntent {
+            op: writer.next_seq(),
+            checkpoint: Seq(1),
+            paths: Vec::new(),
+        }))
+        .unwrap();
+    drop(writer);
+    let mut recovered = recover(&effects, &redactor, &layout, &data, &NoInspection, |_| {
+        panic!("scope refusal precedes source prompts")
+    })
+    .unwrap();
+    assert!(matches!(
+        recovered.failure(),
+        Some(Failure::Scope(ScopeFailure::Mismatch))
+    ));
+    assert!(
+        recovered
+            .records()
+            .iter()
+            .any(|record| matches!(record.body, RecordBody::Resumed(_)))
+    );
+    let entry = recovered.recovery().reconcile[0].clone();
+    recovered.reconcile(&entry, Action::Abandon).unwrap();
+    assert_eq!(recovered.recovery().reconcile, []);
+    assert!(
+        recovered
+            .records()
+            .iter()
+            .any(|record| matches!(record.body, RecordBody::UndoOutcome(_)))
+    );
+    let result = recovered.into_ready().map(
+        |Continuation {
+             writer,
+             binding,
+             max_mode,
+             diagnostics,
+         }| drop((writer, binding, max_mode, diagnostics)),
+    );
+    assert!(result.is_err());
+    assert!(!data.join("rules").exists());
+}
