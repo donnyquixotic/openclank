@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+mod grants;
 mod read_identity;
 mod read_proof;
 mod read_state;
@@ -101,13 +102,17 @@ fn edited(builder: &mut Builder, op: Seq, paths: &[&str]) {
 /// A child call answered `always`, cut before the rules file and its root
 /// closure; the call never started.
 fn always_in_child(child: &mut Builder) -> Seq {
+    always_in_child_with_rule(child, Some(rule()))
+}
+
+fn always_in_child_with_rule(child: &mut Builder, rule: Option<Rule>) -> Seq {
     let request = child.reserve(Purpose::Turn, "0.1");
     child.settle_request(request, 1, "0.01");
     let output = child.tool_uses(request, &["c"]);
     let op = child.call(output, 0, "c", "shell");
     child.decide(op, Decision::Ask, None);
     child.prompt(op);
-    child.answer_with(op, Answer::Always, Some(rule()))
+    child.answer_with(op, Answer::Always, rule)
 }
 
 /// The root's closure of the child's answer, as the live transaction or
@@ -324,105 +329,6 @@ fn a_child_naming_another_parent_op_is_unreadable_and_left_unsettled() {
     assert_eq!(resumed.reconcile, [unreadable()]);
     drop(resumed);
     assert_eq!(child_records_of(&fs), before, "nothing was settled in it");
-}
-
-#[test]
-fn a_child_always_answer_is_stored_for_the_root_and_the_delegate_waits_for_its_closure() {
-    let (root, op) = delegating();
-    let mut child = root.child(op);
-    let answer = always_in_child(&mut child);
-    let fs = crash_both(root, child);
-    let rules = Rules::default();
-    let effects: Arc<dyn Effects> = Arc::new(fs.clone());
-    let redactor = Arc::new(Redactor::new());
-    let resumed = resume(&effects, &redactor, &layout(), &Found, &rules).unwrap();
-    assert_eq!(
-        resumed.grants,
-        [GrantClosure {
-            answer: SessionSeq {
-                session: child_id(),
-                seq: answer,
-            },
-            declined: None,
-        }],
-        "closed for the root with provenance to the child's answer"
-    );
-    assert_eq!(resumed.reconcile, []);
-    assert_eq!(resumed.replay.ledger.uncertain, money("1"), "the cap");
-    drop(resumed);
-    assert_eq!(*rules.stored.lock().unwrap(), [rule()]);
-    assert_eq!(delegate_outcomes(&fs, op), []);
-    assert_eq!(child_copies(&child_records_of(&fs)), []);
-}
-
-#[test]
-fn a_child_answer_whose_rule_cannot_be_shown_durable_is_named_and_the_delegate_waits() {
-    let (root, op) = delegating();
-    let mut child = root.child(op);
-    let answer = always_in_child(&mut child);
-    let fs = crash_both(root, child);
-    let rules = Rules {
-        fail: true,
-        ..Rules::default()
-    };
-    let effects: Arc<dyn Effects> = Arc::new(fs.clone());
-    let redactor = Arc::new(Redactor::new());
-    let resumed = resume(&effects, &redactor, &layout(), &Found, &rules).unwrap();
-    let pending: Vec<SessionSeq> = resumed.pending_grants.iter().map(|p| p.answer).collect();
-    assert_eq!(
-        pending,
-        [SessionSeq {
-            session: child_id(),
-            seq: answer,
-        }]
-    );
-    drop(resumed);
-    assert_eq!(delegate_outcomes(&fs, op), []);
-}
-
-#[test]
-fn a_root_closure_without_its_child_copy_is_copied_then_the_delegate_settles() {
-    for declined in [None, Some(GrantDecline::NoRoom)] {
-        let (mut root, op) = delegating();
-        let mut child = root.child(op);
-        let answer = always_in_child(&mut child);
-        let RecordBody::Policy(mut original) = closure(answer, declined, vec![rule()]) else {
-            unreachable!();
-        };
-        original.secret_exclusions =
-            Some(crate::permissions::SecretExclusions::new(["private/**"
-                .parse()
-                .unwrap()]));
-        let closure_seq = root.append(RecordBody::Policy(original));
-        let fs = crash_both(root, child);
-        let rules = Rules::default();
-        let effects: Arc<dyn Effects> = Arc::new(fs.clone());
-        let redactor = Arc::new(Redactor::new());
-        let resumed = resume(&effects, &redactor, &layout(), &Found, &rules).unwrap();
-        assert!(
-            resumed.grants.is_empty(),
-            "merging and closing nothing again"
-        );
-        drop(resumed);
-        assert_eq!(*rules.calls.lock().unwrap(), 0);
-        let original = records_of(&fs)
-            .into_iter()
-            .find_map(|record| match record.body {
-                RecordBody::Policy(policy) if record.seq == closure_seq => Some(policy),
-                _ => None,
-            })
-            .expect("the closure");
-        let [copy] = child_copies(&child_records_of(&fs)).try_into().unwrap();
-        assert_eq!(
-            copy,
-            Policy {
-                source: ConfigSource::ParentUpdate,
-                ..original
-            },
-            "verbatim apart from source"
-        );
-        assert_eq!(delegate_outcomes(&fs, op).len(), 1);
-    }
 }
 
 #[test]

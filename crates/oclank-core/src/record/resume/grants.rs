@@ -78,6 +78,9 @@ pub(super) fn store_unclosed(
     grants: &dyn Grants,
 ) -> StoredGrants {
     let closed = closed_answers(root, session);
+    let same_repository = repository(records)
+        .zip(repository(root))
+        .is_some_and(|(child, root)| child == root);
     let mut found = StoredGrants::default();
     for record in records {
         let RecordBody::ApprovalAnswered(answered) = &record.body else {
@@ -90,13 +93,19 @@ pub(super) fn store_unclosed(
             session,
             seq: record.seq,
         };
-        // An answer recorded without its rule has nothing to store.
-        let stored = answered
-            .rule
-            .as_ref()
-            .map_or(Ok(Stored::Declined(GrantDecline::Invalid)), |rule| {
-                grants.store(rule)
-            });
+        let stored = if same_repository {
+            answered
+                .rule
+                .as_ref()
+                .map_or(Ok(Stored::Declined(GrantDecline::Invalid)), |rule| {
+                    grants.store(rule)
+                })
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the grant's repository does not match the root session",
+            ))
+        };
         let declined = match stored {
             Ok(Stored::Stored) => None,
             Ok(Stored::Declined(reason)) => Some(reason),
@@ -111,6 +120,14 @@ pub(super) fn store_unclosed(
         found.closures.push(GrantClosure { answer, declined });
     }
     found
+}
+
+/// The first Header fixes which repository may receive this session's grants.
+fn repository(records: &[Record]) -> Option<&str> {
+    records.iter().find_map(|record| match &record.body {
+        RecordBody::Header(header) => Some(header.repository.as_str()),
+        _ => None,
+    })
 }
 
 /// Whether an `always` answer in `records`, the records of `session`, has
