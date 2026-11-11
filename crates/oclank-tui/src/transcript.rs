@@ -78,6 +78,25 @@ impl Transcript {
             EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
             EventKind::Record(appended) => self.record(&appended.record.body),
             EventKind::Change { op, display } => self.change(*op, display),
+            EventKind::Permissions(event) => match event {
+                oclank_core::frontend::PermissionEvent::Loading => {
+                    self.notice(&["Reloading permissions."]);
+                }
+                oclank_core::frontend::PermissionEvent::Question { display, .. } => {
+                    self.notice(&display.lines().collect::<Vec<_>>());
+                }
+                oclank_core::frontend::PermissionEvent::Applied { diagnostics, .. } => {
+                    self.notice(
+                        &diagnostics
+                            .iter()
+                            .flat_map(|text| text.lines())
+                            .collect::<Vec<_>>(),
+                    );
+                }
+                oclank_core::frontend::PermissionEvent::Stopped { message } => {
+                    self.notice(&message.lines().collect::<Vec<_>>());
+                }
+            },
             EventKind::ReasoningDelta { .. } | EventKind::Meter(_) => {}
         }
     }

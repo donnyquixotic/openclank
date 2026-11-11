@@ -82,6 +82,16 @@ impl App {
     pub fn apply(&mut self, event: &Event) {
         self.transcript.apply(event);
         self.status.apply(event);
+        if let EventKind::Permissions(oclank_core::frontend::PermissionEvent::Applied {
+            max_mode,
+            ..
+        }) = &event.kind
+        {
+            self.max_mode = *max_mode;
+            if let Some(prompt) = &mut self.prompt {
+                prompt.set_mode_cap(*max_mode);
+            }
+        }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 RecordBody::ApprovalRequested(requested) => {

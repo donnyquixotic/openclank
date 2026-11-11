@@ -5,6 +5,9 @@
 //! they stream, the spending meter and the change an allowed edit makes)
 //! are never persisted.
 
+mod permissions;
+pub use permissions::{PermissionEvent, PermissionPromptId};
+
 use std::borrow::Cow;
 use std::path::PathBuf;
 
@@ -27,6 +30,13 @@ pub enum Command {
     /// Changes the permission mode; a deny applies at once, the rest from
     /// the next turn.
     SetMode(PermissionMode),
+    /// Reloads the fixed selected policy sources through the root publication path.
+    ReloadPermissions,
+    /// Answers the exact displayed source comparison, independently of an operation.
+    AnswerPermissions {
+        id: PermissionPromptId,
+        accepted: bool,
+    },
     /// Compacts the conversation, opening a new compaction episode.
     Compact,
     /// Ends the session cleanly.
@@ -81,6 +91,8 @@ pub enum EventKind {
     /// and bounded as a prompt's display is, shown once the decision is
     /// recorded and before the change is installed.
     Change { op: Op, display: String },
+    /// Source reload progress; no event grants authority before durable publication.
+    Permissions(PermissionEvent),
 }
 
 /// The JSON shape of a transient event; its `type` names no record type.
@@ -105,6 +117,11 @@ enum Transient<'a> {
         session: SessionId,
         depth: u8,
         cost_usd: Cost,
+    },
+    Permissions {
+        session: SessionId,
+        depth: u8,
+        event: &'a PermissionEvent,
     },
     Change {
         session: SessionId,
@@ -150,6 +167,11 @@ impl Event {
                 session,
                 depth,
                 cost_usd: *cost_usd,
+            },
+            EventKind::Permissions(event) => Transient::Permissions {
+                session,
+                depth,
+                event,
             },
             EventKind::Change { op, display } => Transient::Change {
                 session,

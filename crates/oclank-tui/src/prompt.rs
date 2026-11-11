@@ -48,6 +48,20 @@ impl Prompt {
         }
     }
 
+    /// Preserves the selected answer when a fresh Project cap changes the menu.
+    pub(crate) fn set_mode_cap(&mut self, max_mode: PermissionMode) {
+        let selected = self.answers[self.selected].0;
+        self.answers = match max_mode {
+            PermissionMode::ReadOnly | PermissionMode::Ask => &CAPPED_ANSWERS,
+            PermissionMode::AutoEdit | PermissionMode::FullAuto => &ANSWERS,
+        };
+        self.selected = self
+            .answers
+            .iter()
+            .position(|(answer, _, _)| *answer == selected)
+            .unwrap_or(self.answers.len() - 1);
+    }
+
     /// The edit this prompt answers.
     pub(crate) const fn op(&self) -> Op {
         self.op
@@ -175,5 +189,60 @@ mod tests {
             assert_eq!(answer(&mut prompt, KeyCode::Up), None);
             assert_eq!(answer(&mut prompt, KeyCode::Enter), Some(PromptAnswer::Yes));
         }
+    }
+
+    #[test]
+    fn changing_caps_preserves_the_answer_or_falls_back_to_no() {
+        for (before, after, steps, expected) in [
+            (
+                PermissionMode::Ask,
+                PermissionMode::FullAuto,
+                1,
+                PromptAnswer::No,
+            ),
+            (
+                PermissionMode::FullAuto,
+                PermissionMode::Ask,
+                1,
+                PromptAnswer::No,
+            ),
+            (
+                PermissionMode::FullAuto,
+                PermissionMode::ReadOnly,
+                2,
+                PromptAnswer::No,
+            ),
+            (
+                PermissionMode::Ask,
+                PermissionMode::AutoEdit,
+                0,
+                PromptAnswer::Yes,
+            ),
+        ] {
+            let mut prompt = Prompt::new(Seq(7), before);
+            for _ in 0..steps {
+                assert_eq!(answer(&mut prompt, KeyCode::Down), None);
+            }
+            prompt.set_mode_cap(after);
+            assert_eq!(answer(&mut prompt, KeyCode::Enter), Some(expected));
+        }
+    }
+
+    #[test]
+    fn tightening_a_live_menu_removes_the_allow_edits_shortcut() {
+        let mut prompt = Prompt::new(Seq(7), PermissionMode::FullAuto);
+        prompt.set_mode_cap(PermissionMode::Ask);
+        assert_eq!(answer(&mut prompt, KeyCode::Char('a')), None);
+        assert!(
+            !prompt
+                .rows()
+                .iter()
+                .any(|row| row.text().contains("allow edits"))
+        );
+        prompt.set_mode_cap(PermissionMode::AutoEdit);
+        assert_eq!(
+            answer(&mut prompt, KeyCode::Char('a')),
+            Some(PromptAnswer::AllowEdits)
+        );
     }
 }
