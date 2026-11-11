@@ -11,12 +11,12 @@ use std::borrow::Cow;
 use std::io;
 use std::sync::Arc;
 
-use super::durable::{encode_line, publish, publish_segment, remove_if_present, write_durably};
+use super::durable::{encode_line, publish, remove_if_present, write_durably};
 use super::fields::{self, Slot};
 use super::replay::Payloads;
 use super::{
     ConfigSource, Effects, Header, Layout, LockGuard, MAX_INLINE_BYTES, MAX_LINE_BYTES, PayloadKey,
-    PayloadRef, Policy, Record, RecordBody, SCHEMA, SegmentClosed, Seq, SessionId, StoreFile,
+    PayloadRef, Policy, Record, RecordBody, Seq, SessionId, StoreFile,
 };
 use crate::redact::Redactor;
 
@@ -25,6 +25,7 @@ mod create;
 mod outcome;
 mod output;
 mod result;
+mod rotation;
 pub use capture::{
     CapturePublicationFailure, CapturePublicationStage, CapturePublishError, OutputStream,
     PublishedCapture, PublishedInfo, ReservedCapture,
@@ -54,6 +55,9 @@ pub enum WriteError {
     /// Fresh bound identity paths were refused before any session I/O.
     #[error(transparent)]
     InvalidIdentityPath(#[from] super::IdentityPathError),
+    /// A legacy upgrade cannot overwrite an existing Git identity.
+    #[error("Git identity was already introduced")]
+    GitAlreadyBound,
     /// Another process holds the session.
     #[error("session in use by {owner}")]
     InUse {
@@ -299,47 +303,6 @@ impl Writer {
         if self.unsynced {
             self.sync()?;
         }
-        Ok(())
-    }
-
-    /// Closes the open segment and continues in a new one.
-    ///
-    /// The engine calls this only between operations. The closing record
-    /// carries the successor's header, so a crash at any step is completed
-    /// from evidence by the next opener.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WriteError::Damaged`] when any step fails.
-    pub fn rotate(&mut self) -> Result<(), WriteError> {
-        self.check_usable()?;
-        let segment = self.header.segment + 1;
-        let first_seq = Seq(self.next_seq.0 + 1);
-        let mut header = self.header.clone();
-        header.schema = SCHEMA;
-        header.segment = segment;
-        header.previous = Some(Layout::segment_name(self.header.segment));
-        header.first_seq = first_seq;
-        let next_header = Record {
-            seq: first_seq,
-            at: self.effects.now(),
-            body: RecordBody::Header(header.clone()),
-            redacted: false,
-        };
-        let line = encode_line(&next_header)
-            .map_err(|error| self.damaged(format!("serializing: {error}")))?;
-        self.append(RecordBody::SegmentClosed(SegmentClosed {
-            next: Layout::segment_name(segment),
-            next_header: Box::new(next_header),
-        }))?;
-        let file = publish_segment(self.effects.as_ref(), &self.layout, segment, &line)
-            .and_then(|()| self.effects.open_append(&self.layout.segment(segment)))
-            .map_err(|error| self.damaged(io_damage("rotating", &error)))?;
-        self.file = file;
-        self.header = header;
-        self.next_seq = Seq(first_seq.0 + 1);
-        self.segment_bytes = line.len() as u64;
-        self.unsynced = false;
         Ok(())
     }
 

@@ -30,24 +30,22 @@ pub struct NewSession {
     pub parent: Option<ParentRef>,
 }
 
-impl NewSession {
-    fn validate_identity(&self, redactor: &Redactor) -> Result<(), WriteError> {
-        let Some(git) = &self.git else { return Ok(()) };
-        super::super::git_identity::validate_path(&self.repository)?;
-        super::super::git_identity::validate_path(&self.worktree)?;
-        if [
-            self.repository.as_str(),
-            self.worktree.as_str(),
-            git.git_dir(),
-            git.common_dir(),
-        ]
+pub(super) fn validate_identity(
+    repository: &str,
+    worktree: &str,
+    git: Option<&super::super::GitDirectories>,
+    redactor: &Redactor,
+) -> Result<(), WriteError> {
+    let Some(git) = git else { return Ok(()) };
+    super::super::git_identity::validate_path(repository)?;
+    super::super::git_identity::validate_path(worktree)?;
+    if [repository, worktree, git.git_dir(), git.common_dir()]
         .into_iter()
         .any(|path| redactor.finds_credential(path))
-        {
-            return Err(WriteError::CredentialInExecutable);
-        }
-        Ok(())
+    {
+        return Err(WriteError::CredentialInExecutable);
     }
+    Ok(())
 }
 
 impl Writer {
@@ -69,7 +67,12 @@ impl Writer {
         layout: Layout,
         session: NewSession,
     ) -> Result<Self, WriteError> {
-        session.validate_identity(&redactor)?;
+        validate_identity(
+            &session.repository,
+            &session.worktree,
+            session.git.as_ref(),
+            &redactor,
+        )?;
         let created_at = effects.now();
         create_dir_durably(effects.as_ref(), &layout.payloads()).map_err(WriteError::Create)?;
         let lock = take_lock(effects.as_ref(), &layout, &created_at)?;

@@ -19,6 +19,7 @@ mod sizes;
 mod stop;
 mod sweeps;
 mod table;
+mod upgrade;
 
 const SESSION: &str = "019a6d0e-7c00-7000-8000-000000000001";
 

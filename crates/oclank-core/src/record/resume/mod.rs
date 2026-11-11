@@ -16,6 +16,7 @@ mod probe;
 mod read_proof;
 mod reconcile;
 mod settle;
+mod upgrade;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,6 +37,7 @@ pub use grant_stores::GrantStores;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
 pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, STOP_WAIT, Unbound, probe};
 pub use reconcile::{Action, MAX_NOTE_BYTES, ReconcileError};
+pub use upgrade::GitUpgradeError;
 
 /// Looks at the path an edit or a write recorded when a crash cut it after
 /// its intent, so resume can tell whether the change was applied.
