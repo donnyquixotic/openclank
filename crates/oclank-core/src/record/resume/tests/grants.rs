@@ -7,7 +7,7 @@ fn rule() -> Rule {
 }
 
 /// A call answered `always` that never started, cut before its closure.
-fn always_answered(rule: Option<Rule>) -> (SimFs, Seq, Seq) {
+pub(super) fn always_answered(rule: Option<Rule>) -> (SimFs, Seq, Seq) {
     let mut builder = Builder::new(PermissionMode::Ask);
     let request = builder.reserve(Purpose::Turn, "0.1");
     builder.settle_request(request, 1, "0.01");
