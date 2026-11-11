@@ -113,8 +113,12 @@ impl Session {
             began: Instant::now(),
         };
         let stop = Stop::new(cancel.clone(), pending.began + tool.timeout());
-        let (worker, Prepared { spellings, found }) =
-            self.prepare_write(backend, call, stop, cancel).await?;
+        let Some((worker, Prepared { spellings, found })) =
+            self.prepare_write(backend, call, stop, cancel).await?
+        else {
+            self.not_executed(op, None, STOPPING)?;
+            return Ok(Ran::Stopped);
+        };
         let change = match self.admit(&pending, &spellings, found, cancel)? {
             Ok(change) => change,
             Err(settled) => {

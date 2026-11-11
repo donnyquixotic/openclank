@@ -101,3 +101,95 @@ fn approval_keeps_the_prepared_target_and_stale_failure_has_one_decision() {
         );
     }
 }
+
+struct DropWrites {
+    inner: Arc<Writes>,
+    sender: mpsc::Sender<Command>,
+}
+
+struct Notify(mpsc::Sender<Command>);
+impl Drop for Notify {
+    fn drop(&mut self) {
+        self.0.try_send(Command::Cancel).unwrap();
+    }
+}
+
+struct DropChange {
+    inner: Box<dyn PreparedChange>,
+    _notify: Notify,
+}
+
+impl WriteBackend for DropWrites {
+    fn implements(&self, tool: WriteTool) -> bool {
+        self.inner.implements(tool)
+    }
+    fn prepare(
+        &self,
+        call: &WriteCall,
+        restrictions: &FileRestrictions,
+        stop: &Stop,
+    ) -> PreparedWrite {
+        let mut prepared = self.inner.prepare(call, restrictions, stop);
+        if let Preparation::Ready(inner) = prepared.preparation {
+            prepared.preparation = Preparation::Ready(Box::new(DropChange {
+                inner,
+                _notify: Notify(self.sender.clone()),
+            }));
+        }
+        prepared
+    }
+    fn lock(&self, stop: &Stop) -> Result<WorktreeLock, LockFailure> {
+        self.inner.lock(stop)
+    }
+}
+
+impl PreparedChange for DropChange {
+    fn change(&self) -> &Change {
+        self.inner.change()
+    }
+    fn revalidate(&mut self, stop: &Stop) -> Result<Option<Vec<u8>>, WriteFailure> {
+        self.inner.revalidate(stop)
+    }
+    fn install(self: Box<Self>, stop: &Stop) -> Result<String, InstallFailure> {
+        self.inner.install(stop)
+    }
+}
+
+#[test]
+fn cancellation_during_stale_edit_drop_stops_without_refresh_or_decision() {
+    let trigger = Arc::new(Mutex::new(None::<(std_mpsc::Sender<Policy>, Policy)>));
+    let first = Arc::clone(&trigger);
+    let (sender, commands) = mpsc::channel(8);
+    let input = sender.clone();
+    let writes = Arc::new(Writes::plain().preparing(move |call, _| {
+        if let Some((publish, policy)) = first.lock().unwrap().take() {
+            publish.send(policy).unwrap();
+            input
+                .try_send(Command::Submit(submission("queued")))
+                .unwrap();
+        }
+        (spellings(call.path()), Script::Ready(change()))
+    }));
+    let mut edits = Edits::new(
+        PermissionMode::AutoEdit,
+        vec![outputs(&[edit("e", "src/lib.rs")])],
+        Arc::clone(&writes),
+    );
+    let mut next = (*edits.session.live.policy).clone();
+    next.mode = PermissionMode::ReadOnly;
+    *trigger.lock().unwrap() = Some((edits.publish.clone(), next));
+    edits.session.writes = Some(Arc::new(DropWrites {
+        inner: Arc::clone(&writes),
+        sender,
+    }));
+    edits.session.inbox = Some(commands);
+    let (_, bodies) = edits.turn();
+    let records = op_records(&bodies, ops(&bodies)[0]);
+    assert_eq!(decisions(&records), Vec::<&PermissionDecided>::new());
+    assert_eq!(intents(&records), Vec::<&ToolIntent>::new());
+    assert_eq!(
+        outcome(&bodies, ops(&bodies)[0]).status,
+        ToolStatus::NotExecuted
+    );
+    assert_eq!(writes.log(), ["prepare src/lib.rs"]);
+}

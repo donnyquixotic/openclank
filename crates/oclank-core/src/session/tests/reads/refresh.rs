@@ -1,12 +1,19 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+enum Scenario {
+    Read,
+    Guidance,
+    GuidanceFailure,
+    Cancel,
+    CancelOnDrop,
+}
+
 struct Refresh {
     publish: std::sync::mpsc::Sender<Policy>,
     sender: mpsc::Sender<Command>,
     next: Policy,
-    guidance: bool,
-    stale_failure: bool,
-    cancel: bool,
+    scenario: Scenario,
     attempts: Mutex<Vec<Instant>>,
     prepared: Arc<Mutex<bool>>,
 }
@@ -23,7 +30,7 @@ impl Refresh {
             assert_eq!(exclusions.as_slice(), []);
             self.publish.send(self.next.clone()).unwrap();
             self.sender
-                .try_send(if self.cancel {
+                .try_send(if matches!(self.scenario, Scenario::Cancel) {
                     Command::Cancel
                 } else {
                     Command::Submit(submission("queued"))
@@ -38,10 +45,16 @@ impl Refresh {
     }
 }
 
-struct Held(Arc<Mutex<bool>>);
+struct Held {
+    prepared: Arc<Mutex<bool>>,
+    on_drop: Option<mpsc::Sender<Command>>,
+}
 impl Drop for Held {
     fn drop(&mut self) {
-        *self.0.lock().unwrap() = false;
+        *self.prepared.lock().unwrap() = false;
+        if let Some(sender) = &self.on_drop {
+            sender.try_send(Command::Cancel).unwrap();
+        }
     }
 }
 impl PreparedRead for Held {
@@ -59,11 +72,14 @@ impl ReadBackend for Refresh {
         exclusions: &SecretExclusions,
         stop: &Stop,
     ) -> Result<String, ReadFailure> {
-        if !self.guidance {
+        if !matches!(
+            self.scenario,
+            Scenario::Guidance | Scenario::GuidanceFailure
+        ) {
             return Ok(String::new());
         }
         if self.load(exclusions, stop) {
-            if self.stale_failure {
+            if matches!(self.scenario, Scenario::GuidanceFailure) {
                 Err(ReadFailure::Failed("stale failure".into()))
             } else {
                 Ok("stale guidance".into())
@@ -75,14 +91,19 @@ impl ReadBackend for Refresh {
     fn prepare(&self, _: &ReadCall, exclusions: &SecretExclusions, stop: &Stop) -> Prepared {
         if self.load(exclusions, stop) {
             *self.prepared.lock().unwrap() = true;
-            Prepared::Ready(Box::new(Held(Arc::clone(&self.prepared))))
+            Prepared::Ready(Box::new(Held {
+                prepared: Arc::clone(&self.prepared),
+                on_drop: matches!(self.scenario, Scenario::CancelOnDrop)
+                    .then(|| self.sender.clone()),
+            }))
         } else {
             Prepared::Excluded
         }
     }
 }
 
-fn refresh(guidance: bool, stale_failure: bool, cancel: bool) {
+fn refresh(scenario: Scenario) {
+    let guidance = matches!(scenario, Scenario::Guidance | Scenario::GuidanceFailure);
     let fs = SimFs::new();
     let responses = if guidance {
         vec![reply("done")]
@@ -102,9 +123,7 @@ fn refresh(guidance: bool, stale_failure: bool, cancel: bool) {
         publish,
         sender,
         next,
-        guidance,
-        stale_failure,
-        cancel,
+        scenario,
         attempts: Mutex::default(),
         prepared: Arc::default(),
     });
@@ -115,7 +134,7 @@ fn refresh(guidance: bool, stale_failure: bool, cancel: bool) {
     session.submit("go".into(), InputSource::ExecArg).unwrap();
     let finished = block_on(session.run_turn(&CancellationToken::new())).unwrap();
     let attempts = backend.attempts.lock().unwrap();
-    if cancel {
+    if matches!(scenario, Scenario::Cancel | Scenario::CancelOnDrop) {
         assert_eq!(attempts.len(), 1, "cancellation wins over refresh");
         assert_eq!(finished.reason, TurnEnd::Cancelled);
         assert!(!*backend.prepared.lock().unwrap());
@@ -166,18 +185,23 @@ fn refresh(guidance: bool, stale_failure: bool, cancel: bool) {
 
 #[test]
 fn policy_change_refreshes_a_read_and_joins_its_discarded_preparation() {
-    refresh(false, false, false);
+    refresh(Scenario::Read);
 }
 #[test]
 fn policy_change_discards_stale_guidance_before_the_turn() {
-    refresh(true, false, false);
+    refresh(Scenario::Guidance);
 }
 #[test]
 fn policy_change_discards_a_stale_guidance_failure() {
-    refresh(true, true, false);
+    refresh(Scenario::GuidanceFailure);
 }
 
 #[test]
 fn cancellation_with_a_policy_change_stops_without_refresh_or_decision() {
-    refresh(false, false, true);
+    refresh(Scenario::Cancel);
+}
+
+#[test]
+fn cancellation_during_stale_preparation_drop_stops_without_refresh_or_decision() {
+    refresh(Scenario::CancelOnDrop);
 }

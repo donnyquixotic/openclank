@@ -90,7 +90,10 @@ impl Session {
             call,
         } = admitted;
         let stop = Stop::new(cancel.clone(), Instant::now() + tool.timeout());
-        let (worker, excluded) = self.prepare_read(backend, call, stop, cancel).await?;
+        let Some((worker, excluded)) = self.prepare_read(backend, call, stop, cancel).await? else {
+            self.not_executed(op, None, STOPPING)?;
+            return Ok(Ran::Stopped);
+        };
         if cancel.is_cancelled() {
             worker.abandon();
             self.not_executed(op, None, STOPPING)?;

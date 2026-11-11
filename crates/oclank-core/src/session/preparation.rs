@@ -15,15 +15,18 @@ use crate::permissions::FileRestrictions;
 use crate::tools::{ReadBackend, ReadCall, ReadFailure, Stop, WriteBackend, WriteCall};
 
 impl Session {
-    /// Prepares a read against the restrictions current at its first decision.
+    /// Prepares a read against current restrictions, or returns none when cancelled.
     pub(super) async fn prepare_read(
         &mut self,
         backend: Arc<dyn ReadBackend>,
         call: ReadCall,
         stop: Stop,
         cancel: &CancellationToken,
-    ) -> Result<(Worker, bool), SessionError> {
+    ) -> Result<Option<(Worker, bool)>, SessionError> {
         loop {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
             let revision = (self.live.seq, self.max_mode);
             let mut worker = Worker::spawn(
                 Arc::clone(&backend),
@@ -45,22 +48,28 @@ impl Session {
                 Ok(excluded)
                     if cancel.is_cancelled() || revision == (self.live.seq, self.max_mode) =>
                 {
-                    return Ok((worker, excluded));
+                    return Ok(Some((worker, excluded)));
                 }
-                Ok(_) => worker.abandon(),
+                Ok(_) => {
+                    worker.abandon();
+                    self.drain_inbox(Some(cancel))?;
+                }
             }
         }
     }
 
-    /// Refreshes provisional edits before any decision or approval can bind them.
+    /// Refreshes provisional edits before a decision, or returns none when cancelled.
     pub(super) async fn prepare_write(
         &mut self,
         backend: Arc<dyn WriteBackend>,
         call: WriteCall,
         stop: Stop,
         cancel: &CancellationToken,
-    ) -> Result<(WriteWorker, Prepared), SessionError> {
+    ) -> Result<Option<(WriteWorker, Prepared)>, SessionError> {
         loop {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
             let revision = (self.live.seq, self.max_mode);
             let restrictions =
                 FileRestrictions::new(Arc::clone(&self.live.policy), Arc::clone(&self.redactor));
@@ -84,9 +93,12 @@ impl Session {
                 Ok(prepared)
                     if cancel.is_cancelled() || revision == (self.live.seq, self.max_mode) =>
                 {
-                    return Ok((worker, prepared));
+                    return Ok(Some((worker, prepared)));
                 }
-                Ok(_) => worker.finish(),
+                Ok(_) => {
+                    worker.finish();
+                    self.drain_inbox(Some(cancel))?;
+                }
             }
         }
     }
