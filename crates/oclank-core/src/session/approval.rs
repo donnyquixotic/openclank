@@ -149,18 +149,15 @@ impl Session {
     ) -> Result<(), SessionError> {
         let answered = match answer {
             PromptAnswer::Yes => Answered::Yes,
-            PromptAnswer::AllowEdits => {
-                if matches!(
-                    self.max_mode,
-                    PermissionMode::ReadOnly | PermissionMode::Ask
-                ) {
+            PromptAnswer::AllowEdits => match self.max_mode {
+                PermissionMode::ReadOnly | PermissionMode::Ask => {
                     return self.refuse(
                         Refusal::Answer,
                         "allowing edits for the session exceeds the Project permission cap",
                     );
                 }
-                Answered::AllowEdits
-            }
+                PermissionMode::AutoEdit | PermissionMode::FullAuto => Answered::AllowEdits,
+            },
             PromptAnswer::No => Answered::No,
             PromptAnswer::Always => {
                 return self.refuse(
