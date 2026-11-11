@@ -231,3 +231,53 @@ fn missing_data_uses_canonical_parents_and_unresolved_errors_refuse() {
         );
     }
 }
+
+#[test]
+fn dangling_data_aliases_refuse_with_trailing_separators_and_dot_suffixes() {
+    let root = Scratch::created("session-data-aliases");
+    let main = root.join("main");
+    repo(&main);
+    let mut scopes = vec![main.clone()];
+    if cfg!(target_os = "linux") {
+        let work = root.join("linked");
+        linked(&main, &work, "data-alias");
+        scopes.push(work);
+    }
+    for (index, work) in scopes.iter().enumerate() {
+        let alias = root.join(format!("dangling-{index}"));
+        symlink(work.join("missing/data"), &alias).unwrap();
+        for suffix in ["", "/", "//", "/.", "/./", "/deep", "/deep/"] {
+            let data = PathBuf::from(format!("{}{suffix}", alias.display()));
+            let canonical = fs::canonicalize(work).unwrap();
+            assert!(
+                matches!(
+                    Selection::selected(
+                        &canonical,
+                        &data,
+                        RepositoryDiscovery::within_fixture(work, &root)
+                    ),
+                    Err(ScopeError::DataDirectory(_))
+                ),
+                "{}",
+                data.display()
+            );
+        }
+    }
+    let alias = root.join("loop");
+    symlink("loop", &alias).unwrap();
+    fs::write(root.join("ordinary-file"), "not a directory").unwrap();
+    for data in [
+        alias,
+        root.join("ordinary-file/"),
+        root.join("ordinary-file/."),
+    ] {
+        assert!(matches!(
+            Selection::selected(
+                &fs::canonicalize(&main).unwrap(),
+                &data,
+                RepositoryDiscovery::within_fixture(&main, &root)
+            ),
+            Err(ScopeError::DataDirectory(_))
+        ));
+    }
+}

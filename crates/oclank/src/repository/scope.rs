@@ -161,7 +161,8 @@ impl Selection {
 }
 
 fn data_location(data: &Path) -> io::Result<PathBuf> {
-    let data = std::path::absolute(data)?;
+    // A trailing separator would follow the final symlink instead of inspecting its entry.
+    let data: PathBuf = std::path::absolute(data)?.components().collect();
     for ancestor in data.ancestors() {
         match fs::symlink_metadata(ancestor) {
             Ok(_) => {
