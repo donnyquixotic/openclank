@@ -249,3 +249,25 @@ fn context_origins_metadata_does_not_lease_the_binding_or_private_source_proof()
 }
 
 mod graph;
+
+#[test]
+fn direct_origins_keep_actual_data_and_refuse_repository_containment() {
+    let f = Fixture::new().unwrap();
+    let data = f.scratch.join("direct-data");
+    fs::create_dir(&data).unwrap();
+    symlink("direct-data", f.scratch.join("data-alias")).unwrap();
+    let origins = ContextOrigins::open(&f.discovery, &f.scratch.join("data-alias")).unwrap();
+    assert!(Arc::ptr_eq(origins.repository(), f.discovery.repository()));
+    assert!(Arc::ptr_eq(origins.worktree(), f.discovery.worktree()));
+    assert_eq!(origins.data().canonical_path(), data);
+    assert!(!data.join("bindings").exists());
+    for root in [f.discovery.repository(), f.discovery.worktree()] {
+        assert!(matches!(
+            ContextOrigins::open(&f.discovery, Path::new(root.recorded_path())),
+            Err(OutsideError::InsideRepository)
+        ));
+    }
+    fs::remove_file(f.scratch.join("data-alias")).unwrap();
+    symlink("main", f.scratch.join("data-alias")).unwrap();
+    assert!(origins.recheck().is_err());
+}

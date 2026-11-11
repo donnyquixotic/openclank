@@ -23,7 +23,12 @@ impl Scratch {
 
     /// Creates a fresh directory for `label`'s tests.
     pub(crate) fn created(label: &str) -> Self {
-        let scratch = Self::named(label);
+        Self::created_in(&env::temp_dir(), label)
+    }
+
+    /// Creates an owned temporary directory on the fixture filesystem `parent` selects.
+    pub(crate) fn created_in(parent: &Path, label: &str) -> Self {
+        let scratch = Self(parent.join(format!("oclank-{label}-{}", SessionId::generate())));
         fs::create_dir_all(&scratch).unwrap();
         scratch
     }

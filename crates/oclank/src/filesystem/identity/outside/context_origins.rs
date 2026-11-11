@@ -1,9 +1,11 @@
 //! Context metadata retains original selections independently of source transaction locks.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use super::binding_lock::{BindingLock, BindingLockError};
 use super::private_file::PrivateFileError;
+use super::{OutsideDirectory, OutsideError};
 use crate::filesystem::identity::discovery::RepositoryDiscovery;
 use crate::filesystem::identity::native::control::VerificationControl;
 use crate::filesystem::identity::native::{NativeDirectory, graph};
@@ -17,6 +19,19 @@ pub(crate) struct ContextOrigins {
 }
 
 impl ContextOrigins {
+    /// Opens the actual data root outside the selected repository without source locks or profiles.
+    pub(crate) fn open(discovery: &RepositoryDiscovery, data: &Path) -> Result<Self, OutsideError> {
+        let data =
+            OutsideDirectory::open_existing(data, discovery.repository(), discovery.worktree())?;
+        let origins = Self {
+            repository: Arc::clone(discovery.repository()),
+            worktree: Arc::clone(discovery.worktree()),
+            data: Arc::clone(&data.native),
+        };
+        origins.recheck()?;
+        Ok(origins)
+    }
+
     /// Retains metadata from the same discovery and actual data selection that acquired the lock.
     ///
     /// No lock or source token is retained; publication and contextual classification remain separate.
