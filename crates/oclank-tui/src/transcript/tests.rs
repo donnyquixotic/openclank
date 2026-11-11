@@ -293,3 +293,24 @@ fn an_engine_error_during_a_turn_leaves_the_reply_whole_and_follows_it() {
     ]);
     assert_eq!(shown(true), expected);
 }
+
+#[test]
+fn source_diagnostics_render_the_shared_newline_terminated_output_as_lines() {
+    use crate::testing::event;
+    use oclank_core::frontend::{EventKind, PermissionEvent};
+    use oclank_core::permissions::source_load::{Diagnostic, diagnostic_display};
+    use oclank_core::record::PermissionMode;
+
+    let redactor = Redactor::new();
+    let display =
+        diagnostic_display(&Diagnostic::IgnoredProjectKey("unknown".into()), &redactor).unwrap();
+    assert!(display.ends_with('\n'));
+    let expected: Vec<String> = display.lines().map(str::to_owned).collect();
+    let mut transcript = transcript();
+    transcript.apply(&event(EventKind::Permissions(PermissionEvent::Applied {
+        mode: PermissionMode::Ask,
+        max_mode: PermissionMode::Ask,
+        diagnostics: vec![display],
+    })));
+    assert_eq!(finished(&mut transcript), expected);
+}

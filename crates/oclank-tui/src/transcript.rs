@@ -86,7 +86,12 @@ impl Transcript {
                     self.notice(&display.lines().collect::<Vec<_>>());
                 }
                 oclank_core::frontend::PermissionEvent::Applied { diagnostics, .. } => {
-                    self.notice(diagnostics);
+                    self.notice(
+                        &diagnostics
+                            .iter()
+                            .flat_map(|text| text.lines())
+                            .collect::<Vec<_>>(),
+                    );
                 }
                 oclank_core::frontend::PermissionEvent::Stopped { message } => {
                     self.notice(&message.lines().collect::<Vec<_>>());
