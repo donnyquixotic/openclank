@@ -23,7 +23,8 @@ fn loss() -> (Relaxation, Restrictions) {
 fn headless_lists_every_loss_without_reading_an_answer() {
     let mut input = Cursor::new(b"yes\n".to_vec());
     let mut output = Vec::new();
-    let (loss, target) = loss();
+    let (mut loss, target) = loss();
+    loss.deny[0].0.insert("name".into(), json!("kept\u{9b}2J"));
     assert!(matches!(
         confirm(
             Interaction::Headless,
@@ -38,6 +39,7 @@ fn headless_lists_every_loss_without_reading_an_answer() {
     ));
     assert_eq!(input.position(), 0);
     let text = String::from_utf8(output).unwrap();
+    assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
     for member in ["kept", "first", "second", "ask", "full-auto"] {
         assert!(text.contains(member));
     }
@@ -65,10 +67,20 @@ fn ignored_key_warnings_are_screened_escaped_and_bounded_whole() {
     let mut redactor = Redactor::new();
     let key = "fixture-ignored-key-credential";
     redactor.add_known_value(key).unwrap();
-    for key in [key.to_owned(), "é".repeat(400), "\u{1b}[31m".into()] {
+    let controlled = "fixture-key\u{9b}2J";
+    redactor.add_known_value(controlled).unwrap();
+    for key in [
+        key.to_owned(),
+        controlled.into(),
+        "é".repeat(400),
+        "\u{1b}[31m".into(),
+        "\u{9b}2J".into(),
+        "\u{9d}0;title\u{9c}".into(),
+    ] {
         let line = diagnostic_line(&Diagnostic::IgnoredProjectKey(key), &redactor).unwrap();
         assert!(line.len() <= 256);
         assert!(!line.contains("fixture-ignored-key-credential"));
-        assert!(!line.contains('\u{1b}'));
+        assert!(!line.contains("fixture-key"));
+        assert!(!line.chars().any(|c| c.is_control() && c != '\n'));
     }
 }

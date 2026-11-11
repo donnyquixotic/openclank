@@ -132,7 +132,7 @@ mod native {
             fs::write(f.work.join("src/deep/.oclank/config.toml"), "invalid").unwrap();
             f.global("version=1\nsecret_exclusions=['global/**']\n[[rule]]\nname='global'\nexecutable='./global'\neffect='execute'");
             fs::write(f.keyed(&f.work, false), "version=1\nsecret_exclusions=['repo/**']\n[[rule]]\nname='repo'\nexecutable='./repo'\neffect='execute'").unwrap();
-            f.project("max_mode='ask'\nprotected_paths=['kept']\nrule=17\nsecret_exclusions=['ignored/**']\n[[deny]]\nname='project'\nexecutable='./project'");
+            f.project("max_mode='ask'\nprotected_paths=['kept']\nrule=17\nsecret_exclusions=['ignored/**']\n\"\\u009b2J\"=0\n[[deny]]\nname='project'\nexecutable='./project'");
             let cwd = if alias {
                 let alias = f.work.parent().unwrap().join("alias");
                 symlink(f.work.join("src/deep"), &alias).unwrap();
@@ -163,6 +163,11 @@ mod native {
                 "{stderr}"
             );
             assert!(stderr.contains("Ignored Project authority key: \"secret_exclusions\""));
+            assert!(stderr.contains("\\u{9b}2J"), "{stderr:?}");
+            assert!(
+                !stderr.chars().any(|c| c.is_control() && c != '\n'),
+                "{stderr:?}"
+            );
             assert!(!f.data.join("bindings").exists());
         }
     }

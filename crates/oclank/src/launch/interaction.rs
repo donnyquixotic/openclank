@@ -42,6 +42,11 @@ pub(super) fn diagnostics(items: &[Diagnostic], redactor: &Redactor) -> io::Resu
 fn diagnostic_line(item: &Diagnostic, redactor: &Redactor) -> io::Result<String> {
     Ok(match item {
         Diagnostic::IgnoredProjectKey(key) => {
+            let key = if presentation_withheld(redactor, key) {
+                WITHHELD_MESSAGE
+            } else {
+                key
+            };
             let quoted = serde_json::to_string(key).map_err(io::Error::other)?;
             let line = screened(
                 &format!("Ignored Project authority key: {quoted}"),
@@ -133,7 +138,15 @@ fn screened(text: &str, redactor: &Redactor) -> String {
     } else {
         text
     };
-    redactor.screen_line(line)
+    let mut escaped = String::with_capacity(line.len());
+    for character in line.chars() {
+        if character.is_control() {
+            escaped.extend(character.escape_unicode());
+        } else {
+            escaped.push(character);
+        }
+    }
+    redactor.screen_line(&escaped)
 }
 
 #[cfg(test)]
