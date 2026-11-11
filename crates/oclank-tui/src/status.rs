@@ -110,7 +110,8 @@ impl Status {
     }
 }
 
-const fn mode_name(mode: PermissionMode) -> &'static str {
+/// Command-line spellings shared by status and reload notices.
+pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::ReadOnly => "read-only",
         PermissionMode::Ask => "ask",

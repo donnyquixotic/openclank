@@ -1,0 +1,28 @@
+use super::*;
+
+#[test]
+fn permissions_reload_is_an_engine_command_and_loading_can_be_cancelled_between_turns() {
+    use crate::testing::event;
+    use oclank_core::frontend::{EventKind, PermissionEvent};
+
+    let mut app = app();
+    assert_eq!(
+        submit(&mut app, "/permissions"),
+        Some(Command::ReloadPermissions)
+    );
+    assert_eq!(submit(&mut app, "/permissions auto-edit"), None);
+    assert!(
+        finished(&mut app)
+            .iter()
+            .any(|line| line.contains("reload with /permissions"))
+    );
+    app.apply(&event(EventKind::Permissions(PermissionEvent::Loading)));
+    assert!(app.working());
+    assert_eq!(app.key(ctrl('c')), Some(Command::Cancel));
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
+    app.apply(&event(EventKind::Permissions(PermissionEvent::Stopped {
+        message: "cancelled".into(),
+    })));
+    assert!(!app.working());
+    assert_eq!(app.key(ctrl('c')), Some(Command::Quit));
+}

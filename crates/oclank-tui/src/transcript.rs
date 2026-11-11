@@ -85,7 +85,16 @@ impl Transcript {
                 oclank_core::frontend::PermissionEvent::Question { display, .. } => {
                     self.notice(&display.lines().collect::<Vec<_>>());
                 }
-                oclank_core::frontend::PermissionEvent::Applied { diagnostics, .. } => {
+                oclank_core::frontend::PermissionEvent::Applied {
+                    mode,
+                    max_mode,
+                    diagnostics,
+                } => {
+                    self.notice(&[format!(
+                        "Permissions: {}; Project cap: {}.",
+                        crate::status::mode_name(*mode),
+                        crate::status::mode_name(*max_mode)
+                    )]);
                     self.notice(
                         &diagnostics
                             .iter()
