@@ -26,7 +26,7 @@ impl ContextOrigins {
         let origins = Self {
             repository: Arc::clone(discovery.repository()),
             worktree: Arc::clone(discovery.worktree()),
-            data: Arc::clone(&data.native),
+            data: data.native,
         };
         origins.recheck()?;
         Ok(origins)

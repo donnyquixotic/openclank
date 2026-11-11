@@ -2,13 +2,34 @@ use super::*;
 
 #[test]
 fn data_retention_needs_no_bindings_or_private_profile() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "repository::linux::tests::data::private_data_child",
+        ])
+        .env("OPENCLANK_DATA_MODE_CHILD", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn private_data_child() {
     use std::os::unix::fs::PermissionsExt;
 
+    if std::env::var_os("OPENCLANK_DATA_MODE_CHILD").is_none() {
+        return;
+    }
+    rustix::process::umask(rustix::fs::Mode::empty());
     let Some((scratch, reads)) = repository(&[("ordinary", b"readable")]) else {
         return;
     };
     let data = scratch.join("data");
     assert!(!data.join("bindings").exists());
+    assert_eq!(
+        fs::metadata(&data).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
     fs::set_permissions(&data, fs::Permissions::from_mode(0o777)).unwrap();
     fs::write(data.join("bindings"), "ignored leftover").unwrap();
     let discovery = RepositoryDiscovery::within_fixture(&scratch.join("work"), &scratch).unwrap();
