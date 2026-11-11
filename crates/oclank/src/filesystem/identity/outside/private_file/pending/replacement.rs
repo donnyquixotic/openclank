@@ -22,26 +22,6 @@ impl RetiredFile {
         &self.file
     }
 
-    /// Borrows the exact retained parent without selecting or checking a replacement.
-    #[cfg(target_os = "linux")]
-    pub(in crate::filesystem::identity::outside) const fn parent(&self) -> &Arc<PrivateDirectory> {
-        &self.parent
-    }
-
-    /// Checks the detached object's original private profile inside the complete owner's frame.
-    #[cfg(target_os = "linux")]
-    pub(in crate::filesystem::identity::outside) fn recheck_within(
-        &self,
-        checked: &crate::filesystem::identity::outside::private::CheckedPrivateDirectory<'_, '_>,
-    ) -> Result<(), PrivateFileError> {
-        checked.require(&self.parent)?;
-        self.parent
-            .principal()
-            .check_retired_file_controlled(&self.file, checked.controls())
-            .map_err(PrivateError::from)?;
-        Ok(())
-    }
-
     /// Repeats private parent, captured-owner, access, kind, filesystem and zero-link checks.
     pub(crate) fn recheck(&self) -> Result<(), PrivateFileError> {
         self.parent.recheck()?;
@@ -252,6 +232,3 @@ fn rename_existing(_directory: &Directory, _old: &OsStr, _new: &OsStr) -> io::Re
 mod tests;
 #[cfg(all(test, not(target_os = "linux")))]
 mod unsupported;
-
-#[cfg(target_os = "linux")]
-mod source;

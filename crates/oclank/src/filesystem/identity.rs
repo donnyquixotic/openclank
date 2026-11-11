@@ -51,7 +51,6 @@ pub(crate) mod outside;
 pub(crate) mod present_path;
 #[cfg(target_os = "linux")]
 pub(crate) mod procfs;
-pub(crate) mod project_source;
 pub(crate) mod protection;
 #[cfg(target_os = "linux")]
 pub(crate) mod regular_file;

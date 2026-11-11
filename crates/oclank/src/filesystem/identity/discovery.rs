@@ -217,6 +217,3 @@ mod tests;
 
 #[cfg(target_os = "linux")]
 mod frame;
-
-#[cfg(target_os = "linux")]
-pub(in crate::filesystem::identity) use frame::DiscoveryVerification;

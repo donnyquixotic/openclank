@@ -71,13 +71,6 @@ impl<'owner> OutsideAncestorPlan<'owner> {
         })
     }
 
-    /// Borrows this request's retained child-before-parent sequence without completing checks.
-    pub(in crate::filesystem::identity) fn directories(
-        &self,
-    ) -> impl Iterator<Item = &NativeDirectory> {
-        self.directories.iter().map(AsRef::as_ref)
-    }
-
     /// Synchronizes each original directory with fresh complete plan checks on both sides.
     pub(in crate::filesystem::identity) fn sync_all(
         &self,

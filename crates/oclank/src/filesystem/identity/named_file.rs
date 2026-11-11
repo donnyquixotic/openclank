@@ -61,13 +61,3 @@ fn open_with_metadata(
     }
     Ok(selected)
 }
-
-#[cfg(test)]
-pub(super) fn open_regular_with_metadata_error(
-    parent: &Directory,
-    name: &OsStr,
-    control: VerificationControl<'_>,
-    error: io::Error,
-) -> Result<File, NamedFileError> {
-    open_with_metadata(parent, name, control, |_| Err(error))
-}

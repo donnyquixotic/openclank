@@ -172,6 +172,7 @@ impl NativeDirectory {
     }
 
     /// Borrows a supplied ambient spelling; descriptor-relative selections have no separate input path.
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn input_path(&self) -> Option<&Path> {
         match &self.selection {
             Selection::Ambient(path) => Some(path),

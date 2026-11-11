@@ -92,12 +92,6 @@ impl BindingLock {
         &self.data
     }
 
-    /// Borrows the original named lock for a complete owner's independently guarded sync.
-    #[cfg(target_os = "linux")]
-    pub(in crate::filesystem::identity::outside) const fn original_file(&self) -> &PrivateFile {
-        &self.file
-    }
-
     /// Borrows the original checked association namespace while this lock remains held.
     pub(crate) const fn worktrees(&self) -> &Arc<PrivateDirectory> {
         &self.worktrees
@@ -127,120 +121,6 @@ impl BindingLock {
         absence.require_owner(self)?;
         self.worktrees
             .verify_association_absence(&self.data, &self.file, absence, control)
-    }
-
-    /// Checks the original complete binding scope under this same held lock.
-    #[cfg(target_os = "linux")]
-    pub(super) fn verify_scope(
-        &self,
-        scope: &mut super::scope::ScopeVerification<'_>,
-        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
-    ) -> Result<(), super::scope::ScopeError> {
-        control.checkpoint().map_err(PrivateError::from)?;
-        scope.require_owner(self)?;
-        self.worktrees
-            .verify_scope(&self.data, &self.file, scope, control)
-    }
-
-    /// Checks the complete original rules-lock owner beneath this same binding lock.
-    #[cfg(target_os = "linux")]
-    pub(super) fn verify_rules_scope(
-        &self,
-        rules: &mut super::scope::rules_lock::RulesVerification<'_>,
-        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
-    ) -> Result<(), super::scope::rules_lock::RulesLockError> {
-        control
-            .checkpoint()
-            .map_err(PrivateError::from)
-            .map_err(super::scope::ScopeError::from)?;
-        rules.require_owner(self)?;
-        self.worktrees
-            .verify_rules_scope(&self.data, &self.file, rules, control)
-    }
-
-    /// Checks all four original source observations under this same original held lock.
-    #[cfg(target_os = "linux")]
-    pub(super) fn verify_source_set(
-        &self,
-        sources: &mut super::scope::rules_lock::sources::frame::SourceVerification<'_>,
-        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
-    ) -> Result<(), super::scope::rules_lock::sources::SourcesError> {
-        control
-            .checkpoint()
-            .map_err(PrivateError::from)
-            .map_err(super::scope::ScopeError::from)
-            .map_err(super::scope::rules_lock::RulesLockError::from)?;
-        sources.require_owner(self)?;
-        self.worktrees
-            .verify_source_set(&self.data, &self.file, sources, control)
-    }
-
-    /// Checks the complete source owner and the exact original ancestor request in one cut.
-    #[cfg(target_os = "linux")]
-    pub(super) fn verify_source_plan(
-        &self,
-        sources: &mut super::scope::rules_lock::sources::frame::SourceVerification<'_>,
-        plan: &super::scope::rules_lock::sources::durability::rules::SourceAncestorPlan<'_>,
-        control: crate::filesystem::identity::native::control::VerificationControl<'_>,
-    ) -> Result<(), super::scope::rules_lock::sources::SourcesError> {
-        control
-            .checkpoint()
-            .map_err(PrivateError::from)
-            .map_err(super::scope::ScopeError::from)
-            .map_err(super::scope::rules_lock::RulesLockError::from)?;
-        sources.require_owner(self)?;
-        plan.require_owner(sources)?;
-        self.worktrees
-            .verify_source_plan(&self.data, &self.file, sources, Some(plan), control)
-    }
-
-    /// Compares original held root pairs within the scope's complete native frame.
-    #[cfg(target_os = "linux")]
-    pub(super) fn require_roots_within(
-        &self,
-        repository: &DirectoryIdentity,
-        worktree: &DirectoryIdentity,
-        checked: &crate::filesystem::identity::native::graph::CheckedDirectories<'_, '_>,
-    ) -> Result<(), BindingLockError> {
-        use cap_fs_ext::MetadataExt as _;
-        let outside = self.file.parent().outside();
-        let pairs = [
-            (outside.repository.as_ref(), repository),
-            (outside.worktree.as_ref(), worktree),
-        ];
-        for (original, selected) in pairs {
-            checked
-                .require(&original.native)
-                .map_err(PrivateFileError::from)?;
-            checked
-                .require(&selected.native)
-                .map_err(PrivateFileError::from)?;
-        }
-        if outside.repository.recorded_path() != repository.recorded_path()
-            || outside.worktree.recorded_path() != worktree.recorded_path()
-        {
-            return Err(BindingLockError::WrongRoots);
-        }
-        for (original, selected) in pairs {
-            let original = checked.controls().query_owner(|| {
-                original
-                    .directory()
-                    .0
-                    .dir_metadata()
-                    .map_err(PrivateFileError::Io)
-            })?;
-            let selected = checked.controls().query_owner(|| {
-                selected
-                    .directory()
-                    .0
-                    .dir_metadata()
-                    .map_err(PrivateFileError::Io)
-            })?;
-            if original.dev() != selected.dev() || original.ino() != selected.ino() {
-                return Err(BindingLockError::WrongRoots);
-            }
-        }
-        Ok(())
     }
 
     /// Requires the same named and held roots that established this lock's outside proof.
