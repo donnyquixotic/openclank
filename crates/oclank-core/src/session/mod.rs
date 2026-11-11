@@ -90,6 +90,8 @@ pub trait Pause: Send + Sync {
 pub struct Setup {
     /// The first policy snapshot, assembled by the caller from its sources.
     pub policy: Policy,
+    /// The validated Project cap, which session permission changes may not exceed.
+    pub max_mode: PermissionMode,
     /// The first model bindings; the session model is the one every turn
     /// uses, and the session budget is checked before every request.
     pub bindings: Bindings,
@@ -210,6 +212,7 @@ pub struct Session {
     policy: Seq,
     /// The mode of the running turn's snapshot; set when a turn starts.
     mode: PermissionMode,
+    max_mode: PermissionMode,
     /// The latest published `policy` record, which restrictions are checked
     /// against at once.
     live: Live,
@@ -317,6 +320,7 @@ impl Session {
             pause: setup.pause,
             policy: Seq(0),
             mode: setup.policy.mode,
+            max_mode: setup.max_mode,
             live: Live {
                 seq: Seq(0),
                 policy: Arc::new(setup.policy.clone()),

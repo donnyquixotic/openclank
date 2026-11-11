@@ -163,6 +163,7 @@ pub(crate) fn start(
 fn setup(connection: Connection, mode: PermissionMode) -> Setup {
     let model = connection.binding;
     Setup {
+        max_mode: PermissionMode::FullAuto,
         policy: builtin_policy(
             mode,
             SandboxState {
