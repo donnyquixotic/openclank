@@ -6,6 +6,7 @@ struct Refresh {
     next: Policy,
     guidance: bool,
     stale_failure: bool,
+    cancel: bool,
     attempts: Mutex<Vec<Instant>>,
     prepared: Arc<Mutex<bool>>,
 }
@@ -22,7 +23,11 @@ impl Refresh {
             assert_eq!(exclusions.as_slice(), []);
             self.publish.send(self.next.clone()).unwrap();
             self.sender
-                .try_send(Command::Submit(submission("queued")))
+                .try_send(if self.cancel {
+                    Command::Cancel
+                } else {
+                    Command::Submit(submission("queued"))
+                })
                 .unwrap();
             true
         } else {
@@ -77,7 +82,7 @@ impl ReadBackend for Refresh {
     }
 }
 
-fn refresh(guidance: bool, stale_failure: bool) {
+fn refresh(guidance: bool, stale_failure: bool, cancel: bool) {
     let fs = SimFs::new();
     let responses = if guidance {
         vec![reply("done")]
@@ -99,6 +104,7 @@ fn refresh(guidance: bool, stale_failure: bool) {
         next,
         guidance,
         stale_failure,
+        cancel,
         attempts: Mutex::default(),
         prepared: Arc::default(),
     });
@@ -107,8 +113,18 @@ fn refresh(guidance: bool, stale_failure: bool) {
     session.publications = Some(publications);
     session.inbox = Some(commands);
     session.submit("go".into(), InputSource::ExecArg).unwrap();
-    block_on(session.run_turn(&CancellationToken::new())).unwrap();
+    let finished = block_on(session.run_turn(&CancellationToken::new())).unwrap();
     let attempts = backend.attempts.lock().unwrap();
+    if cancel {
+        assert_eq!(attempts.len(), 1, "cancellation wins over refresh");
+        assert_eq!(finished.reason, TurnEnd::Cancelled);
+        assert!(!*backend.prepared.lock().unwrap());
+        assert!(!bodies_of(&fs).iter().any(|body| matches!(
+            body,
+            RecordBody::PermissionDecided(_) | RecordBody::ToolIntent(_)
+        )));
+        return;
+    }
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0], attempts[1], "refresh must retain the deadline");
     let bodies = bodies_of(&fs);
@@ -150,13 +166,18 @@ fn refresh(guidance: bool, stale_failure: bool) {
 
 #[test]
 fn policy_change_refreshes_a_read_and_joins_its_discarded_preparation() {
-    refresh(false, false);
+    refresh(false, false, false);
 }
 #[test]
 fn policy_change_discards_stale_guidance_before_the_turn() {
-    refresh(true, false);
+    refresh(true, false, false);
 }
 #[test]
 fn policy_change_discards_a_stale_guidance_failure() {
-    refresh(true, true);
+    refresh(true, true, false);
+}
+
+#[test]
+fn cancellation_with_a_policy_change_stops_without_refresh_or_decision() {
+    refresh(false, false, true);
 }

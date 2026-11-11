@@ -174,9 +174,8 @@ impl Session {
         Ok(ran)
     }
 
-    /// The rows between preparation and the decision: the drain, the live
-    /// check, then a failure preparation found. Returns the change when the
-    /// call goes on.
+    /// Checks cancellation and live restrictions after preparation has drained
+    /// the inbox, then reports any preparation failure or returns the change.
     fn admit(
         &mut self,
         pending: &Pending<'_>,
