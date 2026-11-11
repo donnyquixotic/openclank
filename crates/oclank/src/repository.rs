@@ -13,7 +13,7 @@ mod request;
 mod scope;
 #[cfg(target_os = "linux")]
 mod text;
-pub(crate) use scope::{ScopeError, Selection, Unavailable};
+pub(crate) use scope::{Binding, ScopeError, Selection, Unavailable};
 
 /// Tool availability never changes the sources a selected scope loads.
 pub(crate) struct Opened {
