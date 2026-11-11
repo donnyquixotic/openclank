@@ -4,28 +4,29 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::fixture::Scratch;
+use crate::policy_sources::Collected;
 use oclank_core::record::{ContentHash, SandboxKind};
 
 thread_local! {
     static BEFORE_BASELINE: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::default();
 }
 
-pub(super) fn before_baseline() {
+pub(crate) fn before_baseline() {
     if let Some(hook) = BEFORE_BASELINE.with_borrow_mut(Option::take) {
         hook();
     }
 }
 
-struct Fixture {
+pub(crate) struct Fixture {
     _root: Scratch,
-    data: PathBuf,
+    pub(crate) data: PathBuf,
     work: String,
-    redactor: Redactor,
-    sandbox: SandboxState,
+    pub(crate) redactor: Redactor,
+    pub(crate) sandbox: SandboxState,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = Scratch::created("fresh-source-load");
         let canonical = fs::canonicalize(&root).unwrap();
         let data = canonical.join("data");
@@ -44,22 +45,22 @@ impl Fixture {
             },
         }
     }
-    fn scope(&self) -> Scope<'_> {
+    pub(crate) fn scope(&self) -> Scope<'_> {
         Scope {
             repository: &self.work,
             worktree: &self.work,
         }
     }
-    fn repository(&self) -> PathBuf {
+    pub(crate) fn repository(&self) -> PathBuf {
         self.data.join("rules").join(format!(
             "{}.toml",
             ContentHash::of(self.work.as_bytes()).as_str()
         ))
     }
-    fn baseline(&self) -> PathBuf {
+    pub(crate) fn baseline(&self) -> PathBuf {
         self.repository().with_extension("project.toml")
     }
-    fn global(&self) -> PathBuf {
+    pub(crate) fn global(&self) -> PathBuf {
         self.data.join("rules/global.toml")
     }
     fn project(&self) -> PathBuf {
@@ -78,7 +79,7 @@ impl Fixture {
             confirm,
         )
     }
-    fn assert_unlocked(&self) {
+    pub(crate) fn assert_unlocked(&self) {
         use crate::policy_sources::native::Native;
         use crate::policy_sources::transaction::WriteEffects;
         assert!(

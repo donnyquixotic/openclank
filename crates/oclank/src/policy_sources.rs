@@ -8,6 +8,14 @@ use oclank_core::record::ContentHash;
 
 pub(crate) mod grants;
 mod literal;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Current-policy reload state awaits its session coordinator"
+    )
+)]
+pub(crate) mod load;
 mod native;
 mod read;
 pub(crate) mod resume_scope;
