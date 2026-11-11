@@ -12,6 +12,11 @@ mod secret_exclusions;
 mod secret_names;
 mod secret_pattern;
 mod source_document;
+#[expect(
+    missing_docs,
+    reason = "Comparison fields and activity variants have self-describing names; types and operations are documented."
+)]
+pub mod source_load;
 mod source_nesting;
 mod source_rule;
 #[cfg(test)]

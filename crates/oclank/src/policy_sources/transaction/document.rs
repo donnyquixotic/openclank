@@ -1,111 +1,15 @@
 //! Generated documents are reparsed and compared exactly without repeating native classification.
 
-use std::collections::HashSet;
-
 use oclank_core::permissions::{
     ProjectedSource, SourceEnvelope, SourceFields, SourceKind, SourceProjectionError,
 };
-use oclank_core::record::{PermissionMode, Rule};
+use oclank_core::record::Rule;
 use oclank_core::redact::Redactor;
 use serde::Serialize;
 
-use crate::policy_sources::{LoadError, literal, validate};
+use crate::policy_sources::{LoadError, literal};
 
-/// A Project or Baseline's complete normalized restriction projection.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub(crate) struct Restrictions {
-    pub(crate) deny: Vec<Rule>,
-    pub(crate) protected_paths: Vec<String>,
-    pub(crate) max_mode: PermissionMode,
-}
-
-impl Restrictions {
-    /// Copies validated comparison evidence; missing sources have the empty projection.
-    pub(crate) fn from_source(source: Option<&ProjectedSource>) -> Self {
-        source.map_or_else(
-            || Self {
-                deny: Vec::new(),
-                protected_paths: Vec::new(),
-                max_mode: PermissionMode::FullAuto,
-            },
-            |source| Self {
-                deny: source.deny.clone(),
-                protected_paths: source.protected_paths.clone(),
-                max_mode: source.max_mode,
-            },
-        )
-    }
-}
-
-/// Exact lost members and cap, independent of duplicate counts and display ordering.
-#[derive(Clone, Debug)]
-pub(crate) struct Relaxation {
-    pub(crate) deny: Vec<Rule>,
-    pub(crate) protected_paths: Vec<String>,
-    pub(crate) max_mode: Option<PermissionMode>,
-}
-
-impl Relaxation {
-    /// Finds removals by complete equality and a raised cap, without inferring glob coverage.
-    pub(crate) fn between(old: &Restrictions, new: &Restrictions) -> Self {
-        let remaining: HashSet<_> = new.deny.iter().map(|rule| &rule.0).collect();
-        let mut seen = HashSet::new();
-        let deny = old
-            .deny
-            .iter()
-            .filter(|rule| !remaining.contains(&rule.0) && seen.insert(&rule.0))
-            .cloned()
-            .collect();
-        let remaining: HashSet<_> = new.protected_paths.iter().collect();
-        let mut seen = HashSet::new();
-        let protected_paths = old
-            .protected_paths
-            .iter()
-            .filter(|path| !remaining.contains(path) && seen.insert(*path))
-            .cloned()
-            .collect();
-        Self {
-            deny,
-            protected_paths,
-            max_mode: (validate::rank(new.max_mode) > validate::rank(old.max_mode))
-                .then_some(old.max_mode),
-        }
-    }
-    pub(crate) const fn is_empty(&self) -> bool {
-        self.deny.is_empty() && self.protected_paths.is_empty() && self.max_mode.is_none()
-    }
-}
-
-impl PartialEq for Relaxation {
-    fn eq(&self, other: &Self) -> bool {
-        self.max_mode == other.max_mode
-            && self.deny.iter().map(|rule| &rule.0).collect::<HashSet<_>>()
-                == other
-                    .deny
-                    .iter()
-                    .map(|rule| &rule.0)
-                    .collect::<HashSet<_>>()
-            && self.protected_paths.iter().collect::<HashSet<_>>()
-                == other.protected_paths.iter().collect::<HashSet<_>>()
-    }
-}
-impl Eq for Relaxation {}
-
-/// A transient answer matched to both what was lost and the complete displayed target.
-pub(crate) struct Acknowledgement {
-    loss: Relaxation,
-    target: Restrictions,
-}
-
-impl Acknowledgement {
-    /// Captures the exact comparison answered by the user; never serialized or persisted.
-    pub(crate) const fn new(loss: Relaxation, target: Restrictions) -> Self {
-        Self { loss, target }
-    }
-    pub(crate) fn matches(&self, loss: &Relaxation, target: &Restrictions) -> bool {
-        self.loss == *loss && self.target == *target
-    }
-}
+pub(crate) use oclank_core::permissions::source_load::{Acknowledgement, Relaxation, Restrictions};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DocumentError {

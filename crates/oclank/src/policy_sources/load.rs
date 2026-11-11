@@ -12,16 +12,8 @@ use super::transaction::document::{Acknowledgement, Relaxation, Restrictions};
 use super::transaction::update::{self, BaselineResult, Budget};
 use super::{Collected, Scope, Validated};
 
-mod comparison;
-use comparison::{Change, CurrentChange};
-pub(crate) use comparison::{Current, Deferred, Question};
-
-/// Only a root boundary with no proceeding root/child work permits exclusion removal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Activity {
-    SafeBoundary,
-    Active,
-}
+pub(crate) use oclank_core::permissions::source_load::{Activity, Current, Deferred, Question};
+use oclank_core::permissions::source_load::{Change, CurrentChange};
 
 /// Policy evidence is explicit; the fixed source scope is supplied separately by the caller.
 pub(crate) struct Context<'a> {
