@@ -98,6 +98,10 @@ fn no_transient_event_reads_as_a_record() {
 #[test]
 fn permission_progress_is_transient_and_keeps_its_exact_question_token() {
     for (progress, expected) in [
+        (
+            PermissionEvent::CommandHandled,
+            json!({"state": "command_handled"}),
+        ),
         (PermissionEvent::Loading, json!({"state": "loading"})),
         (
             PermissionEvent::Question {

@@ -130,7 +130,7 @@ impl App {
     /// pending source commands remain cancellable until acknowledged.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if self.permissions.question() && !ctrl {
+        if self.permissions.owns_keys() && !ctrl {
             return self.permissions.key(key);
         }
         if let Some(prompt) = &mut self.prompt
@@ -171,7 +171,7 @@ impl App {
                         .notice(&["A permissions update is already in progress."]);
                     return None;
                 }
-                self.permissions = permissions::Permissions::Loading;
+                self.permissions.dispatched();
                 Some(Command::ReloadPermissions)
             }
             Typed::Permissions(PermissionCommand::Usage) => {

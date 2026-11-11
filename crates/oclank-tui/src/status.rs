@@ -28,7 +28,8 @@ impl Status {
                 oclank_core::frontend::PermissionEvent::Applied { mode, .. } => {
                     self.mode = Some(*mode);
                 }
-                oclank_core::frontend::PermissionEvent::Loading
+                oclank_core::frontend::PermissionEvent::CommandHandled
+                | oclank_core::frontend::PermissionEvent::Loading
                 | oclank_core::frontend::PermissionEvent::Question { .. }
                 | oclank_core::frontend::PermissionEvent::Stopped { .. } => {}
             },

@@ -7,7 +7,15 @@ use crate::row::Row;
 
 /// Source interaction is independent of operation approval and the model draft.
 #[derive(Default)]
-pub(super) enum Permissions {
+pub(super) struct Permissions {
+    state: State,
+    // The one local command stays pending across unrelated automatic progress.
+    awaiting: bool,
+}
+
+/// The latest engine interaction, independent of local command acknowledgement.
+#[derive(Default)]
+enum State {
     #[default]
     Idle,
     Loading,
@@ -20,28 +28,41 @@ pub(super) enum Permissions {
 impl Permissions {
     /// Replaces prior consent state whenever a newly collected comparison arrives.
     pub(super) const fn apply(&mut self, event: &PermissionEvent) {
-        *self = match event {
-            PermissionEvent::Loading => Self::Loading,
-            PermissionEvent::Question { id, .. } => Self::Question {
+        self.state = match event {
+            PermissionEvent::CommandHandled => {
+                self.awaiting = false;
+                return;
+            }
+            PermissionEvent::Loading => State::Loading,
+            PermissionEvent::Question { id, .. } => State::Question {
                 id: *id,
                 accepted: false,
             },
-            PermissionEvent::Applied { .. } | PermissionEvent::Stopped { .. } => Self::Idle,
+            PermissionEvent::Applied { .. } | PermissionEvent::Stopped { .. } => State::Idle,
         };
+    }
+
+    /// Keeps local dispatch pending until its ordered command acknowledgement.
+    pub(super) const fn dispatched(&mut self) {
+        self.awaiting = true;
     }
 
     /// Whether cancellation has source work or consent to stop.
     pub(super) const fn active(&self) -> bool {
-        !matches!(self, Self::Idle)
-    }
-    /// Whether a source answer owns the keyboard.
-    pub(super) const fn question(&self) -> bool {
-        matches!(self, Self::Question { .. })
+        self.awaiting || !matches!(self.state, State::Idle)
     }
 
-    /// Answers once with the retained comparison token.
+    /// Pending commands and questions take keys before operation approvals.
+    pub(super) const fn owns_keys(&self) -> bool {
+        self.awaiting || matches!(self.state, State::Question { .. })
+    }
+
+    /// Answers once with the retained comparison token, or cancels pending dispatch.
     pub(super) fn key(&mut self, key: KeyEvent) -> Option<Command> {
-        let Self::Question { id, accepted } = self else {
+        if self.awaiting {
+            return (key.code == KeyCode::Esc).then_some(Command::Cancel);
+        }
+        let State::Question { id, accepted } = &mut self.state else {
             return None;
         };
         let answer = answer(key.code, accepted)?;
@@ -49,13 +70,16 @@ impl Permissions {
             id: *id,
             accepted: answer,
         };
-        *self = Self::Loading;
+        self.dispatched();
         Some(command)
     }
 
     /// Places the selected source answer below its comparison.
     pub(super) fn rows(&self) -> Option<Vec<Row>> {
-        let Self::Question { accepted, .. } = self else {
+        if self.awaiting {
+            return Some(Vec::new());
+        }
+        let State::Question { accepted, .. } = &self.state else {
             return None;
         };
         Some(vec![

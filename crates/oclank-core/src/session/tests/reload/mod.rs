@@ -268,3 +268,5 @@ fn unavailable_sources_complete_frontend_progress_while_refusing_the_command() {
             .any(|b| matches!(b, RecordBody::Error(e) if e.class == "unsupported"))
     );
 }
+
+mod acknowledgement;

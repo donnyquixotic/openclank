@@ -79,6 +79,7 @@ impl Transcript {
             EventKind::Record(appended) => self.record(&appended.record.body),
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::Permissions(event) => match event {
+                oclank_core::frontend::PermissionEvent::CommandHandled => {}
                 oclank_core::frontend::PermissionEvent::Loading => {
                     self.notice(&["Reloading permissions."]);
                 }

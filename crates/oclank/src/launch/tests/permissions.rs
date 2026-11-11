@@ -129,6 +129,7 @@ fn source_questions_preserve_edit_and_draft_and_replace_the_token_and_default() 
             message: "retained".into(),
         }),
     });
+    app.apply(&progress(&events[0], PermissionEvent::CommandHandled));
     assert_eq!(
         app.key(key(KeyCode::Char('y'))),
         Some(Command::Answer {
@@ -165,10 +166,88 @@ fn source_answers_remain_cancellable_before_the_engine_responds_without_losing_a
                 message: "retained".into(),
             }),
         });
+        app.apply(&progress(&events[0], PermissionEvent::CommandHandled));
         if !draft.is_empty() {
             assert!(
                 matches!(app.key(key(KeyCode::Enter)), Some(Command::Submit(Submission {text, ..})) if text == draft)
             );
+        }
+    }
+}
+
+fn progress(question: &Event, progress: PermissionEvent) -> Event {
+    Event {
+        session: question.session,
+        depth: 0,
+        kind: EventKind::Permissions(progress),
+    }
+}
+
+#[test]
+fn pending_permission_cancel_preempts_edit_prompt() {
+    let events = questions();
+    let EventKind::Permissions(PermissionEvent::Question {
+        id: replacement, ..
+    }) = events[1].kind
+    else {
+        panic!("question")
+    };
+    for accepted in [false, true] {
+        for draft in ["", "draft"] {
+            let mut app = oclank_tui::App::new(Arc::new(Redactor::new()));
+            app.paste(draft);
+            app.apply(&approval(&events[0]));
+            app.apply(&events[0]);
+            assert!(
+                matches!(app.key(key(KeyCode::Char(if accepted {'y'} else {'n'}))), Some(Command::AnswerPermissions {accepted: answer, ..}) if answer == accepted)
+            );
+            app.apply(&events[1]);
+            for _ in 0..2 {
+                assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
+                assert_eq!(
+                    app.key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+                    Some(Command::Cancel)
+                );
+            }
+            assert_eq!(
+                app.key(key(KeyCode::Char('y'))),
+                None,
+                "no second command before acknowledgement"
+            );
+            app.apply(&progress(&events[0], PermissionEvent::CommandHandled));
+            assert_eq!(
+                app.key(key(KeyCode::Enter)),
+                Some(Command::AnswerPermissions {
+                    id: replacement,
+                    accepted: false
+                }),
+                "replacement default and token survive acknowledgement"
+            );
+            app.apply(&progress(
+                &events[0],
+                PermissionEvent::Stopped {
+                    message: "retained".into(),
+                },
+            ));
+            assert_eq!(
+                app.key(key(KeyCode::Esc)),
+                Some(Command::Cancel),
+                "completion cannot acknowledge a pending answer"
+            );
+            app.apply(&progress(&events[0], PermissionEvent::CommandHandled));
+            assert_eq!(
+                app.key(key(KeyCode::Char('y'))),
+                Some(Command::Answer {
+                    op: Seq(7),
+                    answer: PromptAnswer::Yes
+                }),
+                "edit prompt survives cancellation"
+            );
+            if !draft.is_empty() {
+                assert!(
+                    matches!(app.key(key(KeyCode::Enter)), Some(Command::Submit(Submission {text, ..})) if text == draft)
+                );
+            }
         }
     }
 }
