@@ -279,10 +279,20 @@ impl Edits {
     }
 
     fn with_policy(policy: Policy, responses: Vec<Vec<Scripted>>, writes: Arc<Writes>) -> Self {
+        Self::with_mode_cap(policy, PermissionMode::FullAuto, responses, writes)
+    }
+
+    fn with_mode_cap(
+        policy: Policy,
+        max_mode: PermissionMode,
+        responses: Vec<Vec<Scripted>>,
+        writes: Arc<Writes>,
+    ) -> Self {
         let fs = SimFs::new();
         let provider = Arc::new(FakeProvider::new(responses));
         let mut setup = setup(Arc::clone(&provider), &PLAIN);
         setup.policy = policy;
+        setup.max_mode = max_mode;
         setup.writes = Some(writes);
         let events: Arc<Mutex<Vec<Event>>> = Arc::default();
         let cancel = CancellationToken::new();
