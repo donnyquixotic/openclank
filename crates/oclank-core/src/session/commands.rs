@@ -187,6 +187,10 @@ impl Session {
                 }
                 Ok(())
             }
+            Command::ReloadPermissions | Command::AnswerPermissions { .. } => self.refuse(
+                Refusal::Unsupported,
+                "permission source reload is not available in this build",
+            ),
             Command::Answer { op, answer } => self.answer_prompt(op, answer),
             Command::SetModel(binding) => self.set_model(binding),
             Command::SetMode(_) => self.refuse(

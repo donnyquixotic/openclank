@@ -393,6 +393,56 @@ mod prompt {
     }
 
     #[test]
+    fn fresh_caps_update_open_and_future_prompts_without_shifting_no() {
+        use oclank_core::frontend::PermissionEvent;
+        use oclank_core::record::PermissionMode;
+
+        let mut app = app().with_mode_cap(PermissionMode::Ask);
+        app.apply(&record(requested()));
+        app.key(key(KeyCode::Down));
+        let applied = |max_mode| {
+            event(EventKind::Permissions(PermissionEvent::Applied {
+                mode: PermissionMode::Ask,
+                max_mode,
+                diagnostics: Vec::new(),
+            }))
+        };
+        app.apply(&applied(PermissionMode::AutoEdit));
+        assert!(screen(&app).contains("allow edits"));
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::Answer {
+                op: Seq(5),
+                answer: PromptAnswer::No,
+            })
+        );
+        app.apply(&record(requested()));
+        assert!(
+            screen(&app).contains("allow edits"),
+            "fresh prompt uses the raised cap"
+        );
+        assert_eq!(
+            app.key(key(KeyCode::Esc)),
+            Some(Command::Answer {
+                op: Seq(5),
+                answer: PromptAnswer::No,
+            })
+        );
+        app.apply(&applied(PermissionMode::ReadOnly));
+        app.apply(&record(requested()));
+        assert!(!screen(&app).contains("allow edits"));
+        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+        app.apply(&applied(PermissionMode::FullAuto));
+        assert_eq!(
+            app.key(key(KeyCode::Char('a'))),
+            Some(Command::Answer {
+                op: Seq(5),
+                answer: PromptAnswer::AllowEdits,
+            })
+        );
+    }
+
+    #[test]
     fn a_cancel_still_reaches_the_turn_while_the_prompt_is_open() {
         let mut app = app();
         app.apply(&turn_started());

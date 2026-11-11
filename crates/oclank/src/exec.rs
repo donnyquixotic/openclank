@@ -311,6 +311,17 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::Compaction(_)
             | RecordBody::CompactionFailed(_) => Ok(()),
         },
+        EventKind::Permissions(event) => match event {
+            oclank_core::frontend::PermissionEvent::Question { display, .. } => error_line(display),
+            oclank_core::frontend::PermissionEvent::Stopped { message } => error_line(message),
+            oclank_core::frontend::PermissionEvent::Applied { diagnostics, .. } => {
+                for diagnostic in diagnostics {
+                    error_line(diagnostic)?;
+                }
+                Ok(())
+            }
+            oclank_core::frontend::PermissionEvent::Loading => Ok(()),
+        },
         EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Change { .. } => Ok(()),
     }
 }
