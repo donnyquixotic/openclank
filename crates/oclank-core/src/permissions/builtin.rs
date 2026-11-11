@@ -15,6 +15,7 @@ use crate::record::{ConfigSource, PermissionMode, Policy, Rule, SandboxState};
 pub fn builtin_policy(mode: PermissionMode, sandbox: SandboxState) -> Policy {
     Policy {
         mode,
+        lowered_from: None,
         rules: Vec::new(),
         deny_rules: deny_floor(),
         protected_paths: Vec::new(),

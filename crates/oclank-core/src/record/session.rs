@@ -205,6 +205,9 @@ pub enum ConfigSource {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Policy {
     pub mode: PermissionMode,
+    /// The recorded mode before resume lowered it; information, never authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lowered_from: Option<PermissionMode>,
     /// The allow and ask rules.
     pub rules: Vec<Rule>,
     pub deny_rules: Vec<Rule>,

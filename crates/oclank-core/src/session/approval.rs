@@ -188,6 +188,7 @@ impl Session {
         }))?;
         let policy = Policy {
             mode: PermissionMode::AutoEdit,
+            lowered_from: None,
             source: ConfigSource::Command,
             from_answer: None,
             declined: None,

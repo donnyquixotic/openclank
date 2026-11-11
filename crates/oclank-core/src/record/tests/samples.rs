@@ -106,6 +106,7 @@ fn session_bodies() -> Vec<RecordBody> {
         }),
         RecordBody::Policy(Policy {
             mode: PermissionMode::AutoEdit,
+            lowered_from: None,
             rules: vec![Rule(from_json(json!({"executable": "/usr/bin/cargo"})))],
             deny_rules: Vec::new(),
             protected_paths: vec![".git/**".to_owned()],

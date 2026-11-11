@@ -402,6 +402,7 @@ fn a_compaction_replaces_its_ranges_with_the_summary() {
 fn the_latest_policy_and_bindings_win() {
     let policy = |mode| Policy {
         mode,
+        lowered_from: None,
         rules: Vec::new(),
         deny_rules: Vec::new(),
         protected_paths: Vec::new(),

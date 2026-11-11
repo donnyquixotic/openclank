@@ -419,6 +419,7 @@ fn third_answer_crash_prefixes_recover_conservatively() {
         if kept >= 2 {
             b.append(RecordBody::Policy(Policy {
                 mode: PermissionMode::AutoEdit,
+                lowered_from: None,
                 rules: Vec::new(),
                 deny_rules: Vec::new(),
                 protected_paths: vec![".env".to_owned()],

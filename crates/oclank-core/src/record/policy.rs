@@ -2,6 +2,7 @@
 
 use std::io::{self, Write};
 
+use serde::de::IntoDeserializer;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use super::{ConfigSource, GrantDecline, PermissionMode, Policy, Rule, SandboxState, SessionSeq};
@@ -59,6 +60,8 @@ impl Policy {
 struct Fields {
     #[serde(deserialize_with = "super::decode::string")]
     mode: PermissionMode,
+    #[serde(default, deserialize_with = "optional_mode")]
+    lowered_from: Option<PermissionMode>,
     rules: Vec<Rule>,
     deny_rules: Vec<Rule>,
     protected_paths: Vec<String>,
@@ -74,11 +77,20 @@ struct Fields {
     declined: Option<GrantDecline>,
 }
 
+fn optional_mode<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<PermissionMode>, D::Error> {
+    Option::<String>::deserialize(deserializer)?
+        .map(|mode| PermissionMode::deserialize(mode.into_deserializer()))
+        .transpose()
+}
+
 impl<'de> Deserialize<'de> for Policy {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let fields: Fields = super::decode::object(deserializer)?;
         let policy = Self {
             mode: fields.mode,
+            lowered_from: fields.lowered_from,
             rules: fields.rules,
             deny_rules: fields.deny_rules,
             protected_paths: fields.protected_paths,
