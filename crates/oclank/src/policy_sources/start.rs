@@ -19,6 +19,7 @@ pub(crate) struct Loaded {
 }
 
 /// Presentation inputs are separate from authority and must be screened by the frontend.
+#[derive(Eq, PartialEq)]
 pub(crate) enum Diagnostic {
     /// The untrusted decoded key; never its ignored value.
     IgnoredProjectKey(String),

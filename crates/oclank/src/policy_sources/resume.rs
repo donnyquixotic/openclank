@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oclank_core::record::{
-    Action, Effects, GitUpgradeError, Inspector, Layout, PermissionMode, PolicyPublicationError,
-    ReconcileEntry, ReconcileError, Record, RecordBody, ResumeError, ResumedSession, Shutdown,
-    ShutdownReason, Writer, resume_with_stores,
+    Action, ConfigSource, Effects, GitUpgradeError, Inspector, Layout, PermissionMode, Policy,
+    PolicyPublicationError, ReconcileEntry, ReconcileError, Record, RecordBody, ResumeError,
+    ResumedSession, Shutdown, ShutdownReason, Writer, resume_with_stores,
 };
 use oclank_core::redact::Redactor;
 
@@ -48,6 +48,7 @@ pub(crate) enum Failure {
 pub(crate) struct Recovered {
     session: ResumedSession,
     authority: Result<Authority, Failure>,
+    warning: Option<StartError>,
 }
 
 /// A checked writer handoff still leaves conversation restoration to the recovery interface.
@@ -56,6 +57,7 @@ pub(crate) struct Continuation {
     pub(crate) binding: Binding,
     pub(crate) max_mode: PermissionMode,
     pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) warning: Option<StartError>,
 }
 
 /// Recovers records and pending grants, then independently validates and publishes fresh authority.
@@ -65,7 +67,7 @@ pub(crate) fn recover(
     layout: &Layout,
     data: &Path,
     inspector: &dyn Inspector,
-    confirm: impl FnMut(&Question) -> io::Result<Consent>,
+    mut confirm: impl FnMut(&Question) -> io::Result<Consent>,
 ) -> Result<Recovered, ResumeError> {
     let sandbox = crate::launch::sandbox();
     let stores = Stores {
@@ -75,8 +77,14 @@ pub(crate) fn recover(
         sandbox: &sandbox,
     };
     let mut session = resume_with_stores(effects, redactor, layout, inspector, &stores)?;
-    let authority = establish(&mut session, data, redactor, confirm);
-    Ok(Recovered { session, authority })
+    let authority = establish(&mut session, data, redactor, &mut confirm);
+    let mut recovered = Recovered {
+        session,
+        authority,
+        warning: None,
+    };
+    recovered.complete_boundary(data, redactor, confirm);
+    Ok(recovered)
 }
 
 /// Fresh authority is assembled after record-only settlement, within the recorded scope.
@@ -165,6 +173,68 @@ impl Recovered {
         self.authority.as_ref().err()
     }
 
+    /// Completes only accepted deferred work; source refusal retains the published policy.
+    pub(crate) fn complete_boundary(
+        &mut self,
+        data: &Path,
+        redactor: &Redactor,
+        confirm: impl FnMut(&Question) -> io::Result<Consent>,
+    ) {
+        if !safe(&self.session) {
+            return;
+        }
+        let Ok(authority) = &mut self.authority else {
+            return;
+        };
+        let Some(deferred) = authority.deferred.take() else {
+            return;
+        };
+        let Some((_, policy)) = &self.session.replay.policy else {
+            self.authority = Err(Failure::Continuation);
+            return;
+        };
+        let sandbox = crate::launch::sandbox();
+        let context = Context {
+            mode: policy.mode,
+            sandbox: &sandbox,
+            current: Some(Current {
+                policy,
+                max_mode: Some(authority.max_mode),
+            }),
+            activity: Activity::SafeBoundary,
+        };
+        let ready = match load::complete(
+            data,
+            authority.binding.sources().as_ref(),
+            &context,
+            redactor,
+            Some(&deferred),
+            confirm,
+        ) {
+            Ok(ready) => ready,
+            Err(error) => {
+                self.warning = Some(error);
+                return;
+            }
+        };
+        if !unchanged(policy, &ready.loaded.policy) {
+            let mut policy = ready.loaded.policy;
+            policy.source = ConfigSource::RulesFile;
+            if let Err(error) = self.session.append(RecordBody::Policy(policy)) {
+                self.authority = Err(Failure::Record(error));
+                return;
+            }
+        }
+        authority.max_mode = ready.loaded.max_mode;
+        for diagnostic in ready.loaded.diagnostics {
+            if !authority.diagnostics.contains(&diagnostic) {
+                authority.diagnostics.push(diagnostic);
+            }
+        }
+        authority.deferred = ready.deferred;
+        self.warning = None;
+    }
+
     /// Refuses handoff until fresh authority, reconciliation and deferred completion all succeed.
     pub(crate) fn into_ready(self) -> Result<Continuation, Failure> {
         let authority = self.authority?;
@@ -176,6 +246,7 @@ impl Recovered {
             binding: authority.binding,
             max_mode: authority.max_mode,
             diagnostics: authority.diagnostics,
+            warning: self.warning,
         })
     }
 }
@@ -187,6 +258,30 @@ fn safe(session: &ResumedSession) -> bool {
         && session.grants.iter().all(|grant| session.records().iter().any(|record| {
             matches!(&record.body, RecordBody::Policy(policy) if policy.from_answer == Some(grant.answer))
         }))
+}
+
+/// Causal and lowering notices alone do not require another ordinary reload record.
+fn unchanged(previous: &Policy, candidate: &Policy) -> bool {
+    let Policy {
+        mode,
+        lowered_from: _,
+        rules,
+        deny_rules,
+        protected_paths,
+        secret_exclusions,
+        sandbox,
+        no_sandbox_flag,
+        source: _,
+        from_answer: _,
+        declined: _,
+    } = previous;
+    *mode == candidate.mode
+        && *rules == candidate.rules
+        && *deny_rules == candidate.deny_rules
+        && *protected_paths == candidate.protected_paths
+        && *secret_exclusions == candidate.secret_exclusions
+        && *sandbox == candidate.sandbox
+        && *no_sandbox_flag == candidate.no_sandbox_flag
 }
 
 #[cfg(test)]
