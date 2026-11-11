@@ -8,10 +8,7 @@ use super::*;
 use crate::filesystem::identity::discovery::RepositoryDiscovery;
 use crate::filesystem::identity::mount_table::MountTableError;
 use crate::filesystem::identity::name_profile::NameProfileError;
-use crate::filesystem::identity::outside::binding_lock::{BindingLock, BindingLockError};
-use crate::filesystem::identity::outside::private::PrivateError;
 use crate::filesystem::identity::procfs::ProcfsError;
-use crate::filesystem::identity::protection::{InvocationUser, ProtectionError};
 use crate::fixture::Scratch;
 
 pub(super) struct Fixture {
@@ -48,21 +45,21 @@ impl Fixture {
         Ok(Self { scratch, discovery })
     }
 
-    pub(super) fn origins(&self, data: &Path) -> Result<Option<ContextOrigins>, BindingLockError> {
-        let lock = match BindingLock::acquire(
-            &self.scratch.join(data),
-            self.discovery.repository(),
-            self.discovery.worktree(),
-            InvocationUser::capture(),
-        ) {
-            Err(BindingLockError::Directory(PrivateError::Protection(
-                ProtectionError::UnsupportedProtection,
-            ))) if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_none() => {
-                return Ok(None);
+    pub(super) fn origins(
+        &self,
+        data: &Path,
+    ) -> Result<Option<ContextOrigins>, crate::filesystem::identity::outside::OutsideError> {
+        use crate::filesystem::identity::{IdentityError, outside::OutsideError};
+        let data = self.scratch.join(data);
+        fs::create_dir_all(&data).map_err(IdentityError::from)?;
+        match ContextOrigins::open(&self.discovery, &data) {
+            Err(OutsideError::Identity(IdentityError::UnsupportedNativeIdentity))
+                if std::env::var_os("OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE").is_none() =>
+            {
+                Ok(None)
             }
-            result => result?,
-        };
-        Ok(Some(ContextOrigins::retain(&self.discovery, &lock)?))
+            result => result.map(Some),
+        }
     }
 }
 
@@ -222,7 +219,7 @@ fn root_context_non_unicode_data_and_prefix_traps_do_not_replace_r_or_d() {
 }
 
 #[test]
-fn root_context_keeps_original_origins_after_lock_release_and_refuses_replacements() {
+fn root_context_keeps_original_origins_and_refuses_replacements() {
     for target in ["main", "branch", "private-marker"] {
         let fixture = Fixture::new("main", "branch").unwrap();
         let Some(origins) = fixture.origins(Path::new("private-marker")).unwrap() else {
@@ -234,14 +231,6 @@ fn root_context_keeps_original_origins_after_lock_release_and_refuses_replacemen
         let RootContext::NotExcluded(observation) = context else {
             panic!("disjoint data must not exclude the original roots");
         };
-        let lock = BindingLock::acquire(
-            &fixture.scratch.join("private-marker"),
-            observation.origins().repository(),
-            observation.origins().worktree(),
-            InvocationUser::capture(),
-        )
-        .unwrap();
-        drop(lock);
         fs::rename(
             fixture.scratch.join(target),
             fixture.scratch.join("original"),
