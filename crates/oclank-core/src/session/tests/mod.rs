@@ -128,6 +128,7 @@ fn setup(provider: Arc<FakeProvider>, options: &Options) -> Setup {
 
 fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>) -> Setup {
     Setup {
+        max_mode: PermissionMode::FullAuto,
         policy: policy(),
         bindings: bindings("fake", options.budget),
         provider,

@@ -32,6 +32,7 @@ pub struct App {
     models: Vec<ModelRef>,
     /// The approval an edit waits for, which the keys answer while open.
     prompt: Option<Prompt>,
+    max_mode: oclank_core::record::PermissionMode,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -59,6 +60,7 @@ impl App {
             status: Status::default(),
             models: Vec::new(),
             prompt: None,
+            max_mode: oclank_core::record::PermissionMode::FullAuto,
         }
     }
 
@@ -69,6 +71,13 @@ impl App {
         self
     }
 
+    /// Limits the edit prompt to answers permitted by the session's validated Project cap.
+    #[must_use]
+    pub const fn with_mode_cap(mut self, max_mode: oclank_core::record::PermissionMode) -> Self {
+        self.max_mode = max_mode;
+        self
+    }
+
     /// Takes in one event from the engine.
     pub fn apply(&mut self, event: &Event) {
         self.transcript.apply(event);
@@ -76,7 +85,7 @@ impl App {
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 RecordBody::ApprovalRequested(requested) => {
-                    self.prompt = Some(Prompt::new(requested.op));
+                    self.prompt = Some(Prompt::new(requested.op, self.max_mode));
                 }
                 RecordBody::ApprovalAnswered(answered)
                     if self

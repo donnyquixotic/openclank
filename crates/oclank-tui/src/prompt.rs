@@ -1,10 +1,10 @@
 //! The approval prompt an edit opens while its change waits: a menu of its
-//! three answers under the change the transcript shows. While it is open
+//! permitted answers under the change the transcript shows. While it is open
 //! the keys answer it: Up and Down move, Enter takes the selected answer,
 //! `y`, `a` and `n` take theirs, and Esc answers no.
 
 use oclank_core::frontend::{Command, PromptAnswer};
-use oclank_core::record::Op;
+use oclank_core::record::{Op, PermissionMode};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 
@@ -21,17 +21,31 @@ const ANSWERS: [(PromptAnswer, char, &str); 3] = [
     (PromptAnswer::No, 'n', "No"),
 ];
 
+const CAPPED_ANSWERS: [(PromptAnswer, char, &str); 2] = [
+    (PromptAnswer::Yes, 'y', "Yes"),
+    (PromptAnswer::No, 'n', "No"),
+];
+
 /// An open prompt for the edit `op`.
 pub(crate) struct Prompt {
     op: Op,
-    /// Index into [`ANSWERS`].
+    answers: &'static [(PromptAnswer, char, &'static str)],
+    /// Index into `answers`.
     selected: usize,
 }
 
 impl Prompt {
     /// A prompt for `op` with its first answer selected.
-    pub(crate) const fn new(op: Op) -> Self {
-        Self { op, selected: 0 }
+    pub(crate) const fn new(op: Op, max_mode: PermissionMode) -> Self {
+        let answers: &[_] = match max_mode {
+            PermissionMode::ReadOnly | PermissionMode::Ask => &CAPPED_ANSWERS,
+            PermissionMode::AutoEdit | PermissionMode::FullAuto => &ANSWERS,
+        };
+        Self {
+            op,
+            answers,
+            selected: 0,
+        }
     }
 
     /// The edit this prompt answers.
@@ -47,13 +61,13 @@ impl Prompt {
                 return None;
             }
             KeyCode::Down => {
-                self.selected = (self.selected + 1).min(ANSWERS.len() - 1);
+                self.selected = (self.selected + 1).min(self.answers.len() - 1);
                 return None;
             }
-            KeyCode::Enter => ANSWERS[self.selected].0,
+            KeyCode::Enter => self.answers[self.selected].0,
             KeyCode::Esc => PromptAnswer::No,
             KeyCode::Char(typed) => {
-                ANSWERS
+                self.answers
                     .iter()
                     .find(|(_, key, _)| *key == typed.to_ascii_lowercase())?
                     .0
@@ -69,7 +83,7 @@ impl Prompt {
     /// The menu's rows, the selected answer marked and bold.
     pub(crate) fn rows(&self) -> Vec<Row> {
         let mut rows = vec![Row::plain("Make this change?")];
-        for (index, (_, key, text)) in ANSWERS.iter().enumerate() {
+        for (index, (_, key, text)) in self.answers.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {
                 row.push(
@@ -116,14 +130,23 @@ mod tests {
             (KeyCode::Esc, PromptAnswer::No),
             (KeyCode::Enter, PromptAnswer::Yes),
         ] {
-            assert_eq!(answer(&mut Prompt::new(Seq(7)), code), Some(expected));
+            assert_eq!(
+                answer(&mut Prompt::new(Seq(7), PermissionMode::FullAuto), code),
+                Some(expected)
+            );
         }
-        assert_eq!(answer(&mut Prompt::new(Seq(7)), KeyCode::Char('x')), None);
+        assert_eq!(
+            answer(
+                &mut Prompt::new(Seq(7), PermissionMode::FullAuto),
+                KeyCode::Char('x')
+            ),
+            None
+        );
     }
 
     #[test]
     fn the_arrows_move_the_selection_enter_takes() {
-        let mut prompt = Prompt::new(Seq(7));
+        let mut prompt = Prompt::new(Seq(7), PermissionMode::FullAuto);
         assert_eq!(answer(&mut prompt, KeyCode::Up), None);
         assert_eq!(answer(&mut prompt, KeyCode::Down), None);
         assert!(
@@ -134,5 +157,23 @@ mod tests {
         assert_eq!(answer(&mut prompt, KeyCode::Down), None);
         assert_eq!(answer(&mut prompt, KeyCode::Down), None);
         assert_eq!(answer(&mut prompt, KeyCode::Enter), Some(PromptAnswer::No));
+    }
+    #[test]
+    fn capped_prompts_offer_only_yes_and_no() {
+        for mode in [PermissionMode::ReadOnly, PermissionMode::Ask] {
+            let mut prompt = Prompt::new(Seq(7), mode);
+            assert_eq!(prompt.rows().len(), 3);
+            assert!(
+                !prompt
+                    .rows()
+                    .iter()
+                    .any(|row| row.text().contains("allow edits"))
+            );
+            assert_eq!(answer(&mut prompt, KeyCode::Char('a')), None);
+            assert_eq!(answer(&mut prompt, KeyCode::Down), None);
+            assert_eq!(answer(&mut prompt, KeyCode::Enter), Some(PromptAnswer::No));
+            assert_eq!(answer(&mut prompt, KeyCode::Up), None);
+            assert_eq!(answer(&mut prompt, KeyCode::Enter), Some(PromptAnswer::Yes));
+        }
     }
 }

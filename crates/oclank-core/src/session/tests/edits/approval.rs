@@ -499,3 +499,70 @@ fn a_restriction_published_while_the_prompt_is_open_denies_at_launch() {
     );
     assert_eq!(writes.log(), ["prepare src/lib.rs", "lock", "unlock"]);
 }
+
+#[test]
+fn a_project_cap_keeps_later_edits_asking_after_an_unoffered_answer() {
+    let writes = Arc::new(Writes::plain());
+    let edits = Edits::with_mode_cap(
+        Policy {
+            mode: PermissionMode::Ask,
+            ..policy()
+        },
+        PermissionMode::Ask,
+        vec![
+            outputs(&[edit("e", "src/lib.rs"), edit("f", "src/main.rs")]),
+            reply("done"),
+            outputs(&[edit("g", "src/lib.rs")]),
+            reply("done again"),
+        ],
+        Arc::clone(&writes),
+    );
+    let mut asked = 0;
+    let (_, _, bodies) = edits.interactive(2, move |body, sender| match body {
+        RecordBody::ApprovalRequested(requested) => {
+            asked += 1;
+            if asked == 1 {
+                sender
+                    .try_send(Command::Answer {
+                        op: requested.op,
+                        answer: PromptAnswer::AllowEdits,
+                    })
+                    .unwrap();
+            }
+            sender
+                .try_send(Command::Answer {
+                    op: requested.op,
+                    answer: PromptAnswer::Yes,
+                })
+                .unwrap();
+        }
+        RecordBody::TurnFinished(finished) if finished.turn == 1 => {
+            sender
+                .try_send(Command::Submit(submission("more")))
+                .unwrap();
+        }
+        _ => {}
+    });
+    let calls = ops(&bodies);
+    assert_eq!(calls.len(), 3);
+    for op in calls {
+        let records = op_records(&bodies, op);
+        assert_eq!(requested(&records).len(), 1);
+        assert_eq!(answered(&records)[0].answer, Answer::Yes);
+        assert_eq!(outcome(&bodies, op).status, ToolStatus::Ok);
+    }
+    assert!(
+        bodies
+            .iter()
+            .filter_map(|body| match body {
+                RecordBody::Policy(policy) => Some(policy.mode),
+                _ => None,
+            })
+            .all(|mode| mode == PermissionMode::Ask)
+    );
+    assert!(
+        !bodies.iter().any(
+            |body| matches!(body, RecordBody::Command(command) if command.name == "permissions")
+        )
+    );
+}

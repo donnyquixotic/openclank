@@ -369,6 +369,30 @@ mod prompt {
     }
 
     #[test]
+    fn the_validated_cap_reaches_an_open_prompt() {
+        for cap in [
+            oclank_core::record::PermissionMode::Ask,
+            oclank_core::record::PermissionMode::ReadOnly,
+        ] {
+            let mut app = app().with_mode_cap(cap);
+            app.apply(&turn_started());
+            app.apply(&record(call("edit")));
+            app.apply(&record(requested()));
+            assert!(!screen(&app).contains("allow edits"));
+            assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+            assert!(screen(&app).contains("Make this change?"));
+            assert_eq!(app.key(key(KeyCode::Down)), None);
+            assert_eq!(
+                app.key(key(KeyCode::Enter)),
+                Some(Command::Answer {
+                    op: Seq(5),
+                    answer: PromptAnswer::No,
+                })
+            );
+        }
+    }
+
+    #[test]
     fn a_cancel_still_reaches_the_turn_while_the_prompt_is_open() {
         let mut app = app();
         app.apply(&turn_started());

@@ -2,7 +2,7 @@
 //! recorded with the change's bounded display and the intent hash it binds;
 //! the engine then serves the front-end until the prompt is answered. `yes`
 //! lets the edit go on; `no` denies it; the third answer also allows edits
-//! for the rest of the session, which governs the running turn's later
+//! for the rest of the session when the Project cap permits it, governing later
 //! edits too. A turn cancel answers `no`, a quit leaves the prompt for
 //! resume to expire, and a headless session answers `no` at once.
 
@@ -149,7 +149,18 @@ impl Session {
     ) -> Result<(), SessionError> {
         let answered = match answer {
             PromptAnswer::Yes => Answered::Yes,
-            PromptAnswer::AllowEdits => Answered::AllowEdits,
+            PromptAnswer::AllowEdits => {
+                if matches!(
+                    self.max_mode,
+                    PermissionMode::ReadOnly | PermissionMode::Ask
+                ) {
+                    return self.refuse(
+                        Refusal::Answer,
+                        "allowing edits for the session exceeds the Project permission cap",
+                    );
+                }
+                Answered::AllowEdits
+            }
             PromptAnswer::No => Answered::No,
             PromptAnswer::Always => {
                 return self.refuse(
