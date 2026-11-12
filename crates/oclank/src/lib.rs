@@ -83,7 +83,7 @@ pub fn run() -> ExitCode {
 
 /// Whether standard input and output are terminals.
 #[derive(Clone, Copy)]
-struct Streams {
+pub(crate) struct Streams {
     input: bool,
     output: bool,
 }

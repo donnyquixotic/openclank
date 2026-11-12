@@ -53,13 +53,6 @@ pub(crate) fn root(effects: &dyn Effects, layout: &Layout) -> Result<Header, Err
 }
 
 /// Chooses by UUID order, leaving validation and locking of the winner to recovery.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The --continue selector is not connected to the recovery interface"
-    )
-)]
 pub(crate) fn latest(
     effects: &dyn Effects,
     data: &Path,
