@@ -1,7 +1,7 @@
 use super::*;
 use crate::fixture::Scratch;
 use crate::repository::Selection;
-use oclank_core::permissions::{builtin_policy, command_screen};
+use oclank_core::permissions::{RootTargets, builtin_policy, command_screen};
 use oclank_core::record::{PermissionMode, SandboxKind, SandboxState};
 use oclank_core::redact::Redactor;
 use std::fs;
@@ -99,6 +99,77 @@ fn excluded(
 }
 
 #[test]
+fn original_words_supply_root_atoms_including_flags_values_empty_and_after_terminator() {
+    let (scratch, work, bin) = fixture();
+    let binding = binding(&work, &scratch);
+    symlink("/", work.join("root")).unwrap();
+    symlink("loop", work.join("loop")).unwrap();
+    let mut missing = work.join("missing");
+    for _ in work.components() {
+        missing.push("..");
+    }
+    symlink(&missing, work.join("missing-root")).unwrap();
+    for program in ["chmod", "chown"] {
+        for (tail, expected) in [
+            (vec!["-R", "755", "/"], true),
+            (vec!["-R", "755", "/../../"], true),
+            (vec!["-R", "755", "root"], true),
+            (vec!["-R", "755", "loop"], true),
+            (vec!["-R", "755", "--", "root"], true),
+            (vec!["-R", "755", "missing-root"], false),
+            (vec!["-R", "755", "absent"], false),
+            (vec!["-R", "755", ""], false),
+            (vec!["-R", "755", "ab/"], false),
+            (vec!["-R", "755", "abloop"], false),
+        ] {
+            let prepared = command(&work, &bin, program, &tail, &binding);
+            assert_eq!(
+                prepared.floor_denial().is_some(),
+                expected,
+                "{program} {tail:?}"
+            );
+            assert_eq!(
+                prepared.floor_facts().root_targets,
+                if expected {
+                    RootTargets::RootOrUnavailable
+                } else {
+                    RootTargets::NoRoot
+                }
+            );
+        }
+    }
+    symlink("/", work.join("-R")).unwrap();
+    assert!(
+        command(&work, &bin, "chmod", &["-R", "755", "absent"], &binding)
+            .floor_denial()
+            .is_some()
+    );
+    fs::remove_file(work.join("-R")).unwrap();
+    symlink("/", work.join("755")).unwrap();
+    assert!(
+        command(&work, &bin, "chown", &["-R", "755", "absent"], &binding)
+            .floor_denial()
+            .is_some()
+    );
+}
+
+#[test]
+fn a_canonical_only_program_name_binds_the_real_floor() {
+    let (scratch, work, bin) = fixture();
+    let binding = binding(&work, &scratch);
+    symlink("chmod", bin.join("alias")).unwrap();
+    let prepared = command(&work, &bin, "alias", &["-R", "/"], &binding);
+    assert_eq!(prepared.executable().names(), ["alias", "alias", "chmod"]);
+    assert!(prepared.floor_denial().is_some());
+    assert_eq!(prepared.worktree(), work);
+    fs::rename(bin.join("chmod"), bin.join("safe")).unwrap();
+    symlink("safe", bin.join("chmod")).unwrap();
+    let prepared = command(&work, &bin, "chmod", &["-R", "/"], &binding);
+    assert_eq!(prepared.executable().names(), ["chmod", "chmod", "safe"]);
+    assert!(prepared.floor_denial().is_some());
+}
+
+#[test]
 fn exact_inputs_are_prepared_once_and_missing_bare_words_remain_unqualified() {
     let (scratch, work, bin) = fixture();
     let binding = binding(&work, &scratch);
@@ -144,7 +215,7 @@ fn exact_inputs_are_prepared_once_and_missing_bare_words_remain_unqualified() {
             "{text}"
         );
     }
-    assert_eq!(prepared.output_outside_git(), Some("=out"));
+    assert_eq!(prepared.floor_facts().output_outside_git, Some("=out"));
     assert_eq!(excluded(&prepared, &scratch, &Redactor::new()), None);
     let mut empty = Vec::new();
     let prepared = PreparedCommand::prepare_with(
@@ -156,6 +227,7 @@ fn exact_inputs_are_prepared_once_and_missing_bare_words_remain_unqualified() {
     .unwrap();
     assert_eq!(empty, [""]);
     assert_eq!(excluded(&prepared, &scratch, &Redactor::new()), None);
+    assert_eq!(prepared.floor_facts().root_targets, RootTargets::NoRoot);
     let mut redactor = Redactor::new();
     redactor
         .add_known_value(work.join("missing.pem").to_str().unwrap())
@@ -211,6 +283,7 @@ fn held_executable_spellings_are_not_resolved_during_shared_input_preparation() 
         prepared.executable().lookup(),
         bin.join("tool").to_str().unwrap()
     );
+    assert_eq!(prepared.floor_denial(), None);
     assert_eq!(excluded(&prepared, &scratch, &Redactor::new()), None);
 }
 

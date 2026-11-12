@@ -1,8 +1,9 @@
 //! Floor predicates compare only the original inputs and locations selected by the live binding.
 
+use std::io;
 use std::path::Path;
 
-use oclank_core::permissions::{OutputForm, floor_output};
+use oclank_core::permissions::{OutputForm, RootTargets, floor_output};
 
 use super::native::Presence;
 use super::{Entry, Input, PreparedInputs};
@@ -48,6 +49,15 @@ impl GitLocations {
 }
 
 impl PreparedInputs {
+    /// Aggregates only original words, including lexical roots and unavailable native results.
+    pub(in crate::command) fn root_targets(&self, words: &[String]) -> RootTargets {
+        if words.iter().any(|word| self.root_target(word)) {
+            RootTargets::RootOrUnavailable
+        } else {
+            RootTargets::NoRoot
+        }
+    }
+
     /// Lends the exact parsed destination when its coordinates avoid every bound Git root.
     pub(in crate::command) fn output_outside_git<'a>(
         &self,
@@ -62,6 +72,26 @@ impl PreparedInputs {
 
     fn entry(&self, text: &str) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.text == text)
+    }
+
+    fn root_target(&self, word: &str) -> bool {
+        let Some(entry) = self.entry(word) else {
+            return true;
+        };
+        match &entry.input {
+            Input::Empty => self.worktree == Path::new("/"),
+            Input::BareMissing(path) => path == Path::new("/"),
+            Input::Qualified { lexical, resolved } => {
+                lexical.path == Path::new("/")
+                    || match resolved {
+                        Ok(result) => {
+                            result.presence == Presence::Existing
+                                && result.spelling.path == Path::new("/")
+                        }
+                        Err(error) => error.kind() != io::ErrorKind::NotFound,
+                    }
+            }
+        }
     }
 
     fn outside_git(&self, text: &str, git: &GitLocations) -> bool {
@@ -106,3 +136,6 @@ impl PreparedInputs {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
