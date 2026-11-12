@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use oclank_core::record::{Effects, LockAttempt, StoreFile};
 
 mod reading;
+pub(crate) mod selection;
 
 /// Who holds a lock whose note cannot be read.
 const UNREADABLE_OWNER: &str = "another process, whose note cannot be read while it holds the lock";
