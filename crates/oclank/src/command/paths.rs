@@ -21,7 +21,6 @@ pub(super) struct DataRoots {
 
 impl DataRoots {
     /// Retains supplied absolute roots without resolving the supplied canonical root again.
-    /// Prepares argument inputs once, retaining executable spellings from the held lookup.
     pub(super) fn new(recorded: &Path, canonical: &Path) -> Result<Self, PrepareError> {
         let recorded_normal = required(recorded)?;
         let canonical_normal = required(canonical)?;
@@ -103,6 +102,7 @@ pub(super) struct PreparedPaths {
 }
 
 impl PreparedPaths {
+    /// Prepares argument inputs once, retaining executable spellings from the held lookup.
     pub(super) fn new(
         worktree: &Path,
         executable: &PreparedExecutable,
