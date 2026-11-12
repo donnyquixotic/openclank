@@ -37,6 +37,7 @@ use crate::redact::Redactor;
 pub use details::ReconcileDetails;
 pub use edit::Inspected;
 pub use grant_stores::GrantStores;
+pub(crate) use grants::has_unclosed;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
 pub use policy::PolicyPublicationError;
 pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, STOP_WAIT, Unbound, probe};

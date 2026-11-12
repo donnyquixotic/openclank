@@ -88,7 +88,10 @@ impl Session {
             return Ok(());
         };
         let replay = self.fold()?;
-        if replay.open_turn.is_some() || crate::session::ownership::pending(&replay).is_some() {
+        if replay.open_turn.is_some()
+            || crate::session::ownership::pending(&replay).is_some()
+            || self.grant_pending()
+        {
             reload.activity = Activity::Active;
             self.reload = Some(reload);
             return Ok(());

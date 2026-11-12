@@ -21,7 +21,7 @@ impl Session {
     /// Whether queued input can start a turn without an ownership acknowledgement.
     pub(super) fn ready(&self) -> Result<bool, SessionError> {
         let replay = self.fold()?;
-        Ok(!replay.queued_inputs.is_empty() && pending(&replay).is_none())
+        Ok(!self.grant_pending() && !replay.queued_inputs.is_empty() && pending(&replay).is_none())
     }
 
     /// Resolves only a completed root operation's unknown ownership, never its effect.

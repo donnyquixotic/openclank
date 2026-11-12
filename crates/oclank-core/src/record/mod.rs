@@ -57,6 +57,7 @@ pub use replay::{
     ToolOperation, ToolState, UncalledToolUse, UndoOperation,
 };
 pub use request::*;
+pub(crate) use resume::has_unclosed;
 pub use resume::{
     Action, BoundSupervisor, GitUpgradeError, GrantClosure, GrantStores, Grants, Inspected,
     Inspector, MAX_NOTE_BYTES, PendingGrant, PolicyPublicationError, Probe, ProcessHandle,
