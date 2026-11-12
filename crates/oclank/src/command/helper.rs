@@ -183,7 +183,10 @@ fn execute() -> Result<Infallible, Failure> {
     let environment = spec
         .environment
         .iter()
-        .map(|(key, value)| string(format!("{key}={value}").as_bytes()))
+        .map(|(key, value)| {
+            CString::new(format!("{key}={value}"))
+                .map_err(|_| Failure::new(Step::Arguments, Errno::EINVAL))
+        })
         .collect::<Result<Vec<_>, _>>()?;
     execve(&lookup, &argv, &environment).map_err(|errno| Failure::new(Step::Exec, errno))
 }

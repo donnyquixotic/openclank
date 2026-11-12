@@ -70,6 +70,7 @@ fn command_child_closes_inherited_fds_before_reading_and_executes_exact_inputs()
     wait_until(|| !inherited.exists());
     assert!(running.child.try_wait().unwrap().is_none());
     running.send(&serde_json::to_vec(&input).unwrap());
+    let helper_pid = running.child.id();
     let (output, stderr) = running.output();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stderr, [] as [u8; 0]);
@@ -81,6 +82,7 @@ fn command_child_closes_inherited_fds_before_reading_and_executes_exact_inputs()
     assert_eq!(facts["cwd"], input["cwd"]);
     assert_eq!(facts["stdin_eof"], true);
     assert_eq!(facts["stdin_target"], "/dev/null");
+    assert_eq!(facts["pid"], helper_pid);
     assert_eq!(facts["pid"], facts["pgid"]);
     assert_eq!(facts["extra_fds"], json!([]));
     assert!(!root.0.join("config").exists());
