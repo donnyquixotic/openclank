@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
-use oclank_core::record::{InputSource, PermissionMode, RecordBody, TurnEnd};
+use oclank_core::record::{InputSource, PermissionMode, RecordBody};
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc::{self, Sender};
@@ -21,6 +21,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launch::{self, LaunchError};
 use crate::report;
+
+mod finish;
 
 /// Headless mode's exit code for a failure, and for a turn that ended at
 /// its step limit or was interrupted.
@@ -155,27 +157,15 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
             signal.cancel();
         }
     });
-    let last = runtime.block_on(session.run(commands, Ending::Exec, quit))?;
-    if interrupted.load(Ordering::SeqCst) {
-        // The reader may still wait on input nobody will send.
-        return Ok(CANCELLED);
-    }
-    if let Some(reader) = reader {
-        reader
-            .join()
-            .map_err(|_| ExecError::Stdin(io::Error::other("the reader stopped")))?
-            .map_err(ExecError::Stdin)?;
-    }
-    if let Some(error) = output.first_failure() {
-        return Err(ExecError::Output(error));
-    }
-    match last {
-        Some(TurnEnd::Completed) => Ok(0),
-        Some(TurnEnd::Budget) => Ok(BUDGET),
-        Some(TurnEnd::Cancelled) => Ok(CANCELLED),
-        Some(TurnEnd::Error | TurnEnd::MaxSteps | TurnEnd::Interrupted) => Ok(ERROR),
-        None => Err(ExecError::NoPrompt),
-    }
+    let completion = runtime.block_on(session.run(commands, Ending::Exec, quit))?;
+    finish::run(
+        completion,
+        interrupted.load(Ordering::SeqCst),
+        reader,
+        &output,
+        redactor,
+        &mut io::stderr().lock(),
+    )
 }
 
 /// Resolves to true on Ctrl-C. The handler is installed before this returns,

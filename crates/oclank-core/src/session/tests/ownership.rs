@@ -147,7 +147,7 @@ fn acknowledgement_refuses_missing_known_and_uncertain_operations() {
 }
 
 #[test]
-fn driven_session_does_not_dispatch_queued_turns_or_release_on_unrelated_commands() {
+fn interactive_session_keeps_barrier_through_unrelated_commands() {
     let mut h = harness(Vec::new());
     operation(&mut h.session, Some(Ownership::Unknown));
     h.session.submit("first".into(), InputSource::Tui).unwrap();
@@ -167,7 +167,7 @@ fn driven_session_does_not_dispatch_queued_turns_or_release_on_unrelated_command
     drop(sender);
     block_on(
         h.session
-            .run(commands, Ending::Exec, CancellationToken::new()),
+            .run(commands, Ending::Interactive, CancellationToken::new()),
     )
     .unwrap();
     assert_eq!(h.provider.requests.lock().unwrap().len(), 0);
@@ -260,3 +260,5 @@ pub(in crate::session) fn outcome(op: Seq, ownership: Ownership) -> ToolOutcome 
 }
 
 mod finalization;
+
+mod headless;

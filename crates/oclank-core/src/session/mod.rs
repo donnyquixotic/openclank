@@ -46,7 +46,7 @@ use crate::redact::{Redactor, bounded, screened_cut};
 use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped, WriteBackend};
 use calls::Offering;
 pub use calls::Registry;
-pub use commands::Ending;
+pub use commands::{Ending, RunCompletion};
 use model::Active;
 pub use model::{ModelUnavailable, Models, Opened};
 

@@ -6,7 +6,18 @@
 use std::fmt::Display;
 use std::io::{self, Write};
 
+use oclank_core::record::SessionId;
 use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
+
+/// Exit status when durable session work needs reconciliation.
+pub(crate) const NEEDS_REOPEN: u8 = 3;
+
+/// The screened recovery instruction for a session whose work is unresolved.
+pub(crate) fn needs_reopen_line(session: SessionId, redactor: &Redactor) -> String {
+    redactor.screen_line(&format!(
+        "Session {session} needs you: run oclank --resume {session} at a terminal."
+    ))
+}
 
 /// The line `error` is reported as: `oclank: <error>` screened by
 /// `redactor`, or [`WITHHELD_MESSAGE`] alone when `unscreenable`.

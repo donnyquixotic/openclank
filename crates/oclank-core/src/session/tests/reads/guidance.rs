@@ -288,7 +288,7 @@ fn a_cancel_while_guidance_loads_wins_over_its_failure() {
         .submit("go".to_owned(), InputSource::ExecArg)
         .unwrap();
     let last = block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
-    assert_eq!(last, Some(TurnEnd::Cancelled));
+    assert_eq!(last, RunCompletion::Completed(Some(TurnEnd::Cancelled)));
     assert_eq!(provider.requests().len(), 0);
     assert!(
         !bodies_of(&fs)

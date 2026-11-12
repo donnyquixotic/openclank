@@ -185,7 +185,10 @@ fn a_cancel_during_the_backoff_ends_the_turn_without_another_attempt() {
     let setup = setup_with(Arc::clone(&provider), &PLAIN, Arc::clone(&waits));
     let session = Session::start(writer(&fs), setup, sink).unwrap();
     let last = block_on(session.run(commands, Ending::Interactive, CancellationToken::new()));
-    assert_eq!(last.unwrap(), Some(TurnEnd::Cancelled));
+    assert_eq!(
+        last.unwrap(),
+        RunCompletion::Completed(Some(TurnEnd::Cancelled))
+    );
     assert_eq!(provider.requests().len(), 1);
     assert_eq!(waits.asked.lock().unwrap().len(), 1);
 }
