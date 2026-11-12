@@ -216,6 +216,49 @@ fn spec_control_and_raw_failures_after_progress_keep_kind_without_underlying_tex
 }
 
 #[test]
+fn fragmented_report_io_retries_interruptions() {
+    for (frame, header, payload) in fixtures() {
+        let expected = [header.as_slice(), payload].concat();
+        let mut writer = Fragmented {
+            input: &[],
+            output: Vec::new(),
+            interrupt: true,
+        };
+        write_report(&mut writer, &frame).unwrap();
+        assert_eq!(writer.output, expected);
+        let reader = Fragmented {
+            input: &expected,
+            output: Vec::new(),
+            interrupt: true,
+        };
+        assert_fixture(header[4], read_report(reader).unwrap().unwrap());
+    }
+}
+
+#[test]
+fn report_failures_after_header_tag_and_payload_progress_remain_io_errors() {
+    for (frame, header, payload) in fixtures() {
+        let expected = [header.as_slice(), payload].concat();
+        for progress in 0..expected.len() {
+            let reader = Failure::new(&expected, progress, false);
+            assert_private_io(read_report(reader).err().unwrap(), io::ErrorKind::Other);
+            for zero in [false, true] {
+                let mut writer = Failure::new(&[], progress, zero);
+                assert_private_io(
+                    write_report(&mut writer, &frame).err().unwrap(),
+                    if zero {
+                        io::ErrorKind::WriteZero
+                    } else {
+                        io::ErrorKind::Other
+                    },
+                );
+                assert_eq!(writer.output, expected[..progress]);
+            }
+        }
+    }
+}
+
+#[test]
 fn noninterrupted_io_kinds_are_preserved_after_progress() {
     let argv = ["original".to_owned()];
     let environment = BTreeMap::new();

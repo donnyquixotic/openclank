@@ -1,10 +1,11 @@
-//! Supervisor specs use one whole JSON document; cancellation uses bounded frames on a separate
-//! channel. Native owners handle descriptor closure and process state.
+//! The supervisor exchanges one JSON spec and bounded report/control frames; process ownership,
+//! sequencing and capture publication belong to its native callers.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 
+use oclank_core::record::{Exit, Ownership, ProcessIdentity};
 use serde::{Deserialize, Serialize};
 
 mod wire;
@@ -27,6 +28,63 @@ pub(crate) struct SandboxSpec<'a> {
     pub(crate) timeout_ms: u64,
     /// Checked against the supervisor's parent after installing the parent-death signal.
     pub(crate) engine_pid: u32,
+}
+
+/// Raw command-stream accounting, independent of screened or published capture metadata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StreamReport {
+    /// Raw bytes read from the command's stream.
+    pub(crate) bytes: u64,
+    /// Reading the source pipe failed; this is not a publication failure.
+    pub(crate) input_failed: bool,
+}
+
+/// Which stopping condition the supervisor observed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Completion {
+    Exited,
+    TimedOut,
+    Cancelled,
+}
+
+/// A terminal account of the command and its descendant tree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunReport {
+    pub(crate) exit: Exit,
+    pub(crate) completion: Completion,
+    pub(crate) ownership: Ownership,
+    pub(crate) stdout: StreamReport,
+    pub(crate) stderr: StreamReport,
+}
+
+/// The command child's identity after the target launch pipe closes successfully.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Started {
+    pub(crate) pid: u32,
+    pub(crate) pgid: u32,
+}
+
+/// A pre-exec setup failure, not the supervisor's own exit status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LaunchError {
+    /// The helper's one-byte launch-step code.
+    pub(crate) step: u8,
+    pub(crate) errno: i32,
+}
+
+/// Reports are sequenced by the client; raw stream bytes have no Debug representation.
+pub(crate) enum ReportFrame<'a> {
+    Identity(ProcessIdentity),
+    Started(Started),
+    Stdout(Cow<'a, [u8]>),
+    Stderr(Cow<'a, [u8]>),
+    LaunchError(LaunchError),
+    Report(RunReport),
 }
 
 /// EOF on the control channel separately means the engine is gone.
@@ -82,6 +140,48 @@ pub(crate) fn write_spec(writer: impl Write, spec: &SandboxSpec<'_>) -> Result<(
     serde_json::to_writer(writer, spec).map_err(|error| TransportError::json(&error))
 }
 
+/// Reads one report, distinguishing clean EOF from a partial frame without resynchronizing.
+///
+/// # Errors
+///
+/// Refuses invalid lengths/tags, malformed metadata, truncated frames and I/O failures.
+pub(crate) fn read_report(
+    reader: impl Read,
+) -> Result<Option<ReportFrame<'static>>, TransportError> {
+    let Some((tag, payload)) = wire::read(reader)? else {
+        return Ok(None);
+    };
+    let frame = match tag {
+        1 => ReportFrame::Identity(metadata(&payload)?),
+        2 => ReportFrame::Started(metadata(&payload)?),
+        3 => ReportFrame::Stdout(payload.into()),
+        4 => ReportFrame::Stderr(payload.into()),
+        5 => ReportFrame::LaunchError(metadata(&payload)?),
+        6 => ReportFrame::Report(metadata(&payload)?),
+        _ => return Err(TransportError::Tag),
+    };
+    Ok(Some(frame))
+}
+
+/// Writes one report with a length counting its tag and payload, not its header.
+///
+/// # Errors
+///
+/// Refuses payloads above 64 KiB before writing anything, or returns JSON/I/O failure.
+pub(crate) fn write_report(
+    writer: impl Write,
+    frame: &ReportFrame<'_>,
+) -> Result<(), TransportError> {
+    match frame {
+        ReportFrame::Identity(value) => write_metadata(writer, 1, value),
+        ReportFrame::Started(value) => write_metadata(writer, 2, value),
+        ReportFrame::Stdout(value) => wire::write(writer, 3, value),
+        ReportFrame::Stderr(value) => wire::write(writer, 4, value),
+        ReportFrame::LaunchError(value) => write_metadata(writer, 5, value),
+        ReportFrame::Report(value) => write_metadata(writer, 6, value),
+    }
+}
+
 /// Reads an empty cancel frame, or clean EOF when the engine closes its control pipe.
 ///
 /// # Errors
@@ -109,6 +209,19 @@ pub(crate) fn write_control(writer: impl Write, control: Control) -> Result<(), 
     match control {
         Control::Cancel => wire::write(writer, 1, &[]),
     }
+}
+
+fn metadata<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, TransportError> {
+    serde_json::from_slice(payload).map_err(|_| TransportError::Json)
+}
+
+fn write_metadata(
+    writer: impl Write,
+    tag: u8,
+    value: &impl Serialize,
+) -> Result<(), TransportError> {
+    let payload = serde_json::to_vec(value).map_err(|error| TransportError::json(&error))?;
+    wire::write(writer, tag, &payload)
 }
 
 #[cfg(test)]
