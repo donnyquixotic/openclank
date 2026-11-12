@@ -62,6 +62,13 @@ pub(crate) struct Recovered {
 }
 
 /// A checked writer handoff still leaves conversation restoration to the recovery interface.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Continuing a recovered conversation is unavailable in this build"
+    )
+)]
 pub(crate) struct Continuation {
     pub(crate) writer: Writer,
     pub(crate) binding: Binding,
@@ -273,6 +280,13 @@ impl Recovered {
     }
 
     /// Refuses handoff until fresh authority, reconciliation and deferred completion all succeed.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Continuing a recovered conversation is unavailable in this build"
+        )
+    )]
     pub(crate) fn into_ready(self) -> Result<Continuation, Failure> {
         let authority = self.authority?;
         if !safe(&self.session) || authority.deferred.is_some() {
