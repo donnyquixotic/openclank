@@ -25,7 +25,10 @@ mod test_process;
 mod user_deny;
 mod worktree_command_pattern;
 
-pub use builtin::{builtin_policy, deny_floor};
+pub use builtin::{
+    FloorHit, FloorPathFacts, OutputForm, RootTargets, builtin_policy, deny_floor, floor_denial,
+    floor_output,
+};
 pub use command_options::{
     CommandArgument, CommandArgumentError, CommandArgumentLayout, CommandArgumentProblem,
     CommandOptionArity, CommandOptionConstraint, CommandOptions, OptionDeclarationError,
