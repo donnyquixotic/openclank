@@ -39,6 +39,18 @@ pub(super) enum Next {
     End(Stop),
 }
 
+impl Next {
+    /// Combines the model result with the calls' stop before any retry.
+    pub(super) fn after_calls(self, ran: Ran, cancelled: bool) -> Self {
+        match (ran, self) {
+            (Ran::Ownership, _) => Self::End(Stop::Ownership),
+            (_, Self::Continue) if cancelled => Self::End(TurnEnd::Cancelled.into()),
+            (Ran::Stopped, Self::Continue) => Self::End(TurnEnd::Error.into()),
+            (_, next) => next,
+        }
+    }
+}
+
 /// How an attempt ended, as its `request_outcome` records it.
 struct Settled {
     status: RequestStatus,
@@ -259,17 +271,12 @@ impl Session {
                 }
                 None => Ran::Finished,
             };
-            if ran == Ran::Ownership {
-                return Ok(Next::End(Stop::Ownership));
+            let next = next.after_calls(ran, cancel.is_cancelled());
+            if matches!(next, Next::End(Stop::Ownership)) {
+                return Ok(next);
             }
             let Some(delay) = retry else {
-                return Ok(match next {
-                    Next::Continue if cancel.is_cancelled() => Next::End(TurnEnd::Cancelled.into()),
-                    // The calls after a stopped read were told the turn
-                    // ended, and it does.
-                    Next::Continue if ran == Ran::Stopped => Next::End(TurnEnd::Error.into()),
-                    next => next,
-                });
+                return Ok(next);
             };
             if !self.wait(delay, cancel).await? {
                 return Ok(Next::End(TurnEnd::Cancelled.into()));

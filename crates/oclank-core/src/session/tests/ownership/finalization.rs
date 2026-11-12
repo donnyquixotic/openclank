@@ -1,5 +1,6 @@
 use super::*;
 use crate::session::admit::Ran;
+use crate::session::step::Next;
 use crate::session::turn::Stop;
 
 fn started(h: &mut Harness) -> Seq {
@@ -113,6 +114,37 @@ fn outcome_error_and_finalization_failures_stop_at_the_damaged_writer() {
                 .records
                 .iter()
                 .any(|record| matches!(record.body, RecordBody::TurnFinished(_)))
+        );
+    }
+}
+
+#[test]
+fn process_ownership_result_reaches_turn_completion_after_acknowledgement() {
+    for cancelled in [false, true] {
+        let mut h = harness(Vec::new());
+        let op = started(&mut h);
+        let ran = h
+            .session
+            .finish_process(outcome(op, Ownership::Unknown))
+            .unwrap();
+        h.session.acknowledge(op).unwrap();
+        let cancel = CancellationToken::new();
+        if cancelled {
+            cancel.cancel();
+        }
+        let Next::End(reason) = Next::Continue.after_calls(ran, cancel.is_cancelled()) else {
+            panic!("ownership must end the model output")
+        };
+        assert!(matches!(reason, Stop::Ownership));
+        let finished =
+            block_on(h.session.finish_turn(1, Totals::default(), reason, &cancel)).unwrap();
+        assert_eq!(
+            finished.reason,
+            if cancelled {
+                TurnEnd::Cancelled
+            } else {
+                TurnEnd::Error
+            }
         );
     }
 }
