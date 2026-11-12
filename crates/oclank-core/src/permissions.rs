@@ -3,6 +3,7 @@
 
 mod builtin;
 mod command_options;
+mod command_screen;
 mod command_selector;
 mod command_words;
 mod component_pattern;
@@ -34,6 +35,7 @@ pub use command_options::{
     CommandOptionArity, CommandOptionConstraint, CommandOptions, OptionDeclarationError,
     OptionDeclarationList, OptionDeclarationProblem,
 };
+pub use command_screen::{CommandScreenDenial, CommandSpelling, command_screen};
 pub use command_selector::{
     CommandSelector, CommandSelectorError, LiteralCommandSelector, MAX_COMMAND_SELECTOR_BYTES,
 };
