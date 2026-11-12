@@ -1,27 +1,9 @@
 //! Actual terminal keys pass through the public-event ownership prompt and restore the terminal.
 
 use super::*;
-use oclank_core::record::{Appended, ContentHash, Record, Seq};
-use serde_json::{Value, json};
-use std::sync::mpsc;
+use oclank_core::record::ContentHash;
 
-fn event(body: Value) -> Event {
-    let record = Record {
-        seq: Seq(7),
-        at: String::new(),
-        body: serde_json::from_value(body).unwrap(),
-        redacted: false,
-    };
-    Event {
-        session: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
-        depth: 0,
-        kind: EventKind::Record(Box::new(Appended {
-            seq: record.seq,
-            line: String::new(),
-            record,
-        })),
-    }
-}
+use std::sync::mpsc;
 
 pub(super) fn child() -> ! {
     let mut control = UnixStream::connect(std::env::var_os(CHILD_SOCKET).unwrap()).unwrap();
