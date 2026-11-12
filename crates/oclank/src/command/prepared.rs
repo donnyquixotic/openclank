@@ -3,9 +3,10 @@
 use std::io;
 use std::path::Path;
 
-use oclank_core::permissions::CommandSpelling;
+use oclank_core::permissions::{CommandSpelling, OutputForm, floor_output};
 
 use super::paths::PreparedInputs;
+use super::paths::floor::GitLocations;
 use super::{DataRoots, PrepareError, PreparedExecutable, SearchPath};
 use crate::repository::Binding;
 
@@ -13,6 +14,7 @@ use crate::repository::Binding;
 pub(crate) struct PreparedCommand {
     executable: PreparedExecutable,
     inputs: PreparedInputs,
+    git: GitLocations,
 }
 
 impl PreparedCommand {
@@ -38,16 +40,25 @@ impl PreparedCommand {
             return Err(PrepareError::ScopeMismatch);
         }
         let executable = search.prepare(argv)?;
-        Self::from_executable(&search.worktree, executable, &mut observed)
+        Self::from_executable(&search.worktree, executable, binding, &mut observed)
     }
 
     fn from_executable(
         worktree: &Path,
         executable: PreparedExecutable,
+        binding: &Binding,
         observed: &mut impl FnMut(&str),
     ) -> Result<Self, PrepareError> {
-        let inputs = PreparedInputs::new_with(worktree, &executable, observed)?;
-        Ok(Self { executable, inputs })
+        let mut inputs = PreparedInputs::new_with(worktree, &executable, observed)?;
+        if let OutputForm::Path(path) = floor_output(&executable.argv()[1..]) {
+            inputs.prepare(path, true, observed)?;
+        }
+        let git = GitLocations::prepare(binding, &mut inputs, observed)?;
+        Ok(Self {
+            executable,
+            inputs,
+            git,
+        })
     }
 
     /// The unchanged argument vector and its selected executable spellings.
@@ -58,6 +69,11 @@ impl PreparedCommand {
     /// The fixed canonical worktree used for all relative native preparation.
     pub(crate) fn worktree(&self) -> &Path {
         self.inputs.worktree()
+    }
+
+    fn output_outside_git(&self) -> Option<&str> {
+        self.inputs
+            .output_outside_git(&self.executable.argv()[1..], &self.git)
     }
 
     /// Resolved argument names and native presence, without repeating their preparation.

@@ -1,5 +1,6 @@
 //! Native spellings retain complete byte values before lending exclusion coordinates.
 
+pub(super) mod floor;
 pub(super) mod native;
 
 use std::fs;
@@ -90,6 +91,7 @@ enum Input {
 
 struct Entry {
     text: String,
+    argument: bool,
     input: Input,
 }
 
@@ -118,9 +120,9 @@ impl PreparedInputs {
     ) -> Result<Self, PrepareError> {
         let mut prepared = Self::empty(worktree, executable)?;
         for word in &executable.argv()[1..] {
-            prepared.prepare(word, observed)?;
+            prepared.prepare(word, true, observed)?;
             for candidate in path_candidates(word) {
-                prepared.prepare(candidate, observed)?;
+                prepared.prepare(candidate, true, observed)?;
             }
         }
         Ok(prepared)
@@ -149,9 +151,11 @@ impl PreparedInputs {
     pub(super) fn prepare(
         &mut self,
         text: &str,
+        argument: bool,
         observed: &mut impl FnMut(&str),
     ) -> Result<(), PrepareError> {
-        if self.entries.iter().any(|entry| entry.text == text) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.text == text) {
+            entry.argument |= argument;
             return Ok(());
         }
         observed(text);
@@ -162,6 +166,7 @@ impl PreparedInputs {
         };
         self.entries.push(Entry {
             text: text.to_owned(),
+            argument,
             input,
         });
         Ok(())
@@ -172,6 +177,7 @@ impl PreparedInputs {
         self.executable.iter().map(Qualified::lend).chain(
             self.entries
                 .iter()
+                .filter(|entry| entry.argument)
                 .flat_map(|entry| match &entry.input {
                     Input::Empty | Input::BareMissing(_) => [None, None],
                     Input::Qualified { lexical, resolved } => [
@@ -195,30 +201,34 @@ impl PreparedInputs {
             Input::Qualified {
                 resolved: Err(error),
                 ..
-            } => Some(error),
+            } if entry.argument => Some(error),
             Input::Empty | Input::BareMissing(_) | Input::Qualified { .. } => None,
         })
     }
 
     /// Resolved argument facts retain the native existence result for the floor consumer.
     pub(super) fn resolved_paths(&self) -> impl Iterator<Item = (&str, &Path, native::Presence)> {
-        self.entries.iter().filter_map(|entry| match &entry.input {
-            Input::Qualified {
-                resolved: Ok(result),
-                ..
-            } => Some((
-                entry.text.as_str(),
-                result.spelling.path.as_path(),
-                result.presence,
-            )),
-            Input::Empty
-            | Input::BareMissing(_)
-            | Input::Qualified {
-                resolved: Err(_), ..
-            } => None,
-        })
+        self.entries
+            .iter()
+            .filter(|entry| entry.argument)
+            .filter_map(|entry| match &entry.input {
+                Input::Qualified {
+                    resolved: Ok(result),
+                    ..
+                } => Some((
+                    entry.text.as_str(),
+                    result.spelling.path.as_path(),
+                    result.presence,
+                )),
+                Input::Empty
+                | Input::BareMissing(_)
+                | Input::Qualified {
+                    resolved: Err(_), ..
+                } => None,
+            })
     }
 
+    /// Complete input and traversal bytes, including locations omitted from argument spellings.
     pub(super) fn values(&self) -> impl Iterator<Item = &[u8]> {
         std::iter::once(self.worktree.as_os_str().as_bytes())
             .chain(self.entries.iter().map(|entry| entry.text.as_bytes()))

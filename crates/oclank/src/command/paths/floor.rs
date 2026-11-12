@@ -1,0 +1,108 @@
+//! Floor predicates compare only the original inputs and locations selected by the live binding.
+
+use std::path::Path;
+
+use oclank_core::permissions::{OutputForm, floor_output};
+
+use super::native::Presence;
+use super::{Entry, Input, PreparedInputs};
+use crate::command::PrepareError;
+use crate::repository::Binding;
+
+/// Only the current binding can establish that no Git locations apply.
+pub(in crate::command) enum GitLocations {
+    NoGit,
+    Unavailable,
+    Repository(Vec<String>),
+}
+
+impl GitLocations {
+    /// Retains native observations of the private, common and worktree Git locations.
+    pub(in crate::command) fn prepare(
+        binding: &Binding,
+        inputs: &mut PreparedInputs,
+        observed: &mut impl FnMut(&str),
+    ) -> Result<Self, PrepareError> {
+        let (worktree, git) = match binding {
+            Binding::Plain(_) => return Ok(Self::NoGit),
+            Binding::Unbound(_) => return Err(PrepareError::UnboundScope),
+            Binding::Repository { worktree, git, .. } => (worktree, git),
+        };
+        let marker = Path::new(worktree).join(".git");
+        let marker = marker.to_str().ok_or(PrepareError::InvalidUtf8)?;
+        let mut roots = Vec::new();
+        let mut valid = true;
+        for text in [git.git_dir(), git.common_dir(), marker] {
+            valid &= Path::new(text).is_absolute();
+            inputs.prepare(text, false, observed)?;
+            if !roots.iter().any(|root| root == text) {
+                roots.push(text.to_owned());
+            }
+        }
+        Ok(if valid {
+            Self::Repository(roots)
+        } else {
+            Self::Unavailable
+        })
+    }
+}
+
+impl PreparedInputs {
+    /// Lends the exact parsed destination when its coordinates avoid every bound Git root.
+    pub(in crate::command) fn output_outside_git<'a>(
+        &self,
+        words: &'a [String],
+        git: &GitLocations,
+    ) -> Option<&'a str> {
+        match floor_output(words) {
+            OutputForm::Path(path) if self.outside_git(path, git) => Some(path),
+            OutputForm::NoOutput | OutputForm::Unsupported | OutputForm::Path(_) => None,
+        }
+    }
+
+    fn entry(&self, text: &str) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.text == text)
+    }
+
+    fn outside_git(&self, text: &str, git: &GitLocations) -> bool {
+        let Some((lexical, resolved)) = self.entry(text).and_then(|entry| self.destination(entry))
+        else {
+            return false;
+        };
+        match git {
+            GitLocations::NoGit => true,
+            GitLocations::Unavailable => false,
+            GitLocations::Repository(roots) => roots.iter().all(|root| {
+                let Some(entry) = self.entry(root) else {
+                    return false;
+                };
+                match &entry.input {
+                    Input::Qualified {
+                        lexical: root_lexical,
+                        resolved: Ok(root_resolved),
+                    } if root_resolved.presence == Presence::Existing => {
+                        let locations = [&root_lexical.path, &root_resolved.spelling.path];
+                        !locations
+                            .iter()
+                            .any(|root| lexical.starts_with(root) || resolved.starts_with(root))
+                    }
+                    Input::Empty | Input::BareMissing(_) | Input::Qualified { .. } => false,
+                }
+            }),
+        }
+    }
+
+    fn destination<'a>(&'a self, entry: &'a Entry) -> Option<(&'a Path, &'a Path)> {
+        match &entry.input {
+            Input::Empty => Some((&self.worktree, &self.worktree)),
+            Input::BareMissing(path) => Some((path, path)),
+            Input::Qualified {
+                lexical,
+                resolved: Ok(result),
+            } => Some((&lexical.path, &result.spelling.path)),
+            Input::Qualified {
+                resolved: Err(_), ..
+            } => None,
+        }
+    }
+}
