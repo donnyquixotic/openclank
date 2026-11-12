@@ -12,13 +12,15 @@ use std::thread;
 use oclank_core::frontend::Command;
 use oclank_core::record::PermissionMode;
 use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
-use oclank_core::session::{Ending, EventSink, RunCompletion, SessionError};
+use oclank_core::session::{Ending, EventSink, SessionError};
 use oclank_tui::App;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use crate::launch::{self, LaunchError};
 use crate::report;
+
+mod finish;
 
 /// Why the interactive session could not run.
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +31,8 @@ enum InteractiveError {
     Runtime(io::Error),
     #[error("the terminal: {0}")]
     Terminal(io::Error),
+    #[error("writing the recovery instruction: {0}")]
+    Output(io::Error),
     #[error("the session stopped unexpectedly")]
     Engine,
     #[error(transparent)]
@@ -43,19 +47,7 @@ pub(crate) fn main() -> ExitCode {
     let known = Arc::new(OnceLock::new());
     install_panic_hook(Arc::clone(&known));
     match run(&mut redactor, &known) {
-        Ok(RunCompletion::Completed(_)) => ExitCode::SUCCESS,
-        Ok(RunCompletion::NeedsReopen(session)) => {
-            match io::stderr()
-                .lock()
-                .write_all(report::needs_reopen_line(session, &redactor).as_bytes())
-            {
-                Ok(()) => ExitCode::from(report::NEEDS_REOPEN),
-                Err(error) => {
-                    report::failure(&error, false, &redactor);
-                    ExitCode::FAILURE
-                }
-            }
-        }
+        Ok(code) => ExitCode::from(code),
         Err(error) => {
             let unscreenable =
                 matches!(&error, InteractiveError::Launch(launch) if launch.unscreenable());
@@ -94,10 +86,7 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
     )
 }
 
-fn run(
-    redactor: &mut Redactor,
-    known: &OnceLock<Redactor>,
-) -> Result<RunCompletion, InteractiveError> {
+fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<u8, InteractiveError> {
     let connection = launch::connection(None, redactor)?;
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
@@ -139,8 +128,7 @@ fn run(
     // interface that failed still leaves a clean shutdown behind it.
     drop(sender);
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
-    shown.map_err(InteractiveError::Terminal)?;
-    ended.map_err(InteractiveError::Session)
+    finish::run(ended, shown, redactor, &mut io::stderr().lock())
 }
 
 #[cfg(test)]

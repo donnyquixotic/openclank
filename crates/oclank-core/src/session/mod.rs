@@ -16,6 +16,7 @@ mod calls;
 mod change_display;
 mod commands;
 mod edit;
+mod error;
 mod grant;
 mod inbox;
 mod model;
@@ -23,6 +24,7 @@ mod ownership;
 mod preparation;
 mod reload;
 mod step;
+mod supervisor;
 mod turn;
 mod worker;
 mod write_worker;
@@ -32,7 +34,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
@@ -43,36 +44,17 @@ use crate::record::{
     MAX_INLINE_BYTES, Money, OfferedToolsError, PathRef, PermissionMode, Policy, Record,
     RecordBody, Replay, Seq, Usage, UserInput, WriteError, Writer,
 };
-use crate::redact::{Redactor, bounded, screened_cut};
+use crate::redact::Redactor;
 use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped, WriteBackend};
-use calls::Offering;
 pub use calls::Registry;
+use calls::{Offering, registry};
 pub use commands::{Ending, RunCompletion};
+use error::{MAX_ERROR_BYTES, error_message, recorded_len};
 use model::Active;
 pub use model::{ModelUnavailable, Models, Opened};
 
 /// The longest the repository guidance of a turn's start may take to read.
 const GUIDANCE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The longest error message a record holds, in bytes, before it is
-/// escaped; escaped and redacted, it stays far under the line bound.
-const MAX_ERROR_BYTES: usize = 4 * 1024;
-
-/// `message` as an error record holds it: redacted whole, cut to
-/// [`MAX_ERROR_BYTES`], and withheld when the cut leaves a credential's
-/// shape. Redacting first matters, since a cut through a known value leaves
-/// a part of it that no redaction recognizes. The record's `redacted` flag
-/// then reports only the writer's own pass, which finds nothing more here.
-fn error_message(redactor: &Redactor, message: &str) -> String {
-    let redacted = redactor.redact(message);
-    screened_cut(redactor, &redacted, bounded(&redacted, MAX_ERROR_BYTES))
-}
-
-/// The bytes `value` takes as a record's JSON, before any spill; `usize::MAX`
-/// for one that cannot be serialized, which no bound admits.
-fn recorded_len(value: &(impl Serialize + ?Sized)) -> usize {
-    serde_json::to_string(value).map_or(usize::MAX, |json| json.len())
-}
 
 /// Receives every event the session emits, in order.
 pub type EventSink = Box<dyn FnMut(Event) + Send>;
@@ -187,6 +169,10 @@ pub enum SessionError {
     /// open for resume to settle.
     #[error("a tool's worker stopped without reporting")]
     ToolWorker,
+    /// The supervisor could not be reaped; its synced error leaves the command unsettled.
+    /// The process stops without an outcome, turn finish or shutdown.
+    #[error("the command's supervisor could not be confirmed stopped; reopen session {0}")]
+    SupervisorHalt(crate::record::SessionId),
     /// No thread could be started for a tool; its call stays open for
     /// resume to settle.
     #[error("a tool's worker could not start: {0}")]
@@ -506,22 +492,6 @@ impl Session {
             depth: 0,
             kind,
         });
-    }
-}
-
-/// `tools` with the read and edit tools the backends perform.
-fn registry(
-    tools: Registry,
-    reads: Option<&dyn ReadBackend>,
-    writes: Option<&dyn WriteBackend>,
-) -> Registry {
-    let tools = match reads {
-        Some(backend) => tools.with_reads(backend),
-        None => tools,
-    };
-    match writes {
-        Some(backend) => tools.with_writes(backend),
-        None => tools,
     }
 }
 

@@ -7,10 +7,10 @@ use super::{BUDGET, CANCELLED, ERROR, ExecError, Output};
 use crate::report;
 use oclank_core::record::TurnEnd;
 use oclank_core::redact::Redactor;
-use oclank_core::session::RunCompletion;
+use oclank_core::session::{RunCompletion, SessionError};
 
 pub(super) fn run(
-    completion: RunCompletion,
+    completion: Result<RunCompletion, SessionError>,
     interrupted: bool,
     reader: Option<thread::JoinHandle<io::Result<()>>>,
     output: &Output,
@@ -18,7 +18,7 @@ pub(super) fn run(
     notice: &mut impl Write,
 ) -> Result<u8, ExecError> {
     let last = match completion {
-        RunCompletion::NeedsReopen(session) => {
+        Ok(RunCompletion::NeedsReopen(session)) | Err(SessionError::SupervisorHalt(session)) => {
             let failure = output.first_failure();
             let reported =
                 notice.write_all(report::needs_reopen_line(session, redactor).as_bytes());
@@ -28,7 +28,8 @@ pub(super) fn run(
             reported.map_err(ExecError::Output)?;
             return Ok(report::NEEDS_REOPEN);
         }
-        RunCompletion::Completed(last) => last,
+        Ok(RunCompletion::Completed(last)) => last,
+        Err(error) => return Err(ExecError::Session(error)),
     };
     if interrupted {
         return Ok(CANCELLED);

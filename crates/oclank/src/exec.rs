@@ -92,6 +92,16 @@ enum ExecError {
     Session(#[from] SessionError),
 }
 
+impl ExecError {
+    const fn exit_code(&self) -> u8 {
+        match self {
+            Self::Launch(launch) => launch.exit_code(),
+            Self::Session(SessionError::PermissionAcknowledgement(_)) => 2,
+            _ => ERROR,
+        }
+    }
+}
+
 /// Runs `exec` and returns its exit code.
 pub(crate) fn main(args: &Args) -> ExitCode {
     // Every key read, and every value refused as one, joins this redactor,
@@ -102,12 +112,7 @@ pub(crate) fn main(args: &Args) -> ExitCode {
         Err(error) => {
             let unscreenable = matches!(&error, ExecError::Launch(launch) if launch.unscreenable());
             report::failure(&error, unscreenable, &redactor);
-            let code = match &error {
-                ExecError::Launch(launch) => launch.exit_code(),
-                ExecError::Session(SessionError::PermissionAcknowledgement(_)) => 2,
-                _ => ERROR,
-            };
-            ExitCode::from(code)
+            ExitCode::from(error.exit_code())
         }
     }
 }
@@ -157,7 +162,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
             signal.cancel();
         }
     });
-    let completion = runtime.block_on(session.run(commands, Ending::Exec, quit))?;
+    let completion = runtime.block_on(session.run(commands, Ending::Exec, quit));
     finish::run(
         completion,
         interrupted.load(Ordering::SeqCst),

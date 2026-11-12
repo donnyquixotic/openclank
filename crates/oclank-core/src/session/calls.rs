@@ -78,6 +78,22 @@ impl Registry {
     }
 }
 
+/// `tools` with the read and edit tools the backends perform.
+pub(super) fn registry(
+    tools: Registry,
+    reads: Option<&dyn ReadBackend>,
+    writes: Option<&dyn WriteBackend>,
+) -> Registry {
+    let tools = match reads {
+        Some(backend) => tools.with_reads(backend),
+        None => tools,
+    };
+    match writes {
+        Some(backend) => tools.with_writes(backend),
+        None => tools,
+    }
+}
+
 /// What the model is told about a call the assembler rejected.
 const fn rejected(reason: RejectReason) -> &'static str {
     match reason {
