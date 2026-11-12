@@ -2,6 +2,15 @@
 //! its application tests. Configuration, sessions and output remain private
 //! to this entry point.
 
+#[cfg(target_os = "linux")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Command preparation awaits process-backend wiring."
+    )
+)]
+mod command;
 mod config;
 mod connect;
 mod doctor;
