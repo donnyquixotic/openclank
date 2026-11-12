@@ -29,6 +29,9 @@ fn exec_needs_reopen_does_not_wait_for_commands() {
             quit.cancel();
         }
         let queued = pending(&mut h, &quit);
+        if cancelled {
+            handle(&mut h.session, Command::Quit).unwrap();
+        }
         let id = h.session.writer.session();
         let (_sender, commands) = mpsc::channel(4);
         let mut run = pin!(h.session.run(commands, Ending::Exec, quit));
