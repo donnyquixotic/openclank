@@ -34,6 +34,7 @@ pub struct App {
     prompt: Option<Prompt>,
     max_mode: oclank_core::record::PermissionMode,
     permissions: permissions::Permissions,
+    ownership: ownership::Ownership,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -63,6 +64,7 @@ impl App {
             prompt: None,
             max_mode: oclank_core::record::PermissionMode::FullAuto,
             permissions: permissions::Permissions::default(),
+            ownership: ownership::Ownership::default(),
         }
     }
 
@@ -83,6 +85,7 @@ impl App {
     /// Takes in one event from the engine.
     pub fn apply(&mut self, event: &Event) {
         self.transcript.apply(event);
+        self.ownership.apply(event, &self.redactor);
         self.status.apply(event);
         if let EventKind::Permissions(progress) = &event.kind {
             self.permissions.apply(progress);
@@ -132,6 +135,9 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         if self.permissions.owns_keys() && !ctrl {
             return self.permissions.key(key);
+        }
+        if self.ownership.active() && !ctrl {
+            return self.ownership.key(key);
         }
         if let Some(prompt) = &mut self.prompt
             && !ctrl
@@ -227,6 +233,7 @@ impl App {
         let prompt = self
             .permissions
             .rows()
+            .or_else(|| self.ownership.rows())
             .or_else(|| self.prompt.as_ref().map(Prompt::rows));
         View {
             live: self
@@ -282,3 +289,5 @@ impl App {
 mod tests;
 
 mod permissions;
+
+mod ownership;
