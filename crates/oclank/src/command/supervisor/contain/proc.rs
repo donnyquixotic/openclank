@@ -12,9 +12,7 @@ pub(super) fn children(
     deadline: Instant,
     now: impl Fn() -> Instant,
 ) -> Result<Vec<Pid>, ContainmentError> {
-    read_children(root, supervisor, deadline, now, |path| {
-        fs::read_to_string(path)
-    })
+    read_children(root, supervisor, deadline, now, |path| fs::read(path))
 }
 
 /// Combines directory traversal with one supplied stat reader.
@@ -23,7 +21,7 @@ pub(super) fn read_children(
     supervisor: Pid,
     deadline: Instant,
     now: impl Fn() -> Instant,
-    read: impl Fn(&Path) -> std::io::Result<String>,
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
 ) -> Result<Vec<Pid>, ContainmentError> {
     check_deadline(now(), deadline)?;
     let entries = fs::read_dir(root).map_err(|error| ContainmentError::Proc(error.kind()))?;
@@ -59,21 +57,30 @@ pub(super) fn read_children(
 }
 
 /// Validates the PID header and the state/PPID prefix after the complete comm field.
-pub(super) fn parent(stat: &str, expected: Pid) -> Result<Pid, ContainmentError> {
+pub(super) fn parent(stat: &[u8], expected: Pid) -> Result<Pid, ContainmentError> {
     let invalid = || ContainmentError::InvalidStat;
-    let (head, tail) = stat.rsplit_once(") ").ok_or_else(invalid)?;
-    let (pid, _) = head.split_once(" (").ok_or_else(invalid)?;
+    let end = stat
+        .windows(2)
+        .rposition(|bytes| bytes == b") ")
+        .ok_or_else(invalid)?;
+    let (head, tail) = stat.split_at(end);
+    let comm_offset = head
+        .windows(2)
+        .position(|bytes| bytes == b" (")
+        .ok_or_else(invalid)?;
+    let pid = std::str::from_utf8(&head[..comm_offset]).map_err(|_| invalid())?;
     if pid.parse::<i32>().map_err(|_| invalid())? != expected.as_raw() {
         return Err(invalid());
     }
-    let mut fields = tail.split_ascii_whitespace();
+    let mut fields = tail[2..]
+        .split(u8::is_ascii_whitespace)
+        .filter(|field| !field.is_empty());
     let state = fields.next().ok_or_else(invalid)?;
-    if state.len() != 1 || !state.as_bytes()[0].is_ascii_alphabetic() {
+    if state.len() != 1 || !state[0].is_ascii_alphabetic() {
         return Err(invalid());
     }
-    let parent = fields
-        .next()
-        .ok_or_else(invalid)?
+    let parent = std::str::from_utf8(fields.next().ok_or_else(invalid)?)
+        .map_err(|_| invalid())?
         .parse::<i32>()
         .map_err(|_| invalid())?;
     if parent < 0 {
