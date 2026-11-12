@@ -104,9 +104,10 @@ fn bound_scope_and_worktree_mismatch_are_rejected_before_input_preparation() {
         (Binding::Unbound(work.to_str().unwrap().into()), false),
         (Binding::Plain(scratch.to_str().unwrap().into()), true),
     ] {
-        let result = PreparedCommand::prepare_with(&search, argv("tool", &[]), &binding, |_| {
-            panic!("invalid scope reached native inputs")
-        });
+        let result =
+            PreparedCommand::prepare_with(&search, argv("tool", &["./probe"]), &binding, |_| {
+                panic!("invalid scope reached native inputs")
+            });
         assert!(
             matches!(result, Err(PrepareError::ScopeMismatch) if mismatch)
                 || matches!(result, Err(PrepareError::UnboundScope) if !mismatch)
