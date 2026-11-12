@@ -1,8 +1,9 @@
 mod inputs;
 
 use super::*;
-use crate::command::SearchPath;
+use crate::command::{PreparedCommand, SearchPath};
 use crate::fixture::Scratch;
+use crate::repository::Binding;
 use oclank_core::permissions::{
     CommandScreenDenial, SecretExclusions, builtin_policy, command_screen,
 };
@@ -41,22 +42,27 @@ fn fixture() -> (Scratch, PathBuf, PathBuf, DataRoots) {
     (scratch, work, bin, data)
 }
 
-fn prepared_executable(work: &Path, bin: &Path, args: &[&str]) -> PreparedExecutable {
+fn prepared_command(work: &Path, bin: &Path, args: &[&str]) -> PreparedCommand {
+    from_argv(
+        work,
+        bin,
+        std::iter::once("tool")
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect(),
+    )
+}
+
+fn from_argv(work: &Path, bin: &Path, argv: Vec<String>) -> PreparedCommand {
     let path = std::env::join_paths([bin]).unwrap();
     SearchPath::new(work, Some(&path))
         .unwrap()
-        .prepare(
-            std::iter::once("tool")
-                .chain(args.iter().copied())
-                .map(str::to_owned)
-                .collect(),
-        )
+        .prepare_command(argv, &Binding::Plain(work.to_str().unwrap().to_owned()))
         .unwrap()
 }
 
 fn screen(
-    paths: &PreparedPaths,
-    executable: &PreparedExecutable,
+    command: &PreparedCommand,
     data: &DataRoots,
     snapshot: &Policy,
     live: &Policy,
@@ -66,8 +72,8 @@ fn screen(
         redactor,
         snapshot,
         live,
-        &paths.values(executable, data).collect::<Vec<_>>(),
-        &paths.spellings().collect::<Vec<_>>(),
+        &command.values(data).collect::<Vec<_>>(),
+        &command.spellings().collect::<Vec<_>>(),
         data.spellings(),
     )
 }
@@ -114,10 +120,10 @@ fn real_preparation_screens_literal_candidates_and_bare_entries_without_a_termin
         (vec!["missing.pem"], false),
         (vec!["", "--x="], false),
     ] {
-        let executable = prepared_executable(&work, &bin, &args);
-        let paths = PreparedPaths::new(&work, &executable).unwrap();
+        let command = prepared_command(&work, &bin, &args);
+
         assert_eq!(
-            screen(&paths, &executable, &data, &policy, &policy, &redactor),
+            screen(&command, &data, &policy, &policy, &redactor),
             expected.then_some(CommandScreenDenial::SecretExclusion),
             "{args:?}"
         );
@@ -134,9 +140,9 @@ fn lexical_and_resolved_paths_use_inside_relative_and_outside_absolute_coordinat
     let mut snapshot = policy();
     snapshot.secret_exclusions = Some(SecretExclusions::new(["outside/secret".parse().unwrap()]));
     let live = policy();
-    let executable = prepared_executable(&work, &bin, &["alias/../secret"]);
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
-    let spellings = paths.spellings().collect::<Vec<_>>();
+    let command = prepared_command(&work, &bin, &["alias/../secret"]);
+
+    let spellings = command.spellings().collect::<Vec<_>>();
     assert!(
         spellings
             .iter()
@@ -152,7 +158,7 @@ fn lexical_and_resolved_paths_use_inside_relative_and_outside_absolute_coordinat
     );
     for (snapshot, live) in [(&snapshot, &live), (&live, &snapshot)] {
         assert_eq!(
-            screen(&paths, &executable, &data, snapshot, live, &redactor),
+            screen(&command, &data, snapshot, live, &redactor),
             Some(CommandScreenDenial::SecretExclusion)
         );
     }
@@ -169,10 +175,10 @@ fn both_data_roots_cover_aliases_and_executables_without_prefix_siblings() {
         ("recorded-data-other/new", false),
     ] {
         symlink(scratch.join(name), work.join("alias")).unwrap();
-        let executable = prepared_executable(&work, &bin, &["alias"]);
-        let paths = PreparedPaths::new(&work, &executable).unwrap();
+        let command = prepared_command(&work, &bin, &["alias"]);
+
         assert_eq!(
-            screen(&paths, &executable, &data, &policy, &policy, &redactor),
+            screen(&command, &data, &policy, &policy, &redactor),
             expected.then_some(CommandScreenDenial::SecretExclusion),
             "{name}"
         );
@@ -181,18 +187,18 @@ fn both_data_roots_cover_aliases_and_executables_without_prefix_siblings() {
     fs::create_dir(work.join("canonical-state")).unwrap();
     symlink("canonical-state", work.join("state")).unwrap();
     let inside = DataRoots::new(&work.join("state"), &work.join("canonical-state")).unwrap();
-    let executable = prepared_executable(&work, &bin, &["./state/new"]);
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
+    let command = prepared_command(&work, &bin, &["./state/new"]);
+
     assert_eq!(
-        screen(&paths, &executable, &inside, &policy, &policy, &redactor),
+        screen(&command, &inside, &policy, &policy, &redactor),
         Some(CommandScreenDenial::SecretExclusion)
     );
-    let executable = prepared_executable(&work, &bin, &[]);
+    let command = prepared_command(&work, &bin, &[]);
     let data = DataRoots::new(&bin, &bin).unwrap();
     fs::remove_file(bin.join("tool")).unwrap();
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
+
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::SecretExclusion)
     );
 }
@@ -203,27 +209,26 @@ fn executable_lookup_and_canonical_spellings_participate_without_another_resolut
     let (_scratch, work, bin, data) = fixture();
     fs::rename(bin.join("tool"), bin.join("secret.pem")).unwrap();
     symlink("secret.pem", bin.join("tool")).unwrap();
-    let executable = prepared_executable(&work, &bin, &[]);
+    let command = prepared_command(&work, &bin, &[]);
     fs::remove_file(bin.join("tool")).unwrap();
     fs::remove_file(bin.join("secret.pem")).unwrap();
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
-    assert!(!paths.unresolvable());
+
+    assert!(!command.unresolvable());
     let policy = policy();
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::SecretExclusion)
     );
     fs::write(bin.join("safe"), b"never executed").unwrap();
     fs::set_permissions(bin.join("safe"), fs::Permissions::from_mode(0o700)).unwrap();
     symlink("safe", bin.join("lookup.pem")).unwrap();
-    let search = SearchPath::new(&work, Some(&std::env::join_paths([&bin]).unwrap())).unwrap();
-    let executable = search.prepare(vec!["lookup.pem".into()]).unwrap();
+    let command = from_argv(&work, &bin, vec!["lookup.pem".into()]);
     fs::remove_file(bin.join("lookup.pem")).unwrap();
     fs::remove_file(bin.join("safe")).unwrap();
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
-    assert!(!paths.unresolvable());
+
+    assert!(!command.unresolvable());
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::SecretExclusion)
     );
 }
@@ -239,38 +244,38 @@ fn native_failures_keep_lexical_spellings_and_do_not_stop_later_credential_colle
     target_bytes.extend_from_slice(format!("/../{KEY}/../file/child").as_bytes());
     let target = OsString::from_vec(target_bytes);
     symlink(&target, work.join("later")).unwrap();
-    let executable = prepared_executable(&work, &bin, &[".env", "loop", "file/..", "later"]);
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
-    assert!(paths.unresolvable());
-    assert_eq!(paths.errors().count(), 3);
+    let command = prepared_command(&work, &bin, &[".env", "loop", "file/..", "later"]);
+
+    assert!(command.unresolvable());
+    assert_eq!(command.errors().count(), 3);
     assert_eq!(
-        paths.errors().last().unwrap().kind(),
+        command.errors().last().unwrap().kind(),
         io::ErrorKind::NotADirectory
     );
     assert!(
-        paths
+        command
             .errors()
             .any(|error| error.kind() == io::ErrorKind::NotADirectory)
     );
     assert!(
-        paths
+        command
             .errors()
             .any(|error| error.raw_os_error() == Some(libc::ELOOP))
     );
     let policy = policy();
     let mut redactor = Redactor::new();
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::SecretExclusion)
     );
     redactor.add_known_value(KEY).unwrap();
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::Credential)
     );
     assert!(
-        paths
-            .values(&executable, &data)
+        command
+            .values(&data)
             .any(|value| value == target.as_bytes())
     );
 }
@@ -280,36 +285,35 @@ fn complete_joined_and_normalized_values_survive_coordinate_shortening() {
     let (scratch, work, bin, data) = fixture();
     let keyed = work.join(KEY);
     fs::create_dir(&keyed).unwrap();
-    let executable = prepared_executable(&keyed, &bin, &[]);
-    let paths = PreparedPaths::new(&keyed, &executable).unwrap();
+    let command = prepared_command(&keyed, &bin, &[]);
+
     let policy = policy();
     let mut redactor = Redactor::new();
     redactor.add_known_value(KEY).unwrap();
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::Credential)
     );
     fs::write(work.join("safe-tool"), b"never executed").unwrap();
     fs::set_permissions(work.join("safe-tool"), fs::Permissions::from_mode(0o700)).unwrap();
-    let search = SearchPath::new(&work, Some(&std::env::join_paths([&bin]).unwrap())).unwrap();
-    let executable = search
-        .prepare(vec![
-            keyed.join("../safe-tool").to_str().unwrap().to_owned(),
-        ])
-        .unwrap();
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
+    let command = from_argv(
+        &work,
+        &bin,
+        vec![keyed.join("../safe-tool").to_str().unwrap().to_owned()],
+    );
+
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::Credential)
     );
     fs::write(work.join("safe"), b"a nondirectory traversal").unwrap();
-    let executable = prepared_executable(&work, &bin, &["safe/./new"]);
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
+    let command = prepared_command(&work, &bin, &["safe/./new"]);
+
     let full = work.join("safe/new");
     let mut redactor = Redactor::new();
     redactor.add_known_value(full.to_str().unwrap()).unwrap();
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::Credential)
     );
     let raw = scratch.join("erased-key/../recorded");
@@ -317,7 +321,7 @@ fn complete_joined_and_normalized_values_survive_coordinate_shortening() {
     let mut redactor = Redactor::new();
     redactor.add_known_value("erased-key").unwrap();
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::Credential)
     );
 }
@@ -332,11 +336,11 @@ fn actual_root_is_distinct_from_unavailable_or_invalid_data_paths() {
             .iter()
             .all(|spelling| spelling.components().is_empty())
     );
-    let executable = prepared_executable(&work, &bin, &[]);
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
+    let command = prepared_command(&work, &bin, &[]);
+
     let policy = policy();
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::SecretExclusion)
     );
     for invalid in [
@@ -353,7 +357,7 @@ fn actual_root_is_distinct_from_unavailable_or_invalid_data_paths() {
             Err(PrepareError::InvalidPath)
         ));
         assert!(matches!(
-            PreparedPaths::new(invalid, &executable),
+            PreparedInputs::new(invalid, command.executable()),
             Err(PrepareError::InvalidPath)
         ));
     }
@@ -364,7 +368,7 @@ fn actual_root_is_distinct_from_unavailable_or_invalid_data_paths() {
         ));
     }
     assert!(matches!(
-        PreparedPaths::new(Path::new("/a/../work"), &executable),
+        PreparedInputs::new(Path::new("/a/../work"), command.executable()),
         Err(PrepareError::InvalidPath)
     ));
 }
@@ -378,23 +382,22 @@ fn resolved_roots_retain_existing_versus_missing_results_without_relooking() {
     }
     symlink(&missing_root, work.join("missing-root")).unwrap();
     symlink("/", work.join("real-root")).unwrap();
-    let executable = prepared_executable(&work, &bin, &["missing-root", "real-root"]);
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
+    let missing = prepared_command(&work, &bin, &["missing-root"]);
+    let existing = prepared_command(&work, &bin, &["real-root"]);
     fs::remove_file(work.join("missing-root")).unwrap();
     fs::remove_file(work.join("real-root")).unwrap();
     assert_eq!(
-        paths.resolved_paths().collect::<Vec<_>>(),
-        [
-            ("missing-root", Path::new("/"), native::Presence::Missing),
-            ("real-root", Path::new("/"), native::Presence::Existing),
-        ]
+        missing.resolved_paths().collect::<Vec<_>>(),
+        [("missing-root", Path::new("/"), native::Presence::Missing)]
+    );
+    assert_eq!(
+        existing.resolved_paths().collect::<Vec<_>>(),
+        [("real-root", Path::new("/"), native::Presence::Existing)]
     );
     let policy = policy();
     let redactor = Redactor::new();
-    assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
-        None
-    );
+    assert_eq!(screen(&missing, &data, &policy, &policy, &redactor), None);
+    assert_eq!(screen(&existing, &data, &policy, &policy, &redactor), None);
 }
 
 #[test]
@@ -403,30 +406,36 @@ fn failed_qualified_paths_keep_their_lexical_exclusions() {
     for name in ["file.pem", "le.pem"] {
         fs::write(work.join(name), b"fixture").unwrap();
     }
-    let executable = prepared_executable(&work, &bin, &["file.pem/child"]);
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
-    assert!(paths.unresolvable());
-    assert_eq!(paths.errors().count(), 2);
+    let command = prepared_command(&work, &bin, &["file.pem/child"]);
+
+    assert!(command.unresolvable());
+    assert_eq!(command.errors().count(), 2);
     assert!(
-        paths
+        command
             .errors()
             .all(|error| error.kind() == io::ErrorKind::NotADirectory)
     );
     let policy = policy();
     let redactor = Redactor::new();
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::SecretExclusion)
     );
-    let executable = prepared_executable(&work, &bin, &["safe"]);
+    let search = SearchPath::new(&work, Some(&std::env::join_paths([&bin]).unwrap())).unwrap();
     fs::remove_dir_all(&work).unwrap();
     fs::write(&work, b"the selected worktree path changed").unwrap();
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
-    assert!(paths.unresolvable());
+    let command = search
+        .prepare_command(
+            vec!["tool".into(), "safe".into()],
+            &Binding::Plain(work.to_str().unwrap().to_owned()),
+        )
+        .unwrap();
+
+    assert!(command.unresolvable());
     let mut policy = policy;
     policy.secret_exclusions = Some(SecretExclusions::new(["safe".parse().unwrap()]));
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::SecretExclusion)
     );
 }
@@ -435,25 +444,25 @@ fn failed_qualified_paths_keep_their_lexical_exclusions() {
 fn raw_joined_expanded_and_intermediate_values_are_screened_before_normalization_erases_them() {
     let (_scratch, work, bin, data) = fixture();
     let policy = policy();
-    let executable = prepared_executable(&work, &bin, &["erased/./../safe"]);
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
+    let command = prepared_command(&work, &bin, &["erased/./../safe"]);
+
     let mut redactor = Redactor::new();
     redactor
         .add_known_value(work.join("erased/./../safe").to_str().unwrap())
         .unwrap();
     assert_eq!(
-        screen(&paths, &executable, &data, &policy, &policy, &redactor),
+        screen(&command, &data, &policy, &policy, &redactor),
         Some(CommandScreenDenial::Credential)
     );
     fs::create_dir_all(work.join("dir/erased")).unwrap();
     symlink("dir/./erased/../safe", work.join("normalized-link")).unwrap();
-    let executable = prepared_executable(&work, &bin, &["normalized-link"]);
-    let paths = PreparedPaths::new(&work, &executable).unwrap();
+    let command = prepared_command(&work, &bin, &["normalized-link"]);
+
     for key in [work.join("dir/./erased/../safe"), work.join("dir/erased")] {
         let mut redactor = Redactor::new();
         redactor.add_known_value(key.to_str().unwrap()).unwrap();
         assert_eq!(
-            screen(&paths, &executable, &data, &policy, &policy, &redactor),
+            screen(&command, &data, &policy, &policy, &redactor),
             Some(CommandScreenDenial::Credential)
         );
     }

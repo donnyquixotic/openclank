@@ -15,7 +15,7 @@ pub(super) struct ResolvedPath {
 
 /// How traversal ended, without claiming a missing remainder was observed component by component.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Presence {
+pub(in crate::command) enum Presence {
     Existing,
     Missing,
 }

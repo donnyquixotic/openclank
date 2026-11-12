@@ -12,7 +12,7 @@ fn exact_input_storage_preserves_first_occurrence_empty_values_and_distinct_alia
         )
         .unwrap();
     let mut observed = Vec::new();
-    let prepared = PreparedPaths::new_with(&work, &executable, &mut |text| {
+    let prepared = PreparedInputs::new_with(&work, &executable, &mut |text| {
         observed.push(text.to_owned());
     })
     .unwrap();
@@ -25,7 +25,7 @@ fn exact_input_storage_preserves_first_occurrence_empty_values_and_distinct_alia
     assert!(matches!(prepared.entries[4].input, Input::BareMissing(_)));
     assert!(
         prepared
-            .native_values()
+            .values()
             .any(|value| value == work.join("missing.pem").as_os_str().as_bytes())
     );
     fs::write(work.join("target"), b"fixture").unwrap();
@@ -39,7 +39,7 @@ fn exact_input_storage_preserves_first_occurrence_empty_values_and_distinct_alia
         )
         .unwrap();
     let mut observed = Vec::new();
-    let prepared = PreparedPaths::new_with(&work, &executable, &mut |text| {
+    let prepared = PreparedInputs::new_with(&work, &executable, &mut |text| {
         observed.push(text.to_owned());
     })
     .unwrap();
@@ -63,7 +63,7 @@ fn exact_input_storage_preserves_first_occurrence_empty_values_and_distinct_alia
         )
         .unwrap();
     let mut observed = Vec::new();
-    let prepared = PreparedPaths::new_with(&work, &executable, &mut |text| {
+    let prepared = PreparedInputs::new_with(&work, &executable, &mut |text| {
         observed.push(text.to_owned());
     })
     .unwrap();

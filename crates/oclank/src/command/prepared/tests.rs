@@ -1,0 +1,152 @@
+use super::*;
+use crate::fixture::Scratch;
+use crate::repository::Selection;
+use oclank_core::permissions::{builtin_policy, command_screen};
+use oclank_core::record::{PermissionMode, SandboxKind, SandboxState};
+use oclank_core::redact::Redactor;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
+fn fixture() -> (Scratch, PathBuf, PathBuf) {
+    let scratch = Scratch::created_in(Path::new("/var/tmp"), "command-floor");
+    let work = scratch.join("work");
+    let bin = scratch.join("bin");
+    fs::create_dir(&work).unwrap();
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(scratch.join("data")).unwrap();
+    for name in ["chmod", "chown", "curl", "wget", "tool"] {
+        fs::write(bin.join(name), b"never executed").unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    (scratch, work, bin)
+}
+
+fn repository(work: &Path) {
+    fs::create_dir_all(work.join(".git/objects")).unwrap();
+    fs::write(work.join(".git/HEAD"), b"not read").unwrap();
+    fs::write(work.join(".git/config"), b"not evaluated").unwrap();
+}
+
+fn linked(main: &Path, work: &Path) {
+    let private = main.join(".git/worktrees/linked");
+    fs::create_dir_all(&private).unwrap();
+    fs::create_dir_all(work).unwrap();
+    fs::write(work.join(".git"), format!("gitdir: {}", private.display())).unwrap();
+    fs::write(private.join("HEAD"), b"not read").unwrap();
+    fs::write(private.join("commondir"), b"../..").unwrap();
+    fs::write(
+        private.join("gitdir"),
+        work.join(".git").as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+}
+
+fn search(work: &Path, bin: &Path) -> SearchPath {
+    SearchPath::new(work, Some(&std::env::join_paths([bin]).unwrap())).unwrap()
+}
+
+fn binding(work: &Path, scratch: &Path) -> Binding {
+    Selection::discover(work, &scratch.join("data"))
+        .unwrap()
+        .binding()
+        .unwrap()
+}
+
+fn argv(program: &str, words: &[&str]) -> Vec<String> {
+    std::iter::once(program)
+        .chain(words.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn command(
+    work: &Path,
+    bin: &Path,
+    program: &str,
+    words: &[&str],
+    binding: &Binding,
+) -> PreparedCommand {
+    search(work, bin)
+        .prepare_command(argv(program, words), binding)
+        .unwrap()
+}
+
+fn excluded(
+    command: &PreparedCommand,
+    scratch: &Path,
+    redactor: &Redactor,
+) -> Option<oclank_core::permissions::CommandScreenDenial> {
+    let policy = builtin_policy(
+        PermissionMode::Ask,
+        SandboxState {
+            available: false,
+            kind: SandboxKind::None,
+            reason: None,
+        },
+    );
+    let data = DataRoots::new(&scratch.join("data"), &scratch.join("data")).unwrap();
+    command_screen(
+        redactor,
+        &policy,
+        &policy,
+        &command.values(&data).collect::<Vec<_>>(),
+        &command.spellings().collect::<Vec<_>>(),
+        data.spellings(),
+    )
+}
+
+#[test]
+fn bound_scope_and_worktree_mismatch_are_rejected_before_input_preparation() {
+    let (scratch, work, bin) = fixture();
+    let search = search(&work, &bin);
+    for (binding, mismatch) in [
+        (Binding::Unbound(work.to_str().unwrap().into()), false),
+        (Binding::Plain(scratch.to_str().unwrap().into()), true),
+    ] {
+        let result = PreparedCommand::prepare_with(&search, argv("tool", &[]), &binding, |_| {
+            panic!("invalid scope reached native inputs")
+        });
+        assert!(
+            matches!(result, Err(PrepareError::ScopeMismatch) if mismatch)
+                || matches!(result, Err(PrepareError::UnboundScope) if !mismatch)
+        );
+    }
+}
+
+#[test]
+fn held_executable_spellings_are_not_resolved_during_shared_input_preparation() {
+    let (scratch, work, bin) = fixture();
+    let search = search(&work, &bin);
+    let executable = search.prepare(argv("tool", &[])).unwrap();
+    fs::remove_file(bin.join("tool")).unwrap();
+    let prepared = PreparedCommand::from_executable(&work, executable, &mut |_| {}).unwrap();
+    assert_eq!(
+        prepared.executable().lookup(),
+        bin.join("tool").to_str().unwrap()
+    );
+    assert_eq!(excluded(&prepared, &scratch, &Redactor::new()), None);
+}
+
+#[test]
+fn current_discovery_binds_owned_screening_for_plain_repository_and_linked_worktrees() {
+    let (scratch, work, bin) = fixture();
+    let redactor = Redactor::new();
+    let plain = binding(&work, &scratch);
+    assert!(matches!(plain, Binding::Plain(_)));
+    let prepared = command(&work, &bin, "tool", &[], &plain);
+    assert_eq!(prepared.worktree(), work);
+    assert_eq!(excluded(&prepared, &scratch, &redactor), None);
+    repository(&work);
+    let repo = binding(&work, &scratch);
+    assert!(matches!(repo, Binding::Repository { .. }));
+    let prepared = command(&work, &bin, "tool", &[], &repo);
+    assert_eq!(prepared.worktree(), work);
+    assert_eq!(excluded(&prepared, &scratch, &redactor), None);
+    let linked_work = scratch.join("linked");
+    linked(&work, &linked_work);
+    let linked = binding(&linked_work, &scratch);
+    let prepared = command(&linked_work, &bin, "tool", &[], &linked);
+    assert_eq!(prepared.worktree(), linked_work);
+    assert_eq!(excluded(&prepared, &scratch, &redactor), None);
+}
