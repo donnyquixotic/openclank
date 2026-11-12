@@ -256,6 +256,8 @@ fn failed_git_traversal_retains_credential_bytes_erased_before_its_failure() {
     symlink(&target, work.join(".git")).unwrap();
     let prepared = command(&work, &bin, "tool", &[], &binding);
     assert_eq!(prepared.spellings().count(), 2);
+    assert!(prepared.errors().next().is_none());
+    assert!(!prepared.unresolvable());
     assert_eq!(excluded(&prepared, &scratch, &Redactor::new()), None);
     let mut redactor = Redactor::new();
     redactor.add_known_value(key).unwrap();
