@@ -189,6 +189,25 @@ impl Recovered {
         self.authority.as_ref().err()
     }
 
+    /// Reports a deferred-load warning without changing the published policy.
+    pub(crate) const fn warning(&self) -> Option<&StartError> {
+        self.warning.as_ref()
+    }
+
+    /// Ends record-only recovery while retaining every unresolved operation.
+    pub(crate) fn shutdown(mut self) -> Result<(), ResumeError> {
+        if !matches!(
+            self.records().last().map(|record| &record.body),
+            Some(RecordBody::Shutdown(_))
+        ) {
+            self.session.append(RecordBody::Shutdown(Shutdown {
+                reason: ShutdownReason::Quit,
+            }))?;
+        }
+        self.session.sync_pending()?;
+        Ok(())
+    }
+
     /// Completes only accepted deferred work; source refusal retains the published policy.
     pub(crate) fn complete_boundary(
         &mut self,

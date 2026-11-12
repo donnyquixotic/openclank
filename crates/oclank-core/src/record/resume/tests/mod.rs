@@ -10,6 +10,7 @@ use crate::record::*;
 use crate::redact::Redactor;
 
 mod children;
+mod details;
 mod edits;
 mod grants;
 mod read_proof;

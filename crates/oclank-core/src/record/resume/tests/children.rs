@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+mod details;
 mod grants;
 mod inspection;
 mod policy;
