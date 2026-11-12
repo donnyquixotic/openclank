@@ -137,6 +137,9 @@ impl App {
             return self.permissions.key(key);
         }
         if self.ownership.active() && !ctrl {
+            if key.code == KeyCode::Esc && self.working() {
+                return Some(Command::Cancel);
+            }
             return self.ownership.key(key);
         }
         if let Some(prompt) = &mut self.prompt

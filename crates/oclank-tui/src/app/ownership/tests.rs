@@ -268,3 +268,14 @@ fn running_command_evidence_requires_both_root_session_and_operation() {
     assert_eq!(shown(&app)[1], "shell: \"echo\" \"owner\"");
     assert_eq!(shown(&app)[2], "Process group 17.");
 }
+
+#[test]
+fn escape_cancels_source_loading_without_closing_ownership() {
+    let mut app = prompt();
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    let mut loading = event(call(OP));
+    loading.kind = EventKind::Permissions(oclank_core::frontend::PermissionEvent::Loading);
+    app.apply(&loading);
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
+    assert!(app.ownership.active());
+}
