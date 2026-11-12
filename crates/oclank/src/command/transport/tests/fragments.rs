@@ -146,6 +146,12 @@ fn spec_control_and_raw_failures_after_progress_keep_kind_without_underlying_tex
     let input = spec(&argv, &environment);
     let mut encoded = Vec::new();
     write_spec(&mut encoded, &input).unwrap();
+    assert_private_io(
+        read_spec(Failure::new(&encoded, encoded.len(), false))
+            .err()
+            .unwrap(),
+        io::ErrorKind::Other,
+    );
     for progress in 0..encoded.len() {
         assert_private_io(
             read_spec(Failure::new(&encoded, progress, false))
