@@ -39,13 +39,16 @@ pub(super) enum Next {
     End(Stop),
 }
 
-impl Next {
-    /// Combines the model result with the calls' stop before any retry.
-    pub(super) fn after_calls(self, ran: Ran, cancelled: bool) -> Self {
-        match (ran, self) {
-            (Ran::Ownership, _) => Self::End(Stop::Ownership),
-            (_, Self::Continue) if cancelled => Self::End(TurnEnd::Cancelled.into()),
-            (Ran::Stopped, Self::Continue) => Self::End(TurnEnd::Error.into()),
+impl Session {
+    /// Combines the model result, calls and recovery hold before any retry.
+    pub(super) fn after_calls(&self, next: Next, ran: Ran, cancelled: bool) -> Next {
+        if self.grant_pending() {
+            return Next::End(TurnEnd::Error.into());
+        }
+        match (ran, next) {
+            (Ran::Ownership, _) => Next::End(Stop::Ownership),
+            (_, Next::Continue) if cancelled => Next::End(TurnEnd::Cancelled.into()),
+            (Ran::Stopped, Next::Continue) => Next::End(TurnEnd::Error.into()),
             (_, next) => next,
         }
     }
@@ -271,8 +274,8 @@ impl Session {
                 }
                 None => Ran::Finished,
             };
-            let next = next.after_calls(ran, cancel.is_cancelled());
-            if matches!(next, Next::End(Stop::Ownership)) {
+            let next = self.after_calls(next, ran, cancel.is_cancelled());
+            if self.grant_pending() || matches!(next, Next::End(Stop::Ownership)) {
                 return Ok(next);
             }
             let Some(delay) = retry else {

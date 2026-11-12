@@ -132,7 +132,10 @@ fn process_ownership_result_reaches_turn_completion_after_acknowledgement() {
         if cancelled {
             cancel.cancel();
         }
-        let Next::End(reason) = Next::Continue.after_calls(ran, cancel.is_cancelled()) else {
+        let Next::End(reason) = h
+            .session
+            .after_calls(Next::Continue, ran, cancel.is_cancelled())
+        else {
             panic!("ownership must end the model output")
         };
         assert!(matches!(reason, Stop::Ownership));

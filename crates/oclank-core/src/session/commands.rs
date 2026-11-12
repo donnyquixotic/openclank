@@ -103,7 +103,9 @@ impl Session {
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
             }
-            if self.ending == Ending::Exec && super::ownership::pending(&self.fold()?).is_some() {
+            if self.ending == Ending::Exec
+                && (self.grant_pending() || super::ownership::pending(&self.fold()?).is_some())
+            {
                 self.append(RecordBody::Shutdown(Shutdown {
                     reason: ShutdownReason::ExecDone,
                 }))?;
@@ -204,7 +206,7 @@ impl Session {
         let result = match command {
             Command::Submit(submission) => {
                 let headless_later = self.ending == Ending::Exec && self.received_input;
-                let state = if turn.is_some() || headless_later {
+                let state = if turn.is_some() || headless_later || self.grant_pending() {
                     InputState::Queued
                 } else {
                     InputState::Immediate

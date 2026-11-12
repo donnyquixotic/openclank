@@ -16,6 +16,7 @@ mod calls;
 mod change_display;
 mod commands;
 mod edit;
+mod grant;
 mod inbox;
 mod model;
 mod ownership;
@@ -170,6 +171,12 @@ pub enum SessionError {
     /// A completed root operation may still own a running process.
     #[error("operation {} needs process ownership acknowledgement", .0.0)]
     OwnershipAcknowledgement(Seq),
+    /// A failed or unclosed always answer blocks turn admission until reopen.
+    #[error("an always answer needs recovery; quit and reopen the session")]
+    GrantPending,
+    /// The recorded root answer is missing, closed, or not an always answer.
+    #[error("answer {} is not a pending always answer", .0.0)]
+    GrantAnswer(Seq),
     /// A displayed comparison token cannot be allocated without reuse.
     #[error("permission comparison tokens exhausted")]
     PermissionPromptsExhausted,
@@ -258,6 +265,8 @@ pub struct Session {
     /// Set when guidance refused a turn, so queued input waits for the
     /// user's next command instead of being retried at once.
     held: bool,
+    /// Permanent in this process, even if a later policy closes the answer.
+    failed_grant: Option<Seq>,
     /// Policies a test publishes when the next command is handled, as a
     /// command that reloads the sources would.
     #[cfg(test)]
@@ -353,6 +362,7 @@ impl Session {
             ending: Ending::Interactive,
             received_input: false,
             held: false,
+            failed_grant: None,
             #[cfg(test)]
             publications: None,
         };
@@ -369,7 +379,12 @@ impl Session {
     /// text, as the record would hold it, passes the inline bound, and
     /// [`SessionError::Write`] when the record cannot be written.
     pub fn submit(&mut self, text: String, source: InputSource) -> Result<Seq, SessionError> {
-        self.record_input(text, source, InputState::Immediate)
+        let state = if self.grant_pending() {
+            InputState::Queued
+        } else {
+            InputState::Immediate
+        };
+        self.record_input(text, source, state)
     }
 
     /// Records input, as it arrived between turns or while one ran.

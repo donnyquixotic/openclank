@@ -297,7 +297,8 @@ impl Session {
         let mut ran = Ran::Finished;
         for tool_use in uses {
             let op = self.writer.next_seq();
-            let stopping = stopping || ran != Ran::Finished || cancel.is_cancelled();
+            let stopping =
+                stopping || ran != Ran::Finished || self.grant_pending() || cancel.is_cancelled();
             let (call, route) = self.route(op, output, tool_use, stopping);
             self.append(RecordBody::ToolCall(call))?;
             match route {

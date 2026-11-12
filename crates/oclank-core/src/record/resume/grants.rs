@@ -161,7 +161,7 @@ fn repository(records: &[Record]) -> Option<&str> {
 
 /// Whether an `always` answer in `records`, the records of `session`, has
 /// no `policy {from_answer}` in `root` closing it.
-pub(super) fn has_unclosed(records: &[Record], session: SessionId, root: &[Record]) -> bool {
+pub(crate) fn has_unclosed(records: &[Record], session: SessionId, root: &[Record]) -> bool {
     let closed = closed_answers(root, session);
     records.iter().any(|record| {
         matches!(&record.body, RecordBody::ApprovalAnswered(answered) if answered.answer == Answer::Always)

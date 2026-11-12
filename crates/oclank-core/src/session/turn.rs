@@ -38,7 +38,8 @@ impl Session {
     /// # Errors
     ///
     /// Returns [`SessionError::NoInput`], [`SessionError::TurnOpen`] or
-    /// [`SessionError::OwnershipAcknowledgement`] with nothing written, and
+    /// [`SessionError::OwnershipAcknowledgement`] or [`SessionError::GrantPending`]
+    /// with nothing written, and
     /// [`SessionError::Guidance`] after its error record with no turn started
     /// and the input still queued for a later attempt. Source-boundary
     /// failures can precede turn admission or follow
@@ -55,6 +56,9 @@ impl Session {
         }
         if let Some(op) = super::ownership::pending(&replay) {
             return Err(SessionError::OwnershipAcknowledgement(op));
+        }
+        if self.grant_pending() {
+            return Err(SessionError::GrantPending);
         }
         let mut inputs = replay.queued_inputs;
         inputs.truncate(fitting(&inputs));
