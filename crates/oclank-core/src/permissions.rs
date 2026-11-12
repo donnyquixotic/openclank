@@ -2,6 +2,7 @@
 //! secret-name exclusions with configured restrictions and confined access.
 
 mod builtin;
+mod command_decision;
 mod command_options;
 mod command_screen;
 mod command_selector;
@@ -30,6 +31,7 @@ pub use builtin::{
     FloorHit, FloorPathFacts, OutputForm, RootTargets, builtin_policy, deny_floor, floor_denial,
     floor_output,
 };
+pub use command_decision::{CommandDecision, CommandView, CurrentDeny, command_decision};
 pub use command_options::{
     CommandArgument, CommandArgumentError, CommandArgumentLayout, CommandArgumentProblem,
     CommandOptionArity, CommandOptionConstraint, CommandOptions, OptionDeclarationError,
