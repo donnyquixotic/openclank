@@ -323,7 +323,6 @@ fn failed_grant_finalization_write_size_and_sync_failures_emit_no_finish() {
         let Next::End(reason) = h.session.after_calls(Next::Continue, ran, false) else {
             panic!("failed grant must stop")
         };
-        let events = Arc::clone(&h.events);
         h.fs.plan(step, Fault::Fail);
         assert!(matches!(
             block_on(h.session.finish_turn(
@@ -334,7 +333,7 @@ fn failed_grant_finalization_write_size_and_sync_failures_emit_no_finish() {
             )),
             Err(SessionError::Write(_))
         ));
-        assert!(!events.lock().unwrap().iter().any(|event| matches!(&event.kind, EventKind::Record(appended) if matches!(appended.record.body, RecordBody::TurnFinished(_)))));
+        assert!(!h.events.lock().unwrap().iter().any(|event| matches!(&event.kind, EventKind::Record(appended) if matches!(appended.record.body, RecordBody::TurnFinished(_)))));
     }
 }
 
