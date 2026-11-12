@@ -23,6 +23,7 @@ fn invalid_ids_have_a_fixed_cause_and_never_select_a_path_or_directory() {
         "../outside",
         "fixture-key-0123456789",
         "019a6d0e-7c00-4000-8000-000000000001",
+        "019a6d0e-7c00-7000-0000-000000000001",
     ]
     .into_iter()
     .map(Into::into)

@@ -25,6 +25,7 @@ pub(crate) enum Choice<'a> {
     Continue,
 }
 
+/// Selection, startup and interaction failures that stop session recovery.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
     #[error("session recovery needs stdin and stdout to be terminals")]
@@ -95,7 +96,8 @@ pub(crate) fn run(
                 .parse()
                 .map(SessionId)
                 .map_err(|_| Error::InvalidId)?;
-            if id.0.get_version_num() != 7 {
+            // UUIDv7 requires the RFC variant, whose leading bits are 10.
+            if id.0.get_version_num() != 7 || id.0.as_bytes()[8] >> 6 != 0b10 {
                 return Err(Error::InvalidId);
             }
             Layout::new(data.join("sessions").join(id.to_string()))
