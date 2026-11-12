@@ -69,6 +69,10 @@ enum Commands {
 /// Parses the command line, runs the selected command and returns its exit code.
 #[must_use]
 pub fn run() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    if let Some(code) = command::helper::dispatch() {
+        return code;
+    }
     let cli = Cli::parse();
     if let Some(choice) = cli.recovery() {
         return recovery::entry::main(choice, Streams::now());
