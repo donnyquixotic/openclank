@@ -4,8 +4,10 @@
 mod builtin;
 mod command_options;
 mod command_selector;
+mod command_words;
 mod component_pattern;
 mod file_restrictions;
+mod mandatory_approval;
 mod protected_pattern;
 mod secret_exclusions;
 mod secret_names;
@@ -31,7 +33,9 @@ pub use command_options::{
 pub use command_selector::{
     CommandSelector, CommandSelectorError, LiteralCommandSelector, MAX_COMMAND_SELECTOR_BYTES,
 };
+pub use command_words::candidate_words;
 pub use file_restrictions::{FileRestrictions, Spelling, SpellingRole, file_denial};
+pub use mandatory_approval::{MandatoryApproval, mandatory_approval};
 pub use worktree_command_pattern::{
     MAX_WORKTREE_COMMAND_PATTERN_BYTES, WorktreeCommandPattern, WorktreeCommandPatternError,
 };
