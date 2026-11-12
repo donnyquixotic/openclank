@@ -39,9 +39,10 @@ toml_edit = { workspace = true }
 libc = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Safe held-descriptor access checks require forwarding AT_EMPTY_PATH.
-nix = { workspace = true }
+# Safe held access checks and the native child's direct execve.
+nix = { workspace = true, features = ["process"] }
 rustix = { workspace = true, features = ["process", "linux_4_11"] }
+signal-hook = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { workspace = true }
@@ -55,6 +56,9 @@ ratatui = { workspace = true }
 [target.'cfg(unix)'.dev-dependencies]
 nix = { workspace = true }
 portable-pty = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+command-fds = { workspace = true }
 
 [lints]
 workspace = true

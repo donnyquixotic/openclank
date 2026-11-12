@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub(crate) mod environment;
+pub(crate) mod helper;
 mod paths;
 mod prepared;
 pub(crate) mod transport;
