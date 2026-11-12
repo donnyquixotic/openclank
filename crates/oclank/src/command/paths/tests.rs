@@ -1,3 +1,5 @@
+mod inputs;
+
 use super::*;
 use crate::command::SearchPath;
 use crate::fixture::Scratch;
@@ -240,7 +242,7 @@ fn native_failures_keep_lexical_spellings_and_do_not_stop_later_credential_colle
     let executable = prepared_executable(&work, &bin, &[".env", "loop", "file/..", "later"]);
     let paths = PreparedPaths::new(&work, &executable).unwrap();
     assert!(paths.unresolvable());
-    assert_eq!(paths.errors().len(), 3);
+    assert_eq!(paths.errors().count(), 3);
     assert_eq!(
         paths.errors().last().unwrap().kind(),
         io::ErrorKind::NotADirectory
@@ -248,13 +250,11 @@ fn native_failures_keep_lexical_spellings_and_do_not_stop_later_credential_colle
     assert!(
         paths
             .errors()
-            .iter()
             .any(|error| error.kind() == io::ErrorKind::NotADirectory)
     );
     assert!(
         paths
             .errors()
-            .iter()
             .any(|error| error.raw_os_error() == Some(libc::ELOOP))
     );
     let policy = policy();
@@ -406,11 +406,10 @@ fn failed_qualified_paths_keep_their_lexical_exclusions() {
     let executable = prepared_executable(&work, &bin, &["file.pem/child"]);
     let paths = PreparedPaths::new(&work, &executable).unwrap();
     assert!(paths.unresolvable());
-    assert_eq!(paths.errors().len(), 2);
+    assert_eq!(paths.errors().count(), 2);
     assert!(
         paths
             .errors()
-            .iter()
             .all(|error| error.kind() == io::ErrorKind::NotADirectory)
     );
     let policy = policy();

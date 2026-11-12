@@ -41,37 +41,28 @@ impl DataRoots {
         [&self.spellings[0], &self.spellings[1]]
     }
 
-    fn values(&self) -> impl Iterator<Item = &[u8]> {
+    pub(super) fn values(&self) -> impl Iterator<Item = &[u8]> {
         [&self.recorded, &self.recorded_normal, &self.canonical]
             .map(|path| path.as_os_str().as_bytes())
             .into_iter()
     }
 }
 
-struct Qualified {
+/// One normalized absolute path and its coordinates for the secret screen.
+pub(super) struct Qualified {
     path: PathBuf,
     absolute: Spelling,
     relative: Option<Spelling>,
-    origin: Origin,
-}
-
-enum Origin {
-    Lexical,
-    Resolved {
-        candidate: String,
-        presence: native::Presence,
-    },
 }
 
 impl Qualified {
-    fn new(path: PathBuf, worktree: &Path, origin: Origin) -> Result<Self, PrepareError> {
+    pub(super) fn new(path: PathBuf, worktree: &Path) -> Result<Self, PrepareError> {
         let absolute = spelling(&path)?;
         let relative = path.strip_prefix(worktree).ok().map(spelling).transpose()?;
         Ok(Self {
             path,
             absolute,
             relative,
-            origin,
         })
     }
 
@@ -83,74 +74,141 @@ impl Qualified {
     }
 }
 
-/// One invocation's qualified paths and native failures, without retaining filesystem objects.
+struct ResolvedQualified {
+    spelling: Qualified,
+    presence: native::Presence,
+}
+
+enum Input {
+    Empty,
+    BareMissing(PathBuf),
+    Qualified {
+        lexical: Qualified,
+        resolved: Result<ResolvedQualified, io::Error>,
+    },
+}
+
+struct Entry {
+    text: String,
+    input: Input,
+}
+
+/// Exact-input results shared by screening and floor comparisons within one invocation.
 pub(super) struct PreparedPaths {
-    spellings: Vec<Qualified>,
-    errors: Vec<io::Error>,
+    worktree: PathBuf,
+    entries: Vec<Entry>,
     values: Vec<PathBuf>,
+    executable: [Qualified; 2],
 }
 
 impl PreparedPaths {
-    /// Prepares argument paths once; executable spellings come from the held lookup result.
     pub(super) fn new(
         worktree: &Path,
         executable: &PreparedExecutable,
     ) -> Result<Self, PrepareError> {
-        if required(worktree)?.as_os_str() != worktree.as_os_str() {
-            return Err(PrepareError::InvalidPath);
-        }
-        let mut prepared = Self {
-            spellings: Vec::new(),
-            errors: Vec::new(),
-            values: vec![worktree.to_owned()],
-        };
-        for path in [executable.lookup(), executable.canonical()] {
-            prepared.spellings.push(Qualified::new(
-                required(Path::new(path))?,
-                worktree,
-                Origin::Lexical,
-            )?);
-        }
-        for candidate in executable
-            .argv()
-            .iter()
-            .skip(1)
-            .flat_map(|word| path_candidates(word))
-        {
-            prepared.candidate(worktree, candidate)?;
+        Self::new_with(worktree, executable, &mut |_| {})
+    }
+
+    pub(super) fn new_with(
+        worktree: &Path,
+        executable: &PreparedExecutable,
+        observed: &mut impl FnMut(&str),
+    ) -> Result<Self, PrepareError> {
+        let mut prepared = Self::empty(worktree, executable)?;
+        for word in &executable.argv()[1..] {
+            prepared.prepare(word, observed)?;
+            for candidate in path_candidates(word) {
+                prepared.prepare(candidate, observed)?;
+            }
         }
         Ok(prepared)
     }
 
-    /// Qualified lexical and resolved entries, including the held executable spellings.
+    fn empty(worktree: &Path, executable: &PreparedExecutable) -> Result<Self, PrepareError> {
+        if required(worktree)?.as_os_str() != worktree.as_os_str() {
+            return Err(PrepareError::InvalidPath);
+        }
+        Ok(Self {
+            worktree: worktree.to_owned(),
+            entries: Vec::new(),
+            values: Vec::new(),
+            executable: [
+                Qualified::new(required(Path::new(executable.lookup()))?, worktree)?,
+                Qualified::new(required(Path::new(executable.canonical()))?, worktree)?,
+            ],
+        })
+    }
+
+    pub(super) fn prepare(
+        &mut self,
+        text: &str,
+        observed: &mut impl FnMut(&str),
+    ) -> Result<(), PrepareError> {
+        if self.entries.iter().any(|entry| entry.text == text) {
+            return Ok(());
+        }
+        observed(text);
+        let input = if text.is_empty() {
+            Input::Empty
+        } else {
+            self.candidate(text)?
+        };
+        self.entries.push(Entry {
+            text: text.to_owned(),
+            input,
+        });
+        Ok(())
+    }
+
     pub(super) fn spellings(&self) -> impl Iterator<Item = CommandSpelling<'_>> {
-        self.spellings.iter().map(Qualified::lend)
+        self.executable.iter().map(Qualified::lend).chain(
+            self.entries
+                .iter()
+                .flat_map(|entry| match &entry.input {
+                    Input::Empty | Input::BareMissing(_) => [None, None],
+                    Input::Qualified { lexical, resolved } => [
+                        Some(lexical),
+                        resolved.as_ref().ok().map(|result| &result.spelling),
+                    ],
+                })
+                .flatten()
+                .map(Qualified::lend),
+        )
     }
 
-    /// Any native failure prevents a later rule from allowing this invocation.
-    pub(super) const fn unresolvable(&self) -> bool {
-        !self.errors.is_empty()
+    pub(super) fn unresolvable(&self) -> bool {
+        self.errors().next().is_some()
     }
 
-    /// Native errors remain available without converting them to presentation text.
-    pub(super) fn errors(&self) -> &[io::Error] {
-        &self.errors
+    pub(super) fn errors(&self) -> impl Iterator<Item = &io::Error> {
+        self.entries.iter().filter_map(|entry| match &entry.input {
+            Input::Qualified {
+                resolved: Err(error),
+                ..
+            } => Some(error),
+            Input::Empty | Input::BareMissing(_) | Input::Qualified { .. } => None,
+        })
     }
 
-    /// Resolved argument facts retain the native existence result for the following floor consumer.
     fn resolved_paths(&self) -> impl Iterator<Item = (&str, &Path, native::Presence)> {
-        self.spellings
-            .iter()
-            .filter_map(|spelling| match &spelling.origin {
-                Origin::Lexical => None,
-                Origin::Resolved {
-                    candidate,
-                    presence,
-                } => Some((candidate.as_str(), spelling.path.as_path(), *presence)),
-            })
+        self.entries.iter().filter_map(|entry| match &entry.input {
+            Input::Qualified {
+                resolved: Ok(result),
+                ..
+            } => Some((
+                entry.text.as_str(),
+                result.spelling.path.as_path(),
+                result.presence,
+            )),
+            Input::Empty
+            | Input::BareMissing(_)
+            | Input::Qualified {
+                resolved: Err(_), ..
+            } => None,
+        })
     }
 
-    /// Complete values for the same executable used in construction and the session's actual roots.
+    /// Complete values for the same executable used in construction and the actual data roots.
     pub(super) fn values<'a>(
         &'a self,
         executable: &'a PreparedExecutable,
@@ -158,56 +216,67 @@ impl PreparedPaths {
     ) -> impl Iterator<Item = &'a [u8]> {
         executable
             .values()
-            .chain(
-                executable
-                    .argv()
-                    .iter()
-                    .skip(1)
-                    .flat_map(|word| path_candidates(word))
-                    .map(str::as_bytes),
-            )
-            .chain(self.values.iter().map(|path| path.as_os_str().as_bytes()))
-            .chain(
-                self.spellings
-                    .iter()
-                    .map(|spelling| spelling.path.as_os_str().as_bytes()),
-            )
+            .chain(self.native_values())
             .chain(data.values())
     }
 
-    fn candidate(&mut self, worktree: &Path, candidate: &str) -> Result<(), PrepareError> {
-        let joined = worktree.join(candidate);
+    fn native_values(&self) -> impl Iterator<Item = &[u8]> {
+        std::iter::once(self.worktree.as_os_str().as_bytes())
+            .chain(self.entries.iter().map(|entry| entry.text.as_bytes()))
+            .chain(self.values.iter().map(|path| path.as_os_str().as_bytes()))
+            .chain(
+                self.executable
+                    .iter()
+                    .map(|path| path.path.as_os_str().as_bytes()),
+            )
+            .chain(
+                self.entries
+                    .iter()
+                    .flat_map(|entry| match &entry.input {
+                        Input::Empty => [None, None],
+                        Input::BareMissing(path) => [Some(path), None],
+                        Input::Qualified { lexical, resolved } => [
+                            Some(&lexical.path),
+                            resolved.as_ref().ok().map(|result| &result.spelling.path),
+                        ],
+                    })
+                    .flatten()
+                    .map(|path| path.as_os_str().as_bytes()),
+            )
+    }
+
+    fn candidate(&mut self, candidate: &str) -> Result<Input, PrepareError> {
+        let joined = self.worktree.join(candidate);
         let initial = if candidate.contains('/') || candidate.starts_with('.') {
             None
         } else {
             match fs::symlink_metadata(&joined) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    self.values.push(joined);
-                    return Ok(());
+                    return Ok(Input::BareMissing(joined));
                 }
                 observation => Some(observation),
             }
         };
-        let lexical = Qualified::new(native::lexical(&joined)?, worktree, Origin::Lexical)?;
+        let lexical = Qualified::new(native::lexical(&joined)?, &self.worktree)?;
         self.values.push(joined);
-        self.spellings.push(lexical);
-        match native::resolve(worktree, Path::new(candidate), initial, &mut self.values) {
-            Ok(resolved) => self.spellings.push(Qualified::new(
-                resolved.path,
-                worktree,
-                Origin::Resolved {
-                    candidate: candidate.to_owned(),
-                    presence: resolved.presence,
-                },
-            )?),
-            Err(error) => self.errors.push(error),
-        }
-        Ok(())
+        let resolved = match native::resolve(
+            &self.worktree,
+            Path::new(candidate),
+            initial,
+            &mut self.values,
+        ) {
+            Ok(result) => Ok(ResolvedQualified {
+                spelling: Qualified::new(result.path, &self.worktree)?,
+                presence: result.presence,
+            }),
+            Err(error) => Err(error),
+        };
+        Ok(Input::Qualified { lexical, resolved })
     }
 }
 
 /// The three independent nonempty path substrings; no program-option grammar applies.
-fn path_candidates(word: &str) -> impl Iterator<Item = &str> {
+pub(super) fn path_candidates(word: &str) -> impl Iterator<Item = &str> {
     let after_second = word.char_indices().nth(2).map(|(index, _)| &word[index..]);
     [
         Some(word),
