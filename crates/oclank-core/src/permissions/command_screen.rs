@@ -61,4 +61,4 @@ pub fn command_screen(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

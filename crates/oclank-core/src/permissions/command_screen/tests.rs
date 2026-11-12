@@ -2,9 +2,9 @@ use super::*;
 use crate::permissions::{SecretExclusions, SpellingRole, builtin_policy, file_denial};
 use crate::record::{PermissionMode, PolicyDenial, SandboxKind, SandboxState};
 
-const KEY: &str = "command-fixture-key";
+pub(in crate::permissions) const KEY: &str = "command-fixture-key";
 
-fn policy() -> Policy {
+pub(in crate::permissions) fn policy() -> Policy {
     builtin_policy(
         PermissionMode::Ask,
         SandboxState {
@@ -15,7 +15,7 @@ fn policy() -> Policy {
     )
 }
 
-fn spelling(path: &str) -> Spelling {
+pub(in crate::permissions) fn spelling(path: &str) -> Spelling {
     Spelling::new(
         path.split('/')
             .filter(|part| !part.is_empty())
@@ -26,7 +26,7 @@ fn spelling(path: &str) -> Spelling {
     .unwrap()
 }
 
-fn roots() -> [Spelling; 2] {
+pub(in crate::permissions) fn roots() -> [Spelling; 2] {
     [spelling("data/oclank"), spelling("canonical/oclank")]
 }
 
