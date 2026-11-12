@@ -76,7 +76,7 @@ impl Backend {
     }
 
     /// What was prepared and run, without the turns' guidance loads.
-    fn log(&self) -> Vec<String> {
+    pub(super) fn log(&self) -> Vec<String> {
         self.log
             .lock()
             .unwrap()

@@ -1,5 +1,6 @@
 use super::*;
 use crate::frontend::{Command, Submission};
+use crate::record::sim::Fault;
 use crate::record::{
     Answer, ApprovalAnswered, ApprovalRequested, Decision, Origin, PermissionDecided, Rule,
     SessionId, SessionSeq, ToolCall,
@@ -9,6 +10,8 @@ use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::task::Poll;
 use tokio::sync::mpsc;
+
+mod recovery;
 
 pub(in crate::session) fn pending(session: &mut Session) -> (Seq, Seq) {
     let input = session.submit("first".into(), InputSource::Tui).unwrap();
@@ -258,4 +261,114 @@ fn interactive_hold_records_submissions_as_queued_and_keeps_serving_controls() {
     ));
     sender.try_send(Command::Quit).unwrap();
     assert_eq!(block_on(run).unwrap(), RunCompletion::Completed(None));
+}
+
+#[test]
+fn grant_error_and_shutdown_writer_failures_take_precedence() {
+    for step in [0, 1] {
+        let mut h = harness(Vec::new());
+        let (_, answer) = pending(&mut h.session);
+        h.fs.plan(step, Fault::Fail);
+        assert!(matches!(
+            h.session.fail_grant(answer, "failed"),
+            Err(SessionError::Write(_))
+        ));
+        assert_eq!(h.session.failed_grant, Some(answer));
+        assert!(!h.bodies().iter().any(|body| matches!(
+            body,
+            RecordBody::ToolOutcome(_) | RecordBody::TurnFinished(_)
+        )));
+    }
+    for step in [0, 1, 2] {
+        let mut h = harness(Vec::new());
+        let (_, answer) = pending(&mut h.session);
+        let ran = h.session.fail_grant(answer, "failed").unwrap();
+        finish(&mut h.session, ran, &CancellationToken::new());
+        let (_sender, commands) = mpsc::channel(4);
+        h.fs.plan(step, Fault::Fail);
+        assert!(matches!(
+            block_on(
+                h.session
+                    .run(commands, Ending::Exec, CancellationToken::new())
+            ),
+            Err(SessionError::Write(_))
+        ));
+    }
+}
+
+#[test]
+fn cancellation_after_result_selection_does_not_change_grant_error() {
+    let mut h = harness(Vec::new());
+    let (_, answer) = pending(&mut h.session);
+    let ran = h.session.fail_grant(answer, "failed").unwrap();
+    let Next::End(reason) = h.session.after_calls(Next::Continue, ran, false) else {
+        panic!("failed grant must stop")
+    };
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    assert_eq!(
+        block_on(h.session.finish_turn(1, Totals::default(), reason, &cancel))
+            .unwrap()
+            .reason,
+        TurnEnd::Error
+    );
+}
+
+#[test]
+fn failed_grant_finalization_write_size_and_sync_failures_emit_no_finish() {
+    for step in [0, 1, 2] {
+        let mut h = harness(Vec::new());
+        let (_, answer) = pending(&mut h.session);
+        let ran = h.session.fail_grant(answer, "failed").unwrap();
+        let Next::End(reason) = h.session.after_calls(Next::Continue, ran, false) else {
+            panic!("failed grant must stop")
+        };
+        let events = Arc::clone(&h.events);
+        h.fs.plan(step, Fault::Fail);
+        assert!(matches!(
+            block_on(h.session.finish_turn(
+                1,
+                Totals::default(),
+                reason,
+                &CancellationToken::new()
+            )),
+            Err(SessionError::Write(_))
+        ));
+        assert!(!events.lock().unwrap().iter().any(|event| matches!(&event.kind, EventKind::Record(appended) if matches!(appended.record.body, RecordBody::TurnFinished(_)))));
+    }
+}
+
+#[test]
+fn grant_hold_stops_offered_calls_before_preparation_and_propagates_writer_damage() {
+    use crate::record::ToolStatus;
+    use crate::session::calls::{Called, tool_uses};
+    for fault in [None, Some(0), Some(1), Some(2), Some(3)] {
+        let mut h = harness(Vec::new());
+        let backend = reads::Backend::plain();
+        h.session.reads = Some(backend.clone());
+        let (_, answer) = pending(&mut h.session);
+        h.session.fail_grant(answer, "failed").unwrap();
+        let content = vec![ContentBlock::ToolUse {
+            id: "later".into(),
+            name: "read".into(),
+            disposition: crate::provider::Disposition::Executable,
+            args: serde_json::from_value(json!({"path":"later"})).unwrap(),
+            display: None,
+        }];
+        let called = Called {
+            output: Seq(0),
+            uses: tool_uses(&content, h.session.offering.as_ref(), false),
+        };
+        if let Some(step) = fault {
+            h.fs.plan(step, Fault::Fail);
+        }
+        let result = block_on(h.session.answer(called, false, &CancellationToken::new()));
+        if fault.is_some() {
+            assert!(matches!(result, Err(SessionError::Write(_))));
+        } else {
+            result.unwrap();
+            assert!(h.bodies().iter().any(|body| matches!(body,RecordBody::ToolOutcome(outcome) if outcome.status == ToolStatus::NotExecuted && matches!(&outcome.result, crate::record::Spill::Inline(result) if result == admit::STOPPING))));
+        }
+        assert_eq!(backend.log(), Vec::<String>::new());
+    }
 }
