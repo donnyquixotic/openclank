@@ -53,6 +53,13 @@ pub(crate) enum UpdateError {
 pub(crate) enum BaselineResult {
     Unchanged,
     Written,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Reload recomputes the comparison before asking for consent"
+        )
+    )]
     Reload {
         loss: Relaxation,
         target: Restrictions,

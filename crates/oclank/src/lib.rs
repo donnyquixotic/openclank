@@ -13,27 +13,14 @@ mod interactive;
 mod keys;
 mod launch;
 mod paths;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The recovery interface is not connected to the command-line entry"
-    )
-)]
 mod policy_sources;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The recovery screen awaits its command-line entry"
-    )
-)]
 mod recovery;
 mod report;
 mod repository;
 mod setup;
 mod store;
 
+use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
@@ -43,8 +30,20 @@ use clap::{Parser, Subcommand};
 #[derive(Debug, Parser)]
 // `bin_name` keeps the usage line at `oclank` on every platform; without it
 // clap shows the executable file name, which is `oclank.exe` on Windows.
-#[command(name = "oclank", bin_name = "oclank", version, about)]
+#[command(
+    name = "oclank",
+    bin_name = "oclank",
+    version,
+    about,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
+    /// Settles interrupted work in a recorded session.
+    #[arg(long, value_name = "SESSION_ID", conflicts_with = "continue_session")]
+    resume: Option<OsString>,
+    /// Settles interrupted work in the newest session for this directory.
+    #[arg(long = "continue", conflicts_with = "resume")]
+    continue_session: bool,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -61,7 +60,11 @@ enum Commands {
 /// Parses the command line, runs the selected command and returns its exit code.
 #[must_use]
 pub fn run() -> ExitCode {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    if let Some(choice) = cli.recovery() {
+        return recovery::entry::main(choice, Streams::now());
+    }
+    match cli.command {
         Some(Commands::Exec(args)) => exec::main(&args),
         Some(Commands::Doctor) => doctor::main(),
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
@@ -78,6 +81,18 @@ pub fn run() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+    }
+}
+
+impl Cli {
+    fn recovery(&self) -> Option<recovery::entry::Choice<'_>> {
+        self.resume
+            .as_deref()
+            .map(recovery::entry::Choice::Resume)
+            .or_else(|| {
+                self.continue_session
+                    .then_some(recovery::entry::Choice::Continue)
+            })
     }
 }
 
@@ -150,10 +165,32 @@ mod tests {
     use std::cell::Cell;
     use std::process::ExitCode;
 
-    use super::{Bare, Streams, bare, set_up_then_open};
+    use super::{Bare, Cli, Streams, bare, set_up_then_open};
+    use clap::Parser as _;
 
     const fn streams(input: bool, output: bool) -> Streams {
         Streams { input, output }
+    }
+
+    #[test]
+    fn recovery_flags_select_only_bare_invocations() {
+        let id = "019a6d0e-7c00-7000-8000-000000000001";
+        let cli = Cli::try_parse_from(["oclank", "--resume", id]).unwrap();
+        assert_eq!(
+            cli.recovery(),
+            Some(crate::recovery::entry::Choice::Resume(id.as_ref()))
+        );
+        let cli = Cli::try_parse_from(["oclank", "--continue"]).unwrap();
+        assert_eq!(
+            cli.recovery(),
+            Some(crate::recovery::entry::Choice::Continue)
+        );
+        assert!(Cli::try_parse_from(["oclank", "--resume"]).is_err());
+        assert!(Cli::try_parse_from(["oclank", "--resume", id, "--continue"]).is_err());
+        for command in ["exec", "doctor", "setup"] {
+            assert!(Cli::try_parse_from(["oclank", "--resume", id, command]).is_err());
+            assert!(Cli::try_parse_from(["oclank", "--continue", command]).is_err());
+        }
     }
 
     #[test]

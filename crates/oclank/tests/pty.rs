@@ -28,6 +28,8 @@ const ROWS: u16 = 30;
 /// The cursor-position query a terminal answers.
 const QUERY: &[u8] = b"\x1b[6n";
 
+#[path = "pty/recovery.rs"]
+mod recovery;
 #[path = "pty/sources.rs"]
 mod sources;
 
@@ -84,6 +86,10 @@ impl Terminal {
     /// `oclank` with no arguments, in `dir`'s working directory, on its
     /// configuration and data directories alone.
     fn bare(dir: &Path) -> Self {
+        Self::arguments(dir, &[])
+    }
+
+    fn arguments(dir: &Path, args: &[&str]) -> Self {
         let pty = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -93,6 +99,7 @@ impl Terminal {
             })
             .unwrap();
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_oclank"));
+        command.args(args);
         command.env_clear();
         command.env("PATH", std::env::var_os("PATH").unwrap_or_default());
         command.env("HOME", dir);

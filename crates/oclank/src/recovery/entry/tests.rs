@@ -1,4 +1,5 @@
 use super::*;
+use clap::Parser as _;
 
 #[test]
 fn recovery_requires_both_terminal_streams() {
@@ -39,10 +40,16 @@ fn invalid_ids_have_a_fixed_cause_and_never_select_a_path_or_directory() {
         ids.push(std::ffi::OsString::from_wide(&[0xd800]));
     }
     for raw in ids {
+        let cli = crate::Cli::try_parse_from([
+            std::ffi::OsString::from("oclank"),
+            std::ffi::OsString::from("--resume"),
+            raw,
+        ])
+        .unwrap();
         let mut input = io::Cursor::new("d\n");
         let mut output = Vec::new();
         let error = run(
-            Choice::Resume(raw.as_os_str()),
+            cli.recovery().unwrap(),
             Path::new("unused"),
             &redactor,
             || panic!("explicit recovery never needs the current directory"),
