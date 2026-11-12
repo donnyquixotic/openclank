@@ -12,6 +12,7 @@ use crate::policy_sources::resume::{Failure, Recovered};
 use crate::policy_sources::start::{Consent, StartError};
 
 mod credentials;
+pub(crate) mod entry;
 pub(crate) mod render;
 use render::{line, present};
 
@@ -66,23 +67,7 @@ pub(crate) fn screen(
         }
     }
     recovered.complete_boundary(data, redactor, |question| {
-        output.write_all(
-            question_display(question, redactor)
-                .map_err(io::Error::other)?
-                .as_bytes(),
-        )?;
-        line(output, redactor, "Accept this relaxation? [y/N]")?;
-        output.flush()?;
-        let mut answer = String::new();
-        input.read_line(&mut answer)?;
-        Ok(
-            if answer.trim().eq_ignore_ascii_case("y") || answer.trim().eq_ignore_ascii_case("yes")
-            {
-                Consent::Accepted
-            } else {
-                Consent::Refused
-            },
-        )
+        confirm(question, redactor, input, output)
     });
     if let Some(failure) = recovered.failure()
         && fatal(failure)
@@ -115,6 +100,30 @@ pub(crate) fn screen(
     line(output, redactor, &message)?;
     output.flush()?;
     Ok(code)
+}
+
+fn confirm(
+    question: &crate::policy_sources::load::Question,
+    redactor: &Redactor,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> io::Result<Consent> {
+    output.write_all(
+        question_display(question, redactor)
+            .map_err(io::Error::other)?
+            .as_bytes(),
+    )?;
+    line(output, redactor, "Accept this relaxation? [y/N]")?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(
+        if answer.trim().eq_ignore_ascii_case("y") || answer.trim().eq_ignore_ascii_case("yes") {
+            Consent::Accepted
+        } else {
+            Consent::Refused
+        },
+    )
 }
 
 const fn fatal(failure: &Failure) -> bool {

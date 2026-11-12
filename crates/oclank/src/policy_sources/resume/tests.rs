@@ -10,6 +10,7 @@ use std::{env, fs, path::PathBuf};
 mod boundary;
 mod child_settlement;
 mod effects;
+mod entry;
 mod finalization;
 mod fixture;
 mod inspection;
