@@ -25,6 +25,10 @@ pub(super) struct Terminal {
 
 impl Terminal {
     pub(super) fn start(scratch: &Path, socket: &Path, point: Point, key: &str) -> Self {
+        Self::fixture(scratch, socket, point.name(), key)
+    }
+
+    pub(super) fn fixture(scratch: &Path, socket: &Path, case: &str, key: &str) -> Self {
         configure(scratch);
         let pty = native_pty_system()
             .openpty(PtySize {
@@ -54,7 +58,7 @@ impl Terminal {
         command.env("OCLANK_CONFIG_DIR", scratch.join("config"));
         command.env("OCLANK_DATA_DIR", scratch.join("data"));
         command.env("OCLANK_NO_KEYCHAIN", "1");
-        command.env(CHILD_CASE, point.name());
+        command.env(CHILD_CASE, case);
         command.env(CHILD_SOCKET, socket);
         command.env(CHILD_KEY, key);
         command.cwd(scratch.join("work"));
