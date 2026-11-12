@@ -81,6 +81,7 @@ impl ResumedSession {
         for (id, child) in &mut self.children {
             let listed = self.reconcile.iter().any(|entry| entry.session == *id);
             if child.settle_if_clean(&mut self.session, listed)? {
+                self.automatic_closures += 1;
                 settled.push(*id);
             }
         }

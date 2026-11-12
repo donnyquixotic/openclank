@@ -46,6 +46,7 @@ fn unsupported_scope_keeps_recovery_readable_and_never_hands_off_a_writer() {
         recovered.failure(),
         Some(Failure::Scope(ScopeFailure::Mismatch))
     ));
+    assert!(recovered.warning().is_none());
     assert!(
         recovered
             .records()
@@ -72,4 +73,19 @@ fn unsupported_scope_keeps_recovery_readable_and_never_hands_off_a_writer() {
     );
     assert!(result.is_err());
     assert!(!data.join("rules").exists());
+    recover(&effects, &redactor, &layout, &data, |_| {
+        panic!("unsupported recovery never asks for authority")
+    })
+    .unwrap()
+    .shutdown()
+    .unwrap();
+    let records = oclank_core::record::open(effects, redactor, layout)
+        .unwrap()
+        .records;
+    assert!(matches!(
+        records.last().map(|record| &record.body),
+        Some(RecordBody::Shutdown(Shutdown {
+            reason: ShutdownReason::Quit
+        }))
+    ));
 }

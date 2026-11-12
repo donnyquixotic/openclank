@@ -49,6 +49,7 @@ pub(super) struct Recovery<'a> {
 /// What recovery found across every open delegate.
 #[derive(Default)]
 pub(super) struct Children {
+    pub(super) automatic_closures: usize,
     /// By the delegate's op.
     pub(super) delegates: BTreeMap<Op, Child>,
     /// The children's unclosed `always` answers: stored, declined or left
@@ -78,6 +79,7 @@ pub(super) enum CompletionError {
 
 /// What recovering one readable child found.
 struct Recovered {
+    automatic_closures: usize,
     child: Child,
     grants: StoredGrants,
     open: Option<OpenChild>,
@@ -147,6 +149,7 @@ pub(super) fn recover(
         };
         let child = match recovered {
             Some(recovered) => {
+                children.automatic_closures += recovered.automatic_closures;
                 children.grants.extend(recovered.grants);
                 if let Some(open) = recovered.open {
                     children.open.insert(id, open);
@@ -197,6 +200,7 @@ fn recover_child(
         &root.records,
         spawned,
     );
+    let original_len = records.len();
     let mut child = Session { writer, records };
     let stored = grants::store_unclosed(&child.records, id, &root.records, recovery.grants);
     copy_closures(&mut child, &root.records)?;
@@ -209,6 +213,7 @@ fn recover_child(
         &proven_reads,
     )?;
     finish_open_turn(&mut child, &found)?;
+    let automatic_closures = super::closures(&child.records[original_len..]);
     let Ok(settled) = Replay::fold(&child.records, &payloads) else {
         return Ok(None);
     };
@@ -217,12 +222,14 @@ fn recover_child(
         // this step wrote in it must be durable first.
         child.writer.sync_pending()?;
         return Ok(Some(Recovered {
+            automatic_closures,
             child: Child::Settled(envelope(id, &settled)),
             grants: stored,
             open: None,
         }));
     }
     Ok(Some(Recovered {
+        automatic_closures,
         child: Child::Waiting(entries),
         grants: stored,
         open: Some(OpenChild {

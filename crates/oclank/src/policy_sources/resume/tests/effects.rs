@@ -6,6 +6,7 @@ pub(super) enum Hook {
     AfterRule { rule: PathBuf, target: PathBuf },
     AfterResume { target: PathBuf },
     BoundaryFailure { sync: bool },
+    ShutdownFailure { sync: bool },
 }
 
 struct State {
@@ -42,6 +43,21 @@ impl StoreFile for File {
                     *self.state.fail_sync.lock().unwrap() = true;
                 } else {
                     return Err(io::Error::other("boundary write fault"));
+                }
+            }
+        }
+        if matches!(
+            record.as_ref().map(|record| &record.body),
+            Some(RecordBody::Shutdown(_))
+        ) {
+            let mut hook = self.state.hook.lock().unwrap();
+            if let Some(Hook::ShutdownFailure { sync }) = hook.as_ref() {
+                let sync = *sync;
+                hook.take();
+                if sync {
+                    *self.state.fail_sync.lock().unwrap() = true;
+                } else {
+                    return Err(io::Error::other("shutdown write fault"));
                 }
             }
         }

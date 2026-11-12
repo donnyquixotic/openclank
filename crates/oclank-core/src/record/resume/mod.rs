@@ -9,6 +9,7 @@
 //! nothing twice.
 
 mod children;
+mod details;
 mod edit;
 mod grant_stores;
 mod grants;
@@ -33,6 +34,7 @@ use children::{OpenChild, Recovery};
 
 use crate::record::replay::Payloads;
 use crate::redact::Redactor;
+pub use details::ReconcileDetails;
 pub use edit::Inspected;
 pub use grant_stores::GrantStores;
 pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
@@ -68,9 +70,16 @@ pub struct ResumedSession {
     /// The children of open delegates, held under their locks until each
     /// delegate's outcome exists.
     children: BTreeMap<SessionId, OpenChild>,
+    automatic_closures: usize,
 }
 
 impl ResumedSession {
+    /// Outcomes written automatically by this recovery, including its children.
+    #[must_use]
+    pub const fn automatic_closures(&self) -> usize {
+        self.automatic_closures
+    }
+
     /// The writer, for what it reports: its position and any damage.
     #[must_use]
     pub const fn writer(&self) -> &Writer {
@@ -197,6 +206,7 @@ pub fn resume_with_stores(
     let found = Replay::fold(&records, &payloads)?;
     let proven_reads = read_proof::root(&records, &payloads, &found.operations);
     let from_seq = records.last().map_or(Seq(0), |record| record.seq);
+    let original_len = records.len();
     let mut session = Session { writer, records };
     let mut stored =
         grants::store_unclosed(&session.records, session.id(), &session.records, grants);
@@ -221,6 +231,8 @@ pub fn resume_with_stores(
         from_seq, repaired, &reconcile, found,
     )))?;
     let replay = Replay::fold(&session.records, &payloads)?;
+    let automatic_closures =
+        closures(&session.records[original_len..]) + children.automatic_closures;
     Ok(ResumedSession {
         session,
         replay,
@@ -229,7 +241,22 @@ pub fn resume_with_stores(
         grants: stored.closures,
         pending_grants: stored.pending,
         children: children.open,
+        automatic_closures,
     })
+}
+
+fn closures(records: &[Record]) -> usize {
+    records
+        .iter()
+        .filter(|record| {
+            matches!(
+                record.body,
+                RecordBody::ToolOutcome(_)
+                    | RecordBody::RequestOutcome(_)
+                    | RecordBody::CompactionFailed(_)
+            )
+        })
+        .count()
 }
 
 /// The record that closes a resume, its lists cut to their bound.

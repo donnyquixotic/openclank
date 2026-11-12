@@ -9,6 +9,7 @@ use std::{env, fs, path::PathBuf};
 
 mod boundary;
 mod effects;
+mod finalization;
 mod fixture;
 mod inspection;
 mod scope;
