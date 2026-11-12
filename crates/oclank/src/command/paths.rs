@@ -21,6 +21,7 @@ pub(super) struct DataRoots {
 
 impl DataRoots {
     /// Retains supplied absolute roots without resolving the supplied canonical root again.
+    /// Prepares argument inputs once, retaining executable spellings from the held lookup.
     pub(super) fn new(recorded: &Path, canonical: &Path) -> Result<Self, PrepareError> {
         let recorded_normal = required(recorded)?;
         let canonical_normal = required(canonical)?;
@@ -109,6 +110,7 @@ impl PreparedPaths {
         Self::new_with(worktree, executable, &mut |_| {})
     }
 
+    /// Observes each new exact input, rather than each native syscall.
     pub(super) fn new_with(
         worktree: &Path,
         executable: &PreparedExecutable,
@@ -139,6 +141,7 @@ impl PreparedPaths {
         })
     }
 
+    /// Reuses an exact input, or observes it once before native preparation.
     pub(super) fn prepare(
         &mut self,
         text: &str,
@@ -160,6 +163,7 @@ impl PreparedPaths {
         Ok(())
     }
 
+    /// Qualified lexical and resolved entries, including the held executable spellings.
     pub(super) fn spellings(&self) -> impl Iterator<Item = CommandSpelling<'_>> {
         self.executable.iter().map(Qualified::lend).chain(
             self.entries
@@ -176,10 +180,12 @@ impl PreparedPaths {
         )
     }
 
+    /// Any native argument failure prevents a later rule from allowing this invocation.
     pub(super) fn unresolvable(&self) -> bool {
         self.errors().next().is_some()
     }
 
+    /// Borrows retained native argument errors without converting them to presentation text.
     pub(super) fn errors(&self) -> impl Iterator<Item = &io::Error> {
         self.entries.iter().filter_map(|entry| match &entry.input {
             Input::Qualified {
@@ -190,6 +196,7 @@ impl PreparedPaths {
         })
     }
 
+    /// Resolved argument facts retain the native existence result for the floor consumer.
     fn resolved_paths(&self) -> impl Iterator<Item = (&str, &Path, native::Presence)> {
         self.entries.iter().filter_map(|entry| match &entry.input {
             Input::Qualified {
