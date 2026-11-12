@@ -8,6 +8,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod paths;
+mod prepared;
+
+pub(crate) use paths::DataRoots;
+pub(crate) use prepared::PreparedCommand;
 
 /// Failures before command policy evaluation; native details are screened at presentation.
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +30,10 @@ pub(crate) enum PrepareError {
     CanonicalNameTooLong,
     #[error("a required command path is invalid")]
     InvalidPath,
+    #[error("commands require a bound scope")]
+    UnboundScope,
+    #[error("the command scope differs from its search path")]
+    ScopeMismatch,
 }
 
 /// The worktree and search directories fixed from one supplied session-start snapshot.
@@ -72,6 +80,15 @@ impl SearchPath {
             worktree,
             directories,
         })
+    }
+
+    /// Prepares one owned command from the current live binding, without granting permission.
+    pub(crate) fn prepare_command(
+        &self,
+        argv: Vec<String>,
+        binding: &crate::repository::Binding,
+    ) -> Result<PreparedCommand, PrepareError> {
+        PreparedCommand::prepare(self, argv, binding)
     }
 
     /// Resolves one validated argument vector without rereading ambient PATH or cwd.

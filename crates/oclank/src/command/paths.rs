@@ -1,6 +1,6 @@
 //! Native spellings retain complete byte values before lending exclusion coordinates.
 
-mod native;
+pub(super) mod native;
 
 use std::fs;
 use std::io;
@@ -12,7 +12,7 @@ use oclank_core::permissions::{CommandSpelling, Spelling, SpellingRole};
 use super::{PrepareError, PreparedExecutable};
 
 /// Actual recorded and canonical data roots; neither can stand for an unavailable observation.
-pub(super) struct DataRoots {
+pub(crate) struct DataRoots {
     recorded: PathBuf,
     recorded_normal: PathBuf,
     canonical: PathBuf,
@@ -94,14 +94,14 @@ struct Entry {
 }
 
 /// Exact-input results shared by screening and floor comparisons within one invocation.
-pub(super) struct PreparedPaths {
+pub(super) struct PreparedInputs {
     worktree: PathBuf,
     entries: Vec<Entry>,
     values: Vec<PathBuf>,
     executable: [Qualified; 2],
 }
 
-impl PreparedPaths {
+impl PreparedInputs {
     /// Prepares argument inputs once, retaining executable spellings from the held lookup.
     pub(super) fn new(
         worktree: &Path,
@@ -139,6 +139,10 @@ impl PreparedPaths {
                 Qualified::new(required(Path::new(executable.canonical()))?, worktree)?,
             ],
         })
+    }
+
+    pub(super) fn worktree(&self) -> &Path {
+        &self.worktree
     }
 
     /// Reuses an exact input, or observes it once before native preparation.
@@ -197,7 +201,7 @@ impl PreparedPaths {
     }
 
     /// Resolved argument facts retain the native existence result for the floor consumer.
-    fn resolved_paths(&self) -> impl Iterator<Item = (&str, &Path, native::Presence)> {
+    pub(super) fn resolved_paths(&self) -> impl Iterator<Item = (&str, &Path, native::Presence)> {
         self.entries.iter().filter_map(|entry| match &entry.input {
             Input::Qualified {
                 resolved: Ok(result),
@@ -215,19 +219,7 @@ impl PreparedPaths {
         })
     }
 
-    /// Complete values for the same executable used in construction and the actual data roots.
-    pub(super) fn values<'a>(
-        &'a self,
-        executable: &'a PreparedExecutable,
-        data: &'a DataRoots,
-    ) -> impl Iterator<Item = &'a [u8]> {
-        executable
-            .values()
-            .chain(self.native_values())
-            .chain(data.values())
-    }
-
-    fn native_values(&self) -> impl Iterator<Item = &[u8]> {
+    pub(super) fn values(&self) -> impl Iterator<Item = &[u8]> {
         std::iter::once(self.worktree.as_os_str().as_bytes())
             .chain(self.entries.iter().map(|entry| entry.text.as_bytes()))
             .chain(self.values.iter().map(|path| path.as_os_str().as_bytes()))
