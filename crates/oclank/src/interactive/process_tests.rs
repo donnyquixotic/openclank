@@ -18,6 +18,7 @@ use oclank_core::redact::Redactor;
 use crate::fixture::{KEY, Scratch};
 use crate::store::FileSystem;
 
+mod ownership;
 mod terminal;
 
 use terminal::{Terminal, until};
@@ -140,6 +141,9 @@ fn child() {
     let Ok(selected) = std::env::var(CHILD_CASE) else {
         return;
     };
+    if selected == "ownership" {
+        ownership::child();
+    }
     let point = [
         Point::Unpublished,
         Point::Published,
