@@ -11,6 +11,7 @@ use oclank_core::redact::Redactor;
 use crate::policy_sources::resume::{Failure, Recovered};
 use crate::policy_sources::start::{Consent, StartError};
 
+mod credentials;
 pub(crate) mod render;
 use render::{line, present};
 
