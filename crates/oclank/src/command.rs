@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 pub(crate) mod environment;
 mod paths;
 mod prepared;
+pub(crate) mod transport;
 
 pub(crate) use paths::DataRoots;
 pub(crate) use prepared::PreparedCommand;
