@@ -101,7 +101,7 @@ pub(crate) fn latest(
 
 fn session_id(name: &OsStr) -> Option<SessionId> {
     let text = name.to_str()?;
-    let id: SessionId = serde_json::from_value(serde_json::Value::String(text.to_owned())).ok()?;
+    let id = SessionId(text.parse().ok()?);
     (id.0.get_version_num() == 7 && id.to_string() == text).then_some(id)
 }
 

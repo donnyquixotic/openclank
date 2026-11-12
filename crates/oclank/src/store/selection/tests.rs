@@ -167,6 +167,46 @@ fn unreadable_first_headers_are_skipped_without_repairing_them() {
 }
 
 #[test]
+fn invalid_header_metadata_is_rejected_without_writes_and_skipped_in_selection() {
+    let f = Fixture::new();
+    let valid = f.session(None);
+    for (field, value) in [
+        ("seq", serde_json::json!(2)),
+        ("first_seq", serde_json::json!(2)),
+        ("segment", serde_json::json!(2)),
+        ("previous", serde_json::json!("records-000000.jsonl")),
+        (
+            "session",
+            serde_json::json!("00000000-0000-4000-8000-000000000000"),
+        ),
+    ] {
+        let mut invalid = f.session(None);
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&fs::read(invalid.segment(1)).unwrap()).unwrap();
+        record[field] = value;
+        if field == "session" {
+            let renamed = f
+                .data
+                .join("sessions")
+                .join(record[field].as_str().unwrap());
+            fs::rename(invalid.dir(), &renamed).unwrap();
+            invalid = Layout::new(renamed);
+        }
+        let mut bytes = serde_json::to_vec(&record).unwrap();
+        bytes.push(b'\n');
+        fs::write(invalid.segment(1), &bytes).unwrap();
+        let lock = fs::read(invalid.lock()).unwrap();
+        assert!(matches!(
+            root(f.effects.as_ref(), &invalid),
+            Err(Error::InvalidHeader)
+        ));
+        assert_eq!(f.latest().unwrap(), valid);
+        assert_eq!(fs::read(invalid.segment(1)).unwrap(), bytes);
+        assert_eq!(fs::read(invalid.lock()).unwrap(), lock);
+    }
+}
+
+#[test]
 fn locked_or_corrupt_winner_is_never_replaced_with_an_older_session() {
     let f = Fixture::new();
     f.session(None);
