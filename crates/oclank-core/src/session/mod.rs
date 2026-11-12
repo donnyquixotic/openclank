@@ -18,6 +18,7 @@ mod commands;
 mod edit;
 mod inbox;
 mod model;
+mod ownership;
 mod preparation;
 mod reload;
 mod step;
@@ -166,6 +167,9 @@ pub enum SessionError {
     /// A headless load needs a user acknowledgement; no further call is admitted.
     #[error("permission acknowledgement required: {0}")]
     PermissionAcknowledgement(String),
+    /// A completed root operation may still own a running process.
+    #[error("operation {} needs process ownership acknowledgement", .0.0)]
+    OwnershipAcknowledgement(Seq),
     /// A displayed comparison token cannot be allocated without reuse.
     #[error("permission comparison tokens exhausted")]
     PermissionPromptsExhausted,

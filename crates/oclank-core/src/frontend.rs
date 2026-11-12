@@ -23,6 +23,8 @@ pub enum Command {
     Submit(Submission),
     /// The user's answer to the approval prompt for `op`.
     Answer { op: Op, answer: PromptAnswer },
+    /// Acknowledges unresolved process ownership for a root-session operation.
+    Acknowledge { op: Op },
     /// Cancels the current step and ends the turn.
     Cancel,
     /// Binds the session model from the next turn on.
