@@ -394,6 +394,14 @@ fn resolved_roots_retain_existing_versus_missing_results_without_relooking() {
         existing.resolved_paths().collect::<Vec<_>>(),
         [("real-root", Path::new("/"), native::Presence::Existing)]
     );
+    assert_eq!(
+        missing.floor_facts().root_targets,
+        oclank_core::permissions::RootTargets::NoRoot
+    );
+    assert_eq!(
+        existing.floor_facts().root_targets,
+        oclank_core::permissions::RootTargets::RootOrUnavailable
+    );
     let policy = policy();
     let redactor = Redactor::new();
     assert_eq!(screen(&missing, &data, &policy, &policy, &redactor), None);

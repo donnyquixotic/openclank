@@ -3,7 +3,9 @@
 use std::io;
 use std::path::Path;
 
-use oclank_core::permissions::{CommandSpelling, OutputForm, floor_output};
+use oclank_core::permissions::{
+    CommandSpelling, FloorHit, FloorPathFacts, OutputForm, floor_denial, floor_output,
+};
 
 use super::paths::PreparedInputs;
 use super::paths::floor::GitLocations;
@@ -71,6 +73,14 @@ impl PreparedCommand {
         self.inputs.worktree()
     }
 
+    /// Pure facts for this owner's original tail words and actual bound Git locations.
+    pub(crate) fn floor_facts(&self) -> FloorPathFacts<'_> {
+        FloorPathFacts {
+            root_targets: self.inputs.root_targets(&self.executable.argv()[1..]),
+            output_outside_git: self.output_outside_git(),
+        }
+    }
+
     fn output_outside_git(&self) -> Option<&str> {
         self.inputs
             .output_outside_git(&self.executable.argv()[1..], &self.git)
@@ -81,6 +91,15 @@ impl PreparedCommand {
         &self,
     ) -> impl Iterator<Item = (&str, &Path, super::paths::native::Presence)> {
         self.inputs.resolved_paths()
+    }
+
+    /// The first code-owned floor hit, with names and facts from this same invocation.
+    pub(crate) fn floor_denial(&self) -> Option<FloorHit> {
+        floor_denial(
+            self.executable.names(),
+            &self.executable.argv()[1..],
+            self.floor_facts(),
+        )
     }
 
     /// Held executable and qualified argument spellings; bound Git locations are not arguments.
