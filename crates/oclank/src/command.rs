@@ -7,6 +7,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod paths;
+
 /// Failures before command policy evaluation; native details are screened at presentation.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PrepareError {
