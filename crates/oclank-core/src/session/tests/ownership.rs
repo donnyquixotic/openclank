@@ -7,7 +7,7 @@ use crate::record::{
 };
 use tokio::sync::mpsc;
 
-fn operation(session: &mut Session, ownership: Option<Ownership>) -> Seq {
+pub(in crate::session) fn operation(session: &mut Session, ownership: Option<Ownership>) -> Seq {
     let op = session.writer.next_seq();
     session
         .append(RecordBody::ToolCall(ToolCall {
@@ -57,24 +57,7 @@ fn operation(session: &mut Session, ownership: Option<Ownership>) -> Seq {
         .unwrap();
     if let Some(ownership) = ownership {
         session
-            .append(RecordBody::ToolOutcome(ToolOutcome {
-                op,
-                status: ToolStatus::Error,
-                reason: None,
-                error: None,
-                exit: None,
-                duration_ms: 0,
-                result: Spill::Inline(String::new()),
-                capture: None,
-                touched: None,
-                process: Some(ProcessOutcome {
-                    pgid: Some(7),
-                    reaped: ownership == Ownership::Known,
-                    ownership,
-                }),
-                edit: None,
-                envelope: None,
-            }))
+            .append(RecordBody::ToolOutcome(outcome(op, ownership)))
             .unwrap();
     }
     op
@@ -253,3 +236,27 @@ fn each_unknown_root_operation_requires_its_own_acknowledgement() {
     assert!(h.session.ready().unwrap());
     assert_eq!(reconciled(&h.records()), 2);
 }
+
+/// A released command's report for the ownership transition tests.
+pub(in crate::session) fn outcome(op: Seq, ownership: Ownership) -> ToolOutcome {
+    ToolOutcome {
+        op,
+        status: ToolStatus::Error,
+        reason: None,
+        error: None,
+        exit: None,
+        duration_ms: 0,
+        result: Spill::Inline(String::new()),
+        capture: None,
+        touched: None,
+        process: Some(ProcessOutcome {
+            pgid: Some(7),
+            reaped: ownership == Ownership::Known,
+            ownership,
+        }),
+        edit: None,
+        envelope: None,
+    }
+}
+
+mod finalization;

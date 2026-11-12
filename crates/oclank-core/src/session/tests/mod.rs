@@ -21,7 +21,7 @@ mod bound;
 mod commands;
 mod edits;
 mod fake;
-mod ownership;
+pub(in crate::session) mod ownership;
 mod reads;
 mod retry;
 mod spend;

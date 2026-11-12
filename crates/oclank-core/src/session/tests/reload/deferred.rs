@@ -1,6 +1,6 @@
 use super::*;
 
-fn active_ready(question: &Question, held: Policy) -> Attempt {
+pub(super) fn active_ready(question: &Question, held: Policy) -> Attempt {
     Attempt::Ready(Ready {
         loaded: Loaded {
             policy: held,
@@ -16,7 +16,7 @@ fn holding(fs: &SimFs, source: Arc<dyn PolicySource>, held: Policy) -> Session {
     session.set_source_activity(Activity::Active);
     session
 }
-fn answer(session: &mut Session, id: u64) {
+pub(super) fn answer(session: &mut Session, id: u64) {
     session.reload_permissions().unwrap();
     block_on(session.wait_reload(&CancellationToken::new(), false)).unwrap();
     session

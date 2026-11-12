@@ -65,6 +65,20 @@ impl Session {
         }
     }
 
+    pub(in crate::session) async fn idle_source_boundary(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<(), SessionError> {
+        if self
+            .reload
+            .as_ref()
+            .is_some_and(|reload| reload.activity == Activity::Active)
+        {
+            self.source_boundary(false, cancel).await?;
+        }
+        Ok(())
+    }
+
     pub(in crate::session) async fn source_boundary(
         &mut self,
         questions: bool,
@@ -73,6 +87,13 @@ impl Session {
         let Some(mut reload) = self.reload.take() else {
             return Ok(());
         };
+        let replay = self.fold()?;
+        if replay.open_turn.is_some() || crate::session::ownership::pending(&replay).is_some() {
+            reload.activity = Activity::Active;
+            self.reload = Some(reload);
+            return Ok(());
+        }
+        reload.activity = Activity::SafeBoundary;
         if self.source_stopping() {
             self.reload = Some(reload);
             return Ok(());

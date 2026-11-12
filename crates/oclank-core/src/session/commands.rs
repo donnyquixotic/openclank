@@ -94,6 +94,10 @@ impl Session {
             if self.quitting || (self.inbox.is_none() && !self.reload_loading()) {
                 break;
             }
+            self.idle_source_boundary(&quit).await?;
+            if self.quitting {
+                break;
+            }
             match self.next_command(&quit).await? {
                 Some(command) => self.handle(command, None)?,
                 None => self.quitting |= quit.is_cancelled() || self.ending == Ending::Interactive,

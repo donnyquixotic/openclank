@@ -1,8 +1,12 @@
 //! Root process ownership is acknowledged durably before another turn can start.
 
+use super::admit::Ran;
 use super::commands::Refusal;
-use super::{Session, SessionError};
-use crate::record::{Op, OwnershipSettled, Reconciled, RecordBody, Replay, ToolState};
+use super::{Session, SessionError, error_message};
+use crate::record::{
+    EngineError, Op, Ownership, OwnershipSettled, Reconciled, RecordBody, Replay, ToolOutcome,
+    ToolState,
+};
 
 /// The first root operation whose completed process ownership remains unresolved.
 pub(super) fn pending(replay: &Replay) -> Option<Op> {
@@ -42,5 +46,30 @@ impl Session {
             stop: None,
         }))?;
         Ok(())
+    }
+}
+
+impl Session {
+    /// Records a command outcome after its caller has released the supervisor.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "The process backend is not connected to sessions")
+    )]
+    pub(super) fn finish_process(&mut self, outcome: ToolOutcome) -> Result<Ran, SessionError> {
+        let unknown = outcome
+            .process
+            .is_some_and(|process| process.ownership == Ownership::Unknown);
+        let op = outcome.op;
+        self.append(RecordBody::ToolOutcome(outcome))?;
+        if !unknown {
+            return Ok(Ran::Finished);
+        }
+        self.set_source_activity(crate::permissions::source_load::Activity::Active);
+        self.append(RecordBody::Error(EngineError {
+            class: "ownership".into(),
+            message: error_message(&self.redactor, "A process started by this command may still be running. Acknowledge it to continue."),
+            op: Some(op),
+        }))?;
+        Ok(Ran::Ownership)
     }
 }

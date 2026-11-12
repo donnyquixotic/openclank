@@ -56,13 +56,13 @@ pub(super) fn intent_hash(
     ContentHash::of(canonical.to_string().as_bytes())
 }
 
-/// How an admitted read ended for the calls after it: once a read is
-/// cancelled or times out, no further call of its output runs, since
-/// recovery cannot prove an admission that followed one.
+/// Whether later calls of the output may run, retaining an ownership stop
+/// until the turn's cancellation state is final.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ran {
     Finished,
     Stopped,
+    Ownership,
 }
 
 /// An admitted read's tool and validated call, with the arguments its
