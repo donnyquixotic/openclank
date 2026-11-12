@@ -1,3 +1,3 @@
-//! Linux child inspection supplies procfs candidates and nonreaping kernel membership queries.
+//! The dedicated Linux supervisor owns only its command tree; containment proves that tree empty.
 
 mod contain;
