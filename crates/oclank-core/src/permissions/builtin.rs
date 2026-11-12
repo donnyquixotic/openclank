@@ -10,6 +10,14 @@ use serde_json::{Map, Value, json};
 use super::SecretExclusions;
 use crate::record::{ConfigSource, PermissionMode, Policy, Rule, SandboxState};
 
+mod catalog;
+mod command;
+mod output;
+
+use catalog::{FLOOR, Row};
+pub use command::{FloorHit, FloorPathFacts, RootTargets, floor_denial};
+pub use output::{OutputForm, floor_output};
+
 /// The policy a session runs under before its sources are activated.
 #[must_use]
 pub fn builtin_policy(mode: PermissionMode, sandbox: SandboxState) -> Policy {
@@ -31,83 +39,24 @@ pub fn builtin_policy(mode: PermissionMode, sandbox: SandboxState) -> Policy {
 /// The built-in deny rows, in catalog order.
 #[must_use]
 pub fn deny_floor() -> Vec<Rule> {
-    FLOOR
-        .iter()
-        .map(|(id, program, predicate)| floor_rule(id, program, predicate()))
-        .collect()
+    FLOOR.iter().map(floor_rule).collect()
 }
-
-/// Each row's ID, program and ordered predicate atoms.
-type Row = (&'static str, &'static str, fn() -> Value);
-
-const FLOOR: [Row; 12] = [
-    ("deny.git.push-force", "git", || {
-        json!([
-            {"operand_prefix": ["push"]},
-            {"option_present": ["--force", "-f", "--force-with-lease"]},
-        ])
-    }),
-    (
-        "deny.git.branch-delete",
-        "git",
-        || json!([{"operand_prefix": ["branch"]}, {"option_present": ["-D"]}]),
-    ),
-    (
-        "deny.git.reflog-expire",
-        "git",
-        || json!([{"operand_prefix": ["reflog", "expire"]}]),
-    ),
-    ("deny.git.gc-prune-now", "git", || {
-        json!([
-            {"operand_prefix": ["gc"]},
-            {"option_value": {"names": ["--prune"], "equals": "now"}},
-        ])
-    }),
-    ("deny.rm.recursive-force-root", "rm", || {
-        json!([
-            {"option_present": ["-r"]},
-            {"option_present": ["-f"]},
-            {"target_word_in": ["/", "~", "$HOME"]},
-        ])
-    }),
-    ("deny.sudo", "sudo", || json!([])),
-    ("deny.su", "su", || json!([])),
-    ("deny.doas", "doas", || json!([])),
-    (
-        "deny.chmod.recursive-root",
-        "chmod",
-        || json!([{"option_present": ["-R"]}, {"target_path": "filesystem_root"}]),
-    ),
-    (
-        "deny.chown.recursive-root",
-        "chown",
-        || json!([{"option_present": ["-R"]}, {"target_path": "filesystem_root"}]),
-    ),
-    (
-        "deny.curl.git-output",
-        "curl",
-        || json!([{"output_path": {"options": ["-o", "-O"], "within": "git_metadata"}}]),
-    ),
-    (
-        "deny.wget.git-output",
-        "wget",
-        || json!([{"output_path": {"options": ["-o", "-O"], "within": "git_metadata"}}]),
-    ),
-];
 
 /// A floor row as its snapshot records it: the catalog name, the bare
 /// program name as the executable, and the version-3 predicate.
-fn floor_rule(id: &str, program: &str, predicate: Value) -> Rule {
+fn floor_rule(row: &Row) -> Rule {
+    let Row { id, program, atoms } = row;
+    let predicate = Value::Array(atoms.iter().map(catalog::Atom::record).collect());
     let builtin = object([
         ("version", Value::from(3)),
-        ("id", Value::from(id)),
-        ("program", Value::from(program)),
+        ("id", Value::from(*id)),
+        ("program", Value::from(*program)),
         ("binding", json!({"by": "program_name"})),
         ("predicate", predicate),
     ]);
     Rule(object([
         ("name", Value::from(format!("builtin:{id}"))),
-        ("executable", Value::from(program)),
+        ("executable", Value::from(*program)),
         ("builtin", Value::Object(builtin)),
     ]))
 }
