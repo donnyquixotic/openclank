@@ -3,19 +3,34 @@ use std::ffi::OsString;
 use std::sync::Mutex;
 
 pub(super) enum Hook {
-    AfterRule { rule: PathBuf, target: PathBuf },
-    AfterResume { target: PathBuf },
-    BoundaryFailure { sync: bool },
-    ShutdownFailure { sync: bool },
+    AfterRule {
+        rule: PathBuf,
+        target: PathBuf,
+    },
+    AfterResume {
+        target: PathBuf,
+    },
+    BoundaryFailure {
+        sync: bool,
+    },
+    ShutdownFailure {
+        sync: bool,
+    },
+    SettlementFailure {
+        outcome: bool,
+        sync: bool,
+        path: PathBuf,
+    },
 }
 
 struct State {
     hook: Mutex<Option<Hook>>,
-    fail_sync: Mutex<bool>,
+    fail_sync: Mutex<Option<PathBuf>>,
 }
 
 struct Hooked(Arc<State>);
 struct File {
+    path: PathBuf,
     inner: Box<dyn StoreFile>,
     state: Arc<State>,
 }
@@ -23,13 +38,38 @@ struct File {
 pub(super) fn hooked(hook: Hook) -> Arc<dyn Effects> {
     Arc::new(Hooked(Arc::new(State {
         hook: Mutex::new(Some(hook)),
-        fail_sync: Mutex::new(false),
+        fail_sync: Mutex::new(None),
     })))
 }
 
 impl StoreFile for File {
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         let record: Option<Record> = serde_json::from_slice(bytes).ok();
+        {
+            let mut hook = self.state.hook.lock().unwrap();
+            if let Some(Hook::SettlementFailure {
+                outcome,
+                sync,
+                path,
+            }) = hook.as_ref()
+                && path == &self.path
+                && record.as_ref().is_some_and(|record| {
+                    if *outcome {
+                        matches!(record.body, RecordBody::ToolOutcome(_))
+                    } else {
+                        matches!(record.body, RecordBody::Reconciled(_))
+                    }
+                })
+            {
+                let sync = *sync;
+                hook.take();
+                if sync {
+                    *self.state.fail_sync.lock().unwrap() = Some(self.path.clone());
+                } else {
+                    return Err(io::Error::other("settlement write fault"));
+                }
+            }
+        }
         let policy = record.as_ref().and_then(|record| match &record.body {
             RecordBody::Policy(policy) => Some(policy.source),
             _ => None,
@@ -40,7 +80,7 @@ impl StoreFile for File {
                 let sync = *sync;
                 hook.take();
                 if sync {
-                    *self.state.fail_sync.lock().unwrap() = true;
+                    *self.state.fail_sync.lock().unwrap() = Some(self.path.clone());
                 } else {
                     return Err(io::Error::other("boundary write fault"));
                 }
@@ -55,7 +95,7 @@ impl StoreFile for File {
                 let sync = *sync;
                 hook.take();
                 if sync {
-                    *self.state.fail_sync.lock().unwrap() = true;
+                    *self.state.fail_sync.lock().unwrap() = Some(self.path.clone());
                 } else {
                     return Err(io::Error::other("shutdown write fault"));
                 }
@@ -78,7 +118,9 @@ impl StoreFile for File {
         self.inner.truncate(len)
     }
     fn sync_data(&mut self) -> io::Result<()> {
-        if std::mem::take(&mut *self.state.fail_sync.lock().unwrap()) {
+        let mut pending = self.state.fail_sync.lock().unwrap();
+        if pending.as_ref() == Some(&self.path) {
+            pending.take();
             Err(io::Error::other("boundary sync fault"))
         } else {
             self.inner.sync_data()
@@ -111,12 +153,14 @@ impl Effects for Hooked {
     }
     fn create(&self, path: &Path) -> io::Result<Box<dyn StoreFile>> {
         Ok(Box::new(File {
+            path: path.to_path_buf(),
             inner: FileSystem.create(path)?,
             state: Arc::clone(&self.0),
         }))
     }
     fn open_append(&self, path: &Path) -> io::Result<Box<dyn StoreFile>> {
         Ok(Box::new(File {
+            path: path.to_path_buf(),
             inner: FileSystem.open_append(path)?,
             state: Arc::clone(&self.0),
         }))
