@@ -17,10 +17,18 @@ mod paths;
     not(test),
     expect(
         dead_code,
-        reason = "The resume coordinator is not connected to the recovery interface"
+        reason = "The recovery interface is not connected to the command-line entry"
     )
 )]
 mod policy_sources;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The recovery screen awaits its command-line entry"
+    )
+)]
+mod recovery;
 mod report;
 mod repository;
 mod setup;

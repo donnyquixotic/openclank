@@ -146,6 +146,10 @@ impl Fixture {
             .seq
     }
     pub(super) fn uncertain(&self) {
+        self.uncertain_args(JsonObject::new());
+    }
+
+    pub(super) fn uncertain_args(&self, args: JsonObject) {
         let mut writer = open(
             Arc::clone(&self.effects),
             Arc::clone(&self.redactor),
@@ -182,7 +186,7 @@ impl Fixture {
             .append(RecordBody::ToolIntent(ToolIntent {
                 op,
                 tool: "user_shell".into(),
-                args: Spill::Inline(JsonObject::new()),
+                args: Spill::Inline(args),
                 intent_hash: hash,
                 cwd: self.work.to_str().unwrap().into(),
                 preimage: Some(None),
@@ -199,6 +203,44 @@ impl Fixture {
                 policy: Seq(2),
                 child: Some(None),
                 child_budget_usd: Some(None),
+            }))
+            .unwrap();
+    }
+    pub(super) fn ownership(&self) {
+        self.uncertain_args(serde_json::from_value(json!({"argv":["sleep","100"]})).unwrap());
+        let opened = open(
+            Arc::clone(&self.effects),
+            Arc::clone(&self.redactor),
+            self.layout.clone(),
+        )
+        .unwrap();
+        let op = opened
+            .records
+            .iter()
+            .find_map(|record| match &record.body {
+                RecordBody::ToolCall(call) => Some(call.op),
+                _ => None,
+            })
+            .unwrap();
+        let mut writer = opened.writer;
+        writer
+            .append(RecordBody::ToolOutcome(ToolOutcome {
+                op,
+                status: ToolStatus::Error,
+                reason: None,
+                error: None,
+                exit: None,
+                duration_ms: 1,
+                result: Spill::Inline(String::new()),
+                capture: None,
+                touched: None,
+                process: Some(ProcessOutcome {
+                    pgid: Some(77),
+                    reaped: false,
+                    ownership: Ownership::Unknown,
+                }),
+                edit: None,
+                envelope: None,
             }))
             .unwrap();
     }
