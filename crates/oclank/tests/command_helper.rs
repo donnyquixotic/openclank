@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -210,4 +211,35 @@ fn command_child_spec_read_failure_preserves_the_native_errno() {
     assert_eq!(output.stdout, [] as [u8; 0]);
     assert_eq!(stderr, [] as [u8; 0]);
     assert!(!root.0.join("report").exists());
+}
+
+#[test]
+fn command_child_restores_default_sigpipe_in_a_non_rust_target() {
+    let root = Scratch::new();
+    let mut input = spec(&root.0);
+    input["lookup"] = json!("/bin/sh");
+    input["argv"] = json!(["model original", "-c", "kill -PIPE $$; printf survived"]);
+    input["environment"] = json!({"HOME": root.0});
+    let mut running = start(&root.0);
+    running.send(&serde_json::to_vec(&input).unwrap());
+    let (output, stderr) = running.output();
+    assert_eq!(output.status.signal(), Some(libc::SIGPIPE), "{output:?}");
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(stderr, [] as [u8; 0]);
+}
+
+#[test]
+fn command_child_exec_failure_with_closed_launch_reader_exits_two() {
+    let root = Scratch::new();
+    let mut input = spec(&root.0);
+    input["lookup"] = json!(root.0.join("missing"));
+    let mut running = start(&root.0);
+    drop(running.child.stderr.take().unwrap());
+    running.send(&serde_json::to_vec(&input).unwrap());
+    let (output, stderr) = running.output();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(output.stdout, [] as [u8; 0]);
+    assert_eq!(output.stderr, [] as [u8; 0]);
+    assert_eq!(stderr, [] as [u8; 0]);
 }

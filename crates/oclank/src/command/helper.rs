@@ -6,6 +6,8 @@ use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use nix::errno::Errno;
 use nix::fcntl::{OFlag, open};
@@ -26,6 +28,7 @@ enum Step {
     Directory,
     Arguments,
     Exec,
+    Signals = 10,
 }
 
 #[derive(Debug)]
@@ -188,7 +191,18 @@ fn execute() -> Result<Infallible, Failure> {
                 .map_err(|_| Failure::new(Step::Arguments, Errno::EINVAL))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    prepare_sigpipe_for_exec()?;
     execve(&lookup, &argv, &environment).map_err(|errno| Failure::new(Step::Exec, errno))
+}
+
+fn prepare_sigpipe_for_exec() -> Result<(), Failure> {
+    // Exec resets caught signals to default; an ignored signal would stay ignored.
+    signal_hook::flag::register(
+        signal_hook::consts::SIGPIPE,
+        Arc::new(AtomicBool::new(false)),
+    )
+    .map(|_| ())
+    .map_err(|error| Failure::io(Step::Signals, &error))
 }
 
 #[cfg(test)]

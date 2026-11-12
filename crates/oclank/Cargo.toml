@@ -42,6 +42,7 @@ libc = { workspace = true }
 # Safe held access checks and the native child's direct execve.
 nix = { workspace = true, features = ["process"] }
 rustix = { workspace = true, features = ["process", "linux_4_11"] }
+signal-hook = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { workspace = true }
