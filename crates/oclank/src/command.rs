@@ -24,6 +24,8 @@ pub(crate) enum PrepareError {
     InvalidUtf8,
     #[error("the canonical executable name exceeds 4096 bytes")]
     CanonicalNameTooLong,
+    #[error("a required command path is invalid")]
+    InvalidPath,
 }
 
 /// The worktree and search directories fixed from one supplied session-start snapshot.
