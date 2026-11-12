@@ -18,6 +18,15 @@ use super::start::{Consent, Diagnostic, StartError};
 use crate::repository::Binding;
 use oclank_core::permissions::source_load::same_policy_settings as unchanged;
 
+/// Root selection and record recovery fail before fresh authority is available.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RecoverError {
+    #[error(transparent)]
+    Selection(#[from] crate::store::selection::Error),
+    #[error(transparent)]
+    Record(#[from] ResumeError),
+}
+
 /// Fresh source metadata is separate from reconciliation and transient boundary consent.
 struct Authority {
     binding: Binding,
@@ -69,7 +78,8 @@ pub(crate) fn recover(
     data: &Path,
     inspector: &dyn Inspector,
     mut confirm: impl FnMut(&Question) -> io::Result<Consent>,
-) -> Result<Recovered, ResumeError> {
+) -> Result<Recovered, RecoverError> {
+    crate::store::selection::root(effects.as_ref(), layout)?;
     let sandbox = crate::launch::sandbox();
     let stores = Stores {
         data,
