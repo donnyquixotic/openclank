@@ -21,6 +21,7 @@ mod bound;
 mod commands;
 mod edits;
 mod fake;
+mod ownership;
 mod reads;
 mod retry;
 mod spend;

@@ -15,10 +15,11 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::NoInput`] or [`SessionError::TurnOpen`] with
-    /// nothing written, and [`SessionError::Guidance`] after its error
-    /// record with no turn started and the input still queued, for a later
-    /// attempt. Source-boundary failures can precede turn admission or follow
+    /// Returns [`SessionError::NoInput`], [`SessionError::TurnOpen`] or
+    /// [`SessionError::OwnershipAcknowledgement`] with nothing written, and
+    /// [`SessionError::Guidance`] after its error record with no turn started
+    /// and the input still queued for a later attempt. Source-boundary
+    /// failures can precede turn admission or follow
     /// its finished record. Execution errors may leave the turn open. No
     /// further turn is dispatched after these failures; the caller ends the
     /// process, and resume settles any unfinished work.
@@ -29,6 +30,9 @@ impl Session {
         let replay = self.fold()?;
         if let Some(turn) = replay.open_turn {
             return Err(SessionError::TurnOpen(turn));
+        }
+        if let Some(op) = super::ownership::pending(&replay) {
+            return Err(SessionError::OwnershipAcknowledgement(op));
         }
         let mut inputs = replay.queued_inputs;
         inputs.truncate(fitting(&inputs));
