@@ -347,7 +347,7 @@ fn grant_hold_stops_offered_calls_before_preparation_and_propagates_writer_damag
         h.session.reads = Some(backend.clone());
         let (_, answer) = pending(&mut h.session);
         h.session.fail_grant(answer, "failed").unwrap();
-        let content = vec![ContentBlock::ToolUse {
+        let content = [ContentBlock::ToolUse {
             id: "later".into(),
             name: "read".into(),
             disposition: crate::provider::Disposition::Executable,
