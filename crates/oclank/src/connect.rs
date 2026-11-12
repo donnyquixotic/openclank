@@ -111,16 +111,7 @@ pub(crate) fn connect_with(
         .endpoints
         .get(&model.endpoint)
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.to_string()))?;
-    let key = match key(endpoint) {
-        Ok(key) => key,
-        Err(error) => {
-            error.withhold_value(redactor)?;
-            return Err(error.into());
-        }
-    };
-    if let Some(key) = &key {
-        key.register(redactor)?;
-    }
+    let key = register_key(key(endpoint), redactor)?;
     let redactor = Arc::new(redactor.clone());
     let Config {
         endpoints, models, ..
@@ -141,6 +132,28 @@ pub(crate) fn connect_with(
         redactor: Arc::clone(&models.redactor),
         models,
     })
+}
+
+/// Registers a selected key or withholds its rejected value before returning the error.
+///
+/// # Errors
+///
+/// Returns the selected-key or redaction failure before provider admission.
+pub(crate) fn register_key(
+    key: Result<Option<Key>, KeyError>,
+    redactor: &mut Redactor,
+) -> Result<Option<Key>, ConnectError> {
+    let key = match key {
+        Ok(key) => key,
+        Err(error) => {
+            error.withhold_value(redactor)?;
+            return Err(error.into());
+        }
+    };
+    if let Some(key) = &key {
+        key.register(redactor)?;
+    }
+    Ok(key)
 }
 
 /// The models a session can switch to: those the catalog has on the

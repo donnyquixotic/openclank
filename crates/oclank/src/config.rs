@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
 use std::ops::Range;
@@ -189,11 +190,26 @@ pub(crate) fn lock(dir: &Path) -> Result<Lock, ConfigError> {
 /// something that is not text, rather than ignoring it, and
 /// [`ConfigError::ModelVariable`] when it is not `endpoint/model`.
 pub(crate) fn model_variable() -> Result<Option<ModelRef>, ConfigError> {
-    match env::var("OCLANK_MODEL") {
-        Ok(text) => text.parse().map(Some).map_err(ConfigError::ModelVariable),
-        Err(env::VarError::NotPresent) => Ok(None),
-        Err(env::VarError::NotUnicode(_)) => Err(ConfigError::ModelVariableNotText),
-    }
+    model_variable_with(env::var_os("OCLANK_MODEL"))
+}
+
+/// Parses an injected model variable with the startup selection semantics.
+///
+/// # Errors
+///
+/// As [`model_variable`].
+pub(crate) fn model_variable_with(
+    value: Option<OsString>,
+) -> Result<Option<ModelRef>, ConfigError> {
+    value
+        .map(|value| {
+            value
+                .into_string()
+                .map_err(|_| ConfigError::ModelVariableNotText)?
+                .parse()
+                .map_err(ConfigError::ModelVariable)
+        })
+        .transpose()
 }
 
 /// Reads the configuration in `dir`, with `chosen` in place of its model
