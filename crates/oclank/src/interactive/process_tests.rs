@@ -1,5 +1,4 @@
-//! Isolated children exercise the installed hook without altering this
-//! test process's hooks, environment or terminal.
+//! Isolated children exercise completion and panic restoration without changing this test process's hooks, environment or terminal.
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -12,13 +11,15 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use oclank_core::frontend::{Command, Event, EventKind};
-use oclank_core::record::{self, Layout, RecordBody, Replay};
+use oclank_core::record::{self, Appended, Layout, Record, RecordBody, Replay, Seq};
 use oclank_core::redact::Redactor;
+use serde_json::{Value, json};
 
 use crate::fixture::{KEY, Scratch};
 use crate::store::FileSystem;
 
 mod ownership;
+mod supervisor;
 mod terminal;
 
 use terminal::{Terminal, until};
@@ -29,6 +30,24 @@ const CHILD_SOCKET: &str = "OCLANK_UNIT_SOCKET";
 const CHILD_KEY: &str = "OCLANK_UNIT_KEY";
 const PREVIOUS: &str = "EARLIER-HOOK";
 const EXPECTED_EXIT: u32 = 77;
+
+fn event(body: Value) -> Event {
+    let record = Record {
+        seq: Seq(7),
+        at: String::new(),
+        body: serde_json::from_value(body).unwrap(),
+        redacted: false,
+    };
+    Event {
+        session: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
+        depth: 0,
+        kind: EventKind::Record(Box::new(Appended {
+            seq: record.seq,
+            line: String::new(),
+            record,
+        })),
+    }
+}
 
 /// Where the real interactive invocation is interrupted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +162,9 @@ fn child() {
     };
     if selected == "ownership" {
         ownership::child();
+    }
+    if selected == "supervisor" {
+        supervisor::child();
     }
     let point = [
         Point::Unpublished,
