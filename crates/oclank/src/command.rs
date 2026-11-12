@@ -11,6 +11,7 @@ pub(crate) mod environment;
 pub(crate) mod helper;
 mod paths;
 mod prepared;
+mod supervisor;
 pub(crate) mod transport;
 
 pub(crate) use paths::DataRoots;
