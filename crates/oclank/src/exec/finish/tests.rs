@@ -85,13 +85,25 @@ fn child() {
         io::stdin().lock().read_line(&mut line).map(|_| ())
     });
     let output = Output::default();
-    if case == "output" {
+    if case == "output" || case == "halt-output" {
         output.fail(io::Error::other("fixture output"));
     }
     let redactor = Redactor::new();
+    let completion = match case.to_str().unwrap() {
+        "halt" | "halt-cancel" | "halt-output" => Err(SessionError::SupervisorHalt(id())),
+        "write" => Err(SessionError::Write(
+            oclank_core::record::WriteError::Damaged("fixture writer".into()),
+        )),
+        "permission" => Err(SessionError::PermissionAcknowledgement("fixture".into())),
+        "needs" | "cancel" | "output" => Ok(RunCompletion::NeedsReopen(id())),
+        other => panic!("unknown fixture: {other}"),
+    };
     let result = run(
-        Ok(RunCompletion::NeedsReopen(id())),
-        case == "cancel",
+        completion,
+        matches!(
+            case.to_str().unwrap(),
+            "cancel" | "halt-cancel" | "write" | "permission"
+        ),
         Some(reader),
         &output,
         &redactor,
@@ -101,7 +113,7 @@ fn child() {
         Ok(code) => code,
         Err(error) => {
             report::failure(&error, false, &redactor);
-            ERROR
+            error.exit_code()
         }
     };
     std::process::exit(i32::from(code));
@@ -128,7 +140,16 @@ fn wait(child: &mut Child) {
 
 #[test]
 fn exec_needs_reopen_does_not_join_stdin() {
-    for case in ["needs", "cancel", "output"] {
+    for (case, code, notice) in [
+        ("needs", 3, true),
+        ("cancel", 3, true),
+        ("output", 1, true),
+        ("halt", 3, true),
+        ("halt-cancel", 3, true),
+        ("halt-output", 1, true),
+        ("write", 1, false),
+        ("permission", 2, false),
+    ] {
         let scratch = Scratch::created("finish");
         let mut child = Process::new(std::env::current_exe().unwrap())
             .args([
@@ -149,15 +170,16 @@ fn exec_needs_reopen_does_not_join_stdin() {
         wait(&mut child);
         assert!(child.stdin.is_some());
         let output = child.wait_with_output().unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(if case == "output" { 1 } else { 3 })
-        );
+        assert_eq!(output.status.code(), Some(code));
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            stderr.starts_with(&report::needs_reopen_line(id(), &Redactor::new())),
-            "{stderr}"
-        );
+        if notice {
+            assert!(
+                stderr.starts_with(&report::needs_reopen_line(id(), &Redactor::new())),
+                "{stderr}"
+            );
+        } else {
+            assert!(!stderr.contains("needs you"), "{stderr}");
+        }
     }
 }
 

@@ -8,14 +8,28 @@ use crate::record::{
 use tokio::sync::mpsc;
 
 pub(in crate::session) fn operation(session: &mut Session, ownership: Option<Ownership>) -> Seq {
+    let op = operation_from(session, Origin::User, String::new());
+    if let Some(ownership) = ownership {
+        session
+            .append(RecordBody::ToolOutcome(outcome(op, ownership)))
+            .unwrap();
+    }
+    op
+}
+
+pub(in crate::session) fn operation_from(
+    session: &mut Session,
+    origin: Origin,
+    call_id: String,
+) -> Seq {
     let op = session.writer.next_seq();
     session
         .append(RecordBody::ToolCall(ToolCall {
             op,
-            call_id: String::new(),
+            call_id,
             tool: "shell".into(),
             args_display: String::new(),
-            origin: Origin::User,
+            origin,
         }))
         .unwrap();
     session
@@ -55,11 +69,6 @@ pub(in crate::session) fn operation(session: &mut Session, ownership: Option<Own
             read_execution: None,
         }))
         .unwrap();
-    if let Some(ownership) = ownership {
-        session
-            .append(RecordBody::ToolOutcome(outcome(op, ownership)))
-            .unwrap();
-    }
     op
 }
 
