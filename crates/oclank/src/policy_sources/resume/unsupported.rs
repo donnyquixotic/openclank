@@ -54,6 +54,13 @@ fn unsupported_scope_keeps_recovery_readable_and_never_hands_off_a_writer() {
             .any(|record| matches!(record.body, RecordBody::Resumed(_)))
     );
     let entry = recovered.recovery().reconcile[0].clone();
+    let mut output = Vec::new();
+    crate::recovery::render::present(recovered.recovery(), &entry, &redactor, &mut output).unwrap();
+    assert!(
+        String::from_utf8(output)
+            .unwrap()
+            .ends_with("abandon or quit\n")
+    );
     recovered.reconcile(&entry, Action::Abandon).unwrap();
     assert_eq!(recovered.recovery().reconcile, []);
     assert!(
