@@ -27,9 +27,9 @@ pub enum SpellingRole {
     Replaced,
 }
 
-/// A path spelling a file tool classified: its normal components relative
-/// to the worktree, none empty, `.`, `..` or holding a slash or a NUL, and
-/// what the change does to the entry it names.
+/// Validated normal path components in the caller's coordinate system, with an entry role.
+/// Components are nonempty, different from `.`/`..`, and contain neither slash nor NUL.
+/// An empty sequence represents that coordinate system's root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Spelling {
     components: Vec<Vec<u8>>,
@@ -73,6 +73,7 @@ impl Spelling {
 /// protected path, which an entry the change replaces also reaches when a
 /// pattern reserves it. A protected pattern that does not parse protects
 /// everything, since the record holds what its source validated.
+/// File-tool spellings are relative to the worktree.
 #[must_use]
 pub fn file_denial(
     policy: &Policy,
@@ -113,14 +114,15 @@ impl FileRestrictions {
         Self { policy, redactor }
     }
 
-    /// The first restriction `spelling` reaches, as [`file_denial`] finds it.
+    /// The first restriction a W-relative `spelling` reaches, as [`file_denial`] finds it.
     #[must_use]
     pub fn denial(&self, spelling: &Spelling) -> Option<PolicyDenial> {
         file_denial(&self.policy, &self.redactor, spelling)
     }
 }
 
-fn is_secret(policy: &Policy, spelling: &Spelling) -> bool {
+/// Tests fixed families and configured exclusions in the spelling's supplied coordinates.
+pub(super) fn is_secret(policy: &Policy, spelling: &Spelling) -> bool {
     let names = &spelling.components;
     names
         .iter()
