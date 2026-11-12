@@ -12,7 +12,7 @@ use std::thread;
 use oclank_core::frontend::Command;
 use oclank_core::record::PermissionMode;
 use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
-use oclank_core::session::{Ending, EventSink, SessionError};
+use oclank_core::session::{Ending, EventSink, RunCompletion, SessionError};
 use oclank_tui::App;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -43,7 +43,19 @@ pub(crate) fn main() -> ExitCode {
     let known = Arc::new(OnceLock::new());
     install_panic_hook(Arc::clone(&known));
     match run(&mut redactor, &known) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(RunCompletion::Completed(_)) => ExitCode::SUCCESS,
+        Ok(RunCompletion::NeedsReopen(session)) => {
+            match io::stderr()
+                .lock()
+                .write_all(report::needs_reopen_line(session, &redactor).as_bytes())
+            {
+                Ok(()) => ExitCode::from(report::NEEDS_REOPEN),
+                Err(error) => {
+                    report::failure(&error, false, &redactor);
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Err(error) => {
             let unscreenable =
                 matches!(&error, InteractiveError::Launch(launch) if launch.unscreenable());
@@ -82,7 +94,10 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
     )
 }
 
-fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<(), InteractiveError> {
+fn run(
+    redactor: &mut Redactor,
+    known: &OnceLock<Redactor>,
+) -> Result<RunCompletion, InteractiveError> {
     let connection = launch::connection(None, redactor)?;
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
@@ -125,8 +140,7 @@ fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<(), Intera
     drop(sender);
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
     shown.map_err(InteractiveError::Terminal)?;
-    ended?;
-    Ok(())
+    ended.map_err(InteractiveError::Session)
 }
 
 #[cfg(test)]

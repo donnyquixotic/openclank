@@ -82,7 +82,7 @@ fn cancellation_after_a_native_baseline_write_preserves_it_and_the_old_session_p
             .unwrap()
             .block_on(session.run(commands, Ending::Exec, CancellationToken::new()))
             .unwrap(),
-        None
+        oclank_core::session::RunCompletion::Completed(None)
     );
     let baseline = std::fs::read_to_string(f.baseline()).unwrap();
     assert!(baseline.contains("new-protection"));
