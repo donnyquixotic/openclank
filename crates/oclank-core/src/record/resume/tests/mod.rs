@@ -65,7 +65,7 @@ fn sandbox(available: bool) -> SandboxState {
 struct Found;
 
 impl Inspector for Found {
-    fn inspect(&self, _: &str) -> Inspected {
+    fn inspect(&self, _worktree: &str, _: &str) -> Inspected {
         Inspected::File {
             hash: ContentHash::of(b"after"),
             mode: Mode::Regular,
@@ -103,7 +103,7 @@ impl Grants for Rules {
 struct FoundAtLength;
 
 impl Inspector for FoundAtLength {
-    fn inspect(&self, _: &str) -> Inspected {
+    fn inspect(&self, _worktree: &str, _: &str) -> Inspected {
         Inspected::Unavailable("y".repeat(MAX_INLINE_BYTES))
     }
 }

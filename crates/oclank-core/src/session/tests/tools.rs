@@ -7,7 +7,7 @@ use crate::record::{DenyReason, Op, Origin, Spill, ToolCall, ToolOutcome, ToolSt
 struct NoRecoveryEffects;
 
 impl crate::record::Inspector for NoRecoveryEffects {
-    fn inspect(&self, _: &str) -> crate::record::Inspected {
+    fn inspect(&self, _worktree: &str, _: &str) -> crate::record::Inspected {
         panic!("a non-offered call must not be inspected");
     }
 }

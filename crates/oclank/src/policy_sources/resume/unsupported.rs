@@ -1,15 +1,8 @@
 use super::*;
 use crate::fixture::Scratch;
 use crate::store::FileSystem;
-use oclank_core::record::{Inspected, NewSession, Seq, SessionId, UndoIntent};
+use oclank_core::record::{NewSession, Seq, SessionId, UndoIntent};
 use std::fs;
-
-struct NoInspection;
-impl Inspector for NoInspection {
-    fn inspect(&self, _: &str) -> Inspected {
-        panic!("no edit was recorded")
-    }
-}
 
 #[test]
 fn unsupported_scope_keeps_recovery_readable_and_never_hands_off_a_writer() {
@@ -45,7 +38,7 @@ fn unsupported_scope_keeps_recovery_readable_and_never_hands_off_a_writer() {
         }))
         .unwrap();
     drop(writer);
-    let mut recovered = recover(&effects, &redactor, &layout, &data, &NoInspection, |_| {
+    let mut recovered = recover(&effects, &redactor, &layout, &data, |_| {
         panic!("scope refusal precedes source prompts")
     })
     .unwrap();

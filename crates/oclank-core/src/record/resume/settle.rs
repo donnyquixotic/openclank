@@ -217,7 +217,9 @@ fn settle_tool(
         }
         ToolState::Refused => denied(op, Some(DenyReason::User)),
         ToolState::Expired => not_executed(op, DenyReason::Expired),
-        ToolState::Uncertain if tool.is_confined() => interrupted(tool, inspector),
+        ToolState::Uncertain if tool.is_confined() => {
+            interrupted(tool, session.writer.worktree(), inspector)
+        }
         ToolState::Uncertain => return Ok(Some(ReconcileKind::UncertainEffect)),
         ToolState::ReconciledWithoutOutcome => match &tool.reconciled {
             Some(reconciled) => settled(reconciled),
@@ -371,7 +373,7 @@ fn settled_text(reconciled: &Reconciled) -> String {
 
 /// The outcome of a confined operation a crash cut: for an edit or a write,
 /// what its path holds, and for a command, that it may still be running.
-fn interrupted(tool: &ToolOperation, inspector: &dyn Inspector) -> ToolOutcome {
+fn interrupted(tool: &ToolOperation, worktree: &str, inspector: &dyn Inspector) -> ToolOutcome {
     let runs_command = tool.runs_command();
     let mut result = INTERRUPTED.to_owned();
     if runs_command {
@@ -379,7 +381,7 @@ fn interrupted(tool: &ToolOperation, inspector: &dyn Inspector) -> ToolOutcome {
     }
     let mut touched = None;
     if let Some(intent) = tool.file_change() {
-        let settlement = edit::settle(intent, inspector);
+        let settlement = edit::settle(intent, worktree, inspector);
         result.push('\n');
         result.push_str(&settlement.found);
         touched = settlement.touched.map(|touched| vec![touched]);

@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oclank_core::record::{
-    Action, ConfigSource, Effects, GitUpgradeError, Inspector, Layout, PermissionMode,
-    PolicyPublicationError, ReconcileEntry, ReconcileError, Record, RecordBody, ResumeError,
-    ResumedSession, Shutdown, ShutdownReason, Writer, resume_with_stores,
+    Action, ConfigSource, Effects, GitUpgradeError, Layout, PermissionMode, PolicyPublicationError,
+    ReconcileEntry, ReconcileError, Record, RecordBody, ResumeError, ResumedSession, Shutdown,
+    ShutdownReason, Writer, resume_with_stores,
 };
 use oclank_core::redact::Redactor;
 
@@ -76,7 +76,6 @@ pub(crate) fn recover(
     redactor: &Arc<Redactor>,
     layout: &Layout,
     data: &Path,
-    inspector: &dyn Inspector,
     mut confirm: impl FnMut(&Question) -> io::Result<Consent>,
 ) -> Result<Recovered, RecoverError> {
     crate::store::selection::root(effects.as_ref(), layout)?;
@@ -87,7 +86,13 @@ pub(crate) fn recover(
         mode: PermissionMode::Ask,
         sandbox: &sandbox,
     };
-    let mut session = resume_with_stores(effects, redactor, layout, inspector, &stores)?;
+    let mut session = resume_with_stores(
+        effects,
+        redactor,
+        layout,
+        &crate::filesystem::recovery::RecoveryInspector,
+        &stores,
+    )?;
     let authority = establish(&mut session, data, redactor, &mut confirm);
     let mut recovered = Recovered {
         session,
