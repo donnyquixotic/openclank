@@ -22,6 +22,7 @@ mod source_nesting;
 mod source_rule;
 #[cfg(test)]
 mod test_process;
+mod user_deny;
 mod worktree_command_pattern;
 
 pub use builtin::{builtin_policy, deny_floor};
@@ -36,6 +37,7 @@ pub use command_selector::{
 pub use command_words::candidate_words;
 pub use file_restrictions::{FileRestrictions, Spelling, SpellingRole, file_denial};
 pub use mandatory_approval::{MandatoryApproval, mandatory_approval};
+pub use user_deny::user_deny_matches;
 pub use worktree_command_pattern::{
     MAX_WORKTREE_COMMAND_PATTERN_BYTES, WorktreeCommandPattern, WorktreeCommandPatternError,
 };
