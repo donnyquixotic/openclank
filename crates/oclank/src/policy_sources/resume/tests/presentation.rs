@@ -17,7 +17,11 @@ impl BufRead for NoInput {
     }
 }
 
-fn show(f: &Fixture, recovered: Recovered, input: &mut impl BufRead) -> (ExitCode, String) {
+pub(super) fn show(
+    f: &Fixture,
+    recovered: Recovered,
+    input: &mut impl BufRead,
+) -> (ExitCode, String) {
     let mut output = Vec::new();
     let code =
         crate::recovery::screen(recovered, &f.data, &f.redactor, input, &mut output).unwrap();
@@ -202,7 +206,11 @@ fn failed_settlement_stops_before_the_next_prompt_and_reopen_finishes_its_prefix
             let mut f = Fixture::new(PermissionMode::Ask, &[]);
             f.uncertain();
             f.uncertain();
-            f.effects = effects::hooked(effects::Hook::SettlementFailure { outcome, sync });
+            f.effects = effects::hooked(effects::Hook::SettlementFailure {
+                outcome,
+                sync,
+                path: f.layout.segment(1),
+            });
             let (code, text) = show(
                 &f,
                 f.recover(|_| panic!("no loss")),
