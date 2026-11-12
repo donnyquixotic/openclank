@@ -26,6 +26,7 @@ pub(in crate::session) mod ownership;
 mod reads;
 mod retry;
 mod spend;
+mod supervisor;
 mod tools;
 
 const KNOWN: &str = "canary-9f8e7d6c5b4a";

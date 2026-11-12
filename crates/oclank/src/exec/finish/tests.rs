@@ -12,30 +12,28 @@ fn id() -> SessionId {
 }
 
 #[test]
-fn needs_reopen_precedes_interrupt_and_attempts_notice_after_output_failure() {
+fn recovery_precedes_interrupt_and_attempts_notice_after_output_failure() {
     for failed in [false, true] {
-        let output = Output::default();
-        if failed {
-            output.fail(io::Error::other("fixture output"));
-        }
-        let mut notice = Vec::new();
-        let redactor = Redactor::new();
-        let result = run(
-            RunCompletion::NeedsReopen(id()),
-            true,
-            None,
-            &output,
-            &redactor,
-            &mut notice,
-        );
-        assert_eq!(
-            notice,
-            report::needs_reopen_line(id(), &redactor).as_bytes()
-        );
-        if failed {
-            assert!(matches!(result, Err(ExecError::Output(_))));
-        } else {
-            assert_eq!(result.unwrap(), 3);
+        for completion in [
+            Ok(RunCompletion::NeedsReopen(id())),
+            Err(SessionError::SupervisorHalt(id())),
+        ] {
+            let output = Output::default();
+            if failed {
+                output.fail(io::Error::other("fixture output"));
+            }
+            let mut notice = Vec::new();
+            let redactor = Redactor::new();
+            let result = run(completion, true, None, &output, &redactor, &mut notice);
+            assert_eq!(
+                notice,
+                report::needs_reopen_line(id(), &redactor).as_bytes()
+            );
+            if failed {
+                assert!(matches!(result, Err(ExecError::Output(_))));
+            } else {
+                assert_eq!(result.unwrap(), 3);
+            }
         }
     }
 }
@@ -58,7 +56,7 @@ fn notice_failure_is_an_output_error_and_session_id_is_screened() {
     let mut broken = Broken { attempts: 0 };
     assert!(matches!(
         run(
-            RunCompletion::NeedsReopen(id()),
+            Ok(RunCompletion::NeedsReopen(id())),
             false,
             None,
             &Output::default(),
@@ -92,7 +90,7 @@ fn child() {
     }
     let redactor = Redactor::new();
     let result = run(
-        RunCompletion::NeedsReopen(id()),
+        Ok(RunCompletion::NeedsReopen(id())),
         case == "cancel",
         Some(reader),
         &output,
@@ -160,5 +158,31 @@ fn exec_needs_reopen_does_not_join_stdin() {
             stderr.starts_with(&report::needs_reopen_line(id(), &Redactor::new())),
             "{stderr}"
         );
+    }
+}
+
+#[test]
+fn ordinary_session_failures_keep_their_exit_mapping_before_interrupt_handling() {
+    for (error, code) in [
+        (SessionError::PermissionAcknowledgement("fixture".into()), 2),
+        (
+            SessionError::Write(oclank_core::record::WriteError::Damaged(
+                "fixture writer".into(),
+            )),
+            1,
+        ),
+    ] {
+        let mut notice = Vec::new();
+        let error = run(
+            Err(error),
+            true,
+            None,
+            &Output::default(),
+            &Redactor::new(),
+            &mut notice,
+        )
+        .unwrap_err();
+        assert_eq!(error.exit_code(), code);
+        assert_eq!(notice, Vec::<u8>::new());
     }
 }
