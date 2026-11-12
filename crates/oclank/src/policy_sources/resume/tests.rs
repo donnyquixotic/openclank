@@ -8,10 +8,12 @@ use serde_json::json;
 use std::{env, fs, path::PathBuf};
 
 mod boundary;
+mod child_settlement;
 mod effects;
 mod finalization;
 mod fixture;
 mod inspection;
+mod presentation;
 mod rendering;
 mod scope;
 mod settlement;
