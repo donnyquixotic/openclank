@@ -33,7 +33,7 @@ pub(super) fn child() -> ! {
     for body in [
         json!({"type":"tool_call","op":7,"call_id":"","tool":"shell","args_display":"","origin":"user"}),
         json!({
-            "type":"tool_intent","op":7,"tool":"shell","args":{"argv":["sleep","9"]},
+            "type":"tool_intent","op":7,"tool":"shell","args":{"argv":["sleep","9",KEY]},
             "intent_hash":ContentHash::of(b"fixture"),"cwd":"/work","observed_absent":[],
             "sandbox":{"applied":"none","network":true},
             "env_policy":ContentHash::of(b"environment"),"timeout_ms":1000,"policy":1
@@ -75,7 +75,7 @@ fn terminal_ownership_keys_acknowledge_or_quit_and_restore_terminal_flags() {
         (b"\r".as_slice(), "acknowledged"),
         (b"q".as_slice(), "quit"),
     ] {
-        let scratch = Scratch::created("ownership");
+        let scratch = Scratch::created("o");
         let socket = scratch.join("s");
         let listener = UnixListener::bind(&socket).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -95,6 +95,7 @@ fn terminal_ownership_keys_acknowledge_or_quit_and_restore_terminal_flags() {
         terminal.wait_for(b"Acknowledge");
         terminal.wait_for(b"\"sleep\"");
         terminal.wait_for(b"17.");
+        terminal.wait_for(b"\"[!]\"");
         assert!(!terminal.cooked());
         terminal.send(key);
         let mut answer = String::new();
