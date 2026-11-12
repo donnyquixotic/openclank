@@ -157,13 +157,23 @@ impl Fixture {
         )
         .unwrap()
         .writer;
+        self.intent(&mut writer, "user_shell", args, None);
+    }
+
+    pub(super) fn intent(
+        &self,
+        writer: &mut Writer,
+        tool: &str,
+        args: JsonObject,
+        child: Option<SessionId>,
+    ) {
         let op = writer.next_seq();
         let hash = ContentHash::of(b"uncertain");
         writer
             .append(RecordBody::ToolCall(ToolCall {
                 op,
                 call_id: String::new(),
-                tool: "user_shell".into(),
+                tool: tool.into(),
                 args_display: "uncertain".into(),
                 origin: Origin::User,
             }))
@@ -185,7 +195,7 @@ impl Fixture {
         writer
             .append(RecordBody::ToolIntent(ToolIntent {
                 op,
-                tool: "user_shell".into(),
+                tool: tool.into(),
                 args: Spill::Inline(args),
                 intent_hash: hash,
                 cwd: self.work.to_str().unwrap().into(),
@@ -201,8 +211,8 @@ impl Fixture {
                 env_policy: ContentHash::of(b"{}"),
                 timeout_ms: 30_000,
                 policy: Seq(2),
-                child: Some(None),
-                child_budget_usd: Some(None),
+                child: Some(child),
+                child_budget_usd: Some(child.map(|_| Money::ZERO)),
             }))
             .unwrap();
     }
@@ -243,5 +253,40 @@ impl Fixture {
                 envelope: None,
             }))
             .unwrap();
+    }
+    pub(super) fn interrupted_child(&self) -> Layout {
+        let opened = open(
+            Arc::clone(&self.effects),
+            Arc::clone(&self.redactor),
+            self.layout.clone(),
+        )
+        .unwrap();
+        let mut policy = latest(&opened.records).clone();
+        policy.source = ConfigSource::Parent;
+        let mut root = opened.writer;
+        let id = SessionId::generate();
+        let layout = self.layout.sibling(id).unwrap();
+        let mut child = Writer::create(
+            Arc::clone(&self.effects),
+            Arc::clone(&self.redactor),
+            layout.clone(),
+            NewSession {
+                id,
+                repository: self.work.to_str().unwrap().into(),
+                worktree: self.work.to_str().unwrap().into(),
+                git: None,
+                branch: None,
+                parent: Some(ParentRef {
+                    session: root.session(),
+                    op: root.next_seq(),
+                }),
+            },
+        )
+        .unwrap();
+        child.append(RecordBody::Policy(policy)).unwrap();
+        self.intent(&mut root, "delegate", JsonObject::new(), Some(id));
+        self.intent(&mut child, "user_shell", JsonObject::new(), None);
+        self.intent(&mut child, "user_shell", JsonObject::new(), None);
+        layout
     }
 }

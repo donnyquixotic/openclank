@@ -14,6 +14,7 @@ mod fixture;
 mod inspection;
 mod rendering;
 mod scope;
+mod settlement;
 use fixture::Fixture;
 
 fn latest(records: &[Record]) -> &Policy {

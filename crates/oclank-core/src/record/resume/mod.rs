@@ -102,12 +102,15 @@ impl ResumedSession {
         Ok(seq)
     }
 
-    /// Makes every record written so far durable.
+    /// Makes root and retained-child records written so far durable.
     ///
     /// # Errors
     ///
     /// Returns [`WriteError::Damaged`] when the sync fails.
     pub fn sync_pending(&mut self) -> Result<(), WriteError> {
+        for child in self.children.values_mut() {
+            child.session.writer.sync_pending()?;
+        }
         self.session.writer.sync_pending()
     }
 
