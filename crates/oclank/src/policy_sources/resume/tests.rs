@@ -12,6 +12,7 @@ mod effects;
 mod finalization;
 mod fixture;
 mod inspection;
+mod presentation;
 mod rendering;
 mod scope;
 use fixture::Fixture;

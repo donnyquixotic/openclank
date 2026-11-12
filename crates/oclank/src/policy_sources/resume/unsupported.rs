@@ -80,12 +80,36 @@ fn unsupported_scope_keeps_recovery_readable_and_never_hands_off_a_writer() {
     );
     assert!(result.is_err());
     assert!(!data.join("rules").exists());
-    recover(&effects, &redactor, &layout, &data, |_| {
+    assert_record_only_screen(effects, redactor, layout, &data);
+}
+
+fn assert_record_only_screen(
+    effects: Arc<dyn Effects>,
+    redactor: Arc<Redactor>,
+    layout: Layout,
+    data: &Path,
+) {
+    let recovered = recover(&effects, &redactor, &layout, data, |_| {
         panic!("unsupported recovery never asks for authority")
     })
-    .unwrap()
-    .shutdown()
     .unwrap();
+    let mut output = Vec::new();
+    assert_eq!(
+        crate::recovery::screen(
+            recovered,
+            data,
+            &redactor,
+            &mut io::Cursor::new(b""),
+            &mut output
+        )
+        .unwrap(),
+        std::process::ExitCode::from(3)
+    );
+    assert!(
+        String::from_utf8(output)
+            .unwrap()
+            .contains("1 items still need you")
+    );
     let records = oclank_core::record::open(effects, redactor, layout)
         .unwrap()
         .records;

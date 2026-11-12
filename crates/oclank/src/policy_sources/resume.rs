@@ -181,7 +181,9 @@ impl Recovered {
         entry: &ReconcileEntry,
         action: Action<'_>,
     ) -> Result<(), ReconcileError> {
-        self.session.reconcile(entry, action)
+        self.session.reconcile(entry, action)?;
+        self.session.sync_pending()?;
+        Ok(())
     }
 
     /// Reports a source or publication failure independently of reconciliation barriers.

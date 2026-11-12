@@ -7,6 +7,7 @@ pub(super) enum Hook {
     AfterResume { target: PathBuf },
     BoundaryFailure { sync: bool },
     ShutdownFailure { sync: bool },
+    SettlementFailure { outcome: bool, sync: bool },
 }
 
 struct State {
@@ -30,6 +31,26 @@ pub(super) fn hooked(hook: Hook) -> Arc<dyn Effects> {
 impl StoreFile for File {
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         let record: Option<Record> = serde_json::from_slice(bytes).ok();
+        {
+            let mut hook = self.state.hook.lock().unwrap();
+            if let Some(Hook::SettlementFailure { outcome, sync }) = hook.as_ref()
+                && record.as_ref().is_some_and(|record| {
+                    if *outcome {
+                        matches!(record.body, RecordBody::ToolOutcome(_))
+                    } else {
+                        matches!(record.body, RecordBody::Reconciled(_))
+                    }
+                })
+            {
+                let sync = *sync;
+                hook.take();
+                if sync {
+                    *self.state.fail_sync.lock().unwrap() = true;
+                } else {
+                    return Err(io::Error::other("settlement write fault"));
+                }
+            }
+        }
         let policy = record.as_ref().and_then(|record| match &record.body {
             RecordBody::Policy(policy) => Some(policy.source),
             _ => None,
