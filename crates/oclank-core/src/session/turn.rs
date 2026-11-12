@@ -9,6 +9,28 @@ use crate::record::{
     fitting,
 };
 
+/// A turn's recorded result or ownership stop awaiting final cancellation state.
+pub(super) enum Stop {
+    Finished(TurnEnd),
+    Ownership,
+}
+
+impl From<TurnEnd> for Stop {
+    fn from(reason: TurnEnd) -> Self {
+        Self::Finished(reason)
+    }
+}
+
+impl Stop {
+    pub(super) const fn reason(self, cancelled: bool) -> TurnEnd {
+        match (self, cancelled) {
+            (Self::Finished(TurnEnd::Error), _) | (Self::Ownership, false) => TurnEnd::Error,
+            (Self::Finished(_) | Self::Ownership, true) => TurnEnd::Cancelled,
+            (Self::Finished(reason), false) => reason,
+        }
+    }
+}
+
 impl Session {
     /// Runs one turn: delivers the oldest waiting inputs that fit the list
     /// bound, then steps until the turn ends, and records how it ended.
@@ -49,18 +71,25 @@ impl Session {
         let mut totals = Totals::default();
         let reason = loop {
             if totals.steps == self.max_steps {
-                break TurnEnd::MaxSteps;
+                break Stop::Finished(TurnEnd::MaxSteps);
             }
             if let step::Next::End(reason) = self.step(cancel, &mut totals).await? {
                 break reason;
             }
         };
+        self.finish_turn(turn, totals, reason, cancel).await
+    }
+
+    /// Finalizes a started turn after its output has stopped executing calls.
+    pub(super) async fn finish_turn(
+        &mut self,
+        turn: u32,
+        totals: Totals,
+        reason: Stop,
+        cancel: &CancellationToken,
+    ) -> Result<TurnFinished, SessionError> {
         self.wait_reload(cancel, false).await?;
-        let reason = if cancel.is_cancelled() && reason != TurnEnd::Error {
-            TurnEnd::Cancelled
-        } else {
-            reason
-        };
+        let reason = reason.reason(cancel.is_cancelled());
         let finished = TurnFinished {
             turn,
             reason,
@@ -69,7 +98,6 @@ impl Session {
             cost_usd: totals.cost,
         };
         self.append(RecordBody::TurnFinished(finished))?;
-        self.set_source_activity(crate::permissions::source_load::Activity::SafeBoundary);
         let boundary_cancel = self
             .quit
             .as_ref()

@@ -270,3 +270,5 @@ fn unavailable_sources_complete_frontend_progress_while_refusing_the_command() {
 }
 
 mod acknowledgement;
+
+mod ownership;

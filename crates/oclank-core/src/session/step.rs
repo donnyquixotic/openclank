@@ -14,6 +14,7 @@ use super::admit::Ran;
 use super::calls::{Called, tool_uses};
 use super::commands::Refusal;
 use super::inbox::Woke;
+use super::turn::Stop;
 use super::{Session, SessionError, Totals, error_message};
 use crate::frontend::EventKind;
 use crate::provider::{
@@ -35,7 +36,19 @@ const OPAQUE_REFUSED: &str = "provider state carried a credential and was droppe
 pub(super) enum Next {
     /// The model's calls were answered, and it is asked again.
     Continue,
-    End(TurnEnd),
+    End(Stop),
+}
+
+impl Next {
+    /// Combines the model result with the calls' stop before any retry.
+    pub(super) fn after_calls(self, ran: Ran, cancelled: bool) -> Self {
+        match (ran, self) {
+            (Ran::Ownership, _) => Self::End(Stop::Ownership),
+            (_, Self::Continue) if cancelled => Self::End(TurnEnd::Cancelled.into()),
+            (Ran::Stopped, Self::Continue) => Self::End(TurnEnd::Error.into()),
+            (_, next) => next,
+        }
+    }
 }
 
 /// How an attempt ended, as its `request_outcome` records it.
@@ -202,7 +215,7 @@ impl Session {
         // A cancel already sent ends the turn before anything is reserved.
         self.drain_inbox(Some(cancel))?;
         if cancel.is_cancelled() {
-            return Ok(Next::End(TurnEnd::Cancelled));
+            return Ok(Next::End(TurnEnd::Cancelled.into()));
         }
         let caps = self.capabilities();
         let op = self.writer.next_seq();
@@ -219,7 +232,7 @@ impl Session {
                 ),
                 op: None,
             }))?;
-            return Ok(Next::End(TurnEnd::Error));
+            return Ok(Next::End(TurnEnd::Error.into()));
         }
         let estimate = self.active.provider.estimate_input_tokens(&request).tokens;
         let reservation = self
@@ -237,10 +250,10 @@ impl Session {
                     message: "the model no longer takes the tools this turn offers".to_owned(),
                     op: None,
                 }))?;
-                return Ok(Next::End(TurnEnd::Error));
+                return Ok(Next::End(TurnEnd::Error.into()));
             }
             let Some(spent) = self.reserve(op, attempt, reservation, output_limit)? else {
-                return Ok(Next::End(TurnEnd::Budget));
+                return Ok(Next::End(TurnEnd::Budget.into()));
             };
             if attempt == 1 {
                 totals.steps += 1;
@@ -258,17 +271,15 @@ impl Session {
                 }
                 None => Ran::Finished,
             };
+            let next = next.after_calls(ran, cancel.is_cancelled());
+            if matches!(next, Next::End(Stop::Ownership)) {
+                return Ok(next);
+            }
             let Some(delay) = retry else {
-                return Ok(match next {
-                    Next::Continue if cancel.is_cancelled() => Next::End(TurnEnd::Cancelled),
-                    // The calls after a stopped read were told the turn
-                    // ended, and it does.
-                    Next::Continue if ran == Ran::Stopped => Next::End(TurnEnd::Error),
-                    next => next,
-                });
+                return Ok(next);
             };
             if !self.wait(delay, cancel).await? {
-                return Ok(Next::End(TurnEnd::Cancelled));
+                return Ok(Next::End(TurnEnd::Cancelled.into()));
             }
             attempt += 1;
         }
@@ -419,9 +430,9 @@ impl Session {
         ));
         let called = !uses.is_empty();
         let next = match settled.end {
-            Some(end) => Next::End(end),
+            Some(end) => Next::End(end.into()),
             None if called => Next::Continue,
-            None => Next::End(TurnEnd::Completed),
+            None => Next::End(TurnEnd::Completed.into()),
         };
         let calls = output
             .filter(|_| called)
