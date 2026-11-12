@@ -155,7 +155,9 @@ fn child_closures_copies_and_final_policy_precede_delegate_completion() {
             },
         );
         assert!(resumed.replay.operations.tools[&parent].outcome.is_none());
+        let automatic = resumed.automatic_closures();
         let final_policy = resumed.publish_policy(candidate()).unwrap();
+        assert_eq!(resumed.automatic_closures(), automatic + 1);
         let outcome_seq = resumed.records().iter().find(|record| matches!(&record.body, RecordBody::ToolOutcome(outcome) if outcome.op==parent)).unwrap().seq;
         assert!(outcome_seq > final_policy);
         assert_eq!(

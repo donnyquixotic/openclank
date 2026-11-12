@@ -44,7 +44,9 @@ fn colliding_operations_and_payload_keys_use_their_owning_session() {
             if expected == "/root" { 41 } else { 91 }
         );
     }
+    assert_eq!(recovered.automatic_closures(), 0);
     recovered.reconcile_all(Verdict::Failed).unwrap();
+    assert_eq!(recovered.automatic_closures(), 0);
     drop(recovered);
     let again = resume_fs(&fs);
     assert_eq!(again.reconcile, []);
