@@ -84,7 +84,7 @@ impl<'a> Target<'a> {
 
 /// Compares the path `intent` records with its intended result, through
 /// `inspector`.
-pub(super) fn settle(intent: &ToolIntent, inspector: &dyn Inspector) -> Settlement {
+pub(super) fn settle(intent: &ToolIntent, worktree: &str, inspector: &dyn Inspector) -> Settlement {
     let Some(target) = Target::of(intent) else {
         return Settlement {
             found: "The intent records no path to compare, so nothing was inspected and undo is unavailable for it.".to_owned(),
@@ -92,7 +92,7 @@ pub(super) fn settle(intent: &ToolIntent, inspector: &dyn Inspector) -> Settleme
         };
     };
     let path = target.path();
-    let found = inspector.inspect(path);
+    let found = inspector.inspect(worktree, path);
     let Some((after, (before, mode_before))) = intent.after.as_ref().zip(target.before()) else {
         return Settlement {
             found: format!(

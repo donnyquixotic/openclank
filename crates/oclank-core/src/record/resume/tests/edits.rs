@@ -23,7 +23,11 @@ impl At {
 }
 
 impl Inspector for At {
-    fn inspect(&self, path: &str) -> Inspected {
+    fn inspect(&self, worktree: &str, path: &str) -> Inspected {
+        assert_eq!(
+            worktree, "/work/proj",
+            "the owning Header, not the intent cwd"
+        );
         self.asked.lock().unwrap().push(path.to_owned());
         self.found.clone()
     }
@@ -33,7 +37,7 @@ impl Inspector for At {
 struct Untouched;
 
 impl Inspector for Untouched {
-    fn inspect(&self, path: &str) -> Inspected {
+    fn inspect(&self, _worktree: &str, path: &str) -> Inspected {
         panic!("{path} must not be inspected");
     }
 }
@@ -129,7 +133,13 @@ fn found(outcome: &ToolOutcome) -> &str {
 #[test]
 fn an_edit_at_its_intended_result_is_applied_with_its_recorded_states() {
     let at = At::new(file(b"after", Mode::Regular));
-    let outcome = settled(existing(Some(Mode::Executable)), &at);
+    let outcome = settled(
+        ToolIntent {
+            cwd: "/different/intent-cwd".into(),
+            ..existing(Some(Mode::Executable))
+        },
+        &at,
+    );
     assert_eq!(at.asked(), ["src/lib.rs"], "the stored spelling, not args");
     assert_eq!(
         found(&outcome),

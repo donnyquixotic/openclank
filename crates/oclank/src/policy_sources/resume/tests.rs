@@ -10,15 +10,9 @@ use std::{env, fs, path::PathBuf};
 mod boundary;
 mod effects;
 mod fixture;
+mod inspection;
 mod scope;
 use fixture::Fixture;
-
-struct NoInspection;
-impl Inspector for NoInspection {
-    fn inspect(&self, _: &str) -> Inspected {
-        panic!("no interrupted edit")
-    }
-}
 
 fn latest(records: &[Record]) -> &Policy {
     records

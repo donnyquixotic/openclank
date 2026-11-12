@@ -85,7 +85,6 @@ impl Fixture {
             &self.redactor,
             &self.layout,
             &self.data,
-            &NoInspection,
             confirm,
         )
         .unwrap()

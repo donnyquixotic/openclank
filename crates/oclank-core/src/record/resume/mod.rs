@@ -44,9 +44,9 @@ pub use upgrade::GitUpgradeError;
 /// Looks at the path an edit or a write recorded when a crash cut it after
 /// its intent, so resume can tell whether the change was applied.
 pub trait Inspector {
-    /// What the stored spelling `path`, relative to the session's worktree,
-    /// names now, walked without following links; nothing is changed.
-    fn inspect(&self, path: &str) -> Inspected;
+    /// What the stored spelling `path`, relative to the owning session's recorded
+    /// `worktree`, names now, walked without following links; nothing is changed.
+    fn inspect(&self, worktree: &str, path: &str) -> Inspected;
 }
 
 /// A session resumed and ready for the user.

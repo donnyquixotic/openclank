@@ -2,9 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use oclank_core::record::{
-    Inspected, Inspector, LockAttempt, NewSession, OpenError, ParentRef, Writer, open,
-};
+use oclank_core::record::{LockAttempt, NewSession, OpenError, ParentRef, Writer, open};
 use oclank_core::redact::Redactor;
 
 use super::*;
@@ -67,13 +65,6 @@ impl Fixture {
     }
 }
 
-struct NoInspection;
-impl Inspector for NoInspection {
-    fn inspect(&self, _: &str) -> Inspected {
-        panic!("selection performs no effect inspection")
-    }
-}
-
 #[test]
 fn explicit_roots_are_read_only_and_children_are_rejected_before_recovery() {
     let f = Fixture::new();
@@ -89,14 +80,10 @@ fn explicit_roots_are_read_only_and_children_are_rejected_before_recovery() {
     bytes.extend_from_slice(b"{torn");
     fs::write(child.segment(1), &bytes).unwrap();
     let lock = fs::read(child.lock()).unwrap();
-    let refused = crate::policy_sources::resume::recover(
-        &f.effects,
-        &f.redactor,
-        &child,
-        &f.data,
-        &NoInspection,
-        |_| panic!("child rejection loads no sources"),
-    );
+    let refused =
+        crate::policy_sources::resume::recover(&f.effects, &f.redactor, &child, &f.data, |_| {
+            panic!("child rejection loads no sources")
+        });
     assert!(matches!(
         refused,
         Err(crate::policy_sources::resume::RecoverError::Selection(
