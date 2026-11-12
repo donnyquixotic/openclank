@@ -77,7 +77,7 @@ fn known_ownership_does_not_stop_or_record_an_ownership_error() {
 
 #[test]
 fn outcome_error_and_finalization_failures_stop_at_the_damaged_writer() {
-    for step in [0, 1, 2] {
+    for step in [0, 1, 2, 3] {
         let mut h = harness(Vec::new());
         let op = started(&mut h);
         h.fs.plan(step, Fault::Fail);
@@ -92,7 +92,7 @@ fn outcome_error_and_finalization_failures_stop_at_the_damaged_writer() {
         ));
         assert_eq!(h.fs.snapshot(), before);
     }
-    for step in [0, 1] {
+    for step in [0, 1, 2] {
         let mut h = harness(Vec::new());
         let op = started(&mut h);
         h.session

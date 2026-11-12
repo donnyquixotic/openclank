@@ -94,9 +94,12 @@ impl Session {
             if self.quitting || (self.inbox.is_none() && !self.reload_loading()) {
                 break;
             }
-            self.idle_source_boundary(&quit).await?;
+            self.idle_source_boundary(&quit.child_token()).await?;
             if self.quitting {
                 break;
+            }
+            if !self.held && self.ready()? {
+                continue;
             }
             match self.next_command(&quit).await? {
                 Some(command) => self.handle(command, None)?,

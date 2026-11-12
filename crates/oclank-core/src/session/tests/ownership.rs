@@ -192,7 +192,7 @@ fn driven_session_does_not_dispatch_queued_turns_or_release_on_unrelated_command
 
 #[test]
 fn failed_acknowledgement_write_or_sync_never_releases_or_emits_reconciliation() {
-    for step in [0, 1] {
+    for step in [0, 1, 2] {
         let mut h = harness(Vec::new());
         let op = operation(&mut h.session, Some(Ownership::Unknown));
         h.session
@@ -204,7 +204,7 @@ fn failed_acknowledgement_write_or_sync_never_releases_or_emits_reconciliation()
             Err(SessionError::Write(_))
         ));
         assert!(!h.session.ready().unwrap());
-        assert_eq!(reconciled(&h.records()), usize::from(step == 1));
+        assert_eq!(reconciled(&h.records()), usize::from(step > 0));
         assert!(!h.events.lock().unwrap().iter().any(|event| matches!(
             &event.kind,
             EventKind::Record(appended) if matches!(appended.record.body, RecordBody::Reconciled(_))
