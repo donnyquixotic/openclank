@@ -5,8 +5,10 @@ use oclank_core::permissions::{builtin_policy, command_screen};
 use oclank_core::record::{PermissionMode, SandboxKind, SandboxState};
 use oclank_core::redact::Redactor;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
+
+mod locations;
 
 fn fixture() -> (Scratch, PathBuf, PathBuf) {
     let scratch = Scratch::created_in(Path::new("/var/tmp"), "command-floor");
@@ -97,6 +99,87 @@ fn excluded(
 }
 
 #[test]
+fn exact_inputs_are_prepared_once_and_missing_bare_words_remain_unqualified() {
+    let (scratch, work, bin) = fixture();
+    let binding = binding(&work, &scratch);
+    let mut observed = Vec::new();
+    let prepared = PreparedCommand::prepare_with(
+        &search(&work, &bin),
+        argv(
+            "curl",
+            &[
+                "-o=out",
+                "https://example.invalid",
+                "=out",
+                "missing.pem",
+                "missing.pem",
+            ],
+        ),
+        &binding,
+        |text| observed.push(text.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(
+        observed,
+        [
+            "-o=out",
+            "out",
+            "=out",
+            "https://example.invalid",
+            "tps://example.invalid",
+            "ut",
+            "missing.pem",
+            "ssing.pem"
+        ]
+    );
+    let unique: std::collections::BTreeSet<_> = observed.iter().collect();
+    assert_eq!(observed.len(), unique.len());
+    for text in ["=out", "out", "missing.pem"] {
+        assert_eq!(
+            observed
+                .iter()
+                .filter(|value| value.as_str() == text)
+                .count(),
+            1,
+            "{text}"
+        );
+    }
+    assert_eq!(prepared.output_outside_git(), Some("=out"));
+    assert_eq!(excluded(&prepared, &scratch, &Redactor::new()), None);
+    let mut empty = Vec::new();
+    let prepared = PreparedCommand::prepare_with(
+        &search(&work, &bin),
+        argv("tool", &["", ""]),
+        &binding,
+        |text| empty.push(text.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(empty, [""]);
+    assert_eq!(excluded(&prepared, &scratch, &Redactor::new()), None);
+    let mut redactor = Redactor::new();
+    redactor
+        .add_known_value(work.join("missing.pem").to_str().unwrap())
+        .unwrap();
+    let missing = command(&work, &bin, "tool", &["missing.pem"], &binding);
+    assert_eq!(
+        excluded(&missing, &scratch, &redactor),
+        Some(oclank_core::permissions::CommandScreenDenial::Credential)
+    );
+    fs::write(work.join("target"), b"fixture").unwrap();
+    symlink("target", work.join("first")).unwrap();
+    symlink("target", work.join("second")).unwrap();
+    let mut aliases = Vec::new();
+    let _ = PreparedCommand::prepare_with(
+        &search(&work, &bin),
+        argv("tool", &["first", "second"]),
+        &binding,
+        |text| aliases.push(text.to_owned()),
+    )
+    .unwrap();
+    assert_eq!(aliases, ["first", "rst", "second", "cond"]);
+}
+
+#[test]
 fn bound_scope_and_worktree_mismatch_are_rejected_before_input_preparation() {
     let (scratch, work, bin) = fixture();
     let search = search(&work, &bin);
@@ -121,7 +204,9 @@ fn held_executable_spellings_are_not_resolved_during_shared_input_preparation() 
     let search = search(&work, &bin);
     let executable = search.prepare(argv("tool", &[])).unwrap();
     fs::remove_file(bin.join("tool")).unwrap();
-    let prepared = PreparedCommand::from_executable(&work, executable, &mut |_| {}).unwrap();
+    let prepared =
+        PreparedCommand::from_executable(&work, executable, &binding(&work, &scratch), &mut |_| {})
+            .unwrap();
     assert_eq!(
         prepared.executable().lookup(),
         bin.join("tool").to_str().unwrap()
