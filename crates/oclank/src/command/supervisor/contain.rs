@@ -187,7 +187,12 @@ const fn wait_state(result: Result<WaitStatus, Errno>) -> Result<Wait, Errno> {
     }
 }
 
-fn membership(pid: Pid) -> Result<(), Errno> {
+/// Confirms one positive caller-coordinate child without consuming its exit.
+///
+/// # Errors
+///
+/// Returns an invalid target, a nonchild or the kernel query failure.
+pub(super) fn membership(pid: Pid) -> Result<(), Errno> {
     signal_target(pid)?;
     waitid(
         Id::Pid(pid),
