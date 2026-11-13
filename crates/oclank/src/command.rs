@@ -7,6 +7,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+#[expect(
+    dead_code,
+    reason = "The native client pump will consume supervisor child release"
+)]
+mod client;
 pub(crate) mod environment;
 pub(crate) mod helper;
 mod paths;
