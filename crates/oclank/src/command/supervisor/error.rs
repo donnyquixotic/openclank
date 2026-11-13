@@ -38,6 +38,8 @@ pub(super) enum Stage {
 /// Classifies malformed native observations and control frames.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Protocol {
+    AbortedLaunch,
+    Exit,
     Identity,
     Mapping,
     Launch,
@@ -64,8 +66,27 @@ pub(super) enum CleanupError {
 /// Accounts for child release after a native failure.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 pub(super) enum Cleanup {
+    #[error("not spawned")]
+    NotSpawned,
     #[error("empty")]
     Empty,
     #[error("unknown ({0})")]
     Unknown(CleanupError),
+}
+
+/// Keeps the native failure and child cleanup account together.
+#[derive(Debug, thiserror::Error)]
+#[error("{cause}; cleanup: {cleanup}")]
+pub(super) struct Failure {
+    pub(super) cause: Cause,
+    pub(super) cleanup: Cleanup,
+}
+
+impl From<Cause> for Failure {
+    fn from(cause: Cause) -> Self {
+        Self {
+            cause,
+            cleanup: Cleanup::NotSpawned,
+        }
+    }
 }
