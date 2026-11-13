@@ -15,6 +15,8 @@ pub(super) enum Cause {
     Protocol(Protocol),
     #[error("supervisor parent differs from the engine")]
     Parent,
+    #[error("supervisor timeout cannot be represented")]
+    Timeout,
 }
 
 /// Identifies the native operation that failed.
@@ -28,6 +30,8 @@ pub(super) enum Stage {
     Launch,
     Report,
     Control,
+    Wait,
+    Signal,
 }
 
 /// Classifies malformed native observations and control frames.

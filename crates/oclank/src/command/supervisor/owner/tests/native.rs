@@ -1,0 +1,136 @@
+use std::fs;
+use std::io::Read as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid, waitpid};
+
+use super::*;
+use crate::command::supervisor::{entry, launch};
+
+struct Guard(Pid);
+
+impl Guard {
+    fn child(child: &Child) -> Self {
+        Self(Pid::from_raw(i32::try_from(child.id()).unwrap()))
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match waitid(
+                Id::Pid(self.0),
+                WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT,
+            ) {
+                Ok(_) => {
+                    let pid = rustix::process::Pid::from_raw(self.0.as_raw()).unwrap();
+                    let _ = rustix::process::kill_process(pid, Signal::KILL);
+                    break;
+                }
+                Err(Errno::EINTR) if Instant::now() < deadline => {}
+                Err(_) => return,
+            }
+        }
+        while Instant::now() < deadline {
+            match waitpid(self.0, Some(WaitPidFlag::WNOHANG)) {
+                Ok(WaitStatus::StillAlive) => std::thread::sleep(Duration::from_millis(1)),
+                Ok(_) | Err(_) => break,
+            }
+        }
+    }
+}
+
+#[test]
+fn native_owner_fixture() {
+    let Ok(root) = std::env::var("OCLANK_OWNER_ROOT") else {
+        return;
+    };
+    let root = Path::new(&root);
+    entry::initialize(u32::try_from(nix::unistd::getppid().as_raw()).unwrap()).unwrap();
+    let helper = root.join("helper");
+    let quoted = root.to_str().unwrap().replace('\'', "'\\''");
+    fs::write(&helper, format!("#!/bin/sh\nroot='{quoted}'\nwhile IFS= read -r line || [ -n \"$line\" ]; do :; done\ntrap 'printf term > \"$root/term\"' TERM\nexec 2>&-\nprintf ready > \"$root/ready\"\nwhile :; do :; done\n")).unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let process = launch::spawn(&helper, b"{}".to_vec()).unwrap();
+    let pid = i32::try_from(process.child.id()).unwrap();
+    let _guard = Guard::child(&process.child);
+    let mut owner = Owner::new(process);
+    owner.process_mut().deliver().unwrap();
+    let ready = Instant::now() + Duration::from_secs(2);
+    while !root.join("ready").exists() {
+        assert!(Instant::now() < ready);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(owner.process().child.id(), u32::try_from(pid).unwrap());
+    let start = Instant::now();
+    owner.stop(start).unwrap();
+    while owner.status().is_none() {
+        owner.advance_stop(Instant::now()).unwrap();
+        owner.poll_wait().unwrap();
+        if start.elapsed() < Duration::from_millis(4_900) {
+            assert!(owner.status().is_none());
+        }
+        assert!(start.elapsed() < Duration::from_millis(7_500));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(root.join("term").exists());
+    assert!(start.elapsed() >= Duration::from_millis(4_900));
+    assert_eq!(owner.status().unwrap().signal(), Some(libc::SIGKILL));
+    let mut calls = 0;
+    let contained = owner.contain(&mut || {
+        calls += 1;
+        assert_eq!(
+            waitid(
+                Id::Pid(Pid::from_raw(pid)),
+                WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT
+            ),
+            Err(Errno::ECHILD)
+        );
+        contain::contain_descendants()
+    });
+    assert_eq!(contained, Some(Ok(())));
+    assert_eq!(calls, 1);
+    assert_eq!(
+        waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)),
+        Err(Errno::ECHILD)
+    );
+}
+
+#[test]
+fn native_owner_preserves_grace_kills_and_reaps_before_proving_empty() {
+    let root = crate::fixture::Scratch::created("supervisor-owner");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "command::supervisor::owner::tests::native::native_owner_fixture",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("HOME", root.as_ref())
+        .env("OCLANK_OWNER_ROOT", root.as_ref())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _guard = Guard::child(&child);
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let mut errors = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut errors)
+        .unwrap();
+    assert!(status.success(), "native owner: {status}\n{errors}");
+}
