@@ -63,6 +63,10 @@ fn native_owner_fixture() {
     let pid = i32::try_from(process.child.id()).unwrap();
     let _guard = Guard::child(&process.child);
     let mut owner = Owner::new(process);
+    if mode == "pending-input" {
+        pending_input(&mut owner, pid);
+        return;
+    }
     owner.process_mut().deliver().unwrap();
     let ready = Instant::now() + Duration::from_secs(2);
     while !root.join("ready").exists() {
@@ -75,22 +79,39 @@ fn native_owner_fixture() {
             std::thread::park();
         }
     }
-    let start = Instant::now();
-    owner.stop(start).unwrap();
-    while owner.status().is_none() {
-        owner.advance_stop(Instant::now()).unwrap();
-        owner.poll_wait().unwrap();
-        if start.elapsed() < Duration::from_millis(4_900) {
-            assert!(owner.status().is_none());
-        }
-        assert!(start.elapsed() < Duration::from_millis(7_500));
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(root.join("term").exists());
-    assert!(start.elapsed() >= Duration::from_millis(4_900));
-    assert_eq!(owner.status().unwrap().signal(), Some(libc::SIGKILL));
+    finish(&mut owner, root, &mode, pid);
+}
+
+fn pending_input(owner: &mut Owner, pid: i32) {
+    assert!(owner.process().input.is_some());
     let mut calls = 0;
-    let contained = owner.contain(&mut || {
+    assert!(matches!(
+        owner.cleanup(&mut || {
+            calls += 1;
+            assert_eq!(
+                waitid(
+                    Id::Pid(Pid::from_raw(pid)),
+                    WaitPidFlag::WEXITED | WaitPidFlag::WNOHANG | WaitPidFlag::WNOWAIT
+                ),
+                Err(Errno::ECHILD)
+            );
+            contain::contain_descendants()
+        }),
+        Cleanup::Empty
+    ));
+    assert!(owner.process().input.is_none());
+    assert!(owner.status().is_some());
+    assert_eq!(calls, 1);
+    assert_eq!(
+        waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)),
+        Err(Errno::ECHILD)
+    );
+}
+
+fn finish(owner: &mut Owner, root: &Path, mode: &str, pid: i32) {
+    let start = Instant::now();
+    let mut calls = 0;
+    let mut containment = || {
         calls += 1;
         assert_eq!(
             waitid(
@@ -100,8 +121,31 @@ fn native_owner_fixture() {
             Err(Errno::ECHILD)
         );
         contain::contain_descendants()
-    });
-    assert_eq!(contained, Some(Ok(())));
+    };
+    if mode == "cleanup" {
+        assert!(matches!(owner.cleanup(&mut containment), Cleanup::Empty));
+        let process = owner.process();
+        assert!(process.input.is_none());
+        assert!(process.stdout.closed());
+        assert!(process.stderr.closed());
+        assert!(process.stdout.report.input_failed);
+        assert!(process.stderr.report.input_failed);
+    } else {
+        owner.stop(start).unwrap();
+        while owner.status().is_none() {
+            owner.advance_stop(Instant::now()).unwrap();
+            owner.poll_wait().unwrap();
+            if start.elapsed() < Duration::from_millis(4_900) {
+                assert!(owner.status().is_none());
+            }
+            assert!(start.elapsed() < Duration::from_millis(7_500));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(owner.contain(&mut containment), Some(Ok(())));
+    }
+    assert!(root.join("term").exists());
+    assert!(start.elapsed() >= Duration::from_millis(4_900));
+    assert_eq!(owner.status().unwrap().signal(), Some(libc::SIGKILL));
     assert_eq!(calls, 1);
     assert_eq!(
         waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)),
@@ -114,6 +158,22 @@ fn native_owner_preserves_grace_kills_and_reaps_before_proving_empty() {
     run_fixture(
         "command::supervisor::owner::tests::native::native_owner_fixture",
         "lifecycle",
+    );
+}
+
+#[test]
+fn native_cleanup_terminates_a_live_tree_before_returning_empty() {
+    run_fixture(
+        "command::supervisor::owner::tests::native::native_owner_fixture",
+        "cleanup",
+    );
+}
+
+#[test]
+fn native_cleanup_closes_spec_input_that_was_never_delivered() {
+    run_fixture(
+        "command::supervisor::owner::tests::native::native_owner_fixture",
+        "pending-input",
     );
 }
 
