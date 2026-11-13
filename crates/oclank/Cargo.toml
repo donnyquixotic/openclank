@@ -59,6 +59,8 @@ portable-pty = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 command-fds = { workspace = true }
+# The isolated supervisor fixture establishes kernel child-reaping dispositions.
+nix = { workspace = true, features = ["signal"] }
 
 [lints]
 workspace = true
