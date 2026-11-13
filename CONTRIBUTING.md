@@ -16,7 +16,7 @@ OpenClank is developed in the open with a small set of fixed rules, so that ever
 
 ## Gates
 
-Every gate runs in CI on every pull request and must pass locally before a pull request is opened:
+Behavioral changes pass these gates locally before a pull request is opened:
 
 ```sh
 cargo fmt --all --check
@@ -32,6 +32,8 @@ ci/hygiene_test.sh
 ci/hygiene.sh
 ```
 
+For a verified prose-only change, run applicable formatting, documentation, spelling and hygiene checks; executable examples and doctests count as behavior. Record which checks ran and which unchanged-code results are reused. Required CI checks are never waived by a narrower local run.
+
 A pull request runs the format, lint, test and documentation gates on Linux and Windows once it leaves draft, the dependency, spelling and TOML gates on Linux, and the hygiene gate on the tracked files, the commit messages, and the pull request title and body, again whenever the title or body is edited. A nightly run on main covers all three platforms and refreshes the build cache; `gh workflow run ci.yml --ref <branch>` runs the same three-platform matrix on a branch on demand.
 
 ## Polish
@@ -40,14 +42,17 @@ A pull request runs the format, lint, test and documentation gates on Linux and 
 
 - Ownership and borrowing are idiomatic: borrow where a borrow does, own where ownership is transferred, no clones or allocations the type system did not ask for.
 - Errors are typed in library crates, propagated with `?`, and carry what the caller needs; nothing is swallowed, and `unwrap`, `expect` and `panic` stay in tests.
-- Functions are cohesive and within the size limits; a function that does two things becomes two functions.
+- Functions are cohesive and meet the lint limits or carry a justified exception; a function that does two things becomes two functions. Review scoped file and change-size exceptions on cohesion, not line count alone.
 - Every comment tells the reader something the name and type do not. Public items are documented; a field or variant is documented only when that adds something; inline comments explain why and never narrate history.
 - Tests pin the behavior the change introduces and would fail if the change were wrong.
 - No new `expect` attribute without a reason that is true.
+- Examine new abstractions, duplicated state, unused callers and platform assumptions for simpler alternatives. Additional rigor identifies the failure it prevents and its user or maintenance cost.
+
+Mutation tests are useful for consequential invariants or disputed test quality, not a quota for each change. Preserve existing regression assertions. A commit, review verdict and CI result normally provide sufficient validation evidence; extra reconstruction artifacts need a concrete purpose.
 
 ## Pull requests
 
-- One concern per pull request, a few hundred changed lines at most, on a `feat/`, `fix/`, `docs/` or `chore/` branch.
+- One concern per pull request, normally a few hundred changed lines, on a `feat/`, `fix/`, `docs/` or `chore/` branch.
 - A Conventional Commit title, `type(scope): summary`, which becomes the squash commit on `main`.
 - The template, filled in: a summary naming the requirement or issue, the validation performed as a short list, the checklist, and which review the change needs.
 - The body describes the final state only: what the change does and why, and how it was validated. It carries no interim fixes, no review history, no co-author or generated-by trailers, and no reference to tools used to write the change.
@@ -57,9 +62,13 @@ A pull request runs the format, lint, test and documentation gates on Linux and 
 
 | Tier | Covers | Required before merge |
 | --- | --- | --- |
-| A, independent review | Anything touching an authority or trust boundary: permissions, rules, the sandbox, secrets, shell and git execution, the session record format, provider request and billing paths, the release workflow, and dependency updates to crates on those paths | Tests for the change, green CI on all three platforms (`gh workflow run ci.yml --ref <branch>` on the branch), and an independent review in a fresh context by a reviewer who did not write the change |
+| A, independent review | Changes affecting an authority or trust boundary: permissions, rules, the sandbox, secrets, shell and git execution, the session record format, provider request and billing paths, the release workflow, dependency updates affecting those boundaries, and changes to review or merge requirements | Tests for executable changes, green CI on all three platforms (`gh workflow run ci.yml --ref <branch>` on the branch), and an independent review in a fresh context by a reviewer who did not write the change |
 | B, self-review | Features, the interface, skills, adapter happy paths, catalog data, other dependency updates | Tests, green CI, and the author's self-review against the polish list above |
 | C, CI only | Documentation and chores | Green CI |
+
+Classify risk by changed behavior, not directory alone. Blocking findings state a concrete failure, its consequence and the smallest correction. Separate them from nonblocking suggestions, which may be folded in or explicitly deferred without another full review solely to restate them. A review limit never permits merging an unresolved blocker.
+
+Review the diff and checkout from fixed base and head commits. Check that review and CI still apply at merge, and use `gh pr merge --match-head-commit <reviewed-head>` to refuse a changed head. An absent, malformed or failed review is not acceptance.
 
 ## Releases
 
