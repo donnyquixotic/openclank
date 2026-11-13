@@ -75,22 +75,13 @@ fn native_owner_fixture() {
             std::thread::park();
         }
     }
+    finish(&mut owner, root, &mode, pid);
+}
+
+fn finish(owner: &mut Owner, root: &Path, mode: &str, pid: i32) {
     let start = Instant::now();
-    owner.stop(start).unwrap();
-    while owner.status().is_none() {
-        owner.advance_stop(Instant::now()).unwrap();
-        owner.poll_wait().unwrap();
-        if start.elapsed() < Duration::from_millis(4_900) {
-            assert!(owner.status().is_none());
-        }
-        assert!(start.elapsed() < Duration::from_millis(7_500));
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(root.join("term").exists());
-    assert!(start.elapsed() >= Duration::from_millis(4_900));
-    assert_eq!(owner.status().unwrap().signal(), Some(libc::SIGKILL));
     let mut calls = 0;
-    let contained = owner.contain(&mut || {
+    let mut containment = || {
         calls += 1;
         assert_eq!(
             waitid(
@@ -100,8 +91,31 @@ fn native_owner_fixture() {
             Err(Errno::ECHILD)
         );
         contain::contain_descendants()
-    });
-    assert_eq!(contained, Some(Ok(())));
+    };
+    if mode == "cleanup" {
+        assert!(matches!(owner.cleanup(&mut containment), Cleanup::Empty));
+        let process = owner.process();
+        assert!(process.input.is_none());
+        assert!(process.stdout.closed());
+        assert!(process.stderr.closed());
+        assert!(process.stdout.report.input_failed);
+        assert!(process.stderr.report.input_failed);
+    } else {
+        owner.stop(start).unwrap();
+        while owner.status().is_none() {
+            owner.advance_stop(Instant::now()).unwrap();
+            owner.poll_wait().unwrap();
+            if start.elapsed() < Duration::from_millis(4_900) {
+                assert!(owner.status().is_none());
+            }
+            assert!(start.elapsed() < Duration::from_millis(7_500));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(owner.contain(&mut containment), Some(Ok(())));
+    }
+    assert!(root.join("term").exists());
+    assert!(start.elapsed() >= Duration::from_millis(4_900));
+    assert_eq!(owner.status().unwrap().signal(), Some(libc::SIGKILL));
     assert_eq!(calls, 1);
     assert_eq!(
         waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)),
@@ -114,6 +128,14 @@ fn native_owner_preserves_grace_kills_and_reaps_before_proving_empty() {
     run_fixture(
         "command::supervisor::owner::tests::native::native_owner_fixture",
         "lifecycle",
+    );
+}
+
+#[test]
+fn native_cleanup_terminates_a_live_tree_before_returning_empty() {
+    run_fixture(
+        "command::supervisor::owner::tests::native::native_owner_fixture",
+        "cleanup",
     );
 }
 

@@ -2,25 +2,32 @@
 
 use std::io;
 use std::process::ExitStatus;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::unistd::Pid;
 use rustix::process::Signal;
 
 use super::contain::{self, ContainmentError};
-use super::error::{Cause, Stage};
+use super::error::{Cause, Cleanup, CleanupError, Stage};
 use super::escalation::{Escalation, EscalationError};
 use super::launch::Process;
 
 /// The native operations whose interruptions and failures affect ownership.
 pub(super) trait System {
+    /// Samples monotonic time for the bounded cleanup loop.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
     /// Verifies the owned command's membership without consuming its exit.
     fn member(&mut self) -> Result<(), Errno>;
     /// Signals only the group whose unreaped leader belongs to this owner.
     fn signal(&mut self, signal: Signal) -> rustix::io::Result<()>;
     /// Consumes the owned command's exit, preserving interruptions for retry.
     fn wait(&mut self) -> io::Result<Option<ExitStatus>>;
+    /// Closes remaining input and marks abandoned streams failed without erasing counts.
+    fn abandon(&mut self);
 }
 
 impl System for Process {
@@ -35,6 +42,12 @@ impl System for Process {
 
     fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.child.try_wait()
+    }
+
+    fn abandon(&mut self) {
+        self.input = None;
+        self.stdout.abandon();
+        self.stderr.abandon();
     }
 }
 
@@ -51,6 +64,7 @@ pub(super) struct Owner<S = Process> {
     state: State,
     stopping: Escalation,
     containment: Option<Result<(), ContainmentError>>,
+    uncertainty: Option<CleanupError>,
     system: S,
 }
 
@@ -78,6 +92,7 @@ impl<S: System> Owner<S> {
             state: State::Running,
             stopping: Escalation::Idle,
             containment: None,
+            uncertainty: None,
             system,
         }
     }
@@ -163,6 +178,53 @@ impl<S: System> Owner<S> {
     ) -> Option<Result<(), ContainmentError>> {
         self.status()?;
         Some(*self.containment.get_or_insert_with(containment))
+    }
+
+    /// Abandons remaining input and bounds termination, reap and subsequent containment.
+    pub(super) fn cleanup(
+        &mut self,
+        containment: &mut impl FnMut() -> Result<(), ContainmentError>,
+    ) -> Cleanup {
+        self.system.abandon();
+        if let Err(cause) = self.stop(self.system.now()) {
+            self.uncertainty.get_or_insert(CleanupError::Cause(cause));
+            return self.account(None);
+        }
+        loop {
+            let exhausted = match self.advance_stop(self.system.now()) {
+                Ok(()) => false,
+                Err(cause) => {
+                    self.uncertainty.get_or_insert(CleanupError::Cause(cause));
+                    matches!(
+                        cause,
+                        Cause::Timeout | Cause::Io(Stage::Wait, io::ErrorKind::TimedOut)
+                    )
+                }
+            };
+            if let Err(cause) = self.poll_wait() {
+                self.uncertainty.get_or_insert(CleanupError::Cause(cause));
+            }
+            if self.status().is_some() {
+                let result = self.contain(containment);
+                return self.account(result);
+            }
+            if exhausted || matches!(self.state, State::Lost(_)) {
+                return self.account(None);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Keeps earlier cleanup failures unknown even after an empty containment proof.
+    const fn account(&self, containment: Option<Result<(), ContainmentError>>) -> Cleanup {
+        if let Some(error) = self.uncertainty {
+            return Cleanup::Unknown(error);
+        }
+        match containment {
+            Some(Ok(())) => Cleanup::Empty,
+            Some(Err(error)) => Cleanup::Unknown(CleanupError::Containment(error)),
+            None => Cleanup::Unknown(CleanupError::TimedOut),
+        }
     }
 
     /// No wait occurs between membership confirmation and group signalling.

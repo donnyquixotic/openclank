@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 use std::os::unix::process::ExitStatusExt as _;
-use std::time::Duration;
 
 use super::*;
 
@@ -11,10 +10,12 @@ enum Event {
     Member,
     Signal(Signal),
     Wait,
+    Abandon,
 }
 
 #[derive(Default)]
 struct Fake {
+    now: Option<Instant>,
     members: VecDeque<Result<(), Errno>>,
     signals: VecDeque<rustix::io::Result<()>>,
     waits: VecDeque<io::Result<Option<ExitStatus>>>,
@@ -22,6 +23,10 @@ struct Fake {
 }
 
 impl System for Fake {
+    fn now(&self) -> Instant {
+        self.now.unwrap_or_else(Instant::now)
+    }
+
     fn member(&mut self) -> Result<(), Errno> {
         self.events.push(Event::Member);
         self.members.pop_front().unwrap_or(Ok(()))
@@ -35,6 +40,10 @@ impl System for Fake {
     fn wait(&mut self) -> io::Result<Option<ExitStatus>> {
         self.events.push(Event::Wait);
         self.waits.pop_front().unwrap_or(Ok(None))
+    }
+
+    fn abandon(&mut self) {
+        self.events.push(Event::Abandon);
     }
 }
 
@@ -132,6 +141,109 @@ fn interrupted_membership_signals_and_waits_keep_the_pre_attempt_reap_bound() {
 }
 
 #[test]
+fn cleanup_wait_failure_stays_unknown_after_reap_and_empty_containment() {
+    let mut owner = Owner::with_system(Fake {
+        waits: [
+            Err(io::ErrorKind::PermissionDenied.into()),
+            Ok(Some(ExitStatus::from_raw(0))),
+        ]
+        .into(),
+        ..Fake::default()
+    });
+    let mut calls = 0;
+    let mut contain = || {
+        calls += 1;
+        Ok(())
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            owner.cleanup(&mut contain),
+            Cleanup::Unknown(CleanupError::Cause(Cause::Io(
+                Stage::Wait,
+                io::ErrorKind::PermissionDenied
+            )))
+        ));
+    }
+    assert_eq!(calls, 1);
+    assert!(owner.status().unwrap().success());
+}
+
+#[test]
+fn cleanup_keeps_the_first_signal_failure_when_wait_also_fails() {
+    let mut owner = Owner::with_system(Fake {
+        signals: [Err(rustix::io::Errno::PERM)].into(),
+        waits: [
+            Err(io::ErrorKind::InvalidInput.into()),
+            Ok(Some(ExitStatus::from_raw(0))),
+        ]
+        .into(),
+        ..Fake::default()
+    });
+    assert!(matches!(
+        owner.cleanup(&mut || Ok(())),
+        Cleanup::Unknown(CleanupError::Cause(Cause::Io(
+            Stage::Signal,
+            io::ErrorKind::PermissionDenied
+        )))
+    ));
+    assert!(owner.status().unwrap().success());
+    assert_eq!(
+        owner.system.events,
+        [
+            Event::Abandon,
+            Event::Member,
+            Event::Signal(Signal::TERM),
+            Event::Wait,
+            Event::Member,
+            Event::Signal(Signal::TERM),
+            Event::Wait
+        ]
+    );
+}
+
+#[test]
+fn containment_failure_stays_cached_when_a_later_callback_would_prove_empty() {
+    let mut owner = Owner::with_system(Fake {
+        waits: [Ok(Some(ExitStatus::from_raw(0)))].into(),
+        ..Fake::default()
+    });
+    assert!(matches!(
+        owner.cleanup(&mut || Err(ContainmentError::InvalidStat)),
+        Cleanup::Unknown(CleanupError::Containment(ContainmentError::InvalidStat))
+    ));
+    let mut calls = 0;
+    assert!(matches!(
+        owner.cleanup(&mut || {
+            calls += 1;
+            Ok(())
+        }),
+        Cleanup::Unknown(CleanupError::Containment(ContainmentError::InvalidStat))
+    ));
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn expired_command_reap_is_unknown_and_never_enters_containment() {
+    let mut owner = Owner::with_system(Fake::default());
+    owner.stopping = Escalation::Killing {
+        deadline: Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    };
+    let mut calls = 0;
+    assert!(matches!(
+        owner.cleanup(&mut || {
+            calls += 1;
+            Ok(())
+        }),
+        Cleanup::Unknown(_)
+    ));
+    assert!(owner.status().is_none());
+    assert_eq!(calls, 0);
+    assert_eq!(owner.system.events, [Event::Abandon, Event::Wait]);
+}
+
+#[test]
 fn echild_permanently_retires_both_membership_and_wait_identities() {
     for member in [true, false] {
         let mut owner = Owner::with_system(Fake {
@@ -161,15 +273,40 @@ fn echild_permanently_retires_both_membership_and_wait_identities() {
             owner.contain(&mut || panic!("containment after ECHILD")),
             None
         );
+        assert!(matches!(
+            owner.cleanup(&mut || panic!("containment after ECHILD")),
+            Cleanup::Unknown(_)
+        ));
         assert_eq!(
             owner.system.events,
             if member {
-                vec![Event::Member]
+                vec![Event::Member, Event::Abandon]
             } else {
-                vec![Event::Wait]
+                vec![Event::Wait, Event::Abandon]
             }
         );
     }
+}
+
+#[test]
+fn identity_loss_during_cleanup_terminates_without_reacquiring_or_signalling() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut owner = Owner::with_system(Fake {
+            members: [Err(Errno::ECHILD), Ok(())].into(),
+            ..Fake::default()
+        });
+        let mut calls = 0;
+        let cleanup = owner.cleanup(&mut || {
+            calls += 1;
+            Ok(())
+        });
+        sender.send((cleanup, owner.system.events, calls)).unwrap();
+    });
+    let (cleanup, events, calls) = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(matches!(cleanup, Cleanup::Unknown(_)));
+    assert_eq!(events, [Event::Abandon, Event::Member]);
+    assert_eq!(calls, 0);
 }
 
 #[test]
@@ -242,4 +379,39 @@ fn failed_wait_preserves_the_unreaped_state_until_a_later_consumed_exit() {
     owner.poll_wait().unwrap();
     assert_eq!(owner.status().unwrap().code(), Some(7));
     assert_eq!(owner.system.events, [Event::Wait, Event::Wait]);
+}
+
+#[test]
+fn cleanup_preserves_existing_deadlines() {
+    for killing in [false, true] {
+        let now = Instant::now();
+        let base = now
+            .checked_sub(Duration::from_secs(if killing { 6 } else { 1 }))
+            .unwrap();
+        let mut owner = Owner::with_system(Fake {
+            now: Some(now),
+            signals: if killing {
+                [Err(rustix::io::Errno::INTR)].into()
+            } else {
+                VecDeque::new()
+            },
+            waits: [Ok(Some(ExitStatus::from_raw(0)))].into(),
+            ..Fake::default()
+        });
+        owner.stop(base).unwrap();
+        owner
+            .advance_stop(if killing {
+                base + Duration::from_secs(5)
+            } else {
+                base
+            })
+            .unwrap();
+        let deadline = owner.deadline();
+        assert_eq!(
+            deadline,
+            Some(base + Duration::from_secs(if killing { 7 } else { 5 }))
+        );
+        assert!(matches!(owner.cleanup(&mut || Ok(())), Cleanup::Empty));
+        assert_eq!(owner.deadline(), deadline);
+    }
 }
