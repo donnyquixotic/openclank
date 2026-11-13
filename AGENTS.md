@@ -30,11 +30,11 @@ Dependencies point inward: the binary depends on everything, the providers and t
 | Hygiene | `ci/hygiene_test.sh` then `ci/hygiene.sh` |
 | Snapshots | `cargo insta review` after an intended output change |
 
-All of these run in CI on every pull request, and all of them pass before a pull request is opened.
+The applicable local checks pass before a pull request is opened; CONTRIBUTING.md defines validation and review requirements. Required CI checks are never waived by local validation scope.
 
 ## Lints and size
 
-The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the listed `nursery` and `restriction` lints are errors. `unwrap`, `expect` and `panic` are denied outside tests. `print!`, `println!` and `eprintln!` are denied everywhere, tests included; output goes through a locked `io::Write` handle. `#[allow]` is denied; the one exception mechanism is `#[expect(lint, reason = "...")]`, which fails the build when the reason stops being true. `clippy.toml` sets the function limit at 100 lines and the cognitive-complexity ceiling at 20; a function that needs more is split, or earns its `expect`. Files stay under about 500 lines and are split when they grow past that. `unsafe_code` is denied in every crate; the one exception is the sandbox supervisor module, which carries `#[expect(unsafe_code, reason = "...")]` per platform for process creation and the sandbox syscalls, and nothing else in the workspace may carry one.
+The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the listed `nursery` and `restriction` lints are errors. `unwrap`, `expect` and `panic` are denied outside tests. `print!`, `println!` and `eprintln!` are denied everywhere, tests included; output goes through a locked `io::Write` handle. `#[allow]` is denied; the one exception mechanism is `#[expect(lint, reason = "...")]`, which fails the build when the reason stops being true. `clippy.toml` sets the function limit at 100 lines and the cognitive-complexity ceiling at 20; a function that needs more is split, or earns its `expect`. Files normally stay under about 500 lines. A cohesive operation may exceed that guideline with a scoped rationale accepted in review; do not introduce interfaces solely to meet a line count. `unsafe_code` is denied in every crate; the one exception is the sandbox supervisor module, which carries `#[expect(unsafe_code, reason = "...")]` per platform for process creation and the sandbox syscalls, and nothing else in the workspace may carry one.
 
 ## Code style
 
@@ -69,7 +69,7 @@ Rust convention first, then one test: a comment tells the reader something the n
 
 - Branches are `feat/`, `fix/`, `docs/` or `chore/` plus a short slug; `oclank/<slug>` is reserved for branches the tool creates. Nothing is committed to `main` directly.
 - Commit titles follow Conventional Commits, `type(scope): summary`, enforced on pull requests by the title check. Commits are signed. Commit messages carry no co-author, generated-by or reviewed-by trailers and never name tools or assistants used to write the change.
-- Pull requests are small, a few hundred changed lines at most, single-concern, mapped to a requirement or an issue, written on the template, and describe the final state only.
+- Pull requests are small and single-concern, normally a few hundred changed lines, mapped to a requirement or an issue, written on the template, and describe the final state only. A larger cohesive change needs a scoped review rationale rather than artificial component splits.
 - `main` takes squash merges only, with every required check green.
 
 ## What never enters the repository
