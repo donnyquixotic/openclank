@@ -3,5 +3,6 @@
 mod contain;
 mod entry;
 mod error;
+mod escalation;
 mod io;
 mod launch;
