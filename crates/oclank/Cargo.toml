@@ -39,6 +39,7 @@ toml_edit = { workspace = true }
 libc = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+command-fds = { workspace = true }
 # Safe held access checks and the native child's direct execve.
 nix = { workspace = true, features = ["process"] }
 rustix = { workspace = true, features = ["process", "linux_4_11"] }
@@ -58,7 +59,6 @@ nix = { workspace = true }
 portable-pty = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-command-fds = { workspace = true }
 # The isolated supervisor fixture establishes kernel child-reaping dispositions.
 nix = { workspace = true, features = ["signal"] }
 

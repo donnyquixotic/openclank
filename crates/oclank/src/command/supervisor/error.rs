@@ -23,6 +23,9 @@ pub(super) enum Stage {
     Signals,
     Identity,
     Pipes,
+    Spawn,
+    SpecDelivery,
+    Launch,
     Report,
     Control,
 }
@@ -32,6 +35,7 @@ pub(super) enum Stage {
 pub(super) enum Protocol {
     Identity,
     Mapping,
+    Launch,
     Control,
 }
 
