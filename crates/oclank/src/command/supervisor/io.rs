@@ -10,6 +10,11 @@ use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use super::error::{Cause, Protocol, Stage};
 use crate::command::transport::{self, MAX_PAYLOAD_BYTES, ReportFrame, StreamReport};
 
+/// Enables nonblocking I/O while preserving the descriptor’s other status flags.
+///
+/// # Errors
+///
+/// Returns a failed descriptor query or status update.
 pub(super) fn nonblocking(fd: i32) -> io::Result<()> {
     let flags = OFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFL)?);
     fcntl(fd, FcntlArg::F_SETFL(flags | OFlag::O_NONBLOCK))?;
@@ -23,10 +28,18 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    /// Starts one nonempty serialized message.
     pub(super) const fn new(bytes: Vec<u8>) -> Self {
         Self { bytes, offset: 0 }
     }
 
+    /// Attempts one write to a nonblocking descriptor while this message is incomplete.
+    ///
+    /// Returns true when complete, or false after a partial write, interruption or backpressure.
+    ///
+    /// # Errors
+    ///
+    /// Returns a zero-length write or a nonretryable I/O failure.
     pub(super) fn write(&mut self, fd: &impl std::os::fd::AsFd) -> io::Result<bool> {
         match nix::unistd::write(fd, &self.bytes[self.offset..]) {
             Ok(0) => Err(io::ErrorKind::WriteZero.into()),
@@ -40,14 +53,19 @@ impl Pending {
     }
 }
 
-#[derive(Default)]
 /// Queues frames; stream producers observe `full` before adding another bounded chunk.
+#[derive(Default)]
 pub(super) struct Reports {
     frames: VecDeque<Pending>,
     bytes: usize,
 }
 
 impl Reports {
+    /// Serializes a frame before queueing it; stream callers must first observe `full`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a frame encoding failure without changing the queue.
     pub(super) fn push(&mut self, frame: &ReportFrame<'_>) -> Result<(), Cause> {
         let mut bytes = Vec::new();
         transport::write_report(&mut bytes, frame).map_err(Cause::Transport)?;
@@ -56,6 +74,13 @@ impl Reports {
         Ok(())
     }
 
+    /// Attempts one queued write to fd1, which the caller must first make nonblocking.
+    ///
+    /// Partial writes, interruptions and backpressure retain the pending suffix.
+    ///
+    /// # Errors
+    ///
+    /// Returns a zero-length write or nonretryable report-channel failure.
     pub(super) fn poll(&mut self) -> Result<(), Cause> {
         if let Some(pending) = self.frames.front_mut() {
             let before = pending.offset;
@@ -70,10 +95,12 @@ impl Reports {
         Ok(())
     }
 
+    /// Whether every queued byte has been written.
     pub(super) fn empty(&self) -> bool {
         self.frames.is_empty()
     }
 
+    /// Whether queued bytes reached the two-frame high-water mark.
     pub(super) const fn full(&self) -> bool {
         self.bytes >= 2 * (MAX_PAYLOAD_BYTES + 5)
     }
@@ -87,6 +114,7 @@ pub(super) struct Stream {
 }
 
 impl Stream {
+    /// Takes a pipe made nonblocking by `prepare`, starting its raw byte count at zero.
     pub(super) fn new(input: File) -> Self {
         Self {
             input: Some(input),
@@ -98,6 +126,13 @@ impl Stream {
         }
     }
 
+    /// Reads at most one chunk when reporting has room, retaining interruptions for retry.
+    ///
+    /// EOF closes input normally; a read failure marks only this stream failed and keeps its count.
+    ///
+    /// # Errors
+    ///
+    /// Returns an unrepresentable byte count or report encoding failure.
     pub(super) fn poll(&mut self, reports: &mut Reports, stderr: bool) -> Result<(), Cause> {
         if reports.full() {
             return Ok(());
@@ -129,10 +164,12 @@ impl Stream {
         Ok(())
     }
 
+    /// Whether EOF, a read failure or abandonment ended this input.
     pub(super) const fn closed(&self) -> bool {
         self.input.is_none()
     }
 
+    /// Closes remaining input and marks it failed, preserving bytes already counted.
     pub(super) fn abandon(&mut self) {
         if self.input.take().is_some() {
             self.report.input_failed = true;
@@ -140,8 +177,8 @@ impl Stream {
     }
 }
 
-#[derive(Default)]
 /// Retains one fragmented cancel frame independently of EOF.
+#[derive(Default)]
 pub(super) struct Control {
     bytes: [u8; 5],
     used: usize,
@@ -149,6 +186,14 @@ pub(super) struct Control {
 }
 
 impl Control {
+    /// Reads from fd3, which the caller must first make nonblocking.
+    ///
+    /// Returns true for each cancel and once for clean EOF. Partial frames, interruptions,
+    /// backpressure and calls after clean EOF return false.
+    ///
+    /// # Errors
+    ///
+    /// Returns malformed control, truncated EOF or a nonretryable read failure.
     pub(super) fn poll(&mut self) -> Result<bool, Cause> {
         if self.closed {
             return Ok(false);
@@ -177,6 +222,11 @@ impl Control {
     }
 }
 
+/// Makes a command pipe nonblocking before the runner starts polling it.
+///
+/// # Errors
+///
+/// Returns a failed descriptor query or status update at the pipe stage.
 pub(super) fn prepare(input: &File) -> Result<(), Cause> {
     nonblocking(input.as_raw_fd()).map_err(|error| Cause::io(Stage::Pipes, &error))
 }
