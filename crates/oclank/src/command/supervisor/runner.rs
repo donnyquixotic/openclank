@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use oclank_core::record::{Exit, Ownership};
 
-use super::contain::ContainmentError;
+use super::contain::{self, ContainmentError};
 use super::entry;
 use super::error::{Cause, Cleanup, Failure, Protocol, Stage};
 use super::io::{Control, Reports, nonblocking};
@@ -16,6 +16,16 @@ use super::owner::Owner;
 use crate::command::transport::{
     self, Completion, LaunchError, ReportFrame, RunReport, SandboxSpec, Started,
 };
+
+/// Runs one dedicated command until a terminal report or bounded failure cleanup.
+///
+/// # Errors
+///
+/// Returns a construction failure with no child spawned, or an execution failure whose
+/// cleanup account distinguishes an empty tree from uncertain remaining ownership.
+pub(super) fn run(spec: SandboxSpec<'static>, self_exe: &Path) -> Result<(), Failure> {
+    Runner::new(spec, self_exe)?.execute(contain::contain_descendants)
+}
 
 impl Runner {
     fn new(spec: SandboxSpec<'static>, self_exe: &Path) -> Result<Self, Failure> {

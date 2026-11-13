@@ -73,6 +73,10 @@ pub fn run() -> ExitCode {
     if let Some(code) = command::helper::dispatch() {
         return code;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(code) = command::supervisor::dispatch() {
+        return code;
+    }
     let cli = Cli::parse();
     if let Some(choice) = cli.recovery() {
         return recovery::entry::main(choice, Streams::now());

@@ -23,6 +23,8 @@ pub(super) enum Cause {
 /// Identifies the native operation that failed.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Stage {
+    Descriptors,
+    Spec,
     Signals,
     Identity,
     Pipes,

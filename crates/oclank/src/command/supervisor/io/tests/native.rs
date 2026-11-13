@@ -10,34 +10,23 @@ fn native_io_fixture() {
     let Ok(mode) = std::env::var("OCLANK_NATIVE_IO_MODE") else {
         return;
     };
+    let root = std::path::PathBuf::from(std::env::var_os("OCLANK_NATIVE_IO_ROOT").unwrap());
+    let diagnostic = root.join("panic");
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = std::fs::write(&diagnostic, info.to_string());
+    }));
     nonblocking(3).unwrap();
     let mut control = Control::default();
     assert!(!control.poll().unwrap());
     let mut writer = io::stderr().lock();
     match mode.as_str() {
-        "complete" => {
-            let cancel = [1, 0, 0, 0, 1];
-            for split in 1..cancel.len() {
-                writer.write_all(&cancel[..split]).unwrap();
-                assert!(!control.poll().unwrap());
-                assert!(!control.poll().unwrap());
-                writer.write_all(&cancel[split..]).unwrap();
-                assert!(control.poll().unwrap());
-            }
-            writer.write_all(&[cancel, cancel].concat()).unwrap();
-            assert!(control.poll().unwrap());
-            assert!(control.poll().unwrap());
-            nix::unistd::close(2).unwrap();
-            assert!(control.poll().unwrap());
-            assert!(!control.poll().unwrap());
-            reports();
-        }
+        "complete" => complete(&root, &mut control, &mut writer),
         "truncated" => {
             writer.write_all(&[1, 0]).unwrap();
             assert!(!control.poll().unwrap());
             nix::unistd::close(2).unwrap();
             assert!(matches!(
-                control.poll(),
+                eof(&root, &mut control),
                 Err(Cause::Protocol(Protocol::Control))
             ));
         }
@@ -64,6 +53,40 @@ fn native_io_fixture() {
     }
     let null = File::options().write(true).open("/dev/null").unwrap();
     nix::unistd::dup2(null.as_raw_fd(), 1).unwrap();
+}
+
+fn complete(root: &std::path::Path, control: &mut Control, writer: &mut io::StderrLock<'_>) {
+    let cancel = [1, 0, 0, 0, 1];
+    for split in 1..cancel.len() {
+        writer.write_all(&cancel[..split]).unwrap();
+        assert!(!control.poll().unwrap());
+        assert!(!control.poll().unwrap());
+        writer.write_all(&cancel[split..]).unwrap();
+        assert!(control.poll().unwrap());
+    }
+    writer.write_all(&[cancel, cancel].concat()).unwrap();
+    assert!(control.poll().unwrap());
+    assert!(control.poll().unwrap());
+    nix::unistd::close(2).unwrap();
+    assert!(eof(root, control).unwrap());
+    assert!(control.closed);
+    assert!(!control.poll().unwrap());
+    reports();
+}
+
+fn eof(root: &std::path::Path, control: &mut Control) -> Result<bool, Cause> {
+    assert!(!control.poll().unwrap());
+    std::fs::write(root.join("release"), b"waiting for EOF").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match control.poll() {
+            Ok(false) => {
+                assert!(Instant::now() < deadline, "control EOF deadline");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            result => return result,
+        }
+    }
 }
 
 fn drain(bytes: &mut Vec<u8>) {
@@ -169,6 +192,7 @@ fn native_pipes_preserve_control_and_report_state_across_backpressure_and_failur
             .env_clear()
             .env("HOME", root.as_ref())
             .env("OCLANK_NATIVE_IO_MODE", mode)
+            .env("OCLANK_NATIVE_IO_ROOT", root.as_ref())
             .stdin(Stdio::null())
             .stdout(Stdio::from(File::from(report_write)))
             .stderr(Stdio::from(File::from(control_write)))
@@ -184,8 +208,16 @@ fn native_pipes_preserve_control_and_report_state_across_backpressure_and_failur
             ])
             .unwrap();
         let mut child = command.spawn().unwrap();
-        drop(command);
         let deadline = Instant::now() + Duration::from_secs(5);
+        // The retained parent writer makes WouldBlock before EOF deterministic.
+        while matches!(mode, "complete" | "truncated")
+            && !root.join("release").exists()
+            && Instant::now() < deadline
+            && child.try_wait().unwrap().is_none()
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(command);
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -197,6 +229,10 @@ fn native_pipes_preserve_control_and_report_state_across_backpressure_and_failur
             }
             std::thread::sleep(Duration::from_millis(1));
         };
-        assert!(status.success(), "I/O fixture {mode}: {status}");
+        let diagnostic = std::fs::read_to_string(root.join("panic")).unwrap_or_default();
+        assert!(
+            status.success(),
+            "I/O fixture {mode}: {status}\n{diagnostic}"
+        );
     }
 }
