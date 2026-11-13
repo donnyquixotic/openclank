@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn expired_reporting_never_flushes_a_pending_terminal_to_a_writable_pipe() {
+    let (state, frames) = fixture("expired-writable");
+    assert_eq!(state["state"]["result"], "lost");
+    assert_eq!(state["state"]["cleanup"], "empty");
+    assert_eq!(state["command_reaped"], true);
+    assert_eq!(state["native_empty"], true);
+    assert!(state["elapsed_ms"].as_u64().unwrap() < 500);
+    assert!(
+        frames
+            .iter()
+            .any(|frame| matches!(frame, ReportFrame::Started(_)))
+    );
+    assert!(
+        !frames
+            .iter()
+            .any(|frame| matches!(frame, ReportFrame::Report(_) | ReportFrame::LaunchError(_)))
+    );
+}
+
+#[test]
 fn stalled_report_reader_is_bounded_after_exit_and_cancellation() {
     for mode in ["stalled-report", "stalled-report-cancel"] {
         let (state, frames) = fixture(mode);

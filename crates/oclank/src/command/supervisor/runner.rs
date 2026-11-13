@@ -95,6 +95,7 @@ impl Runner {
         containment: &mut impl FnMut() -> Result<(), ContainmentError>,
     ) -> Result<(), Cause> {
         loop {
+            self.check_drain_deadline()?;
             self.reports.poll()?;
             if matches!(self.phase, Phase::Terminal) && self.reports.empty() {
                 return Ok(());

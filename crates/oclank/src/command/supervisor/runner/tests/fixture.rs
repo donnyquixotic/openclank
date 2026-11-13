@@ -136,7 +136,7 @@ fn verify_failure(mode: &str, result: &Result<(), Failure>) {
                 ..
             })
         ),
-        "stalled-report" | "stalled-report-cancel" => matches!(
+        "stalled-report" | "stalled-report-cancel" | "expired-writable" => matches!(
             result,
             Err(Failure {
                 cause: Cause::Io(Stage::Report, io::ErrorKind::TimedOut),

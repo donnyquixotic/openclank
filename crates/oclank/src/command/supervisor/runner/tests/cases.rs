@@ -38,6 +38,7 @@ printf out
             )
         }
         "report-unknown" => format!("{read}/bin/sleep 10 &\nexit 7\n"),
+        "expired-writable" => format!("{read}exit 0\n"),
         "running-cancel" | "running-timeout" | "cancel-then-timeout" | "timeout-then-cancel" => {
             format!("{read}trap '' TERM\n: > '{ready}'\n/bin/sleep 10\n")
         }
@@ -107,6 +108,7 @@ pub(super) fn prepare(runner: &mut Runner, mode: &str, root: &Path) {
                 .advance_stop(base + Duration::from_secs(5))
                 .unwrap();
         }
+        "expired-writable" => expired_writable(runner),
         "spec-failure"
         | "report-failure"
         | "report-unknown"
@@ -117,6 +119,30 @@ pub(super) fn prepare(runner: &mut Runner, mode: &str, root: &Path) {
         | "slow-streams" => {}
         _ => panic!("unknown native fault mode"),
     }
+}
+
+fn expired_writable(runner: &mut Runner) {
+    runner.owner.process_mut().deliver().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while runner.owner.status().is_none() {
+        runner.owner.poll_wait().unwrap();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    runner.poll_launch().unwrap();
+    runner.reports.poll().unwrap();
+    assert!(runner.reports.empty());
+    let contained = runner.owner.contain(&mut contain::contain_descendants);
+    assert_eq!(contained, Some(Ok(())));
+    runner.poll_streams().unwrap();
+    runner.terminal(contained).unwrap();
+    assert!(matches!(runner.phase, Phase::Terminal));
+    assert!(!runner.reports.empty());
+    runner.drain_deadline = Some(
+        Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    );
 }
 
 fn helper_ready(root: &Path) {
