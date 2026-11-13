@@ -6,6 +6,11 @@ use std::os::fd::AsRawFd as _;
 
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 
+/// Enables nonblocking I/O while preserving other status and descriptor flags.
+///
+/// # Errors
+///
+/// Returns a failure to read or update the file's status flags.
 pub(super) fn nonblocking(file: &File) -> io::Result<()> {
     let fd = file.as_raw_fd();
     let flags = OFlag::from_bits_retain(fcntl(fd, FcntlArg::F_GETFL)?);
@@ -13,17 +18,22 @@ pub(super) fn nonblocking(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Retains one nonempty message until all its bytes reach a nonblocking writer.
 pub(super) struct Pending {
     bytes: Vec<u8>,
     offset: usize,
 }
 
 impl Pending {
+    /// Starts delivery of `bytes`, which must be nonempty.
     pub(super) const fn new(bytes: Vec<u8>) -> Self {
         Self { bytes, offset: 0 }
     }
 
     /// Advances one write without restarting a partially delivered message.
+    ///
+    /// The writer must be nonblocking. Returns true when delivery completes;
+    /// the caller must stop polling then. False retains progress for another poll.
     ///
     /// # Errors
     ///
