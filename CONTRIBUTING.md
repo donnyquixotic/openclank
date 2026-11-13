@@ -36,6 +36,10 @@ For a verified prose-only change, run applicable formatting, documentation, spel
 
 A pull request runs the format, lint, test and documentation gates on Linux and Windows once it leaves draft, the dependency, spelling and TOML gates on Linux, and the hygiene gate on the tracked files, the commit messages, and the pull request title and body, again whenever the title or body is edited. A nightly run on main covers all three platforms and refreshes the build cache; `gh workflow run ci.yml --ref <branch>` runs the same three-platform matrix on a branch on demand.
 
+Tier A adds macOS evidence with `gh workflow run ci-macos.yml --ref main -f revision=<full-commit-sha>`. Use the current PR merge commit, which the ordinary PR jobs check; obtain it from `gh api repos/<owner>/<repo>/pulls/<number> --jq .merge_commit_sha` after GitHub has calculated mergeability. Record the reviewed base/head, the tested merge commit and the supplement run. The supplement summary records the checked-out revision; its workflow run head identifies the workflow version on main, not the input revision. A changed base or head requires current review and CI evidence, including a new supplement for the new merge commit.
+
+The supplement emits one unique macOS check and runs no common quality job. It cannot replace any required PR context, including one that is pending or failed. Required check names remain unchanged. When introducing or repairing the supplement, use the full manual workflow before merge; verify the supplement on a known commit after it reaches main. Keep the full manual workflow as fallback if the supplement cannot run.
+
 ## Polish
 
 [AGENTS.md](AGENTS.md) defines idiomatic Rust and what a comment is for here. Code is reviewed against it in addition to passing the gates, and in particular for the following:
@@ -62,7 +66,7 @@ Mutation tests are useful for consequential invariants or disputed test quality,
 
 | Tier | Covers | Required before merge |
 | --- | --- | --- |
-| A, independent review | Changes affecting an authority or trust boundary: permissions, rules, the sandbox, secrets, shell and git execution, the session record format, provider request and billing paths, the release workflow, dependency updates affecting those boundaries, and changes to review or merge requirements | Tests for executable changes, green CI on all three platforms (`gh workflow run ci.yml --ref <branch>` on the branch), and an independent review in a fresh context by a reviewer who did not write the change |
+| A, independent review | Changes affecting an authority or trust boundary: permissions, rules, the sandbox, secrets, shell and git execution, the session record format, provider request and billing paths, the release workflow, dependency updates affecting those boundaries, and changes to review or merge requirements | Tests for executable changes, required PR checks plus supplementary macOS evidence as described above (or the full manual fallback), and an independent review in a fresh context by a reviewer who did not write the change |
 | B, self-review | Features, the interface, skills, adapter happy paths, catalog data, other dependency updates | Tests, green CI, and the author's self-review against the polish list above |
 | C, CI only | Documentation and chores | Green CI |
 
