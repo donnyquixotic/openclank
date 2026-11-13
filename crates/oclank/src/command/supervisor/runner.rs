@@ -42,6 +42,8 @@ impl Runner {
             deadline,
             phase: Phase::Launching,
             completion: Completion::Exited,
+            drain_deadline: None,
+            stderr_first: false,
         })
     }
 
@@ -83,6 +85,8 @@ struct Runner {
     deadline: Instant,
     phase: Phase,
     completion: Completion,
+    drain_deadline: Option<Instant>,
+    stderr_first: bool,
 }
 
 impl Runner {
@@ -92,6 +96,9 @@ impl Runner {
     ) -> Result<(), Cause> {
         loop {
             self.reports.poll()?;
+            if matches!(self.phase, Phase::Terminal) && self.reports.empty() {
+                return Ok(());
+            }
             if self.control.poll()? {
                 self.stop(Completion::Cancelled)?;
             }
@@ -102,20 +109,14 @@ impl Runner {
             self.owner.process_mut().deliver()?;
             self.poll_launch()?;
             self.owner.poll_wait()?;
+            self.check_drain_deadline()?;
             let contained = self.owner.contain(containment);
             if contained.is_some_and(|result| result.is_err()) {
                 self.owner.process_mut().stdout.abandon();
                 self.owner.process_mut().stderr.abandon();
             }
             if matches!(self.phase, Phase::Running) {
-                self.owner
-                    .process_mut()
-                    .stdout
-                    .poll(&mut self.reports, false)?;
-                self.owner
-                    .process_mut()
-                    .stderr
-                    .poll(&mut self.reports, true)?;
+                self.poll_streams()?;
             }
             self.terminal(contained)?;
             if matches!(self.phase, Phase::Terminal) && self.reports.empty() {
@@ -123,6 +124,41 @@ impl Runner {
             }
             self.pause();
         }
+    }
+
+    /// The first consumed exit fixes the final reporting window; progress never restarts it.
+    fn check_drain_deadline(&mut self) -> Result<(), Cause> {
+        if self.owner.status().is_some() && self.drain_deadline.is_none() {
+            self.drain_deadline = Some(
+                Instant::now()
+                    .checked_add(Duration::from_secs(10))
+                    .ok_or(Cause::Timeout)?,
+            );
+        }
+        if self
+            .drain_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(Cause::Io(Stage::Report, io::ErrorKind::TimedOut));
+        }
+        Ok(())
+    }
+
+    /// Retains priority while full so successive queue openings cannot favor the same stream.
+    fn poll_streams(&mut self) -> Result<(), Cause> {
+        if self.reports.full() {
+            return Ok(());
+        }
+        let process = self.owner.process_mut();
+        let (first, second) = if self.stderr_first {
+            (&mut process.stderr, &mut process.stdout)
+        } else {
+            (&mut process.stdout, &mut process.stderr)
+        };
+        first.poll(&mut self.reports, self.stderr_first)?;
+        second.poll(&mut self.reports, !self.stderr_first)?;
+        self.stderr_first = !self.stderr_first;
+        Ok(())
     }
 
     fn stop(&mut self, completion: Completion) -> Result<(), Cause> {

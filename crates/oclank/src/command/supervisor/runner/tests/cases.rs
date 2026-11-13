@@ -2,10 +2,15 @@ use super::*;
 
 pub(super) fn script(mode: &str, root: &Path) -> String {
     let read = "while IFS= read -r line; do :; done\nexec 0</dev/null 2>&3 3>&-\n";
+    let ready = root
+        .join("helper-ready")
+        .to_str()
+        .unwrap()
+        .replace('\'', "'\\''");
     let body = match mode {
         "spec-failure" => "exec 0</dev/null\ntrap '' TERM\n/bin/sleep 10\n".to_owned(),
         "delivery-cancel" | "delivery-timeout" | "reap-expired" => {
-            "trap '' TERM\n/bin/sleep 10\n".to_owned()
+            format!("trap '' TERM\n: > '{ready}'\n/bin/sleep 10\n")
         }
         "early-launch-error" | "launch-unknown" | "early-launch-unknown" => {
             "printf '\\011\\002\\000\\000\\000' >&2\nexit 1\n".to_owned()
@@ -33,6 +38,16 @@ printf out
             )
         }
         "report-unknown" => format!("{read}/bin/sleep 10 &\nexit 7\n"),
+        "running-cancel" | "running-timeout" | "cancel-then-timeout" | "timeout-then-cancel" => {
+            format!("{read}trap '' TERM\n: > '{ready}'\n/bin/sleep 10\n")
+        }
+        "stalled-report" => format!("{read}: > '{ready}'\nprintf '%040000d' 0\n"),
+        "stalled-report-cancel" => {
+            format!("{read}trap 'exit 0' TERM\n: > '{ready}'\nprintf '%040000d' 0\n/bin/sleep 10\n")
+        }
+        "slow-streams" => {
+            format!("{read}(printf '%0262144d' 0) &\nprintf '%0262144d' 1 >&2\nwait\n")
+        }
         "source-failure" | "launch-failure" | "control-failure" => {
             format!("{read}printf err >&2\nexit 7\n")
         }
@@ -66,7 +81,23 @@ pub(super) fn prepare(runner: &mut Runner, mode: &str, root: &Path) {
                 .as_raw(),
                 i32::try_from(runner.owner.process_mut().child.id()).unwrap()
             );
+            helper_ready(root);
             fs::write(root.join("ready"), b"partial spec remains").unwrap();
+        }
+        "running-cancel"
+        | "running-timeout"
+        | "cancel-then-timeout"
+        | "timeout-then-cancel"
+        | "stalled-report"
+        | "stalled-report-cancel" => {
+            runner.owner.process_mut().deliver().unwrap();
+            helper_ready(root);
+            let millis = match mode {
+                "running-timeout" | "cancel-then-timeout" => 500,
+                "timeout-then-cancel" => 100,
+                _ => 10000,
+            };
+            runner.deadline = Instant::now() + Duration::from_millis(millis);
         }
         "reap-expired" => {
             let base = Instant::now().checked_sub(Duration::from_secs(8)).unwrap();
@@ -82,7 +113,16 @@ pub(super) fn prepare(runner: &mut Runner, mode: &str, root: &Path) {
         | "early-launch-error"
         | "launch-malformed"
         | "launch-unknown"
-        | "early-launch-unknown" => {}
+        | "early-launch-unknown"
+        | "slow-streams" => {}
         _ => panic!("unknown native fault mode"),
+    }
+}
+
+fn helper_ready(root: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !root.join("helper-ready").exists() {
+        assert!(Instant::now() < deadline, "helper readiness");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
