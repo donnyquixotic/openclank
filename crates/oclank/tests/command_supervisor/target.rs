@@ -17,7 +17,7 @@ pub(super) fn run(role: &str, root: &Path) {
 
 fn facts(root: &Path) {
     let mut byte = [0];
-    fs::write(root.join("facts"), serde_json::to_vec(&serde_json::json!({
+    fs::write(root.join("facts.tmp"), serde_json::to_vec(&serde_json::json!({
         "argv":std::env::args().collect::<Vec<_>>(),
         "environment":std::env::vars().collect::<std::collections::BTreeMap<_,_>>(),
         "cwd":std::env::current_dir().unwrap(),
@@ -26,6 +26,7 @@ fn facts(root: &Path) {
         "stdin_target":fs::read_link("/proc/self/fd/0").unwrap(),
         "extra_fds":(3..64).filter(|fd| nix::fcntl::fcntl(*fd,nix::fcntl::FcntlArg::F_GETFD).is_ok()).collect::<Vec<_>>()
     })).unwrap()).unwrap();
+    fs::rename(root.join("facts.tmp"), root.join("facts")).unwrap();
     super::cases::until(Duration::from_secs(10), || root.join("release").exists());
 }
 

@@ -18,6 +18,11 @@ use crate::command::transport::{
 };
 
 /// Runs one dedicated command until a terminal report or bounded failure cleanup.
+///
+/// # Errors
+///
+/// Returns a construction failure with no child spawned, or an execution failure whose
+/// cleanup account distinguishes an empty tree from uncertain remaining ownership.
 pub(super) fn run(spec: SandboxSpec<'static>, self_exe: &Path) -> Result<(), Failure> {
     Runner::new(spec, self_exe)?.execute(contain::contain_descendants)
 }

@@ -3,6 +3,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use nix::errno::Errno;
+use nix::sys::wait::{WaitPidFlag, waitpid};
+use nix::unistd::Pid;
 use serde_json::{Value, json};
 
 use super::fixture::Running;
@@ -176,4 +179,8 @@ pub(super) fn malformed(root: &Path) {
     let frames = running.lost();
     assert_eq!(frames[0].0, 1);
     assert_eq!(frames[1].0, 2);
+    assert_eq!(
+        waitpid(Pid::from_raw(-1), Some(WaitPidFlag::WNOHANG)),
+        Err(Errno::ECHILD)
+    );
 }
