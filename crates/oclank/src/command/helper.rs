@@ -108,7 +108,12 @@ fn finish(
     }
 }
 
-fn close_inherited() -> io::Result<()> {
+/// Closes inherited descriptors above the private four-descriptor protocol.
+///
+/// # Errors
+///
+/// Returns a failed descriptor enumeration, numeric conversion or close.
+pub(super) fn close_inherited() -> io::Result<()> {
     let descriptors = fs::read_dir("/proc/self/fd")?
         .map(|entry| {
             entry?

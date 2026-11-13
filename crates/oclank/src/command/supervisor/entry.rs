@@ -1,15 +1,43 @@
 //! Native initialization establishes waitable child ownership and reads the supervisor identity.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::io::{self, Read, Write as _};
+use std::path::Path;
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use nix::sys::prctl::{set_child_subreaper, set_pdeathsig};
 use nix::sys::signal::Signal;
-use nix::unistd::getppid;
+use nix::unistd::{close, getppid};
 use oclank_core::record::ProcessIdentity;
 
-use super::error::{Cause, Protocol, Stage};
+use super::error::{Cause, Failure, Protocol, Stage};
+use crate::command::{helper, transport};
+
+/// Routes the private supervisor before application startup.
+pub(super) fn dispatch() -> Option<ExitCode> {
+    if std::env::args_os().nth(1).as_deref() != Some(OsStr::new("sandbox-exec")) {
+        return None;
+    }
+    Some(match execute() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            let _ = writeln!(io::stderr().lock(), "{failure}");
+            ExitCode::FAILURE
+        }
+    })
+}
+
+fn execute() -> Result<(), Failure> {
+    helper::close_inherited().map_err(|error| Cause::io(Stage::Descriptors, &error))?;
+    let spec = transport::read_spec(SpecInput);
+    close(0).map_err(|error| Cause::io(Stage::Spec, &error.into()))?;
+    let spec = spec.map_err(Cause::Transport)?;
+    initialize(spec.engine_pid)?;
+    super::runner::run(spec, Path::new("/proc/self/exe"))
+}
 
 /// Initializes a childless supervisor and verifies its kernel parent.
 ///
@@ -56,6 +84,14 @@ pub(super) fn identity() -> Result<ProcessIdentity, Cause> {
         start_time: ticks,
         boot_id: boot_id.trim().to_owned(),
     })
+}
+
+struct SpecInput;
+
+impl Read for SpecInput {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        nix::unistd::read(0, bytes).map_err(io::Error::from)
+    }
 }
 
 #[cfg(test)]
