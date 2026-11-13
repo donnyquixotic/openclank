@@ -8,6 +8,11 @@ use std::io::{self, Read, Write};
 use oclank_core::record::{Exit, Ownership, ProcessIdentity};
 use serde::{Deserialize, Serialize};
 
+#[expect(
+    dead_code,
+    reason = "The native client pump will consume retained report decoding"
+)]
+pub(super) mod decoder;
 mod wire;
 
 /// Payload bytes, excluding the four-byte length and one-byte tag.
@@ -151,6 +156,10 @@ pub(crate) fn read_report(
     let Some((tag, payload)) = wire::read(reader)? else {
         return Ok(None);
     };
+    decode_report(tag, payload).map(Some)
+}
+
+fn decode_report(tag: u8, payload: Vec<u8>) -> Result<ReportFrame<'static>, TransportError> {
     let frame = match tag {
         1 => ReportFrame::Identity(metadata(&payload)?),
         2 => ReportFrame::Started(metadata(&payload)?),
@@ -160,7 +169,7 @@ pub(crate) fn read_report(
         6 => ReportFrame::Report(metadata(&payload)?),
         _ => return Err(TransportError::Tag),
     };
-    Ok(Some(frame))
+    Ok(frame)
 }
 
 /// Writes one report with a length counting its tag and payload, not its header.
