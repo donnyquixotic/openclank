@@ -174,8 +174,8 @@ fn child() {
     let Ok(selected) = std::env::var(CHILD_CASE) else {
         return;
     };
-    if selected == "ownership" {
-        ownership::child();
+    if selected.starts_with("ownership") {
+        ownership::child(selected == "ownership-delayed");
     }
     if selected == "supervisor" {
         supervisor::child();

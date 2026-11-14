@@ -90,7 +90,10 @@ impl Ownership {
 
     /// The command whose ownership acknowledgement is open.
     pub(super) fn prompt_op(&self) -> Option<Op> {
-        self.prompt.as_ref().map(|prompt| prompt.evidence.op)
+        self.prompt
+            .as_ref()
+            .filter(|prompt| !prompt.sent)
+            .map(|prompt| prompt.evidence.op)
     }
 
     /// Whether ownership has a prompt that takes ordinary keys.
