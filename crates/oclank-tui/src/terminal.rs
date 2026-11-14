@@ -22,6 +22,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::app::App;
 
+mod activity;
 mod guarded;
 
 use guarded::Guarded;
@@ -41,12 +42,17 @@ pub fn run(
     events: &Receiver<Event>,
     send: &mut dyn FnMut(Command),
 ) -> io::Result<()> {
-    terminal::enable_raw_mode()?;
-    let _restore = Restore;
-    execute!(io::stdout(), EnableBracketedPaste)?;
-    let mut screen = Screen::new(app)?;
+    let Some(started) = activity::run(|| {
+        terminal::enable_raw_mode()?;
+        let restore = Restore;
+        execute!(io::stdout(), EnableBracketedPaste)?;
+        Screen::new(app).map(|screen| (restore, screen))
+    }) else {
+        return Ok(());
+    };
+    let (_restore, mut screen) = started?;
     let result = drive(app, &mut screen, events, send);
-    let leave = screen.leave();
+    let leave = activity::run(|| screen.leave()).unwrap_or(Ok(()));
     result.and(leave)
 }
 
@@ -59,37 +65,60 @@ fn drive(
     // Drawing renders the live rows again, so an idle tick draws nothing.
     let mut changed = true;
     loop {
-        let ended = loop {
-            match events.try_recv() {
-                Ok(event) => {
-                    app.apply(&event);
-                    changed = true;
-                }
-                Err(TryRecvError::Empty) => break false,
-                Err(TryRecvError::Disconnected) => break true,
-            }
-        };
-        if changed || ended {
-            screen.draw(app)?;
-            changed = false;
-        }
-        if ended {
+        let Some(step) = activity::run(|| tick(app, screen, events, &mut changed)) else {
             return Ok(());
+        };
+        match step? {
+            Step::Continue => {}
+            // Sending may block on the engine, whose panic hook must acquire the gate.
+            Step::Send(command) => send(command),
+            Step::Finished => return Ok(()),
         }
-        if !terminal_event::poll(TICK)? {
-            continue;
+    }
+}
+
+enum Step {
+    Continue,
+    Send(Command),
+    Finished,
+}
+
+fn tick(
+    app: &mut App,
+    screen: &mut Screen<CrosstermBackend<Stdout>>,
+    events: &Receiver<Event>,
+    changed: &mut bool,
+) -> io::Result<Step> {
+    let ended = loop {
+        match events.try_recv() {
+            Ok(event) => {
+                app.apply(&event);
+                *changed = true;
+            }
+            Err(TryRecvError::Empty) => break false,
+            Err(TryRecvError::Disconnected) => break true,
         }
-        changed = true;
+    };
+    if *changed || ended {
+        screen.draw(app)?;
+        *changed = false;
+    }
+    if ended {
+        return Ok(Step::Finished);
+    }
+    if terminal_event::poll(TICK)? {
+        *changed = true;
         match terminal_event::read()? {
             TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
                 if let Some(command) = app.key(key) {
-                    send(command);
+                    return Ok(Step::Send(command));
                 }
             }
             TerminalEvent::Paste(text) => app.paste(&text),
             _ => {}
         }
     }
+    Ok(Step::Continue)
 }
 
 /// The inline viewport and its height.
@@ -218,15 +247,17 @@ struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        restore();
+        activity::run(restore_terminal);
     }
 }
 
-/// Leaves raw mode and paste and shows the cursor, best effort: this runs on
-/// the way out, a panic's included, where nothing is left to report a
-/// failure to. Restoring a terminal that was never set up does nothing
-/// visible.
+/// Stops interface activity, leaves raw mode and paste, and shows the cursor.
+/// Restoration is best effort because a panic has no further error-reporting path.
 pub fn restore() {
+    activity::stop(restore_terminal);
+}
+
+fn restore_terminal() {
     let _ = terminal::disable_raw_mode();
     let mut stdout = io::stdout();
     let _ = execute!(stdout, DisableBracketedPaste, cursor::Show);
