@@ -5,7 +5,7 @@ use crate::fixture::Scratch;
 use crate::native_fatal::terminal::Terminal;
 use portable_pty::CommandBuilder;
 use std::collections::BTreeSet;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 /// Locates the production helper built beside the unit-test directory.
@@ -350,8 +350,8 @@ fn isolated(case: &str) {
         .env_clear()
         .env(DRIVER_CASE, case)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit());
     if let Some(evidence) = std::env::var_os("OCLANK_DEMO_EVIDENCE") {
         command.env("OCLANK_DEMO_EVIDENCE", evidence);
     }
@@ -367,16 +367,8 @@ fn isolated(case: &str) {
         );
         std::thread::sleep(Duration::from_millis(1));
     };
-    let mut errors = String::new();
-    child
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut errors)
-        .unwrap();
     assert!(
         status.success(),
-        "application fixture {case}: {status}\n{errors}"
+        "application fixture {case} failed: {status}; see inherited stderr"
     );
 }
