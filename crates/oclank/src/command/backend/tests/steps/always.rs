@@ -315,3 +315,24 @@ fn buffered_preview_acceptance_keys_cannot_answer_a_new_source_question() {
     assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
     assert_eq!(files(&root).iter().filter(|record|matches!(&record.body,RecordBody::Policy(policy) if policy.from_answer.is_some())).count(),1);
 }
+
+#[test]
+fn answered_source_question_blocks_buffered_control_enter_before_delayed_response() {
+    let (root, mut terminal) = start("buffered-source-close");
+    fs::write(root.join("fresh-acceptance"), b"go").unwrap();
+    terminal.keys("y");
+    terminal.until(|_| root.join("source-question-active").exists());
+    terminal.keys("y\x1b[13;5u");
+    terminal.until(|_| root.join("source-response-held").exists());
+    terminal.until(|_| root.join("input-consumed").exists());
+    assert!(
+        !root.join("draft-submitted").exists(),
+        "buffered source answer submitted the draft"
+    );
+    terminal.keys("\x1b[13;5u");
+    terminal.until(|_| root.join("draft-submitted").exists());
+    fs::write(root.join("source-response-go"), b"go").unwrap();
+    assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
+    assert_eq!(files(&root).iter().filter(|record|matches!(&record.body,RecordBody::UserInput(input) if input.text=="must not submit")).count(),1);
+    assert_eq!(files(&root).iter().filter(|record|matches!(&record.body,RecordBody::Policy(policy) if policy.from_answer.is_some())).count(),1);
+}

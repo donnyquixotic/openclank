@@ -5,6 +5,13 @@ use oclank_core::frontend::{Event, PermissionEvent, ShellAnswer, ShellMenu};
 /// Pins the record or display prefix before its event reaches the terminal.
 pub(super) fn before_event(root: &Path, case: &str, event: &Event) -> Option<&'static str> {
     pause_record(root, case, event);
+    if case == "buffered-source-close"
+        && root.join("source-answer-sent").exists()
+        && !root.join("source-response-held").exists()
+    {
+        fs::write(root.join("source-response-held"), b"held").unwrap();
+        wait_path(&root.join("source-response-go"));
+    }
     let gate = match &event.kind {
         EventKind::ShellPrompt {
             menu: ShellMenu::Rule { .. },
@@ -14,7 +21,9 @@ pub(super) fn before_event(root: &Path, case: &str, event: &Event) -> Option<&'s
             menu: ShellMenu::Command { .. },
             ..
         } if case == "buffered-back" => Some("return"),
-        EventKind::Permissions(PermissionEvent::Question { .. }) if case == "buffered-source" => {
+        EventKind::Permissions(PermissionEvent::Question { .. })
+            if case.starts_with("buffered-source") =>
+        {
             Some("permissions")
         }
         EventKind::Record(appended)
@@ -65,10 +74,13 @@ pub(super) fn after_event(root: &Path, gate: Option<&str>) {
 }
 /// Records draft dispatch and identifies a transition to await after sending.
 pub(super) fn command(root: &Path, case: &str, command: &Command) -> Option<&'static str> {
-    if case.starts_with("buffered-close")
+    if (case.starts_with("buffered-close") || case == "buffered-source-close")
         && matches!(command,Command::Submit(input) if input.text=="must not submit")
     {
         fs::write(root.join("draft-submitted"), b"submitted").unwrap();
+    }
+    if case == "buffered-source-close" && matches!(command, Command::AnswerPermissions { .. }) {
+        fs::write(root.join("source-answer-sent"), b"sent").unwrap();
     }
     match command {
         Command::AnswerShell {
@@ -82,7 +94,7 @@ pub(super) fn command(root: &Path, case: &str, command: &Command) -> Option<&'st
         Command::AnswerShell {
             answer: ShellAnswer::Accept,
             ..
-        } if case == "buffered-source" => Some("permissions"),
+        } if case.starts_with("buffered-source") => Some("permissions"),
         Command::AnswerShell { answer, .. }
             if matches!(
                 (case, answer),
@@ -110,9 +122,20 @@ pub(super) fn observe(root: &Path, case: &str, sender: tokio::sync::mpsc::Sender
     let root = root.to_owned();
     let case = case.to_owned();
     let mut painting = false;
+    let mut source_shown = false;
     let mut pending = false;
     let mut checked = false;
     oclank_tui::test_support::observe(move |point| match point {
+        oclank_tui::test_support::Point::BeforePaint(None)
+            if case == "buffered-source-close" && root.join("permissions-sent").exists() =>
+        {
+            source_shown = true;
+        }
+        oclank_tui::test_support::Point::Tick
+            if source_shown && !root.join("source-answer-sent").exists() =>
+        {
+            fs::write(root.join("source-question-active"), b"active").unwrap();
+        }
         oclank_tui::test_support::Point::BeforePaint(Some(id))
             if case == "buffered-draw" && id.generation == 1 && !painting =>
         {
@@ -122,7 +145,10 @@ pub(super) fn observe(root: &Path, case: &str, sender: tokio::sync::mpsc::Sender
         }
         oclank_tui::test_support::Point::Enter(id)
             if match case.as_str() {
-                "buffered-close" | "buffered-close-no" | "buffered-source" => id.is_none(),
+                "buffered-close"
+                | "buffered-close-no"
+                | "buffered-source"
+                | "buffered-source-close" => id.is_none(),
                 "buffered-back" => id.is_some_and(|id| id.generation == 2),
                 _ => id.is_some_and(|id| id.generation == 1),
             } =>
@@ -131,7 +157,7 @@ pub(super) fn observe(root: &Path, case: &str, sender: tokio::sync::mpsc::Sender
         }
         oclank_tui::test_support::Point::Tick if pending && !checked => {
             checked = true;
-            if case.starts_with("buffered-close") {
+            if case.starts_with("buffered-close") || case == "buffered-source-close" {
                 fs::write(root.join("input-consumed"), b"consumed").unwrap();
             } else {
                 sender.try_send(Command::ReloadPermissions).unwrap();

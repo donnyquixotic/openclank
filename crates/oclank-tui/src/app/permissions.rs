@@ -54,6 +54,9 @@ impl Permissions {
 
     /// The comparison whose answers currently own the keyboard.
     pub(super) const fn prompt_id(&self) -> Option<PermissionPromptId> {
+        if self.awaiting {
+            return None;
+        }
         match self.state {
             State::Question { id, .. } => Some(id),
             State::Idle | State::Loading => None,

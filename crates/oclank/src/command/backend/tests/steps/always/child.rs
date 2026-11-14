@@ -67,7 +67,7 @@ fn setup(root: &Path, case: &str) -> (oclank_core::session::Setup, Arc<Redactor>
         connection,
         oclank_core::permissions::builtin_policy(PermissionMode::Ask, crate::launch::sandbox()),
     );
-    if case == "buffered-source" {
+    if case.starts_with("buffered-source") {
         setup.policy.protected_paths.push("kept".into());
         fs::write(
             work.join(".oclank/config.toml"),
@@ -79,7 +79,7 @@ fn setup(root: &Path, case: &str) -> (oclank_core::session::Setup, Arc<Redactor>
     let restriction = match case {
         "protect-creating" => Some(PROTECT),
         "deny-creating" => Some(DENY),
-        "buffered-source" => Some("version=1\n"),
+        "buffered-source" | "buffered-source-close" => Some("version=1\n"),
         _ => None,
     }
     .map(|text| (work.join(".oclank/config.toml"), text));
@@ -244,7 +244,7 @@ fn run() {
         runtime.block_on(session.run(commands, Ending::Interactive, CancellationToken::new()))
     });
     let mut app = oclank_tui::App::new(Arc::clone(&redactor));
-    if case.starts_with("buffered-close") {
+    if case.starts_with("buffered-close") || case == "buffered-source-close" {
         app.paste("must not submit");
     }
     buffered::observe(&root, &case, sender.clone());
