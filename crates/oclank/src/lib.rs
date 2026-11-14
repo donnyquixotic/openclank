@@ -267,3 +267,7 @@ mod tests {
 #[cfg(test)]
 #[cfg(target_os = "linux")]
 mod native_fatal;
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod application_demo;

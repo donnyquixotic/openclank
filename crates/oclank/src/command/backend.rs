@@ -45,7 +45,14 @@ pub(crate) fn open(
         data: std::sync::Arc::new(DataRoots::new(recorded_data, canonical_data)?),
         environment: std::env::vars_os().collect(),
         home: std::env::var_os("HOME").map(PathBuf::from),
-        self_exe: std::env::current_exe()?,
+        self_exe: {
+            let self_exe = std::env::current_exe()?;
+            // The libtest executable has no supervisor entry point.
+            #[cfg(test)]
+            let self_exe =
+                std::env::var_os("OCLANK_FIXTURE_COMMAND_BINARY").map_or(self_exe, PathBuf::from);
+            self_exe
+        },
     })))
 }
 

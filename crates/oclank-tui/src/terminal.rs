@@ -85,7 +85,10 @@ fn drive(
             Step::Finished => return Ok(()),
         }
         #[cfg(feature = "test-support")]
-        crate::test_support::at(crate::test_support::Point::Tick);
+        {
+            crate::test_support::displayed(app);
+            crate::test_support::at(crate::test_support::Point::Tick);
+        }
     }
 }
 
