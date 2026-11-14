@@ -42,7 +42,7 @@ fn files(root: &Path) -> Vec<Record> {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
-fn start(case: &str) -> (Scratch, Terminal) {
+fn open(case: &str) -> (Scratch, Terminal) {
     let scratch = Scratch::created_in(Path::new("/var/tmp"), "live-always-terminal");
     let root = fs::canonicalize(&scratch).unwrap();
     for path in ["work/.oclank", "data", "config"] {
@@ -54,6 +54,11 @@ fn start(case: &str) -> (Scratch, Terminal) {
         !root.join("data/rules").exists(),
         "no store probe before command consent"
     );
+    (scratch, terminal)
+}
+fn start(case: &str) -> (Scratch, Terminal) {
+    let (scratch, mut terminal) = open(case);
+    let root = fs::canonicalize(&scratch).unwrap();
     terminal.keys("a");
     terminal.wait_for("Accept");
     assert!(
@@ -201,4 +206,103 @@ fn cancellation_after_preview_acceptance_drains_storage_but_never_starts_the_nat
     assert_eq!(records.iter().filter(|record|matches!(&record.body,RecordBody::Policy(policy) if policy.from_answer.is_some())).count(),1);
     assert_eq!(records.iter().filter(|record|matches!(&record.body,RecordBody::ToolOutcome(outcome) if outcome.status==ToolStatus::NotExecuted)).count(),2);
     assert!(!root.join("work/result").exists());
+}
+
+#[test]
+fn buffered_enter_cannot_accept_a_preview_until_fresh_terminal_input() {
+    let (root, mut terminal) = open("buffered");
+    terminal.keys("\x1b[B\r\r");
+    terminal.until(|_| root.join("input-checked").exists());
+    let records = files(&root);
+    assert!(!records.iter().any(|record|matches!(&record.body,RecordBody::ApprovalAnswered(answer) if answer.answer==Answer::Always)),"buffered Enter authorized an unseen preview");
+    assert!(
+        !root.join("store-called").exists(),
+        "buffered Enter reached rule storage"
+    );
+    terminal.wait_for("Accept");
+    fs::write(root.join("fresh-acceptance"), b"go").unwrap();
+    terminal.keys("y");
+    assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
+    assert_eq!(files(&root).iter().filter(|record|matches!(&record.body,RecordBody::ApprovalAnswered(answer) if answer.answer==Answer::Always)).count(),1);
+    assert!(root.join("store-called").exists());
+}
+
+#[test]
+fn buffered_enter_after_back_cannot_approve_the_returned_command() {
+    let (root, mut terminal) = start("buffered-back");
+    terminal.keys("b\r");
+    terminal.until(|_| root.join("input-checked").exists());
+    assert!(!files(&root).iter().any(|record|matches!(&record.body,RecordBody::ApprovalAnswered(answer) if matches!(answer.answer,Answer::Yes|Answer::Always))));
+    assert!(!root.join("store-called").exists());
+    terminal.keys("y");
+    assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
+    let records = files(&root);
+    assert_eq!(records.iter().filter(|record|matches!(&record.body,RecordBody::ApprovalAnswered(answer) if answer.answer==Answer::Yes)).count(),1);
+    assert!(!records.iter().any(|record|matches!(&record.body,RecordBody::ApprovalAnswered(answer) if answer.answer==Answer::Always)));
+    assert!(!root.join("store-called").exists());
+}
+#[test]
+fn buffered_denial_cancel_and_quit_survive_the_stage_activation_barrier() {
+    for (case, keys) in [
+        ("buffered-no", "\x1b[B\rn"),
+        ("buffered-cancel", "\x1b[B\r\x03"),
+        ("buffered-quit", "\x1b[B\r\x04"),
+    ] {
+        let (root, mut terminal) = open(case);
+        terminal.keys(keys);
+        assert_eq!(terminal.wait(), 0, "{case}: {}", terminal.shown());
+        assert!(!files(&root).iter().any(|record|matches!(&record.body,RecordBody::ApprovalAnswered(answer) if matches!(answer.answer,Answer::Yes|Answer::Always))));
+        assert!(!root.join("store-called").exists());
+        assert!(!root.join("work/result").exists());
+    }
+}
+
+#[test]
+fn input_arriving_while_the_preview_is_drawn_cannot_authorize_it() {
+    let (root, mut terminal) = open("buffered-draw");
+    terminal.keys("a");
+    terminal.until(|_| root.join("painting-preview").exists());
+    terminal.keys("\r");
+    fs::write(root.join("paint-go"), b"go").unwrap();
+    terminal.until(|_| root.join("input-checked").exists());
+    assert!(!files(&root).iter().any(|record|matches!(&record.body,RecordBody::ApprovalAnswered(answer) if answer.answer==Answer::Always)));
+    assert!(!root.join("store-called").exists());
+    terminal.wait_for("Accept");
+    fs::write(root.join("fresh-acceptance"), b"go").unwrap();
+    terminal.keys("y");
+    assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
+    assert_eq!(files(&root).iter().filter(|record|matches!(&record.body,RecordBody::ApprovalAnswered(answer) if answer.answer==Answer::Always)).count(),1);
+}
+
+#[test]
+fn closing_yes_or_no_does_not_turn_buffered_enter_into_a_model_submission() {
+    for (case, keys) in [("buffered-close", "y\r"), ("buffered-close-no", "n\r")] {
+        let (root, mut terminal) = open(case);
+        terminal.keys(keys);
+        terminal.until(|_| root.join("input-consumed").exists());
+        assert!(
+            !root.join("draft-submitted").exists(),
+            "old approval Enter submitted the draft"
+        );
+        terminal.keys("\r");
+        terminal.until(|_| root.join("draft-submitted").exists());
+        fs::write(root.join("finish-run"), b"go").unwrap();
+        assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
+        assert_eq!(files(&root).iter().filter(|record|matches!(&record.body,RecordBody::UserInput(input) if input.text=="must not submit")).count(),1);
+        assert!(!root.join("store-called").exists());
+    }
+}
+
+#[test]
+fn buffered_preview_acceptance_keys_cannot_answer_a_new_source_question() {
+    let (root, mut terminal) = start("buffered-source");
+    fs::write(root.join("fresh-acceptance"), b"go").unwrap();
+    terminal.keys("\r\x1b[A\r");
+    terminal.until(|_| root.join("input-checked").exists());
+    assert!(root.join("store-called").exists());
+    assert!(!files(&root).iter().any(|record|matches!(&record.body,RecordBody::Policy(policy) if policy.from_answer.is_some())),"buffered keys accepted source relaxation");
+    fs::write(root.join("fresh-permission"), b"go").unwrap();
+    terminal.keys("y");
+    assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
+    assert_eq!(files(&root).iter().filter(|record|matches!(&record.body,RecordBody::Policy(policy) if policy.from_answer.is_some())).count(),1);
 }

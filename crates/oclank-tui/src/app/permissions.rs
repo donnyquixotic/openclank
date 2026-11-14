@@ -52,6 +52,14 @@ impl Permissions {
         self.awaiting || !matches!(self.state, State::Idle)
     }
 
+    /// The comparison whose answers currently own the keyboard.
+    pub(super) const fn prompt_id(&self) -> Option<PermissionPromptId> {
+        match self.state {
+            State::Question { id, .. } => Some(id),
+            State::Idle | State::Loading => None,
+        }
+    }
+
     /// Pending commands and questions take keys before operation approvals.
     pub(super) const fn owns_keys(&self) -> bool {
         self.awaiting || matches!(self.state, State::Question { .. })

@@ -101,7 +101,7 @@ impl Terminal {
         self.drain();
         status.unwrap().exit_code()
     }
-    fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
+    pub(crate) fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
         let deadline = Instant::now() + PATIENCE;
         loop {
             self.drain();

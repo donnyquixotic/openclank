@@ -20,7 +20,7 @@ use ratatui::crossterm::{cursor, execute, terminal};
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::app::App;
+use crate::app::{AnswerContext, App};
 
 mod activity;
 mod guarded;
@@ -29,6 +29,9 @@ use guarded::Guarded;
 
 /// How long the loop waits for a key before it looks for engine events.
 const TICK: Duration = Duration::from_millis(20);
+
+/// Lets interruption commands reach the engine even while input continues to arrive.
+const BUFFERED_PER_TICK: usize = 64;
 
 /// Runs the interface on the terminal until the engine stops sending
 /// events, passing each command a key makes to `send`.
@@ -64,22 +67,32 @@ fn drive(
 ) -> io::Result<()> {
     // Drawing renders the live rows again, so an idle tick draws nothing.
     let mut changed = true;
+    let mut displayed = None;
     loop {
-        let Some(step) = activity::run(|| tick(app, screen, events, &mut changed)) else {
+        let Some(step) = activity::run(|| tick(app, screen, events, &mut changed, &mut displayed))
+        else {
             return Ok(());
         };
         match step? {
             Step::Continue => {}
             // Sending may block on the engine, whose panic hook must acquire the gate.
             Step::Send(command) => send(command),
+            Step::Buffered(commands) => {
+                for command in commands {
+                    send(command);
+                }
+            }
             Step::Finished => return Ok(()),
         }
+        #[cfg(feature = "test-support")]
+        crate::test_support::at(crate::test_support::Point::Tick);
     }
 }
 
 enum Step {
     Continue,
     Send(Command),
+    Buffered(Vec<Command>),
     Finished,
 }
 
@@ -88,6 +101,7 @@ fn tick(
     screen: &mut Screen<CrosstermBackend<Stdout>>,
     events: &Receiver<Event>,
     changed: &mut bool,
+    displayed: &mut Option<AnswerContext>,
 ) -> io::Result<Step> {
     let ended = loop {
         match events.try_recv() {
@@ -99,26 +113,77 @@ fn tick(
             Err(TryRecvError::Disconnected) => break true,
         }
     };
-    if *changed || ended {
-        screen.draw(app)?;
-        *changed = false;
+    if app.answer_context() != *displayed {
+        app.block_answers(true);
     }
+    let shown = if *changed || ended || app.answers_blocked() {
+        *changed = false;
+        let shown = screen.draw(app)?;
+        if shown && !app.answers_blocked() {
+            *displayed = app.answer_context();
+        }
+        shown
+    } else {
+        false
+    };
     if ended {
         return Ok(Step::Finished);
     }
+    if app.answers_blocked() {
+        let (commands, pending) = drain_buffered(app, if shown { Duration::ZERO } else { TICK })?;
+        if shown && !pending {
+            app.block_answers(false);
+            if screen.draw(app)? {
+                *displayed = app.answer_context();
+            } else {
+                app.block_answers(true);
+            }
+        }
+        return Ok(Step::Buffered(commands));
+    }
     if terminal_event::poll(TICK)? {
         *changed = true;
-        match terminal_event::read()? {
-            TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
-                if let Some(command) = app.key(key) {
-                    return Ok(Step::Send(command));
-                }
-            }
-            TerminalEvent::Paste(text) => app.paste(&text),
-            _ => {}
+        if let Some(command) = input(app, terminal_event::read()?) {
+            return Ok(Step::Send(command));
         }
     }
     Ok(Step::Continue)
+}
+
+/// Drains a bounded batch while new choices are unavailable; denial and interruption still pass.
+fn drain_buffered(app: &mut App, initial_wait: Duration) -> io::Result<(Vec<Command>, bool)> {
+    let mut commands = Vec::new();
+    for index in 0..BUFFERED_PER_TICK {
+        if !terminal_event::poll(if index == 0 {
+            initial_wait
+        } else {
+            Duration::ZERO
+        })? {
+            return Ok((commands, false));
+        }
+        if let Some(command) = input(app, terminal_event::read()?) {
+            commands.push(command);
+        }
+    }
+    Ok((commands, terminal_event::poll(Duration::ZERO)?))
+}
+
+/// Interprets the real terminal event under the current activation gate.
+fn input(app: &mut App, event: TerminalEvent) -> Option<Command> {
+    match event {
+        TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
+            #[cfg(feature = "test-support")]
+            if key.code == terminal_event::KeyCode::Enter {
+                crate::test_support::at(crate::test_support::Point::Enter(app.shell_prompt_id()));
+            }
+            app.key(key)
+        }
+        TerminalEvent::Paste(text) => {
+            app.paste(&text);
+            None
+        }
+        _ => None,
+    }
 }
 
 /// The inline viewport and its height.
@@ -215,14 +280,19 @@ impl Screen<CrosstermBackend<Stdout>> {
 
     /// Writes the finished lines above the viewport, fits its height, and
     /// draws it, unless the terminal has no cell.
-    fn draw(&mut self, app: &mut App) -> io::Result<()> {
+    fn draw(&mut self, app: &mut App) -> io::Result<bool> {
         let Some(wanted) = self.write_finished(app)? else {
-            return Ok(());
+            return Ok(false);
         };
         if wanted > self.height || (wanted < self.height && !app.working()) {
             self.reopen(wanted)?;
         }
-        self.paint(app)
+        #[cfg(feature = "test-support")]
+        crate::test_support::at(crate::test_support::Point::BeforePaint(
+            app.shell_prompt_id(),
+        ));
+        self.paint(app)?;
+        Ok(true)
     }
 
     /// Clears the viewport and opens one of `height` rows where it began.

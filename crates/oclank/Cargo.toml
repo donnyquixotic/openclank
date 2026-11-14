@@ -49,6 +49,7 @@ signal-hook = { workspace = true }
 rustix = { workspace = true }
 
 [dev-dependencies]
+oclank-tui = { workspace = true, features = ["test-support"] }
 oclank-core = { workspace = true, features = ["test-support"] }
 insta = { workspace = true }
 # Composes real session question events with the public interface key boundary.

@@ -117,6 +117,11 @@ impl Prompt {
             }
         }
     }
+    /// Whether this command menu offers the authority-changing rule preview.
+    pub(crate) const fn always_offered(&self) -> bool {
+        matches!(self.kind, Kind::Command { always: true, .. })
+    }
+
     /// The menu identity whose actual fitted display may enable acceptance.
     pub(crate) const fn shell_id(&self) -> Option<ShellPromptId> {
         match self.kind {

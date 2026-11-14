@@ -1,5 +1,6 @@
 //! Isolated ordinary session plus real interface; cuts occur only at actual durable record boundaries.
 use super::*;
+mod buffered;
 use crate::policy_sources::asynchronous::Sources;
 use oclank_core::permissions::source_load::{
     GrantRequest, PolicySource, Request, SourceError, SourceFuture, StoreFuture,
@@ -7,7 +8,9 @@ use oclank_core::permissions::source_load::{
 use std::sync::{Mutex, mpsc};
 
 struct Source {
-    inner: Sources,
+    inner: Arc<Sources>,
+    root: PathBuf,
+    buffered: bool,
     fail_after_store: bool,
     restriction: Option<(PathBuf, &'static str)>,
 }
@@ -16,11 +19,20 @@ impl PolicySource for Source {
         self.inner.attempt(request)
     }
     fn store(&self, request: GrantRequest) -> StoreFuture {
-        let future = self.inner.store(request);
+        fs::write(self.root.join("store-called"), b"called").unwrap();
+        let inner = Arc::clone(&self.inner);
+        let gate = self.buffered.then(|| self.root.join("fresh-acceptance"));
         let fail = self.fail_after_store;
         let restriction = self.restriction.clone();
         Box::pin(async move {
-            let result = future.await?;
+            if let Some(gate) = gate {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !gate.exists() {
+                    assert!(Instant::now() < deadline, "fresh acceptance gate");
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            }
+            let result = inner.store(request).await?;
             if let Some((path, text)) = restriction {
                 fs::write(path, text).unwrap();
             }
@@ -55,19 +67,30 @@ fn setup(root: &Path, case: &str) -> (oclank_core::session::Setup, Arc<Redactor>
         connection,
         oclank_core::permissions::builtin_policy(PermissionMode::Ask, crate::launch::sandbox()),
     );
+    if case == "buffered-source" {
+        setup.policy.protected_paths.push("kept".into());
+        fs::write(
+            work.join(".oclank/config.toml"),
+            "version=1\nprotected_paths=['kept']\n",
+        )
+        .unwrap();
+    }
     setup.shell = Some(native_backend(root, &work, &data, &binary(), "always"));
     let restriction = match case {
         "protect-creating" => Some(PROTECT),
         "deny-creating" => Some(DENY),
+        "buffered-source" => Some("version=1\n"),
         _ => None,
     }
     .map(|text| (work.join(".oclank/config.toml"), text));
     setup.sources = Some(Arc::new(Source {
-        inner: Sources::new(
+        root: root.into(),
+        buffered: case.starts_with("buffered"),
+        inner: Arc::new(Sources::new(
             data,
             Binding::Plain(work.to_str().unwrap().into()),
             Arc::clone(&redactor),
-        ),
+        )),
         fail_after_store: case == "stored",
         restriction,
     }));
@@ -106,28 +129,10 @@ fn events(
     let mut creating = None;
     let case = case.to_owned();
     let project = root.join("work/.oclank/config.toml");
+    let root = root.to_owned();
     let mut reloaded = false;
     Box::new(move |event| {
-        if let EventKind::ShellPrompt { id, .. } = &event.kind {
-            if creating.is_none() {
-                creating = Some(id.op);
-                front
-                    .try_send(Command::Submit(Submission {
-                        text: "queued while approving".into(),
-                        attachments: vec![],
-                        images: vec![],
-                        source: InputSource::Tui,
-                    }))
-                    .unwrap();
-            } else if case == "protect-creating" && creating != Some(id.op) {
-                front
-                    .try_send(Command::AnswerShell {
-                        id: *id,
-                        answer: oclank_core::frontend::ShellAnswer::No,
-                    })
-                    .unwrap();
-            }
-        }
+        shell_events(&event, &mut creating, &case, &front);
         if let EventKind::Record(appended) = &event.kind {
             if case == "answer"
                 && matches!(&appended.record.body,RecordBody::ApprovalAnswered(answer) if answer.answer==Answer::Always)
@@ -164,8 +169,47 @@ fn events(
                 front.try_send(Command::Quit).unwrap();
             }
         }
+        let gate = buffered::before_event(&root, &case, &event);
         sink.send(event).ok();
+        buffered::after_event(&root, gate);
     })
+}
+
+/// Queues input during approval and safely denies unapproved later operations.
+fn shell_events(
+    event: &oclank_core::frontend::Event,
+    creating: &mut Option<oclank_core::record::Op>,
+    case: &str,
+    front: &tokio::sync::mpsc::Sender<Command>,
+) {
+    if let EventKind::ShellPrompt { id, .. } = &event.kind {
+        if creating.is_none() {
+            *creating = Some(id.op);
+            front
+                .try_send(Command::Submit(Submission {
+                    text: "queued while approving".into(),
+                    attachments: vec![],
+                    images: vec![],
+                    source: InputSource::Tui,
+                }))
+                .unwrap();
+        } else if matches!(
+            case,
+            "protect-creating"
+                | "buffered-back"
+                | "buffered-no"
+                | "buffered-close"
+                | "buffered-close-no"
+        ) && *creating != Some(id.op)
+        {
+            front
+                .try_send(Command::AnswerShell {
+                    id: *id,
+                    answer: oclank_core::frontend::ShellAnswer::No,
+                })
+                .unwrap();
+        }
+    }
 }
 
 #[expect(
@@ -200,11 +244,26 @@ fn run() {
         runtime.block_on(session.run(commands, Ending::Interactive, CancellationToken::new()))
     });
     let mut app = oclank_tui::App::new(Arc::clone(&redactor));
+    if case.starts_with("buffered-close") {
+        app.paste("must not submit");
+    }
+    buffered::observe(&root, &case, sender.clone());
     let shown = oclank_tui::run(&mut app, &events_rx, &mut |command| {
+        let gate = buffered::command(&root, &case, &command);
         sender.blocking_send(command).ok();
+        buffered::sent(&root, gate);
     });
+    oclank_tui::test_support::clear();
     drop(sender);
     let ended = engine.join().unwrap();
     let code = crate::interactive::finish_native_fixture(ended, shown, &redactor);
     std::process::exit(i32::from(code));
+}
+
+fn wait_path(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "fixture gate: {path:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }

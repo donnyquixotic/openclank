@@ -22,6 +22,18 @@ use crate::screen;
 use crate::status::Status;
 use crate::transcript::Transcript;
 
+/// The interaction and option set that bind answer keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnswerContext {
+    Shell {
+        id: oclank_core::frontend::ShellPromptId,
+        always: bool,
+    },
+    Edit(oclank_core::record::Op, oclank_core::record::PermissionMode),
+    Permissions(oclank_core::frontend::PermissionPromptId),
+    Ownership(oclank_core::record::Op),
+}
+
 /// One session's interface.
 pub struct App {
     redactor: Arc<Redactor>,
@@ -32,6 +44,8 @@ pub struct App {
     models: Vec<ModelRef>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
+    /// The terminal alone clears this barrier after showing the display and draining old input.
+    answers_blocked: bool,
     max_mode: oclank_core::record::PermissionMode,
     permissions: permissions::Permissions,
     ownership: ownership::Ownership,
@@ -62,6 +76,7 @@ impl App {
             status: Status::default(),
             models: Vec::new(),
             prompt: None,
+            answers_blocked: false,
             max_mode: oclank_core::record::PermissionMode::FullAuto,
             permissions: permissions::Permissions::default(),
             ownership: ownership::Ownership::default(),
@@ -133,6 +148,43 @@ impl App {
         self.status.working() || self.permissions.active()
     }
 
+    /// The highest-priority interaction that can take an authority-changing answer.
+    pub(crate) fn answer_context(&self) -> Option<AnswerContext> {
+        if self.permissions.owns_keys() {
+            return self.permissions.prompt_id().map(AnswerContext::Permissions);
+        }
+        if let Some(op) = self.ownership.prompt_op() {
+            return Some(AnswerContext::Ownership(op));
+        }
+        if let Some(id) = self.shell_prompt_id() {
+            return Some(AnswerContext::Shell {
+                id,
+                always: self.prompt.as_ref().is_some_and(Prompt::always_offered),
+            });
+        }
+        self.prompt
+            .as_ref()
+            .map(|prompt| AnswerContext::Edit(prompt.op(), self.max_mode))
+    }
+
+    /// Keeps new answer choices unavailable while the terminal drains pre-display input.
+    pub(crate) const fn block_answers(&mut self, blocked: bool) {
+        self.answers_blocked = blocked;
+    }
+
+    /// Whether the terminal still owes this display an input activation barrier.
+    pub(crate) const fn answers_blocked(&self) -> bool {
+        self.answers_blocked
+    }
+
+    /// The shell menu currently owning logical answer keys.
+    pub(crate) fn shell_prompt_id(&self) -> Option<oclank_core::frontend::ShellPromptId> {
+        if self.permissions.owns_keys() || self.ownership.active() {
+            return None;
+        }
+        self.prompt.as_ref().and_then(Prompt::shell_id)
+    }
+
     /// Applies one key, and returns the command it sends, if any. Esc stops
     /// the running turn; Ctrl+C stops it, or else clears the input, or else
     /// quits; Ctrl+D quits when the input is empty. A submitted line is
@@ -141,6 +193,17 @@ impl App {
     /// pending source commands remain cancellable until acknowledged.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.answers_blocked && !ctrl {
+            let safe = match key.code {
+                KeyCode::Esc => true,
+                KeyCode::Char('n' | 'N') => self.answer_context().is_some(),
+                KeyCode::Char('q') => self.ownership.active() && !self.permissions.owns_keys(),
+                _ => false,
+            };
+            if !safe {
+                return None;
+            }
+        }
         if self.permissions.owns_keys() && !ctrl {
             return self.permissions.key(key);
         }
@@ -253,11 +316,14 @@ impl App {
 
     fn view(&self, width: u16) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
-        let prompt = self
-            .permissions
-            .rows()
-            .or_else(|| self.ownership.rows())
-            .or_else(|| self.prompt.as_ref().map(Prompt::rows));
+        let prompt = if self.answers_blocked && self.answer_context().is_some() {
+            Some(vec![crate::row::Row::plain("Review the display above.")])
+        } else {
+            self.permissions
+                .rows()
+                .or_else(|| self.ownership.rows())
+                .or_else(|| self.prompt.as_ref().map(Prompt::rows))
+        };
         View {
             live: self
                 .transcript
