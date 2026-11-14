@@ -148,6 +148,7 @@ fn automatic_deferred_completion_does_not_acknowledge_a_local_command() {
         Ok(Attempt::Question(asked.clone())),
         Ok(Attempt::Ready(Ready {
             loaded: Loaded {
+                commands: crate::permissions::CommandRules::default(),
                 policy: held.clone(),
                 max_mode: PermissionMode::FullAuto,
                 diagnostics: Vec::new(),

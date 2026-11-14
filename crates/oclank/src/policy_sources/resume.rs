@@ -29,6 +29,7 @@ pub(crate) enum RecoverError {
 
 /// Fresh source metadata is separate from reconciliation and transient boundary consent.
 struct Authority {
+    commands: oclank_core::permissions::CommandRules,
     binding: Binding,
     max_mode: PermissionMode,
     diagnostics: Vec<Diagnostic>,
@@ -70,6 +71,7 @@ pub(crate) struct Recovered {
     )
 )]
 pub(crate) struct Continuation {
+    pub(crate) commands: oclank_core::permissions::CommandRules,
     pub(crate) writer: Writer,
     pub(crate) binding: Binding,
     pub(crate) max_mode: PermissionMode,
@@ -164,6 +166,7 @@ fn establish(
     }
     session.publish_policy(ready.loaded.policy)?;
     Ok(Authority {
+        commands: ready.loaded.commands,
         binding: scope.binding,
         max_mode: ready.loaded.max_mode,
         diagnostics: ready.loaded.diagnostics,
@@ -269,6 +272,7 @@ impl Recovered {
                 return;
             }
         }
+        authority.commands = ready.loaded.commands;
         authority.max_mode = ready.loaded.max_mode;
         for diagnostic in ready.loaded.diagnostics {
             if !authority.diagnostics.contains(&diagnostic) {
@@ -293,6 +297,7 @@ impl Recovered {
             return Err(Failure::Continuation);
         }
         Ok(Continuation {
+            commands: authority.commands,
             writer: self.session.into_writer(),
             binding: authority.binding,
             max_mode: authority.max_mode,

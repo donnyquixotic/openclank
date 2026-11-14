@@ -191,7 +191,7 @@ impl Process {
         Ok(())
     }
 
-    /// Closes every remaining parent endpoint after supervisor release.
+    /// Closes every remaining parent endpoint for lost-channel cleanup or after release.
     pub(super) fn close(&mut self) {
         self.input = None;
         self.reports = None;

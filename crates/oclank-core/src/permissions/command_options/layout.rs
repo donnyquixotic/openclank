@@ -32,7 +32,7 @@ impl<'source, 'argv> CommandArgumentLayout<'source, 'argv> {
     }
 }
 
-impl<'source> CommandOptions<'source> {
+impl CommandOptions<'_> {
     /// Parses an original argument tail and checks its subcommand and positional count only.
     ///
     /// A nonempty subcommand list consumes the first operand, matching exactly or by a
@@ -44,12 +44,12 @@ impl<'source> CommandOptions<'source> {
     /// # Errors
     ///
     /// Propagates option segmentation and storage failures with fixed safe diagnostics.
-    pub fn parse_layout<'argv>(
-        &self,
+    pub fn parse_layout<'options, 'argv>(
+        &'options self,
         argv: &'argv [String],
         subcommands: &[String],
         max_positionals: u32,
-    ) -> Result<Option<CommandArgumentLayout<'source, 'argv>>, CommandArgumentError> {
+    ) -> Result<Option<CommandArgumentLayout<'options, 'argv>>, CommandArgumentError> {
         let arguments = self.parse_arguments(argv)?;
         let mut operands = arguments.iter().filter_map(operand);
         let subcommand = if subcommands.is_empty() {

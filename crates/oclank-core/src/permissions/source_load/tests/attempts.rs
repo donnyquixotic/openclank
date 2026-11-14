@@ -47,6 +47,7 @@ fn a_source_and_its_future_transfer_typed_attempts_across_threads() {
         Attempt::Restart,
         Attempt::Ready(Ready {
             loaded: Loaded {
+                commands: crate::permissions::CommandRules::default(),
                 policy: policy(PermissionMode::Ask),
                 max_mode: PermissionMode::AutoEdit,
                 diagnostics: Vec::new(),

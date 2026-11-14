@@ -1,9 +1,9 @@
 //! Validated source projections form bounded candidates; acknowledgement and publication remain separate.
 
 use oclank_core::permissions::{
-    LiteralCommandSelector, LiteralProjection, ProjectedSource, SecretExclusions, SourceEnvelope,
-    SourceEnvelopeError, SourceField, SourceFieldsError, SourceKind, SourceProjectionError,
-    SourceScreenError, builtin_policy,
+    CommandRules, LiteralCommandSelector, LiteralProjection, ProjectedSource, SecretExclusions,
+    SourceEnvelope, SourceEnvelopeError, SourceField, SourceFieldsError, SourceKind,
+    SourceProjectionError, SourceScreenError, builtin_policy,
 };
 use oclank_core::record::{PermissionMode, Policy, PolicyTooLarge, SandboxState};
 use oclank_core::redact::Redactor;
@@ -90,6 +90,16 @@ impl Validated {
         .fold(SecretExclusions::default(), |union, source| {
             union.union(source)
         })
+    }
+
+    /// Compiles current command authority without rereading sources or historical policy JSON.
+    pub(crate) fn commands(&self) -> Result<CommandRules, LoadError> {
+        CommandRules::from_sources(
+            self.get(SourceKind::Global),
+            self.get(SourceKind::Repository),
+            self.get(SourceKind::Project),
+        )
+        .map_err(|error| LoadError::Projection(SourceProjectionError::Commands(error)))
     }
 
     /// Builds both bounded source and effective candidates, preserving held exclusions.

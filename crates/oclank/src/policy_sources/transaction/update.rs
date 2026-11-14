@@ -102,6 +102,7 @@ pub(crate) fn store_rule(
     let mut sources = Collected::for_grant(data, scope)?.validate(Some(scope), redactor)?;
     sources.set_repository(current);
     budget.check(&sources)?;
+    sources.commands()?;
     let Ok(parsed) = ParsedAllowRule::decode(rule.0.clone()) else {
         return Ok(Stored::Declined(GrantDecline::Invalid));
     };
@@ -137,6 +138,7 @@ pub(crate) fn store_rule(
         });
     }
     destination.rules.push(proposal);
+    sources.commands()?;
     if budget.check(&sources).is_err() {
         return Ok(Stored::Declined(GrantDecline::NoRoom));
     }

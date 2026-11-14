@@ -317,6 +317,7 @@ impl Session {
                 if !same_policy_settings(&self.live.policy, &ready.loaded.policy) {
                     self.publish_policy(ready.loaded.policy)?;
                 }
+                self.live.commands = Arc::new(ready.loaded.commands);
                 self.max_mode = ready.loaded.max_mode;
                 reload.deferred = ready.deferred;
                 let diagnostics = ready

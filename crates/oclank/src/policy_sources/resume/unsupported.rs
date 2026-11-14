@@ -71,12 +71,13 @@ fn unsupported_scope_keeps_recovery_readable_and_never_hands_off_a_writer() {
     );
     let result = recovered.into_ready().map(
         |Continuation {
+             commands,
              writer,
              binding,
              max_mode,
              diagnostics,
              warning,
-         }| drop((writer, binding, max_mode, diagnostics, warning)),
+         }| drop((commands, writer, binding, max_mode, diagnostics, warning)),
     );
     assert!(result.is_err());
     assert!(!data.join("rules").exists());

@@ -335,3 +335,23 @@ fn a_deleted_baseline_with_an_empty_target_stays_absent() {
             .is_some()
     );
 }
+
+#[test]
+fn a_stored_grant_is_compiled_from_the_next_checked_source_pass() {
+    let f = Fixture::new();
+    let mut proposed = rule("current");
+    proposed.0.insert(
+        "options".into(),
+        json!({"allow":["--mode=a=b"], "deny":["--bad"]}),
+    );
+    assert!(matches!(f.store(&proposed).unwrap(), Stored::Stored));
+    let loaded = f.load();
+    let commands = loaded.commands().unwrap();
+    assert_eq!(commands.allows().len(), 1);
+    assert_eq!(commands.allows()[0].index, 0);
+    assert!(commands.allows()[0].options.allowed("--mode").is_some());
+    assert!(commands.allows()[0].options.denied("--bad"));
+    // Storing alone publishes no runtime companion; a fresh checked load supplies authority.
+    fs::write(f.repo(), "version=1").unwrap();
+    assert!(f.load().commands().unwrap().allows().is_empty());
+}

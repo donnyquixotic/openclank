@@ -68,10 +68,10 @@ impl<'source> CommandOptions<'source> {
     ///
     /// Rejects unknown/denied options, attached flag values, missing values and mixed clusters,
     /// or returns a storage failure. Mismatches retain only a zero-based tail-word position.
-    pub fn parse_arguments<'argv>(
-        &self,
+    pub fn parse_arguments<'options, 'argv>(
+        &'options self,
         argv: &'argv [String],
-    ) -> Result<Vec<CommandArgument<'source, 'argv>>, CommandArgumentError> {
+    ) -> Result<Vec<CommandArgument<'options, 'argv>>, CommandArgumentError> {
         let mut words = argv.iter().enumerate();
         let mut arguments = Vec::new();
         let mut ended = false;
@@ -98,12 +98,12 @@ impl<'source> CommandOptions<'source> {
         Ok(arguments)
     }
 
-    fn whole_option<'argv>(
-        &self,
+    fn whole_option<'options, 'argv>(
+        &'options self,
         word: &'argv str,
         index: usize,
         words: &mut Words<'argv>,
-    ) -> Result<CommandArgument<'source, 'argv>, CommandArgumentError> {
+    ) -> Result<CommandArgument<'options, 'argv>, CommandArgumentError> {
         let (name, value) = word
             .split_once('=')
             .map_or((word, None), |(name, value)| (name, Some(value)));
@@ -120,12 +120,12 @@ impl<'source> CommandOptions<'source> {
         }
     }
 
-    fn short_options<'argv>(
-        &self,
+    fn short_options<'options, 'argv>(
+        &'options self,
         word: &'argv str,
         index: usize,
         words: &mut Words<'argv>,
-        arguments: &mut Vec<CommandArgument<'source, 'argv>>,
+        arguments: &mut Vec<CommandArgument<'options, 'argv>>,
     ) -> Result<(), CommandArgumentError> {
         let name = word
             .get(..2)
@@ -154,7 +154,7 @@ impl<'source> CommandOptions<'source> {
         Ok(())
     }
 
-    fn require_flag(&self, name: &str, index: usize) -> Result<&'source str, CommandArgumentError> {
+    fn require_flag(&self, name: &str, index: usize) -> Result<&str, CommandArgumentError> {
         let (name, arity) = self.option(name, index)?;
         match arity {
             CommandOptionArity::Flag => Ok(name),
@@ -168,13 +168,13 @@ impl<'source> CommandOptions<'source> {
         &self,
         name: &str,
         index: usize,
-    ) -> Result<(&'source str, &CommandOptionArity<'source>), CommandArgumentError> {
+    ) -> Result<(&str, &CommandOptionArity<'source>), CommandArgumentError> {
         if self.denied(name) {
             return Err(mismatch(index, CommandArgumentProblem::DeniedOption));
         }
         self.allowed
             .get_key_value(name)
-            .map(|(name, arity)| (*name, arity))
+            .map(|(name, arity)| (name.as_ref(), arity))
             .ok_or_else(|| mismatch(index, CommandArgumentProblem::UnknownOption))
     }
 }

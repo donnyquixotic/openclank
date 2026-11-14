@@ -139,6 +139,7 @@ fn invalid_input_clears_earlier_deferred_consent_before_the_root_boundary() {
         Ok(Attempt::Question(asked.clone())),
         Ok(Attempt::Ready(Ready {
             loaded: Loaded {
+                commands: crate::permissions::CommandRules::default(),
                 policy: live,
                 max_mode: PermissionMode::FullAuto,
                 diagnostics: Vec::new(),

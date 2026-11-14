@@ -104,6 +104,7 @@ pub(crate) fn attempt(
     if question.required() && acknowledged != Some(&question) {
         return Ok(Attempt::Question(question));
     }
+    let commands = sources.commands()?;
     let deferred = question.deferred();
     if let Some(scope) = scope {
         #[cfg(test)]
@@ -122,6 +123,7 @@ pub(crate) fn attempt(
     Ok(Attempt::Ready(Ready {
         loaded: Loaded {
             policy,
+            commands,
             max_mode,
             diagnostics: diagnostics(&sources),
         },
