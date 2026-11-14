@@ -575,6 +575,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "conch-parser"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baf61cea7edff80a7d8a9a4c219d391664715559e9d4e7129494b45278705a41"
+dependencies = [
+ "void",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1815,6 +1824,7 @@ name = "oclank-core"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "conch-parser",
  "futures-core",
  "insta",
  "memchr",
@@ -3196,6 +3206,12 @@ dependencies = [
  "serde_core",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "void"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a02e4885ed3bc0f2de90ea6dd45ebcbb66dacffe03547fadbb0eeae2770887d"
 
 [[package]]
 name = "walkdir"

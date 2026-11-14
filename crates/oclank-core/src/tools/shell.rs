@@ -8,6 +8,15 @@ use super::InvalidArguments;
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Script classification remains private until command admission and native launch consume it"
+    )
+)]
+mod script;
+
 const MAX_WORDS: usize = 256;
 const MAX_BYTES: usize = 8192;
 const DEFAULT_TIMEOUT_S: u64 = 300;

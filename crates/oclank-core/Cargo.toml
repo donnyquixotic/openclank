@@ -15,6 +15,7 @@ test-support = []
 
 [dependencies]
 blake3 = { workspace = true }
+conch-parser = { workspace = true }
 futures-core = { workspace = true }
 memchr = { workspace = true }
 rust_decimal = { workspace = true }
