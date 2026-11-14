@@ -3,6 +3,7 @@
 use std::io;
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use tokio::sync::{mpsc as async_channel, oneshot};
 
@@ -27,7 +28,8 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    /// Starts metadata preparation while the engine continues to serve input and source loads.
+    /// Bounds metadata preparation while the engine serves input and source loads.
+    /// Execution gets its own deadline only after the approved start arrives.
     pub(super) fn spawn(
         backend: Arc<dyn CommandBackend>,
         call: ShellCall,
@@ -55,7 +57,9 @@ impl Worker {
                     events_tx.send(Event::Started(identity, pgid, ack)).is_ok()
                         && accepted.recv().unwrap_or(false)
                 };
-                let result = prepared.run(&context, &stop, &mut spawned, &mut started);
+                let execution =
+                    Stop::new(stop.cancel().clone(), Instant::now() + prepared.timeout());
+                let result = prepared.run(&context, &execution, &mut spawned, &mut started);
                 // Pre-spawn refusal and worker disconnect both end the engine's synchronous wait.
                 drop(spawned_tx);
                 events_tx.send(Event::Finished(result.map(Box::new))).ok();
