@@ -73,6 +73,13 @@ impl Session {
         let turn = replay.turn + 1;
         self.start_turn(turn, inputs)?;
         let mut totals = Totals::default();
+        #[cfg(feature = "test-support")]
+        if let Some(fixture) = self.command_fixture.take() {
+            self.test_command_output(fixture, cancel).await?;
+            return self
+                .finish_turn(turn, totals, TurnEnd::Completed.into(), cancel)
+                .await;
+        }
         let reason = loop {
             if totals.steps == self.max_steps {
                 break Stop::Finished(TurnEnd::MaxSteps);
@@ -129,6 +136,12 @@ impl Session {
             None
         };
         let names = self.offering.as_ref().map(Offering::names);
+        #[cfg(feature = "test-support")]
+        let names = if self.command_fixture.is_some() {
+            Some(vec!["shell".into()])
+        } else {
+            names
+        };
         let mut started = TurnStarted {
             tools: Some(OfferedTools::new(names.unwrap_or_default())?),
             turn,

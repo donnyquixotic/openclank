@@ -237,6 +237,8 @@ pub(super) struct ToolUse {
 /// What a tool use carries besides its name: only a call that may still
 /// run keeps a copy of its arguments.
 enum Call {
+    #[cfg(feature = "test-support")]
+    ApprovedCommand(Arc<dyn crate::tools::command::CommandBackend>, JsonObject),
     /// The assembler rejected it; the display is the redacted copy of its
     /// arguments.
     Rejected(RejectReason, String),
@@ -290,6 +292,8 @@ pub(super) fn tool_uses(
 
 /// How a call is answered, decided before its arguments are read.
 enum Route {
+    #[cfg(feature = "test-support")]
+    ApprovedCommand(Arc<dyn crate::tools::command::CommandBackend>, JsonObject),
     Rejected(RejectReason),
     /// The text names the tool as unavailable this turn or as unknown.
     NotOffered(String),
@@ -318,6 +322,12 @@ impl Session {
             let (call, route) = self.route(op, output, tool_use, stopping);
             self.append(RecordBody::ToolCall(call))?;
             match route {
+                #[cfg(feature = "test-support")]
+                Route::ApprovedCommand(backend, args) => {
+                    ran = self
+                        .test_approved_command(op, backend, args, cancel)
+                        .await?;
+                }
                 Route::Rejected(reason) => {
                     self.not_executed(op, Some(DenyReason::Disposition), rejected(reason))?;
                 }
@@ -358,6 +368,15 @@ impl Session {
             call,
         } = tool_use;
         let (args_display, route) = match call {
+            #[cfg(feature = "test-support")]
+            Call::ApprovedCommand(backend, args) => (
+                String::new(),
+                if stopping {
+                    Route::Stopping
+                } else {
+                    Route::ApprovedCommand(backend, args)
+                },
+            ),
             Call::Rejected(reason, display) => (display, Route::Rejected(reason)),
             Call::NotOffered => (
                 String::new(),
@@ -391,5 +410,22 @@ impl Session {
             message: text.clone(),
         };
         self.settle(op, ToolStatus::Error, None, Some(error), 0, &text)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl ToolUse {
+    /// Constructs an explicitly approved fixture call, without changing production offering.
+    pub(super) fn approved_fixture(
+        index: u32,
+        backend: Arc<dyn crate::tools::command::CommandBackend>,
+        args: JsonObject,
+    ) -> Self {
+        Self {
+            index,
+            id: format!("fixture-{index}"),
+            name: "shell".into(),
+            call: Call::ApprovedCommand(backend, args),
+        }
     }
 }

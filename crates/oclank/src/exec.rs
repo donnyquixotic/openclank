@@ -322,3 +322,24 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
         EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Change { .. } => Ok(()),
     }
 }
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_native_fixture(
+    ended: Result<oclank_core::session::RunCompletion, SessionError>,
+    redactor: &Redactor,
+) -> u8 {
+    let reader = thread::spawn(|| {
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line).map(|_| ())
+    });
+    finish::run(
+        ended,
+        false,
+        Some(reader),
+        &Output::default(),
+        redactor,
+        &mut io::stderr().lock(),
+    )
+    .unwrap()
+}

@@ -263,3 +263,7 @@ mod tests {
         assert_eq!(opened.get(), 1);
     }
 }
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+mod native_fatal;

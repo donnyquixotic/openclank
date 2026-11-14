@@ -40,6 +40,16 @@ struct Invocation {
 
 impl CommandBackend for Backend {
     fn prepare(&self, call: &ShellCall, stop: &Stop) -> Result<Box<dyn Prepared>, CommandFailure> {
+        Ok(Box::new(self.prepare_invocation(call, stop)?))
+    }
+}
+
+impl Backend {
+    fn prepare_invocation(
+        &self,
+        call: &ShellCall,
+        stop: &Stop,
+    ) -> Result<Invocation, CommandFailure> {
         stop.check()?;
         let command = self
             .search
@@ -49,13 +59,13 @@ impl CommandBackend for Backend {
             BuiltEnvironment::new(&self.environment, Some(&self.home), &self.search, &[])
                 .map_err(|error| CommandFailure::Preparation(error.to_string()))?;
         stop.check()?;
-        Ok(Box::new(Invocation {
+        Ok(Invocation {
             command,
             data: std::sync::Arc::clone(&self.data),
             environment,
             self_exe: self.self_exe.clone(),
             timeout_ms: u64::try_from(call.timeout().as_millis()).unwrap_or(u64::MAX),
-        }))
+        })
     }
 }
 
@@ -243,5 +253,7 @@ fn account_fields(account: Account) -> AccountFields {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod test_support;
 #[cfg(test)]
 pub(super) mod tests;

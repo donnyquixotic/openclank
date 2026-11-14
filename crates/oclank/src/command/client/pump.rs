@@ -32,6 +32,10 @@ pub(super) struct Pump<'a> {
     stopping: Option<Instant>,
     began: Instant,
     diagnostic: [u8; 8192],
+    #[cfg(test)]
+    bounded_no_exit: bool,
+    #[cfg(test)]
+    expected_point: Option<super::test_support::Point>,
 }
 
 impl<'a> Pump<'a> {
@@ -48,6 +52,10 @@ impl<'a> Pump<'a> {
             stopping: None,
             began: Instant::now(),
             diagnostic: [0; 8192],
+            #[cfg(test)]
+            bounded_no_exit: false,
+            #[cfg(test)]
+            expected_point: None,
         }
     }
 
@@ -73,7 +81,9 @@ impl<'a> Pump<'a> {
             self.drain_diagnostics();
             self.read_report(&mut started);
             if let Some(selected) = self.selected.take() {
-                match self.process.owner.poll(Instant::now()) {
+                #[cfg(test)]
+                self.assert_point(&selected);
+                match self.poll_release() {
                     Ok(Poll::Ready(())) => {
                         self.selected = Some(selected);
                         self.read_report(&mut started);
@@ -81,6 +91,8 @@ impl<'a> Pump<'a> {
                             self.lose();
                         }
                         if let Some(selected) = self.selected.take() {
+                            #[cfg(test)]
+                            self.assert_point(&selected);
                             return self.finish(selected, stop);
                         }
                     }
@@ -91,6 +103,48 @@ impl<'a> Pump<'a> {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// Pins the terminal or lost-channel route before release observations are substituted.
+    #[cfg(test)]
+    pub(super) const fn expect_point(mut self, point: super::test_support::Point) -> Self {
+        self.expected_point = Some(point);
+        self
+    }
+
+    #[cfg(test)]
+    fn assert_point(&self, selected: &Selected) {
+        use super::test_support::Point;
+        if let Some(expected) = self.expected_point {
+            assert!(
+                matches!(
+                    (expected, selected),
+                    (Point::Report, Selected::Terminal(Terminal::Report(_)))
+                        | (
+                            Point::LaunchError,
+                            Selected::Terminal(Terminal::LaunchError(_))
+                        )
+                        | (Point::Lost, Selected::Lost)
+                ),
+                "native fixture reached a different release route"
+            );
+        }
+    }
+
+    /// Uses the release machine's fake unavailable observations after a real terminal or EOF.
+    #[cfg(test)]
+    pub(super) const fn with_bounded_no_exit(mut self) -> Self {
+        self.bounded_no_exit = true;
+        self
+    }
+
+    /// Samples the native child unless the dedicated bounded-no-exit fixture owns the seam.
+    fn poll_release(&mut self) -> Result<Poll<()>, Unreaped> {
+        #[cfg(test)]
+        if self.bounded_no_exit {
+            return self.process.owner.bounded_no_exit();
+        }
+        self.process.owner.poll(Instant::now())
     }
 
     fn observe_stop(&mut self, stop: &Stop) {
