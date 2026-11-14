@@ -180,6 +180,10 @@ fn path_candidate(word: &str, command: CommandView<'_>) -> bool {
 
 fn preview(redactor: &Redactor, rule: &Rule) -> Result<String, Withheld> {
     let rule = serde_json::to_string_pretty(rule)?;
+    // Prose wrapping prevents the screen from inspecting decoded JSON string values.
+    if presentation_withheld(redactor, &rule) {
+        return Err(Withheld::Preview);
+    }
     let display = format!(
         "Save this rule for this repository?\n{rule}\nCommands remain unsandboxed and run with your access to files and the network."
     );

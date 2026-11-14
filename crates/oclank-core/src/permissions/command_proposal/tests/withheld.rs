@@ -258,3 +258,41 @@ fn a_compiler_valid_rule_is_withheld_when_held_path_facts_prevent_its_self_match
         ));
     });
 }
+
+#[test]
+fn escaped_credentials_in_rule_values_are_withheld_before_prose_wrapping() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value("held-fixture-credential").unwrap();
+    let input = Inputs::new(&[r"\u0068eld-fixture-credential"]);
+    input.with_view(|view| {
+        assert_eq!(
+            command_decision(&redactor, &policy(), &policy(), view, &[]).unwrap(),
+            CommandDecision::Ask(None)
+        );
+        assert!(matches!(
+            Proposal::generate(&redactor, &policy(), &policy(), view, &[]),
+            Err(Withheld::Preview)
+        ));
+    });
+}
+
+#[test]
+fn noncredential_escapes_and_plain_values_keep_the_exact_rule_and_preview() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value("held-fixture-credential").unwrap();
+    for word in [
+        r"\u0068eld-fixture-example",
+        r"\u0061pply",
+        "plain-subcommand",
+    ] {
+        let input = Inputs::new(&[word]);
+        let proposal = input
+            .with_view(|view| Proposal::generate(&redactor, &policy(), &policy(), view, &[]))
+            .unwrap();
+        assert_eq!(proposal.rule().0["subcommands"], json!([word]));
+        let serialized = serde_json::to_string_pretty(proposal.rule()).unwrap();
+        assert!(!presentation_withheld(&redactor, &serialized));
+        assert!(proposal.preview().contains(&serialized));
+        assert_self_match(&input, &proposal);
+    }
+}
