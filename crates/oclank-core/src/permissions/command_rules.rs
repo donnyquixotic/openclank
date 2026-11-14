@@ -53,6 +53,7 @@ pub struct CommandDeny {
 #[derive(Default)]
 pub struct CommandRules {
     allows: Vec<CommandAllow>,
+    repository_allows: usize,
     denies: Vec<CommandDeny>,
 }
 
@@ -97,6 +98,9 @@ impl CommandRules {
                 .map_err(|problem| error(source, SourceField::Rule, index, problem))?;
                 result.allows.push(compiled);
             }
+            if source.kind == SourceKind::Repository {
+                result.repository_allows = result.allows.len();
+            }
         }
         for source in [global, repository, project].into_iter().flatten() {
             for (index, rule) in source.deny.iter().enumerate() {
@@ -110,6 +114,12 @@ impl CommandRules {
             }
         }
         Ok(result)
+    }
+
+    /// Borrows only the Repository prefix established by this actual source pass.
+    #[must_use]
+    pub fn repository_allows(&self) -> &[CommandAllow] {
+        &self.allows[..self.repository_allows]
     }
 
     /// Borrows current allows in their absolute recorded order.

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use super::*;
 use oclank_core::permissions::builtin_policy;
-use oclank_core::permissions::source_load::Activity;
+use oclank_core::permissions::source_load::{Activity, Attempt};
 use oclank_core::record::{PermissionMode, SandboxKind, SandboxState};
 
 fn wait(future: SourceFuture) -> Result<Attempt, SourceError> {
@@ -159,3 +159,6 @@ fn worker_panic_wins_over_a_successfully_delivered_result() {
         Err(SourceError::Panicked)
     ));
 }
+
+#[cfg(unix)]
+mod transaction;

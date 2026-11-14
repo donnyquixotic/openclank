@@ -289,7 +289,7 @@ impl Pause for Clock {
 }
 
 /// Uses the ordinary startup configuration with a fixture-owned connection and policy.
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, unix))]
 pub(crate) fn fixture_setup(connection: Connection, policy: Policy) -> Setup {
     setup(connection, policy, PermissionMode::FullAuto)
 }

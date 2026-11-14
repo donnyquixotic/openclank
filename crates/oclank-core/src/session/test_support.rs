@@ -1,5 +1,7 @@
 //! Dev-only fixtures drive approved commands through the ordinary call loop and native worker without enabling shell offering.
 
+pub mod grants;
+
 use std::sync::Arc;
 use std::time::Instant;
 

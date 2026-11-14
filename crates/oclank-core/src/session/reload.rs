@@ -8,19 +8,21 @@ use super::{Session, SessionError};
 use crate::frontend::{EventKind, PermissionEvent, PermissionPromptId};
 use crate::permissions::source_load::{
     Activity, Attempt, Deferred, PolicySource, Question, Request, SourceError, SourceFuture,
-    diagnostic_display, question_display, same_policy_settings, screened_notice,
+    question_display, screened_notice,
 };
 use crate::record::{PermissionMode, Policy, Seq};
 
 mod boundary;
+mod publication;
 
 /// Owned before the session writer, so fallback future drop drains before unlock.
 pub(super) struct Reload {
-    source: Arc<dyn PolicySource>,
+    pub(in crate::session) source: Arc<dyn PolicySource>,
     pending: Option<Pending>,
     deferred: Option<Deferred>,
     activity: Activity,
     next_question: u64,
+    pub(in crate::session) transaction: Option<super::grant::transaction::Pending>,
 }
 
 enum Pending {
@@ -44,6 +46,7 @@ struct Loading {
 enum Origin {
     User,
     Boundary,
+    Grant(Seq),
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Disposition {
@@ -75,6 +78,7 @@ impl Reload {
             deferred: None,
             activity: Activity::SafeBoundary,
             next_question: 0,
+            transaction: None,
         }
     }
 
@@ -154,6 +158,13 @@ impl Session {
                 "permission source reload is unavailable",
             );
         };
+        if reload.transaction.is_some() {
+            self.reload = Some(reload);
+            return self.refuse(
+                Refusal::Unsupported,
+                "an always rule transaction is in progress",
+            );
+        }
         if let Some(Pending::Loading(loading)) = reload.pending.as_mut() {
             loading.disposition = Disposition::Repeat;
         } else {
@@ -197,6 +208,9 @@ impl Session {
                     self.emit(EventKind::Permissions(PermissionEvent::Loading));
                 } else {
                     reload.deferred = None;
+                    if let Some(transaction) = &mut reload.transaction {
+                        transaction.fail("permission changes were declined");
+                    }
                     self.permission_stopped(
                         "Permission changes declined; current permissions retained.",
                     );
@@ -221,6 +235,9 @@ impl Session {
         };
         match reload.pending.as_mut() {
             Some(Pending::Loading(loading)) => {
+                if matches!(loading.origin, Origin::Grant(_)) {
+                    return;
+                }
                 if loading.disposition == Disposition::Cancel {
                     return;
                 }
@@ -270,6 +287,9 @@ impl Session {
         match completion.result {
             Err(error) => {
                 reload.deferred = None;
+                if let Some(transaction) = &mut reload.transaction {
+                    transaction.fail(&error.to_string());
+                }
                 self.permission_stopped(&error.to_string());
             }
             Ok(Attempt::Restart) => reload.start(
@@ -296,6 +316,11 @@ impl Session {
                 }
                 let display = question_display(&question, &self.redactor)?;
                 if self.ending == Ending::Exec || self.inbox.is_none() {
+                    if let Some(transaction) = &mut reload.transaction {
+                        transaction.fail("permission relaxation needs an interactive answer");
+                        self.reload = Some(reload);
+                        return Ok(());
+                    }
                     return Err(SessionError::PermissionAcknowledgement(display));
                 }
                 reload.next_question = reload
@@ -314,23 +339,7 @@ impl Session {
                 }));
             }
             Ok(Attempt::Ready(ready)) => {
-                if !same_policy_settings(&self.live.policy, &ready.loaded.policy) {
-                    self.publish_policy(ready.loaded.policy)?;
-                }
-                self.live.commands = Arc::new(ready.loaded.commands);
-                self.max_mode = ready.loaded.max_mode;
-                reload.deferred = ready.deferred;
-                let diagnostics = ready
-                    .loaded
-                    .diagnostics
-                    .iter()
-                    .map(|item| diagnostic_display(item, &self.redactor))
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.emit(EventKind::Permissions(PermissionEvent::Applied {
-                    mode: self.live.policy.mode,
-                    max_mode: self.max_mode,
-                    diagnostics,
-                }));
+                self.apply_source_ready(&mut reload, ready, completion.origin)?;
             }
         }
         self.reload = Some(reload);

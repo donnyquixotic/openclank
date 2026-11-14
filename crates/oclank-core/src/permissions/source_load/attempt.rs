@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use super::{Activity, Deferred, Question};
 use crate::permissions::{CommandRules, RuleLocation, SourceKind};
-use crate::record::{PermissionMode, Policy};
+use crate::record::{PermissionMode, Policy, Rule, Stored};
 
 /// The initial durable policy and the cap subsequent permission changes must retain.
 pub struct Loaded {
@@ -28,6 +28,15 @@ pub enum Diagnostic {
         location: RuleLocation,
     },
 }
+
+/// A recorded and synced answer supplies a proposal; native storage still validates every source.
+pub struct GrantRequest {
+    pub rule: Rule,
+    pub current: Arc<Policy>,
+}
+
+/// Owned native storage drains before completion or future drop.
+pub type StoreFuture = Pin<Box<dyn Future<Output = Result<Stored, SourceError>> + Send>>;
 
 /// A caller installs the candidate and deferred consent together after durable publication.
 pub struct Ready {
@@ -77,4 +86,12 @@ pub trait PolicySource: Send + Sync {
     /// Starts one owned pass. The caller serves commands, rejects stale results and
     /// recollects after an answer; cancelling never rolls back completed baseline writes.
     fn attempt(&self, request: Request) -> SourceFuture;
+
+    /// Stores a rule only after the caller synced its root always answer.
+    ///
+    /// The returned result proves storage or a validated decline, never policy activation.
+    /// The caller must perform a fresh grant-merge load and sync its closing policy.
+    fn store(&self, _request: GrantRequest) -> StoreFuture {
+        Box::pin(async { Err(SourceError::Load("rule storage is unavailable".into())) })
+    }
 }

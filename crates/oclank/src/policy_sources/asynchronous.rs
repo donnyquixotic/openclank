@@ -8,12 +8,13 @@ use std::task::{Context, Poll};
 use std::thread::{self, JoinHandle};
 
 use oclank_core::permissions::source_load::{
-    Attempt, Current, PolicySource, Request, SourceError, SourceFuture,
+    Current, GrantRequest, PolicySource, Request, SourceError, SourceFuture, StoreFuture,
 };
 use oclank_core::redact::Redactor;
 use tokio::sync::oneshot;
 
 use super::load;
+use super::transaction::update::{self, Budget};
 use crate::repository::Binding;
 
 /// Only selected source paths are retained; every attempt recollects and validates.
@@ -60,10 +61,37 @@ impl PolicySource for Sources {
             .map_err(|error| SourceError::Load(error.to_string()))
         })
     }
+
+    fn store(&self, request: GrantRequest) -> StoreFuture {
+        let data = Arc::clone(&self.data);
+        let binding = Arc::clone(&self.binding);
+        let redactor = Arc::clone(&self.redactor);
+        spawn(move || {
+            let scope = binding.sources().ok_or_else(|| {
+                SourceError::Load("rule storage requires a bound source scope".into())
+            })?;
+            let empty = oclank_core::permissions::SecretExclusions::default();
+            let held = request.current.secret_exclusions.as_ref().unwrap_or(&empty);
+            update::store_rule(
+                &data,
+                &scope,
+                &request.rule,
+                &redactor,
+                &Budget {
+                    mode: request.current.mode,
+                    sandbox: &request.current.sandbox,
+                    held_exclusions: held,
+                },
+            )
+            .map_err(|error| SourceError::Load(error.to_string()))
+        })
+    }
 }
 
 /// Starts native work immediately; its returned future owns the worker until joined.
-fn spawn(work: impl FnOnce() -> Result<Attempt, SourceError> + Send + 'static) -> SourceFuture {
+fn spawn<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, SourceError> + Send + 'static,
+) -> Pin<Box<dyn Future<Output = Result<T, SourceError>> + Send>> {
     let (sender, receiver) = oneshot::channel();
     match thread::Builder::new()
         .name("oclank-policy-sources".into())
@@ -80,13 +108,13 @@ fn spawn(work: impl FnOnce() -> Result<Attempt, SourceError> + Send + 'static) -
 }
 
 /// A receiver that keeps its worker owned through completion or abandonment.
-struct Working {
-    receiver: oneshot::Receiver<Result<Attempt, SourceError>>,
+struct Working<T> {
+    receiver: oneshot::Receiver<Result<T, SourceError>>,
     worker: Option<JoinHandle<()>>,
 }
 
-impl Future for Working {
-    type Output = Result<Attempt, SourceError>;
+impl<T> Future for Working<T> {
+    type Output = Result<T, SourceError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let Poll::Ready(result) = Pin::new(&mut self.receiver).poll(cx) else {
@@ -101,7 +129,7 @@ impl Future for Working {
     }
 }
 
-impl Drop for Working {
+impl<T> Drop for Working<T> {
     fn drop(&mut self) {
         if let Some(worker) = self.worker.take() {
             // There is no result recipient on this fallback path, but the
