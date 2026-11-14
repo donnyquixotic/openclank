@@ -326,8 +326,8 @@ impl Session {
     /// check: allowed under auto-edit and full-auto, or once an answer at a
     /// prompt this turn allowed edits, and asked about otherwise. Read-only
     /// offers no edit, so it never decides one.
-    const fn edit_verdict(&self) -> Verdict {
-        match self.mode {
+    fn edit_verdict(&self) -> Verdict {
+        match self.snapshot.policy.mode {
             PermissionMode::AutoEdit | PermissionMode::FullAuto => Verdict::Allowed(ALLOWED),
             PermissionMode::Ask | PermissionMode::ReadOnly if self.relaxed.is_some() => {
                 Verdict::Allowed(ALLOWED_AT_PROMPT)
@@ -349,7 +349,7 @@ impl Session {
             rule: Some(None),
             reason: reason.to_owned(),
             deny_reason: Some(denial),
-            policy: self.policy,
+            policy: self.snapshot.seq,
             live_policy: self.live_policy(),
         }))?;
         Ok(())
@@ -457,7 +457,7 @@ impl Session {
             read_execution: None,
             env_policy: ContentHash::of(b"{}"),
             timeout_ms: u64::try_from(tool.timeout().as_millis()).unwrap_or(u64::MAX),
-            policy: self.policy,
+            policy: self.snapshot.seq,
             child: Some(None),
             child_budget_usd: Some(None),
         }

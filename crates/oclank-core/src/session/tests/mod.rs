@@ -25,6 +25,7 @@ pub(in crate::session) mod grant;
 pub(in crate::session) mod ownership;
 mod reads;
 mod retry;
+mod shell;
 mod spend;
 mod supervisor;
 mod tools;

@@ -6,6 +6,14 @@
 mod apply;
 mod arguments;
 mod backend;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Shell schema stays private until execution and recovery are connected"
+    )
+)]
+pub(crate) mod shell;
 mod write;
 mod write_backend;
 
