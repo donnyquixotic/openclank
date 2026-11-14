@@ -103,7 +103,11 @@ impl App {
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 RecordBody::ApprovalRequested(requested) => {
-                    self.prompt = Some(Prompt::new(requested.op, self.max_mode));
+                    self.prompt = Some(if self.transcript.command_prompt(requested.op) {
+                        Prompt::shell(requested.op)
+                    } else {
+                        Prompt::new(requested.op, self.max_mode)
+                    });
                 }
                 RecordBody::ApprovalAnswered(answered)
                     if self

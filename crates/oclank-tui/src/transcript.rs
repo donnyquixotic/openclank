@@ -41,9 +41,8 @@ pub(crate) struct Transcript {
     /// until the turn ends.
     queued: Vec<Vec<Row>>,
     running: bool,
-    /// The edits and writes of the turn, by call, and whether their change
-    /// has been shown.
-    edits: BTreeMap<Op, bool>,
+    /// Displayed operations keep their tool class and whether their preview was shown.
+    operations: BTreeMap<Op, changes::Operation>,
 }
 
 /// The text of one attempt's reply, and how much of it is finished.
@@ -68,7 +67,7 @@ impl Transcript {
             reply: None,
             queued: Vec::new(),
             running: false,
-            edits: BTreeMap::new(),
+            operations: BTreeMap::new(),
         }
     }
 
@@ -176,11 +175,11 @@ impl Transcript {
                 let model = &bindings.session_model;
                 self.notice(&[format!("switched to {model}, from the next turn")]);
             }
-            RecordBody::ToolCall(call) => self.edit_call(call),
+            RecordBody::ToolCall(call) => self.tool_call(call),
             RecordBody::ApprovalRequested(requested) => {
                 self.change(requested.op, &requested.display);
             }
-            RecordBody::ToolOutcome(outcome) => self.edit_outcome(outcome),
+            RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome),
             RecordBody::TurnStarted(_) => self.running = true,
             RecordBody::TurnFinished(finished) => {
                 self.running = false;

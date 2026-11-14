@@ -19,14 +19,34 @@ use super::transport::{Completion, SandboxSpec};
 use super::{DataRoots, PrepareError, PreparedCommand, SearchPath};
 use crate::repository::Binding;
 
-/// Fixed session-start configuration, without a model-visible command route.
+/// Fixed session-start process configuration and immutable native inputs.
 pub(super) struct Backend {
     pub(super) search: SearchPath,
     pub(super) binding: Binding,
     pub(super) data: std::sync::Arc<DataRoots>,
     pub(super) environment: Vec<(OsString, OsString)>,
-    pub(super) home: PathBuf,
+    pub(super) home: Option<PathBuf>,
     pub(super) self_exe: PathBuf,
+}
+
+/// Opens commands only for a bound scope, capturing PATH and environment once at startup.
+pub(crate) fn open(
+    binding: &Binding,
+    recorded_data: &Path,
+    canonical_data: &Path,
+) -> Result<Option<std::sync::Arc<dyn CommandBackend>>, PrepareError> {
+    let worktree = match binding {
+        Binding::Repository { worktree, .. } | Binding::Plain(worktree) => Path::new(worktree),
+        Binding::Unbound(_) => return Ok(None),
+    };
+    Ok(Some(std::sync::Arc::new(Backend {
+        search: SearchPath::new(worktree, std::env::var_os("PATH").as_deref())?,
+        binding: binding.clone(),
+        data: std::sync::Arc::new(DataRoots::new(recorded_data, canonical_data)?),
+        environment: std::env::vars_os().collect(),
+        home: std::env::var_os("HOME").map(PathBuf::from),
+        self_exe: std::env::current_exe()?,
+    })))
 }
 
 /// One call retains its native facts, default environment and unchanged deadline together.
@@ -56,7 +76,7 @@ impl Backend {
             .prepare_command(call.argv().to_vec(), &self.binding)
             .map_err(|error| preparation(call, &error))?;
         let environment =
-            BuiltEnvironment::new(&self.environment, Some(&self.home), &self.search, &[])
+            BuiltEnvironment::new(&self.environment, self.home.as_deref(), &self.search, &[])
                 .map_err(|error| CommandFailure::Preparation(error.to_string()))?;
         stop.check()?;
         Ok(Invocation {
@@ -92,6 +112,10 @@ impl Prepared for Invocation {
             words: &executable.argv()[1..],
             floor_paths: self.command.floor_facts(),
         }
+    }
+
+    fn lookup(&self) -> &str {
+        self.command.executable().lookup()
     }
 
     fn argv(&self) -> &[String] {

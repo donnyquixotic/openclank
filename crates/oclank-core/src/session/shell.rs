@@ -1,4 +1,4 @@
-//! Private command admission records current-source denials and asks before approval or execution.
+//! Command admission records current-source denials and asks before approval or execution.
 
 use std::num::TryFromIntError;
 
@@ -67,7 +67,11 @@ impl Session {
                 return Ok(Admission::Settled);
             }
         };
-        self.record_shell_decision(op, &verdict)?;
+        self.record_shell_decision(
+            op,
+            &verdict,
+            super::shell_dispatch::display::runs_repository_code(command),
+        )?;
         match verdict {
             Verdict::Ask(mandatory) => Ok(Admission::Ask(mandatory)),
             Verdict::Denied { cause, message, .. } => {
@@ -187,13 +191,25 @@ impl Session {
         )
     }
 
-    fn record_shell_decision(&mut self, op: Op, verdict: &Verdict) -> Result<(), SessionError> {
+    fn record_shell_decision(
+        &mut self,
+        op: Op,
+        verdict: &Verdict,
+        repository_code: bool,
+    ) -> Result<(), SessionError> {
         let (decision, rule, deny_reason, reason) = match verdict {
             Verdict::Ask(mandatory) => (
                 Decision::Ask,
                 None,
                 None,
-                mandatory.map_or("Command requires approval.", MandatoryApproval::reason),
+                mandatory.map_or(
+                    if repository_code {
+                        "Command runs repository code and asks."
+                    } else {
+                        "Command asks."
+                    },
+                    MandatoryApproval::reason,
+                ),
             ),
             Verdict::Denied {
                 cause,

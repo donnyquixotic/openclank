@@ -59,6 +59,9 @@ pub trait PreparedCommand: Send {
     /// Borrows prepared executable, argument and data-root facts without native I/O.
     fn facts(&self) -> CommandFacts<'_>;
 
+    /// The retained executable spelling that native execution receives.
+    fn lookup(&self) -> &str;
+
     /// The exact literal words retained for native execution, including `argv[0]`.
     fn argv(&self) -> &[String];
 

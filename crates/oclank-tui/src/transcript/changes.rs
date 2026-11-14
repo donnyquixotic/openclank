@@ -9,23 +9,42 @@ use ratatui::style::{Color, Modifier, Style};
 use super::{Transcript, error_row, note_row};
 use crate::row::Row;
 
-/// The tools whose calls change files.
-const EDIT_TOOLS: [&str; 2] = ["edit", "write"];
+/// The operations whose complete preview and result are shown in the transcript.
+const DISPLAYED_TOOLS: [&str; 3] = ["edit", "write", "shell"];
+
+/// A displayed operation keeps its tool class and whether the preview was already shown.
+pub(super) struct Operation {
+    shown: bool,
+    shell: bool,
+}
 
 impl Transcript {
-    /// Remembers a call of an edit tool, whose change is shown when known.
-    pub(super) fn edit_call(&mut self, call: &ToolCall) {
-        if EDIT_TOOLS.contains(&call.tool.as_str()) {
-            self.edits.insert(call.op, false);
+    /// Remembers an operation whose preview is shown when known.
+    pub(super) fn tool_call(&mut self, call: &ToolCall) {
+        if DISPLAYED_TOOLS.contains(&call.tool.as_str()) {
+            self.operations.insert(
+                call.op,
+                Operation {
+                    shown: false,
+                    shell: call.tool == "shell",
+                },
+            );
         }
     }
 
-    /// Shows the change `display` of the edit `op`, once.
+    /// Whether this operation's approval is for a command rather than an edit.
+    pub(crate) fn command_prompt(&self, op: Op) -> bool {
+        self.operations
+            .get(&op)
+            .is_some_and(|operation| operation.shell)
+    }
+
+    /// Shows the complete approval or edit display for `op`, once.
     pub(super) fn change(&mut self, op: Op, display: &str) {
-        let Some(shown) = self.edits.get_mut(&op) else {
+        let Some(shown) = self.operations.get_mut(&op) else {
             return;
         };
-        if std::mem::replace(shown, true) {
+        if std::mem::replace(&mut shown.shown, true) {
             return;
         }
         let rows = self.composed(change_rows(display));
@@ -33,17 +52,25 @@ impl Transcript {
         self.finish(rows);
     }
 
-    /// Shows the result an edit ended with.
-    pub(super) fn edit_outcome(&mut self, outcome: &ToolOutcome) {
-        if self.edits.remove(&outcome.op).is_none() {
+    /// Shows the result a displayed operation ended with.
+    pub(super) fn tool_outcome(&mut self, outcome: &ToolOutcome) {
+        if self.operations.remove(&outcome.op).is_none() {
             return;
         }
-        let row = match (&outcome.result, outcome.status) {
-            (Spill::Inline(text), ToolStatus::Ok) => note_row(text),
-            (Spill::Inline(text), _) => error_row(text),
-            (Spill::Spilled(_), _) => note_row("The result is stored with the session."),
+        let rows = match (&outcome.result, outcome.status) {
+            (Spill::Inline(text), status) => text
+                .split('\n')
+                .map(|line| {
+                    if status == ToolStatus::Ok {
+                        note_row(line)
+                    } else {
+                        error_row(line)
+                    }
+                })
+                .collect(),
+            (Spill::Spilled(_), _) => vec![note_row("The result is stored with the session.")],
         };
-        let rows = self.composed(vec![row]);
+        let rows = self.composed(rows);
         self.end_reply();
         self.finish(rows);
     }

@@ -1,4 +1,4 @@
-//! Private admission is exercised directly; the model's offering still has no command backend.
+//! Direct admission and ordinary step dispatch pin current-source command authority.
 
 use super::*;
 mod launch;

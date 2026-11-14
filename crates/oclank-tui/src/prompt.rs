@@ -32,6 +32,7 @@ pub(crate) struct Prompt {
     answers: &'static [(PromptAnswer, char, &'static str)],
     /// Index into `answers`.
     selected: usize,
+    shell: bool,
 }
 
 impl Prompt {
@@ -45,11 +46,25 @@ impl Prompt {
             op,
             answers,
             selected: 0,
+            shell: false,
+        }
+    }
+
+    /// A command prompt offers only yes/no, regardless of the edit mode cap.
+    pub(crate) const fn shell(op: Op) -> Self {
+        Self {
+            op,
+            answers: &CAPPED_ANSWERS,
+            selected: 0,
+            shell: true,
         }
     }
 
     /// Preserves the selected answer when a fresh Project cap changes the menu.
     pub(crate) fn set_mode_cap(&mut self, max_mode: PermissionMode) {
+        if self.shell {
+            return;
+        }
         let selected = self.answers[self.selected].0;
         self.answers = match max_mode {
             PermissionMode::ReadOnly | PermissionMode::Ask => &CAPPED_ANSWERS,
@@ -96,7 +111,11 @@ impl Prompt {
 
     /// The menu's rows, the selected answer marked and bold.
     pub(crate) fn rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row::plain("Make this change?")];
+        let mut rows = vec![Row::plain(if self.shell {
+            "Run this command?"
+        } else {
+            "Make this change?"
+        })];
         for (index, (_, key, text)) in self.answers.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {

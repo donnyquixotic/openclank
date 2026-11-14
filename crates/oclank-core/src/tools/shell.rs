@@ -76,7 +76,7 @@ impl ShellCall {
         Duration::from_secs(self.timeout_s)
     }
 
-    /// Builds the private definition; offering and dispatch require the execution integration.
+    /// Builds the literal-argument command definition offered by a bound native backend.
     pub(crate) fn spec() -> ToolSpec {
         let mut parameters = JsonObject::new();
         parameters.insert("type".into(), json!("object"));
