@@ -173,6 +173,8 @@ impl Runner {
     }
 
     fn stop(&mut self, completion: Completion) -> Result<(), Cause> {
+        // The target can execute before this loop observes the launch pipe closing.
+        self.poll_launch()?;
         if self.owner.stop(Instant::now())? {
             self.completion = completion;
             if matches!(self.phase, Phase::Launching) {

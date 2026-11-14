@@ -100,3 +100,32 @@ fn slow_report_reader_allows_both_concurrent_streams_to_progress() {
     assert_eq!(report.exit, Exit::Code(0));
     assert_eq!(report.ownership, Ownership::Known);
 }
+
+#[test]
+fn an_executed_target_reports_a_stop_before_its_launch_status_was_polled() {
+    for (mode, completion) in [
+        ("executed-before-cancel", Completion::Cancelled),
+        ("executed-before-timeout", Completion::TimedOut),
+    ] {
+        let (state, frames) = fixture(mode);
+        assert_eq!(state["state"]["result"], "ok", "{mode}");
+        assert_eq!(state["command_reaped"], true);
+        assert_eq!(state["native_empty"], true);
+        assert_eq!(state["containment_calls"], 1);
+        assert!(state["elapsed_ms"].as_u64().unwrap() >= 4900);
+        assert!(state["elapsed_ms"].as_u64().unwrap() < 7500);
+        assert_eq!(
+            frames
+                .iter()
+                .filter(|frame| matches!(frame, ReportFrame::Started(_)))
+                .count(),
+            1
+        );
+        let Some(ReportFrame::Report(report)) = frames.last() else {
+            panic!("missing stopped report: {mode}")
+        };
+        assert_eq!(report.completion, completion);
+        assert_eq!(report.exit, Exit::Signal(libc::SIGKILL));
+        assert_eq!(report.ownership, Ownership::Known);
+    }
+}

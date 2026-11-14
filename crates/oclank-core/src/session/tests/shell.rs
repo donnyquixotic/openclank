@@ -1,6 +1,7 @@
 //! Private admission is exercised directly; the model's offering still has no command backend.
 
 use super::*;
+mod launch;
 use crate::permissions::source_load::{Attempt, Loaded, Ready};
 use crate::permissions::{
     CommandRules, CommandSpelling, CommandView, FloorPathFacts, LiteralProjection,

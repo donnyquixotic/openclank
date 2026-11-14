@@ -34,7 +34,7 @@ fn binary() -> PathBuf {
     binary
 }
 
-fn driver(case: &str) {
+pub(in crate::command) fn driver(case: &str) {
     let root = Scratch::created("native-client");
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -90,6 +90,7 @@ fn native_client_fixture() {
     nix::sys::prctl::set_child_subreaper(true).unwrap();
     let _cleanup = Cleanup;
     match case.as_str() {
+        "backend" => crate::command::backend::tests::native(&root, &executable),
         "basic" => basic(&root, &executable),
         "cancel-after-exit" => completion::cancelled_after_exit(&root, &executable),
         "large" => large(&root, &executable),
