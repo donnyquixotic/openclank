@@ -108,4 +108,6 @@ pub(crate) fn run_guarded(
 }
 
 #[cfg(test)]
+pub(super) mod test_support;
+#[cfg(test)]
 pub(super) mod tests;

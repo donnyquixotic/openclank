@@ -32,7 +32,7 @@ mod reload;
 )]
 mod shell;
 #[cfg_attr(
-    not(test),
+    not(any(test, feature = "test-support")),
     expect(
         dead_code,
         reason = "Guarded command launch stays private until offering and recovery integration"
@@ -40,7 +40,7 @@ mod shell;
 )]
 mod shell_launch;
 #[cfg_attr(
-    not(test),
+    not(any(test, feature = "test-support")),
     expect(
         dead_code,
         reason = "Guarded command launch stays private until offering and recovery integration"
@@ -49,6 +49,8 @@ mod shell_launch;
 mod shell_worker;
 mod step;
 mod supervisor;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod turn;
 mod worker;
 mod write_worker;
@@ -231,6 +233,8 @@ impl From<LedgerOverflow> for SessionError {
 
 /// One session, driven by its engine task.
 pub struct Session {
+    #[cfg(feature = "test-support")]
+    command_fixture: Option<test_support::CommandFixture>,
     // Native source work drains before the session writer releases its lock.
     reload: Option<reload::Reload>,
     writer: Writer,
@@ -350,6 +354,8 @@ impl Session {
             commands: Arc::new(setup.commands),
         };
         let mut session = Self {
+            #[cfg(feature = "test-support")]
+            command_fixture: None,
             reload: setup.sources.map(reload::Reload::new),
             redactor: Arc::clone(writer.redactor()),
             writer,

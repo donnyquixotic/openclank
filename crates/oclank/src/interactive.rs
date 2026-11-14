@@ -160,3 +160,13 @@ mod tests {
 #[cfg(test)]
 #[cfg(unix)]
 mod process_tests;
+
+#[cfg(test)]
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_native_fixture(
+    ended: Result<oclank_core::session::RunCompletion, SessionError>,
+    shown: io::Result<()>,
+    redactor: &Redactor,
+) -> u8 {
+    finish::run(ended, shown, redactor, &mut io::stderr().lock()).unwrap()
+}

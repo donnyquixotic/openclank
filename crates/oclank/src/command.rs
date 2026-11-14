@@ -277,3 +277,6 @@ fn canonical_name(path: PathBuf) -> Result<String, PrepareError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use backend::test_support;
