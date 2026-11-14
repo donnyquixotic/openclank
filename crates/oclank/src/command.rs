@@ -7,10 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[expect(
-    dead_code,
-    reason = "The native client pump will consume input, capture, report validation and child release"
-)]
+#[expect(dead_code, reason = "The command backend is not connected to sessions")]
 mod client;
 pub(crate) mod environment;
 #[cfg(test)]

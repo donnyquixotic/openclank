@@ -104,6 +104,57 @@ fn pipe() -> Result<(File, File), Failure> {
         .map_err(|error| Failure::Spawn(io::Error::from(error).kind()))
 }
 
+#[cfg(test)]
+pub(super) fn synthetic(root: &Path, mode: &str, spec: &SandboxSpec<'_>) -> Process {
+    let mut bytes = Vec::new();
+    transport::write_spec(&mut bytes, spec).unwrap();
+    let (spec_read, spec_write) = pipe().unwrap();
+    let (report_read, report_write) = pipe().unwrap();
+    let (diagnostic_read, diagnostic_write) = pipe().unwrap();
+    let (control_read, control_write) = pipe().unwrap();
+    for file in [&spec_write, &report_read, &diagnostic_read, &control_write] {
+        nonblocking(file).unwrap();
+    }
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "command::client::tests::synthetic::supervisor_fixture",
+            "--nocapture",
+        ])
+        .env_clear()
+        .env("HOME", root)
+        .env("OCLANK_SYNTHETIC_ROOT", root)
+        .env("OCLANK_SYNTHETIC_MODE", mode)
+        .process_group(0)
+        .stdin(Stdio::from(spec_read))
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(diagnostic_write))
+        .fd_mappings(vec![
+            FdMapping {
+                parent_fd: control_read.into(),
+                child_fd: 3,
+            },
+            FdMapping {
+                parent_fd: report_write.into(),
+                child_fd: 4,
+            },
+        ])
+        .unwrap();
+    let child = command.spawn().unwrap();
+    drop(command);
+    let pid = child.id();
+    Process {
+        owner: Owner::new(child),
+        pid,
+        input: Some((spec_write, Pending::new(bytes))),
+        reports: Some(report_read),
+        diagnostics: Some(diagnostic_read),
+        control: Some(control_write),
+        cancel: Cancel::Idle,
+    }
+}
+
 impl Process {
     /// Attempts one nonblocking spec write, closing the pipe after complete delivery.
     ///
@@ -148,11 +199,16 @@ impl Process {
         self.control = None;
     }
 
+    /// Retires cancellation delivery after its control pipe fails.
+    pub(super) fn close_control(&mut self) {
+        self.control = None;
+        self.cancel = Cancel::Sent;
+    }
+
     /// Ends input delivery while retaining report and diagnostic pipes for cleanup.
     pub(super) fn abandon(&mut self) {
         self.input = None;
-        self.control = None;
-        self.cancel = Cancel::Sent;
+        self.close_control();
     }
 }
 

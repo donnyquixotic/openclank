@@ -57,7 +57,7 @@ impl<P: Process> Owner<P> {
         }
     }
 
-    /// Starts the first wait once, for either a report or a launch error.
+    /// Starts the first wait once, after terminal reporting or requested shutdown.
     pub(super) const fn terminal(&mut self, now: Instant) {
         if matches!(self.state, State::Running) {
             self.state = State::Waiting(now);

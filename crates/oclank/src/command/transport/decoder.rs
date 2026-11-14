@@ -23,6 +23,11 @@ pub(crate) struct Decoder {
 }
 
 impl Decoder {
+    /// Whether an incomplete next frame has contributed any bytes.
+    pub(crate) const fn partial(&self) -> bool {
+        self.header_used != 0
+    }
+
     /// Reads at most one header and one payload fragment from a nonblocking source.
     ///
     /// # Errors
