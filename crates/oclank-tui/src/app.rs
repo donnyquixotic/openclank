@@ -193,7 +193,8 @@ impl App {
     /// pending source commands remain cancellable until acknowledged.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if self.answers_blocked && !ctrl {
+        let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
+        if self.answers_blocked && !interrupt {
             let safe = match key.code {
                 KeyCode::Esc => true,
                 KeyCode::Char('n' | 'N') => self.answer_context().is_some(),

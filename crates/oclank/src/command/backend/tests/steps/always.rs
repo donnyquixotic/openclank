@@ -276,15 +276,24 @@ fn input_arriving_while_the_preview_is_drawn_cannot_authorize_it() {
 
 #[test]
 fn closing_yes_or_no_does_not_turn_buffered_enter_into_a_model_submission() {
-    for (case, keys) in [("buffered-close", "y\r"), ("buffered-close-no", "n\r")] {
+    buffered_submission("\r");
+}
+
+#[test]
+fn closing_yes_or_no_blocks_buffered_control_enter_but_accepts_fresh_control_enter() {
+    buffered_submission("\x1b[13;5u");
+}
+
+fn buffered_submission(enter: &str) {
+    for (case, answer) in [("buffered-close", "y"), ("buffered-close-no", "n")] {
         let (root, mut terminal) = open(case);
-        terminal.keys(keys);
+        terminal.keys(&format!("{answer}{enter}"));
         terminal.until(|_| root.join("input-consumed").exists());
         assert!(
             !root.join("draft-submitted").exists(),
             "old approval Enter submitted the draft"
         );
-        terminal.keys("\r");
+        terminal.keys(enter);
         terminal.until(|_| root.join("draft-submitted").exists());
         fs::write(root.join("finish-run"), b"go").unwrap();
         assert_eq!(terminal.wait(), 0, "{}", terminal.shown());

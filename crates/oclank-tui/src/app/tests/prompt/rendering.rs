@@ -412,3 +412,27 @@ fn delayed_initial_options_preserve_a_selected_no() {
         })
     );
 }
+
+#[test]
+fn activation_blocks_control_enter_with_or_without_a_command_menu() {
+    for menu in [true, false] {
+        let mut app = command_args(&["native", "safe"]);
+        if !menu {
+            app.prompt = None;
+        }
+        app.paste("draft");
+        app.block_answers(true);
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+        assert_eq!(app.key(enter), None);
+        app.block_answers(false);
+        assert!(matches!(app.key(enter), Some(Command::Submit(input)) if input.text == "draft"));
+    }
+}
+
+#[test]
+fn activation_retains_control_c_and_d() {
+    let mut app = command_args(&["native", "safe"]);
+    app.block_answers(true);
+    assert_eq!(app.key(ctrl('c')), Some(Command::Cancel));
+    assert_eq!(app.key(ctrl('d')), Some(Command::Quit));
+}
