@@ -1,5 +1,7 @@
 //! Current executable selector syntax retains original literals without supplying native observations.
 
+use std::borrow::Cow;
+
 use super::{
     MAX_WORKTREE_COMMAND_PATTERN_BYTES, WorktreeCommandPattern, WorktreeCommandPatternError,
 };
@@ -11,11 +13,15 @@ pub const MAX_COMMAND_SELECTOR_BYTES: usize = MAX_WORKTREE_COMMAND_PATTERN_BYTES
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LiteralCommandSelector<'source>(&'source str);
 
+/// A validated literal backed by source text or owned runtime storage.
+#[derive(Debug)]
+pub struct CommandLiteral<'source>(Cow<'source, str>);
+
 /// A source selector classified by syntax, without native binding or command admission.
 #[derive(Debug)]
 pub enum CommandSelector<'source> {
     /// Presence and canonical projection require an original native selection observation.
-    Literal(LiteralCommandSelector<'source>),
+    Literal(CommandLiteral<'source>),
     /// An allow requires an execute effect and the actual original worktree binding.
     Worktree(WorktreeCommandPattern<'source>),
 }
@@ -72,6 +78,23 @@ impl<'source> LiteralCommandSelector<'source> {
     }
 }
 
+impl CommandLiteral<'_> {
+    /// Borrows the validated literal spelling.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Borrows a Copy view for native source classification.
+    pub(crate) fn borrowed(&self) -> LiteralCommandSelector<'_> {
+        LiteralCommandSelector(&self.0)
+    }
+
+    fn into_owned(self) -> CommandLiteral<'static> {
+        CommandLiteral(Cow::Owned(self.0.into_owned()))
+    }
+}
+
 impl<'source> CommandSelector<'source> {
     /// Validates and classifies a source executable spelling without changing its bytes.
     ///
@@ -87,16 +110,26 @@ impl<'source> CommandSelector<'source> {
                 .map(Self::Worktree)
                 .map_err(CommandSelectorError::Pattern)
         } else {
-            LiteralCommandSelector::compile(text).map(Self::Literal)
+            LiteralCommandSelector::compile(text)
+                .map(|literal| Self::Literal(CommandLiteral(Cow::Borrowed(literal.as_str()))))
         }
     }
 
     /// Borrows the complete original spelling regardless of selector form.
     #[must_use]
-    pub const fn as_str(&self) -> &'source str {
+    pub fn as_str(&self) -> &str {
         match self {
             Self::Literal(literal) => literal.as_str(),
             Self::Worktree(pattern) => pattern.as_str(),
+        }
+    }
+
+    /// Retains the validated selector after its source buffer is released.
+    #[must_use]
+    pub fn into_owned(self) -> CommandSelector<'static> {
+        match self {
+            Self::Literal(literal) => CommandSelector::Literal(literal.into_owned()),
+            Self::Worktree(pattern) => CommandSelector::Worktree(pattern.into_owned()),
         }
     }
 }

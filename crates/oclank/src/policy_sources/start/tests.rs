@@ -317,3 +317,6 @@ fn a_full_pass_reuses_literal_classification_and_the_next_pass_observes_changes(
         Err(StartError::Load(_))
     ));
 }
+
+#[cfg(unix)]
+mod commands;

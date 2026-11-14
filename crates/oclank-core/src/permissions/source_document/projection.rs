@@ -150,7 +150,7 @@ fn project_rule<E>(
     if let CommandSelector::Literal(literal) =
         CommandSelector::compile(supplied).map_err(|_| invalid())?
     {
-        match classify(literal, location.field).map_err(|source| {
+        match classify(literal.borrowed(), location.field).map_err(|source| {
             SourceProjectionError::Literal {
                 kind,
                 location,

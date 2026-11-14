@@ -1,5 +1,6 @@
 //! Worktree executable patterns compare complete native component sequences without native authority.
 
+use std::borrow::Cow;
 use std::collections::TryReserveError;
 
 use super::component_pattern::component_matches;
@@ -13,8 +14,8 @@ pub const MAX_WORKTREE_COMMAND_PATTERN_BYTES: usize = 4_096;
 /// binding, a present native executable and every mandatory permission check.
 #[derive(Debug)]
 pub struct WorktreeCommandPattern<'source> {
-    text: &'source str,
-    components: Vec<&'source [u8]>,
+    text: Cow<'source, str>,
+    components: Vec<Cow<'source, [u8]>>,
 }
 
 /// A fixed syntax, candidate or storage failure without rejected text or library diagnostics.
@@ -76,15 +77,31 @@ impl<'source> WorktreeCommandPattern<'source> {
             if part != "**" && part.as_bytes().windows(2).any(|pair| pair == b"**") {
                 return Err(WorktreeCommandPatternError::Syntax);
             }
-            components.push(part.as_bytes());
+            components.push(Cow::Borrowed(part.as_bytes()));
         }
-        Ok(Self { text, components })
+        Ok(Self {
+            text: Cow::Borrowed(text),
+            components,
+        })
     }
 
     /// Borrows the entire original selector, including `./`, without normalization.
     #[must_use]
-    pub const fn as_str(&self) -> &'source str {
-        self.text
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Retains validated components after their source buffer is released.
+    #[must_use]
+    pub fn into_owned(self) -> WorktreeCommandPattern<'static> {
+        WorktreeCommandPattern {
+            text: Cow::Owned(self.text.into_owned()),
+            components: self
+                .components
+                .into_iter()
+                .map(|part| Cow::Owned(part.into_owned()))
+                .collect(),
+        }
     }
 
     /// Matches the complete canonical worktree-relative path as native bytes.
@@ -114,7 +131,7 @@ impl<'source> WorktreeCommandPattern<'source> {
                 if !states[index] {
                     continue;
                 }
-                if *part == b"**" {
+                if part.as_ref() == b"**" {
                     next[index] = true;
                 } else if component_matches(part, component, &mut bytes) {
                     next[index + 1] = true;
@@ -128,7 +145,7 @@ impl<'source> WorktreeCommandPattern<'source> {
 
     fn skip_recursive(&self, states: &mut [bool]) {
         for (index, part) in self.components.iter().enumerate() {
-            if states[index] && *part == b"**" {
+            if states[index] && part.as_ref() == b"**" {
                 states[index + 1] = true;
             }
         }

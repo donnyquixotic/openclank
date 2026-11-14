@@ -56,6 +56,7 @@ impl PolicySource for Script {
 pub(super) fn ready(policy: Policy, max_mode: PermissionMode) -> Attempt {
     Attempt::Ready(Ready {
         loaded: Loaded {
+            commands: crate::permissions::CommandRules::default(),
             policy,
             max_mode,
             diagnostics: Vec::new(),
@@ -274,3 +275,70 @@ mod acknowledgement;
 mod ownership;
 
 mod grant;
+
+#[test]
+fn equal_policy_settings_replace_the_compiled_source_companion_without_a_record() {
+    use crate::permissions::{CommandRules, LiteralProjection, SourceEnvelope, SourceKind};
+    let source = |active| {
+        let redactor = Redactor::new();
+        SourceEnvelope::parse(
+            SourceKind::Global,
+            Some(b"version=1\n[[deny]]\nname='native'\nexecutable='/native'"),
+        )
+        .unwrap()
+        .unwrap()
+        .decode()
+        .unwrap()
+        .screen_credentials(&redactor)
+        .unwrap()
+        .project_literals(&redactor, |literal, _| {
+            Ok::<_, ()>(if active {
+                LiteralProjection::Present(literal.as_str().to_owned())
+            } else {
+                LiteralProjection::Absent
+            })
+        })
+        .unwrap()
+    };
+    let absent = source(false);
+    let present = source(true);
+    let mut policy = policy();
+    policy.deny_rules.extend(absent.deny.clone());
+    let commands = CommandRules::from_sources(Some(&present), None, None).unwrap();
+    let reply = Attempt::Ready(Ready {
+        loaded: Loaded {
+            policy: policy.clone(),
+            commands,
+            max_mode: PermissionMode::FullAuto,
+            diagnostics: vec![],
+        },
+        deferred: None,
+    });
+    let fs = SimFs::new();
+    let mut config = setup(Arc::new(FakeProvider::new(vec![])), &PLAIN);
+    config.policy = policy;
+    config.commands = CommandRules::from_sources(Some(&absent), None, None).unwrap();
+    config.sources = Some(Script::new(vec![Ok(reply)]));
+    let mut session = Session::start(writer(&fs), config, Box::new(|_| {})).unwrap();
+    let before = session.live.seq;
+    assert!(session.live.commands.denies()[0].selector.is_none());
+    session.reload_permissions().unwrap();
+    block_on(session.wait_reload(&CancellationToken::new(), true)).unwrap();
+    assert_eq!(session.live.seq, before);
+    assert_eq!(
+        session.live.commands.denies()[0]
+            .selector
+            .as_ref()
+            .unwrap()
+            .as_str(),
+        "/native"
+    );
+    assert_eq!(
+        session
+            .records
+            .iter()
+            .filter(|record| matches!(record.body, RecordBody::Policy(_)))
+            .count(),
+        1
+    );
+}

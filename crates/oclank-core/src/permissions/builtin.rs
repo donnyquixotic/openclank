@@ -36,6 +36,11 @@ pub fn builtin_policy(mode: PermissionMode, sandbox: SandboxState) -> Policy {
     }
 }
 
+/// Counts the code-owned prefix without reconstructing its recorded JSON.
+pub(super) const fn deny_floor_len() -> usize {
+    FLOOR.len()
+}
+
 /// The built-in deny rows, in catalog order.
 #[must_use]
 pub fn deny_floor() -> Vec<Rule> {

@@ -1,5 +1,6 @@
 //! User option declarations compile into unambiguous predicates without executable or argv authority.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod arguments;
@@ -27,7 +28,7 @@ pub enum CommandOptionConstraint<'a> {
     /// Does not constrain the value beyond mandatory permission checks.
     Any,
     /// Requires exact original bytes, including empty strings or further equals signs.
-    Literal(&'a str),
+    Literal(Cow<'a, str>),
     /// Requires an explicit path under the original worktree or session temporary root.
     WorktreePath,
     /// Requires an explicit path under a supported declared root or the worktree/temp roots.
@@ -36,12 +37,12 @@ pub enum CommandOptionConstraint<'a> {
     NoPath,
 }
 
-/// Derived user-rule predicates, borrowing source text without replacing its ordered projection.
+/// Compiled user-rule predicates retain borrowed or owned text without replacing source order.
 ///
 /// Neither these arities nor their option names supply independent executable grammar for denies.
 pub struct CommandOptions<'a> {
-    allowed: BTreeMap<&'a str, CommandOptionArity<'a>>,
-    denied: BTreeSet<&'a str>,
+    allowed: BTreeMap<Cow<'a, str>, CommandOptionArity<'a>>,
+    denied: BTreeSet<Cow<'a, str>>,
 }
 
 impl<'a> CommandOptions<'a> {
@@ -83,7 +84,7 @@ impl<'a> CommandOptions<'a> {
                 return Err(check(OptionDeclarationProblem::TerminatorValue));
             }
             let value = value.map(constraint).transpose().map_err(check)?;
-            match result.allowed.entry(name) {
+            match result.allowed.entry(Cow::Borrowed(name)) {
                 std::collections::btree_map::Entry::Vacant(entry) => {
                     entry.insert(match value {
                         Some(value) => CommandOptionArity::Value(vec![value]),
@@ -107,9 +108,26 @@ impl<'a> CommandOptions<'a> {
                 return Err(check(OptionDeclarationProblem::ConditionedDeny));
             }
             validate_name(text, &mut prefixes).map_err(check)?;
-            result.denied.insert(text);
+            result.denied.insert(Cow::Borrowed(text));
         }
         Ok(result)
+    }
+
+    /// Retains compiled option names and predicates after their source buffers are released.
+    #[must_use]
+    pub fn into_owned(self) -> CommandOptions<'static> {
+        CommandOptions {
+            allowed: self
+                .allowed
+                .into_iter()
+                .map(|(name, arity)| (Cow::Owned(name.into_owned()), arity.into_owned()))
+                .collect(),
+            denied: self
+                .denied
+                .into_iter()
+                .map(|name| Cow::Owned(name.into_owned()))
+                .collect(),
+        }
     }
 
     /// Returns the declared arity and alternatives for an exact option name.
@@ -122,6 +140,34 @@ impl<'a> CommandOptions<'a> {
     #[must_use]
     pub fn denied(&self, name: &str) -> bool {
         self.denied.contains(name)
+    }
+}
+
+impl CommandOptionArity<'_> {
+    fn into_owned(self) -> CommandOptionArity<'static> {
+        match self {
+            Self::Flag => CommandOptionArity::Flag,
+            Self::Value(values) => CommandOptionArity::Value(
+                values
+                    .into_iter()
+                    .map(CommandOptionConstraint::into_owned)
+                    .collect(),
+            ),
+        }
+    }
+}
+
+impl CommandOptionConstraint<'_> {
+    fn into_owned(self) -> CommandOptionConstraint<'static> {
+        match self {
+            Self::Any => CommandOptionConstraint::Any,
+            Self::Literal(value) => {
+                CommandOptionConstraint::Literal(Cow::Owned(value.into_owned()))
+            }
+            Self::WorktreePath => CommandOptionConstraint::WorktreePath,
+            Self::DeclaredPath => CommandOptionConstraint::DeclaredPath,
+            Self::NoPath => CommandOptionConstraint::NoPath,
+        }
     }
 }
 
@@ -176,7 +222,7 @@ fn constraint(value: &str) -> Result<CommandOptionConstraint<'_>, OptionDeclarat
         "path:declared" => Ok(CommandOptionConstraint::DeclaredPath),
         "path:none" => Ok(CommandOptionConstraint::NoPath),
         other if other.starts_with("path:") => Err(OptionDeclarationProblem::UnknownPathConstraint),
-        other => Ok(CommandOptionConstraint::Literal(other)),
+        other => Ok(CommandOptionConstraint::Literal(Cow::Borrowed(other))),
     }
 }
 

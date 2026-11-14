@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn active_ready(question: &Question, held: Policy) -> Attempt {
     Attempt::Ready(Ready {
         loaded: Loaded {
+            commands: crate::permissions::CommandRules::default(),
             policy: held,
             max_mode: PermissionMode::FullAuto,
             diagnostics: Vec::new(),

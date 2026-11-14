@@ -6,12 +6,14 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::{Activity, Deferred, Question};
-use crate::permissions::{RuleLocation, SourceKind};
+use crate::permissions::{CommandRules, RuleLocation, SourceKind};
 use crate::record::{PermissionMode, Policy};
 
 /// The initial durable policy and the cap subsequent permission changes must retain.
 pub struct Loaded {
     pub policy: Policy,
+    /// Compiled commands from the exact source pass that produced this policy.
+    pub commands: CommandRules,
     pub max_mode: PermissionMode,
     pub diagnostics: Vec<Diagnostic>,
 }

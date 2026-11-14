@@ -54,9 +54,9 @@ fn constraints_keep_duplicates_order_and_exact_literal_bytes() {
             CommandOptionConstraint::WorktreePath,
             CommandOptionConstraint::DeclaredPath,
             CommandOptionConstraint::NoPath,
-            CommandOptionConstraint::Literal(""),
-            CommandOptionConstraint::Literal("a=b"),
-            CommandOptionConstraint::Literal("a*b"),
+            CommandOptionConstraint::Literal(Cow::Borrowed("")),
+            CommandOptionConstraint::Literal(Cow::Borrowed("a=b")),
+            CommandOptionConstraint::Literal(Cow::Borrowed("a*b")),
             CommandOptionConstraint::Any,
         ]
     ));

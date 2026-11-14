@@ -74,6 +74,8 @@ pub trait Pause: Send + Sync {
 pub struct Setup {
     /// The first policy snapshot, assembled by the caller from its sources.
     pub policy: Policy,
+    /// Current-source commands compiled with the initial policy, never historical record JSON.
+    pub commands: crate::permissions::CommandRules,
     /// The validated Project cap, which session permission changes may not exceed.
     pub max_mode: PermissionMode,
     /// The first model bindings; the session model is the one every turn
@@ -259,10 +261,11 @@ pub struct Session {
     publications: Option<std::sync::mpsc::Receiver<Policy>>,
 }
 
-/// A published policy and the record that holds it.
+/// A published policy and the current-source commands paired with it.
 struct Live {
     seq: Seq,
     policy: Arc<Policy>,
+    commands: Arc<crate::permissions::CommandRules>,
 }
 
 /// What a turn spent, for its `turn_finished`.
@@ -337,6 +340,7 @@ impl Session {
             live: Live {
                 seq: Seq(0),
                 policy: Arc::new(setup.policy.clone()),
+                commands: Arc::new(setup.commands),
             },
             relaxed: None,
             touched_this_turn: HashMap::new(),
@@ -456,10 +460,8 @@ impl Session {
     fn publish_policy(&mut self, policy: Policy) -> Result<Seq, SessionError> {
         let published = Arc::new(policy.clone());
         let seq = self.append(RecordBody::Policy(policy))?;
-        self.live = Live {
-            seq,
-            policy: published,
-        };
+        self.live.seq = seq;
+        self.live.policy = published;
         Ok(seq)
     }
 

@@ -198,6 +198,7 @@ pub(crate) fn start(
     let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
     let max_mode = loaded.max_mode;
     let mut setup = setup(connection, loaded.policy, max_mode);
+    setup.commands = loaded.commands;
     setup.sources = Some(sources);
     setup.reads = opened.reads;
     setup.writes = opened.writes;
@@ -218,6 +219,7 @@ pub(crate) fn sandbox() -> SandboxState {
 fn setup(connection: Connection, policy: Policy, max_mode: PermissionMode) -> Setup {
     let model = connection.binding;
     Setup {
+        commands: oclank_core::permissions::CommandRules::default(),
         sources: None,
         max_mode,
         policy,

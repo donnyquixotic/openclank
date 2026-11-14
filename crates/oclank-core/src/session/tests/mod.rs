@@ -133,6 +133,7 @@ fn setup(provider: Arc<FakeProvider>, options: &Options) -> Setup {
 
 fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>) -> Setup {
     Setup {
+        commands: crate::permissions::CommandRules::default(),
         sources: None,
         max_mode: PermissionMode::FullAuto,
         policy: policy(),

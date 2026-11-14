@@ -4,6 +4,11 @@
 mod builtin;
 mod command_decision;
 mod command_options;
+#[expect(
+    missing_docs,
+    reason = "Compiled constraint fields name source settings; positions and inactive selectors are documented"
+)]
+mod command_rules;
 mod command_screen;
 mod command_selector;
 mod command_words;
@@ -37,9 +42,11 @@ pub use command_options::{
     CommandOptionArity, CommandOptionConstraint, CommandOptions, OptionDeclarationError,
     OptionDeclarationList, OptionDeclarationProblem,
 };
+pub use command_rules::{CommandAllow, CommandDeny, CommandEffect, CommandPaths, CommandRules};
 pub use command_screen::{CommandScreenDenial, CommandSpelling, command_screen};
 pub use command_selector::{
-    CommandSelector, CommandSelectorError, LiteralCommandSelector, MAX_COMMAND_SELECTOR_BYTES,
+    CommandLiteral, CommandSelector, CommandSelectorError, LiteralCommandSelector,
+    MAX_COMMAND_SELECTOR_BYTES,
 };
 pub use command_words::candidate_words;
 pub use file_restrictions::{FileRestrictions, Spelling, SpellingRole, file_denial};

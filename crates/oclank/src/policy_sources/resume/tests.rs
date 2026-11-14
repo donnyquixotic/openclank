@@ -209,3 +209,5 @@ fn outstanding_reconciliation_blocks_the_consuming_writer_handoff() {
         .unwrap();
     assert!(again.into_ready().is_ok());
 }
+
+mod commands;
