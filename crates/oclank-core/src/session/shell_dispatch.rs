@@ -50,7 +50,7 @@ impl Session {
                     .shell_preparation_failure(
                         op,
                         &CommandFailure::Preparation(
-                            "The complete command approval display exceeds the record limit."
+                            "The complete command approval display could not be shown safely."
                                 .into(),
                         ),
                     )

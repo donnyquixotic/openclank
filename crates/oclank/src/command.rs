@@ -8,7 +8,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod backend;
-#[expect(dead_code, reason = "The command backend is not connected to sessions")]
 mod client;
 pub(crate) mod environment;
 #[cfg(test)]

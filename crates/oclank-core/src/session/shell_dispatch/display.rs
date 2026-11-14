@@ -2,7 +2,7 @@
 
 use crate::permissions::CommandView;
 use crate::record::MAX_INLINE_BYTES;
-use crate::redact::{Redactor, presentable};
+use crate::redact::{Redactor, presentation_withheld};
 use crate::session::SessionError;
 use crate::tools::command::PreparedCommand;
 
@@ -17,7 +17,7 @@ pub(in crate::session) fn runs_repository_code(command: CommandView<'_>) -> bool
     command.worktree_components.is_some() || command.names.iter().any(|name| RUNNERS.contains(name))
 }
 
-/// None preserves the complete display requirement without exceeding a non-spillable field.
+/// Returns a complete screened display, or none when withholding or bounds prevent consent.
 pub(in crate::session) fn command_display(
     redactor: &Redactor,
     command: &dyn PreparedCommand,
@@ -50,7 +50,10 @@ pub(in crate::session) fn command_display(
         lines.push("Asks every time.".into());
     }
     lines.push("Not sandboxed: runs with your access to files and the network.".into());
-    let display = presentable(redactor, &lines.join("\n"));
+    let display = lines.join("\n");
+    if presentation_withheld(redactor, &display) {
+        return Ok(None);
+    }
     let encoded = serde_json::to_vec(&display)?;
     Ok(
         (display.len() <= MAX_INLINE_BYTES && encoded.len().saturating_sub(2) <= MAX_INLINE_BYTES)

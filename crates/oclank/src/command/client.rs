@@ -82,6 +82,7 @@ impl Released {
 ///
 /// Returns a startup refusal before spawn, caller abandonment after cleanup, or an unreaped
 /// supervisor failure. An unreaped failure carries no released account or prepared capture.
+#[cfg(test)]
 pub(crate) fn run(
     self_exe: &Path,
     spec: &SandboxSpec<'_>,

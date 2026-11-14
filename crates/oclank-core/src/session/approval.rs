@@ -130,7 +130,7 @@ impl Session {
             (Kind::Edit, false) => HEADLESS,
             (Kind::Command { .. }, true) => "The user denied this command.",
             (Kind::Command { mandatory: false }, false) => {
-                "Approval required; a headless session cannot ask. Add a rule for this command to run it headless."
+                "Approval required; a headless session cannot ask. Use an interactive session."
             }
             (Kind::Command { mandatory: true }, false) => {
                 "Approval required; a headless session cannot ask, and this kind of command asks every time."
