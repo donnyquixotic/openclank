@@ -79,6 +79,9 @@ struct Injection {
     foreground: ThreadId,
     engine: OnceLock<ThreadId>,
     control: Mutex<UnixStream>,
+    resize: bool,
+    notification: UnixStream,
+    hook_announced: OnceLock<()>,
 }
 
 static INJECTION: OnceLock<Injection> = OnceLock::new();
@@ -125,6 +128,14 @@ pub(super) fn before_diagnostic(location: &str) {
     }
 }
 
+pub(super) fn interface_returned() {
+    if let Some(injection) = INJECTION.get().filter(|injection| injection.resize) {
+        until(|| injection.hook_announced.get().is_some());
+        let mut notification = &injection.notification;
+        notification.write_all(b"U\n").unwrap();
+    }
+}
+
 fn checkpoint(injection: &Injection, location: &str) -> io::Result<()> {
     let current = thread::current().id();
     let role = if Some(&current) == injection.engine.get() {
@@ -139,6 +150,7 @@ fn checkpoint(injection: &Injection, location: &str) -> io::Result<()> {
         .lock()
         .map_err(|_| io::Error::other("control lock poisoned"))?;
     writeln!(control, "H:{role}:{location}")?;
+    let _ = injection.hook_announced.set(());
     let mut release = [0];
     control.read_exact(&mut release)?;
     if release != *b"R" {
@@ -166,6 +178,8 @@ fn child() {
     if selected == "supervisor" {
         supervisor::child();
     }
+    let resize = selected == "engine-resize";
+    let selected = if resize { "engine" } else { &selected };
     let point = [
         Point::Unpublished,
         Point::Published,
@@ -185,6 +199,9 @@ fn child() {
                 key: std::env::var(CHILD_KEY).unwrap(),
                 foreground: thread::current().id(),
                 engine: OnceLock::new(),
+                resize,
+                notification: control.try_clone().unwrap(),
+                hook_announced: OnceLock::new(),
                 control: Mutex::new(control),
             })
             .is_ok()
@@ -201,12 +218,16 @@ fn child() {
 }
 
 fn exercise(point: Point, key: &str) {
+    exercise_with_resize(point, key, false);
+}
+
+fn exercise_with_resize(point: Point, key: &str, resize: bool) {
     let scratch = Scratch::created("h");
     fs::set_permissions(&scratch, fs::Permissions::from_mode(0o700)).unwrap();
     let socket = scratch.join("s");
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let mut terminal = Terminal::start(&scratch, &socket, point, key);
+    let mut terminal = Terminal::start(&scratch, &socket, point, key, resize);
     let mut connected = None;
     until(|| match listener.accept() {
         Ok((stream, _)) => {
@@ -243,6 +264,14 @@ fn exercise(point: Point, key: &str) {
         .strip_prefix(&format!("H:{role}:"))
         .unwrap()
         .trim_end();
+    if resize {
+        terminal.resize();
+        assert_eq!(
+            line(&mut control),
+            "U\n",
+            "the interface must stop before joining the engine"
+        );
+    }
     terminal.wait_for_after(b"\x1b[?25h", restore_start);
     assert!(terminal.cooked(), "the hook must restore before writing");
     assert_eq!(terminal.flags(), terminal.baseline());
@@ -382,4 +411,9 @@ fn engine_restores_before_the_screened_diagnostic() {
     for key in [KEY, "panicked", "unexpectedly"] {
         exercise(Point::Engine, key);
     }
+}
+
+#[test]
+fn resizing_after_the_engine_hook_keeps_the_terminal_restored() {
+    exercise_with_resize(Point::Engine, KEY, true);
 }

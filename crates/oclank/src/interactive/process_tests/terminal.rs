@@ -24,8 +24,19 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
-    pub(super) fn start(scratch: &Path, socket: &Path, point: Point, key: &str) -> Self {
-        Self::fixture(scratch, socket, point.name(), key)
+    pub(super) fn start(
+        scratch: &Path,
+        socket: &Path,
+        point: Point,
+        key: &str,
+        resize: bool,
+    ) -> Self {
+        let case = if resize {
+            "engine-resize"
+        } else {
+            point.name()
+        };
+        Self::fixture(scratch, socket, case, key)
     }
 
     pub(super) fn fixture(scratch: &Path, socket: &Path, case: &str, key: &str) -> Self {
@@ -77,6 +88,17 @@ impl Terminal {
 
     pub(super) const fn baseline(&self) -> libc::tcflag_t {
         self.baseline
+    }
+
+    pub(super) fn resize(&self) {
+        self.master
+            .resize(PtySize {
+                rows: 29,
+                cols: 99,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
     }
 
     pub(super) fn flags(&self) -> libc::tcflag_t {

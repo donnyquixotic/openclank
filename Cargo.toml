@@ -77,6 +77,8 @@ rpassword = "7.5.4"
 # The terminal interface: layout, styled text, the inline viewport and its
 # crossterm backend.
 ratatui = { version = "0.30.2", default-features = false, features = ["std", "crossterm"] }
+# Serialize terminal activity with panic restoration, including a panic on its owning thread.
+parking_lot = "0.12.5"
 # Markdown in replies, parsed into the styled lines the interface draws.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 # Graphemes, the units the interface wraps and ratatui draws.

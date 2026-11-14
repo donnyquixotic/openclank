@@ -72,7 +72,7 @@ impl<B: Backend> Backend for Guarded<B> {
 
     /// Never fails: a failure is kept, not returned.
     fn show_cursor(&mut self) -> Result<(), B::Error> {
-        if let Err(error) = self.inner.show_cursor() {
+        if let Some(Err(error)) = super::activity::run(|| self.inner.show_cursor()) {
             self.cursor_failure.get_or_insert(error);
         }
         Ok(())
