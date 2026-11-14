@@ -19,7 +19,7 @@ use crate::command::test_support::{FailureKind, Native, Point};
 use crate::fixture::{KEY, Scratch};
 
 mod recovery;
-mod terminal;
+pub(crate) mod terminal;
 use terminal::Terminal;
 
 const CASE: &str = "OCLANK_NATIVE_FATAL_CASE";

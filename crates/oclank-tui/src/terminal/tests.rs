@@ -232,7 +232,7 @@ fn command_prompt() -> App {
 
 #[test]
 fn resizing_before_the_actual_command_display_fit_uses_the_current_width() {
-    use oclank_core::frontend::{Command, PromptAnswer};
+    use oclank_core::frontend::{Command, ShellAnswer, ShellPromptId};
     use oclank_core::record::Seq;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     let mut app = command_prompt();
@@ -250,16 +250,16 @@ fn resizing_before_the_actual_command_display_fit_uses_the_current_width() {
     );
     assert_eq!(
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-        Some(Command::Answer {
-            op: Seq(5),
-            answer: PromptAnswer::No
+        Some(Command::AnswerShell {
+            id: ShellPromptId::initial(Seq(5)),
+            answer: ShellAnswer::No
         })
     );
 }
 
 #[test]
 fn a_command_waits_for_a_real_cell_before_its_first_display() {
-    use oclank_core::frontend::{Command, PromptAnswer};
+    use oclank_core::frontend::{Command, ShellAnswer, ShellPromptId};
     use oclank_core::record::Seq;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     for size in [Size::new(0, 6), Size::new(80, 0)] {
@@ -275,9 +275,9 @@ fn a_command_waits_for_a_real_cell_before_its_first_display() {
         screen.write_finished(&mut app).unwrap();
         assert_eq!(
             app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
-            Some(Command::Answer {
-                op: Seq(5),
-                answer: PromptAnswer::Yes
+            Some(Command::AnswerShell {
+                id: ShellPromptId::initial(Seq(5)),
+                answer: ShellAnswer::Yes
             })
         );
     }

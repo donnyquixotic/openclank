@@ -2,6 +2,7 @@
 //! display keeps its operation identity through final wrapping so approval can depend on
 //! the actual rendered result.
 
+use oclank_core::frontend::ShellPromptId;
 use oclank_core::record::{Op, Spill, ToolCall, ToolOutcome, ToolStatus};
 use ratatui::style::{Color, Modifier, Style};
 
@@ -18,6 +19,12 @@ pub(super) struct Operation {
 }
 
 impl Transcript {
+    /// Each rule preview or returned command is a fresh literal consent unit.
+    pub(super) fn shell_preview(&mut self, id: ShellPromptId, display: &str) {
+        self.end_reply();
+        self.finish_unit(change_rows(display, true), Some(id));
+    }
+
     /// Remembers an operation whose preview is shown when known.
     pub(super) fn tool_call(&mut self, call: &ToolCall) {
         if DISPLAYED_TOOLS.contains(&call.tool.as_str()) {
@@ -46,7 +53,7 @@ impl Transcript {
         if std::mem::replace(&mut operation.shown, true) {
             return;
         }
-        let command = operation.shell.then_some(op);
+        let command = operation.shell.then_some(ShellPromptId::initial(op));
         let rows = change_rows(display, command.is_some());
         // Command consent must retain the final fit's withholding result.
         let rows = if command.is_some() {

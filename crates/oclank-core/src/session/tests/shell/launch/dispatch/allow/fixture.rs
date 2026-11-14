@@ -124,12 +124,7 @@ impl Case {
                     if let RecordBody::ApprovalRequested(request) = body
                         && ending == Ending::Interactive
                     {
-                        front
-                            .try_send(Command::Answer {
-                                op: request.op,
-                                answer,
-                            })
-                            .unwrap();
+                        front.try_send(shell_answer(request.op, answer)).unwrap();
                     }
                     if let RecordBody::TurnFinished(turn) = body {
                         front

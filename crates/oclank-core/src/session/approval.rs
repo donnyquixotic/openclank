@@ -1,6 +1,5 @@
-//! Edit and command approvals bind a complete display to one intent hash. The engine serves
-//! input and source reloads while waiting; commands accept only yes/no, while edits may also
-//! relax the mode. Cancellation denies the call, quit leaves it for recovery, and headless
+//! Edit approvals bind a complete display to one intent hash. The engine serves
+//! input and source reloads while waiting; edits may also relax the mode. Cancellation denies the call, quit leaves it for recovery, and headless
 //! sessions deny immediately.
 
 use std::convert::Infallible;
@@ -30,14 +29,6 @@ pub(super) struct OpenPrompt {
     op: Op,
     /// Set by the front-end's answer, which the waiting call takes.
     answer: Option<Answered>,
-    kind: Kind,
-}
-
-/// Edits may relax the mode; commands consume only this call's yes or no.
-#[derive(Clone, Copy)]
-enum Kind {
-    Edit,
-    Command { mandatory: bool },
 }
 
 /// How the waiting call sees a prompt answer.
@@ -61,37 +52,6 @@ impl Session {
         display: String,
         cancel: &CancellationToken,
     ) -> Result<Result<(), Settled>, SessionError> {
-        self.approve_kind(op, intent_hash, display, Kind::Edit, cancel)
-            .await
-    }
-
-    /// Asks for one command; its answer never changes the session's edit mode.
-    pub(super) async fn approve_shell(
-        &mut self,
-        op: Op,
-        intent_hash: &ContentHash,
-        display: String,
-        mandatory: bool,
-        cancel: &CancellationToken,
-    ) -> Result<Result<(), Settled>, SessionError> {
-        self.approve_kind(
-            op,
-            intent_hash,
-            display,
-            Kind::Command { mandatory },
-            cancel,
-        )
-        .await
-    }
-
-    async fn approve_kind(
-        &mut self,
-        op: Op,
-        intent_hash: &ContentHash,
-        display: String,
-        kind: Kind,
-        cancel: &CancellationToken,
-    ) -> Result<Result<(), Settled>, SessionError> {
         self.append(RecordBody::ApprovalRequested(ApprovalRequested {
             op,
             intent_hash: intent_hash.clone(),
@@ -99,7 +59,7 @@ impl Session {
         }))?;
         let can_ask = self.ending == Ending::Interactive && self.inbox.is_some();
         let answered = if can_ask {
-            match self.wait_for_answer(op, kind, cancel).await? {
+            match self.wait_for_answer(op, cancel).await? {
                 Some(answered) => answered,
                 None => return Ok(Err(Settled::Unanswered)),
             }
@@ -125,17 +85,7 @@ impl Session {
             Answered::No => Settled::Finished,
             Answered::Cancelled => Settled::Stopped,
         };
-        let text = match (kind, can_ask) {
-            (Kind::Edit, true) => DENIED,
-            (Kind::Edit, false) => HEADLESS,
-            (Kind::Command { .. }, true) => "The user denied this command.",
-            (Kind::Command { mandatory: false }, false) => {
-                "Approval required; a headless session cannot ask. Use an interactive session."
-            }
-            (Kind::Command { mandatory: true }, false) => {
-                "Approval required; a headless session cannot ask, and this kind of command asks every time."
-            }
-        };
+        let text = if can_ask { DENIED } else { HEADLESS };
         self.settle(
             op,
             ToolStatus::Denied,
@@ -153,14 +103,9 @@ impl Session {
     async fn wait_for_answer(
         &mut self,
         op: Op,
-        kind: Kind,
         cancel: &CancellationToken,
     ) -> Result<Option<Answered>, SessionError> {
-        self.prompt = Some(OpenPrompt {
-            op,
-            answer: None,
-            kind,
-        });
+        self.prompt = Some(OpenPrompt { op, answer: None });
         let answered = loop {
             if let Some(answered) = self.prompt.as_ref().and_then(|prompt| prompt.answer) {
                 break Some(answered);
@@ -198,18 +143,14 @@ impl Session {
         op: Op,
         answer: PromptAnswer,
     ) -> Result<(), SessionError> {
-        let command = self
-            .prompt
-            .as_ref()
-            .is_some_and(|prompt| prompt.op == op && matches!(prompt.kind, Kind::Command { .. }));
+        if self.shell_prompt.is_some() {
+            return self.refuse(
+                Refusal::Answer,
+                "a command answer requires its current menu generation",
+            );
+        }
         let answered = match answer {
             PromptAnswer::Yes => Answered::Yes,
-            PromptAnswer::AllowEdits if command => {
-                return self.refuse(
-                    Refusal::Answer,
-                    "allowing edits is not offered for a command",
-                );
-            }
             PromptAnswer::AllowEdits => match self.max_mode {
                 PermissionMode::ReadOnly | PermissionMode::Ask => {
                     return self.refuse(
@@ -223,11 +164,7 @@ impl Session {
             PromptAnswer::Always => {
                 return self.refuse(
                     Refusal::Answer,
-                    if command {
-                        "an always answer is not offered for this command"
-                    } else {
-                        "an always answer is not offered for an edit"
-                    },
+                    "an always answer is not offered for an edit",
                 );
             }
         };

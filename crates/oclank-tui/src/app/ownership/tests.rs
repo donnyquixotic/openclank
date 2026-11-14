@@ -129,7 +129,9 @@ fn acknowledgement_keys_send_once_and_keep_the_prompt_until_matching_reconciliat
                 "  Quit (q)",
             ]
         );
+        assert_eq!(app.ownership.prompt_op(), Some(OP));
         assert_eq!(app.key(key(code)), Some(Command::Acknowledge { op: OP }));
+        assert_eq!(app.ownership.prompt_op(), None);
         assert_eq!(app.key(key(code)), None);
         assert_eq!(shown(&app).len(), 6);
         assert_eq!(app.key(key(KeyCode::Char('q'))), Some(Command::Quit));
@@ -272,6 +274,11 @@ fn running_command_evidence_requires_both_root_session_and_operation() {
 #[test]
 fn escape_cancels_source_loading_without_closing_ownership() {
     let mut app = prompt();
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    assert_eq!(
+        app.key(key(KeyCode::Char('a'))),
+        Some(Command::Acknowledge { op: OP })
+    );
     assert_eq!(app.key(key(KeyCode::Esc)), None);
     let mut loading = event(call(OP));
     loading.kind = EventKind::Permissions(oclank_core::frontend::PermissionEvent::Loading);

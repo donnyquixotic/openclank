@@ -125,6 +125,7 @@ impl Session {
         self.set_source_activity(crate::permissions::source_load::Activity::Active);
         self.snapshot = self.live.clone();
         self.relaxed = None;
+        self.turn_grants.clear();
         self.touched_this_turn.clear();
         self.offering = if self.capabilities().tools {
             Offering::of(

@@ -294,6 +294,7 @@ fn a_listed_model_holding_a_known_value_is_screened() {
 }
 
 mod prompt {
+    mod lifecycle;
     mod rendering;
     use oclank_core::frontend::{EventKind, PromptAnswer};
     use oclank_core::record::{
@@ -359,9 +360,9 @@ mod prompt {
         assert_eq!(app.key(key(KeyCode::Down)), None);
         assert_eq!(
             app.key(key(KeyCode::Enter)),
-            Some(Command::Answer {
-                op: Seq(5),
-                answer: PromptAnswer::No
+            Some(Command::AnswerShell {
+                id: oclank_core::frontend::ShellPromptId::initial(Seq(5)),
+                answer: oclank_core::frontend::ShellAnswer::No
             })
         );
     }

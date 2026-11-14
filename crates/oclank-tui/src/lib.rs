@@ -13,6 +13,8 @@ mod row;
 mod screen;
 mod status;
 mod terminal;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 mod transcript;
 
 pub use app::App;

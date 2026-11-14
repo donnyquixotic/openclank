@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::fixture::{KEY, Scratch};
 use crate::store::FileSystem;
 
+mod approval;
 mod ownership;
 mod supervisor;
 mod terminal;
@@ -174,8 +175,11 @@ fn child() {
     let Ok(selected) = std::env::var(CHILD_CASE) else {
         return;
     };
-    if selected == "ownership" {
-        ownership::child();
+    if selected == "approval-late" {
+        approval::child();
+    }
+    if selected.starts_with("ownership") {
+        ownership::child(selected == "ownership-delayed");
     }
     if selected == "supervisor" {
         supervisor::child();

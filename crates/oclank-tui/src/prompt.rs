@@ -1,134 +1,287 @@
-//! Approval menus bind answer keys to the tool operation whose preview the transcript shows.
-//! Commands offer No until their complete display renders successfully; edits also support
-//! a session mode change when the policy cap permits it. Enter takes the selected answer,
-//! the letter shortcuts take theirs, and Esc denies.
+//! Approval keys belong to one menu. Command and rule acceptance remain disabled until that exact generation's complete display reaches scrollback.
 
-use oclank_core::frontend::{Command, PromptAnswer};
+use crate::row::Row;
+use oclank_core::frontend::{Command, PromptAnswer, ShellAnswer, ShellMenu, ShellPromptId};
 use oclank_core::record::{Op, PermissionMode};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 
-use crate::row::Row;
+/// Tags each answer with the edit or command protocol it belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Edit(PromptAnswer),
+    Shell(ShellAnswer),
+}
+/// An offered answer, keyboard shortcut and display label.
+type Choice = (Answer, char, &'static str);
+/// Approves an edit without changing the mode.
+const YES: Choice = (Answer::Edit(PromptAnswer::Yes), 'y', "Yes");
+/// Denies an edit, including through Esc.
+const NO: Choice = (Answer::Edit(PromptAnswer::No), 'n', "No");
+/// Relaxes edit prompts for the session, subject to the Project cap.
+const ALLOW: Choice = (
+    Answer::Edit(PromptAnswer::AllowEdits),
+    'a',
+    "Yes, and allow edits for the rest of this session",
+);
+/// Approves this command once.
+const RUN: Choice = (Answer::Shell(ShellAnswer::Yes), 'y', "Yes");
+/// Denies the command from either menu stage.
+const DENY: Choice = (Answer::Shell(ShellAnswer::No), 'n', "No");
+/// Requests a rule preview without recording approval.
+const ALWAYS: Choice = (
+    Answer::Shell(ShellAnswer::Always),
+    'a',
+    "Always, after reviewing a rule",
+);
+/// Consents to storing the exact displayed rule.
+const ACCEPT: Choice = (
+    Answer::Shell(ShellAnswer::Accept),
+    'y',
+    "Accept and save this rule",
+);
+/// Returns to command consent without accepting the rule.
+const BACK: Choice = (Answer::Shell(ShellAnswer::Back), 'b', "Back");
 
-/// The answers in the order the menu lists them, with their key and text.
-const ANSWERS: [(PromptAnswer, char, &str); 3] = [
-    (PromptAnswer::Yes, 'y', "Yes"),
-    (
-        PromptAnswer::AllowEdits,
-        'a',
-        "Yes, and allow edits for the rest of this session",
-    ),
-    (PromptAnswer::No, 'n', "No"),
-];
-
-const CAPPED_ANSWERS: [(PromptAnswer, char, &str); 2] = [
-    (PromptAnswer::Yes, 'y', "Yes"),
-    (PromptAnswer::No, 'n', "No"),
-];
-
-const NO_ONLY: [(PromptAnswer, char, &str); 1] = [(PromptAnswer::No, 'n', "No")];
-
-/// An open approval for operation `op`.
-pub(crate) struct Prompt {
-    op: Op,
-    answers: &'static [(PromptAnswer, char, &'static str)],
-    /// Index into `answers`.
-    selected: usize,
-    shell: bool,
+/// One edit cap or stage-bound command display whose completeness controls acceptance.
+enum Kind {
+    Edit(PermissionMode),
+    Command {
+        id: ShellPromptId,
+        always: bool,
+        complete: bool,
+    },
+    Rule {
+        id: ShellPromptId,
+        complete: bool,
+    },
 }
 
+/// The next menu requested without durably answering command consent.
+#[derive(Clone, Copy)]
+enum NextStage {
+    /// Current eligibility may instead return a command menu without a preview.
+    Preview,
+    Command,
+}
+
+/// One edit or stage-bound command menu.
+pub(crate) struct Prompt {
+    op: Op,
+    kind: Kind,
+    selected: usize,
+    pending: Option<NextStage>,
+}
 impl Prompt {
-    /// A prompt for `op` with its first answer selected.
+    /// An edit menu bounded by its current Project cap.
     pub(crate) const fn new(op: Op, max_mode: PermissionMode) -> Self {
-        let answers: &[_] = match max_mode {
-            PermissionMode::ReadOnly | PermissionMode::Ask => &CAPPED_ANSWERS,
-            PermissionMode::AutoEdit | PermissionMode::FullAuto => &ANSWERS,
-        };
         Self {
             op,
-            answers,
+            kind: Kind::Edit(max_mode),
             selected: 0,
-            shell: false,
+            pending: None,
         }
     }
-
-    /// A command cannot be approved until its complete display has actually been rendered.
+    /// A command menu starts with denial only until the actual display is fitted.
     pub(crate) const fn shell(op: Op) -> Self {
         Self {
             op,
-            answers: &NO_ONLY,
+            kind: Kind::Command {
+                id: ShellPromptId::initial(op),
+                always: false,
+                complete: false,
+            },
             selected: 0,
-            shell: true,
+            pending: None,
         }
     }
+    /// Installs a new stage; initial option metadata preserves the already measured fit.
+    pub(crate) fn menu(&mut self, id: ShellPromptId, menu: &ShellMenu) -> bool {
+        let Some(current) = self.stage_id() else {
+            return false;
+        };
+        let matches = match (self.pending, menu) {
+            (None, ShellMenu::Initial { .. }) => current == id && id.generation == 0,
+            (Some(NextStage::Preview), ShellMenu::Rule { .. })
+            | (Some(NextStage::Preview | NextStage::Command), ShellMenu::Command { .. }) => {
+                current.op == id.op && current.generation.checked_add(1) == Some(id.generation)
+            }
+            _ => false,
+        };
+        if !matches {
+            return false;
+        }
+        self.pending = None;
+        match menu {
+            ShellMenu::Initial { always } => {
+                let selected = self.choices()[self.selected].0;
+                if let Kind::Command {
+                    id: current,
+                    always: offered,
+                    ..
+                } = &mut self.kind
+                    && *current == id
+                {
+                    *offered = *always;
+                }
+                self.retain_selection(selected);
+            }
+            ShellMenu::Command { always, .. } => {
+                self.kind = Kind::Command {
+                    id,
+                    always: *always,
+                    complete: false,
+                };
+                self.selected = 0;
+            }
+            ShellMenu::Rule { .. } => {
+                self.kind = Kind::Rule {
+                    id,
+                    complete: false,
+                };
+                self.selected = 0;
+            }
+        }
+        true
+    }
+    /// Whether this command menu offers the authority-changing rule preview.
+    pub(crate) const fn always_offered(&self) -> bool {
+        matches!(self.kind, Kind::Command { always: true, .. })
+    }
 
-    /// Takes the result of fitting this command's complete display for actual scrollback output.
+    /// The menu identity whose actual fitted display may enable acceptance.
+    pub(crate) const fn shell_id(&self) -> Option<ShellPromptId> {
+        if self.awaiting_stage() {
+            return None;
+        }
+        self.stage_id()
+    }
+    /// Whether a nonfinal answer is waiting for its exact next menu generation.
+    pub(crate) const fn awaiting_stage(&self) -> bool {
+        self.pending.is_some()
+    }
+    /// The retained shell stage, including while its requested transition is pending.
+    const fn stage_id(&self) -> Option<ShellPromptId> {
+        match self.kind {
+            Kind::Edit(_) => None,
+            Kind::Command { id, .. } | Kind::Rule { id, .. } => Some(id),
+        }
+    }
+    /// Takes completeness only from this menu's actual scrollback rendering pass.
     pub(crate) const fn display_rendered(&mut self, complete: bool) {
-        if self.shell {
-            self.answers = if complete { &CAPPED_ANSWERS } else { &NO_ONLY };
-            self.selected = 0;
+        match &mut self.kind {
+            Kind::Edit(_) => (),
+            Kind::Command {
+                complete: shown, ..
+            }
+            | Kind::Rule {
+                complete: shown, ..
+            } => *shown = complete,
+        }
+        self.selected = 0;
+    }
+    /// Offers acceptance only when this menu has its required complete display.
+    const fn choices(&self) -> &'static [Choice] {
+        match self.kind {
+            Kind::Edit(PermissionMode::ReadOnly | PermissionMode::Ask) => &[YES, NO],
+            Kind::Edit(PermissionMode::AutoEdit | PermissionMode::FullAuto) => &[YES, ALLOW, NO],
+            Kind::Command {
+                complete: false, ..
+            } => &[DENY],
+            Kind::Command { always: true, .. } => &[RUN, ALWAYS, DENY],
+            Kind::Command { always: false, .. } => &[RUN, DENY],
+            Kind::Rule {
+                complete: false, ..
+            } => &[BACK, DENY],
+            Kind::Rule { complete: true, .. } => &[ACCEPT, BACK, DENY],
         }
     }
-
-    /// Preserves the selected answer when a fresh Project cap changes the menu.
+    /// Edit cap changes retain the chosen answer when still offered.
     pub(crate) fn set_mode_cap(&mut self, max_mode: PermissionMode) {
-        if self.shell {
+        if !matches!(self.kind, Kind::Edit(_)) {
             return;
         }
-        let selected = self.answers[self.selected].0;
-        self.answers = match max_mode {
-            PermissionMode::ReadOnly | PermissionMode::Ask => &CAPPED_ANSWERS,
-            PermissionMode::AutoEdit | PermissionMode::FullAuto => &ANSWERS,
-        };
-        self.selected = self
-            .answers
-            .iter()
-            .position(|(answer, _, _)| *answer == selected)
-            .unwrap_or(self.answers.len() - 1);
+        let selected = self.choices()[self.selected].0;
+        self.kind = Kind::Edit(max_mode);
+        self.retain_selection(selected);
     }
 
-    /// The operation this prompt answers.
+    /// Keeps the chosen answer, falling back to denial when it is no longer offered.
+    fn retain_selection(&mut self, selected: Answer) {
+        self.selected = self
+            .choices()
+            .iter()
+            .position(|(answer, _, _)| *answer == selected)
+            .unwrap_or_else(|| self.choices().len() - 1);
+    }
+    /// The operation whose durable request this menu belongs to.
     pub(crate) const fn op(&self) -> Op {
         self.op
     }
-
-    /// Applies one key, and returns the answer it sends, if any.
+    /// Handles one key, retaining the exact operation and menu generation in its answer.
     pub(crate) fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        if self.awaiting_stage() {
+            return None;
+        }
         let answer = match key.code {
             KeyCode::Up => {
                 self.selected = self.selected.saturating_sub(1);
                 return None;
             }
             KeyCode::Down => {
-                self.selected = (self.selected + 1).min(self.answers.len() - 1);
+                self.selected = (self.selected + 1).min(self.choices().len() - 1);
                 return None;
             }
-            KeyCode::Enter => self.answers[self.selected].0,
-            KeyCode::Esc => PromptAnswer::No,
+            KeyCode::Enter => self.choices()[self.selected].0,
+            KeyCode::Esc => {
+                if self.shell_id().is_some() {
+                    DENY.0
+                } else {
+                    NO.0
+                }
+            }
             KeyCode::Char(typed) => {
-                self.answers
+                self.choices()
                     .iter()
-                    .find(|(_, key, _)| *key == typed.to_ascii_lowercase())?
+                    .find(|(_, code, _)| *code == typed.to_ascii_lowercase())?
                     .0
             }
             _ => return None,
         };
-        Some(Command::Answer {
-            op: self.op,
-            answer,
+        Some(match answer {
+            Answer::Edit(answer) => Command::Answer {
+                op: self.op,
+                answer,
+            },
+            Answer::Shell(answer) => {
+                let id = self.shell_id()?;
+                self.pending = match answer {
+                    ShellAnswer::Always => Some(NextStage::Preview),
+                    ShellAnswer::Back => Some(NextStage::Command),
+                    ShellAnswer::Yes | ShellAnswer::No | ShellAnswer::Accept => None,
+                };
+                Command::AnswerShell { id, answer }
+            }
         })
     }
-
-    /// The menu's rows, the selected answer marked and bold.
+    /// Shows only answers whose display and stage currently permit them.
     pub(crate) fn rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row::plain(if self.shell && self.answers.len() == 1 {
-            "Command display unavailable; approval disabled."
-        } else if self.shell {
-            "Run this command?"
-        } else {
-            "Make this change?"
-        })];
-        for (index, (_, key, text)) in self.answers.iter().enumerate() {
+        if self.awaiting_stage() {
+            return Vec::new();
+        }
+        let heading = match self.kind {
+            Kind::Edit(_) => "Make this change?",
+            Kind::Command { complete: true, .. } => "Run this command?",
+            Kind::Command {
+                complete: false, ..
+            } => "Command display unavailable; approval disabled.",
+            Kind::Rule { complete: true, .. } => "Save this rule?",
+            Kind::Rule {
+                complete: false, ..
+            } => "Rule display unavailable; acceptance disabled.",
+        };
+        let mut rows = vec![Row::plain(heading)];
+        for (index, (_, key, text)) in self.choices().iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {
                 row.push(
@@ -143,7 +296,6 @@ impl Prompt {
         rows
     }
 }
-
 #[cfg(test)]
 mod tests {
     use oclank_core::record::Seq;

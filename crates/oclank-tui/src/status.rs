@@ -69,7 +69,8 @@ impl Status {
             },
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
-            | EventKind::Change { .. } => {}
+            | EventKind::Change { .. }
+            | EventKind::ShellPrompt { .. } => {}
         }
     }
 

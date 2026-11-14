@@ -72,7 +72,14 @@ impl Session {
             } else {
                 let hash = intent_hash("shell", &args, self.writer.worktree(), None, &[]);
                 if let Err(settled) = self
-                    .approve_shell(op, &hash, display, mandatory.is_some(), cancel)
+                    .approve_shell(
+                        op,
+                        &hash,
+                        display,
+                        prepared.facts().view(),
+                        mandatory.is_some(),
+                        cancel,
+                    )
                     .await?
                 {
                     return Ok(Err(settled.into()));

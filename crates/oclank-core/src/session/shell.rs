@@ -61,17 +61,19 @@ impl Session {
     ) -> Result<Admission, SessionError> {
         let evaluated = self.shell_verdict(command).and_then(|verdict| {
             let allowed = if matches!(verdict, Verdict::Ask(None)) {
-                first_command_allow(
+                match first_command_allow(
                     &self.redactor,
                     &self.snapshot.policy,
                     &self.live.policy,
                     command,
                     self.snapshot.commands.allows(),
-                )?
-                .map(|row| RuleRef {
-                    policy: self.snapshot.seq,
-                    index: row.index,
-                })
+                )? {
+                    Some(row) => Some(RuleRef {
+                        policy: self.snapshot.seq,
+                        index: row.index,
+                    }),
+                    None => self.matching_turn_grant(command)?,
+                }
             } else {
                 None
             };
@@ -231,10 +233,8 @@ impl Session {
         &self,
         reference: RuleRef,
     ) -> Result<&CommandAllow, SessionError> {
-        if reference.policy != self.snapshot.seq {
-            return Err(SessionError::PreparedCommandMismatch);
-        }
-        self.snapshot
+        let state = self.shell_rule_state(reference)?;
+        state
             .commands
             .allows()
             .iter()
@@ -242,10 +242,60 @@ impl Session {
             .ok_or(SessionError::PreparedCommandMismatch)
     }
 
-    fn command_allow_label(&self, index: u32) -> String {
+    /// Borrows only the snapshot or an accepted grant's owning companion.
+    fn shell_rule_state(&self, reference: RuleRef) -> Result<&super::PolicyState, SessionError> {
+        if reference.policy == self.snapshot.seq {
+            return Ok(&self.snapshot);
+        }
+        self.turn_grants
+            .iter()
+            .find(|grant| grant.reference == reference)
+            .map(|grant| &grant.state)
+            .ok_or(SessionError::PreparedCommandMismatch)
+    }
+
+    /// Matches accepted grants in creation order after snapshot rules and independent denials.
+    fn matching_turn_grant(
+        &self,
+        command: CommandView<'_>,
+    ) -> Result<Option<RuleRef>, EvaluationError> {
+        for grant in &self.turn_grants {
+            let Some(row) = grant
+                .state
+                .commands
+                .repository_allows()
+                .iter()
+                .find(|row| row.index == grant.reference.index)
+            else {
+                continue;
+            };
+            if first_command_allow(
+                &self.redactor,
+                &self.snapshot.policy,
+                &self.live.policy,
+                command,
+                std::slice::from_ref(row),
+            )?
+            .is_some()
+            {
+                return Ok(Some(grant.reference));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Reads the selected policy's label for presentation only.
+    fn command_allow_label(&self, reference: RuleRef) -> String {
+        let index = reference.index;
         let name = usize::try_from(index)
             .ok()
-            .and_then(|index| self.snapshot.policy.rules.get(index))
+            .and_then(|index| {
+                self.shell_rule_state(reference)
+                    .ok()?
+                    .policy
+                    .rules
+                    .get(index)
+            })
             .and_then(|row| row.0.get("name"))
             .and_then(serde_json::Value::as_str);
         error_message(
@@ -282,7 +332,7 @@ impl Session {
                 Decision::Allow,
                 Some(rule),
                 None,
-                self.command_allow_label(rule.index),
+                self.command_allow_label(rule),
             ),
             (Verdict::Ask(mandatory), None) => (
                 Decision::Ask,
