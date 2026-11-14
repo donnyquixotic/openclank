@@ -253,16 +253,26 @@ fn externally_cancelled_source_question_expires_when_the_grant_is_held() {
     let token = cancel.clone();
     let seen = Arc::new(Mutex::new(None));
     let emitted = Arc::clone(&seen);
-    h.session.events = Box::new(move |event| {
-        if let EventKind::Permissions(PermissionEvent::Question { id, .. }) = event.kind {
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let visible_stop = Arc::clone(&stopped);
+    h.session.events = Box::new(move |event| match event.kind {
+        EventKind::Permissions(PermissionEvent::Question { id, .. }) => {
             *emitted.lock().unwrap() = Some(id);
             token.cancel();
         }
+        EventKind::Permissions(PermissionEvent::Stopped { .. }) => {
+            visible_stop.store(true, Ordering::SeqCst);
+        }
+        _ => {}
     });
     assert!(matches!(
         block_on(h.session.commit_grant(answer, &cancel)).unwrap(),
         Outcome::Held
     ));
+    assert!(
+        stopped.load(Ordering::SeqCst),
+        "expired comparison must visibly stop"
+    );
     h.session
         .answer_permissions(seen.lock().unwrap().unwrap(), true)
         .unwrap();
@@ -272,5 +282,88 @@ fn externally_cancelled_source_question_expires_when_the_grant_is_held() {
         "held comparison must expire"
     );
     assert!(h.session.grant_pending());
+    no_execution(&h);
+}
+
+struct EarlierQuestion {
+    inner: Arc<Source>,
+    initial: Mutex<Option<Question>>,
+    front: mpsc::Sender<Command>,
+    id: Arc<Mutex<Option<crate::frontend::PermissionPromptId>>>,
+}
+impl PolicySource for EarlierQuestion {
+    fn attempt(&self, request: Request) -> SourceFuture {
+        if let Some(comparison) = self.initial.lock().unwrap().take() {
+            Box::pin(async move { Ok(Attempt::Question(comparison)) })
+        } else {
+            self.inner.attempt(request)
+        }
+    }
+    fn store(&self, request: GrantRequest) -> StoreFuture {
+        self.front
+            .try_send(Command::AnswerPermissions {
+                id: self.id.lock().unwrap().unwrap(),
+                accepted: true,
+            })
+            .unwrap();
+        self.inner.store(request)
+    }
+}
+
+#[test]
+fn an_earlier_source_question_expires_before_store_and_rejects_a_late_answer() {
+    let mut h = harness(vec![]);
+    let source = Source::new(
+        &h.fs,
+        Ok(Stored::Stored),
+        vec![
+            Ok(ready(loaded(Some(RULE), None))),
+            Ok(ready(loaded(Some(RULE), None))),
+        ],
+    );
+    let (front, inbox) = mpsc::channel(8);
+    let id = Arc::new(Mutex::new(None));
+    h.session.reload = Some(Reload::new(Arc::new(EarlierQuestion {
+        inner: Arc::clone(&source),
+        initial: Mutex::new(Some(question())),
+        front,
+        id: Arc::clone(&id),
+    })));
+    h.session.inbox = Some(inbox);
+    h.session.ending = Ending::Interactive;
+    let emitted = Arc::clone(&id);
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let visible_stop = Arc::clone(&stopped);
+    h.session.events = Box::new(move |event| match event.kind {
+        EventKind::Permissions(PermissionEvent::Question { id, .. }) => {
+            *emitted.lock().unwrap() = Some(id);
+        }
+        EventKind::Permissions(PermissionEvent::Stopped { .. }) => {
+            visible_stop.store(true, Ordering::SeqCst);
+        }
+        _ => {}
+    });
+    let (_, answer) = pending_rule(&mut h.session, proposal());
+    h.session.reload_permissions().unwrap();
+    block_on(h.session.wait_reload(&CancellationToken::new(), false)).unwrap();
+    assert!(id.lock().unwrap().is_some());
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let result = closed(block_on(h.session.commit_grant(answer, &cancel)).unwrap());
+    assert_eq!(result.answer, answer);
+    assert_eq!(
+        source.trace.lock().unwrap().as_slice(),
+        ["store", "load"],
+        "late answer must not start an ordinary load during storage"
+    );
+    assert!(stopped.load(Ordering::SeqCst));
+    assert!(h.bodies().iter().any(|body| matches!(body, RecordBody::Error(error) if error.class=="answer" && error.message.contains("no longer waiting"))));
+    assert_eq!(
+        h.bodies()
+            .iter()
+            .filter(|body| matches!(body, RecordBody::Policy(_)))
+            .count(),
+        2
+    );
     no_execution(&h);
 }

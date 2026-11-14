@@ -71,6 +71,7 @@ impl Session {
             self.reload = Some(reload);
             return Err(SessionError::GrantAnswer(answer));
         }
+        self.expire_source_comparison(&mut reload);
         let source = Arc::clone(&reload.source);
         reload.transaction = Some(Pending {
             answer,

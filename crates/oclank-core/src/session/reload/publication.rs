@@ -1,6 +1,6 @@
 //! Whole source results publish normally or close one durable always transaction without reselecting authority.
 
-use super::{Origin, Reload};
+use super::{Origin, Pending, Reload};
 use crate::frontend::{EventKind, PermissionEvent};
 use crate::permissions::source_load::{SourceError, diagnostic_display, same_policy_settings};
 use crate::permissions::{
@@ -18,10 +18,23 @@ impl Session {
     pub(in crate::session) fn finish_grant_reload(
         &mut self,
     ) -> Option<crate::session::grant::transaction::Pending> {
-        let reload = self.reload.as_mut()?;
-        let transaction = reload.transaction.take()?;
-        reload.pending = None;
-        Some(transaction)
+        let mut reload = self.reload.take()?;
+        let transaction = reload.transaction.take();
+        if transaction.is_some() {
+            self.expire_source_comparison(&mut reload);
+            reload.pending = None;
+        }
+        self.reload = Some(reload);
+        transaction
+    }
+
+    /// Expires a prior comparison before storage or after a grant hold.
+    pub(in crate::session) fn expire_source_comparison(&mut self, reload: &mut Reload) {
+        if matches!(reload.pending, Some(Pending::Question { .. })) {
+            reload.pending = None;
+            reload.deferred = None;
+            self.permission_stopped("Permission comparison expired; current permissions retained.");
+        }
     }
 
     pub(in crate::session) fn start_grant_reload(
