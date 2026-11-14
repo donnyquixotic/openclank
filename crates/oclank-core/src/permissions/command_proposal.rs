@@ -89,6 +89,7 @@ impl Proposal {
     }
 
     /// Borrows exactly the normalized object the preview describes.
+    #[cfg(test)]
     pub(crate) const fn rule(&self) -> &Rule {
         &self.rule
     }

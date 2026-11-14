@@ -78,8 +78,16 @@ impl PreparedCommand for Prepared {
             values: vec![],
             spellings: vec![],
             data_roots: [&self.roots[0], &self.roots[1]],
-            names: ["native"; 3],
-            canonical: "/native",
+            names: if self.result == 11 {
+                ["native", "native", "sh"]
+            } else {
+                ["native"; 3]
+            },
+            canonical: if self.result == 11 {
+                "/bin/sh"
+            } else {
+                "/native"
+            },
             worktree_components: None,
             words: &self.argv[1..],
             arguments: vec![],

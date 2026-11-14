@@ -2,10 +2,11 @@
 
 use super::*;
 mod allow;
+mod always;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use oclank_core::frontend::{Command, EventKind, PromptAnswer, Submission};
+use oclank_core::frontend::{Command, EventKind, Submission};
 use oclank_core::provider::{
     BoxStream, Capabilities, EndpointId, ModelId, ModelRequest, Protocol, Provider, ProviderError,
     StopReason, StreamEvent, TokenEstimate,
@@ -181,12 +182,12 @@ fn ordinary_native(root: &Path, executable: &Path, case: &str) {
                     }
                     if mode != "step-headless" {
                         front
-                            .try_send(Command::Answer {
-                                op: request.op,
+                            .try_send(Command::AnswerShell {
+                                id: oclank_core::frontend::ShellPromptId::initial(request.op),
                                 answer: if mode == "step-no" {
-                                    PromptAnswer::No
+                                    oclank_core::frontend::ShellAnswer::No
                                 } else {
-                                    PromptAnswer::Yes
+                                    oclank_core::frontend::ShellAnswer::Yes
                                 },
                             })
                             .unwrap();

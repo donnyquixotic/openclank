@@ -359,9 +359,9 @@ mod prompt {
         assert_eq!(app.key(key(KeyCode::Down)), None);
         assert_eq!(
             app.key(key(KeyCode::Enter)),
-            Some(Command::Answer {
-                op: Seq(5),
-                answer: PromptAnswer::No
+            Some(Command::AnswerShell {
+                id: oclank_core::frontend::ShellPromptId::initial(Seq(5)),
+                answer: oclank_core::frontend::ShellAnswer::No
             })
         );
     }

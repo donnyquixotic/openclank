@@ -100,6 +100,10 @@ impl App {
                 prompt.set_mode_cap(*max_mode);
             }
         }
+        if let EventKind::ShellPrompt { id, menu } = &event.kind {
+            let prompt = self.prompt.get_or_insert_with(|| Prompt::shell(id.op));
+            prompt.menu(*id, menu);
+        }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 RecordBody::ApprovalRequested(requested) => {
@@ -230,7 +234,8 @@ impl App {
                 screen::fit_unit(&unit.rows, width, &self.redactor)
             };
             if let Some(prompt) = &mut self.prompt
-                && unit.command == Some(prompt.op())
+                && unit.command.is_some()
+                && unit.command == prompt.shell_id()
             {
                 prompt.display_rendered(fitted.is_some());
             }

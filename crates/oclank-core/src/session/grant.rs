@@ -6,14 +6,13 @@ use crate::permissions::source_load::Activity;
 use crate::record::{EngineError, RecordBody, Seq, has_unclosed};
 use crate::redact::{bounded, screened_cut};
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Live always consent has no caller for the private grant transaction"
-    )
-)]
 pub(in crate::session) mod transaction;
+
+/// One exact Repository row compiled by this turn's own durable grant closure.
+pub(super) struct TurnGrant {
+    pub(super) reference: crate::record::RuleRef,
+    pub(super) state: super::PolicyState,
+}
 
 impl Session {
     pub(super) fn grant_pending(&self) -> bool {

@@ -231,6 +231,7 @@ impl Session {
             Command::ReloadPermissions => self.reload_permissions(),
             Command::AnswerPermissions { id, accepted } => self.answer_permissions(id, accepted),
             Command::Answer { op, answer } => self.answer_prompt(op, answer),
+            Command::AnswerShell { id, answer } => self.answer_shell_prompt(id, answer),
             Command::Acknowledge { op } => self.acknowledge(op),
             Command::SetModel(binding) => self.set_model(binding),
             Command::SetMode(_) => self.refuse(

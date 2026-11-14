@@ -24,6 +24,7 @@ mod ownership;
 mod preparation;
 mod reload;
 mod shell;
+mod shell_consent;
 mod shell_dispatch;
 mod shell_launch;
 mod shell_worker;
@@ -172,6 +173,9 @@ pub enum SessionError {
     /// A displayed comparison token cannot be allocated without reuse.
     #[error("permission comparison tokens exhausted")]
     PermissionPromptsExhausted,
+    /// A command menu generation cannot advance without reuse.
+    #[error("command approval generation exhausted")]
+    ShellPromptsExhausted,
     /// A user-facing comparison could not be encoded.
     #[error("permission presentation: {0}")]
     PermissionPresentation(#[from] serde_json::Error),
@@ -257,6 +261,8 @@ pub struct Session {
     /// Set while an edit waits for its answer, and cleared once the prompt
     /// is answered or left.
     prompt: Option<approval::OpenPrompt>,
+    shell_prompt: Option<shell_consent::OpenShellPrompt>,
+    turn_grants: Vec<grant::TurnGrant>,
     /// The `bindings` record every turn runs under.
     bindings: Seq,
     /// What the front-end sends, once [`Session::run`] drives the session;
@@ -374,6 +380,8 @@ impl Session {
             relaxed: None,
             touched_this_turn: HashMap::new(),
             prompt: None,
+            shell_prompt: None,
+            turn_grants: Vec::new(),
             bindings: Seq(0),
             inbox: None,
             quitting: false,

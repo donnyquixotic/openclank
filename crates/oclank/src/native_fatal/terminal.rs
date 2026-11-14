@@ -5,7 +5,7 @@ use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
 
-pub(super) struct Terminal {
+pub(crate) struct Terminal {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     reader: Box<dyn Read + Send>,
@@ -16,7 +16,7 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
-    pub(super) fn unit(root: &Path, case: &str) -> Self {
+    pub(crate) fn unit(root: &Path, case: &str) -> Self {
         let mut command = CommandBuilder::new(std::env::current_exe().unwrap());
         command.env_clear();
         command.args([
@@ -30,14 +30,14 @@ impl Terminal {
         Self::spawn(root, command)
     }
 
-    pub(super) fn resume(root: &Path, id: &str) -> Self {
+    pub(crate) fn resume(root: &Path, id: &str) -> Self {
         let mut command = CommandBuilder::new(binary());
         command.env_clear();
         command.args(["--resume", id]);
         Self::spawn(root, command)
     }
 
-    fn spawn(root: &Path, mut command: CommandBuilder) -> Self {
+    pub(crate) fn spawn(root: &Path, mut command: CommandBuilder) -> Self {
         let pty = native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -72,24 +72,27 @@ impl Terminal {
         }
     }
 
-    pub(super) fn shown(&self) -> String {
+    pub(crate) fn shown(&self) -> String {
         String::from_utf8_lossy(&self.output).into_owned()
     }
-    pub(super) fn cooked(&self) -> bool {
+    pub(crate) fn cooked(&self) -> bool {
         let termios: libc::termios = self.master.get_termios().unwrap().into();
         termios.c_lflag == self.baseline
     }
-    pub(super) fn wait_for_raw(&mut self) {
+    pub(crate) fn wait_for_raw(&mut self) {
         self.until(|terminal| !terminal.cooked());
     }
-    pub(super) fn wait_for(&mut self, text: &str) {
+    pub(crate) fn wait_for(&mut self, text: &str) {
         self.until(|terminal| terminal.shown().contains(text));
     }
-    pub(super) fn answer(&mut self, text: &str) {
+    pub(crate) fn keys(&mut self, text: &str) {
+        self.writer.write_all(text.as_bytes()).unwrap();
+    }
+    pub(crate) fn answer(&mut self, text: &str) {
         self.writer.write_all(text.as_bytes()).unwrap();
         self.writer.write_all(b"\n").unwrap();
     }
-    pub(super) fn wait(&mut self) -> u32 {
+    pub(crate) fn wait(&mut self) -> u32 {
         let mut status = None;
         self.until(|terminal| {
             status = terminal.child.try_wait().unwrap();

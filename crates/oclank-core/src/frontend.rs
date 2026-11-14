@@ -5,6 +5,13 @@
 //! they stream, the spending meter and the change an allowed edit makes)
 //! are never persisted.
 
+#[expect(
+    missing_docs,
+    reason = "Transient menu fields and answer variants name their values; the boundary is documented"
+)]
+mod shell;
+pub use shell::{ShellAnswer, ShellMenu, ShellPromptId};
+
 mod permissions;
 pub use permissions::{PermissionEvent, PermissionPromptId};
 
@@ -21,8 +28,13 @@ pub enum Command {
     /// Input from the user, delivered at the next turn start; recorded as
     /// queued when it arrives while a turn runs.
     Submit(Submission),
-    /// The user's answer to the approval prompt for `op`.
+    /// The user's answer to the edit approval for `op`; commands carry a stage token.
     Answer { op: Op, answer: PromptAnswer },
+    /// Answers one exact stage of a command approval.
+    AnswerShell {
+        id: ShellPromptId,
+        answer: ShellAnswer,
+    },
     /// Acknowledges unresolved process ownership for a root-session operation.
     Acknowledge { op: Op },
     /// Cancels the current step and ends the turn.
@@ -95,12 +107,20 @@ pub enum EventKind {
     Change { op: Op, display: String },
     /// Source reload progress; no event grants authority before durable publication.
     Permissions(PermissionEvent),
+    /// Screened command consent, with no durable answer until rule acceptance.
+    ShellPrompt { id: ShellPromptId, menu: ShellMenu },
 }
 
 /// The JSON shape of a transient event; its `type` names no record type.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Transient<'a> {
+    ShellPrompt {
+        session: SessionId,
+        depth: u8,
+        id: ShellPromptId,
+        menu: &'a ShellMenu,
+    },
     TextDelta {
         session: SessionId,
         depth: u8,
@@ -169,6 +189,12 @@ impl Event {
                 session,
                 depth,
                 cost_usd: *cost_usd,
+            },
+            EventKind::ShellPrompt { id, menu } => Transient::ShellPrompt {
+                session,
+                depth,
+                id: *id,
+                menu,
             },
             EventKind::Permissions(event) => Transient::Permissions {
                 session,

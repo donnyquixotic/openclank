@@ -2,6 +2,7 @@
 
 use super::*;
 mod allow;
+mod always;
 mod deadline;
 mod display;
 use crate::frontend::PromptAnswer;
@@ -113,6 +114,21 @@ fn ordinary_responses(
     (records, spawned.load(Ordering::SeqCst), provider)
 }
 
+fn shell_answer(op: crate::record::Op, answer: PromptAnswer) -> Command {
+    use crate::frontend::{ShellAnswer, ShellPromptId};
+    match answer {
+        PromptAnswer::Yes => Command::AnswerShell {
+            id: ShellPromptId::initial(op),
+            answer: ShellAnswer::Yes,
+        },
+        PromptAnswer::No => Command::AnswerShell {
+            id: ShellPromptId::initial(op),
+            answer: ShellAnswer::No,
+        },
+        PromptAnswer::Always | PromptAnswer::AllowEdits => Command::Answer { op, answer },
+    }
+}
+
 fn respond(
     front: &mpsc::Sender<Command>,
     answers: &mut impl Iterator<Item = Response>,
@@ -122,18 +138,12 @@ fn respond(
     let mut settled = false;
     for answer in answers.by_ref() {
         let command = match answer {
-            Response::Answer(answer) => Command::Answer {
-                op: requested.op,
-                answer,
-            },
+            Response::Answer(answer) => shell_answer(requested.op, answer),
             Response::Cancel => Command::Cancel,
             Response::Quit => Command::Quit,
             Response::ReloadThenYes => {
                 front.try_send(Command::ReloadPermissions).unwrap();
-                Command::Answer {
-                    op: requested.op,
-                    answer: PromptAnswer::Yes,
-                }
+                shell_answer(requested.op, PromptAnswer::Yes)
             }
         };
         front.try_send(command).unwrap();
@@ -214,7 +224,7 @@ fn ordinary_no_and_headless_calls_have_no_intent_or_native_dispatch() {
             record,
             RecordBody::ToolIntent(_) | RecordBody::ProcessStarted(_)
         )));
-        assert_eq!(records.iter().filter(|record|matches!(record,RecordBody::ToolOutcome(outcome) if outcome.status==ToolStatus::Denied && outcome.reason==Some(DenyReason::User) && matches!(&outcome.result,Spill::Inline(text) if !headless || text=="Approval required; a headless session cannot ask. Use an interactive session."))).count(),2);
+        assert_eq!(records.iter().filter(|record|matches!(record,RecordBody::ToolOutcome(outcome) if outcome.status==ToolStatus::Denied && outcome.reason==Some(DenyReason::User) && matches!(&outcome.result,Spill::Inline(text) if !headless || text=="Approval required; a headless session cannot ask. Add a rule for this command to run it headless."))).count(),2);
     }
 }
 
@@ -271,7 +281,7 @@ fn preparation_stops_preserve_pre_intent_lifecycle_classes() {
 }
 
 #[test]
-fn command_answers_cannot_relax_edit_mode_or_create_an_always_grant() {
+fn unversioned_answers_cannot_relax_edit_mode_or_create_an_always_grant() {
     let (records, spawned, _) = ordinary(
         PermissionMode::Ask,
         Ending::Interactive,

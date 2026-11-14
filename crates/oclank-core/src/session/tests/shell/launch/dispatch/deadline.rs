@@ -144,14 +144,8 @@ fn respond_after_expiry(
         timing.lock().unwrap().answer_sent = Some(now);
         front
             .try_send(match answer {
-                DelayedAnswer::Yes => Command::Answer {
-                    op: request.op,
-                    answer: PromptAnswer::Yes,
-                },
-                DelayedAnswer::No => Command::Answer {
-                    op: request.op,
-                    answer: PromptAnswer::No,
-                },
+                DelayedAnswer::Yes => shell_answer(request.op, PromptAnswer::Yes),
+                DelayedAnswer::No => shell_answer(request.op, PromptAnswer::No),
                 DelayedAnswer::Cancel => Command::Cancel,
             })
             .unwrap();

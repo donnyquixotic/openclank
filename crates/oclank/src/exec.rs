@@ -319,7 +319,10 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             oclank_core::frontend::PermissionEvent::Loading
             | oclank_core::frontend::PermissionEvent::CommandHandled => Ok(()),
         },
-        EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Change { .. } => Ok(()),
+        EventKind::ReasoningDelta { .. }
+        | EventKind::Meter(_)
+        | EventKind::Change { .. }
+        | EventKind::ShellPrompt { .. } => Ok(()),
     }
 }
 
