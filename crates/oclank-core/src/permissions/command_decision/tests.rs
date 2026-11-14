@@ -21,6 +21,7 @@ fn view<'a>(
         canonical,
         worktree_components: None,
         words,
+        arguments: &[],
         floor_paths: FloorPathFacts {
             root_targets: RootTargets::RootOrUnavailable,
             output_outside_git: None,

@@ -17,14 +17,18 @@ pub(in crate::command) fn native(root: &Path, executable: &Path) {
     let data = root.join("data");
     fs::create_dir(&work).unwrap();
     fs::create_dir(&data).unwrap();
-    let backend = Backend {
+    let mut backend = Backend {
         search: SearchPath::new(&work, Some(std::ffi::OsStr::new("/usr/bin:/bin"))).unwrap(),
         binding: Binding::Plain(work.to_str().unwrap().into()),
         data: Arc::new(DataRoots::new(&data, &data).unwrap()),
         environment: vec![
             ("OPENAI_API_KEY".into(), "must-never-pass".into()),
             ("CI".into(), "adapter-fixture".into()),
-        ],
+            ("SAFE_EXTRA".into(), "rule-selected".into()),
+            ("SAFE_DUP".into(), "first".into()),
+            ("SAFE_DUP".into(), "second".into()),
+        ]
+        .into(),
         home: Some(root.into()),
         self_exe: executable.into(),
     };
@@ -94,6 +98,7 @@ pub(in crate::command) fn native(root: &Path, executable: &Path) {
     assert_eq!(fs::read_dir(layout.payloads()).unwrap().count(), 0);
     launch_failure(&backend, &context, &work);
     stopped_before_spawn(&backend, &context);
+    rules::selected_settings(&mut backend, &context);
 }
 
 fn call(argv: &[&str]) -> ShellCall {
@@ -234,3 +239,5 @@ fn unreaped_client_failures_keep_their_halt_class() {
 }
 
 pub(in crate::command) mod steps;
+
+mod rules;

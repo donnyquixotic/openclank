@@ -8,6 +8,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
+mod allow;
 mod locations;
 
 fn fixture() -> (Scratch, PathBuf, PathBuf) {

@@ -81,7 +81,8 @@ impl PreparedCommand for Prepared {
             names: ["native"; 3],
             canonical: "/native",
             worktree_components: None,
-            words: &[],
+            words: &self.argv[1..],
+            arguments: vec![],
             floor_paths: FloorPathFacts {
                 root_targets: RootTargets::NoRoot,
                 output_outside_git: None,
@@ -237,8 +238,15 @@ fn synced_intent_and_started_precede_released_capture_publication() {
     ));
     approve(&mut session, op);
     assert_eq!(
-        block_on(session.launch_shell(worker, prepared, op, args(), &CancellationToken::new()))
-            .unwrap(),
+        block_on(session.launch_shell(
+            worker,
+            prepared,
+            op,
+            args(),
+            &CancellationToken::new(),
+            LaunchApproval::Yes
+        ))
+        .unwrap(),
         admit::Ran::Finished
     );
     assert_eq!(spawned.load(Ordering::SeqCst), 1);
@@ -277,8 +285,15 @@ fn same_sequence_live_deny_after_yes_settles_without_second_decision_or_spawn() 
     let (_, commands) = current(true);
     session.live.commands = Arc::new(commands);
     assert_eq!(session.live.seq, frozen.seq);
-    block_on(session.launch_shell(worker, prepared, op, args(), &CancellationToken::new()))
-        .unwrap();
+    block_on(session.launch_shell(
+        worker,
+        prepared,
+        op,
+        args(),
+        &CancellationToken::new(),
+        LaunchApproval::Yes,
+    ))
+    .unwrap();
     assert_eq!(spawned.load(Ordering::SeqCst), 0);
     assert_eq!(decision(&session, op).decision, Decision::Ask);
     assert!(
@@ -303,7 +318,14 @@ fn worker_unreaped_failures_halt_without_outcome_or_capture_publication() {
         session.decide_shell(op, prepared.facts().view()).unwrap();
         approve(&mut session, op);
         assert!(matches!(
-            block_on(session.launch_shell(worker, prepared, op, args(), &CancellationToken::new())),
+            block_on(session.launch_shell(
+                worker,
+                prepared,
+                op,
+                args(),
+                &CancellationToken::new(),
+                LaunchApproval::Yes
+            )),
             Err(SessionError::SupervisorHalt(_))
         ));
         assert!(

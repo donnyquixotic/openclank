@@ -2,6 +2,7 @@
 //! secret-name exclusions with configured restrictions and confined access.
 
 mod builtin;
+mod command_allow;
 mod command_decision;
 mod command_options;
 #[expect(
@@ -35,6 +36,10 @@ mod worktree_command_pattern;
 pub use builtin::{
     FloorHit, FloorPathFacts, OutputForm, RootTargets, builtin_policy, deny_floor, floor_denial,
     floor_output,
+};
+pub use command_allow::{
+    CommandAllowError, CommandArgumentFact, CommandArgumentKind, CommandPath, command_allow_paths,
+    first_command_allow,
 };
 pub use command_decision::{CommandDecision, CommandView, CurrentDeny, command_decision};
 pub use command_options::{

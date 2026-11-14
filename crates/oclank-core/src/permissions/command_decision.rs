@@ -1,9 +1,9 @@
 //! Pure command decisions short-circuit from global screens through floor, current denies and asks.
 
 use super::{
-    CommandScreenDenial, CommandSelector, CommandSpelling, FloorHit, FloorPathFacts,
-    MandatoryApproval, Spelling, WorktreeCommandPatternError, command_screen, floor_denial,
-    mandatory_approval, user_deny_matches,
+    CommandArgumentFact, CommandScreenDenial, CommandSelector, CommandSpelling, FloorHit,
+    FloorPathFacts, MandatoryApproval, Spelling, WorktreeCommandPatternError, command_screen,
+    floor_denial, mandatory_approval, user_deny_matches,
 };
 use crate::record::Policy;
 use crate::redact::Redactor;
@@ -38,6 +38,8 @@ pub struct CommandView<'a> {
     pub worktree_components: Option<&'a [&'a [u8]]>,
     /// Unchanged `argv[1..]`.
     pub words: &'a [String],
+    /// Original and derived candidate classifications from the same native preparation.
+    pub arguments: &'a [CommandArgumentFact<'a>],
     /// Belongs to these words and the same working directory and Git locations.
     pub floor_paths: FloorPathFacts<'a>,
 }

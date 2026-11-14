@@ -80,7 +80,7 @@ impl PreparedInputs {
         };
         match &entry.input {
             Input::Empty => self.worktree == Path::new("/"),
-            Input::BareMissing(path) => path == Path::new("/"),
+            Input::BareMissing(path) => path.path == Path::new("/"),
             Input::Qualified { lexical, resolved } => {
                 lexical.path == Path::new("/")
                     || match resolved {
@@ -94,7 +94,7 @@ impl PreparedInputs {
         }
     }
 
-    fn outside_git(&self, text: &str, git: &GitLocations) -> bool {
+    pub(super) fn outside_git(&self, text: &str, git: &GitLocations) -> bool {
         let Some((lexical, resolved)) = self.entry(text).and_then(|entry| self.destination(entry))
         else {
             return false;
@@ -125,7 +125,7 @@ impl PreparedInputs {
     fn destination<'a>(&'a self, entry: &'a Entry) -> Option<(&'a Path, &'a Path)> {
         match &entry.input {
             Input::Empty => Some((&self.worktree, &self.worktree)),
-            Input::BareMissing(path) => Some((path, path)),
+            Input::BareMissing(path) => Some((&path.path, &path.path)),
             Input::Qualified {
                 lexical,
                 resolved: Ok(result),

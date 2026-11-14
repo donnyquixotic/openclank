@@ -86,6 +86,13 @@ impl PreparedCommand {
             .output_outside_git(&self.executable.argv()[1..], &self.git)
     }
 
+    /// Per-value native classifications retain the same bound Git evidence as the floor.
+    pub(super) fn argument_facts(
+        &self,
+    ) -> impl Iterator<Item = oclank_core::permissions::CommandArgumentFact<'_>> {
+        self.inputs.argument_facts(&self.git)
+    }
+
     /// Resolved argument names and native presence, without repeating their preparation.
     pub(super) fn resolved_paths(
         &self,

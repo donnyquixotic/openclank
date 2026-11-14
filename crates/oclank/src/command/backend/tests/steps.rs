@@ -249,7 +249,7 @@ fn native_backend(
         search: SearchPath::new(work, Some(std::ffi::OsStr::new("/usr/bin:/bin"))).unwrap(),
         binding: Binding::Plain(work.to_str().unwrap().into()),
         data: Arc::new(DataRoots::new(data, data).unwrap()),
-        environment: vec![],
+        environment: vec![].into(),
         home: Some(root.into()),
         self_exe: executable.into(),
     })

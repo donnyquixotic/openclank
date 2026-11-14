@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use super::{ShellCall, Stop, Stopped};
 use crate::capture::{CaptureContext, CaptureError, PreparedCapture};
-use crate::permissions::{CommandSpelling, CommandView, FloorPathFacts, Spelling};
+use crate::permissions::{
+    CommandArgumentFact, CommandSpelling, CommandView, FloorPathFacts, Spelling,
+};
 use crate::record::{ContentHash, ErrorInfo, Exit, ProcessIdentity, ProcessOutcome, ToolStatus};
 
 /// Borrowed invocation facts with temporary comparison slices owned by this view.
@@ -20,6 +22,8 @@ pub struct CommandFacts<'a> {
     /// None means an established outside executable; Some is its complete W-relative name.
     pub worktree_components: Option<Vec<&'a [u8]>>,
     pub words: &'a [String],
+    /// Candidate classifications retain lexical/resolved destinations independently of rule syntax.
+    pub arguments: Vec<CommandArgumentFact<'a>>,
     /// Native floor evidence for these exact words, cwd and Git locations.
     pub floor_paths: FloorPathFacts<'a>,
 }
@@ -36,6 +40,7 @@ impl CommandFacts<'_> {
             canonical: self.canonical,
             worktree_components: self.worktree_components.as_deref(),
             words: self.words,
+            arguments: &self.arguments,
             floor_paths: self.floor_paths,
         }
     }
@@ -70,6 +75,20 @@ pub trait PreparedCommand: Send {
 
     /// The canonical JSON hash of the exact environment supplied to native execution.
     fn env_policy(&self) -> &ContentHash;
+
+    /// Applies a selected current-source rule without another native observation.
+    ///
+    /// # Errors
+    /// Returns a pre-execution failure if the adapter cannot supply the exact settings.
+    fn configure_rule(&mut self, pass: &[String], timeout: Duration) -> Result<(), CommandFailure> {
+        if pass.is_empty() && timeout == self.timeout() {
+            Ok(())
+        } else {
+            Err(CommandFailure::Preparation(
+                "command adapter cannot apply rule settings".into(),
+            ))
+        }
+    }
 
     /// Runs only after the intent is synced. `spawned` fires immediately after actual creation,
     /// before reports are pumped. `started` must acknowledge durable identity acceptance before

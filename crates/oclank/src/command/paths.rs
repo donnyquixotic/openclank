@@ -82,7 +82,7 @@ struct ResolvedQualified {
 
 enum Input {
     Empty,
-    BareMissing(PathBuf),
+    BareMissing(Qualified),
     Qualified {
         lexical: Qualified,
         resolved: Result<ResolvedQualified, io::Error>,
@@ -190,6 +190,43 @@ impl PreparedInputs {
         )
     }
 
+    /// Lends per-value classifications from held metadata without observing any path again.
+    pub(in crate::command) fn argument_facts<'a>(
+        &'a self,
+        git: &'a floor::GitLocations,
+    ) -> impl Iterator<Item = oclank_core::permissions::CommandArgumentFact<'a>> + 'a {
+        use oclank_core::permissions::{CommandArgumentFact, CommandArgumentKind, CommandPath};
+        self.entries
+            .iter()
+            .filter(|entry| entry.argument)
+            .map(move |entry| {
+                let pair = |lexical: &'a Qualified, resolved: &'a Qualified| CommandPath {
+                    spellings: [lexical.lend(), resolved.lend()],
+                    worktree: lexical
+                        .relative
+                        .as_ref()
+                        .zip(resolved.relative.as_ref())
+                        .map(|(left, right)| [left, right]),
+                    outside_git: self.outside_git(&entry.text, git),
+                };
+                let kind = match &entry.input {
+                    Input::Empty => CommandArgumentKind::Empty,
+                    Input::BareMissing(path) => CommandArgumentKind::BareMissing(pair(path, path)),
+                    Input::Qualified {
+                        lexical,
+                        resolved: Ok(resolved),
+                    } => CommandArgumentKind::Path(pair(lexical, &resolved.spelling)),
+                    Input::Qualified {
+                        resolved: Err(_), ..
+                    } => CommandArgumentKind::Unavailable,
+                };
+                CommandArgumentFact {
+                    value: &entry.text,
+                    kind,
+                }
+            })
+    }
+
     /// Any native argument failure prevents a later rule from allowing this invocation.
     pub(super) fn unresolvable(&self) -> bool {
         self.errors().next().is_some()
@@ -243,7 +280,7 @@ impl PreparedInputs {
                     .iter()
                     .flat_map(|entry| match &entry.input {
                         Input::Empty => [None, None],
-                        Input::BareMissing(path) => [Some(path), None],
+                        Input::BareMissing(path) => [Some(&path.path), None],
                         Input::Qualified { lexical, resolved } => [
                             Some(&lexical.path),
                             resolved.as_ref().ok().map(|result| &result.spelling.path),
@@ -261,7 +298,7 @@ impl PreparedInputs {
         } else {
             match fs::symlink_metadata(&joined) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Ok(Input::BareMissing(joined));
+                    return Ok(Input::BareMissing(Qualified::new(joined, &self.worktree)?));
                 }
                 observation => Some(observation),
             }

@@ -75,10 +75,41 @@ impl BuiltEnvironment {
             ("TERM", "dumb".to_owned()),
             ("NO_COLOR", "1".to_owned()),
         ];
-        let mut variables: BTreeMap<_, _> = fixed
+        let variables: BTreeMap<_, _> = fixed
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value))
             .collect();
+        Self::selected(variables, snapshot, pass)
+    }
+
+    /// Selects a rule's extra names from the same retained snapshot, preserving the fixed map.
+    pub(crate) fn with_pass(
+        &self,
+        snapshot: &[(OsString, OsString)],
+        pass: &[String],
+    ) -> Result<Self, EnvironmentError> {
+        if !pass.iter().all(|name| valid_name(name)) {
+            return Err(EnvironmentError::PassName);
+        }
+        let fixed = self
+            .variables
+            .iter()
+            .filter(|(name, _)| {
+                matches!(
+                    name.as_str(),
+                    "PATH" | "HOME" | "LANG" | "LC_ALL" | "TERM" | "NO_COLOR"
+                )
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        Self::selected(fixed, snapshot, pass)
+    }
+
+    fn selected(
+        mut variables: BTreeMap<String, String>,
+        snapshot: &[(OsString, OsString)],
+        pass: &[String],
+    ) -> Result<Self, EnvironmentError> {
         for (name, value) in snapshot {
             let Some(name) = name.to_str().filter(|name| selected(name, pass)) else {
                 continue;
