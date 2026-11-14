@@ -2,6 +2,7 @@
 
 use super::*;
 mod fixture;
+mod regressions;
 use crate::permissions::{LiteralProjection, SourceEnvelope, SourceKind};
 use crate::record::ErrorClass;
 use fixture::{Case, When};

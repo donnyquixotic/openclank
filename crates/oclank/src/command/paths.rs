@@ -124,6 +124,10 @@ impl PreparedInputs {
             for candidate in path_candidates(word) {
                 prepared.prepare(candidate, true, observed)?;
             }
+            // Empty option values are data facts, independent of deny-path extraction.
+            if word.ends_with('=') {
+                prepared.prepare("", true, observed)?;
+            }
         }
         Ok(prepared)
     }

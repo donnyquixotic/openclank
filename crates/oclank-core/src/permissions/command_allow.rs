@@ -241,12 +241,12 @@ fn paths_match(
 }
 
 fn writable(rule: &CommandAllow, path: CommandPath<'_>, snapshot: &Policy, live: &Policy) -> bool {
-    if matches!(rule.effect, CommandEffect::Read) {
-        return true;
-    }
     let Some(names) = path.worktree else {
         return false;
     };
+    if matches!(rule.effect, CommandEffect::Read) {
+        return true;
+    }
     path.outside_git
         && names.iter().all(|name| {
             !builtin_protected(name) && !protected(snapshot, name) && !protected(live, name)
@@ -255,9 +255,11 @@ fn writable(rule: &CommandAllow, path: CommandPath<'_>, snapshot: &Policy, live:
 
 fn builtin_protected(spelling: &Spelling) -> bool {
     let parts = spelling.components();
-    parts.first().is_some_and(|part| part == b".oclank")
-        && (parts.get(1).is_some_and(|part| part == b"worktrees")
-            || (parts.len() == 2 && parts[1] == b"config.toml"))
+    parts.is_empty()
+        || (parts.first().is_some_and(|part| part == b".oclank")
+            && (parts.len() == 1
+                || parts.get(1).is_some_and(|part| part == b"worktrees")
+                || (parts.len() == 2 && parts[1] == b"config.toml")))
 }
 
 fn protected(policy: &Policy, spelling: &Spelling) -> bool {
