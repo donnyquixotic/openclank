@@ -35,7 +35,7 @@ impl Native {
                     .unwrap(),
                 data: Arc::new(DataRoots::new(data, data).unwrap()),
                 environment: vec![],
-                home: data.to_owned(),
+                home: Some(data.to_owned()),
                 self_exe: executable,
             },
             point,
@@ -82,6 +82,10 @@ impl Prepared for Fault {
     fn facts(&self) -> CommandFacts<'_> {
         self.invocation.facts()
     }
+    fn lookup(&self) -> &str {
+        self.invocation.lookup()
+    }
+
     fn argv(&self) -> &[String] {
         self.invocation.argv()
     }

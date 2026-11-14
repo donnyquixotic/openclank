@@ -130,6 +130,7 @@ impl Session {
             Offering::of(
                 self.reads.as_ref(),
                 self.writes.as_ref(),
+                self.shell.as_ref(),
                 self.snapshot.policy.mode,
             )
         } else {

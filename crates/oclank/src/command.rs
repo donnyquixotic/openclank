@@ -7,12 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[expect(
-    dead_code,
-    reason = "The command adapter stays private until session offering and recovery integration"
-)]
 mod backend;
-#[expect(dead_code, reason = "The command backend is not connected to sessions")]
 mod client;
 pub(crate) mod environment;
 #[cfg(test)]
@@ -280,3 +275,5 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use backend::test_support;
+
+pub(crate) use backend::open;

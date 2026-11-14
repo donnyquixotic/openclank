@@ -30,7 +30,7 @@ pub struct App {
     status: Status,
     /// What `/model` lists.
     models: Vec<ModelRef>,
-    /// The approval an edit waits for, which the keys answer while open.
+    /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
     max_mode: oclank_core::record::PermissionMode,
     permissions: permissions::Permissions,
@@ -103,7 +103,11 @@ impl App {
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 RecordBody::ApprovalRequested(requested) => {
-                    self.prompt = Some(Prompt::new(requested.op, self.max_mode));
+                    self.prompt = Some(if self.transcript.command_prompt(requested.op) {
+                        Prompt::shell(requested.op)
+                    } else {
+                        Prompt::new(requested.op, self.max_mode)
+                    });
                 }
                 RecordBody::ApprovalAnswered(answered)
                     if self
@@ -215,13 +219,24 @@ impl App {
     }
 
     /// The transcript lines finished since the last call, wrapped to
-    /// `width`, for the scrollback.
+    /// `width`, for the scrollback. Command approval stays disabled unless this pass
+    /// emits that operation's complete screened display.
     pub fn take_finished(&mut self, width: u16) -> Vec<Line<'static>> {
-        self.transcript
-            .take_finished()
-            .iter()
-            .flat_map(|unit| screen::fit_unit(unit, width, &self.redactor))
-            .collect()
+        let mut lines = Vec::new();
+        for unit in self.transcript.take_finished() {
+            let fitted = if unit.command.is_some() {
+                screen::fit_command(&unit.rows, width, &self.redactor)
+            } else {
+                screen::fit_unit(&unit.rows, width, &self.redactor)
+            };
+            if let Some(prompt) = &mut self.prompt
+                && unit.command == Some(prompt.op())
+            {
+                prompt.display_rendered(fitted.is_some());
+            }
+            lines.extend(fitted.unwrap_or_else(|| screen::withheld(width)));
+        }
+        lines
     }
 
     /// How many rows the viewport wants at `width`.
@@ -244,7 +259,10 @@ impl App {
                 .live()
                 .iter()
                 .chain(prompt.as_ref())
-                .flat_map(|unit| screen::fit_unit(unit, width, &self.redactor))
+                .flat_map(|unit| {
+                    screen::fit_unit(unit, width, &self.redactor)
+                        .unwrap_or_else(|| screen::withheld(width))
+                })
                 .collect(),
             input,
             cursor,

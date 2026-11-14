@@ -19,7 +19,8 @@ use crate::record::{
     DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, Origin, PermissionMode, RecordBody, Seq,
     ToolCall, ToolStatus,
 };
-use crate::tools::{ReadBackend, ReadTool, WriteBackend, WriteTool};
+use crate::tools::command::CommandBackend;
+use crate::tools::{ReadBackend, ReadTool, ShellCall, WriteBackend, WriteTool};
 
 /// The engine's name for the user's own `!command`, which a model can never
 /// call.
@@ -78,20 +79,25 @@ impl Registry {
     }
 }
 
-/// `tools` with the read and edit tools the backends perform.
+/// `tools` with the operations the configured backends perform.
 pub(super) fn registry(
     tools: Registry,
     reads: Option<&dyn ReadBackend>,
     writes: Option<&dyn WriteBackend>,
+    shell: Option<&dyn CommandBackend>,
 ) -> Registry {
     let tools = match reads {
         Some(backend) => tools.with_reads(backend),
         None => tools,
     };
-    match writes {
+    let mut tools = match writes {
         Some(backend) => tools.with_writes(backend),
         None => tools,
+    };
+    if shell.is_some() {
+        tools.names.insert("shell".into());
     }
+    tools
 }
 
 /// What the model is told about a call the assembler rejected.
@@ -109,6 +115,7 @@ const fn rejected(reason: RejectReason) -> &'static str {
 pub(super) enum Tool {
     Read(ReadTool),
     Write(WriteTool),
+    Shell,
 }
 
 impl Tool {
@@ -116,6 +123,7 @@ impl Tool {
         match self {
             Self::Read(tool) => tool.name(),
             Self::Write(tool) => tool.name(),
+            Self::Shell => "shell",
         }
     }
 
@@ -123,6 +131,7 @@ impl Tool {
         match self {
             Self::Read(tool) => tool.spec(),
             Self::Write(tool) => tool.spec(),
+            Self::Shell => ShellCall::spec(),
         }
     }
 }
@@ -132,6 +141,7 @@ impl Tool {
 pub(super) struct Offering {
     reads: Option<Arc<dyn ReadBackend>>,
     writes: Option<Arc<dyn WriteBackend>>,
+    shell: Option<Arc<dyn CommandBackend>>,
     /// Never empty, by the UTF-8 bytes of their names.
     tools: Vec<Tool>,
     specs: Vec<ToolSpec>,
@@ -144,8 +154,11 @@ impl Offering {
     pub(super) fn of(
         reads: Option<&Arc<dyn ReadBackend>>,
         writes: Option<&Arc<dyn WriteBackend>>,
+        shell: Option<&Arc<dyn CommandBackend>>,
         mode: PermissionMode,
     ) -> Option<Self> {
+        let shell =
+            shell.filter(|_| matches!(mode, PermissionMode::Ask | PermissionMode::AutoEdit));
         let writes = writes.filter(|_| offers_edits(mode));
         let mut tools: Vec<Tool> = reads
             .into_iter()
@@ -162,10 +175,12 @@ impl Offering {
                     .map(Tool::Write)
             }))
             .collect();
+        tools.extend(shell.map(|_| Tool::Shell));
         tools.sort_by_key(|tool| tool.name().as_bytes());
         (!tools.is_empty()).then(|| Self {
             reads: reads.cloned(),
             writes: writes.cloned(),
+            shell: shell.cloned(),
             specs: tools.iter().map(|tool| tool.spec()).collect(),
             tools,
         })
@@ -192,6 +207,7 @@ impl Offering {
             .copied()
             .find(|tool| tool.name() == name)?;
         match tool {
+            Tool::Shell => self.shell.clone().map(Offered::Shell),
             Tool::Read(tool) => self
                 .reads
                 .clone()
@@ -206,6 +222,7 @@ impl Offering {
 
 /// An offered tool and the backend that performs it.
 enum Offered {
+    Shell(Arc<dyn CommandBackend>),
     Read(ReadTool, Arc<dyn ReadBackend>),
     Write(WriteTool, Arc<dyn WriteBackend>),
 }
@@ -238,7 +255,7 @@ pub(super) struct ToolUse {
 /// run keeps a copy of its arguments.
 enum Call {
     #[cfg(feature = "test-support")]
-    ApprovedCommand(Arc<dyn crate::tools::command::CommandBackend>, JsonObject),
+    ApprovedCommand(Arc<dyn CommandBackend>, JsonObject),
     /// The assembler rejected it; the display is the redacted copy of its
     /// arguments.
     Rejected(RejectReason, String),
@@ -292,8 +309,9 @@ pub(super) fn tool_uses(
 
 /// How a call is answered, decided before its arguments are read.
 enum Route {
+    Shell(Arc<dyn CommandBackend>, JsonObject),
     #[cfg(feature = "test-support")]
-    ApprovedCommand(Arc<dyn crate::tools::command::CommandBackend>, JsonObject),
+    ApprovedCommand(Arc<dyn CommandBackend>, JsonObject),
     Rejected(RejectReason),
     /// The text names the tool as unavailable this turn or as unknown.
     NotOffered(String),
@@ -322,6 +340,12 @@ impl Session {
             let (call, route) = self.route(op, output, tool_use, stopping);
             self.append(RecordBody::ToolCall(call))?;
             match route {
+                Route::Shell(backend, args) => match ShellCall::validate(&args) {
+                    Ok(call) => {
+                        ran = self.run_shell(op, backend, args, call, cancel).await?;
+                    }
+                    Err(_) => self.invalid_arguments(op, "shell")?,
+                },
                 #[cfg(feature = "test-support")]
                 Route::ApprovedCommand(backend, args) => {
                     ran = self
@@ -384,6 +408,9 @@ impl Session {
             ),
             Call::Stopping => (String::new(), Route::Stopping),
             Call::Offered(..) if stopping => (String::new(), Route::Stopping),
+            Call::Offered(Offered::Shell(backend), args) => {
+                (String::new(), Route::Shell(backend, args))
+            }
             Call::Offered(Offered::Read(tool, backend), args) => {
                 (String::new(), Route::Read(tool, backend, args))
             }
@@ -418,7 +445,7 @@ impl ToolUse {
     /// Constructs an explicitly approved fixture call, without changing production offering.
     pub(super) fn approved_fixture(
         index: u32,
-        backend: Arc<dyn crate::tools::command::CommandBackend>,
+        backend: Arc<dyn CommandBackend>,
         args: JsonObject,
     ) -> Self {
         Self {

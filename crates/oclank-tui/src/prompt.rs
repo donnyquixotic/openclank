@@ -1,7 +1,7 @@
-//! The approval prompt an edit opens while its change waits: a menu of its
-//! permitted answers under the change the transcript shows. While it is open
-//! the keys answer it: Up and Down move, Enter takes the selected answer,
-//! `y`, `a` and `n` take theirs, and Esc answers no.
+//! Approval menus bind answer keys to the tool operation whose preview the transcript shows.
+//! Commands offer No until their complete display renders successfully; edits also support
+//! a session mode change when the policy cap permits it. Enter takes the selected answer,
+//! the letter shortcuts take theirs, and Esc denies.
 
 use oclank_core::frontend::{Command, PromptAnswer};
 use oclank_core::record::{Op, PermissionMode};
@@ -26,12 +26,15 @@ const CAPPED_ANSWERS: [(PromptAnswer, char, &str); 2] = [
     (PromptAnswer::No, 'n', "No"),
 ];
 
-/// An open prompt for the edit `op`.
+const NO_ONLY: [(PromptAnswer, char, &str); 1] = [(PromptAnswer::No, 'n', "No")];
+
+/// An open approval for operation `op`.
 pub(crate) struct Prompt {
     op: Op,
     answers: &'static [(PromptAnswer, char, &'static str)],
     /// Index into `answers`.
     selected: usize,
+    shell: bool,
 }
 
 impl Prompt {
@@ -45,11 +48,33 @@ impl Prompt {
             op,
             answers,
             selected: 0,
+            shell: false,
+        }
+    }
+
+    /// A command cannot be approved until its complete display has actually been rendered.
+    pub(crate) const fn shell(op: Op) -> Self {
+        Self {
+            op,
+            answers: &NO_ONLY,
+            selected: 0,
+            shell: true,
+        }
+    }
+
+    /// Takes the result of fitting this command's complete display for actual scrollback output.
+    pub(crate) const fn display_rendered(&mut self, complete: bool) {
+        if self.shell {
+            self.answers = if complete { &CAPPED_ANSWERS } else { &NO_ONLY };
+            self.selected = 0;
         }
     }
 
     /// Preserves the selected answer when a fresh Project cap changes the menu.
     pub(crate) fn set_mode_cap(&mut self, max_mode: PermissionMode) {
+        if self.shell {
+            return;
+        }
         let selected = self.answers[self.selected].0;
         self.answers = match max_mode {
             PermissionMode::ReadOnly | PermissionMode::Ask => &CAPPED_ANSWERS,
@@ -62,7 +87,7 @@ impl Prompt {
             .unwrap_or(self.answers.len() - 1);
     }
 
-    /// The edit this prompt answers.
+    /// The operation this prompt answers.
     pub(crate) const fn op(&self) -> Op {
         self.op
     }
@@ -96,7 +121,13 @@ impl Prompt {
 
     /// The menu's rows, the selected answer marked and bold.
     pub(crate) fn rows(&self) -> Vec<Row> {
-        let mut rows = vec![Row::plain("Make this change?")];
+        let mut rows = vec![Row::plain(if self.shell && self.answers.len() == 1 {
+            "Command display unavailable; approval disabled."
+        } else if self.shell {
+            "Run this command?"
+        } else {
+            "Make this change?"
+        })];
         for (index, (_, key, text)) in self.answers.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {

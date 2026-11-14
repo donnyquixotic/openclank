@@ -7,7 +7,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "Command preparation awaits process-backend wiring."
+        reason = "Direct preparation and blocking transport helpers retain test-only callers."
     )
 )]
 mod command;

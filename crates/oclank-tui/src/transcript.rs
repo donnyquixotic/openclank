@@ -32,7 +32,7 @@ pub(crate) struct Transcript {
     redactor: Arc<Redactor>,
     /// Units ready for the scrollback, oldest first: each entry, or each
     /// piece of a reply, with the blank row before it.
-    finished: Vec<Vec<Row>>,
+    finished: Vec<Finished>,
     /// Whether any row was finished, so the next entry starts after a blank
     /// row.
     started: bool,
@@ -41,9 +41,14 @@ pub(crate) struct Transcript {
     /// until the turn ends.
     queued: Vec<Vec<Row>>,
     running: bool,
-    /// The edits and writes of the turn, by call, and whether their change
-    /// has been shown.
-    edits: BTreeMap<Op, bool>,
+    /// Displayed operations keep their tool class and whether their preview was shown.
+    operations: BTreeMap<Op, changes::Operation>,
+}
+
+/// One complete scrollback unit, optionally carrying the command consent it presents.
+pub(crate) struct Finished {
+    pub(crate) rows: Vec<Row>,
+    pub(crate) command: Option<Op>,
 }
 
 /// The text of one attempt's reply, and how much of it is finished.
@@ -68,7 +73,7 @@ impl Transcript {
             reply: None,
             queued: Vec::new(),
             running: false,
-            edits: BTreeMap::new(),
+            operations: BTreeMap::new(),
         }
     }
 
@@ -112,7 +117,7 @@ impl Transcript {
     }
 
     /// The units finished since the last call, for the scrollback.
-    pub(crate) fn take_finished(&mut self) -> Vec<Vec<Row>> {
+    pub(crate) fn take_finished(&mut self) -> Vec<Finished> {
         mem::take(&mut self.finished)
     }
 
@@ -176,11 +181,11 @@ impl Transcript {
                 let model = &bindings.session_model;
                 self.notice(&[format!("switched to {model}, from the next turn")]);
             }
-            RecordBody::ToolCall(call) => self.edit_call(call),
+            RecordBody::ToolCall(call) => self.tool_call(call),
             RecordBody::ApprovalRequested(requested) => {
                 self.change(requested.op, &requested.display);
             }
-            RecordBody::ToolOutcome(outcome) => self.edit_outcome(outcome),
+            RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome),
             RecordBody::TurnStarted(_) => self.running = true,
             RecordBody::TurnFinished(finished) => {
                 self.running = false;
@@ -294,6 +299,11 @@ impl Transcript {
     /// Adds one entry's rows to the finished ones as a unit, after a blank
     /// row when an entry came before.
     pub(super) fn finish(&mut self, rows: Vec<Row>) {
+        self.finish_unit(rows, None);
+    }
+
+    /// Finishes a unit with the operation whose command consent depends on its rendering.
+    fn finish_unit(&mut self, rows: Vec<Row>, command: Option<Op>) {
         if rows.is_empty() {
             return;
         }
@@ -302,7 +312,10 @@ impl Transcript {
             unit.push(Row::default());
         }
         unit.extend(rows);
-        self.finished.push(unit);
+        self.finished.push(Finished {
+            rows: unit,
+            command,
+        });
         self.started = true;
     }
 

@@ -155,6 +155,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         tools: Registry::new(options.registered.iter().map(|&name| name.to_owned())),
         reads: None,
         writes: None,
+        shell: None,
         pause: waits,
     }
 }

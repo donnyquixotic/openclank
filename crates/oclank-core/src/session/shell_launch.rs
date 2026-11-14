@@ -1,4 +1,4 @@
-//! Private approved commands cross one serialized deny-check, intent-sync and native-spawn boundary.
+//! Approved commands cross one serialized deny-check, intent-sync and native-spawn boundary.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -47,7 +47,6 @@ impl Session {
     }
 
     /// Launches only a call whose exact args have already received a durable yes answer.
-    /// This remains private until the actual approval and recovery consumers are connected.
     pub(super) async fn launch_shell(
         &mut self,
         worker: Worker,

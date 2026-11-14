@@ -211,3 +211,74 @@ fn a_cursor_that_will_not_show_is_reported_by_the_screen_not_by_ratatui() {
     let failure = screen.leave().unwrap_err();
     assert_eq!(failure.to_string(), "Input/output");
 }
+
+fn command_prompt() -> App {
+    use oclank_core::record::{ApprovalRequested, ContentHash, Origin, RecordBody, Seq, ToolCall};
+    let mut app = App::new(Arc::new(Redactor::new()));
+    app.apply(&crate::testing::turn_started());
+    app.apply(&crate::testing::record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "shell".into(),
+        tool: "shell".into(),
+        args_display: String::new(),
+        origin: Origin::User,
+    })));
+    let word = format!("{}sk-{}", "x".repeat(39), "a".repeat(20));
+    app.apply(&crate::testing::record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op:Seq(5),intent_hash:ContentHash::of(b"intent"),display:format!("shell: \"native\" \"{word}\"\nruns: \"/native\"\nin: \"/work\"\nNot sandboxed: runs with your access to files and the network."),
+    })));
+    app
+}
+
+#[test]
+fn resizing_before_the_actual_command_display_fit_uses_the_current_width() {
+    use oclank_core::frontend::{Command, PromptAnswer};
+    use oclank_core::record::Seq;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut app = command_prompt();
+    let mut screen = Screen::open(Scripted::new(80, 6), 3).unwrap();
+    assert!(app.height(80) > 0);
+    Scripted::report(&screen, &[Size::new(40, 6)]);
+    screen.write_finished(&mut app).unwrap();
+    let inner = &screen.terminal.backend().inner().inner;
+    let mut shown = rows(inner.scrollback());
+    shown.extend(rows(inner.buffer()));
+    assert!(shown.iter().any(|row| row == "[!]"), "{shown:?}");
+    assert_eq!(
+        app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
+        None
+    );
+    assert_eq!(
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        Some(Command::Answer {
+            op: Seq(5),
+            answer: PromptAnswer::No
+        })
+    );
+}
+
+#[test]
+fn a_command_waits_for_a_real_cell_before_its_first_display() {
+    use oclank_core::frontend::{Command, PromptAnswer};
+    use oclank_core::record::Seq;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    for size in [Size::new(0, 6), Size::new(80, 0)] {
+        let mut app = command_prompt();
+        let mut screen = Screen::open(Scripted::new(80, 6), 3).unwrap();
+        Scripted::report(&screen, &[size]);
+        assert_eq!(screen.write_finished(&mut app).unwrap(), None);
+        assert_eq!(
+            app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
+            None
+        );
+        Scripted::report(&screen, &[Size::new(80, 6)]);
+        screen.write_finished(&mut app).unwrap();
+        assert_eq!(
+            app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
+            Some(Command::Answer {
+                op: Seq(5),
+                answer: PromptAnswer::Yes
+            })
+        );
+    }
+}

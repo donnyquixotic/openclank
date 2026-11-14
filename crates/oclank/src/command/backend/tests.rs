@@ -25,7 +25,7 @@ pub(in crate::command) fn native(root: &Path, executable: &Path) {
             ("OPENAI_API_KEY".into(), "must-never-pass".into()),
             ("CI".into(), "adapter-fixture".into()),
         ],
-        home: root.into(),
+        home: Some(root.into()),
         self_exe: executable.into(),
     };
     let mut redactor = Redactor::new();
@@ -232,3 +232,5 @@ fn unreaped_client_failures_keep_their_halt_class() {
         CommandFailure::Abandoned
     ));
 }
+
+pub(in crate::command) mod steps;

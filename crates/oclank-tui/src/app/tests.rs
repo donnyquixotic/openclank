@@ -294,6 +294,7 @@ fn a_listed_model_holding_a_known_value_is_screened() {
 }
 
 mod prompt {
+    mod rendering;
     use oclank_core::frontend::{EventKind, PromptAnswer};
     use oclank_core::record::{
         Answer, ApprovalAnswered, ApprovalRequested, ContentHash, Origin, Seq, Spill, ToolCall,
@@ -337,6 +338,61 @@ mod prompt {
     fn screen(app: &App) -> String {
         let (backend, _) = drawn(app, 80, 12);
         format!("{backend:?}")
+    }
+
+    #[test]
+    fn a_shell_prompt_shows_complete_command_and_only_yes_no() {
+        let mut app = app().with_mode_cap(oclank_core::record::PermissionMode::AutoEdit);
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        let display = "shell: \"cargo\" \"test\"\nruns: \"/usr/bin/cargo\"\nin: \"/work\"\nRuns code from this repository.\nNot sandboxed: runs with your access to files and the network.";
+        app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+            op: Seq(5),
+            intent_hash: ContentHash::of(b"intent"),
+            display: display.into(),
+        })));
+        let shown = finished_text(&mut app);
+        assert!(shown.contains("cargo") && shown.contains("Not sandboxed"));
+        let menu = screen(&app);
+        assert!(menu.contains("Run this command?") && !menu.contains("allow edits"));
+        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+        assert_eq!(app.key(key(KeyCode::Down)), None);
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::Answer {
+                op: Seq(5),
+                answer: PromptAnswer::No
+            })
+        );
+    }
+
+    #[test]
+    fn shell_capture_result_lines_are_displayed_separately() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        app.apply(&record(RecordBody::ToolOutcome(ToolOutcome {
+            op: Seq(5),
+            status: ToolStatus::Ok,
+            reason: None,
+            error: None,
+            exit: Some(oclank_core::record::Exit::Code(0)),
+            duration_ms: 1,
+            result: Spill::Inline(
+                "Command exited with code 0.\nstdout:\nfirst\nsecond\nstderr:\nwarning".into(),
+            ),
+            capture: None,
+            touched: None,
+            process: None,
+            edit: None,
+            envelope: None,
+        })));
+        let shown = finished_text(&mut app);
+        assert!(
+            shown.contains("first\n") && shown.contains("second\n"),
+            "{shown}"
+        );
+        assert!(shown.contains("stderr:") && shown.contains("warning"));
     }
 
     #[test]

@@ -79,6 +79,9 @@ pub(crate) enum LaunchError {
     Write(#[from] WriteError),
     #[error(transparent)]
     Session(#[from] SessionError),
+    #[cfg(target_os = "linux")]
+    #[error("command backend: {0}")]
+    Commands(#[from] crate::command::PrepareError),
 }
 
 impl LaunchError {
@@ -154,6 +157,8 @@ pub(crate) fn start(
         return Err(LaunchError::KeyInPath);
     }
     crate::filesystem::create_data_directory(&data).map_err(LaunchError::DataDirectory)?;
+    #[cfg(target_os = "linux")]
+    let recorded_data = data.clone();
     let data = std::fs::canonicalize(data).map_err(LaunchError::DataDirectory)?;
     let selection = repository::Selection::discover(&cwd, &data)?;
     let binding = selection.binding()?;
@@ -188,6 +193,17 @@ pub(crate) fn start(
     }
     let id = SessionId::generate();
     let layout = Layout::new(data.join("sessions").join(id.to_string()));
+    #[cfg(target_os = "linux")]
+    let shell = if matches!(
+        loaded.policy.mode,
+        PermissionMode::Ask | PermissionMode::AutoEdit
+    ) {
+        crate::command::open(&binding, &recorded_data, &data)?
+    } else {
+        None
+    };
+    #[cfg(not(target_os = "linux"))]
+    let shell = None;
     let sources = Arc::new(crate::policy_sources::asynchronous::Sources::new(
         data,
         binding.clone(),
@@ -202,6 +218,7 @@ pub(crate) fn start(
     setup.sources = Some(sources);
     setup.reads = opened.reads;
     setup.writes = opened.writes;
+    setup.shell = shell;
     Ok(Started {
         session: Session::start(writer, setup, events)?,
         max_mode,
@@ -248,6 +265,7 @@ fn setup(connection: Connection, policy: Policy, max_mode: PermissionMode) -> Se
         tools: Registry::default(),
         reads: None,
         writes: None,
+        shell: None,
         pause: Arc::new(Clock),
     }
 }
@@ -268,6 +286,12 @@ impl Pause for Clock {
             .map_or(0, |since| since.subsec_nanos());
         f64::from(nanos % 2001) / 1000.0 - 1.0
     }
+}
+
+/// Uses the ordinary startup configuration with a fixture-owned connection and policy.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn fixture_setup(connection: Connection, policy: Policy) -> Setup {
+    setup(connection, policy, PermissionMode::FullAuto)
 }
 
 #[cfg(test)]

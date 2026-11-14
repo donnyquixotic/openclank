@@ -1,7 +1,8 @@
-//! The private worker pins the serialized launch transition without offering shell to a model.
+//! Worker boundaries and ordinary dispatch pin serialized native launch and consent.
 
 use super::*;
 mod boundary;
+mod dispatch;
 use crate::capture::CaptureContext;
 use crate::record::{
     Answer, ApprovalAnswered, ApprovalRequested, JsonObject, ProcessIdentity, Spill,
@@ -27,6 +28,7 @@ struct Prepared {
     roots: [Spelling; 2],
     env: ContentHash,
     argv: Vec<String>,
+    lookup: String,
 }
 
 impl CommandBackend for Backend {
@@ -36,6 +38,13 @@ impl CommandBackend for Backend {
         stop: &Stop,
     ) -> Result<Box<dyn PreparedCommand>, CommandFailure> {
         stop.check()?;
+        if self.result == 7 {
+            return Err(CommandFailure::Stopped(Stopped::TimedOut));
+        }
+        if self.result == 8 {
+            stop.cancel().cancel();
+            return Err(CommandFailure::Stopped(Stopped::Cancelled));
+        }
         if let Some(sender) = &self.during_prepare {
             sender.blocking_send(Command::ReloadPermissions).unwrap();
             sender
@@ -54,6 +63,11 @@ impl CommandBackend for Backend {
             roots: [spelling("data"), spelling("canonical-data")],
             env: ContentHash::of(b"{}"),
             argv: call.argv().to_vec(),
+            lookup: if self.result == 10 {
+                format!("/{}/z", vec!["\u{1}".repeat(254); 16].join("/"))
+            } else {
+                "/native".into()
+            },
         }))
     }
 }
@@ -74,6 +88,10 @@ impl PreparedCommand for Prepared {
             },
         }
     }
+    fn lookup(&self) -> &str {
+        &self.lookup
+    }
+
     fn argv(&self) -> &[String] {
         &self.argv
     }

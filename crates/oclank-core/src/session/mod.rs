@@ -23,29 +23,9 @@ mod model;
 mod ownership;
 mod preparation;
 mod reload;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Shell admission remains private until native dispatch and recovery integration"
-    )
-)]
 mod shell;
-#[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(
-        dead_code,
-        reason = "Guarded command launch stays private until offering and recovery integration"
-    )
-)]
+mod shell_dispatch;
 mod shell_launch;
-#[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(
-        dead_code,
-        reason = "Guarded command launch stays private until offering and recovery integration"
-    )
-)]
 mod shell_worker;
 mod step;
 mod supervisor;
@@ -129,6 +109,8 @@ pub struct Setup {
     /// The confined file access the edit tools run on; without one, a turn
     /// offers no edit tool.
     pub writes: Option<Arc<dyn WriteBackend>>,
+    /// A bound process adapter; commands are omitted when none is available.
+    pub shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
     /// The fixed-scope source loader; `None` disables permission reloads.
     pub sources: Option<Arc<dyn crate::permissions::source_load::PolicySource>>,
     /// How a retry waits.
@@ -256,6 +238,7 @@ pub struct Session {
     tools: Registry,
     reads: Option<Arc<dyn ReadBackend>>,
     writes: Option<Arc<dyn WriteBackend>>,
+    shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
@@ -374,9 +357,15 @@ impl Session {
             system: setup.system,
             limits: setup.limits,
             max_steps: setup.max_steps,
-            tools: registry(setup.tools, setup.reads.as_deref(), setup.writes.as_deref()),
+            tools: registry(
+                setup.tools,
+                setup.reads.as_deref(),
+                setup.writes.as_deref(),
+                setup.shell.as_deref(),
+            ),
             reads: setup.reads,
             writes: setup.writes,
+            shell: setup.shell,
             offering: None,
             pause: setup.pause,
             snapshot: initial.clone(),
