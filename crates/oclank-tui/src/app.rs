@@ -224,7 +224,11 @@ impl App {
     pub fn take_finished(&mut self, width: u16) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         for unit in self.transcript.take_finished() {
-            let fitted = screen::fit_unit(&unit.rows, width, &self.redactor);
+            let fitted = if unit.command.is_some() {
+                screen::fit_command(&unit.rows, width, &self.redactor)
+            } else {
+                screen::fit_unit(&unit.rows, width, &self.redactor)
+            };
             if let Some(prompt) = &mut self.prompt
                 && unit.command == Some(prompt.op())
             {

@@ -47,7 +47,7 @@ impl Transcript {
             return;
         }
         let command = operation.shell.then_some(op);
-        let rows = change_rows(display);
+        let rows = change_rows(display, command.is_some());
         // Command consent must retain the final fit's withholding result.
         let rows = if command.is_some() {
             rows
@@ -84,11 +84,18 @@ impl Transcript {
 
 /// A change's display as rows: its header bold, then its diff with removed
 /// lines red, added lines green and hunk headers dim.
-fn change_rows(display: &str) -> Vec<Row> {
+fn change_rows(display: &str, literal: bool) -> Vec<Row> {
+    let row = || {
+        if literal {
+            Row::literal()
+        } else {
+            Row::default()
+        }
+    };
     let mut lines = display.lines();
     let mut rows = Vec::new();
     if let Some(header) = lines.next() {
-        let mut row = Row::default();
+        let mut row = row();
         row.push(header, Style::new().add_modifier(Modifier::BOLD));
         rows.push(row);
     }
@@ -102,7 +109,7 @@ fn change_rows(display: &str) -> Vec<Row> {
         } else {
             Style::new()
         };
-        let mut row = Row::default();
+        let mut row = row();
         row.push(line, style);
         rows.push(row);
     }

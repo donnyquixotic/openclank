@@ -3,12 +3,22 @@
 use super::*;
 
 fn command_prompt() -> App {
+    let argument = format!("{}sk-{}", "x".repeat(39), "a".repeat(20));
+    command_args(&["native", &argument])
+}
+
+fn command_args(argv: &[&str]) -> App {
     let mut app = app();
     app.apply(&turn_started());
     app.apply(&record(call("shell")));
-    let argument = format!("{}sk-{}", "x".repeat(39), "a".repeat(20));
+    let words = argv
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .join(" ");
     let display = format!(
-        "shell: \"native\" \"{argument}\"\nruns: \"/native\"\nin: \"/work\"\nNot sandboxed: runs with your access to files and the network."
+        "shell: {words}\nruns: \"/native\"\nin: \"/work\"\nNot sandboxed: runs with your access to files and the network."
     );
     assert!(!oclank_core::redact::presentation_withheld(
         &Redactor::new(),
@@ -150,4 +160,46 @@ fn a_zero_width_display_does_not_enable_approval_on_a_later_empty_pass() {
             answer: PromptAnswer::No
         })
     );
+}
+
+#[test]
+fn substitutions_cannot_enable_yes_or_enter_for_different_literal_words() {
+    let mut answers = Vec::new();
+    let mut displays = Vec::new();
+    for (word, width) in [("a\u{202e}b", 80), ("界", 1)] {
+        for code in [KeyCode::Char('y'), KeyCode::Enter] {
+            let mut app = command_args(&["touch", word]);
+            displays.push(
+                app.take_finished(width)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>(),
+            );
+            answers.push(app.key(key(code)));
+        }
+    }
+    let denied = Some(Command::Answer {
+        op: Seq(5),
+        answer: PromptAnswer::No,
+    });
+    assert_eq!(answers, [None, denied.clone(), None, denied]);
+    assert_eq!(displays, [vec!["[!]"], vec!["[!]"], vec!["!"], vec!["!"]]);
+}
+
+#[test]
+fn complete_literal_spaces_wide_characters_and_replacement_glyphs_can_be_approved() {
+    for (word, width) in [("a  b ", 40), ("界", 80), ("�", 80)] {
+        for code in [KeyCode::Char('y'), KeyCode::Enter] {
+            let mut app = command_args(&["touch", word]);
+            let lines = app.take_finished(width);
+            assert!(!lines.iter().any(|line| line.to_string() == "[!]"));
+            assert_eq!(
+                app.key(key(code)),
+                Some(Command::Answer {
+                    op: Seq(5),
+                    answer: PromptAnswer::Yes
+                })
+            );
+        }
+    }
 }

@@ -1,7 +1,8 @@
 //! What may be drawn: a unit fitted to its width as ratatui will draw it,
 //! and checked once more in that form, since fitting can bring text together
 //! that the unit's screen saw apart. A unit whose drawn form the screen
-//! would change is withheld whole.
+//! would change is withheld whole. Command consent additionally requires explicit
+//! completeness from sanitization and wrapping, so substituted characters cannot authorize.
 
 use ratatui::buffer::CellWidth;
 use ratatui::text::Line;
@@ -17,10 +18,43 @@ pub(crate) fn fit_unit(
     width: u16,
     redactor: &Redactor,
 ) -> Option<Vec<Line<'static>>> {
+    fit(unit, width, redactor, false)
+}
+
+/// A command display is available only when no original character was replaced or dropped.
+pub(crate) fn fit_command(
+    unit: &[Row],
+    width: u16,
+    redactor: &Redactor,
+) -> Option<Vec<Line<'static>>> {
+    fit(unit, width, redactor, true)
+}
+
+fn fit(
+    unit: &[Row],
+    width: u16,
+    redactor: &Redactor,
+    require_complete: bool,
+) -> Option<Vec<Line<'static>>> {
     if width == 0 {
         return None;
     }
-    let lines: Vec<Line<'static>> = unit.iter().flat_map(|row| row.wrap(width)).collect();
+    let mut complete = true;
+    let lines: Vec<Line<'static>> = unit
+        .iter()
+        .flat_map(|row| {
+            if require_complete {
+                let wrapped = row.wrap_checked(width);
+                complete &= wrapped.complete;
+                wrapped.lines
+            } else {
+                row.wrap(width)
+            }
+        })
+        .collect();
+    if require_complete && !complete {
+        return None;
+    }
     let drawn = lines
         .iter()
         .map(ToString::to_string)
