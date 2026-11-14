@@ -16,8 +16,7 @@ use crate::command::supervisor::contain;
 
 #[path = "cases.rs"]
 mod cases;
-#[path = "../../../../../tests/command_supervisor/process.rs"]
-mod process;
+use crate::command::fixture_process as process;
 
 const FIXTURE: &str = "command::supervisor::runner::tests::fixture::native_runner_fault_fixture";
 

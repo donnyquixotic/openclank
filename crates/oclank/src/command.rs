@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 )]
 mod client;
 pub(crate) mod environment;
+#[cfg(test)]
+#[path = "../tests/command_supervisor/process.rs"]
+pub(crate) mod fixture_process;
 pub(crate) mod helper;
 mod paths;
 mod prepared;

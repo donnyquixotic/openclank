@@ -10,6 +10,11 @@ mod owner;
 
 mod runner;
 
+#[cfg(test)]
+pub(crate) use entry::tests::{
+    Disposition as ChildDisposition, install as install_child_disposition,
+};
+
 /// Routes the private four-descriptor entry before application initialization.
 pub(crate) fn dispatch() -> Option<std::process::ExitCode> {
     entry::dispatch()

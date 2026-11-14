@@ -12,7 +12,7 @@ use nix::unistd::{Pid, getppid};
 use super::{Cause, identity, initialize};
 
 #[derive(Clone, Copy)]
-enum Disposition {
+pub(crate) enum Disposition {
     Waitable,
     Ignored,
     NoChildWait,
@@ -22,7 +22,7 @@ enum Disposition {
     unsafe_code,
     reason = "The audited Linux supervisor fixture establishes fixed child-creation dispositions in an isolated process."
 )]
-fn install(disposition: Disposition) -> Result<(), Errno> {
+pub(crate) fn install(disposition: Disposition) -> Result<(), Errno> {
     let (handler, flags) = match disposition {
         Disposition::Waitable => (SigHandler::SigDfl, SaFlags::empty()),
         Disposition::Ignored => (SigHandler::SigIgn, SaFlags::empty()),

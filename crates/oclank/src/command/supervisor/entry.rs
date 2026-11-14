@@ -95,4 +95,4 @@ impl Read for SpecInput {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
