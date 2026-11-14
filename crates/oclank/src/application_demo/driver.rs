@@ -5,7 +5,8 @@ use crate::fixture::Scratch;
 use crate::native_fatal::terminal::Terminal;
 use portable_pty::CommandBuilder;
 use std::collections::BTreeSet;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::process::{Command, Stdio};
 
 /// Locates the production helper built beside the unit-test directory.
 fn binary() -> PathBuf {
@@ -50,7 +51,7 @@ fn configure(root: &Path) {
     for path in ["work", "config", "data"] {
         fs::create_dir(root.join(path)).unwrap();
     }
-    let status = std::process::Command::new("/usr/bin/git")
+    let status = Command::new("/usr/bin/git")
         .env_clear()
         .env("HOME", root)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -123,7 +124,7 @@ fn approve(root: &Path, terminal: &mut Terminal, answered: &mut BTreeSet<u64>) {
     }
 }
 /// Drives one application workflow and retains its exact records and terminal output.
-fn exercise(case: &str) {
+pub(super) fn exercise(case: &str) {
     let scratch = Scratch::created("m1-application");
     let root = fs::canonicalize(&scratch).unwrap();
     let _evidence = Evidence {
@@ -236,7 +237,7 @@ fn original_process_alive(identity: &Value) -> bool {
             == identity["start"].as_str().unwrap()
     })
 }
-/// Waits for the original process identities to disappear without signalling them.
+/// Observes original process disappearance without signalling or reaping a child.
 fn verify_tree_gone(root: &Path) {
     let identities: Vec<Value> =
         serde_json::from_slice(&fs::read(root.join("work/tree.json")).unwrap()).unwrap();
@@ -244,13 +245,6 @@ fn verify_tree_gone(root: &Path) {
     loop {
         if !identities.iter().any(original_process_alive) {
             break;
-        }
-        match nix::sys::wait::waitpid(
-            nix::unistd::Pid::from_raw(-1),
-            Some(nix::sys::wait::WaitPidFlag::WNOHANG),
-        ) {
-            Ok(_) | Err(nix::errno::Errno::ECHILD | nix::errno::Errno::EINTR) => {}
-            Err(error) => panic!("reaping fixture child: {error}"),
         }
         assert!(
             Instant::now() < deadline,
@@ -265,6 +259,11 @@ fn reopen(root: &Path) {
     let before = records(root);
     assert!(!before.iter().any(|r| r["type"] == "tool_outcome"));
     assert!(before.iter().any(|r| r["type"] == "process_started"));
+    let queued = before
+        .iter()
+        .find(|record| record["type"] == "user_input" && record["text"] == "queued before crash")
+        .unwrap()["seq"]
+        .clone();
     let id = fs::read_to_string(root.join("id")).unwrap();
     for pass in 0..2 {
         let mut terminal = Terminal::resume(root, &id);
@@ -282,6 +281,21 @@ fn reopen(root: &Path) {
         );
         fs::write(root.join(format!("resume-{pass}.log")), terminal.shown()).unwrap();
         let records = records(root);
+        let resumed = records
+            .iter()
+            .filter(|record| record["type"] == "resumed")
+            .collect::<Vec<_>>();
+        assert_eq!(resumed.len(), pass + 1);
+        assert!(
+            resumed.last().unwrap()["queued_inputs"]
+                .as_array()
+                .unwrap()
+                .contains(&queued)
+        );
+        assert!(
+            !records.iter().any(|record| record["type"] == "turn_started"
+                && record["inputs"].as_array().unwrap().contains(&queued))
+        );
         assert_eq!(
             records.iter().filter(|r| r["type"] == "reconciled").count(),
             1
@@ -311,14 +325,58 @@ fn reopen(root: &Path) {
 #[test]
 fn application_fix_run_fix_in_ask_and_auto_edit() {
     for case in ["fix-ask", "fix-auto-edit"] {
-        exercise(case);
+        isolated(case);
     }
 }
 #[test]
 fn application_cancellation_reaps_the_native_tree() {
-    exercise("cancel");
+    isolated("cancel");
 }
 #[test]
 fn application_crash_reopens_the_same_files_once() {
-    exercise("crash");
+    isolated("crash");
+}
+
+/// Keeps process-wide subreaping and cleanup out of the concurrently running test harness.
+fn isolated(case: &str) {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "application_demo::child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env_clear()
+        .env(DRIVER_CASE, case)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(evidence) = std::env::var_os("OCLANK_DEMO_EVIDENCE") {
+        command.env("OCLANK_DEMO_EVIDENCE", evidence);
+    }
+    let mut child = crate::command::fixture_process::Guard(command.spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "isolated application fixture deadline"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let mut errors = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut errors)
+        .unwrap();
+    assert!(
+        status.success(),
+        "application fixture {case}: {status}\n{errors}"
+    );
 }

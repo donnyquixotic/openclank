@@ -17,6 +17,7 @@ mod provider;
 
 const ROOT: &str = "OCLANK_M1_ROOT";
 const CASE: &str = "OCLANK_M1_CASE";
+const DRIVER_CASE: &str = "OCLANK_M1_DRIVER_CASE";
 
 #[expect(
     clippy::exit,
@@ -24,6 +25,10 @@ const CASE: &str = "OCLANK_M1_CASE";
 )]
 #[test]
 fn child() {
+    if let Ok(case) = std::env::var(DRIVER_CASE) {
+        driver::exercise(&case);
+        return;
+    }
     let Ok(case) = std::env::var(CASE) else {
         return;
     };

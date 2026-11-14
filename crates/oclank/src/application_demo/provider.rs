@@ -61,6 +61,18 @@ impl Provider for Model {
         )
         .unwrap();
         let call = if self.case.starts_with("fix-") {
+            if [1, 5].contains(&step) {
+                let (text, error) = previous.unwrap();
+                let expected = if step == 1 {
+                    "return a - b"
+                } else {
+                    "return a + b + 1"
+                };
+                assert!(
+                    !error && text.contains("def add(a, b):") && text.contains(expected),
+                    "actual current read required: {text}"
+                );
+            }
             if [2, 4].contains(&step) {
                 let (text, error) = previous.unwrap();
                 assert!(

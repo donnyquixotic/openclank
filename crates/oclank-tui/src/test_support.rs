@@ -47,6 +47,9 @@ pub(crate) fn at(point: Point) {
 /// Reports edit/shell display ownership only after the terminal activation barrier completes.
 pub(crate) fn displayed(app: &crate::app::App) {
     use crate::app::AnswerContext;
+    if OBSERVER.with_borrow(Option::is_none) {
+        return;
+    }
     if app.answers_blocked() {
         return;
     }
