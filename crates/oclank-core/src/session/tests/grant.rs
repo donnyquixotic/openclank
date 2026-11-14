@@ -12,8 +12,16 @@ use std::task::Poll;
 use tokio::sync::mpsc;
 
 mod recovery;
+mod transaction;
 
 pub(in crate::session) fn pending(session: &mut Session) -> (Seq, Seq) {
+    pending_rule(
+        session,
+        Rule(serde_json::from_value(json!({"executable":"/usr/bin/cargo"})).unwrap()),
+    )
+}
+
+fn pending_rule(session: &mut Session, rule: Rule) -> (Seq, Seq) {
     let input = session.submit("first".into(), InputSource::Tui).unwrap();
     session.start_turn(1, vec![input]).unwrap();
     let op = session.writer.next_seq();
@@ -53,9 +61,7 @@ pub(in crate::session) fn pending(session: &mut Session) -> (Seq, Seq) {
             op,
             intent_hash: hash,
             answer: Answer::Always,
-            rule: Some(Rule(
-                serde_json::from_value(json!({"executable":"/usr/bin/cargo"})).unwrap(),
-            )),
+            rule: Some(rule),
         }))
         .unwrap();
     (op, answer)

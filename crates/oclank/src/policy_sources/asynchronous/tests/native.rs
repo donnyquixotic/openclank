@@ -158,3 +158,20 @@ fn source_attempt_uses_the_supplied_redactor_before_returning_any_candidate() {
     assert!(!error.to_string().contains(canary));
     f.assert_unlocked();
 }
+
+#[test]
+fn native_store_source_failure_cannot_become_a_proposal_decline() {
+    let f = Fixture::new();
+    fs::write(f.global(), "not a valid source").unwrap();
+    let future = sources(&f).store(GrantRequest {
+        rule: oclank_core::record::Rule(oclank_core::record::JsonObject::default()),
+        current: request().current,
+    });
+    let result = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(future);
+    assert!(matches!(result, Err(SourceError::Load(_))));
+    assert!(!f.repository().exists());
+    f.assert_unlocked();
+}

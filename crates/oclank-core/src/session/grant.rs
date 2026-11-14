@@ -6,6 +6,15 @@ use crate::permissions::source_load::Activity;
 use crate::record::{EngineError, RecordBody, Seq, has_unclosed};
 use crate::redact::{bounded, screened_cut};
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Live always consent has no caller for the private grant transaction"
+    )
+)]
+pub(in crate::session) mod transaction;
+
 impl Session {
     pub(super) fn grant_pending(&self) -> bool {
         self.failed_grant.is_some()
@@ -13,13 +22,6 @@ impl Session {
     }
 
     /// Holds a durable root always answer whose transaction could not finish.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Live command always transactions are not connected to sessions"
-        )
-    )]
     pub(super) fn fail_grant(&mut self, answer: Seq, cause: &str) -> Result<Ran, SessionError> {
         let record = self
             .records

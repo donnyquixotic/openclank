@@ -232,7 +232,8 @@ mod tests;
 
 mod attempt;
 pub use attempt::{
-    Attempt, Diagnostic, Loaded, PolicySource, Ready, Request, SourceError, SourceFuture,
+    Attempt, Diagnostic, GrantRequest, Loaded, PolicySource, Ready, Request, SourceError,
+    SourceFuture, StoreFuture,
 };
 
 mod presentation;
