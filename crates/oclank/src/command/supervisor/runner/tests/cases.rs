@@ -39,7 +39,12 @@ printf out
         }
         "report-unknown" => format!("{read}/bin/sleep 10 &\nexit 7\n"),
         "expired-writable" => format!("{read}exit 0\n"),
-        "running-cancel" | "running-timeout" | "cancel-then-timeout" | "timeout-then-cancel" => {
+        "running-cancel"
+        | "running-timeout"
+        | "cancel-then-timeout"
+        | "timeout-then-cancel"
+        | "executed-before-cancel"
+        | "executed-before-timeout" => {
             format!("{read}trap '' TERM\n: > '{ready}'\n/bin/sleep 10\n")
         }
         "stalled-report" => format!("{read}: > '{ready}'\nprintf '%040000d' 0\n"),
@@ -99,6 +104,18 @@ pub(super) fn prepare(runner: &mut Runner, mode: &str, root: &Path) {
                 _ => 10000,
             };
             runner.deadline = Instant::now() + Duration::from_millis(millis);
+        }
+        "executed-before-cancel" | "executed-before-timeout" => {
+            runner.owner.process_mut().deliver().unwrap();
+            helper_ready(root);
+            assert!(matches!(runner.phase, Phase::Launching));
+            runner
+                .stop(if mode == "executed-before-cancel" {
+                    Completion::Cancelled
+                } else {
+                    Completion::TimedOut
+                })
+                .unwrap();
         }
         "reap-expired" => {
             let base = Instant::now().checked_sub(Duration::from_secs(8)).unwrap();
