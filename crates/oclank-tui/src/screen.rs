@@ -11,20 +11,22 @@ use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
 
 use crate::row::Row;
 
-/// `unit`'s rows wrapped to `width`, or one withheld line when the screen
-/// would change the lines as drawn, read with a line feed between them.
-pub(crate) fn fit_unit(unit: &[Row], width: u16, redactor: &Redactor) -> Vec<Line<'static>> {
+/// Complete rows fitted to `width`, or none when no column or the screen prevents display.
+pub(crate) fn fit_unit(
+    unit: &[Row],
+    width: u16,
+    redactor: &Redactor,
+) -> Option<Vec<Line<'static>>> {
+    if width == 0 {
+        return None;
+    }
     let lines: Vec<Line<'static>> = unit.iter().flat_map(|row| row.wrap(width)).collect();
     let drawn = lines
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    if redactor.screen(&drawn) == drawn {
-        lines
-    } else {
-        withheld(width)
-    }
+    (redactor.screen(&drawn) == drawn).then_some(lines)
 }
 
 /// The whole of a withheld unit at `width`: `[!]`, or `!` where that does
@@ -79,11 +81,14 @@ mod tests {
         let mut redactor = Redactor::new();
         assert_eq!(redactor.add_known_value("abcdefgh"), Ok(()));
         let unit = [Row::plain("ab cdefgh")];
-        assert_eq!(fit_unit(&unit, 20, &redactor).len(), 1);
-        assert_eq!(fit_unit(&unit, 20, &redactor)[0].to_string(), "ab cdefgh");
+        assert_eq!(fit_unit(&unit, 20, &redactor).unwrap().len(), 1);
+        assert_eq!(
+            fit_unit(&unit, 20, &redactor).unwrap()[0].to_string(),
+            "ab cdefgh"
+        );
         let mut known = Redactor::new();
         assert_eq!(known.add_known_value("ab\ncdefgh"), Ok(()));
-        assert_eq!(fit_unit(&unit, 6, &known), withheld(6));
+        assert_eq!(fit_unit(&unit, 6, &known), None);
         assert_eq!(withheld(2)[0].to_string(), "!");
         assert_eq!(withheld(0).len(), 0);
     }

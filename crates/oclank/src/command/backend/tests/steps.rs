@@ -161,6 +161,10 @@ pub(in crate::command) fn native(root: &Path, executable: &Path, case: &str) {
         writer,
         setup,
         Box::new(move |event| {
+            assert!(
+                !matches!(&event.kind, EventKind::Change { .. }),
+                "shell consent is presented by ApprovalRequested, without a separate preview"
+            );
             if let EventKind::Record(appended) = event.kind {
                 if let RecordBody::ApprovalRequested(request) = &appended.record.body {
                     if mode == "step-launch-error" {

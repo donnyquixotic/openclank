@@ -1,7 +1,6 @@
-//! The transcript's entries for edits and writes: the change each would
-//! make, shown once, from its prompt or, when the mode allows it, from the
-//! display the engine sends before installing it, and the result it ends
-//! with.
+//! Tool previews and outcomes are displayed once per operation. A command's complete
+//! display keeps its operation identity through final wrapping so approval can depend on
+//! the actual rendered result.
 
 use oclank_core::record::{Op, Spill, ToolCall, ToolOutcome, ToolStatus};
 use ratatui::style::{Color, Modifier, Style};
@@ -41,15 +40,22 @@ impl Transcript {
 
     /// Shows the complete approval or edit display for `op`, once.
     pub(super) fn change(&mut self, op: Op, display: &str) {
-        let Some(shown) = self.operations.get_mut(&op) else {
+        let Some(operation) = self.operations.get_mut(&op) else {
             return;
         };
-        if std::mem::replace(&mut shown.shown, true) {
+        if std::mem::replace(&mut operation.shown, true) {
             return;
         }
-        let rows = self.composed(change_rows(display));
+        let command = operation.shell.then_some(op);
+        let rows = change_rows(display);
+        // Command consent must retain the final fit's withholding result.
+        let rows = if command.is_some() {
+            rows
+        } else {
+            self.composed(rows)
+        };
         self.end_reply();
-        self.finish(rows);
+        self.finish_unit(rows, command);
     }
 
     /// Shows the result a displayed operation ended with.

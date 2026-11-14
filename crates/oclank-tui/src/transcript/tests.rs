@@ -41,7 +41,14 @@ fn transcript() -> Transcript {
 }
 
 fn finished(transcript: &mut Transcript) -> Vec<String> {
-    texts(&transcript.take_finished().concat(), 80)
+    texts(
+        &transcript
+            .take_finished()
+            .into_iter()
+            .flat_map(|unit| unit.rows)
+            .collect::<Vec<_>>(),
+        80,
+    )
 }
 
 fn live(transcript: &Transcript) -> Vec<String> {
@@ -226,7 +233,14 @@ fn draws_no_known_value_that_ratatui_would_join() {
         let mut transcript = transcript();
         transcript.apply(&delta(1, source));
         transcript.apply(&output(1));
-        let drawn = draw(&transcript.take_finished().concat(), 80);
+        let drawn = draw(
+            &transcript
+                .take_finished()
+                .into_iter()
+                .flat_map(|unit| unit.rows)
+                .collect::<Vec<_>>(),
+            80,
+        );
         let text: String = drawn.content.iter().map(Cell::symbol).collect();
         assert!(!text.contains(KEY), "{source:?} drew {text:?}");
     }
