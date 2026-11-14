@@ -128,11 +128,13 @@ pub(super) fn before_diagnostic(location: &str) {
     }
 }
 
-pub(super) fn interface_returned() {
+pub(super) fn interface_returned(succeeded: bool) {
     if let Some(injection) = INJECTION.get().filter(|injection| injection.resize) {
         until(|| injection.hook_announced.get().is_some());
         let mut notification = &injection.notification;
-        notification.write_all(b"U\n").unwrap();
+        notification
+            .write_all(if succeeded { b"U:ok\n" } else { b"U:error\n" })
+            .unwrap();
     }
 }
 
@@ -266,10 +268,14 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
         .trim_end();
     if resize {
         terminal.resize();
+        let returned = line(&mut control);
+        if returned != "U:ok\n" {
+            control.get_mut().write_all(b"R").unwrap();
+            assert_eq!(terminal.wait(), EXPECTED_EXIT);
+        }
         assert_eq!(
-            line(&mut control),
-            "U\n",
-            "the interface must stop before joining the engine"
+            returned, "U:ok\n",
+            "the interface must stop successfully before joining the engine"
         );
     }
     terminal.wait_for_after(b"\x1b[?25h", restore_start);

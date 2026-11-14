@@ -125,7 +125,7 @@ fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<u8, Intera
     };
     let shown = oclank_tui::run(&mut app, &events, &mut send);
     #[cfg(all(test, unix))]
-    process_tests::interface_returned();
+    process_tests::interface_returned(shown.is_ok());
     // A closed channel ends an interactive session as a quit, so an
     // interface that failed still leaves a clean shutdown behind it.
     drop(sender);
