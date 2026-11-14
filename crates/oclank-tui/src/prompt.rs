@@ -57,11 +57,20 @@ enum Kind {
     },
 }
 
+/// The next menu requested without durably answering command consent.
+#[derive(Clone, Copy)]
+enum NextStage {
+    /// Current eligibility may instead return a command menu without a preview.
+    Preview,
+    Command,
+}
+
 /// One edit or stage-bound command menu.
 pub(crate) struct Prompt {
     op: Op,
     kind: Kind,
     selected: usize,
+    pending: Option<NextStage>,
 }
 impl Prompt {
     /// An edit menu bounded by its current Project cap.
@@ -70,6 +79,7 @@ impl Prompt {
             op,
             kind: Kind::Edit(max_mode),
             selected: 0,
+            pending: None,
         }
     }
     /// A command menu starts with denial only until the actual display is fitted.
@@ -82,10 +92,26 @@ impl Prompt {
                 complete: false,
             },
             selected: 0,
+            pending: None,
         }
     }
     /// Installs a new stage; initial option metadata preserves the already measured fit.
-    pub(crate) fn menu(&mut self, id: ShellPromptId, menu: &ShellMenu) {
+    pub(crate) fn menu(&mut self, id: ShellPromptId, menu: &ShellMenu) -> bool {
+        let Some(current) = self.stage_id() else {
+            return false;
+        };
+        let matches = match (self.pending, menu) {
+            (None, ShellMenu::Initial { .. }) => current == id && id.generation == 0,
+            (Some(NextStage::Preview), ShellMenu::Rule { .. })
+            | (Some(NextStage::Preview | NextStage::Command), ShellMenu::Command { .. }) => {
+                current.op == id.op && current.generation.checked_add(1) == Some(id.generation)
+            }
+            _ => false,
+        };
+        if !matches {
+            return false;
+        }
+        self.pending = None;
         match menu {
             ShellMenu::Initial { always } => {
                 let selected = self.choices()[self.selected].0;
@@ -116,6 +142,7 @@ impl Prompt {
                 self.selected = 0;
             }
         }
+        true
     }
     /// Whether this command menu offers the authority-changing rule preview.
     pub(crate) const fn always_offered(&self) -> bool {
@@ -124,6 +151,17 @@ impl Prompt {
 
     /// The menu identity whose actual fitted display may enable acceptance.
     pub(crate) const fn shell_id(&self) -> Option<ShellPromptId> {
+        if self.awaiting_stage() {
+            return None;
+        }
+        self.stage_id()
+    }
+    /// Whether a nonfinal answer is waiting for its exact next menu generation.
+    pub(crate) const fn awaiting_stage(&self) -> bool {
+        self.pending.is_some()
+    }
+    /// The retained shell stage, including while its requested transition is pending.
+    const fn stage_id(&self) -> Option<ShellPromptId> {
         match self.kind {
             Kind::Edit(_) => None,
             Kind::Command { id, .. } | Kind::Rule { id, .. } => Some(id),
@@ -182,6 +220,9 @@ impl Prompt {
     }
     /// Handles one key, retaining the exact operation and menu generation in its answer.
     pub(crate) fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        if self.awaiting_stage() {
+            return None;
+        }
         let answer = match key.code {
             KeyCode::Up => {
                 self.selected = self.selected.saturating_sub(1);
@@ -212,14 +253,22 @@ impl Prompt {
                 op: self.op,
                 answer,
             },
-            Answer::Shell(answer) => Command::AnswerShell {
-                id: self.shell_id()?,
-                answer,
-            },
+            Answer::Shell(answer) => {
+                let id = self.shell_id()?;
+                self.pending = match answer {
+                    ShellAnswer::Always => Some(NextStage::Preview),
+                    ShellAnswer::Back => Some(NextStage::Command),
+                    ShellAnswer::Yes | ShellAnswer::No | ShellAnswer::Accept => None,
+                };
+                Command::AnswerShell { id, answer }
+            }
         })
     }
     /// Shows only answers whose display and stage currently permit them.
     pub(crate) fn rows(&self) -> Vec<Row> {
+        if self.awaiting_stage() {
+            return Vec::new();
+        }
         let heading = match self.kind {
             Kind::Edit(_) => "Make this change?",
             Kind::Command { complete: true, .. } => "Run this command?",

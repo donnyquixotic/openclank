@@ -7,7 +7,7 @@ fn command_prompt() -> App {
     command_args(&["native", &argument])
 }
 
-fn command_args(argv: &[&str]) -> App {
+pub(super) fn command_args(argv: &[&str]) -> App {
     let mut app = app();
     app.apply(&turn_started());
     app.apply(&record(call("shell")));
@@ -243,6 +243,7 @@ fn rule_preview_acceptance_uses_its_own_actual_lossless_render_for_both_yes_keys
         for code in [KeyCode::Char('y'), KeyCode::Enter] {
             let mut app = command_args(&["native"]);
             app.take_finished(80);
+            request_rule(&mut app);
             let id = ShellPromptId {
                 op: Seq(5),
                 generation: 1,
@@ -286,6 +287,7 @@ fn empty_or_unrelated_output_and_viewport_resizes_never_enable_a_fresh_preview()
     use oclank_core::frontend::{ShellAnswer, ShellMenu, ShellPromptId};
     let mut app = command_args(&["native"]);
     app.take_finished(80);
+    request_rule(&mut app);
     let id = ShellPromptId {
         op: Seq(5),
         generation: 1,
@@ -340,6 +342,7 @@ fn preview_enter_defaults_to_back_until_that_generation_has_actually_rendered() 
     use oclank_core::frontend::{ShellAnswer, ShellMenu, ShellPromptId};
     let mut app = command_args(&["native"]);
     app.take_finished(80);
+    request_rule(&mut app);
     let id = ShellPromptId {
         op: Seq(5),
         generation: 1,
@@ -435,4 +438,20 @@ fn activation_retains_control_c_and_d() {
     app.block_answers(true);
     assert_eq!(app.key(ctrl('c')), Some(Command::Cancel));
     assert_eq!(app.key(ctrl('d')), Some(Command::Quit));
+}
+
+pub(super) fn request_rule(app: &mut App) {
+    use oclank_core::frontend::{ShellAnswer, ShellMenu, ShellPromptId};
+    let id = ShellPromptId::initial(Seq(5));
+    app.apply(&event(EventKind::ShellPrompt {
+        id,
+        menu: ShellMenu::Initial { always: true },
+    }));
+    assert_eq!(
+        app.key(key(KeyCode::Char('a'))),
+        Some(Command::AnswerShell {
+            id,
+            answer: ShellAnswer::Always
+        })
+    );
 }

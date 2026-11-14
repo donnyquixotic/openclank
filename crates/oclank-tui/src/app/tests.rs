@@ -294,6 +294,7 @@ fn a_listed_model_holding_a_known_value_is_screened() {
 }
 
 mod prompt {
+    mod lifecycle;
     mod rendering;
     use oclank_core::frontend::{EventKind, PromptAnswer};
     use oclank_core::record::{

@@ -138,8 +138,12 @@ fn delayed_child(
 
 #[test]
 fn acknowledged_ownership_drains_buffered_control_enter_before_delayed_reconciliation() {
-    let scratch = Scratch::created("ownership-delayed");
+    let scratch = Scratch::created("o");
     let socket = scratch.join("s");
+    assert!(
+        socket.as_os_str().as_encoded_bytes().len() < 104,
+        "fixture socket must fit macOS sun_path"
+    );
     let listener = UnixListener::bind(&socket).unwrap();
     listener.set_nonblocking(true).unwrap();
     let mut terminal = Terminal::fixture(&scratch, &socket, "ownership-delayed", KEY);

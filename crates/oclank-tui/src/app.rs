@@ -99,6 +99,14 @@ impl App {
 
     /// Takes in one event from the engine.
     pub fn apply(&mut self, event: &Event) {
+        if let EventKind::ShellPrompt { id, menu } = &event.kind
+            && !self
+                .prompt
+                .as_mut()
+                .is_some_and(|prompt| prompt.menu(*id, menu))
+        {
+            return;
+        }
         self.transcript.apply(event);
         self.ownership.apply(event, &self.redactor);
         self.status.apply(event);
@@ -114,10 +122,6 @@ impl App {
             if let Some(prompt) = &mut self.prompt {
                 prompt.set_mode_cap(*max_mode);
             }
-        }
-        if let EventKind::ShellPrompt { id, menu } = &event.kind {
-            let prompt = self.prompt.get_or_insert_with(|| Prompt::shell(id.op));
-            prompt.menu(*id, menu);
         }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
@@ -155,6 +159,9 @@ impl App {
         }
         if let Some(op) = self.ownership.prompt_op() {
             return Some(AnswerContext::Ownership(op));
+        }
+        if self.prompt.as_ref().is_some_and(Prompt::awaiting_stage) {
+            return None;
         }
         if let Some(id) = self.shell_prompt_id() {
             return Some(AnswerContext::Shell {
@@ -216,10 +223,11 @@ impl App {
         }
         if let Some(prompt) = &mut self.prompt
             && !ctrl
+            && !prompt.awaiting_stage()
         {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
-            if answer.is_some() {
+            if answer.is_some() && !prompt.awaiting_stage() {
                 self.prompt = None;
             }
             return answer;

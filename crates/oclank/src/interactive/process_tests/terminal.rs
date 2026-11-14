@@ -125,6 +125,14 @@ impl Terminal {
         });
     }
 
+    /// Services real terminal queries while a finite fixture checkpoint is pending.
+    pub(super) fn wait_until(&mut self, mut ready: impl FnMut() -> bool) {
+        until(|| {
+            self.drain().unwrap();
+            ready()
+        });
+    }
+
     pub(super) fn send(&mut self, mut bytes: &[u8]) {
         until(|| match self.writer.write(bytes) {
             Ok(0) => panic!("terminal accepted no input"),
