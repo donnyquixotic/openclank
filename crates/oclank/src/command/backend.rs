@@ -24,7 +24,7 @@ pub(super) struct Backend {
     pub(super) search: SearchPath,
     pub(super) binding: Binding,
     pub(super) data: std::sync::Arc<DataRoots>,
-    pub(super) environment: Vec<(OsString, OsString)>,
+    pub(super) environment: std::sync::Arc<[(OsString, OsString)]>,
     pub(super) home: Option<PathBuf>,
     pub(super) self_exe: PathBuf,
 }
@@ -54,6 +54,7 @@ struct Invocation {
     command: PreparedCommand,
     data: std::sync::Arc<DataRoots>,
     environment: BuiltEnvironment,
+    snapshot: std::sync::Arc<[(OsString, OsString)]>,
     self_exe: PathBuf,
     timeout_ms: u64,
 }
@@ -83,6 +84,7 @@ impl Backend {
             command,
             data: std::sync::Arc::clone(&self.data),
             environment,
+            snapshot: std::sync::Arc::clone(&self.environment),
             self_exe: self.self_exe.clone(),
             timeout_ms: u64::try_from(call.timeout().as_millis()).unwrap_or(u64::MAX),
         })
@@ -110,6 +112,7 @@ impl Prepared for Invocation {
                         .collect()
                 }),
             words: &executable.argv()[1..],
+            arguments: self.command.argument_facts().collect(),
             floor_paths: self.command.floor_facts(),
         }
     }
@@ -128,6 +131,25 @@ impl Prepared for Invocation {
 
     fn env_policy(&self) -> &ContentHash {
         self.environment.hash()
+    }
+
+    fn configure_rule(
+        &mut self,
+        pass: &[String],
+        timeout: std::time::Duration,
+    ) -> Result<(), CommandFailure> {
+        if timeout.is_zero() || timeout > self.timeout() {
+            return Err(CommandFailure::Preparation(
+                "invalid command rule timeout".into(),
+            ));
+        }
+        let environment = self
+            .environment
+            .with_pass(&self.snapshot, pass)
+            .map_err(|error| CommandFailure::Preparation(error.to_string()))?;
+        self.environment = environment;
+        self.timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        Ok(())
     }
 
     fn run(

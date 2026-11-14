@@ -1,4 +1,4 @@
-//! Ordinary shell calls prepare once, ask once and cross the guarded native launch boundary.
+//! Ordinary shell calls prepare once, select snapshot authority and cross the guarded launch boundary.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -6,16 +6,18 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::admit::{Ran, STOPPING, intent_hash};
-use super::shell::Admission;
+use super::shell::{Admission, LaunchApproval};
 use super::{Session, SessionError, error_message};
+use crate::frontend::EventKind;
 use crate::record::{ErrorClass, ErrorInfo, JsonObject, Op, ToolStatus};
 use crate::tools::command::{CommandBackend, CommandFailure};
 use crate::tools::{ShellCall, Stop, Stopped};
+use std::time::Duration;
 
 pub(super) mod display;
 
 impl Session {
-    /// Validates native preparation and permission before requesting one bound yes/no answer.
+    /// Validates preparation and selects a snapshot rule or one bound yes/no answer.
     pub(super) async fn run_shell(
         &mut self,
         op: Op,
@@ -33,13 +35,14 @@ impl Session {
                 self.not_executed(op, None, STOPPING)?;
                 return Ok(Err(Ran::Stopped));
             }
-            let prepared = match prepared {
+            let mut prepared = match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => return self.shell_preparation_failure(op, &error).map(Err),
             };
-            let mandatory = match self.decide_shell(op, prepared.facts().view())? {
+            let (mandatory, allowed) = match self.decide_shell(op, prepared.facts().view())? {
                 Admission::Settled => return Ok(Err(Ran::Finished)),
-                Admission::Ask(mandatory) => mandatory,
+                Admission::Ask(mandatory) => (mandatory, None),
+                Admission::Allow(rule) => (None, Some(rule)),
             };
             let Some(display) = display::command_display(
                 &self.redactor,
@@ -58,18 +61,32 @@ impl Session {
                     )
                     .map(Err);
             };
-            let hash = intent_hash("shell", &args, self.writer.worktree(), None, &[]);
-            if let Err(settled) = self
-                .approve_shell(op, &hash, display, mandatory.is_some(), cancel)
-                .await?
-            {
-                return Ok(Err(settled.into()));
-            }
-            Ok(Ok(prepared))
+            let approval = if let Some(reference) = allowed {
+                let rule = self.selected_shell_rule(reference)?;
+                let timeout = prepared.timeout().min(Duration::from_secs(rule.timeout_s));
+                if let Err(error) = prepared.configure_rule(&rule.env_pass, timeout) {
+                    return self.shell_preparation_failure(op, &error).map(Err);
+                }
+                self.emit(EventKind::Change { op, display });
+                LaunchApproval::Rule(reference)
+            } else {
+                let hash = intent_hash("shell", &args, self.writer.worktree(), None, &[]);
+                if let Err(settled) = self
+                    .approve_shell(op, &hash, display, mandatory.is_some(), cancel)
+                    .await?
+                {
+                    return Ok(Err(settled.into()));
+                }
+                LaunchApproval::Yes
+            };
+            Ok(Ok((prepared, approval)))
         }
         .await;
         match result {
-            Ok(Ok(prepared)) => self.launch_shell(worker, prepared, op, args, cancel).await,
+            Ok(Ok((prepared, approval))) => {
+                self.launch_shell(worker, prepared, op, args, cancel, approval)
+                    .await
+            }
             Ok(Err(ran)) => {
                 worker.finish();
                 Ok(ran)

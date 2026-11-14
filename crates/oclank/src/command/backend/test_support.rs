@@ -34,7 +34,7 @@ impl Native {
                     .binding()
                     .unwrap(),
                 data: Arc::new(DataRoots::new(data, data).unwrap()),
-                environment: vec![],
+                environment: vec![].into(),
                 home: Some(data.to_owned()),
                 self_exe: executable,
             },
@@ -95,6 +95,14 @@ impl Prepared for Fault {
     fn env_policy(&self) -> &ContentHash {
         self.invocation.env_policy()
     }
+    fn configure_rule(
+        &mut self,
+        pass: &[String],
+        timeout: std::time::Duration,
+    ) -> Result<(), CommandFailure> {
+        self.invocation.configure_rule(pass, timeout)
+    }
+
     fn run(
         self: Box<Self>,
         context: &CaptureContext,

@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::admit::{Ran, STOPPING, intent_hash};
 use super::inbox::Woke;
+use super::shell::LaunchApproval;
 use super::shell_worker::{Event, Worker};
 use super::supervisor::Cause;
 use super::{Session, SessionError, error_message};
@@ -46,7 +47,7 @@ impl Session {
         }
     }
 
-    /// Launches only a call whose exact args have already received a durable yes answer.
+    /// Launches only a call whose exact args have a snapshot rule or durable yes answer.
     pub(super) async fn launch_shell(
         &mut self,
         worker: Worker,
@@ -54,12 +55,19 @@ impl Session {
         op: Op,
         args: JsonObject,
         cancel: &CancellationToken,
+        approval: LaunchApproval,
     ) -> Result<Ran, SessionError> {
         let mut worker = worker;
         let result = async {
             let call =
                 ShellCall::validate(&args).map_err(|_| SessionError::PreparedCommandMismatch)?;
-            if call.argv() != prepared.argv() || call.timeout() != prepared.timeout() {
+            let timeout = match approval {
+                LaunchApproval::Yes => call.timeout(),
+                LaunchApproval::Rule(reference) => call.timeout().min(
+                    std::time::Duration::from_secs(self.selected_shell_rule(reference)?.timeout_s),
+                ),
+            };
+            if call.argv() != prepared.argv() || timeout != prepared.timeout() {
                 return Err(SessionError::PreparedCommandMismatch);
             }
             self.drain_inbox(Some(cancel))?;
@@ -69,7 +77,7 @@ impl Session {
                 return Ok(Ran::Stopped);
             }
             // No await, inbox poll or publication is permitted until the actual spawn handshake.
-            if !self.recheck_shell(op, prepared.facts().view())? {
+            if !self.recheck_shell(op, prepared.facts().view(), approval)? {
                 return Ok(Ran::Finished);
             }
             let cwd = self.writer.worktree().to_owned();

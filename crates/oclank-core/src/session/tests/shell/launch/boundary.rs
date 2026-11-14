@@ -46,8 +46,15 @@ fn queued_reload_at_intent_waits_until_the_native_spawn_handshake() {
     let op = call(&mut session);
     session.decide_shell(op, prepared.facts().view()).unwrap();
     approve(&mut session, op);
-    block_on(session.launch_shell(worker, prepared, op, args(), &CancellationToken::new()))
-        .unwrap();
+    block_on(session.launch_shell(
+        worker,
+        prepared,
+        op,
+        args(),
+        &CancellationToken::new(),
+        LaunchApproval::Yes,
+    ))
+    .unwrap();
     assert_eq!(queued.load(Ordering::SeqCst), 1);
     assert_eq!(spawned.load(Ordering::SeqCst), 1);
     assert!(
@@ -120,8 +127,14 @@ fn spawn_failure_settles_but_worker_disconnect_leaves_the_synced_intent_unsettle
         let op = call(&mut session);
         session.decide_shell(op, prepared.facts().view()).unwrap();
         approve(&mut session, op);
-        let launched =
-            block_on(session.launch_shell(worker, prepared, op, args(), &CancellationToken::new()));
+        let launched = block_on(session.launch_shell(
+            worker,
+            prepared,
+            op,
+            args(),
+            &CancellationToken::new(),
+            LaunchApproval::Yes,
+        ));
         assert_eq!(spawned.load(Ordering::SeqCst), 0);
         if result == 4 {
             assert_eq!(launched.unwrap(), admit::Ran::Finished);
@@ -160,7 +173,8 @@ fn cancellation_after_intent_sync_never_dispatches_the_worker() {
     session.decide_shell(op, prepared.facts().view()).unwrap();
     approve(&mut session, op);
     assert_eq!(
-        block_on(session.launch_shell(worker, prepared, op, args(), &cancel)).unwrap(),
+        block_on(session.launch_shell(worker, prepared, op, args(), &cancel, LaunchApproval::Yes))
+            .unwrap(),
         admit::Ran::Stopped
     );
     assert_eq!(spawned.load(Ordering::SeqCst), 0);
@@ -179,8 +193,15 @@ fn released_unknown_ownership_publishes_capture_then_holds_the_session() {
     session.decide_shell(op, prepared.facts().view()).unwrap();
     approve(&mut session, op);
     assert_eq!(
-        block_on(session.launch_shell(worker, prepared, op, args(), &CancellationToken::new()))
-            .unwrap(),
+        block_on(session.launch_shell(
+            worker,
+            prepared,
+            op,
+            args(),
+            &CancellationToken::new(),
+            LaunchApproval::Yes
+        ))
+        .unwrap(),
         admit::Ran::Ownership
     );
     assert!(
@@ -198,8 +219,15 @@ fn failed_capture_preparation_preserves_the_released_account_and_other_stream() 
     let op = call(&mut session);
     session.decide_shell(op, prepared.facts().view()).unwrap();
     approve(&mut session, op);
-    block_on(session.launch_shell(worker, prepared, op, args(), &CancellationToken::new()))
-        .unwrap();
+    block_on(session.launch_shell(
+        worker,
+        prepared,
+        op,
+        args(),
+        &CancellationToken::new(),
+        LaunchApproval::Yes,
+    ))
+    .unwrap();
     let RecordBody::ToolOutcome(outcome) = &session.records.last().unwrap().body else {
         panic!("outcome missing")
     };
@@ -234,7 +262,8 @@ fn intent_arguments_cannot_differ_from_the_prepared_words_or_timeout() {
                 prepared,
                 op,
                 serde_json::from_value(fields).unwrap(),
-                &CancellationToken::new()
+                &CancellationToken::new(),
+                LaunchApproval::Yes,
             )),
             Err(SessionError::PreparedCommandMismatch)
         ));

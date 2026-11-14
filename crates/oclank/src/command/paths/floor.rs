@@ -80,7 +80,7 @@ impl PreparedInputs {
         };
         match &entry.input {
             Input::Empty => self.worktree == Path::new("/"),
-            Input::BareMissing(path) => path == Path::new("/"),
+            Input::BareMissing(path) => path.path == Path::new("/"),
             Input::Qualified { lexical, resolved } => {
                 lexical.path == Path::new("/")
                     || match resolved {
@@ -95,6 +95,22 @@ impl PreparedInputs {
     }
 
     fn outside_git(&self, text: &str, git: &GitLocations) -> bool {
+        self.avoids_git(text, git, |path, root| path.starts_with(root))
+    }
+
+    /// Allow paths must neither contain nor lie within any held lexical/resolved Git location.
+    pub(super) fn disjoint_from_git(&self, text: &str, git: &GitLocations) -> bool {
+        self.avoids_git(text, git, |path, root| {
+            path.starts_with(root) || root.starts_with(path)
+        })
+    }
+
+    fn avoids_git(
+        &self,
+        text: &str,
+        git: &GitLocations,
+        overlaps: impl Fn(&Path, &Path) -> bool,
+    ) -> bool {
         let Some((lexical, resolved)) = self.entry(text).and_then(|entry| self.destination(entry))
         else {
             return false;
@@ -114,7 +130,7 @@ impl PreparedInputs {
                         let locations = [&root_lexical.path, &root_resolved.spelling.path];
                         !locations
                             .iter()
-                            .any(|root| lexical.starts_with(root) || resolved.starts_with(root))
+                            .any(|root| overlaps(lexical, root) || overlaps(resolved, root))
                     }
                     Input::Empty | Input::BareMissing(_) | Input::Qualified { .. } => false,
                 }
@@ -125,7 +141,7 @@ impl PreparedInputs {
     fn destination<'a>(&'a self, entry: &'a Entry) -> Option<(&'a Path, &'a Path)> {
         match &entry.input {
             Input::Empty => Some((&self.worktree, &self.worktree)),
-            Input::BareMissing(path) => Some((path, path)),
+            Input::BareMissing(path) => Some((&path.path, &path.path)),
             Input::Qualified {
                 lexical,
                 resolved: Ok(result),

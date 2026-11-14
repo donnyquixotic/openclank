@@ -121,6 +121,10 @@ impl Session {
                 worker.finish();
                 return Ok(Ran::Finished);
             }
+            Admission::Allow(_) => {
+                worker.finish();
+                return Err(SessionError::PreparedCommandMismatch);
+            }
             Admission::Ask(_) => {}
         }
         let hash = intent_hash("shell", &args, self.writer.worktree(), None, &[]);
@@ -135,7 +139,15 @@ impl Session {
             answer: Answer::Yes,
             rule: None,
         }))?;
-        self.launch_shell(worker, prepared, op, args, cancel).await
+        self.launch_shell(
+            worker,
+            prepared,
+            op,
+            args,
+            cancel,
+            super::shell::LaunchApproval::Yes,
+        )
+        .await
     }
 }
 

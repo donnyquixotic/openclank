@@ -1,21 +1,29 @@
-//! Command admission records current-source denials and asks before approval or execution.
+//! Command admission keeps snapshot allows behind independent current-source deny and path checks.
 
 use std::num::TryFromIntError;
 
 use super::{Session, SessionError, error_message};
 use crate::permissions::{
-    CommandDecision, CommandView, CurrentDeny, MandatoryApproval, WorktreeCommandPatternError,
-    command_decision,
+    CommandAllow, CommandAllowError, CommandDecision, CommandView, CurrentDeny, MandatoryApproval,
+    WorktreeCommandPatternError, command_allow_paths, command_decision, first_command_allow,
 };
 use crate::record::{
     Decision, ErrorClass, ErrorInfo, Op, PermissionDecided, PolicyDenial, RecordBody, RuleRef,
     ToolStatus,
 };
 
-/// Only an ask continues to approval; every other result has its pre-intent outcome.
+/// Admission selects a snapshot rule, requests consent or settles before an intent.
 pub(super) enum Admission {
+    Allow(RuleRef),
     Ask(Option<MandatoryApproval>),
     Settled,
+}
+
+/// The initial source of this call's execution authority, retained through launch recheck.
+#[derive(Clone, Copy)]
+pub(super) enum LaunchApproval {
+    Yes,
+    Rule(RuleRef),
 }
 
 enum Verdict {
@@ -33,13 +41,15 @@ enum EvaluationError {
     Pattern(#[from] WorktreeCommandPatternError),
     #[error("command rule index cannot be recorded")]
     RuleIndex(#[from] TryFromIntError),
+    #[error(transparent)]
+    Allow(#[from] CommandAllowError),
 }
 
 impl Session {
     /// Records the permission of a validated prepared command after the caller's inbox drain.
     ///
-    /// Denials settle before an intent. An ask retains its mandatory-form classification for
-    /// the approval stage; the caller must still recheck at its later launch boundary.
+    /// Denials settle before an intent. Rules retain their exact snapshot reference, while asks
+    /// retain mandatory-form classification. Both require the later serialized launch recheck.
     ///
     /// # Errors
     ///
@@ -49,7 +59,25 @@ impl Session {
         op: Op,
         command: CommandView<'_>,
     ) -> Result<Admission, SessionError> {
-        let verdict = match self.shell_verdict(command) {
+        let evaluated = self.shell_verdict(command).and_then(|verdict| {
+            let allowed = if matches!(verdict, Verdict::Ask(None)) {
+                first_command_allow(
+                    &self.redactor,
+                    &self.snapshot.policy,
+                    &self.live.policy,
+                    command,
+                    self.snapshot.commands.allows(),
+                )?
+                .map(|row| RuleRef {
+                    policy: self.snapshot.seq,
+                    index: row.index,
+                })
+            } else {
+                None
+            };
+            Ok((verdict, allowed))
+        });
+        let (verdict, allowed) = match evaluated {
             Ok(verdict) => verdict,
             Err(error) => {
                 let message = error_message(&self.redactor, &error.to_string());
@@ -71,10 +99,12 @@ impl Session {
             op,
             &verdict,
             super::shell_dispatch::display::runs_repository_code(command),
+            allowed,
         )?;
-        match verdict {
-            Verdict::Ask(mandatory) => Ok(Admission::Ask(mandatory)),
-            Verdict::Denied { cause, message, .. } => {
+        match (verdict, allowed) {
+            (Verdict::Ask(_), Some(rule)) => Ok(Admission::Allow(rule)),
+            (Verdict::Ask(mandatory), None) => Ok(Admission::Ask(mandatory)),
+            (Verdict::Denied { cause, message, .. }, _) => {
                 self.settle(
                     op,
                     ToolStatus::Denied,
@@ -93,8 +123,26 @@ impl Session {
         &mut self,
         op: Op,
         command: CommandView<'_>,
+        approval: LaunchApproval,
     ) -> Result<bool, SessionError> {
-        match self.shell_verdict(command) {
+        let rule = match approval {
+            LaunchApproval::Yes => None,
+            LaunchApproval::Rule(reference) => Some(self.selected_shell_rule(reference)?),
+        };
+        let checked = self.shell_verdict(command).and_then(|verdict| {
+            if matches!(verdict, Verdict::Ask(_))
+                && let Some(rule) = rule
+                && !command_allow_paths(&self.redactor, &self.snapshot.policy, &self.live.policy, command, rule)?
+            {
+                return Ok(Verdict::Denied {
+                    cause: PolicyDenial::ProtectedPath,
+                    rule: None,
+                    message: "Not run: a path this command names became protected after a rule allowed it. Run it again to be asked.".into(),
+                });
+            }
+            Ok(verdict)
+        });
+        match checked {
             Ok(Verdict::Ask(_)) => Ok(true),
             Ok(Verdict::Denied { cause, message, .. }) => {
                 self.settle(
@@ -178,6 +226,37 @@ impl Session {
         })
     }
 
+    /// Borrows the exact snapshot row recorded by the initial allow decision.
+    pub(super) fn selected_shell_rule(
+        &self,
+        reference: RuleRef,
+    ) -> Result<&CommandAllow, SessionError> {
+        if reference.policy != self.snapshot.seq {
+            return Err(SessionError::PreparedCommandMismatch);
+        }
+        self.snapshot
+            .commands
+            .allows()
+            .iter()
+            .find(|row| row.index == reference.index)
+            .ok_or(SessionError::PreparedCommandMismatch)
+    }
+
+    fn command_allow_label(&self, index: u32) -> String {
+        let name = usize::try_from(index)
+            .ok()
+            .and_then(|index| self.snapshot.policy.rules.get(index))
+            .and_then(|row| row.0.get("name"))
+            .and_then(serde_json::Value::as_str);
+        error_message(
+            &self.redactor,
+            &name.map_or_else(
+                || format!("Rule {index} allows this command."),
+                |name| format!("Rule {name} allows this command."),
+            ),
+        )
+    }
+
     /// Reads only a presentation label; matching uses the current compiled companion.
     fn command_rule_label(&self, index: u32) -> String {
         let name = usize::try_from(index)
@@ -196,32 +275,44 @@ impl Session {
         op: Op,
         verdict: &Verdict,
         repository_code: bool,
+        allowed: Option<RuleRef>,
     ) -> Result<(), SessionError> {
-        let (decision, rule, deny_reason, reason) = match verdict {
-            Verdict::Ask(mandatory) => (
+        let (decision, rule, deny_reason, reason) = match (verdict, allowed) {
+            (Verdict::Ask(_), Some(rule)) => (
+                Decision::Allow,
+                Some(rule),
+                None,
+                self.command_allow_label(rule.index),
+            ),
+            (Verdict::Ask(mandatory), None) => (
                 Decision::Ask,
                 None,
                 None,
-                mandatory.map_or(
-                    if repository_code {
-                        "Command runs repository code and asks."
-                    } else {
-                        "Command asks."
-                    },
-                    MandatoryApproval::reason,
-                ),
+                mandatory
+                    .map_or(
+                        if repository_code {
+                            "Command runs repository code and asks."
+                        } else {
+                            "Command asks."
+                        },
+                        MandatoryApproval::reason,
+                    )
+                    .to_owned(),
             ),
-            Verdict::Denied {
-                cause,
-                rule,
-                message,
-            } => (Decision::Deny, *rule, Some(*cause), message.as_str()),
+            (
+                Verdict::Denied {
+                    cause,
+                    rule,
+                    message,
+                },
+                _,
+            ) => (Decision::Deny, *rule, Some(*cause), message.clone()),
         };
         self.append(RecordBody::PermissionDecided(PermissionDecided {
             op,
             decision,
             rule: Some(rule),
-            reason: reason.to_owned(),
+            reason,
             deny_reason: Some(deny_reason),
             policy: self.snapshot.seq,
             live_policy: self.live_policy(),

@@ -10,7 +10,7 @@ use crate::permissions::{
 use crate::record::{
     Decision, DenyReason, Origin, PermissionDecided, RuleRef, ToolCall, ToolStatus,
 };
-use crate::session::shell::Admission;
+use crate::session::shell::{Admission, LaunchApproval};
 
 fn current(active: bool) -> (Policy, CommandRules) {
     let redactor = Redactor::new();
@@ -91,6 +91,7 @@ fn view<'a>(
         names: ["native"; 3],
         canonical: "/native",
         worktree_components: None,
+        arguments: &[],
         floor_paths: FloorPathFacts {
             root_targets: RootTargets::RootOrUnavailable,
             output_outside_git: None,

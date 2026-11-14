@@ -1,6 +1,7 @@
 //! Real native outcomes are driven by normal provider stream, decision, approval and step dispatch.
 
 use super::*;
+mod allow;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
@@ -127,6 +128,14 @@ fn read_only_startup_does_not_construct_a_command_backend() {
 }
 
 pub(in crate::command) fn native(root: &Path, executable: &Path, case: &str) {
+    if case.starts_with("step-allow-") {
+        allow::native(root, executable, case);
+    } else {
+        ordinary_native(root, executable, case);
+    }
+}
+
+fn ordinary_native(root: &Path, executable: &Path, case: &str) {
     let work = root.join("work");
     let data = root.join("data");
     fs::create_dir(&work).unwrap();
@@ -249,7 +258,7 @@ fn native_backend(
         search: SearchPath::new(work, Some(std::ffi::OsStr::new("/usr/bin:/bin"))).unwrap(),
         binding: Binding::Plain(work.to_str().unwrap().into()),
         data: Arc::new(DataRoots::new(data, data).unwrap()),
-        environment: vec![],
+        environment: vec![].into(),
         home: Some(root.into()),
         self_exe: executable.into(),
     })
