@@ -84,6 +84,43 @@ impl Session {
         }
     }
 
+    /// Rechecks current denials on the same facts without recording another decision.
+    pub(super) fn recheck_shell(
+        &mut self,
+        op: Op,
+        command: CommandView<'_>,
+    ) -> Result<bool, SessionError> {
+        match self.shell_verdict(command) {
+            Ok(Verdict::Ask(_)) => Ok(true),
+            Ok(Verdict::Denied { cause, message, .. }) => {
+                self.settle(
+                    op,
+                    ToolStatus::Denied,
+                    Some(cause.into()),
+                    None,
+                    0,
+                    &message,
+                )?;
+                Ok(false)
+            }
+            Err(error) => {
+                let message = error_message(&self.redactor, &error.to_string());
+                self.settle(
+                    op,
+                    ToolStatus::Error,
+                    None,
+                    Some(ErrorInfo {
+                        class: ErrorClass::PreExecution,
+                        message: message.clone(),
+                    }),
+                    0,
+                    &message,
+                )?;
+                Ok(false)
+            }
+        }
+    }
+
     fn shell_verdict(&self, command: CommandView<'_>) -> Result<Verdict, EvaluationError> {
         let denies = self
             .live

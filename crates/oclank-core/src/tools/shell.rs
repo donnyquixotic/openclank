@@ -1,4 +1,4 @@
-//! A private argv-only command schema validates bounds before native preparation or permission checks.
+//! A literal argv schema validates bounds before native preparation or permission checks.
 
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ const DEFAULT_TIMEOUT_S: u64 = 300;
 const MAX_TIMEOUT_S: u64 = 3600;
 
 /// Validated original words and a bounded command deadline, without execution permission.
-pub(crate) struct ShellCall {
+pub struct ShellCall {
     argv: Vec<String>,
     timeout_s: u64,
 }
@@ -26,7 +26,7 @@ impl ShellCall {
     ///
     /// Rejects unknown fields, non-string words, an empty command, NUL, excess UTF-8 bytes
     /// or word count, and a timeout outside the integer range from 1 to 3,600 seconds.
-    pub(crate) fn validate(fields: &JsonObject) -> Result<Self, InvalidArguments> {
+    pub fn validate(fields: &JsonObject) -> Result<Self, InvalidArguments> {
         if fields
             .keys()
             .any(|key| !matches!(key.as_str(), "argv" | "timeout_s"))
@@ -65,12 +65,14 @@ impl ShellCall {
     }
 
     /// Borrows every original word, including empty tail words and literal operators.
-    pub(crate) fn argv(&self) -> &[String] {
+    #[must_use]
+    pub fn argv(&self) -> &[String] {
         &self.argv
     }
 
     /// The requested timeout, defaulting to five minutes.
-    pub(crate) const fn timeout(&self) -> Duration {
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
         Duration::from_secs(self.timeout_s)
     }
 

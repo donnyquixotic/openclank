@@ -89,10 +89,23 @@ pub(crate) fn run(
     stop: &Stop,
     started: impl FnMut(ProcessIdentity, Started) -> bool,
 ) -> Result<Released, Failure> {
+    run_guarded(self_exe, spec, context, stop, || {}, started)
+}
+
+/// Reports the actual spawn before pumping reports; the engine holds publication until this hook.
+pub(crate) fn run_guarded(
+    self_exe: &Path,
+    spec: &SandboxSpec<'_>,
+    context: &CaptureContext,
+    stop: &Stop,
+    spawned: impl FnOnce(),
+    started: impl FnMut(ProcessIdentity, Started) -> bool,
+) -> Result<Released, Failure> {
     let streams = capture::Streams::new(context)?;
     let process = launch::spawn(self_exe, spec, stop)?;
+    spawned();
     pump::Pump::new(process, streams).drive(stop, started)
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

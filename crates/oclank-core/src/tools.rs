@@ -1,11 +1,15 @@
-//! The file tools a turn can offer: their names, descriptions, argument
-//! schemas and pure validators, and the backend contracts the binary's
-//! confined file access implements. Admission, records and dispatch belong
-//! to the session; nothing here opens a path or decides a permission.
+//! Tool schemas and platform backend contracts validate calls and prepare their native facts.
+//! Admission, permission records and dispatch belong to the session; the schema validators
+//! neither open a path nor decide a permission.
 
 mod apply;
 mod arguments;
 mod backend;
+#[expect(
+    missing_docs,
+    reason = "plain boundary data: field names carry the meaning"
+)]
+pub mod command;
 #[cfg_attr(
     not(test),
     expect(
@@ -29,6 +33,7 @@ pub use arguments::{
     ReadCall,
 };
 pub use backend::{Prepared, PreparedRead, ReadBackend, ReadFailure, Stop, Stopped};
+pub use shell::ShellCall;
 pub use write::{
     EditArgs, MAX_EDIT_BYTES, MAX_EDIT_STRING_BYTES, MAX_WRITE_CONTENT_BYTES, WriteArgs, WriteCall,
     WriteTool,

@@ -64,12 +64,18 @@ impl Session {
         if !unknown {
             return Ok(Ran::Finished);
         }
+        self.hold_ownership(op)?;
+        Ok(Ran::Ownership)
+    }
+
+    /// Holds further effects after a released command reports unknown tree ownership.
+    pub(super) fn hold_ownership(&mut self, op: Op) -> Result<(), SessionError> {
         self.set_source_activity(crate::permissions::source_load::Activity::Active);
         self.append(RecordBody::Error(EngineError {
             class: "ownership".into(),
             message: error_message(&self.redactor, "A process started by this command may still be running. Acknowledge it to continue."),
             op: Some(op),
         }))?;
-        Ok(Ran::Ownership)
+        Ok(())
     }
 }

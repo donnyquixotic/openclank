@@ -31,6 +31,22 @@ mod reload;
     )
 )]
 mod shell;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Guarded command launch stays private until offering and recovery integration"
+    )
+)]
+mod shell_launch;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Guarded command launch stays private until offering and recovery integration"
+    )
+)]
+mod shell_worker;
 mod step;
 mod supervisor;
 mod turn;
@@ -187,6 +203,18 @@ pub enum SessionError {
     /// resume to settle.
     #[error("a tool's worker could not start: {0}")]
     ToolThread(#[source] std::io::Error),
+    /// Prepared native words or timeout differ from the exact intent arguments.
+    #[error("prepared command differs from its intent arguments")]
+    PreparedCommandMismatch,
+    /// Capture provenance or result framing failed after supervisor release.
+    #[error(transparent)]
+    CapturePublication(#[from] crate::record::CapturePublishError),
+    /// A released captured outcome could not be appended.
+    #[error(transparent)]
+    CapturedOutcome(#[from] crate::record::CaptureOutcomeError),
+    /// A failed stream could not be represented for capture publication.
+    #[error(transparent)]
+    Capture(#[from] crate::capture::CaptureError),
     /// The turn's offered tool names cannot be recorded.
     #[error("the offered tools: {0}")]
     Offering(#[from] OfferedToolsError),
