@@ -55,7 +55,11 @@ pub enum CommandAllowError {
     Storage,
 }
 
-/// Finds the first eligible current-source row in snapshot order; mandatory forms are checked first.
+/// Finds the first eligible current-source row in snapshot order.
+///
+/// Callers must first establish `CommandDecision::Ask(None)` with [`super::command_decision`]
+/// over the same held facts, snapshot, live policy and current deny rows. This predicate does
+/// not evaluate denials or mandatory approval and cannot authorize execution by itself.
 ///
 /// # Errors
 /// Returns a reached selector or argument-storage failure; ordinary grammar mismatches skip a row.
