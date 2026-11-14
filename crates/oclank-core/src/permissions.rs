@@ -5,6 +5,16 @@ mod builtin;
 mod command_allow;
 mod command_decision;
 mod command_options;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Command always proposals await live store and approval integration"
+    )
+)]
+pub(crate) mod command_proposal;
+mod command_runner;
+pub(crate) use command_runner::runs_repository_code;
 #[expect(
     missing_docs,
     reason = "Compiled constraint fields name source settings; positions and inactive selectors are documented"
