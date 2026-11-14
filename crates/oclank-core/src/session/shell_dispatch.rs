@@ -24,8 +24,10 @@ impl Session {
         call: ShellCall,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
-        let stop = Stop::new(cancel.clone(), Instant::now() + call.timeout());
-        let (worker, prepared) = self.prepare_shell(backend, call, stop, cancel).await?;
+        let preparation = Stop::new(cancel.clone(), Instant::now() + call.timeout());
+        let (worker, prepared) = self
+            .prepare_shell(backend, call, preparation, cancel)
+            .await?;
         let result = async {
             if cancel.is_cancelled() {
                 self.not_executed(op, None, STOPPING)?;

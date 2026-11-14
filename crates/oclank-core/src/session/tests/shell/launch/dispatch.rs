@@ -1,6 +1,7 @@
 //! Ordinary provider steps exercise shell admission without the approved-command fixture route.
 
 use super::*;
+mod deadline;
 mod display;
 use crate::frontend::PromptAnswer;
 use crate::session::Ending;
