@@ -199,11 +199,16 @@ impl Process {
         self.control = None;
     }
 
+    /// Retires cancellation delivery after its control pipe fails.
+    pub(super) fn close_control(&mut self) {
+        self.control = None;
+        self.cancel = Cancel::Sent;
+    }
+
     /// Ends input delivery while retaining report and diagnostic pipes for cleanup.
     pub(super) fn abandon(&mut self) {
         self.input = None;
-        self.control = None;
-        self.cancel = Cancel::Sent;
+        self.close_control();
     }
 }
 

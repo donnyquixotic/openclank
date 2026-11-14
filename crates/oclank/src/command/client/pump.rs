@@ -63,13 +63,12 @@ impl<'a> Pump<'a> {
     ) -> Result<Released, Failure> {
         loop {
             self.observe_stop(stop);
-            if self
-                .process
-                .deliver()
-                .and_then(|()| self.process.send_cancel())
-                .is_err()
-            {
+            // A native terminal requires spec EOF, which a failed delivery cannot have supplied.
+            if self.process.deliver().is_err() {
                 self.lose();
+            }
+            if self.process.send_cancel().is_err() {
+                self.process.close_control();
             }
             self.drain_diagnostics();
             self.read_report(&mut started);

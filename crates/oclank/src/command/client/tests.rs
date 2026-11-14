@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::fixture::{KEY, Scratch};
 
+mod completion;
 mod fatal;
 mod publication;
 mod synthetic;
@@ -90,6 +91,7 @@ fn native_client_fixture() {
     let _cleanup = Cleanup;
     match case.as_str() {
         "basic" => basic(&root, &executable),
+        "cancel-after-exit" => completion::cancelled_after_exit(&root, &executable),
         "large" => large(&root, &executable),
         "failure" => failures(&root, &executable),
         "cancel" => cancel(&root, &executable),
@@ -450,4 +452,9 @@ fn native_client_ignored_chld_is_waitable_before_spawn() {
 #[test]
 fn native_client_no_child_wait_is_cleared_before_spawn() {
     driver("no-child-wait");
+}
+
+#[test]
+fn native_client_cancellation_after_supervisor_exit_preserves_buffered_completion() {
+    driver("cancel-after-exit");
 }
