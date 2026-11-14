@@ -107,7 +107,7 @@ pub enum EventKind {
     Change { op: Op, display: String },
     /// Source reload progress; no event grants authority before durable publication.
     Permissions(PermissionEvent),
-    /// Screened command consent, with no durable answer until rule acceptance.
+    /// Screened command consent, with no durable `Always` answer until rule acceptance.
     ShellPrompt { id: ShellPromptId, menu: ShellMenu },
 }
 

@@ -157,6 +157,7 @@ fn acknowledged_ownership_drains_buffered_control_enter_before_delayed_reconcili
         Err(error) => panic!("accepting control: {error}"),
     });
     let control = connected.unwrap();
+    control.set_nonblocking(false).unwrap();
     control.set_read_timeout(Some(PATIENCE)).unwrap();
     let mut control = BufReader::new(control);
     terminal.wait_for(b"Acknowledge");
