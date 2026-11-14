@@ -116,15 +116,14 @@ impl Session {
     /// step will send. A model that takes no tools is offered none.
     pub(super) fn start_turn(&mut self, turn: u32, inputs: Vec<Seq>) -> Result<(), SessionError> {
         self.set_source_activity(crate::permissions::source_load::Activity::Active);
-        self.policy = self.live.seq;
-        self.mode = self.live.policy.mode;
+        self.snapshot = self.live.clone();
         self.relaxed = None;
         self.touched_this_turn.clear();
         self.offering = if self.capabilities().tools {
             Offering::of(
                 self.reads.as_ref(),
                 self.writes.as_ref(),
-                self.live.policy.mode,
+                self.snapshot.policy.mode,
             )
         } else {
             None
@@ -134,7 +133,7 @@ impl Session {
             tools: Some(OfferedTools::new(names.unwrap_or_default())?),
             turn,
             inputs,
-            policy: self.policy,
+            policy: self.snapshot.seq,
             bindings: self.bindings,
             depth: 0,
             context: ContextSummary {

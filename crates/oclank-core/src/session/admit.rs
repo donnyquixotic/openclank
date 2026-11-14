@@ -164,7 +164,7 @@ impl Session {
             read_execution: Some(ReadExecution::InProcess),
             env_policy: ContentHash::of(b"{}"),
             timeout_ms: u64::try_from(tool.timeout().as_millis()).unwrap_or(u64::MAX),
-            policy: self.policy,
+            policy: self.snapshot.seq,
             child: Some(None),
             child_budget_usd: Some(None),
         }
@@ -189,7 +189,7 @@ impl Session {
             rule: Some(None),
             reason: reason.to_owned(),
             deny_reason: Some(denial),
-            policy: self.policy,
+            policy: self.snapshot.seq,
             live_policy: self.live_policy(),
         }))?;
         Ok(())
@@ -197,12 +197,7 @@ impl Session {
 
     /// A call retains its turn's additions alongside every current live restriction.
     pub(super) fn read_exclusions(&self) -> SecretExclusions {
-        let snapshot = self.records.iter().find_map(|record| match &record.body {
-            RecordBody::Policy(policy) if record.seq == self.policy => {
-                policy.secret_exclusions.as_ref()
-            }
-            _ => None,
-        });
+        let snapshot = self.snapshot.policy.secret_exclusions.as_ref();
         match (snapshot, self.live.policy.secret_exclusions.as_ref()) {
             (Some(snapshot), Some(live)) => snapshot.union(live),
             (Some(exclusions), None) | (None, Some(exclusions)) => exclusions.clone(),

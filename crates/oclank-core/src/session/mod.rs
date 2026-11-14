@@ -23,6 +23,14 @@ mod model;
 mod ownership;
 mod preparation;
 mod reload;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Shell admission remains private until native dispatch and recovery integration"
+    )
+)]
+mod shell;
 mod step;
 mod supervisor;
 mod turn;
@@ -219,15 +227,12 @@ pub struct Session {
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
-    /// The `policy` record the running turn's snapshot is; set when a turn
-    /// starts.
-    policy: Seq,
-    /// The mode of the running turn's snapshot; set when a turn starts.
-    mode: PermissionMode,
+    /// Frozen together at turn start, including companion refreshes without a new record.
+    snapshot: PolicyState,
     max_mode: PermissionMode,
     /// The latest published `policy` record, which restrictions are checked
     /// against at once.
-    live: Live,
+    live: PolicyState,
     /// The policy an answer at a prompt this turn published to allow edits
     /// for the rest of the session, which governs the turn's later edits.
     relaxed: Option<Seq>,
@@ -262,7 +267,8 @@ pub struct Session {
 }
 
 /// A published policy and the current-source commands paired with it.
-struct Live {
+#[derive(Clone)]
+struct PolicyState {
     seq: Seq,
     policy: Arc<Policy>,
     commands: Arc<crate::permissions::CommandRules>,
@@ -310,6 +316,11 @@ impl Session {
                 bound: model_ref.endpoint,
             });
         }
+        let initial = PolicyState {
+            seq: Seq(0),
+            policy: Arc::new(setup.policy.clone()),
+            commands: Arc::new(setup.commands),
+        };
         let mut session = Self {
             reload: setup.sources.map(reload::Reload::new),
             redactor: Arc::clone(writer.redactor()),
@@ -334,14 +345,9 @@ impl Session {
             writes: setup.writes,
             offering: None,
             pause: setup.pause,
-            policy: Seq(0),
-            mode: setup.policy.mode,
+            snapshot: initial.clone(),
             max_mode: setup.max_mode,
-            live: Live {
-                seq: Seq(0),
-                policy: Arc::new(setup.policy.clone()),
-                commands: Arc::new(setup.commands),
-            },
+            live: initial,
             relaxed: None,
             touched_this_turn: HashMap::new(),
             prompt: None,
@@ -356,7 +362,8 @@ impl Session {
             #[cfg(test)]
             publications: None,
         };
-        session.policy = session.publish_policy(setup.policy)?;
+        session.publish_policy(setup.policy)?;
+        session.snapshot = session.live.clone();
         session.bindings = session.append(RecordBody::Bindings(setup.bindings))?;
         Ok(session)
     }
