@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 #[expect(
     dead_code,
-    reason = "The native client pump will consume report validation and child release"
+    reason = "The native client pump will consume input, capture, report validation and child release"
 )]
 mod client;
 pub(crate) mod environment;
