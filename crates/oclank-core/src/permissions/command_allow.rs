@@ -18,7 +18,7 @@ pub struct CommandPath<'a> {
     pub spellings: [CommandSpelling<'a>; 2],
     /// Both W-relative names, or None when either destination lies outside W.
     pub worktree: Option<[&'a Spelling; 2]>,
-    /// False also covers unavailable bound Git-location evidence.
+    /// False covers overlap in either direction with any bound Git location, or unavailable evidence.
     pub outside_git: bool,
 }
 

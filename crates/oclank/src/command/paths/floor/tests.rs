@@ -58,3 +58,55 @@ fn associated_resolution_errors_are_negative_only_for_not_found_and_only_raw_wor
         );
     }
 }
+
+#[test]
+fn allow_git_overlap_includes_ancestors_and_both_alias_spellings_without_changing_the_floor() {
+    use std::os::unix::fs::symlink;
+    let scratch = Scratch::created("command-git-overlap");
+    let work = scratch.join("work");
+    let bin = scratch.join("bin");
+    fs::create_dir(&work).unwrap();
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir_all(work.join("actual/private")).unwrap();
+    fs::create_dir(work.join("actual/private/marker")).unwrap();
+    symlink("actual", work.join("alias")).unwrap();
+    fs::write(bin.join("tool"), b"not executed").unwrap();
+    fs::set_permissions(bin.join("tool"), fs::Permissions::from_mode(0o700)).unwrap();
+    let search = SearchPath::new(&work, Some(&std::env::join_paths([&bin]).unwrap())).unwrap();
+    let cases = [
+        ("actual", true, false),
+        ("alias", true, false),
+        ("actual/private/marker", false, false),
+        ("alias/private/marker", false, false),
+        ("actual/private/marker/child", false, false),
+        ("alias/private/marker/child", false, false),
+        ("sibling/new", true, true),
+    ];
+    for root in ["alias/private", "alias/private/marker"] {
+        let executable = search
+            .prepare(
+                std::iter::once("tool")
+                    .chain(cases.iter().map(|(value, _, _)| *value))
+                    .map(str::to_owned)
+                    .collect(),
+            )
+            .unwrap();
+        let mut inputs = PreparedInputs::new(&work, &executable).unwrap();
+        let root = work.join(root).to_str().unwrap().to_owned();
+        inputs.prepare(&root, false, &mut |_| {}).unwrap();
+        let git = GitLocations::Repository(vec![root]);
+        for (candidate, floor, allow) in cases {
+            assert_eq!(
+                inputs.outside_git(candidate, &git),
+                floor,
+                "floor {candidate}"
+            );
+            assert_eq!(
+                inputs.disjoint_from_git(candidate, &git),
+                allow,
+                "allow {candidate}"
+            );
+        }
+        assert!(!inputs.disjoint_from_git("sibling/new", &GitLocations::Unavailable));
+    }
+}

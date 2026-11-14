@@ -4,6 +4,7 @@ use super::*;
 use oclank_core::permissions::{CommandRules, LiteralProjection, SourceEnvelope, SourceKind};
 use oclank_core::record::{Decision, Policy};
 use std::os::unix::fs::symlink;
+mod write;
 
 #[test]
 fn ordinary_read_path_alternatives_refuse_an_actual_outside_destination() {
@@ -27,37 +28,81 @@ pub(super) fn native(root: &Path, executable: &Path, case: &str) {
     fs::create_dir(&data).unwrap();
     fs::create_dir(&outside).unwrap();
     symlink(&outside, work.join("alias")).unwrap();
-    let value = if case == "step-allow-outside" {
-        outside.join("file").to_str().unwrap().to_owned()
-    } else if case == "step-allow-escape" {
-        "alias/file".into()
+    let invocation = if case.starts_with("step-allow-write-") {
+        write::invocation(&work, &data, case)
     } else {
-        "ordinary/file".into()
+        let value = if case == "step-allow-outside" {
+            outside.join("file").to_str().unwrap().to_owned()
+        } else if case == "step-allow-escape" {
+            "alias/file".into()
+        } else {
+            "ordinary/file".into()
+        };
+        let args = serde_json::from_value(
+            serde_json::json!({"argv":["/bin/true",format!("--file={value}")],"timeout_s":5}),
+        )
+        .unwrap();
+        let canonical = fs::canonicalize("/bin/true").unwrap();
+        let (policy, commands) = loaded(&format!(
+            "version=1\n[[rule]]\nname='read'\nexecutable={:?}\neffect='read'\noptions={{allow=['--file=*','--file=path:worktree'],deny=[]}}",
+            canonical.to_str().unwrap()
+        ));
+        Invocation {
+            args,
+            policy,
+            commands,
+            binding: Binding::Plain(work.to_str().unwrap().into()),
+            allowed: case == "step-allow-inside",
+        }
     };
-    let args = serde_json::from_value(
-        serde_json::json!({"argv":["/bin/true",format!("--file={value}")],"timeout_s":5}),
-    )
-    .unwrap();
-    let canonical = fs::canonicalize("/bin/true").unwrap();
-    let (policy, commands) = loaded(canonical.to_str().unwrap());
+    let allowed = invocation.allowed;
+    let records = run(root, executable, &work, &data, invocation);
+    verify(&records, allowed);
+    if case.starts_with("step-allow-write-") {
+        write::verify(&work, case);
+    }
+}
+
+struct Invocation {
+    args: oclank_core::record::JsonObject,
+    policy: Policy,
+    commands: CommandRules,
+    binding: Binding,
+    allowed: bool,
+}
+
+fn run(
+    root: &Path,
+    executable: &Path,
+    work: &Path,
+    data: &Path,
+    invocation: Invocation,
+) -> Vec<RecordBody> {
     let mut connection =
         crate::launch::connection(Some("echo/echo"), &mut Redactor::new()).unwrap();
     let script = Arc::new(Script {
         inner: Arc::clone(&connection.provider),
-        replies: Mutex::new(responses(&args)),
+        replies: Mutex::new(responses(&invocation.args)),
         requests: Mutex::new(vec![]),
     });
     connection.provider = script;
     let redactor = Arc::clone(&connection.redactor);
-    let mut setup = crate::launch::fixture_setup(connection, policy);
-    setup.commands = commands;
-    setup.shell = Some(native_backend(root, &work, &data, executable, case));
+    let mut setup = crate::launch::fixture_setup(connection, invocation.policy);
+    setup.commands = invocation.commands;
+    setup.shell = Some(Arc::new(Backend {
+        search: SearchPath::new(work, Some(std::ffi::OsStr::new("/usr/bin:/bin"))).unwrap(),
+        binding: invocation.binding,
+        data: Arc::new(DataRoots::new(data, data).unwrap()),
+        environment: vec![].into(),
+        home: Some(root.into()),
+        self_exe: executable.into(),
+    }));
     let (sender, receiver) = tokio::sync::mpsc::channel(64);
     let front = sender.clone();
     let records = Arc::new(Mutex::new(vec![]));
     let seen = Arc::clone(&records);
     let session = Session::start(
-        session_writer(&work, &data, redactor),
+        session_writer(work, data, redactor),
         setup,
         Box::new(move |event| {
             if let EventKind::Record(appended) = event.kind {
@@ -71,7 +116,7 @@ pub(super) fn native(root: &Path, executable: &Path, case: &str) {
     .unwrap();
     sender
         .try_send(Command::Submit(Submission {
-            text: "read path rule".into(),
+            text: "native path rule".into(),
             attachments: vec![],
             images: vec![],
             source: InputSource::Stdin,
@@ -81,8 +126,7 @@ pub(super) fn native(root: &Path, executable: &Path, case: &str) {
         .unwrap()
         .block_on(session.run(receiver, Ending::Exec, CancellationToken::new()))
         .unwrap();
-    let records = records.lock().unwrap();
-    verify(&records, case == "step-allow-inside");
+    records.lock().unwrap().clone()
 }
 
 fn verify(records: &[RecordBody], allowed: bool) {
@@ -131,10 +175,7 @@ fn verify(records: &[RecordBody], allowed: bool) {
     }));
 }
 
-fn loaded(canonical: &str) -> (Policy, CommandRules) {
-    let text = format!(
-        "version=1\n[[rule]]\nname='read'\nexecutable={canonical:?}\neffect='read'\noptions={{allow=['--file=*','--file=path:worktree'],deny=[]}}"
-    );
+fn loaded(text: &str) -> (Policy, CommandRules) {
     let redactor = Redactor::new();
     let projected = SourceEnvelope::parse(SourceKind::Global, Some(text.as_bytes()))
         .unwrap()

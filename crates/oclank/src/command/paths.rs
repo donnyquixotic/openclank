@@ -211,7 +211,7 @@ impl PreparedInputs {
                         .as_ref()
                         .zip(resolved.relative.as_ref())
                         .map(|(left, right)| [left, right]),
-                    outside_git: self.outside_git(&entry.text, git),
+                    outside_git: self.disjoint_from_git(&entry.text, git),
                 };
                 let kind = match &entry.input {
                     Input::Empty => CommandArgumentKind::Empty,

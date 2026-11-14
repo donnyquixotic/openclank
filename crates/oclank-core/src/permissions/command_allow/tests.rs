@@ -356,3 +356,50 @@ fn selected_path_recheck_observes_only_snapshot_and_latest_live_patterns() {
     };
     assert!(!command_allow_paths(&Redactor::new(), &snapshot, &live, command, rule).unwrap());
 }
+
+#[test]
+fn read_any_alternative_cannot_erase_explicit_worktree_path_containment() {
+    let (mut policy, commands) = rules(&declaration(
+        "read",
+        "['--file=*','--file=path:worktree']",
+        "none",
+    ));
+    policy.protected_paths.push("kept/**".into());
+    let paths = Paths::new(&["kept", "file"]);
+    let words = words(&["--file=held"]);
+    for (inside, expected) in [(false, false), (true, true)] {
+        for kind in [
+            CommandArgumentKind::Path(paths.path(inside, false)),
+            CommandArgumentKind::BareMissing(paths.path(inside, false)),
+        ] {
+            let facts = [CommandArgumentFact {
+                value: "held",
+                kind,
+            }];
+            let command = paths.view(&words, &facts);
+            assert_eq!(
+                first_command_allow(
+                    &Redactor::new(),
+                    &policy,
+                    &policy,
+                    command,
+                    commands.allows()
+                )
+                .unwrap()
+                .is_some(),
+                expected
+            );
+            assert_eq!(
+                command_allow_paths(
+                    &Redactor::new(),
+                    &policy,
+                    &policy,
+                    command,
+                    &commands.allows()[0]
+                )
+                .unwrap(),
+                expected
+            );
+        }
+    }
+}
