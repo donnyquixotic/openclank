@@ -8,10 +8,6 @@ use std::io::{self, Read, Write};
 use oclank_core::record::{Exit, Ownership, ProcessIdentity};
 use serde::{Deserialize, Serialize};
 
-#[expect(
-    dead_code,
-    reason = "The native client pump will consume retained report decoding"
-)]
 pub(super) mod decoder;
 mod wire;
 
