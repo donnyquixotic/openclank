@@ -12,6 +12,8 @@ pub enum Point {
     BeforePaint(Option<ShellPromptId>),
     /// Input handling and any resulting engine send have completed.
     Tick,
+    /// The active edit/shell operation after its display/input barrier; None for other input contexts.
+    Displayed(Option<oclank_core::record::Op>),
 }
 
 type Observer = Box<dyn FnMut(Point)>;
@@ -40,4 +42,18 @@ pub(crate) fn at(point: Point) {
             observer(point);
         }
     });
+}
+
+/// Reports edit/shell display ownership only after the terminal activation barrier completes.
+pub(crate) fn displayed(app: &crate::app::App) {
+    use crate::app::AnswerContext;
+    if app.answers_blocked() {
+        return;
+    }
+    let op = match app.answer_context() {
+        Some(AnswerContext::Shell { id, .. }) => Some(id.op),
+        Some(AnswerContext::Edit(op, _)) => Some(op),
+        Some(AnswerContext::Permissions(_) | AnswerContext::Ownership(_)) | None => None,
+    };
+    at(Point::Displayed(op));
 }
