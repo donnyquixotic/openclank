@@ -30,6 +30,8 @@ pub(crate) enum AuditError {
     Origin(#[from] io::Error),
     #[error("Git configuration output is malformed or incomplete")]
     Malformed,
+    #[error("Git configuration contains an unsupported scope")]
+    UnsupportedScope,
     #[error("Git configuration exceeds its audit byte limit")]
     TooLarge,
     #[error("Git configuration key {0} is not permitted")]
@@ -103,7 +105,7 @@ impl BoundGit {
     /// Callers must reject failed, sampled or incomplete producer results and screen diagnostics.
     ///
     /// # Errors
-    /// Refuses malformed or over-bound output, forbidden settings, unavailable origins and changed roots.
+    /// Refuses unsupported scopes, malformed or over-bound output, forbidden settings and changed roots.
     pub(crate) fn audit_output(&self, bytes: &[u8]) -> Result<(), AuditError> {
         self.recheck()?;
         config::audit(self, bytes)?;

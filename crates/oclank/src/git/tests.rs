@@ -101,7 +101,18 @@ impl Fixture {
     }
 
     fn output(&self) -> Vec<u8> {
-        run(&self.root, self.bound.audit_arguments().unwrap()).stdout
+        let bytes = run(&self.root, self.bound.audit_arguments().unwrap()).stdout;
+        #[cfg(target_os = "macos")]
+        {
+            // Component fixtures isolate vendor defaults and retain actual owned system-scope output.
+            let mut arguments = self.bound.audit_arguments().unwrap();
+            arguments.push("--system".into());
+            let mut bytes = bytes;
+            bytes.extend(run(&self.root, arguments).stdout);
+            bytes
+        }
+        #[cfg(not(target_os = "macos"))]
+        bytes
     }
 
     fn audit(&self) -> Result<(), AuditError> {
@@ -118,10 +129,23 @@ impl Fixture {
 
     fn diagnostic(&self, bytes: &[u8]) -> String {
         let version = run(&self.root, ["--version"]).stdout;
+        let fields: Vec<_> = bytes[..bytes.len().min(8192)]
+            .split(|byte| *byte == 0)
+            .enumerate()
+            .map(|(index, field)| {
+                if index % 3 == 2 {
+                    field
+                        .split(|byte| *byte == b'\n')
+                        .next()
+                        .unwrap_or_default()
+                } else {
+                    field
+                }
+            })
+            .collect();
         format!(
-            "Git fixture framing: version={version:?} length={} bytes={:?}",
+            "Git fixture framing: version={version:?} length={} scope/origin/key={fields:?}",
             bytes.len(),
-            &bytes[..bytes.len().min(8192)]
         )
     }
 
@@ -144,9 +168,18 @@ impl Fixture {
 
 /// File-backed output keeps even a failed child from filling a pipe before its finite reap.
 fn run(root: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output {
+    run_environment(root, args, cfg!(target_os = "macos"))
+}
+
+fn run_environment(
+    root: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    isolate_system: bool,
+) -> Output {
     let stdout = root.join("stdout");
     let stderr = root.join("stderr");
-    let mut child = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .args(args)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
@@ -154,9 +187,11 @@ fn run(root: &Path, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output
         .env("XDG_CONFIG_HOME", root.join("home/.config"))
         .env("GIT_CONFIG_SYSTEM", root.join("system"))
         .stdout(fs::File::create(&stdout).unwrap())
-        .stderr(fs::File::create(&stderr).unwrap())
-        .spawn()
-        .unwrap();
+        .stderr(fs::File::create(&stderr).unwrap());
+    if isolate_system {
+        command.env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {

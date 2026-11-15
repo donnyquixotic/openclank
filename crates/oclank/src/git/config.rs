@@ -34,6 +34,7 @@ pub(super) fn audit(bound: &BoundGit, bytes: &[u8]) -> Result<(), AuditError> {
         let scoped = match scope {
             b"local" | b"worktree" => true,
             b"global" | b"system" | b"command" => false,
+            b"unknown" => return Err(AuditError::UnsupportedScope),
             _ => return Err(AuditError::Malformed),
         };
         let untrusted = untrusted_origin(bound, scope, origin)? || scoped;
