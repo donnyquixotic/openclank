@@ -17,6 +17,9 @@ const EXACT: &[&str] = &[
     "diff.external",
     "merge.tool",
     "sequence.editor",
+    "rebase.instructionformat",
+    "pull.twohead",
+    "pull.octopus",
     "interactive.difffilter",
     "gc.recentobjectshook",
     "imap.tunnel",
@@ -46,6 +49,8 @@ pub(super) fn executable(key: &str) -> bool {
         || [
             "alias.",
             "pager.",
+            // A trusted rebase format can select a repository-defined pretty alias.
+            "pretty.",
             "browser.",
             "man.",
             "hook.",
@@ -64,6 +69,7 @@ pub(super) fn executable(key: &str) -> bool {
             ("difftool.", ".path"),
             ("merge.", ".driver"),
             ("merge.", ".recursive"),
+            ("branch.", ".mergeoptions"),
             ("mergetool.", ".cmd"),
             ("mergetool.", ".path"),
             ("guitool.", ".cmd"),
