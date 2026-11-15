@@ -12,6 +12,7 @@ use crate::filesystem::identity::metadata::{LocatorFile, LocatorKind, MetadataEr
 use crate::repository::Binding;
 
 mod config;
+pub(crate) mod plan;
 
 /// Why a recorded location or complete configuration cannot pass the private audit.
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +33,8 @@ pub(crate) enum AuditError {
     Malformed,
     #[error("Git configuration contains an unsupported scope")]
     UnsupportedScope,
+    #[error("Git remote requires a nonempty URL in the audited configuration")]
+    MissingRemoteUrl,
     #[error("Git configuration exceeds its audit byte limit")]
     TooLarge,
     #[error("Git configuration origin exceeds its provenance traversal bounds")]
@@ -86,6 +89,23 @@ impl BoundGit {
     /// # Errors
     /// Refuses when the held roots or their current common-directory binding cannot be rechecked.
     pub(crate) fn audit_arguments(&self) -> Result<Vec<OsString>, AuditError> {
+        let mut arguments = self.bound_arguments()?;
+        arguments.extend(
+            [
+                "config",
+                "--null",
+                "--list",
+                "--show-origin",
+                "--show-scope",
+                "--includes",
+            ]
+            .map(OsString::from),
+        );
+        Ok(arguments)
+    }
+
+    /// Rechecks the held binding before constructing an explicitly located invocation.
+    fn bound_arguments(&self) -> Result<Vec<OsString>, AuditError> {
         self.recheck()?;
         Ok([
             "--no-pager".into(),
@@ -93,12 +113,6 @@ impl BoundGit {
             self.worktree.recorded_path().into(),
             format!("--git-dir={}", self.git.recorded_path()).into(),
             format!("--work-tree={}", self.worktree.recorded_path()).into(),
-            "config".into(),
-            "--null".into(),
-            "--list".into(),
-            "--show-origin".into(),
-            "--show-scope".into(),
-            "--includes".into(),
         ]
         .into())
     }

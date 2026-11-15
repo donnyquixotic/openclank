@@ -14,6 +14,7 @@ use crate::repository::Selection;
 
 mod binding;
 mod config;
+mod plan;
 #[cfg(unix)]
 mod provenance;
 mod selectors;
@@ -179,6 +180,29 @@ fn run_environment(
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     isolate_system: bool,
 ) -> Output {
+    let output = invoke_environment(root, args, isolate_system, None);
+    assert!(output.status.success(), "{output:?}");
+    output
+}
+
+/// Keeps expected native failures observable without weakening successful-command assertions.
+fn invoke_environment(
+    root: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    isolate_system: bool,
+    ssh: Option<&Path>,
+) -> Output {
+    invoke_with_exec_path(root, args, isolate_system, ssh, None)
+}
+
+/// Owned auxiliary transport programs make native protocol effects observable without networking.
+fn invoke_with_exec_path(
+    root: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    isolate_system: bool,
+    ssh: Option<&Path>,
+    exec_path: Option<&Path>,
+) -> Output {
     let stdout = root.join("stdout");
     let stderr = root.join("stderr");
     let mut command = Command::new("git");
@@ -194,6 +218,12 @@ fn run_environment(
     if isolate_system {
         command.env("GIT_CONFIG_NOSYSTEM", "1");
     }
+    if let Some(ssh) = ssh {
+        command.env("GIT_SSH", ssh).env("GIT_SSH_VARIANT", "ssh");
+    }
+    if let Some(exec_path) = exec_path {
+        command.env("GIT_EXEC_PATH", exec_path);
+    }
     let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
@@ -207,11 +237,9 @@ fn run_environment(
         }
         std::thread::sleep(Duration::from_millis(1));
     };
-    let output = Output {
+    Output {
         status,
         stdout: fs::read(stdout).unwrap(),
         stderr: fs::read(stderr).unwrap(),
-    };
-    assert!(status.success(), "{output:?}");
-    output
+    }
 }
