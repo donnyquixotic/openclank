@@ -5,6 +5,7 @@ use crate::git::plan::input::{BranchRef, RemoteName};
 use crate::git::plan::transport::{Direction, FileRemotes, UrlQuery};
 use crate::git::plan::{self, Class, Operation, PlanError};
 
+mod automatic;
 mod groups;
 mod legacy;
 mod transport;

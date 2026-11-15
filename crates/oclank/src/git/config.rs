@@ -48,7 +48,10 @@ pub(super) fn audit(bound: &BoundGit, bytes: &[u8]) -> Result<(), AuditError> {
             _ => return Err(AuditError::Malformed),
         };
         let untrusted = untrusted_origin(bound, scope, origin)? || scoped;
-        if (untrusted && keys::executable(key)) || keys::unsafe_remote(key, value) {
+        if (untrusted && keys::executable(key))
+            || keys::unsafe_remote(key, value)
+            || keys::automatic_transport(key)
+        {
             return Err(AuditError::Key(key.to_owned()));
         }
     }

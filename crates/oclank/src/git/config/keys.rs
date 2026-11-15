@@ -97,6 +97,24 @@ pub(super) fn executable(key: &str) -> bool {
         .any(|(prefix, field)| key.starts_with(prefix) && key.ends_with(field))
 }
 
+/// Refuses automatic-object-source configuration at every scope in the private command subset.
+pub(super) fn automatic_transport(key: &str) -> bool {
+    if key.eq_ignore_ascii_case("extensions.partialclone")
+        || key.eq_ignore_ascii_case("fetch.bundleuri")
+    {
+        return true;
+    }
+    let Some((section, rest)) = key.split_once('.') else {
+        return false;
+    };
+    section.eq_ignore_ascii_case("promisor")
+        || section.eq_ignore_ascii_case("remote")
+            && rest.rsplit_once('.').is_some_and(|(_, field)| {
+                field.eq_ignore_ascii_case("promisor")
+                    || field.eq_ignore_ascii_case("partialclonefilter")
+            })
+}
+
 /// Rejects namespace-escaping fetch mappings and history-rewriting mirror or push settings.
 pub(super) fn unsafe_remote(key: &str, value: Option<&[u8]>) -> bool {
     let Some((section, rest)) = key.split_once('.') else {
