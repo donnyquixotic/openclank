@@ -6,6 +6,9 @@ use oclank_core::record::{PermissionMode, Policy};
 use oclank_core::tools::{PreparedScript, ScriptRefusal};
 use std::os::unix::fs::symlink;
 
+mod regressions;
+pub(super) use regressions::{regression, unsupported_oracles};
+
 pub(super) fn native(backend: &Backend, root: &Path) {
     let work = root.join("work");
     let data = root.join("data");

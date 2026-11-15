@@ -336,3 +336,44 @@ fn escaped_record_size_may_refuse_a_preview_that_fits_as_display_text() {
     assert!(preview.len() < crate::record::MAX_INLINE_BYTES);
     assert!(serde_json::to_vec(&preview).unwrap().len() - 2 <= crate::record::MAX_INLINE_BYTES);
 }
+
+#[test]
+fn function_entry_uncertainty_survives_nested_command_substitutions() {
+    for source in [
+        "f() { /bin/printf '%s' \"$(/bin/true >out)\"; }; cd /; f",
+        "f() { /bin/printf '%s' \"$(/bin/printf '%s' \"$(/bin/true >out)\")\"; }; cd /; f",
+        "f() { (/bin/printf '%s' \"$(/bin/true >out)\"); }; cd /; f",
+    ] {
+        let backend = Backend::default();
+        let prepared = prepare(source, policy(), &backend);
+        let preview = prepared
+            .review(&Redactor::new(), &policy(), &CommandRules::default())
+            .unwrap();
+        assert!(
+            preview.contains("destination confinement is not established"),
+            "{source}: {preview}"
+        );
+        assert!(!preview.contains("lexical \"/work/out\""), "{source}");
+        assert_eq!(backend.observations.load(Ordering::SeqCst), 0, "{source}");
+    }
+    let stable = prepare(
+        "f() { /bin/true >out; }; /bin/good >stable",
+        policy(),
+        &Backend::default(),
+    );
+    assert!(
+        stable
+            .review(&Redactor::new(), &policy(), &CommandRules::default())
+            .unwrap()
+            .contains("lexical \"/work/stable\"")
+    );
+    let outside = prepare(
+        "f() { /bin/printf '%s' \"$(/bin/true >/outside/out)\"; }; cd /; f",
+        policy(),
+        &Backend::default(),
+    );
+    assert!(matches!(
+        outside.review(&Redactor::new(), &policy(), &CommandRules::default()),
+        Err(ScriptRefusal::OutsideRedirection { index: 0 })
+    ));
+}

@@ -180,6 +180,7 @@ fn command_screens_and_floor_precede_current_denies_and_mandatory_asks() {
     let restriction = spelling("private/file");
     let absolute = spelling("work/proj/private/file");
     let paths = [CommandSpelling {
+        in_worktree: true,
         restriction_spelling: &restriction,
         absolute_spelling: &absolute,
     }];

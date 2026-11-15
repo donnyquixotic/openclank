@@ -38,6 +38,9 @@ impl ScriptInput {
     /// Returns a fixed input failure. Unsupported parser forms are refusals, not unresolved
     /// command facts or permission to run without deny screening. Live schema and consent
     /// integration must assess the supported subset's usability before offering script input.
+    /// This private subset refuses valid `/bin/sh` heredocs, escaped newlines, double-quoted
+    /// parameter operands such as `"${VAR:-fallback}"`, and even literal `function` tokens.
+    /// An unsupported refusal does not claim that the source is invalid shell syntax.
     pub fn parse(
         source: &str,
         timeout_s: u64,

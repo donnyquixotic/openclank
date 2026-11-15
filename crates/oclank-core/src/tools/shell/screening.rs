@@ -265,6 +265,7 @@ impl PreparedScript {
             .zip(&relative)
         {
             spellings.push(CommandSpelling {
+                in_worktree: restriction.is_some(),
                 restriction_spelling: restriction.as_ref().unwrap_or(absolute),
                 absolute_spelling: absolute,
             });

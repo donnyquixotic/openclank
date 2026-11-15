@@ -47,6 +47,7 @@ fn real_predicates_short_circuit_a_later_worktree_error_in_contract_order() {
     let restriction = spelling("current/file");
     let absolute = spelling("work/current/file");
     let paths = [CommandSpelling {
+        in_worktree: true,
         restriction_spelling: &restriction,
         absolute_spelling: &absolute,
     }];

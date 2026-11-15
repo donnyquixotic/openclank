@@ -75,6 +75,7 @@ impl Walker {
                 ascii_identifier(name)?;
                 self.analysis.other_words.push(Word::Literal(name.clone()));
                 let before = self.context.clone();
+                self.context.uncertain = true;
                 self.context.forced = Some(Unresolved::Function);
                 let result = self.compound(body);
                 self.context = before;
@@ -180,8 +181,7 @@ impl Walker {
             kind,
             descriptor: *descriptor,
             target,
-            uncertain_context: self.context.uncertain
-                || self.context.forced == Some(Unresolved::Function),
+            uncertain_context: self.context.uncertain,
         });
         Ok(())
     }

@@ -45,6 +45,7 @@ fn screen_path(
         live,
         &[b"tool", &value, b"/usr/bin/tool", b"/work"],
         &[CommandSpelling {
+            in_worktree: restriction != absolute,
             restriction_spelling: restriction,
             absolute_spelling: absolute,
         }],
@@ -61,6 +62,7 @@ fn every_complete_value_is_screened_before_any_exclusion_without_text_conversion
     let secret = spelling(".env");
     let absolute = spelling("work/.env");
     let paths = [CommandSpelling {
+        in_worktree: true,
         restriction_spelling: &secret,
         absolute_spelling: &absolute,
     }];
@@ -137,10 +139,12 @@ fn every_qualified_lexical_or_resolved_entry_is_checked() {
     let secret = spelling(".env");
     let absolute_secret = spelling("work/.env");
     let safe = CommandSpelling {
+        in_worktree: true,
         restriction_spelling: &safe,
         absolute_spelling: &absolute_safe,
     };
     let secret = CommandSpelling {
+        in_worktree: true,
         restriction_spelling: &secret,
         absolute_spelling: &absolute_secret,
     };
@@ -192,6 +196,7 @@ fn data_roots_use_absolute_component_boundaries_including_filesystem_root() {
     let root = spelling("");
     let public = spelling("public/file");
     let paths = [CommandSpelling {
+        in_worktree: false,
         restriction_spelling: &public,
         absolute_spelling: &public,
     }];

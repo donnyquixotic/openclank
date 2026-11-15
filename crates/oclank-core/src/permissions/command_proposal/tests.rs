@@ -59,6 +59,7 @@ impl Names {
     }
     fn lend(&self) -> CommandPath<'_> {
         let spelling = CommandSpelling {
+            in_worktree: self.relative.is_some(),
             restriction_spelling: self.relative.as_ref().unwrap_or(&self.absolute),
             absolute_spelling: &self.absolute,
         };

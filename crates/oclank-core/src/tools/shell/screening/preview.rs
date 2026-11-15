@@ -4,9 +4,10 @@ use super::super::script::RedirectionKind;
 use super::{
     Command, Policy, PreparedScript, Redactor, ScriptRefusal, Spelling, Word, relative_to,
 };
-use crate::permissions::{CommandArgumentKind, builtin_protected, protected};
+use crate::permissions::{CommandArgumentKind, CommandSpelling, builtin_protected, protected};
 use crate::record::MAX_INLINE_BYTES;
 use crate::redact::presentation_withheld;
+use crate::tools::command::CommandFacts;
 
 impl PreparedScript {
     /// Builds one complete display from the same held facts used by the deny recheck.
@@ -73,12 +74,6 @@ impl PreparedScript {
         let description = match (command, observed) {
             (Command::Prefix { program, arguments }, Some(prepared)) => {
                 let facts = prepared.facts();
-                let protection = facts.arguments.iter().any(|argument| match argument.kind {
-                    CommandArgumentKind::Path(path) => path
-                        .worktree
-                        .is_some_and(|names| names.iter().any(|name| self.protected(name, live))),
-                    _ => false,
-                });
                 let uncertain = facts
                     .arguments
                     .iter()
@@ -86,19 +81,15 @@ impl PreparedScript {
                     .map(|argument| argument.value)
                     .collect::<Vec<_>>();
                 let git_uncertain = facts.arguments.iter().any(|argument| matches!(argument.kind, CommandArgumentKind::Path(path) if !path.outside_git));
+                let paths = self.argument_paths(&facts, live)?;
                 let uncertainty =
                     serde_json::to_string(&uncertain).map_err(|_| ScriptRefusal::Preview)?;
                 format!(
-                    "{} -> lookup {}; canonical {}; args {}{}; unresolved argument paths {uncertainty}{}",
+                    "{} -> lookup {}; canonical {}; args {}; unresolved argument paths {uncertainty}{};\nnative path observations:\n{paths}",
                     quoted(program)?,
                     quoted(prepared.lookup())?,
                     quoted(facts.canonical)?,
                     words(arguments)?,
-                    if protection {
-                        "; names a protected location (fresh consent required)"
-                    } else {
-                        ""
-                    },
                     if git_uncertain {
                         "; Git location overlaps or its check is unavailable"
                     } else {
@@ -123,6 +114,99 @@ impl PreparedScript {
             ),
         };
         Ok(description)
+    }
+
+    /// Every retained argument coordinate is rendered losslessly, including lexical-only failures.
+    fn argument_paths(
+        &self,
+        facts: &CommandFacts<'_>,
+        live: &Policy,
+    ) -> Result<String, ScriptRefusal> {
+        let mut display = String::new();
+        let mut paired = Vec::new();
+        for argument in &facts.arguments {
+            match argument.kind {
+                CommandArgumentKind::Path(path) | CommandArgumentKind::BareMissing(path) => {
+                    let kind = if matches!(argument.kind, CommandArgumentKind::BareMissing(_)) {
+                        "bare missing data (path coordinates only)"
+                    } else {
+                        "path candidate"
+                    };
+                    line(
+                        &mut display,
+                        &format!("{}: {kind}", quoted(argument.value)?),
+                    )?;
+                    for (name, spelling) in ["lexical", "resolved"].into_iter().zip(path.spellings)
+                    {
+                        line(
+                            &mut display,
+                            &format!("  {name}: {}", self.spelling_preview(spelling, live)?),
+                        )?;
+                        paired.push(spelling);
+                    }
+                }
+                CommandArgumentKind::Unavailable => {
+                    line(
+                        &mut display,
+                        &format!(
+                            "{}: path resolution unavailable; retained coordinates follow",
+                            quoted(argument.value)?
+                        ),
+                    )?;
+                }
+                CommandArgumentKind::Empty => {
+                    line(
+                        &mut display,
+                        &format!("{}: empty data", quoted(argument.value)?),
+                    )?;
+                }
+            }
+        }
+        for &spelling in &facts.spellings {
+            if !paired.iter().any(|held| {
+                held.in_worktree == spelling.in_worktree
+                    && held.absolute_spelling == spelling.absolute_spelling
+                    && held.restriction_spelling == spelling.restriction_spelling
+            }) {
+                line(
+                    &mut display,
+                    &format!(
+                        "held native coordinate: {}",
+                        self.spelling_preview(spelling, live)?
+                    ),
+                )?;
+            }
+        }
+        if display.is_empty() {
+            display.push_str("none retained");
+        }
+        Ok(display)
+    }
+
+    /// W provenance belongs to each lexical or resolved spelling, rather than to the paired result.
+    fn spelling_preview(
+        &self,
+        spelling: CommandSpelling<'_>,
+        live: &Policy,
+    ) -> Result<String, ScriptRefusal> {
+        let coordinate = if spelling.in_worktree {
+            format!(
+                "W-relative {}",
+                quoted(&component_text(spelling.restriction_spelling)?)?
+            )
+        } else {
+            "outside W".into()
+        };
+        let notice = if spelling.in_worktree && self.protected(spelling.restriction_spelling, live)
+        {
+            "; names a protected location (fresh consent required)"
+        } else {
+            ""
+        };
+        Ok(format!(
+            "absolute {}; {coordinate}{notice}",
+            quoted(&absolute(spelling.absolute_spelling)?)?
+        ))
     }
 
     /// Relative destinations are displayed only when their held execution context has a fixed origin.
@@ -193,9 +277,12 @@ fn quoted(text: &str) -> Result<String, ScriptRefusal> {
 
 /// A native name that cannot be displayed losslessly refuses before consent.
 fn absolute(path: &Spelling) -> Result<String, ScriptRefusal> {
-    let text =
-        String::from_utf8(path.components().join(&b'/')).map_err(|_| ScriptRefusal::Preview)?;
-    Ok(format!("/{text}"))
+    Ok(format!("/{}", component_text(path)?))
+}
+
+/// Coordinate text is never replaced or decoded lossily for consent.
+fn component_text(path: &Spelling) -> Result<String, ScriptRefusal> {
+    String::from_utf8(path.components().join(&b'/')).map_err(|_| ScriptRefusal::Preview)
 }
 
 fn line(display: &mut String, line: &str) -> Result<(), ScriptRefusal> {
