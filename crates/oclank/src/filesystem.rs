@@ -19,6 +19,16 @@ pub(crate) mod identity;
 
 pub(crate) mod recovery;
 
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The private macOS read operation awaits root context, guidance and alias integration"
+    )
+)]
+mod macos_read;
+
 /// Creates a missing data directory privately without changing existing permissions.
 pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();

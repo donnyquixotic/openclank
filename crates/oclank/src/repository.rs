@@ -10,8 +10,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 mod request;
 mod scope;
-#[cfg(target_os = "linux")]
-mod text;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod text;
 pub(crate) use scope::{Binding, ScopeError, Selection, Unavailable};
 
 /// Tool availability never changes the sources a selected scope loads.
