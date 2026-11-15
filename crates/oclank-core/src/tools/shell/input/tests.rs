@@ -163,3 +163,43 @@ fn unknown_assignment_expansions_do_not_join_fragments_into_an_invented_value() 
         );
     }
 }
+
+#[test]
+fn assignment_wildcards_keep_prefix_credential_pattern_context() {
+    for suffix in ["*", "?", "[ab]", "[", "]"] {
+        let source = format!("TOKEN='abcd'efghijklmnop{suffix} /bin/true");
+        assert_eq!(
+            ScriptInput::parse(&source, 5, &Redactor::new()).err(),
+            Some(ScriptInputError::Credential),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn assignment_wildcards_keep_standalone_credential_pattern_context() {
+    for suffix in ["*", "?", "[ab]", "[", "]"] {
+        let source = format!("TOKEN='abcd'efghijklmnop{suffix}; /bin/true");
+        assert_eq!(
+            ScriptInput::parse(&source, 5, &Redactor::new()).err(),
+            Some(ScriptInputError::Credential),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn assignment_wildcards_do_not_make_genuine_expansions_literal() {
+    for source in [
+        "TOKEN='abcd'$SUFFIX'efghijklmnop*' /bin/true",
+        "TOKEN='abcd'$SUFFIX'efghijklmnop?'; /bin/true",
+        "TOKEN='abcd'$SUFFIX'efghijklmnop[ab]' /bin/true",
+        "LABEL=~/* /bin/true",
+        "LABEL=:~ /bin/true",
+    ] {
+        assert!(
+            ScriptInput::parse(source, 5, &Redactor::new()).is_ok(),
+            "{source}"
+        );
+    }
+}

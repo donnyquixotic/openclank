@@ -27,6 +27,7 @@ pub(in crate::command) fn native(root: &Path, executable: &Path, case: &str) {
         execution_error(&backend, &context);
         refusals(&backend);
         assignment_patterns(&backend);
+        assignment_expansions(&backend);
     }
 }
 
@@ -282,24 +283,64 @@ fn assignment_patterns(backend: &Backend) {
     let prepared = backend
         .prepare_invocation(safe.execution_call(), &stop(5))
         .unwrap();
-    for (source, observation, value) in [
-        (
-            "TOKEN='abcd'efghijklmnop /bin/true",
-            "TOKEN='abcd'efghijklmnop /usr/bin/printenv TOKEN",
-            b"abcdefghijklmnop\n".as_slice(),
-        ),
-        (
-            "TOKEN='abcd'efghijklmnop; /bin/true",
-            "TOKEN='abcd'efghijklmnop; /bin/printf '%s' \"$TOKEN\"",
-            b"abcdefghijklmnop".as_slice(),
-        ),
+    let directory = prepared.command.worktree().join("oracle");
+    for name in ["abcdefghijklmnopA", "abcdefghijklmnopa"] {
+        fs::write(directory.join(name), b"").unwrap();
+    }
+    for suffix in ["", "*", "?", "[ab]", "[", "]"] {
+        let assignment = format!("TOKEN='abcd'efghijklmnop{suffix}");
+        let value = format!("abcdefghijklmnop{suffix}");
+        for (source, observation, expected) in [
+            (
+                format!("{assignment} /bin/true"),
+                format!("{assignment} /usr/bin/printenv TOKEN"),
+                format!("{value}\n"),
+            ),
+            (
+                format!("{assignment}; /bin/true"),
+                format!("{assignment}; /bin/printf '%s' \"$TOKEN\""),
+                value,
+            ),
+        ] {
+            let observed = oracle(&observation, &prepared);
+            assert_eq!(observed.0, expected.as_bytes(), "{observation}");
+            assert_eq!(observed.1, Vec::<u8>::new());
+            assert_eq!(
+                ScriptInput::parse(&source, 5, &Redactor::new()).err(),
+                Some(ScriptInputError::Credential),
+                "{source}"
+            );
+        }
+    }
+}
+
+fn assignment_expansions(backend: &Backend) {
+    let safe = ScriptInput::parse("/bin/true", 5, &Redactor::new()).unwrap();
+    let prepared = backend
+        .prepare_invocation(safe.execution_call(), &stop(5))
+        .unwrap();
+    let home = prepared.environment.variables().get("HOME").unwrap();
+    let directory = prepared.command.worktree().join("oracle");
+    for name in ["a", "b"] {
+        fs::write(directory.join(name), b"").unwrap();
+    }
+    for (spelling, expected) in [
+        ("*", "*".to_owned()),
+        ("?", "?".to_owned()),
+        ("[ab]", "[ab]".to_owned()),
+        ("~", home.clone()),
+        (":~", format!(":{home}")),
+        ("~:~", format!("{home}:{home}")),
+        ("~/*", format!("{home}/*")),
+        ("':'~", ":~".to_owned()),
+        ("''~", "~".to_owned()),
+        ("foo~bar", "foo~bar".to_owned()),
+        (r"\~", "~".to_owned()),
     ] {
-        let observed = oracle(observation, &prepared);
-        assert_eq!(observed.0, value);
+        let source = format!("X={spelling}; /bin/printf '%s' \"$X\"");
+        let observed = oracle(&source, &prepared);
+        assert_eq!(observed.0, expected.as_bytes(), "{source}");
         assert_eq!(observed.1, Vec::<u8>::new());
-        assert_eq!(
-            ScriptInput::parse(source, 5, &Redactor::new()).err(),
-            Some(ScriptInputError::Credential)
-        );
+        assert!(ScriptInput::parse(&source, 5, &Redactor::new()).is_ok());
     }
 }

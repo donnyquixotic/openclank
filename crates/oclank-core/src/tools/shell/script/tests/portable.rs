@@ -178,3 +178,41 @@ fn only_one_digit_io_descriptors_have_portable_fact_boundaries() {
     );
     assert_eq!(separated.redirections[0].descriptor, None);
 }
+
+#[test]
+fn assignment_metacharacters_are_literal_while_command_arguments_remain_unknown() {
+    let analysis = text("X=*?[]; printf * ? [ab]");
+    assert_eq!(
+        analysis.assignments,
+        vec![Assignment {
+            name: "X".into(),
+            value: literal("*?[]")
+        }]
+    );
+    let Command::Prefix { arguments, .. } = &analysis.commands[0] else {
+        panic!("literal printf prefix")
+    };
+    assert_eq!(arguments.len(), 3);
+    assert!(
+        arguments
+            .iter()
+            .all(|word| matches!(word, Word::Expanded(_)))
+    );
+}
+
+#[test]
+fn assignment_tilde_positions_preserve_genuine_expansion_uncertainty() {
+    for (source, expected) in [
+        ("X=~; printf x", Word::Expanded(vec![])),
+        ("X=:~; printf x", Word::Expanded(vec![":".into()])),
+        ("X=~:~; printf x", Word::Expanded(vec![":".into()])),
+        ("X=~/*; printf x", Word::Expanded(vec!["/*".into()])),
+        ("X=':'~; printf x", literal(":~")),
+        ("X=''~; printf x", literal("~")),
+        ("X=foo~bar; printf x", literal("foo~bar")),
+        (r"X=\~; printf x", literal("~")),
+    ] {
+        let analysis = text(source);
+        assert_eq!(analysis.assignments[0].value, expected, "{source}");
+    }
+}

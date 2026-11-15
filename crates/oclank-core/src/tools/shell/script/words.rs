@@ -49,7 +49,7 @@ impl Walker {
         self.word_in_context(word, false)
     }
 
-    /// Assignment values also permit tilde prefixes after unquoted colons.
+    /// Assignment values preserve wildcard bytes and permit tilde prefixes after unquoted colons.
     pub(super) fn assignment_word(
         &mut self,
         word: &ast::TopLevelWord<String>,
@@ -136,7 +136,7 @@ impl Walker {
             | SimpleWord::Question
             | SimpleWord::SquareOpen
             | SimpleWord::SquareClose => {
-                if quoted {
+                if quoted || parts.assignment {
                     parts.literal.push_str(match word {
                         SimpleWord::Star => "*",
                         SimpleWord::Question => "?",
