@@ -31,7 +31,7 @@ pub(super) fn scope_snapshot(root: &Path, label: &str) {
 
 pub(super) fn controls(root: PathBuf, case: String, sender: tokio::sync::mpsc::Sender<Command>) {
     std::thread::spawn(move || {
-        let reload = case == "script-refresh";
+        let reload = case.ends_with("-refresh");
         wait(&root.join(if reload { "reload-go" } else { "queue-go" }));
         sender
             .blocking_send(if reload {
@@ -53,7 +53,7 @@ pub(super) fn controls(root: PathBuf, case: String, sender: tokio::sync::mpsc::S
     reason = "The isolated script fixture cuts the actual application at one record event"
 )]
 pub(super) fn event(root: &Path, case: &str, event: &Event) {
-    if case == "script-refresh"
+    if case.ends_with("-refresh")
         && root.join("reload-go").exists()
         && matches!(
             &event.kind,

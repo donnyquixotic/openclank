@@ -68,7 +68,7 @@ fn child() {
     if case.starts_with("script-") {
         script_support::scope_snapshot(&root, "after-startup");
     }
-    if case == "script-refresh" || case.starts_with("script-crash-") {
+    if case.ends_with("-refresh") || case.starts_with("script-crash-") {
         script_support::controls(root.clone(), case.clone(), sender.clone());
     }
     let runtime = crate::launch::runtime().unwrap();

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use super::admit::Ran;
 use super::shell_prepared::{PreparationFailure, PreparedShell};
 use super::{Session, SessionError, error_message};
-use crate::permissions::CommandDecision;
+use crate::permissions::{CommandDecision, CurrentDeny, command_decision};
 use crate::record::{
     Decision, MAX_INLINE_BYTES, Op, PermissionDecided, PolicyDenial, RecordBody, RuleRef,
     ToolStatus,
@@ -70,6 +70,7 @@ impl Session {
         }
         let script = prepared.script().ok_or(ScriptRefusal::Metadata)?;
         let mut display = script.review(&self.redactor, &self.live.policy, &self.live.commands)?;
+        self.screen_script_interpreter(prepared)?;
         let quote = |value: &str| serde_json::to_string(value).map_err(|_| ScriptRefusal::Preview);
         write!(
             display,
@@ -90,6 +91,34 @@ impl Session {
             return Err(ScriptRefusal::Preview);
         }
         Ok(display)
+    }
+
+    /// Applies only denial rows to the actual execution wrapper, retaining mandatory fresh consent.
+    fn screen_script_interpreter(&self, prepared: &PreparedShell) -> Result<(), ScriptRefusal> {
+        let denies = self
+            .live
+            .commands
+            .denies()
+            .iter()
+            .map(|row| CurrentDeny {
+                index: row.index,
+                selector: row.selector.as_ref(),
+                subcommands: &row.subcommands,
+                any_arg: row.any_arg.as_deref(),
+            })
+            .collect::<Vec<_>>();
+        let decision = command_decision(
+            &self.redactor,
+            &self.snapshot.policy,
+            &self.live.policy,
+            prepared.command().facts().view(),
+            &denies,
+        )?;
+        if matches!(decision, CommandDecision::Ask(_)) {
+            Ok(())
+        } else {
+            Err(ScriptRefusal::Interpreter(decision))
+        }
     }
 
     /// Keeps credential denials distinct from unsupported syntax and metadata preparation errors.
@@ -121,19 +150,23 @@ impl Session {
             ScriptRefusal::Credential => Some((PolicyDenial::CredentialInArguments, None)),
             ScriptRefusal::SecretRedirection { .. } => Some((PolicyDenial::SecretExclusion, None)),
             ScriptRefusal::OutsideRedirection { .. } => Some((PolicyDenial::ProtectedPath, None)),
-            ScriptRefusal::Command { decision, .. } => match decision {
-                CommandDecision::Credential => Some((PolicyDenial::CredentialInArguments, None)),
-                CommandDecision::SecretExclusion => Some((PolicyDenial::SecretExclusion, None)),
-                CommandDecision::Floor(hit) => Some((
-                    PolicyDenial::Rule,
-                    Some(
-                        u32::try_from(hit.index())
-                            .map_err(|_| SessionError::PreparedCommandMismatch)?,
-                    ),
-                )),
-                CommandDecision::UserDeny(index) => Some((PolicyDenial::Rule, Some(*index))),
-                CommandDecision::Ask(_) => None,
-            },
+            ScriptRefusal::Command { decision, .. } | ScriptRefusal::Interpreter(decision) => {
+                match decision {
+                    CommandDecision::Credential => {
+                        Some((PolicyDenial::CredentialInArguments, None))
+                    }
+                    CommandDecision::SecretExclusion => Some((PolicyDenial::SecretExclusion, None)),
+                    CommandDecision::Floor(hit) => Some((
+                        PolicyDenial::Rule,
+                        Some(
+                            u32::try_from(hit.index())
+                                .map_err(|_| SessionError::PreparedCommandMismatch)?,
+                        ),
+                    )),
+                    CommandDecision::UserDeny(index) => Some((PolicyDenial::Rule, Some(*index))),
+                    CommandDecision::Ask(_) => None,
+                }
+            }
             ScriptRefusal::Stopped(stopped) => {
                 return self.shell_preparation_failure(op, &CommandFailure::Stopped(*stopped));
             }

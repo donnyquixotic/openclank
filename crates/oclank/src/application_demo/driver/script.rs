@@ -1,6 +1,7 @@
 //! Real terminal consent drives live scripts, current-source reload and same-files recovery cuts.
 
 use super::*;
+mod screening;
 
 pub(super) fn exercise(case: &str) {
     let scratch = Scratch::created("script-application");
@@ -11,22 +12,16 @@ pub(super) fn exercise(case: &str) {
             .map(|path| PathBuf::from(path).join(case)),
     };
     configure(&root);
-    if case == "script-refresh" {
-        fs::create_dir(root.join("data/rules")).unwrap();
-        fs::write(
-            root.join("data/rules/global.toml"),
-            format!(
-                "version=1\n[[deny]]\nname='late-command'\nexecutable={:?}",
-                root.join("work/client").to_str().unwrap()
-            ),
-        )
-        .unwrap();
-    }
+    screening::configure(&root, case);
     nix::sys::prctl::set_child_subreaper(true).unwrap();
     let _cleanup = crate::command::fixture_process::Cleanup;
     let mut terminal = launch(&root, case);
     terminal.until(|_| ready(&root, 0));
     terminal.keys("Run the requested script and verify its actual result.\r");
+    if screening::initial(case) {
+        screening::denied(&root, case, &mut terminal);
+        return;
+    }
     let first = pending(&root, &mut terminal);
     assert_pending(&root, first);
     assert!(!root.join("work/out").exists());
@@ -44,7 +39,7 @@ pub(super) fn exercise(case: &str) {
         verify_success(&root);
     } else if matches!(
         case,
-        "script-no" | "script-prompt-cancel" | "script-refresh"
+        "script-no" | "script-prompt-cancel" | "script-refresh" | "script-wrapper-refresh"
     ) {
         refuse(&root, case, first, &mut terminal);
     } else if case == "script-error" {
@@ -90,25 +85,47 @@ pub(super) fn exercise(case: &str) {
 }
 
 fn refuse(root: &Path, case: &str, first: u64, terminal: &mut Terminal) {
-    if case == "script-refresh" {
+    if case.ends_with("-refresh") {
         let policies = records(root)
             .into_iter()
             .filter(|record| record["type"] == "policy")
             .collect::<Vec<_>>();
+        if case == "script-wrapper-refresh" {
+            fs::write(
+                root.join("data/rules/global.toml"),
+                format!(
+                    "version=1\n[[deny]]\nname='blocked-interpreter'\nexecutable={:?}",
+                    fs::canonicalize("/bin/sh").unwrap().to_str().unwrap()
+                ),
+            )
+            .unwrap();
+        }
         fs::write(root.join("reload-go"), b"go").unwrap();
         terminal.until(|_| root.join("reloaded").exists());
         assert_pending(root, first);
-        assert_eq!(
-            records(root)
-                .into_iter()
-                .filter(|record| record["type"] == "policy")
-                .collect::<Vec<_>>(),
-            policies
-        );
+        let published = records(root)
+            .into_iter()
+            .filter(|record| record["type"] == "policy")
+            .collect::<Vec<_>>();
+        if case == "script-refresh" {
+            assert_eq!(published, policies);
+        } else {
+            assert_eq!(published.len(), policies.len() + 1);
+        }
         terminal.keys("y");
     } else {
         terminal.keys(if case == "script-no" { "n" } else { "\x03" });
     }
+    terminal.until(|_| {
+        assert!(
+            !records(root).iter().any(|record| matches!(
+                record["type"].as_str(),
+                Some("tool_intent" | "process_started")
+            )),
+            "denied script dispatched"
+        );
+        root.join("finished").exists()
+    });
     finish(root, terminal);
     let all = records(root);
     assert!(!all.iter().any(|record| matches!(
@@ -120,7 +137,7 @@ fn refuse(root: &Path, case: &str, first: u64, terminal: &mut Terminal) {
             .any(|record| record["type"] == "tool_outcome" && record["status"] == "denied")
     );
     assert!(!root.join("work/out").exists());
-    if case == "script-refresh" {
+    if case.ends_with("-refresh") {
         assert!(
             all.iter()
                 .any(|record| record["type"] == "tool_outcome" && record["reason"] == "rule")
@@ -292,7 +309,7 @@ fn reopen(root: &Path, started: bool) {
     for pass in 0..2 {
         let mut terminal = resume_traced(root, &id, pass);
         if pass == 0 {
-            terminal.wait_for("Did it take effect?");
+            wait_script_verdict(&mut terminal);
             terminal.answer("f");
         }
         terminal.wait_for("Nothing needs you.");
@@ -359,6 +376,15 @@ fn reopen(root: &Path, started: bool) {
             && record["inputs"].as_array().unwrap().contains(&queued)));
         fs::write(root.join(format!("resume-{pass}.log")), terminal.shown()).unwrap();
     }
+}
+
+fn wait_script_verdict(terminal: &mut Terminal) {
+    terminal.wait_for("Did it take effect?");
+    assert!(
+        terminal.shown().contains("/bin/printf run >>invocations"),
+        "recovery must identify the retained script: {}",
+        terminal.shown()
+    );
 }
 
 /// The pre-exec trace belongs to the same PID and namespace as the actual production resume entry.

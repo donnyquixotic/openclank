@@ -14,7 +14,7 @@ mod script;
     not(feature = "test-support"),
     expect(
         unreachable_pub,
-        reason = "The private script boundary is exported only for native test-support fixtures"
+        reason = "Native fixture types remain private unless test-support exports them"
     )
 )]
 pub(crate) mod input;

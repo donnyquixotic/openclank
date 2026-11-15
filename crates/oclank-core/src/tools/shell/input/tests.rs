@@ -256,3 +256,31 @@ fn raw_credential_screen_precedes_actionable_unsupported_refusal() {
         Some(ScriptInputError::Credential)
     );
 }
+
+#[test]
+fn source_display_is_lossless_bounded_and_withholds_decoded_credentials_or_parse_failures() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value("held-private-value").unwrap();
+    let source = "/bin/printf '%s' 'a b'; /bin/true";
+    assert_eq!(
+        script_source_preview(source, &redactor),
+        Some(format!(
+            "shell script: {}",
+            serde_json::to_string(source).unwrap()
+        ))
+    );
+    for source in [
+        "/bin/printf held-private-value; /bin/true",
+        "TOKEN='abcd'efghijklmnop* /bin/true",
+        "native <<END",
+        "native `native`",
+    ] {
+        assert_eq!(script_source_preview(source, &redactor), None, "{source}");
+    }
+    assert_eq!(
+        script_source_preview(&"x".repeat(MAX_BYTES + 1), &redactor),
+        None
+    );
+    let dynamic = "TOKEN=abcd$UNKNOWN'efghijklmnop'; /bin/true";
+    assert!(script_source_preview(dynamic, &redactor).is_some());
+}

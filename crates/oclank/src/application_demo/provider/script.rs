@@ -50,10 +50,20 @@ pub(super) fn call(
             );
             return None;
         }
+        "script-wrapper-deny" | "script-wrapper-refresh" | "script-redirect-escape"
+            if step == 0 =>
+        {
+            "/bin/printf never >out; /bin/true"
+        }
         "script-error" if step == 0 => "/bin/false; /bin/false",
         "script-no" | "script-prompt-cancel" if step == 0 => "/bin/printf never >out; /bin/cat out",
         "script-refresh" if step == 0 => "./client; /bin/printf never >out",
-        "script-no" | "script-refresh" | "script-error" => {
+        "script-no"
+        | "script-refresh"
+        | "script-error"
+        | "script-wrapper-deny"
+        | "script-wrapper-refresh"
+        | "script-redirect-escape" => {
             assert_eq!(step, 1);
             let (_, error) = previous.unwrap();
             assert!(error, "denied script result required");

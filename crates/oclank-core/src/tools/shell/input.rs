@@ -4,6 +4,26 @@ use super::script::{self, Analysis, Assignment, Classified, Command, InvalidScri
 use super::{MAX_BYTES, MAX_TIMEOUT_S, ShellCall};
 use crate::redact::Redactor;
 
+/// Returns a complete quoted source line only after bounded syntax and decoded-value screening.
+///
+/// No paths are observed and no expansion executes. Unsupported, oversized or credential-bearing
+/// source is withheld, including during recovery where recorded arguments are not trusted as safe
+/// presentation. This is a display, never an execution permission.
+#[must_use]
+pub fn script_source_preview(source: &str, redactor: &Redactor) -> Option<String> {
+    ScriptInput::parse(source, 1, redactor).ok()?;
+    let display = format!("shell script: {}", serde_json::to_string(source).ok()?);
+    if display.len() > crate::record::MAX_INLINE_BYTES
+        || crate::redact::presentation_withheld(redactor, &display)
+        || serde_json::to_vec(&display).ok()?.len().saturating_sub(2)
+            > crate::record::MAX_INLINE_BYTES
+    {
+        None
+    } else {
+        Some(display)
+    }
+}
+
 /// Private preparation output, without command admission or execution permission.
 pub struct ScriptInput(Form);
 
