@@ -46,7 +46,7 @@ impl Parts {
 impl Walker {
     /// Removes only POSIX quoting; no variable, substitution, glob or tilde is evaluated.
     pub(super) fn word(&mut self, word: &ast::TopLevelWord<String>) -> Result<Word, InvalidScript> {
-        self.word_in_context(word, false, false)
+        self.word_in_context(word, false)
     }
 
     /// Assignment values also permit tilde prefixes after unquoted colons.
@@ -54,48 +54,39 @@ impl Walker {
         &mut self,
         word: &ast::TopLevelWord<String>,
     ) -> Result<Word, InvalidScript> {
-        self.word_in_context(word, true, false)
+        self.word_in_context(word, true)
     }
 
-    /// Carries enclosing double quotes through parameter operands without evaluating their value.
+    /// Quote boundaries prevent empty quotes from introducing a tilde prefix.
     fn word_in_context(
         &mut self,
         word: &ast::TopLevelWord<String>,
         assignment: bool,
-        quoted: bool,
     ) -> Result<Word, InvalidScript> {
         let mut parts = Parts {
             assignment,
-            tilde_allowed: !quoted,
+            tilde_allowed: true,
             ..Parts::default()
         };
         match &word.0 {
-            ComplexWord::Single(word) => self.segment(word, quoted, &mut parts)?,
+            ComplexWord::Single(word) => self.segment(word, &mut parts)?,
             ComplexWord::Concat(words) => {
                 for word in words {
-                    self.segment(word, quoted, &mut parts)?;
+                    self.segment(word, &mut parts)?;
                 }
             }
         }
         Ok(parts.finish())
     }
 
-    /// Rejects nested quote segments instead of trusting their parameter-operand interpretation.
-    fn segment(
-        &mut self,
-        word: &DefaultWord,
-        quoted: bool,
-        parts: &mut Parts,
-    ) -> Result<(), InvalidScript> {
-        if quoted && !matches!(word, ast::Word::Simple(_)) {
-            return Err(InvalidScript::Unsupported);
-        }
+    /// Ordinary quote segments are interpreted outside unsupported quoted parameter operands.
+    fn segment(&mut self, word: &DefaultWord, parts: &mut Parts) -> Result<(), InvalidScript> {
         match word {
             ast::Word::SingleQuoted(literal) => {
                 parts.literal.push_str(literal);
                 parts.tilde_allowed = false;
             }
-            ast::Word::Simple(word) => self.fragment(word, quoted, parts)?,
+            ast::Word::Simple(word) => self.fragment(word, false, parts)?,
             ast::Word::DoubleQuoted(words) => {
                 parts.tilde_allowed = false;
                 for word in words {
@@ -166,6 +157,14 @@ impl Walker {
         parts: &mut Parts,
     ) -> Result<(), InvalidScript> {
         use ParameterSubstitution as Subst;
+        if quoted
+            && !matches!(
+                substitution,
+                Subst::Command(_) | Subst::Arith(_) | Subst::Len(_)
+            )
+        {
+            return Err(InvalidScript::Unsupported);
+        }
         match substitution {
             Subst::Command(commands) => {
                 let before = self.context.clone();
@@ -190,7 +189,7 @@ impl Walker {
                     self.context.uncertain = true;
                 }
                 if let Some(word) = word {
-                    parts.retain(self.word_in_context(word, false, quoted)?);
+                    parts.retain(self.word(word)?);
                 }
             }
             Subst::RemoveSmallestSuffix(parameter, word)
@@ -199,7 +198,7 @@ impl Walker {
             | Subst::RemoveLargestPrefix(parameter, word) => {
                 parameter_identifier(parameter)?;
                 if let Some(word) = word {
-                    parts.retain(self.word_in_context(word, false, quoted)?);
+                    parts.retain(self.word(word)?);
                 }
             }
         }

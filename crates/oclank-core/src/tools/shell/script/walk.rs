@@ -123,6 +123,11 @@ impl Walker {
         let indirect = program
             .is_some_and(|program| indirect(program) || self.context.functions.contains(program));
         let dynamic = program.is_none_or(str::is_empty);
+        let persistent_assignment = program.is_some_and(special_builtin)
+            && command
+                .redirects_or_env_vars
+                .iter()
+                .any(|prefix| matches!(prefix, RedirectOrEnvVar::EnvVar(_, _)));
         let reason = self.context.forced.or({
             if self.context.uncertain || path_assignment {
                 Some(Unresolved::Context)
@@ -146,7 +151,7 @@ impl Walker {
             }
         };
         self.analysis.commands.push(command);
-        self.context.uncertain |= indirect || dynamic;
+        self.context.uncertain |= indirect || dynamic || persistent_assignment;
         Ok(())
     }
 
@@ -163,6 +168,9 @@ impl Walker {
             Redirect::DupRead(fd, word) => (RedirectionKind::DupRead, fd, word),
             Redirect::DupWrite(fd, word) => (RedirectionKind::DupWrite, fd, word),
         };
+        if descriptor.is_some_and(|descriptor| descriptor > 9) {
+            return Err(InvalidScript::Unsupported);
+        }
         let target = self.word(target)?;
         self.analysis.redirections.push(Redirection {
             kind,
@@ -272,5 +280,26 @@ fn indirect(program: &str) -> bool {
             | "getopts"
             | "hash"
             | "trap"
+    )
+}
+
+/// POSIX special builtins retain prefix assignments in the shell's execution environment.
+fn special_builtin(program: &str) -> bool {
+    matches!(
+        program,
+        ":" | "."
+            | "break"
+            | "continue"
+            | "eval"
+            | "exec"
+            | "exit"
+            | "export"
+            | "readonly"
+            | "return"
+            | "set"
+            | "shift"
+            | "times"
+            | "trap"
+            | "unset"
     )
 }

@@ -95,7 +95,7 @@ fn arithmetic_unicode_names_are_unsupported_in_every_operand_position() {
 
 #[test]
 fn useful_pipeline_redirection_and_parameter_subset_keeps_exact_facts() {
-    let analysis = text(r#"printf "%s" "${REVIEW_UNSET:-fallback}" | grep data >out"#);
+    let analysis = text(r#"printf "%s" ${REVIEW_UNSET:-fallback} | grep data >out"#);
     assert_eq!(
         analysis.commands,
         vec![
@@ -108,7 +108,7 @@ fn useful_pipeline_redirection_and_parameter_subset_keeps_exact_facts() {
     );
     assert_eq!(analysis.redirections[0].kind, RedirectionKind::Write);
     assert_eq!(analysis.redirections[0].target, literal("out"));
-    let nested = text(r#"printf "${REVIEW_UNSET:-$(printf '%s' hidden)}""#);
+    let nested = text(r#"printf "$(printf '%s' hidden)""#);
     assert_eq!(
         nested.commands[0],
         Command::Unresolved {

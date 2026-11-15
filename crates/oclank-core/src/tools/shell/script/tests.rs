@@ -410,7 +410,11 @@ fn background_context_changes_stay_local_and_compound_redirects_precede_the_body
         background.commands[2],
         prefix("printf", vec![literal("outside")])
     );
-    let redirected = text("{ curl target; } >\"${PATH:=out}\"");
+    let redirected = text("{ curl target; } >${PATH:=out}");
+    assert_eq!(
+        classify("{ curl target; } >\"${PATH:=out}\""),
+        Err(InvalidScript::Unsupported)
+    );
     assert!(matches!(
         redirected.commands[0],
         Command::Unresolved {
@@ -459,5 +463,6 @@ fn tilde_expansion_depends_on_word_position_quoting_and_assignment_context() {
     assert_eq!(quoted.other_words, vec![literal("/bin:~")]);
 }
 
+mod portable;
 mod regressions;
 mod subset;

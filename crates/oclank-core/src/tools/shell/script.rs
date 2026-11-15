@@ -69,7 +69,7 @@ pub(super) enum Unresolved {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Redirection {
     pub kind: RedirectionKind,
-    /// None in the source means the operator's default descriptor.
+    /// None selects the operator's default; explicit spellings are single digits from 0 through 9.
     pub descriptor: Option<u16>,
     /// Expanded file targets remain unknown, not an invented confined path.
     pub target: Word,
@@ -108,7 +108,9 @@ pub(super) enum InvalidScript {
 /// and odd trailing backslashes are unsupported even when quoted. Unicode assignment, function,
 /// loop-variable and parameter names are unsupported; ordinary Unicode literal words remain valid.
 /// Heredoc tokens and undelimited `!` tokens are unsupported, including in quoted text.
-/// Additional quote segments inside a double-quoted parameter operand are unsupported.
+/// Parameter operands inside double quotes are unsupported; `$VAR` and `${VAR}` remain valid.
+/// The `function` keyword token, `=#` adjacency and multidigit I/O prefixes are unsupported,
+/// including quoted occurrences.
 /// No command facts are returned on failure.
 pub(super) fn classify(source: &str) -> Result<Classified, InvalidScript> {
     if source.is_empty() || source.len() > MAX_SCRIPT_BYTES || source.contains('\0') {
@@ -149,7 +151,9 @@ fn bounded_tokens(source: &str) -> Result<Vec<Token>, InvalidScript> {
     let mut arithmetic_operators = 0;
     let arithmetic = source.contains("$((");
     for token in Lexer::new(source.chars()) {
-        if matches!(token, Token::DLess | Token::DLessDash) {
+        if matches!(token, Token::DLess | Token::DLessDash)
+            || matches!(&token, Token::Name(name) if name == "function")
+        {
             return Err(InvalidScript::Unsupported);
         }
         if matches!(token, Token::ParenOpen | Token::CurlyOpen)
@@ -169,12 +173,34 @@ fn bounded_tokens(source: &str) -> Result<Vec<Token>, InvalidScript> {
         tokens.push(token);
     }
     if tokens
-        .windows(2)
-        .any(|pair| matches!(pair[0], Token::Bang) && !pair[1].is_word_delimiter())
+        .array_windows::<2>()
+        .any(|[first, second]| unsupported_pair(first, second))
     {
         return Err(InvalidScript::Unsupported);
     }
     Ok(tokens)
+}
+
+/// Rejects adjacencies whose interpretation changes POSIX word or portable descriptor boundaries.
+fn unsupported_pair(first: &Token, second: &Token) -> bool {
+    matches!((first, second), (Token::Equals, Token::Pound))
+        || (matches!(first, Token::Bang) && !second.is_word_delimiter())
+        || (matches!(first, Token::Literal(number) if number.len() > 1 && number.bytes().all(|byte| byte.is_ascii_digit()))
+            && redirection_operator(second))
+}
+
+/// Heredoc operators are already unsupported before descriptor checking.
+const fn redirection_operator(token: &Token) -> bool {
+    matches!(
+        token,
+        Token::Less
+            | Token::Great
+            | Token::LessGreat
+            | Token::DGreat
+            | Token::Clobber
+            | Token::LessAnd
+            | Token::GreatAnd
+    )
 }
 
 /// Rejects Unicode identifier extensions without rejecting Unicode literal words.
