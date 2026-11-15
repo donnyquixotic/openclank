@@ -75,6 +75,7 @@ impl Paths {
     fn path(&self, inside: bool, outside_git: bool) -> CommandPath<'_> {
         CommandPath {
             spellings: std::array::from_fn(|index| CommandSpelling {
+                in_worktree: inside,
                 restriction_spelling: if inside {
                     &self.relative[index]
                 } else {

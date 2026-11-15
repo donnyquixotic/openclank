@@ -82,6 +82,8 @@ pub(super) struct Redirection {
     pub descriptor: Option<u16>,
     /// Expanded file targets remain unknown, not an invented confined path.
     pub target: Word,
+    /// Relative targets lack a fixed W origin after shell context effects or inside a function.
+    pub uncertain_context: bool,
 }
 
 /// The parser retains the actual operation for later path and presentation checks.

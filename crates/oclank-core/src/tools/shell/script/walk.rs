@@ -75,6 +75,7 @@ impl Walker {
                 ascii_identifier(name)?;
                 self.analysis.other_words.push(Word::Literal(name.clone()));
                 let before = self.context.clone();
+                self.context.uncertain = true;
                 self.context.forced = Some(Unresolved::Function);
                 let result = self.compound(body);
                 self.context = before;
@@ -180,6 +181,7 @@ impl Walker {
             kind,
             descriptor: *descriptor,
             target,
+            uncertain_context: self.context.uncertain,
         });
         Ok(())
     }
@@ -195,7 +197,11 @@ impl Walker {
                 | CompoundCommandKind::Until(_)
                 | CompoundCommandKind::For { .. }
         )
-        .then_some((self.analysis.commands.len(), self.context.functions.len()));
+        .then_some((
+            self.analysis.commands.len(),
+            self.analysis.redirections.len(),
+            self.context.functions.len(),
+        ));
         match &command.kind {
             CompoundCommandKind::Brace(commands) => self.list(commands)?,
             CompoundCommandKind::Subshell(commands) => {
@@ -241,10 +247,13 @@ impl Walker {
                 }
             }
         }
-        if let Some((start, functions_before)) = loop_start
+        if let Some((start, redirects, functions_before)) = loop_start
             && (self.context.uncertain || self.context.functions.len() != functions_before)
         {
             self.invalidate_loop(start);
+            for redirect in &mut self.analysis.redirections[redirects..] {
+                redirect.uncertain_context = true;
+            }
         }
         Ok(())
     }

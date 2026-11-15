@@ -70,6 +70,18 @@ impl CommandBackend for Backend {
     fn prepare(&self, call: &ShellCall, stop: &Stop) -> Result<Box<dyn Prepared>, CommandFailure> {
         Ok(Box::new(self.prepare_invocation(call, stop)?))
     }
+
+    fn script_path(
+        &self,
+        value: &str,
+        stop: &Stop,
+    ) -> Result<oclank_core::tools::command::ScriptPathFacts, CommandFailure> {
+        stop.check()?;
+        let result = super::paths::script_path(&self.search.worktree, value, &self.data)
+            .map_err(|error| CommandFailure::Preparation(error.to_string()))?;
+        stop.check()?;
+        Ok(result)
+    }
 }
 
 impl Backend {

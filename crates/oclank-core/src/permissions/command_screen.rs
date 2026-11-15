@@ -8,6 +8,8 @@ use crate::redact::Redactor;
 /// One qualified lexical or resolved path spelling, supplied independently of the other.
 #[derive(Clone, Copy, Debug)]
 pub struct CommandSpelling<'a> {
+    /// Selects W-relative restriction coordinates independently for this one observation.
+    pub in_worktree: bool,
     /// W-relative inside W, absolute outside W; the entry role is ignored.
     pub restriction_spelling: &'a Spelling,
     /// Complete absolute normal components with an implicit root marker.

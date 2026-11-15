@@ -57,6 +57,27 @@ pub trait CommandBackend: Send + Sync {
         call: &ShellCall,
         stop: &Stop,
     ) -> Result<Box<dyn PreparedCommand>, CommandFailure>;
+
+    /// Observes an exact script redirection target without option-derived candidates or execution.
+    ///
+    /// # Errors
+    /// Returns unavailable metadata or a stop before any process exists.
+    fn script_path(&self, _value: &str, _stop: &Stop) -> Result<ScriptPathFacts, CommandFailure> {
+        Err(CommandFailure::Preparation(
+            "script path metadata is unavailable".into(),
+        ))
+    }
+}
+
+/// Owned lexical and resolved coordinates for one script target, without an access permission.
+pub struct ScriptPathFacts {
+    pub lexical: Spelling,
+    /// A failed native resolution remains visible uncertainty, never a fabricated destination.
+    pub resolved: Result<Spelling, ErrorKind>,
+    pub worktree: Spelling,
+    pub data_roots: [Spelling; 2],
+    /// Original, joined and traversal bytes, retained even when resolution fails.
+    pub values: Vec<Vec<u8>>,
 }
 
 /// One resolved invocation, owning its original words and every fact used at admission.

@@ -44,6 +44,8 @@ pub use command_allow::{
     CommandAllowError, CommandArgumentFact, CommandArgumentKind, CommandPath, command_allow_paths,
     first_command_allow,
 };
+pub(crate) use command_allow::{builtin_protected, protected};
+pub(crate) use command_decision::script_command_decision;
 pub use command_decision::{CommandDecision, CommandView, CurrentDeny, command_decision};
 pub use command_options::{
     CommandArgument, CommandArgumentError, CommandArgumentLayout, CommandArgumentProblem,

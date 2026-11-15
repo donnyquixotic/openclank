@@ -8,13 +8,6 @@ use super::InvalidArguments;
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Lexical command and redirection facts await session script screening"
-    )
-)]
 mod script;
 
 #[cfg_attr(
@@ -32,6 +25,22 @@ mod script;
     )
 )]
 pub(super) mod input;
+
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(
+        dead_code,
+        reason = "Private script screening awaits session consent and launch wiring"
+    )
+)]
+#[cfg_attr(
+    not(feature = "test-support"),
+    expect(
+        unreachable_pub,
+        reason = "Private script screening is exported only for native fixtures"
+    )
+)]
+pub(super) mod screening;
 
 const MAX_WORDS: usize = 256;
 const MAX_BYTES: usize = 8192;

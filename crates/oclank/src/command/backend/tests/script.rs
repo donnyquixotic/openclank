@@ -4,6 +4,22 @@ use super::*;
 use oclank_core::tools::{ScriptInput, ScriptInputError};
 use std::io::Read as _;
 use std::process::{Command, Stdio};
+mod screening;
+
+#[test]
+fn private_script_screening_uses_actual_native_facts_and_current_source_companions() {
+    client::tests::driver("script-screening");
+}
+
+#[test]
+fn private_script_non_utf8_argument_paths_refuse_before_preview() {
+    client::tests::driver("script-screening-non-utf8");
+}
+
+#[test]
+fn private_script_outside_to_protected_symlink_is_disclosed() {
+    client::tests::driver("script-screening-protected");
+}
 
 #[test]
 fn private_script_source_facts_and_native_execution_match_bin_sh() {
@@ -18,7 +34,11 @@ fn private_script_timeout_and_cancel_return_reaped_native_accounts() {
 pub(in crate::command) fn native(root: &Path, executable: &Path, case: &str) {
     let (backend, writer) = fixture(root, executable);
     let context = writer.capture_context();
-    if case == "script-stops" {
+    if case == "script-screening-non-utf8" || case == "script-screening-protected" {
+        screening::regression(&backend, root, case);
+    } else if case == "script-screening" {
+        screening::native(&backend, root);
+    } else if case == "script-stops" {
         stopping(&backend, &context);
     } else {
         literal_oracles(&backend, &context);
@@ -30,6 +50,7 @@ pub(in crate::command) fn native(root: &Path, executable: &Path, case: &str) {
         assignment_expansions(&backend);
         assignment_punctuation(&backend);
         quoted_tilde_prefixes(&backend);
+        screening::unsupported_oracles(&backend);
     }
 }
 

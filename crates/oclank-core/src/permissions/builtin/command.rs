@@ -89,6 +89,14 @@ fn holds(atom: &Atom, words: &[String], paths: FloorPathFacts<'_>) -> bool {
     }
 }
 
+/// An expanded word may supply every atom of a row for this program, including several words.
+pub(crate) fn possible_floor_denial(names: [&str; 3]) -> Option<FloorHit> {
+    FLOOR
+        .iter()
+        .position(|row| names.contains(&row.program))
+        .map(FloorHit)
+}
+
 /// Raw occurrences include short-cluster characters and tokens after a terminator or value name.
 pub(super) fn option_present(word: &str, name: &str) -> bool {
     word == name

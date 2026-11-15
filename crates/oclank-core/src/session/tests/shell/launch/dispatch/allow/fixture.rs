@@ -224,6 +224,7 @@ impl Name {
     }
     fn lend(&self) -> CommandSpelling<'_> {
         CommandSpelling {
+            in_worktree: self.relative.is_some(),
             restriction_spelling: self.relative.as_ref().unwrap_or(&self.absolute),
             absolute_spelling: &self.absolute,
         }
