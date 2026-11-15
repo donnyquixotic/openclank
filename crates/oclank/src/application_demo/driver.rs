@@ -7,6 +7,7 @@ use portable_pty::CommandBuilder;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
+mod script;
 
 /// Locates the production helper built beside the unit-test directory.
 fn binary() -> PathBuf {
@@ -82,6 +83,9 @@ fn launch(root: &Path, case: &str) -> Terminal {
     command.env(ROOT, root);
     command.env(CASE, case);
     command.env("OCLANK_FIXTURE_COMMAND_BINARY", binary());
+    if case.starts_with("script-") {
+        command.env("PATH", "/usr/bin");
+    }
     Terminal::spawn(root, command)
 }
 /// Reads complete record lines while the live writer may still be appending its next line.
@@ -125,6 +129,10 @@ fn approve(root: &Path, terminal: &mut Terminal, answered: &mut BTreeSet<u64>) {
 }
 /// Drives one application workflow and retains its exact records and terminal output.
 pub(super) fn exercise(case: &str) {
+    if case.starts_with("script-") {
+        script::exercise(case);
+        return;
+    }
     let scratch = Scratch::created("m1-application");
     let root = fs::canonicalize(&scratch).unwrap();
     let _evidence = Evidence {

@@ -13,9 +13,8 @@ fn non_posix_whitespace_never_changes_literal_argument_boundaries() {
             format!("printf 'a{separator}b'"),
             format!("printf \"a{separator}b\""),
         ] {
-            assert_eq!(
-                classify(&source),
-                Err(InvalidScript::Unsupported),
+            assert!(
+                matches!(classify(&source), Err(InvalidScript::Unsupported(_))),
                 "{source:?}"
             );
         }
@@ -35,9 +34,8 @@ fn backtick_decoding_cannot_hide_a_dropped_trailing_backslash() {
         "printf 'literal`data'",
         "cat <<'END'\n`literal`\nEND\n",
     ] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source:?}"
         );
     }
@@ -197,9 +195,8 @@ fn unicode_identifier_extensions_cannot_hide_literal_command_words() {
         "printf ${é#head}",
         "printf ${é##head}",
     ] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }

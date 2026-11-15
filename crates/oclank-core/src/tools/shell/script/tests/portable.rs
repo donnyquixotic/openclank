@@ -9,9 +9,8 @@ fn assignment_hash_tokens_cannot_hide_a_command_or_substitution() {
         "X=#$(printf hidden)",
         "printf 'option=#data'",
     ] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }
@@ -45,9 +44,8 @@ fn double_quoted_parameter_operands_are_unsupported_even_when_plain_or_nested() 
         r#"printf "${VALUE#head}""#,
         r#"printf "${VALUE##head}""#,
     ] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }
@@ -128,9 +126,8 @@ fn continue_assignments_invalidate_all_loop_iterations_and_following_commands() 
 #[test]
 fn function_keyword_extension_never_suppresses_a_posix_command() {
     for source in ["function f\n{ printf body; }", "printf function"] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }
@@ -159,9 +156,8 @@ fn only_one_digit_io_descriptors_have_portable_fact_boundaries() {
         "printf '%s' 00>out",
         "printf '12>'",
     ] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }

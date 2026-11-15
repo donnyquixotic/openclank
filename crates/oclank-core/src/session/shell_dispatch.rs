@@ -11,7 +11,8 @@ use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
 use crate::record::{ErrorClass, ErrorInfo, JsonObject, Op, ToolStatus};
 use crate::tools::command::{CommandBackend, CommandFailure};
-use crate::tools::{ShellCall, Stop, Stopped};
+use crate::tools::shell::request::ShellInput;
+use crate::tools::{Stop, Stopped};
 use std::time::Duration;
 
 pub(super) mod display;
@@ -23,7 +24,7 @@ impl Session {
         op: Op,
         backend: Arc<dyn CommandBackend>,
         args: JsonObject,
-        call: ShellCall,
+        call: ShellInput,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
         let preparation = Stop::new(cancel.clone(), Instant::now() + call.timeout());
@@ -37,16 +38,30 @@ impl Session {
             }
             let mut prepared = match prepared {
                 Ok(prepared) => prepared,
-                Err(error) => return self.shell_preparation_failure(op, &error).map(Err),
+                Err(error) => return self.shell_input_failure(op, &error).map(Err),
             };
-            let (mandatory, allowed) = match self.decide_shell(op, prepared.facts().view())? {
-                Admission::Settled => return Ok(Err(Ran::Finished)),
-                Admission::Ask(mandatory) => (mandatory, None),
-                Admission::Allow(rule) => (None, Some(rule)),
-            };
+            if prepared.script().is_some() {
+                let Some(display) = self.decide_script(op, &prepared)? else {
+                    return Ok(Err(Ran::Finished));
+                };
+                let hash = intent_hash("shell", &args, self.writer.worktree(), None, &[]);
+                if let Err(settled) = self
+                    .approve_shell(op, &hash, display, None, true, cancel)
+                    .await?
+                {
+                    return Ok(Err(settled.into()));
+                }
+                return Ok(Ok((prepared, LaunchApproval::Yes)));
+            }
+            let (mandatory, allowed) =
+                match self.decide_shell(op, prepared.command().facts().view())? {
+                    Admission::Settled => return Ok(Err(Ran::Finished)),
+                    Admission::Ask(mandatory) => (mandatory, None),
+                    Admission::Allow(rule) => (None, Some(rule)),
+                };
             let Some(display) = display::command_display(
                 &self.redactor,
-                &*prepared,
+                prepared.command(),
                 self.writer.worktree(),
                 mandatory.is_some(),
             )?
@@ -63,8 +78,14 @@ impl Session {
             };
             let approval = if let Some(reference) = allowed {
                 let rule = self.selected_shell_rule(reference)?;
-                let timeout = prepared.timeout().min(Duration::from_secs(rule.timeout_s));
-                if let Err(error) = prepared.configure_rule(&rule.env_pass, timeout) {
+                let timeout = prepared
+                    .command()
+                    .timeout()
+                    .min(Duration::from_secs(rule.timeout_s));
+                if let Err(error) = prepared
+                    .command_mut()
+                    .configure_rule(&rule.env_pass, timeout)
+                {
                     return self.shell_preparation_failure(op, &error).map(Err);
                 }
                 self.emit(EventKind::Change { op, display });
@@ -76,7 +97,7 @@ impl Session {
                         op,
                         &hash,
                         display,
-                        prepared.facts().view(),
+                        Some(prepared.command().facts().view()),
                         mandatory.is_some(),
                         cancel,
                     )
@@ -106,7 +127,7 @@ impl Session {
     }
 
     /// Settles a failure from metadata preparation without manufacturing a native account.
-    fn shell_preparation_failure(
+    pub(super) fn shell_preparation_failure(
         &mut self,
         op: Op,
         error: &CommandFailure,

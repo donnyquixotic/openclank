@@ -27,6 +27,8 @@ mod shell;
 mod shell_consent;
 mod shell_dispatch;
 mod shell_launch;
+mod shell_prepared;
+mod shell_script;
 mod shell_worker;
 mod step;
 mod supervisor;

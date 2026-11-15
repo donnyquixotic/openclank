@@ -48,10 +48,10 @@ fn raw_credentials_precede_parser_errors_and_decoded_values_are_screened() {
 
 #[test]
 fn lexical_refusal_is_not_a_successful_unresolved_fallback() {
-    assert_eq!(
+    assert!(matches!(
         ScriptInput::parse("function f\n{ printf body; }", 5, &Redactor::new()).err(),
-        Some(ScriptInputError::Unsupported)
-    );
+        Some(ScriptInputError::Unsupported(_))
+    ));
     assert_eq!(
         ScriptInput::parse("printf 'unterminated", 5, &Redactor::new()).err(),
         Some(ScriptInputError::Syntax)
@@ -106,9 +106,11 @@ fn dialect_sensitive_words_cannot_claim_literal_argv_equivalence() {
         "printf {a,b}",
         "printf {1..3}",
     ] {
-        assert_eq!(
-            ScriptInput::parse(source, 5, &Redactor::new()).err(),
-            Some(ScriptInputError::Unsupported),
+        assert!(
+            matches!(
+                ScriptInput::parse(source, 5, &Redactor::new()).err(),
+                Some(ScriptInputError::Unsupported(_))
+            ),
             "{source}"
         );
     }
@@ -243,4 +245,14 @@ fn complete_assignment_values_keep_internal_punctuation_in_credential_patterns()
             );
         }
     }
+}
+
+#[test]
+fn raw_credential_screen_precedes_actionable_unsupported_refusal() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value("known-private-value").unwrap();
+    assert_eq!(
+        ScriptInput::parse("native `known-private-value`", 5, &redactor).err(),
+        Some(ScriptInputError::Credential)
+    );
 }

@@ -5,6 +5,7 @@ mod allow;
 mod always;
 mod deadline;
 mod display;
+mod script;
 use crate::frontend::PromptAnswer;
 use crate::session::Ending;
 use tokio::sync::mpsc;

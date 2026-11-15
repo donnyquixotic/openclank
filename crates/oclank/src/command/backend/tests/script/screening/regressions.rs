@@ -114,7 +114,7 @@ pub(in crate::command::backend::tests::script) fn unsupported_oracles(backend: &
         );
         assert!(matches!(
             ScriptInput::parse(source, 5, &Redactor::new()),
-            Err(ScriptInputError::Unsupported)
+            Err(ScriptInputError::Unsupported(_))
         ));
     }
 }

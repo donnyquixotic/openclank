@@ -79,7 +79,9 @@ impl Walker {
                     ast::Word::SingleQuoted(_) | ast::Word::DoubleQuoted(_)
                 )
         }) {
-            return Err(InvalidScript::Unsupported);
+            return Err(InvalidScript::Unsupported(
+                "dollar-quoted words; use portable POSIX quoting",
+            ));
         }
         for (index, word) in words.iter().enumerate() {
             self.segment(word, &words[index + 1..], &mut parts)?;
@@ -126,7 +128,9 @@ impl Walker {
         match word {
             SimpleWord::Literal(literal) => {
                 if !quoted && (literal.contains('{') || literal.contains('}')) {
-                    return Err(InvalidScript::Unsupported);
+                    return Err(InvalidScript::Unsupported(
+                        "unquoted brace words; quote literal braces",
+                    ));
                 }
                 parts.literal.push_str(literal);
             }
@@ -185,7 +189,9 @@ impl Walker {
                 Subst::Command(_) | Subst::Arith(_) | Subst::Len(_)
             )
         {
-            return Err(InvalidScript::Unsupported);
+            return Err(InvalidScript::Unsupported(
+                "parameter operands inside double quotes; use an explicit conditional",
+            ));
         }
         match substitution {
             Subst::Command(commands) => {

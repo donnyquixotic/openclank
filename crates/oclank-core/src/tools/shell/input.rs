@@ -22,9 +22,9 @@ pub enum ScriptInputError {
     #[error("script carries a credential")]
     /// A raw or decoded retained value matched the credential screen.
     Credential,
-    #[error("script uses unsupported lexical syntax")]
+    #[error("unsupported shell syntax: {0}; use argv or simplify the script")]
     /// No partial facts survive an unsupported parser or dialect form.
-    Unsupported,
+    Unsupported(&'static str),
     #[error("script is not valid supported POSIX syntax")]
     /// The grammar rejected the source without exposing it in the error.
     Syntax,
@@ -36,9 +36,9 @@ impl ScriptInput {
     /// # Errors
     ///
     /// Returns a fixed input failure. Unsupported parser forms are refusals, not unresolved
-    /// command facts or permission to run without deny screening. Live schema and consent
-    /// integration must assess the supported subset's usability before offering script input.
-    /// This private subset refuses valid `/bin/sh` heredocs, escaped newlines, double-quoted
+    /// command facts or permission to run without deny screening. Each refusal identifies
+    /// the unsupported form so the caller can use argv or simplify the source.
+    /// The bounded subset refuses valid `/bin/sh` heredocs, escaped newlines, double-quoted
     /// parameter operands such as `"${VAR:-fallback}"`, and even literal `function` tokens.
     /// An unsupported refusal does not claim that the source is invalid shell syntax.
     pub fn parse(
@@ -108,6 +108,13 @@ impl ScriptInput {
     }
 
     /// Borrows literal executable prefixes with retained lookup context, not native bindings.
+    #[cfg_attr(
+        not(any(test, feature = "test-support")),
+        expect(
+            dead_code,
+            reason = "The native conformance fixtures inspect literal prefix order"
+        )
+    )]
     pub fn literal_programs(&self) -> impl Iterator<Item = &str> {
         let commands = match &self.0 {
             Form::Text { analysis, .. } => analysis.commands.as_slice(),
@@ -173,7 +180,7 @@ fn word_credential(redactor: &Redactor, word: &Word) -> bool {
 const fn input_error(error: InvalidScript) -> ScriptInputError {
     match error {
         InvalidScript::Input | InvalidScript::Complexity => ScriptInputError::Bounds,
-        InvalidScript::Unsupported => ScriptInputError::Unsupported,
+        InvalidScript::Unsupported(reason) => ScriptInputError::Unsupported(reason),
         InvalidScript::Syntax => ScriptInputError::Syntax,
     }
 }

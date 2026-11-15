@@ -169,12 +169,16 @@ impl Walker {
             Redirect::ReadWrite(fd, word) => (RedirectionKind::ReadWrite, fd, word),
             Redirect::Append(fd, word) => (RedirectionKind::Append, fd, word),
             Redirect::Clobber(fd, word) => (RedirectionKind::Clobber, fd, word),
-            Redirect::Heredoc(_, _) => return Err(InvalidScript::Unsupported),
+            Redirect::Heredoc(_, _) => {
+                return Err(InvalidScript::Unsupported(
+                    "here-document operators, including quoted tokens",
+                ));
+            }
             Redirect::DupRead(fd, word) => (RedirectionKind::DupRead, fd, word),
             Redirect::DupWrite(fd, word) => (RedirectionKind::DupWrite, fd, word),
         };
         if descriptor.is_some_and(|descriptor| descriptor > 9) {
-            return Err(InvalidScript::Unsupported);
+            return Err(InvalidScript::Unsupported("file descriptors above 9"));
         }
         let target = self.word(target)?;
         self.analysis.redirections.push(Redirection {

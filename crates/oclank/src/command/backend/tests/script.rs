@@ -226,10 +226,10 @@ fn refusals(backend: &Backend) {
             "unexpected /bin/sh dialect: {observed:?}"
         );
         assert_eq!(observed.1, Vec::<u8>::new());
-        assert_eq!(
+        assert!(matches!(
             ScriptInput::parse(source, 5, &Redactor::new()).err(),
-            Some(ScriptInputError::Unsupported)
-        );
+            Some(ScriptInputError::Unsupported(_))
+        ));
     }
 }
 

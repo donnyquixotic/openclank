@@ -9,9 +9,8 @@ fn quoted_parameter_operands_cannot_hide_substitution_commands() {
         r#"printf "${REVIEW_UNSET:-${OTHER_UNSET:-'$(printf hidden)'}}""#,
         r#"printf "${REVIEW_UNSET:-"$(printf hidden)"}""#,
     ] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }
@@ -20,19 +19,28 @@ fn quoted_parameter_operands_cannot_hide_substitution_commands() {
 #[test]
 fn tab_stripping_heredocs_never_change_executable_spelling() {
     let source = "cat <<-EOF\n$(printf\thidden)\nEOF\n";
-    assert_eq!(classify(source), Err(InvalidScript::Unsupported));
+    assert!(matches!(
+        classify(source),
+        Err(InvalidScript::Unsupported(_))
+    ));
 }
 
 #[test]
 fn heredoc_normalization_cannot_create_an_unbudgeted_arithmetic_opener() {
     let source = format!("cat <<-EOF\n$(\t({}1))\nEOF\n", "!".repeat(900));
-    assert_eq!(classify(&source), Err(InvalidScript::Unsupported));
+    assert!(matches!(
+        classify(&source),
+        Err(InvalidScript::Unsupported(_))
+    ));
 }
 
 #[test]
 fn unquoted_heredoc_escapes_never_become_invented_literal_bytes() {
     let source = "cat <<EOF\na\\\"b\nEOF\n";
-    assert_eq!(classify(source), Err(InvalidScript::Unsupported));
+    assert!(matches!(
+        classify(source),
+        Err(InvalidScript::Unsupported(_))
+    ));
 }
 
 #[test]
@@ -43,9 +51,8 @@ fn heredoc_tokens_are_refused_even_in_quoted_text_or_arithmetic() {
         "printf '<<-'",
         "printf $((1<<2))",
     ] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }
@@ -54,9 +61,8 @@ fn heredoc_tokens_are_refused_even_in_quoted_text_or_arithmetic() {
 #[test]
 fn undelimited_bang_never_changes_the_command_spelling() {
     for source in ["!printf x", "printf '!printf'", "printf $((!1))"] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }
@@ -81,9 +87,8 @@ fn arithmetic_unicode_names_are_unsupported_in_every_operand_position() {
         "printf $((é++))",
         "printf $((1?é:2))",
     ] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }
