@@ -14,6 +14,9 @@ use crate::repository::Selection;
 
 mod binding;
 mod config;
+#[cfg(unix)]
+mod provenance;
+mod selectors;
 
 struct Fixture {
     root: Scratch,

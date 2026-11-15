@@ -18,6 +18,18 @@ const EXACT: &[&str] = &[
     "merge.tool",
     "sequence.editor",
     "interactive.difffilter",
+    "gc.recentobjectshook",
+    "imap.tunnel",
+    "web.browser",
+    "help.browser",
+    "diff.tool",
+    "diff.guitool",
+    "merge.guitool",
+    "instaweb.browser",
+    "instaweb.httpd",
+    "instaweb.modulepath",
+    "gitcvs.dbdriver",
+    "svn.authorsprog",
     "include.path",
     "protocol.allow",
     "http.proxy",
@@ -31,17 +43,35 @@ const EXACT: &[&str] = &[
 pub(super) fn executable(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     EXACT.contains(&key.as_str())
-        || ["alias.", "pager.", "sendemail.", "uploadpack.", "receive."]
-            .iter()
-            .any(|prefix| key.starts_with(prefix))
+        || [
+            "alias.",
+            "pager.",
+            "browser.",
+            "man.",
+            "hook.",
+            "sendemail.",
+            "uploadpack.",
+            "receive.",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
         || [
             ("gpg.", ".program"),
             ("credential.", ".helper"),
             ("diff.", ".command"),
             ("diff.", ".textconv"),
             ("difftool.", ".cmd"),
+            ("difftool.", ".path"),
             ("merge.", ".driver"),
+            ("merge.", ".recursive"),
             ("mergetool.", ".cmd"),
+            ("mergetool.", ".path"),
+            ("guitool.", ".cmd"),
+            ("tar.", ".command"),
+            ("trailer.", ".command"),
+            ("trailer.", ".cmd"),
+            ("gitcvs.", ".dbdriver"),
+            ("submodule.", ".update"),
             ("filter.", ".clean"),
             ("filter.", ".smudge"),
             ("filter.", ".process"),

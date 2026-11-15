@@ -34,6 +34,8 @@ pub(crate) enum AuditError {
     UnsupportedScope,
     #[error("Git configuration exceeds its audit byte limit")]
     TooLarge,
+    #[error("Git configuration origin exceeds its provenance traversal bounds")]
+    ProvenanceLimit,
     #[error("Git configuration key {0} is not permitted")]
     Key(String),
 }
