@@ -13,6 +13,14 @@ fn stop() -> Stop {
     )
 }
 
+fn fifo(path: &Path) {
+    nix::unistd::mkfifo(
+        path,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .unwrap();
+}
+
 fn call(path: &str) -> ReadCall {
     ReadTool::Read
         .validate(&serde_json::from_value(json!({"path":path})).unwrap())
@@ -81,7 +89,7 @@ fn native_read_uses_existing_backend_and_bounded_text_contracts_without_offering
 fn native_preparation_keeps_missing_and_nonregular_errors_without_opening_content() {
     let root = Scratch::created("macos-read-errors");
     fs::create_dir(root.join("directory")).unwrap();
-    rustix::fs::mkfifoat(rustix::fs::CWD, root.join("fifo"), Mode::RUSR | Mode::WUSR).unwrap();
+    fifo(&root.join("fifo"));
     let backend = MacosRead::open(&root).unwrap();
     let missing = prepared(&backend, "missing", &SecretExclusions::default());
     fs::write(root.join("missing"), b"not adopted").unwrap();
@@ -165,7 +173,7 @@ fn native_fifo_swapped_after_selection_is_closed_before_any_read() {
     let backend = MacosRead::open(&root).unwrap();
     let operation = prepared(&backend, "file", &SecretExclusions::default());
     fs::remove_file(root.join("file")).unwrap();
-    rustix::fs::mkfifoat(rustix::fs::CWD, root.join("file"), Mode::RUSR | Mode::WUSR).unwrap();
+    fifo(&root.join("file"));
     let _reader = rustix::fs::openat(
         rustix::fs::CWD,
         root.join("file"),
@@ -234,11 +242,22 @@ fn macos_case_and_normalization_lookup_oracle_executes_the_real_read_backend() {
             .unwrap()
             .contains("normalization oracle")
     );
-    let exclusions = SecretExclusions::new(["\u{e9}.txt".parse().unwrap()]);
-    assert!(matches!(
-        backend.prepare(&call("E\u{301}.TXT"), &exclusions, &stop()),
-        Prepared::Excluded
-    ));
+    let canonical = file_path(&File::open(root.join("\u{e9}.txt")).unwrap()).unwrap();
+    let canonical = canonical.file_name().unwrap().to_str().unwrap();
+    let requested = match canonical {
+        "\u{e9}.txt" => "E\u{301}.TXT",
+        "e\u{301}.txt" => "\u{c9}.TXT",
+        other => panic!("unexpected native canonical spelling: {other:?}"),
+    };
+    let exclusions = SecretExclusions::new([canonical.parse().unwrap()]);
+    let operation = prepared(&backend, requested, &exclusions);
+    let before = CONTENT_READS.get();
+    failed(&operation.run(&stop()), EXCLUDED);
+    assert_eq!(
+        CONTENT_READS.get(),
+        before,
+        "canonical exclusion reached content"
+    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! A private direct-child macOS read operation exercises held-parent acquisition without offering file tools. Root context, guidance, nested paths and in-worktree aliases remain separate prerequisites; Linux builds this module only for native conformance tests.
+//! A private direct-child macOS read operation exercises held-parent acquisition without offering file tools. Root context, complete Unicode-equivalent name matching, guidance, nested paths and in-worktree aliases remain separate prerequisites; Linux builds this module only for native conformance tests.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -153,7 +153,7 @@ impl Stamp {
     }
 }
 
-/// Preparation failures remain failures even if the requested name changes before execution.
+/// A successful metadata selection retains the call and its own exclusion snapshot.
 struct FileRead {
     args: ReadArgs,
     selected: Selected,
@@ -244,7 +244,7 @@ fn acquire(file: &mut File, stop: &Stop) -> Result<Vec<u8>, ReadFailure> {
     Ok(bytes)
 }
 
-/// Applies both existing matching legs to each observed spelling before content release.
+/// Applies existing name predicates to each observed spelling before content release.
 fn excluded(name: &OsStr, exclusions: &SecretExclusions) -> bool {
     matches_builtin_secret_component(name.as_bytes())
         || exclusions
