@@ -354,5 +354,33 @@ fn spelling(path: &Path) -> Result<Spelling, PrepareError> {
     Spelling::new(components, SpellingRole::Traversed).ok_or(PrepareError::InvalidPath)
 }
 
+/// A redirection is one exact path, without the option suffixes extracted from argv words.
+pub(in crate::command) fn script_path(
+    worktree: &Path,
+    value: &str,
+    data: &DataRoots,
+) -> Result<oclank_core::tools::command::ScriptPathFacts, PrepareError> {
+    use oclank_core::tools::command::ScriptPathFacts;
+
+    let joined = worktree.join(value);
+    let lexical = native::lexical(&joined)?;
+    let mut values = vec![PathBuf::from(value), joined, lexical.clone()];
+    let resolved = match native::resolve(worktree, Path::new(value), None, &mut values) {
+        Ok(result) => Ok(spelling(&result.path)?),
+        Err(error) => Err(error.kind()),
+    };
+    Ok(ScriptPathFacts {
+        lexical: spelling(&lexical)?,
+        resolved,
+        worktree: spelling(worktree)?,
+        data_roots: data.spellings.clone(),
+        values: values
+            .iter()
+            .map(|path| path.as_os_str().as_bytes().to_vec())
+            .chain(data.values().map(<[u8]>::to_vec))
+            .collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests;

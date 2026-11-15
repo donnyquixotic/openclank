@@ -110,5 +110,48 @@ pub fn command_decision(
     )))
 }
 
+/// Unknown script words may satisfy any argument predicate, but cannot change a held selector.
+pub(crate) fn script_command_decision(
+    redactor: &Redactor,
+    snapshot: &Policy,
+    live: &Policy,
+    command: CommandView<'_>,
+    rows: &[CurrentDeny<'_>],
+    unknown: bool,
+) -> Result<CommandDecision, WorktreeCommandPatternError> {
+    if !unknown {
+        return command_decision(redactor, snapshot, live, command, rows);
+    }
+    if let Some(denial) = command_screen(
+        redactor,
+        snapshot,
+        live,
+        command.values,
+        command.spellings,
+        command.data_roots,
+    ) {
+        return Ok(match denial {
+            CommandScreenDenial::Credential => CommandDecision::Credential,
+            CommandScreenDenial::SecretExclusion => CommandDecision::SecretExclusion,
+        });
+    }
+    if let Some(hit) = super::builtin::possible_floor_denial(command.names) {
+        return Ok(CommandDecision::Floor(hit));
+    }
+    for row in rows {
+        if user_deny_matches(
+            row.selector,
+            &[],
+            None,
+            command.canonical,
+            command.worktree_components,
+            &[],
+        )? {
+            return Ok(CommandDecision::UserDeny(row.index));
+        }
+    }
+    Ok(CommandDecision::Ask(None))
+}
+
 #[cfg(test)]
 mod tests;

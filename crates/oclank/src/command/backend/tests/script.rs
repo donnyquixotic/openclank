@@ -4,6 +4,12 @@ use super::*;
 use oclank_core::tools::{ScriptInput, ScriptInputError};
 use std::io::Read as _;
 use std::process::{Command, Stdio};
+mod screening;
+
+#[test]
+fn private_script_screening_uses_actual_native_facts_and_current_source_companions() {
+    client::tests::driver("script-screening");
+}
 
 #[test]
 fn private_script_source_facts_and_native_execution_match_bin_sh() {
@@ -18,7 +24,9 @@ fn private_script_timeout_and_cancel_return_reaped_native_accounts() {
 pub(in crate::command) fn native(root: &Path, executable: &Path, case: &str) {
     let (backend, writer) = fixture(root, executable);
     let context = writer.capture_context();
-    if case == "script-stops" {
+    if case == "script-screening" {
+        screening::native(&backend, root);
+    } else if case == "script-stops" {
         stopping(&backend, &context);
     } else {
         literal_oracles(&backend, &context);

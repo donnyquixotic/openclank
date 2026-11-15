@@ -257,7 +257,8 @@ fn writable(rule: &CommandAllow, path: CommandPath<'_>, snapshot: &Policy, live:
         })
 }
 
-fn builtin_protected(spelling: &Spelling) -> bool {
+/// Built-in write protection includes ancestors of the reserved entries.
+pub(crate) fn builtin_protected(spelling: &Spelling) -> bool {
     let parts = spelling.components();
     parts.is_empty()
         || (parts.first().is_some_and(|part| part == b".oclank")
@@ -266,7 +267,8 @@ fn builtin_protected(spelling: &Spelling) -> bool {
                 || (parts.len() == 2 && parts[1] == b"config.toml")))
 }
 
-fn protected(policy: &Policy, spelling: &Spelling) -> bool {
+/// An invalid held pattern remains protected rather than supplying an approval fallback.
+pub(crate) fn protected(policy: &Policy, spelling: &Spelling) -> bool {
     let parts: Vec<&[u8]> = spelling.components().iter().map(Vec::as_slice).collect();
     policy.protected_paths.iter().any(|text| {
         ProtectedPattern::from_str(text)

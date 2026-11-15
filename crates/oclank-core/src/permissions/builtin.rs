@@ -15,6 +15,7 @@ mod command;
 mod output;
 
 use catalog::{FLOOR, Row};
+pub(crate) use command::possible_floor_denial;
 pub use command::{FloorHit, FloorPathFacts, RootTargets, floor_denial};
 pub use output::{OutputForm, floor_output};
 

@@ -115,10 +115,18 @@ impl ScriptInput {
             Command::Unresolved { .. } => None,
         })
     }
+
+    /// Borrows lexical facts only for text; literal conversion belongs to ordinary argv admission.
+    pub(super) const fn analysis(&self) -> Option<&Analysis> {
+        match &self.0 {
+            Form::Text { analysis, .. } => Some(analysis),
+            Form::Literal(_) => None,
+        }
+    }
 }
 
 /// Every retained literal fragment is screened; unknown expansions are never invented values.
-fn carries_credential(redactor: &Redactor, analysis: &Analysis) -> bool {
+pub(super) fn carries_credential(redactor: &Redactor, analysis: &Analysis) -> bool {
     analysis.commands.iter().any(|command| match command {
         Command::Prefix { program, arguments } => {
             redactor.finds_credential(program)

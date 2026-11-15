@@ -29,6 +29,8 @@ pub use backend::{Prepared, PreparedRead, ReadBackend, ReadFailure, Stop, Stoppe
 pub use shell::ShellCall;
 #[cfg(feature = "test-support")]
 pub use shell::input::{ScriptInput, ScriptInputError};
+#[cfg(feature = "test-support")]
+pub use shell::screening::{PreparedScript, ScriptRefusal};
 pub use write::{
     EditArgs, MAX_EDIT_BYTES, MAX_EDIT_STRING_BYTES, MAX_WRITE_CONTENT_BYTES, WriteArgs, WriteCall,
     WriteTool,
