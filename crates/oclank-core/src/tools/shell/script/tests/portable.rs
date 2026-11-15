@@ -216,3 +216,25 @@ fn assignment_tilde_positions_preserve_genuine_expansion_uncertainty() {
         assert_eq!(analysis.assignments[0].value, expected, "{source}");
     }
 }
+
+#[test]
+fn quoted_bytes_before_a_tilde_prefix_delimiter_prevent_expansion() {
+    for (source, value) in [
+        ("X=~'abcd'efghijklmnop; printf x", "~abcdefghijklmnop"),
+        ("X=:~'abcd'efghijklmnop; printf x", ":~abcdefghijklmnop"),
+        ("X=~''/x; printf x", "~/x"),
+        ("X=~\"\"/x; printf x", "~/x"),
+        (r"X=~\/x; printf x", "~/x"),
+        ("X=:~''/x; printf x", ":~/x"),
+    ] {
+        let analysis = text(source);
+        assert_eq!(analysis.assignments[0].value, literal(value), "{source}");
+    }
+    for source in ["X=~/'x'; printf x", "X=:~/'x'; printf x"] {
+        let analysis = text(source);
+        assert!(
+            matches!(analysis.assignments[0].value, Word::Expanded(_)),
+            "{source}"
+        );
+    }
+}

@@ -145,9 +145,7 @@ fn carries_credential(redactor: &Redactor, analysis: &Analysis) -> bool {
 fn assignment_credential(redactor: &Redactor, assignment: &Assignment) -> bool {
     word_credential(redactor, &assignment.value)
         || match &assignment.value {
-            Word::Literal(value) => {
-                redactor.finds_credential(&format!("{}={value}", assignment.name))
-            }
+            Word::Literal(value) => crate::redact::secret_assignment(&assignment.name, value),
             Word::Expanded(_) => false,
         }
 }

@@ -156,6 +156,11 @@ fn unknown_assignment_expansions_do_not_join_fragments_into_an_invented_value() 
         "TOKEN='abcd'$SUFFIX'efghijklmnop'; /bin/true",
         "LABEL='abcd'efghijklmnop /bin/true",
         "TOKEN= /bin/true",
+        "TOKEN='abcd'*$SUFFIX'efghijklmnop' /bin/true",
+        "TOKEN='abcd'*short /bin/true",
+        "TOKEN='abcd'*' efghijklmnop' /bin/true",
+        "TOKEN='abcd'*exampleefghijklmnop /bin/true",
+        "TOKEN_SUFFIX='abcd'*efghijklmnop /bin/true",
     ] {
         assert!(
             ScriptInput::parse(source, 5, &Redactor::new()).is_ok(),
@@ -201,5 +206,41 @@ fn assignment_wildcards_do_not_make_genuine_expansions_literal() {
             ScriptInput::parse(source, 5, &Redactor::new()).is_ok(),
             "{source}"
         );
+    }
+}
+
+#[test]
+fn quoted_tilde_prefixes_retain_known_credentials_in_both_assignment_forms() {
+    for (spelling, value) in [
+        ("~'abcd'efghijklmnop", "~abcdefghijklmnop"),
+        ("~\"abcd\"efghijklmnop", "~abcdefghijklmnop"),
+        (":~'abcd'efghijklmnop", ":~abcdefghijklmnop"),
+        ("~''/abcdefghijklmnop", "~/abcdefghijklmnop"),
+        (":~''/abcdefghijklmnop", ":~/abcdefghijklmnop"),
+    ] {
+        let mut redactor = Redactor::new();
+        redactor.add_known_value(value).unwrap();
+        for separator in [" ", "; "] {
+            let source = format!("LABEL={spelling}{separator}/bin/true");
+            assert_eq!(
+                ScriptInput::parse(&source, 5, &redactor).err(),
+                Some(ScriptInputError::Credential),
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn complete_assignment_values_keep_internal_punctuation_in_credential_patterns() {
+    for spelling in ["*", "?", "[ab]", "[", "]", r"\'", r#"\""#, r"\\", r#"\'\""#] {
+        for separator in [" ", "; "] {
+            let source = format!("TOKEN='abcd'{spelling}efghijklmnop{separator}/bin/true");
+            assert_eq!(
+                ScriptInput::parse(&source, 5, &Redactor::new()).err(),
+                Some(ScriptInputError::Credential),
+                "{source}"
+            );
+        }
     }
 }

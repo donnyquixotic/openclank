@@ -28,6 +28,8 @@ pub(in crate::command) fn native(root: &Path, executable: &Path, case: &str) {
         refusals(&backend);
         assignment_patterns(&backend);
         assignment_expansions(&backend);
+        assignment_punctuation(&backend);
+        quoted_tilde_prefixes(&backend);
     }
 }
 
@@ -342,5 +344,87 @@ fn assignment_expansions(backend: &Backend) {
         assert_eq!(observed.0, expected.as_bytes(), "{source}");
         assert_eq!(observed.1, Vec::<u8>::new());
         assert!(ScriptInput::parse(&source, 5, &Redactor::new()).is_ok());
+    }
+}
+
+fn assignment_punctuation(backend: &Backend) {
+    let safe = ScriptInput::parse("/bin/true", 5, &Redactor::new()).unwrap();
+    let prepared = backend
+        .prepare_invocation(safe.execution_call(), &stop(5))
+        .unwrap();
+    let directory = prepared.command.worktree().join("oracle");
+    for name in ["abcdZefghijklmnop", "abcdaefghijklmnop"] {
+        fs::write(directory.join(name), b"").unwrap();
+    }
+    for (spelling, middle) in [
+        ("*", "*"),
+        ("?", "?"),
+        ("[ab]", "[ab]"),
+        (r"\'", "'"),
+        (r#"\""#, "\""),
+        (r"\\", "\\"),
+        (r#"\'\""#, "'\""),
+    ] {
+        let assignment = format!("TOKEN='abcd'{spelling}efghijklmnop");
+        let expected = format!("abcd{middle}efghijklmnop");
+        for (source, observation, value) in [
+            (
+                format!("{assignment} /bin/true"),
+                format!("{assignment} /usr/bin/printenv TOKEN"),
+                format!("{expected}\n"),
+            ),
+            (
+                format!("{assignment}; /bin/true"),
+                format!("{assignment}; /bin/printf '%s' \"$TOKEN\""),
+                expected,
+            ),
+        ] {
+            let observed = oracle(&observation, &prepared);
+            assert_eq!(observed.0, value.as_bytes(), "{observation}");
+            assert_eq!(observed.1, Vec::<u8>::new());
+            assert_eq!(
+                ScriptInput::parse(&source, 5, &Redactor::new()).err(),
+                Some(ScriptInputError::Credential),
+                "{source}"
+            );
+        }
+    }
+}
+
+fn quoted_tilde_prefixes(backend: &Backend) {
+    let safe = ScriptInput::parse("/bin/true", 5, &Redactor::new()).unwrap();
+    let prepared = backend
+        .prepare_invocation(safe.execution_call(), &stop(5))
+        .unwrap();
+    for (spelling, expected) in [
+        ("~'abcd'efghijklmnop", "~abcdefghijklmnop"),
+        ("~\"abcd\"efghijklmnop", "~abcdefghijklmnop"),
+        (":~'abcd'efghijklmnop", ":~abcdefghijklmnop"),
+        ("~''/abcdefghijklmnop", "~/abcdefghijklmnop"),
+        (":~''/abcdefghijklmnop", ":~/abcdefghijklmnop"),
+    ] {
+        let mut redactor = Redactor::new();
+        redactor.add_known_value(expected).unwrap();
+        for (source, observation, value) in [
+            (
+                format!("LABEL={spelling} /bin/true"),
+                format!("LABEL={spelling} /usr/bin/printenv LABEL"),
+                format!("{expected}\n"),
+            ),
+            (
+                format!("LABEL={spelling}; /bin/true"),
+                format!("LABEL={spelling}; /bin/printf '%s' \"$LABEL\""),
+                expected.to_owned(),
+            ),
+        ] {
+            let observed = oracle(&observation, &prepared);
+            assert_eq!(observed.0, value.as_bytes(), "{observation}");
+            assert_eq!(observed.1, Vec::<u8>::new());
+            assert_eq!(
+                ScriptInput::parse(&source, 5, &redactor).err(),
+                Some(ScriptInputError::Credential),
+                "{source}"
+            );
+        }
     }
 }
