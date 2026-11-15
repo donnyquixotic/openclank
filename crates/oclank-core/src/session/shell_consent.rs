@@ -57,7 +57,7 @@ impl Session {
         op: Op,
         hash: &ContentHash,
         display: String,
-        command: CommandView<'_>,
+        command: Option<CommandView<'_>>,
         mandatory: bool,
         cancel: &CancellationToken,
     ) -> Result<Result<(), Settled>, SessionError> {
@@ -131,7 +131,8 @@ impl Session {
     }
 
     /// Builds a current-policy-matching proposal without opening sources.
-    fn shell_proposal(&self, command: CommandView<'_>) -> Option<Proposal> {
+    fn shell_proposal(&self, command: Option<CommandView<'_>>) -> Option<Proposal> {
+        let command = command?;
         self.reload.as_ref()?;
         let denies = self
             .live

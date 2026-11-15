@@ -87,6 +87,15 @@ fn command(
     details: &oclank_core::record::ReconcileDetails<'_>,
     redactor: &Redactor,
 ) -> io::Result<String> {
+    if let Some(source) = details
+        .arguments
+        .as_ref()
+        .and_then(|args| args.get("script"))
+        .and_then(serde_json::Value::as_str)
+    {
+        return Ok(oclank_core::tools::script_source_preview(source, redactor)
+            .unwrap_or_else(|| "shell script: [withheld]".into()));
+    }
     let Some(words) = details
         .arguments
         .as_ref()

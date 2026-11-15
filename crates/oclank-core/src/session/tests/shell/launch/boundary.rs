@@ -44,7 +44,9 @@ fn queued_reload_at_intent_waits_until_the_native_spawn_handshake() {
     let spawned = Arc::new(AtomicUsize::new(0));
     let (worker, prepared) = prepare(&mut session, &fs, 0, &spawned);
     let op = call(&mut session);
-    session.decide_shell(op, prepared.facts().view()).unwrap();
+    session
+        .decide_shell(op, prepared.command().facts().view())
+        .unwrap();
     approve(&mut session, op);
     block_on(session.launch_shell(
         worker,
@@ -98,7 +100,7 @@ fn preparation_serves_queued_input_and_same_sequence_source_refresh_without_reso
     });
     let (worker, prepared) = block_on(session.prepare_shell(
         backend,
-        ShellCall::validate(&args()).unwrap(),
+        ShellCall::validate(&args()).unwrap().into(),
         Stop::new(cancel.clone(), Instant::now() + Duration::from_secs(5)),
         &cancel,
     ))
@@ -110,7 +112,9 @@ fn preparation_serves_queued_input_and_same_sequence_source_refresh_without_reso
     assert!(session.records.iter().any(|record|matches!(&record.body,RecordBody::UserInput(input) if input.text=="queued during metadata" && input.state==InputState::Queued)));
     let op = call(&mut session);
     assert!(matches!(
-        session.decide_shell(op, prepared.facts().view()).unwrap(),
+        session
+            .decide_shell(op, prepared.command().facts().view())
+            .unwrap(),
         Admission::Settled
     ));
     worker.finish();
@@ -125,7 +129,9 @@ fn spawn_failure_settles_but_worker_disconnect_leaves_the_synced_intent_unsettle
         let spawned = Arc::new(AtomicUsize::new(0));
         let (worker, prepared) = prepare(&mut session, &fs, result, &spawned);
         let op = call(&mut session);
-        session.decide_shell(op, prepared.facts().view()).unwrap();
+        session
+            .decide_shell(op, prepared.command().facts().view())
+            .unwrap();
         approve(&mut session, op);
         let launched = block_on(session.launch_shell(
             worker,
@@ -170,7 +176,9 @@ fn cancellation_after_intent_sync_never_dispatches_the_worker() {
     let spawned = Arc::new(AtomicUsize::new(0));
     let (worker, prepared) = prepare(&mut session, &fs, 0, &spawned);
     let op = call(&mut session);
-    session.decide_shell(op, prepared.facts().view()).unwrap();
+    session
+        .decide_shell(op, prepared.command().facts().view())
+        .unwrap();
     approve(&mut session, op);
     assert_eq!(
         block_on(session.launch_shell(worker, prepared, op, args(), &cancel, LaunchApproval::Yes))
@@ -190,7 +198,9 @@ fn released_unknown_ownership_publishes_capture_then_holds_the_session() {
     let spawned = Arc::new(AtomicUsize::new(0));
     let (worker, prepared) = prepare(&mut session, &fs, 3, &spawned);
     let op = call(&mut session);
-    session.decide_shell(op, prepared.facts().view()).unwrap();
+    session
+        .decide_shell(op, prepared.command().facts().view())
+        .unwrap();
     approve(&mut session, op);
     assert_eq!(
         block_on(session.launch_shell(
@@ -217,7 +227,9 @@ fn failed_capture_preparation_preserves_the_released_account_and_other_stream() 
     let spawned = Arc::new(AtomicUsize::new(0));
     let (worker, prepared) = prepare(&mut session, &fs, 6, &spawned);
     let op = call(&mut session);
-    session.decide_shell(op, prepared.facts().view()).unwrap();
+    session
+        .decide_shell(op, prepared.command().facts().view())
+        .unwrap();
     approve(&mut session, op);
     block_on(session.launch_shell(
         worker,
@@ -254,7 +266,9 @@ fn intent_arguments_cannot_differ_from_the_prepared_words_or_timeout() {
         let spawned = Arc::new(AtomicUsize::new(0));
         let (worker, prepared) = prepare(&mut session, &fs, 0, &spawned);
         let op = call(&mut session);
-        session.decide_shell(op, prepared.facts().view()).unwrap();
+        session
+            .decide_shell(op, prepared.command().facts().view())
+            .unwrap();
         approve(&mut session, op);
         assert!(matches!(
             block_on(session.launch_shell(
@@ -271,6 +285,62 @@ fn intent_arguments_cannot_differ_from_the_prepared_words_or_timeout() {
         assert!(!session.records.iter().any(|record| matches!(
             record.body,
             RecordBody::ToolIntent(_) | RecordBody::ToolOutcome(_)
+        )));
+    }
+}
+
+#[test]
+fn native_words_must_match_the_expected_execution_for_every_request_form() {
+    use crate::tools::shell::request::ShellInput;
+    for fields in [
+        json!({"argv":["native"],"timeout_s":5}),
+        json!({"script":"'native'","timeout_s":5}),
+        json!({"script":"native; native","timeout_s":5}),
+    ] {
+        let fs = SimFs::new();
+        let mut session = started(&fs, false);
+        let spawned = Arc::new(AtomicUsize::new(0));
+        let cancel = CancellationToken::new();
+        let args = serde_json::from_value(fields).unwrap();
+        let input = ShellInput::validate(&args).unwrap();
+        let backend = Arc::new(Backend {
+            fs: fs.clone(),
+            spawned: Arc::clone(&spawned),
+            result: 15,
+            during_prepare: None,
+        });
+        let (worker, prepared) = block_on(session.prepare_shell(
+            backend,
+            input,
+            Stop::new(cancel.clone(), Instant::now() + Duration::from_secs(5)),
+            &cancel,
+        ))
+        .unwrap();
+        let prepared = prepared.unwrap();
+        let op = call(&mut session);
+        if prepared.script().is_some() {
+            session.decide_script(op, &prepared).unwrap().unwrap();
+        } else {
+            session
+                .decide_shell(op, prepared.command().facts().view())
+                .unwrap();
+        }
+        approve(&mut session, op);
+        assert!(matches!(
+            block_on(session.launch_shell(
+                worker,
+                prepared,
+                op,
+                args,
+                &cancel,
+                LaunchApproval::Yes
+            )),
+            Err(SessionError::PreparedCommandMismatch)
+        ));
+        assert_eq!(spawned.load(Ordering::SeqCst), 0);
+        assert!(!session.records.iter().any(|record| matches!(
+            record.body,
+            RecordBody::ToolIntent(_) | RecordBody::ProcessStarted(_) | RecordBody::ToolOutcome(_)
         )));
     }
 }

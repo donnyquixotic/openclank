@@ -57,6 +57,8 @@ pub enum ScriptRefusal {
         index: usize,
         decision: CommandDecision,
     },
+    #[error("script interpreter was denied: {0:?}")]
+    Interpreter(CommandDecision),
     #[error("script redirection {index} is outside the allowed roots")]
     OutsideRedirection {
         /// Zero-based lexical redirection position.
@@ -281,7 +283,10 @@ impl PreparedScript {
         {
             return Err(ScriptRefusal::SecretRedirection { index });
         }
-        if relative[0].is_none() && !dev_null(&path.lexical) {
+        if spellings
+            .iter()
+            .any(|spelling| !spelling.in_worktree && !dev_null(spelling.absolute_spelling))
+        {
             return Err(ScriptRefusal::OutsideRedirection { index });
         }
         Ok(())

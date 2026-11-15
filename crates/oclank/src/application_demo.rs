@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 mod driver;
 mod provider;
+mod script_support;
 
 const ROOT: &str = "OCLANK_M1_ROOT";
 const CASE: &str = "OCLANK_M1_CASE";
@@ -44,9 +45,13 @@ fn child() {
     });
     let (sink, events) = mpsc::channel();
     let event_root = root.clone();
+    let event_case = case.clone();
     let mut identified = false;
+    if case.starts_with("script-") {
+        script_support::scope_snapshot(&root, "before-startup");
+    }
     let started = crate::launch::start(connection,
-        if case=="fix-auto-edit" {PermissionMode::AutoEdit} else {PermissionMode::Ask},
+        if matches!(case.as_str(), "fix-auto-edit" | "script-auto-edit") {PermissionMode::AutoEdit} else {PermissionMode::Ask},
         Box::new(move |event| {
             if !identified {
                 fs::write(event_root.join("id.next"), event.session.to_string()).unwrap();
@@ -56,9 +61,16 @@ fn child() {
             if matches!(&event.kind,EventKind::Record(appended) if matches!(appended.record.body,RecordBody::TurnFinished(_))) {
                 fs::write(event_root.join("finished"), b"finished").unwrap();
             }
+            if event_case.starts_with("script-") {script_support::event(&event_root,&event_case,&event);}
             sink.send(event).ok();
         }),crate::launch::Interaction::Headless).unwrap();
     let (sender, commands) = tokio::sync::mpsc::channel(64);
+    if case.starts_with("script-") {
+        script_support::scope_snapshot(&root, "after-startup");
+    }
+    if case.ends_with("-refresh") || case.starts_with("script-crash-") {
+        script_support::controls(root.clone(), case.clone(), sender.clone());
+    }
     let runtime = crate::launch::runtime().unwrap();
     let engine = std::thread::spawn(move || {
         runtime.block_on(started.session.run(

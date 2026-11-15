@@ -7,10 +7,12 @@ use std::time::Instant;
 
 use tokio::sync::{mpsc as async_channel, oneshot};
 
+use super::shell_prepared::{PreparationFailure, PreparedShell};
 use crate::capture::CaptureContext;
 use crate::record::ProcessIdentity;
+use crate::tools::Stop;
 use crate::tools::command::{CommandBackend, CommandFailure, PreparedCommand, ReleasedCommand};
-use crate::tools::{ShellCall, Stop};
+use crate::tools::shell::request::ShellInput;
 
 /// Identity acceptance blocks report pumping; a terminal event carries only a released account.
 pub(super) enum Event {
@@ -20,7 +22,7 @@ pub(super) enum Event {
 
 /// One preparation thread, retained through native cleanup or ordinary release.
 pub(super) struct Worker {
-    prepared: oneshot::Receiver<Result<Box<dyn PreparedCommand>, CommandFailure>>,
+    prepared: oneshot::Receiver<Result<PreparedShell, PreparationFailure>>,
     go: mpsc::Sender<Box<dyn PreparedCommand>>,
     spawned: mpsc::Receiver<()>,
     events: async_channel::UnboundedReceiver<Event>,
@@ -32,7 +34,9 @@ impl Worker {
     /// Execution gets its own deadline only after the approved start arrives.
     pub(super) fn spawn(
         backend: Arc<dyn CommandBackend>,
-        call: ShellCall,
+        call: ShellInput,
+        snapshot: Arc<crate::record::Policy>,
+        redactor: Arc<crate::redact::Redactor>,
         context: CaptureContext,
         stop: Stop,
     ) -> io::Result<Self> {
@@ -43,7 +47,12 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("oclank-command".into())
             .spawn(move || {
-                if prepared_tx.send(backend.prepare(&call, &stop)).is_err() {
+                if prepared_tx
+                    .send(PreparedShell::prepare(
+                        call, snapshot, &redactor, &*backend, &stop,
+                    ))
+                    .is_err()
+                {
                     return;
                 }
                 let Ok(prepared) = go_rx.recv() else {
@@ -76,7 +85,7 @@ impl Worker {
     /// Receives the invocation or a failure before native execution.
     pub(super) const fn prepared(
         &mut self,
-    ) -> &mut oneshot::Receiver<Result<Box<dyn PreparedCommand>, CommandFailure>> {
+    ) -> &mut oneshot::Receiver<Result<PreparedShell, PreparationFailure>> {
         &mut self.prepared
     }
 

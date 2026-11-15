@@ -20,7 +20,8 @@ use crate::record::{
     ToolCall, ToolStatus,
 };
 use crate::tools::command::CommandBackend;
-use crate::tools::{ReadBackend, ReadTool, ShellCall, WriteBackend, WriteTool};
+use crate::tools::shell::request::ShellInput;
+use crate::tools::{ReadBackend, ReadTool, WriteBackend, WriteTool};
 
 /// The engine's name for the user's own `!command`, which a model can never
 /// call.
@@ -131,7 +132,7 @@ impl Tool {
         match self {
             Self::Read(tool) => tool.spec(),
             Self::Write(tool) => tool.spec(),
-            Self::Shell => ShellCall::spec(),
+            Self::Shell => ShellInput::spec(),
         }
     }
 }
@@ -340,7 +341,7 @@ impl Session {
             let (call, route) = self.route(op, output, tool_use, stopping);
             self.append(RecordBody::ToolCall(call))?;
             match route {
-                Route::Shell(backend, args) => match ShellCall::validate(&args) {
+                Route::Shell(backend, args) => match ShellInput::validate(&args) {
                     Ok(call) => {
                         ran = self.run_shell(op, backend, args, call, cancel).await?;
                     }

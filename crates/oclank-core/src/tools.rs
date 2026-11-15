@@ -27,6 +27,7 @@ pub use arguments::{
 };
 pub use backend::{Prepared, PreparedRead, ReadBackend, ReadFailure, Stop, Stopped};
 pub use shell::ShellCall;
+pub use shell::input::script_source_preview;
 #[cfg(feature = "test-support")]
 pub use shell::input::{ScriptInput, ScriptInputError};
 #[cfg(feature = "test-support")]

@@ -113,12 +113,14 @@ impl Session {
     ) -> Result<Ran, SessionError> {
         let call = ShellCall::validate(&args).map_err(|_| SessionError::PreparedCommandMismatch)?;
         let stop = Stop::new(cancel.clone(), Instant::now() + call.timeout());
-        let (worker, prepared) = self.prepare_shell(backend, call, stop, cancel).await?;
+        let (worker, prepared) = self
+            .prepare_shell(backend, call.into(), stop, cancel)
+            .await?;
         let Ok(prepared) = prepared else {
             worker.finish();
             return Err(SessionError::ToolWorker);
         };
-        match self.decide_shell(op, prepared.facts().view())? {
+        match self.decide_shell(op, prepared.command().facts().view())? {
             Admission::Settled => {
                 worker.finish();
                 return Ok(Ran::Finished);

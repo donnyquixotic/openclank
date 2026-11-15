@@ -19,7 +19,9 @@ impl PreparedScript {
         let analysis = self.input.analysis().ok_or(ScriptRefusal::Literal)?;
         let source = self.input.source().ok_or(ScriptRefusal::Literal)?;
         let mut display = String::new();
-        line(&mut display, &format!("shell script: {}", quoted(source)?))?;
+        let source =
+            crate::tools::script_source_preview(source, redactor).ok_or(ScriptRefusal::Preview)?;
+        line(&mut display, &source)?;
         line(&mut display, "Commands (best-effort resolution):")?;
         for (index, command) in analysis.commands.iter().enumerate() {
             let description = self.command_preview(index, command, live)?;

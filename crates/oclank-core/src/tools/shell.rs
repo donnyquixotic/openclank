@@ -1,4 +1,4 @@
-//! A literal argv schema validates bounds before native preparation or permission checks.
+//! Literal execution calls share bounds with script normalization before native preparation and permission checks.
 
 use std::time::Duration;
 
@@ -11,28 +11,15 @@ use crate::record::JsonObject;
 mod script;
 
 #[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(
-        dead_code,
-        reason = "Private script input awaits session admission and native preparation routing"
-    )
-)]
-#[cfg_attr(
     not(feature = "test-support"),
     expect(
         unreachable_pub,
-        reason = "The private script boundary is exported only for native test-support fixtures"
+        reason = "Native fixture types remain private unless test-support exports them"
     )
 )]
-pub(super) mod input;
+pub(crate) mod input;
 
-#[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(
-        dead_code,
-        reason = "Private script screening awaits session consent and launch wiring"
-    )
-)]
+pub(crate) mod request;
 #[cfg_attr(
     not(feature = "test-support"),
     expect(
@@ -40,7 +27,7 @@ pub(super) mod input;
         reason = "Private script screening is exported only for native fixtures"
     )
 )]
-pub(super) mod screening;
+pub(crate) mod screening;
 
 const MAX_WORDS: usize = 256;
 const MAX_BYTES: usize = 8192;
@@ -48,6 +35,7 @@ const DEFAULT_TIMEOUT_S: u64 = 300;
 const MAX_TIMEOUT_S: u64 = 3600;
 
 /// Validated execution words and a bounded deadline, without execution permission.
+#[derive(Debug, PartialEq, Eq)]
 pub struct ShellCall {
     argv: Vec<String>,
     timeout_s: u64,
@@ -87,14 +75,7 @@ impl ShellCall {
             }
             argv.push(word.to_owned());
         }
-        let timeout_s = fields
-            .get("timeout_s")
-            .map_or(Ok(DEFAULT_TIMEOUT_S), |value| {
-                value
-                    .as_u64()
-                    .filter(|number| (1..=MAX_TIMEOUT_S).contains(number))
-                    .ok_or(InvalidArguments)
-            })?;
+        let timeout_s = timeout(fields)?;
         Ok(Self { argv, timeout_s })
     }
 
@@ -110,7 +91,7 @@ impl ShellCall {
         Duration::from_secs(self.timeout_s)
     }
 
-    /// Builds the literal-argument command definition offered by a bound native backend.
+    /// Builds the literal-argument portion of the command definition.
     pub(crate) fn spec() -> ToolSpec {
         let mut parameters = JsonObject::new();
         parameters.insert("type".into(), json!("object"));
@@ -137,6 +118,18 @@ impl ShellCall {
             parameters,
         }
     }
+}
+
+/// Both request forms share one bounded timeout without changing execution words.
+fn timeout(fields: &JsonObject) -> Result<u64, InvalidArguments> {
+    fields
+        .get("timeout_s")
+        .map_or(Ok(DEFAULT_TIMEOUT_S), |value| {
+            value
+                .as_u64()
+                .filter(|number| (1..=MAX_TIMEOUT_S).contains(number))
+                .ok_or(InvalidArguments)
+        })
 }
 
 #[cfg(test)]

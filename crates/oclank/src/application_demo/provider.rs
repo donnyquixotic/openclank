@@ -6,6 +6,7 @@ use oclank_core::provider::{
     Protocol, Provider, ProviderError, StopReason, StreamEvent, TokenEstimate,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
+mod script;
 
 /// A scripted model that refuses to advance without the real preceding command result.
 pub(super) struct Model {
@@ -60,7 +61,9 @@ impl Provider for Model {
             .unwrap(),
         )
         .unwrap();
-        let call = if self.case.starts_with("fix-") {
+        let call = if self.case.starts_with("script-") {
+            script::call(self, step, previous)
+        } else if self.case.starts_with("fix-") {
             if [1, 5].contains(&step) {
                 let (text, error) = previous.unwrap();
                 let expected = if step == 1 {

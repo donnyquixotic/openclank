@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 use super::admit::{Ran, STOPPING, intent_hash};
 use super::inbox::Woke;
 use super::shell::LaunchApproval;
+use super::shell_prepared::{PreparationFailure, PreparedShell};
 use super::shell_worker::{Event, Worker};
 use super::supervisor::Cause;
 use super::{Session, SessionError, error_message};
@@ -17,20 +18,28 @@ use crate::record::{
     AppliedSandbox, ErrorClass, ErrorInfo, JsonObject, Op, OutputStream, ProcessStarted,
     RecordBody, SandboxKind, Spill, ToolIntent, ToolOutcome, ToolStatus,
 };
-use crate::tools::command::{CommandBackend, CommandFailure, PreparedCommand, ReleasedCommand};
-use crate::tools::{ShellCall, Stop, Stopped};
+use crate::tools::command::{CommandBackend, CommandFailure, ReleasedCommand};
+use crate::tools::shell::request::ShellInput;
+use crate::tools::{Stop, Stopped};
 
 impl Session {
     /// Prepares once on a worker; completed source loads publish before the first decision.
     pub(super) async fn prepare_shell(
         &mut self,
         backend: Arc<dyn CommandBackend>,
-        call: ShellCall,
+        call: ShellInput,
         stop: Stop,
         cancel: &CancellationToken,
-    ) -> Result<(Worker, Result<Box<dyn PreparedCommand>, CommandFailure>), SessionError> {
-        let mut worker = Worker::spawn(backend, call, self.writer.capture_context(), stop)
-            .map_err(SessionError::ToolThread)?;
+    ) -> Result<(Worker, Result<PreparedShell, PreparationFailure>), SessionError> {
+        let mut worker = Worker::spawn(
+            backend,
+            call,
+            Arc::clone(&self.snapshot.policy),
+            Arc::clone(&self.redactor),
+            self.writer.capture_context(),
+            stop,
+        )
+        .map_err(SessionError::ToolThread)?;
         let prepared = async {
             let prepared = self.wait_for(cancel, worker.prepared()).await?;
             self.drain_inbox(Some(cancel))?;
@@ -51,7 +60,7 @@ impl Session {
     pub(super) async fn launch_shell(
         &mut self,
         worker: Worker,
-        prepared: Box<dyn PreparedCommand>,
+        prepared: PreparedShell,
         op: Op,
         args: JsonObject,
         cancel: &CancellationToken,
@@ -60,14 +69,17 @@ impl Session {
         let mut worker = worker;
         let result = async {
             let call =
-                ShellCall::validate(&args).map_err(|_| SessionError::PreparedCommandMismatch)?;
+                ShellInput::validate(&args).map_err(|_| SessionError::PreparedCommandMismatch)?;
             let timeout = match approval {
                 LaunchApproval::Yes => call.timeout(),
                 LaunchApproval::Rule(reference) => call.timeout().min(
                     std::time::Duration::from_secs(self.selected_shell_rule(reference)?.timeout_s),
                 ),
             };
-            if call.argv() != prepared.argv() || timeout != prepared.timeout() {
+            if !prepared.matches(&call)
+                || timeout != prepared.command().timeout()
+                || (prepared.script().is_some() && matches!(approval, LaunchApproval::Rule(_)))
+            {
                 return Err(SessionError::PreparedCommandMismatch);
             }
             self.drain_inbox(Some(cancel))?;
@@ -77,7 +89,12 @@ impl Session {
                 return Ok(Ran::Stopped);
             }
             // No await, inbox poll or publication is permitted until the actual spawn handshake.
-            if !self.recheck_shell(op, prepared.facts().view(), approval)? {
+            let rechecked = if prepared.script().is_some() {
+                self.recheck_script(op, &prepared)?
+            } else {
+                self.recheck_shell(op, prepared.command().facts().view(), approval)?
+            };
+            if !rechecked {
                 return Ok(Ran::Finished);
             }
             let cwd = self.writer.worktree().to_owned();
@@ -96,8 +113,9 @@ impl Session {
                     signals_scoped: Some(false),
                 },
                 read_execution: None,
-                env_policy: prepared.env_policy().clone(),
-                timeout_ms: u64::try_from(prepared.timeout().as_millis()).unwrap_or(u64::MAX),
+                env_policy: prepared.command().env_policy().clone(),
+                timeout_ms: u64::try_from(prepared.command().timeout().as_millis())
+                    .unwrap_or(u64::MAX),
                 policy: self.snapshot.seq,
                 child: Some(None),
                 child_budget_usd: Some(None),
@@ -107,7 +125,7 @@ impl Session {
                 self.shell_failure(op, &CommandFailure::Stopped(Stopped::Cancelled))
             } else {
                 worker
-                    .start(prepared)
+                    .start(prepared.into_execution())
                     .map_err(|()| SessionError::ToolWorker)?;
                 self.wait_shell(op, &mut worker, cancel).await
             }

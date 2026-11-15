@@ -107,8 +107,8 @@ pub(super) enum InvalidScript {
     Complexity,
     #[error("script is not valid supported POSIX syntax")]
     Syntax,
-    #[error("script contains unsupported lexical syntax")]
-    Unsupported,
+    #[error("unsupported shell syntax: {0}; use argv or simplify the script")]
+    Unsupported(&'static str),
 }
 
 /// Parses bounded source without executing expansions, looking up programs or reading a file.
@@ -134,14 +134,24 @@ pub(super) fn classify(source: &str) -> Result<Classified, InvalidScript> {
         .rev()
         .take_while(|byte| *byte == b'\\')
         .count();
-    if source.contains("\\\n")
-        || !trailing_backslashes.is_multiple_of(2)
-        || source.contains('`')
-        || source
-            .chars()
-            .any(|character| character.is_whitespace() && !matches!(character, ' ' | '\t' | '\n'))
+    if source.contains("\\\n") {
+        return Err(InvalidScript::Unsupported("line continuations"));
+    }
+    if !trailing_backslashes.is_multiple_of(2) {
+        return Err(InvalidScript::Unsupported("a trailing unpaired backslash"));
+    }
+    if source.contains('`') {
+        return Err(InvalidScript::Unsupported(
+            "backtick substitutions; use $(...)",
+        ));
+    }
+    if source
+        .chars()
+        .any(|character| character.is_whitespace() && !matches!(character, ' ' | '\t' | '\n'))
     {
-        return Err(InvalidScript::Unsupported);
+        return Err(InvalidScript::Unsupported(
+            "non-POSIX whitespace, even inside quotes",
+        ));
     }
     let tokens = bounded_tokens(source)?;
     let commands = DefaultParser::new(tokens.iter().cloned())
@@ -163,10 +173,15 @@ fn bounded_tokens(source: &str) -> Result<Vec<Token>, InvalidScript> {
     let mut arithmetic_operators = 0;
     let arithmetic = source.contains("$((");
     for token in Lexer::new(source.chars()) {
-        if matches!(token, Token::DLess | Token::DLessDash)
-            || matches!(&token, Token::Name(name) if name == "function")
-        {
-            return Err(InvalidScript::Unsupported);
+        if matches!(token, Token::DLess | Token::DLessDash) {
+            return Err(InvalidScript::Unsupported(
+                "here-document operators, including quoted tokens",
+            ));
+        }
+        if matches!(&token, Token::Name(name) if name == "function") {
+            return Err(InvalidScript::Unsupported(
+                "the function token, including quoted occurrences; use name() { ...; }",
+            ));
         }
         if matches!(token, Token::ParenOpen | Token::CurlyOpen)
             || matches!(&token, Token::Name(name) if matches!(name.as_str(), "if" | "while" | "until" | "for" | "case"))
@@ -184,21 +199,28 @@ fn bounded_tokens(source: &str) -> Result<Vec<Token>, InvalidScript> {
         }
         tokens.push(token);
     }
-    if tokens
+    if let Some(reason) = tokens
         .array_windows::<2>()
-        .any(|[first, second]| unsupported_pair(first, second))
+        .find_map(|[first, second]| unsupported_pair(first, second))
     {
-        return Err(InvalidScript::Unsupported);
+        return Err(InvalidScript::Unsupported(reason));
     }
     Ok(tokens)
 }
 
 /// Rejects adjacencies whose interpretation changes POSIX word or portable descriptor boundaries.
-fn unsupported_pair(first: &Token, second: &Token) -> bool {
-    matches!((first, second), (Token::Equals, Token::Pound))
-        || (matches!(first, Token::Bang) && !second.is_word_delimiter())
-        || (matches!(first, Token::Literal(number) if number.len() > 1 && number.bytes().all(|byte| byte.is_ascii_digit()))
-            && redirection_operator(second))
+fn unsupported_pair(first: &Token, second: &Token) -> Option<&'static str> {
+    if matches!((first, second), (Token::Equals, Token::Pound)) {
+        Some("assignment-leading #; quote or escape the hash")
+    } else if matches!(first, Token::Bang) && !second.is_word_delimiter() {
+        Some("undelimited ! words; separate negation with a space or escape the literal")
+    } else if matches!(first, Token::Literal(number) if number.len() > 1 && number.bytes().all(|byte| byte.is_ascii_digit()))
+        && redirection_operator(second)
+    {
+        Some("multidigit or leading-zero file descriptors; use descriptors 0 through 9")
+    } else {
+        None
+    }
 }
 
 /// Heredoc operators are already unsupported before descriptor checking.
@@ -219,7 +241,7 @@ const fn redirection_operator(token: &Token) -> bool {
 fn ascii_identifier(name: &str) -> Result<(), InvalidScript> {
     name.is_ascii()
         .then_some(())
-        .ok_or(InvalidScript::Unsupported)
+        .ok_or(InvalidScript::Unsupported("non-ASCII shell identifiers"))
 }
 
 /// Every arithmetic operation counts, without trying to infer its precedence before parsing.

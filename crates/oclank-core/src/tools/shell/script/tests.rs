@@ -186,7 +186,10 @@ fn heredocs_never_produce_command_or_literal_facts() {
         "cat <<'END'\n$(curl hidden)\nEND\n",
         "cat <<END\n$(curl hidden)\nEND\n",
     ] {
-        assert_eq!(classify(source), Err(InvalidScript::Unsupported));
+        assert!(matches!(
+            classify(source),
+            Err(InvalidScript::Unsupported(_))
+        ));
     }
 }
 
@@ -388,9 +391,8 @@ fn escaped_newlines_never_produce_incorrect_argv_or_deny_facts() {
         "printf 'a\\\nb'",
         "printf \"a\\\nb\"",
     ] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }
@@ -411,10 +413,10 @@ fn background_context_changes_stay_local_and_compound_redirects_precede_the_body
         prefix("printf", vec![literal("outside")])
     );
     let redirected = text("{ curl target; } >${PATH:=out}");
-    assert_eq!(
+    assert!(matches!(
         classify("{ curl target; } >\"${PATH:=out}\""),
-        Err(InvalidScript::Unsupported)
-    );
+        Err(InvalidScript::Unsupported(_))
+    ));
     assert!(matches!(
         redirected.commands[0],
         Command::Unresolved {
@@ -431,9 +433,8 @@ fn background_context_changes_stay_local_and_compound_redirects_precede_the_body
 #[test]
 fn a_trailing_unpaired_backslash_never_disappears_from_command_facts() {
     for source in ["printf foo\\", "cur\\"] {
-        assert_eq!(
-            classify(source),
-            Err(InvalidScript::Unsupported),
+        assert!(
+            matches!(classify(source), Err(InvalidScript::Unsupported(_))),
             "{source}"
         );
     }

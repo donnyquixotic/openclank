@@ -62,7 +62,13 @@ impl CommandBackend for Backend {
             result: self.result,
             roots: [spelling("data"), spelling("canonical-data")],
             env: ContentHash::of(b"{}"),
-            argv: call.argv().to_vec(),
+            argv: {
+                let mut argv = call.argv().to_vec();
+                if self.result == 15 {
+                    argv[0] = "different".into();
+                }
+                argv
+            },
             lookup: if self.result == 10 {
                 format!("/{}/z", vec!["\u{1}".repeat(254); 16].join("/"))
             } else {
@@ -214,7 +220,7 @@ fn prepare(
     fs: &SimFs,
     result: usize,
     spawned: &Arc<AtomicUsize>,
-) -> (shell_worker::Worker, Box<dyn PreparedCommand>) {
+) -> (shell_worker::Worker, shell_prepared::PreparedShell) {
     let cancel = CancellationToken::new();
     let backend = Arc::new(Backend {
         fs: fs.clone(),
@@ -225,7 +231,7 @@ fn prepare(
     let call = ShellCall::validate(&args()).unwrap();
     let (worker, prepared) = block_on(session.prepare_shell(
         backend,
-        call,
+        call.into(),
         Stop::new(cancel.clone(), Instant::now() + Duration::from_secs(5)),
         &cancel,
     ))
@@ -241,7 +247,9 @@ fn synced_intent_and_started_precede_released_capture_publication() {
     let (worker, prepared) = prepare(&mut session, &fs, 0, &spawned);
     let op = call(&mut session);
     assert!(matches!(
-        session.decide_shell(op, prepared.facts().view()).unwrap(),
+        session
+            .decide_shell(op, prepared.command().facts().view())
+            .unwrap(),
         Admission::Ask(None)
     ));
     approve(&mut session, op);
@@ -287,7 +295,9 @@ fn same_sequence_live_deny_after_yes_settles_without_second_decision_or_spawn() 
     let spawned = Arc::new(AtomicUsize::new(0));
     let (worker, prepared) = prepare(&mut session, &fs, 0, &spawned);
     let op = call(&mut session);
-    session.decide_shell(op, prepared.facts().view()).unwrap();
+    session
+        .decide_shell(op, prepared.command().facts().view())
+        .unwrap();
     approve(&mut session, op);
     let frozen = session.snapshot.clone();
     let (_, commands) = current(true);
@@ -323,7 +333,9 @@ fn worker_unreaped_failures_halt_without_outcome_or_capture_publication() {
         let spawned = Arc::new(AtomicUsize::new(0));
         let (worker, prepared) = prepare(&mut session, &fs, result, &spawned);
         let op = call(&mut session);
-        session.decide_shell(op, prepared.facts().view()).unwrap();
+        session
+            .decide_shell(op, prepared.command().facts().view())
+            .unwrap();
         approve(&mut session, op);
         assert!(matches!(
             block_on(session.launch_shell(
