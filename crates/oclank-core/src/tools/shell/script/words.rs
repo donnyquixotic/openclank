@@ -49,7 +49,7 @@ impl Walker {
         self.word_in_context(word, false)
     }
 
-    /// Assignment values also permit tilde prefixes after unquoted colons.
+    /// Assignment values preserve wildcard bytes and permit tilde prefixes after unquoted colons.
     pub(super) fn assignment_word(
         &mut self,
         word: &ast::TopLevelWord<String>,
@@ -68,25 +68,42 @@ impl Walker {
             tilde_allowed: true,
             ..Parts::default()
         };
-        match &word.0 {
-            ComplexWord::Single(word) => self.segment(word, &mut parts)?,
-            ComplexWord::Concat(words) => {
-                for word in words {
-                    self.segment(word, &mut parts)?;
-                }
-            }
+        let words = match &word.0 {
+            ComplexWord::Single(word) => std::slice::from_ref(word),
+            ComplexWord::Concat(words) => words,
+        };
+        if words.array_windows::<2>().any(|[first, second]| {
+            matches!(first, ast::Word::Simple(SimpleWord::Literal(value)) if value.ends_with('$'))
+                && matches!(
+                    second,
+                    ast::Word::SingleQuoted(_) | ast::Word::DoubleQuoted(_)
+                )
+        }) {
+            return Err(InvalidScript::Unsupported);
+        }
+        for (index, word) in words.iter().enumerate() {
+            self.segment(word, &words[index + 1..], &mut parts)?;
         }
         Ok(parts.finish())
     }
 
     /// Ordinary quote segments are interpreted outside unsupported quoted parameter operands.
-    fn segment(&mut self, word: &DefaultWord, parts: &mut Parts) -> Result<(), InvalidScript> {
+    fn segment(
+        &mut self,
+        word: &DefaultWord,
+        following: &[DefaultWord],
+        parts: &mut Parts,
+    ) -> Result<(), InvalidScript> {
         match word {
             ast::Word::SingleQuoted(literal) => {
                 parts.literal.push_str(literal);
                 parts.tilde_allowed = false;
             }
-            ast::Word::Simple(word) => self.fragment(word, false, parts)?,
+            ast::Word::Simple(word) => {
+                let quoted = matches!(word, SimpleWord::Tilde)
+                    && !unquoted_tilde_prefix(following, parts.assignment);
+                self.fragment(word, quoted, parts)?;
+            }
             ast::Word::DoubleQuoted(words) => {
                 parts.tilde_allowed = false;
                 for word in words {
@@ -107,7 +124,12 @@ impl Walker {
         let tilde_allowed = parts.tilde_allowed;
         parts.tilde_allowed = !quoted && parts.assignment && matches!(word, SimpleWord::Colon);
         match word {
-            SimpleWord::Literal(literal) => parts.literal.push_str(literal),
+            SimpleWord::Literal(literal) => {
+                if !quoted && (literal.contains('{') || literal.contains('}')) {
+                    return Err(InvalidScript::Unsupported);
+                }
+                parts.literal.push_str(literal);
+            }
             SimpleWord::Escaped(literal) => {
                 if literal != "\n" {
                     parts.literal.push_str(literal);
@@ -125,7 +147,7 @@ impl Walker {
             | SimpleWord::Question
             | SimpleWord::SquareOpen
             | SimpleWord::SquareClose => {
-                if quoted {
+                if quoted || parts.assignment {
                     parts.literal.push_str(match word {
                         SimpleWord::Star => "*",
                         SimpleWord::Question => "?",
@@ -204,6 +226,25 @@ impl Walker {
         }
         Ok(())
     }
+}
+
+/// Quoting anywhere before the first unquoted slash or assignment colon suppresses a tilde prefix.
+fn unquoted_tilde_prefix(following: &[DefaultWord], assignment: bool) -> bool {
+    for word in following {
+        match word {
+            ast::Word::Simple(SimpleWord::Literal(literal))
+                if literal.contains('/') || (assignment && literal.contains(':')) =>
+            {
+                return true;
+            }
+            ast::Word::Simple(SimpleWord::Colon) if assignment => return true,
+            ast::Word::SingleQuoted(_)
+            | ast::Word::DoubleQuoted(_)
+            | ast::Word::Simple(SimpleWord::Escaped(_)) => return false,
+            ast::Word::Simple(_) => {}
+        }
+    }
+    true
 }
 
 /// Special and positional parameters have no identifier whose grammar can differ.

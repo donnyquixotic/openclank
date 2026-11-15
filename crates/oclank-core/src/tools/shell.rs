@@ -12,17 +12,33 @@ use crate::record::JsonObject;
     not(test),
     expect(
         dead_code,
-        reason = "Script classification remains private until command admission and native launch consume it"
+        reason = "Lexical command and redirection facts await session script screening"
     )
 )]
 mod script;
+
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    expect(
+        dead_code,
+        reason = "Private script input awaits session admission and native preparation routing"
+    )
+)]
+#[cfg_attr(
+    not(feature = "test-support"),
+    expect(
+        unreachable_pub,
+        reason = "The private script boundary is exported only for native test-support fixtures"
+    )
+)]
+pub(super) mod input;
 
 const MAX_WORDS: usize = 256;
 const MAX_BYTES: usize = 8192;
 const DEFAULT_TIMEOUT_S: u64 = 300;
 const MAX_TIMEOUT_S: u64 = 3600;
 
-/// Validated original words and a bounded command deadline, without execution permission.
+/// Validated execution words and a bounded deadline, without execution permission.
 pub struct ShellCall {
     argv: Vec<String>,
     timeout_s: u64,
@@ -73,7 +89,7 @@ impl ShellCall {
         Ok(Self { argv, timeout_s })
     }
 
-    /// Borrows every original word, including empty tail words and literal operators.
+    /// Borrows every execution word, including empty tail words and literal operators.
     #[must_use]
     pub fn argv(&self) -> &[String] {
         &self.argv

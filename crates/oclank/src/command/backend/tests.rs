@@ -241,3 +241,5 @@ fn unreaped_client_failures_keep_their_halt_class() {
 pub(in crate::command) mod steps;
 
 mod rules;
+
+pub(in crate::command) mod script;

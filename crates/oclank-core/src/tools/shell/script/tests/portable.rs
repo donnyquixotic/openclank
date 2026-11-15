@@ -20,7 +20,13 @@ fn assignment_hash_tokens_cannot_hide_a_command_or_substitution() {
         escaped.commands,
         vec![prefix("printf", vec![literal("visible")])]
     );
-    assert_eq!(escaped.other_words, vec![literal("#")]);
+    assert_eq!(
+        escaped.assignments,
+        vec![Assignment {
+            name: "X".into(),
+            value: literal("#")
+        }]
+    );
 }
 
 #[test]
@@ -171,4 +177,64 @@ fn only_one_digit_io_descriptors_have_portable_fact_boundaries() {
         vec![prefix("printf", vec![literal("%s"), literal("12")])]
     );
     assert_eq!(separated.redirections[0].descriptor, None);
+}
+
+#[test]
+fn assignment_metacharacters_are_literal_while_command_arguments_remain_unknown() {
+    let analysis = text("X=*?[]; printf * ? [ab]");
+    assert_eq!(
+        analysis.assignments,
+        vec![Assignment {
+            name: "X".into(),
+            value: literal("*?[]")
+        }]
+    );
+    let Command::Prefix { arguments, .. } = &analysis.commands[0] else {
+        panic!("literal printf prefix")
+    };
+    assert_eq!(arguments.len(), 3);
+    assert!(
+        arguments
+            .iter()
+            .all(|word| matches!(word, Word::Expanded(_)))
+    );
+}
+
+#[test]
+fn assignment_tilde_positions_preserve_genuine_expansion_uncertainty() {
+    for (source, expected) in [
+        ("X=~; printf x", Word::Expanded(vec![])),
+        ("X=:~; printf x", Word::Expanded(vec![":".into()])),
+        ("X=~:~; printf x", Word::Expanded(vec![":".into()])),
+        ("X=~/*; printf x", Word::Expanded(vec!["/*".into()])),
+        ("X=':'~; printf x", literal(":~")),
+        ("X=''~; printf x", literal("~")),
+        ("X=foo~bar; printf x", literal("foo~bar")),
+        (r"X=\~; printf x", literal("~")),
+    ] {
+        let analysis = text(source);
+        assert_eq!(analysis.assignments[0].value, expected, "{source}");
+    }
+}
+
+#[test]
+fn quoted_bytes_before_a_tilde_prefix_delimiter_prevent_expansion() {
+    for (source, value) in [
+        ("X=~'abcd'efghijklmnop; printf x", "~abcdefghijklmnop"),
+        ("X=:~'abcd'efghijklmnop; printf x", ":~abcdefghijklmnop"),
+        ("X=~''/x; printf x", "~/x"),
+        ("X=~\"\"/x; printf x", "~/x"),
+        (r"X=~\/x; printf x", "~/x"),
+        ("X=:~''/x; printf x", ":~/x"),
+    ] {
+        let analysis = text(source);
+        assert_eq!(analysis.assignments[0].value, literal(value), "{source}");
+    }
+    for source in ["X=~/'x'; printf x", "X=:~/'x'; printf x"] {
+        let analysis = text(source);
+        assert!(
+            matches!(analysis.assignments[0].value, Word::Expanded(_)),
+            "{source}"
+        );
+    }
 }

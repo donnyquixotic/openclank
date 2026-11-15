@@ -456,11 +456,20 @@ fn tilde_expansion_depends_on_word_position_quoting_and_assignment_context() {
     );
     let expanded = text("X=/bin:~; printf ok");
     assert_eq!(
-        expanded.other_words,
-        vec![Word::Expanded(vec!["/bin:".into()])]
+        expanded.assignments,
+        vec![Assignment {
+            name: "X".into(),
+            value: Word::Expanded(vec!["/bin:".into()])
+        }]
     );
     let quoted = text("X='/bin:'~; printf ok");
-    assert_eq!(quoted.other_words, vec![literal("/bin:~")]);
+    assert_eq!(
+        quoted.assignments,
+        vec![Assignment {
+            name: "X".into(),
+            value: literal("/bin:~")
+        }]
+    );
 }
 
 mod portable;
