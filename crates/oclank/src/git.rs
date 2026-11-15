@@ -33,6 +33,8 @@ pub(crate) enum AuditError {
     Malformed,
     #[error("Git configuration contains an unsupported scope")]
     UnsupportedScope,
+    #[error("Git remote requires a nonempty URL in the audited configuration")]
+    MissingRemoteUrl,
     #[error("Git configuration exceeds its audit byte limit")]
     TooLarge,
     #[error("Git configuration origin exceeds its provenance traversal bounds")]

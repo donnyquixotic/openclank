@@ -72,22 +72,28 @@ impl Operation<'_> {
 }
 
 /// Produces bound argv only, with hooks disabled and no implicit submodule traversal.
+/// Requires complete stdout from a successful bound configuration query, which is audited here.
 /// `hooks` must be an engine-owned directory kept empty and protected until the child exits.
 /// The returned arguments are not an audit, URL-preflight, consent or launch capability.
 pub(crate) fn arguments(
     bound: &BoundGit,
+    config: &[u8],
     operation: &Operation<'_>,
     hooks: &DirectoryIdentity,
     file_remotes: FileRemotes,
 ) -> Result<Vec<OsString>, PlanError> {
+    bound.audit_output(config)?;
+    if let Some(remote) = operation.remote() {
+        super::config::transport_values(config, remote.as_str())?;
+    }
     let mut arguments = bound.bound_arguments()?;
     setting(&mut arguments, "submodule.recurse=false");
+    empty_hooks(bound, hooks)?;
+    setting(
+        &mut arguments,
+        &format!("core.hooksPath={}", hooks.recorded_path()),
+    );
     if operation.class() == Class::Privileged {
-        empty_hooks(bound, hooks)?;
-        setting(
-            &mut arguments,
-            &format!("core.hooksPath={}", hooks.recorded_path()),
-        );
         for value in [
             "protocol.allow=never",
             "protocol.https.allow=always",

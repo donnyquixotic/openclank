@@ -5,7 +5,59 @@ use crate::git::plan::input::{BranchRef, RemoteName};
 use crate::git::plan::transport::{Direction, FileRemotes, UrlQuery};
 use crate::git::plan::{self, Class, Operation, PlanError};
 
+mod groups;
+mod legacy;
 mod transport;
+
+#[test]
+fn status_suppresses_a_real_post_index_change_hook() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new(false);
+    prepare_commit(&fixture);
+    let hooks = hooks(&fixture);
+    let tracked = fixture.work.join("tracked");
+    fs::write(&tracked, b"fixture\n").unwrap();
+    run(
+        &fixture.root,
+        ["-C", fixture.work.to_str().unwrap(), "add", "tracked"],
+    );
+    run(
+        &fixture.root,
+        [
+            "-C",
+            fixture.work.to_str().unwrap(),
+            "commit",
+            "--quiet",
+            "-m",
+            "tracked",
+        ],
+    );
+    let marker = fixture.root.join("index-hook-ran");
+    let hook = fixture.common.join("hooks/post-index-change");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\nprintf ran > '{}'\n", marker.display()),
+    )
+    .unwrap();
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::File::open(&tracked)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
+        .unwrap();
+    fixture.audit().unwrap();
+    run(
+        &fixture.root,
+        plan::arguments(
+            &fixture.bound,
+            &fixture.output(),
+            &Operation::Status,
+            &hooks,
+            FileRemotes::Forbidden,
+        )
+        .unwrap(),
+    );
+    assert!(!marker.exists());
+}
 
 fn hooks(fixture: &Fixture) -> Arc<DirectoryIdentity> {
     let path = fixture.root.join("empty-hooks");
@@ -107,7 +159,7 @@ fn operands_reject_flags_force_deletions_and_revision_expressions() {
 fn every_plan_is_explicitly_bound_after_pointer_replacement_and_classified() {
     let fixture = Fixture::new(true);
     let hooks = hooks(&fixture);
-    let remote = RemoteName::new("origin").unwrap();
+    let (remote, _) = remote(&fixture);
     let branch = BranchRef::new("refs/heads/main").unwrap();
     fs::write(fixture.work.join(".git"), b"gitdir: /missing\n").unwrap();
     for operation in [
@@ -123,8 +175,14 @@ fn every_plan_is_explicitly_bound_after_pointer_replacement_and_classified() {
             destination: &branch,
         },
     ] {
-        let args =
-            plan::arguments(&fixture.bound, &operation, &hooks, FileRemotes::Forbidden).unwrap();
+        let args = plan::arguments(
+            &fixture.bound,
+            &fixture.output(),
+            &operation,
+            &hooks,
+            FileRemotes::Forbidden,
+        )
+        .unwrap();
         assert!(args.contains(&format!("--git-dir={}", fixture.private.display()).into()));
         assert!(args.contains(&format!("--work-tree={}", fixture.work.display()).into()));
         assert!(args.contains(&"submodule.recurse=false".into()));
@@ -151,6 +209,7 @@ fn every_plan_is_explicitly_bound_after_pointer_replacement_and_classified() {
     }
     let args = plan::arguments(
         &fixture.bound,
+        &fixture.output(),
         &Operation::Status,
         &hooks,
         FileRemotes::Forbidden,
@@ -163,7 +222,7 @@ fn every_plan_is_explicitly_bound_after_pointer_replacement_and_classified() {
 fn privileged_plans_refuse_nonempty_or_repository_controlled_hooks_directories() {
     let fixture = Fixture::new(false);
     let hooks = hooks(&fixture);
-    let remote = RemoteName::new("origin").unwrap();
+    let (remote, _) = remote(&fixture);
     fs::write(
         Path::new(hooks.recorded_path()).join("pre-push"),
         b"fixture",
@@ -172,6 +231,7 @@ fn privileged_plans_refuse_nonempty_or_repository_controlled_hooks_directories()
     assert!(matches!(
         plan::arguments(
             &fixture.bound,
+            &fixture.output(),
             &Operation::Fetch(&remote),
             &hooks,
             FileRemotes::Forbidden
@@ -184,6 +244,7 @@ fn privileged_plans_refuse_nonempty_or_repository_controlled_hooks_directories()
     assert!(matches!(
         plan::arguments(
             &fixture.bound,
+            &fixture.output(),
             &Operation::Fetch(&remote),
             &inside,
             FileRemotes::Forbidden
@@ -234,8 +295,14 @@ fn fetch_and_pull_override_every_tag_pruning_scope_and_disable_recursion() {
                 branch: &BranchRef::new("refs/heads/main").unwrap(),
             },
         ] {
-            let args =
-                plan::arguments(&fixture.bound, &operation, &hooks, FileRemotes::UserRule).unwrap();
+            let args = plan::arguments(
+                &fixture.bound,
+                &fixture.output(),
+                &operation,
+                &hooks,
+                FileRemotes::UserRule,
+            )
+            .unwrap();
             run(&fixture.root, &args);
             run(
                 &fixture.root,
@@ -280,6 +347,7 @@ fn native_file_transport_is_off_without_an_explicit_user_rule() {
     fixture.audit().unwrap();
     let arguments = plan::arguments(
         &fixture.bound,
+        &fixture.output(),
         &Operation::Fetch(&remote),
         &hooks,
         FileRemotes::Forbidden,
@@ -355,6 +423,7 @@ fn status_never_enters_a_populated_submodule_with_a_local_fsmonitor() {
         &fixture.root,
         plan::arguments(
             &fixture.bound,
+            &fixture.output(),
             &Operation::Status,
             &hooks,
             FileRemotes::Forbidden,
@@ -409,7 +478,14 @@ fn push_names_one_nonforcing_branch_and_disables_hooks_and_tag_following() {
     };
     run(
         &fixture.root,
-        plan::arguments(&fixture.bound, &operation, &hooks, FileRemotes::UserRule).unwrap(),
+        plan::arguments(
+            &fixture.bound,
+            &fixture.output(),
+            &operation,
+            &hooks,
+            FileRemotes::UserRule,
+        )
+        .unwrap(),
     );
     assert!(!marker.exists());
     assert!(destination.join("refs/heads/main").is_file());

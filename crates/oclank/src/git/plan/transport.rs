@@ -47,7 +47,7 @@ impl<'a> UrlQuery<'a> {
         config: &[u8],
     ) -> Result<Self, PlanError> {
         bound.audit_output(config)?;
-        super::super::config::single_line_transport_values(config)?;
+        super::super::config::transport_values(config, remote.as_str())?;
         Ok(Self {
             bound,
             remote,

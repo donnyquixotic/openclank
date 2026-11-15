@@ -5,12 +5,19 @@ use super::*;
 #[test]
 fn ssh_authorities_cannot_be_options_or_ambiguous_encoded_hosts() {
     let fixture = Fixture::new(false);
+    fixture.set(
+        &fixture.common.join("config"),
+        "remote.origin.url",
+        "https://example.invalid/repo",
+    );
     let remote = RemoteName::new("origin").unwrap();
     let query = UrlQuery::new(&fixture.bound, &remote, Direction::Push, &fixture.output()).unwrap();
     let mut accepted = Vec::new();
     for value in [
         "ssh://-oProxyCommand=fixture/repo",
         "ssh://user@-host/repo",
+        "-oProxyCommand=fixture:repo",
+        "user@-host:repo",
         "ssh://user@%2dhost/repo",
         "ssh://-user@host/repo",
         "ssh://user@@host/repo",
@@ -50,6 +57,9 @@ fn native_ssh_arguments_are_observed_only_by_an_owned_nonnetwork_helper() {
         "ssh://user@host.invalid:2222/repo",
         "ssh://-oProxyCommand=fixture/repo",
         "ssh://user@-host/repo",
+        "user@host.invalid:repo",
+        "-oProxyCommand=fixture:repo",
+        "user@-host:repo",
     ] {
         if captured.exists() {
             fs::remove_file(&captured).unwrap();
@@ -86,8 +96,8 @@ fn native_ssh_arguments_are_observed_only_by_an_owned_nonnetwork_helper() {
             String::from_utf8_lossy(&output.stderr)
         )
         .unwrap();
+        let words = arguments.split(|byte| *byte == 0).collect::<Vec<_>>();
         if url == "ssh://user@host.invalid:2222/repo" {
-            let words = arguments.split(|byte| *byte == 0).collect::<Vec<_>>();
             for word in [
                 b"-p".as_slice(),
                 b"2222",
@@ -96,12 +106,13 @@ fn native_ssh_arguments_are_observed_only_by_an_owned_nonnetwork_helper() {
             ] {
                 assert!(words.contains(&word), "{words:?}");
             }
+        } else if url == "user@host.invalid:repo" {
+            for word in [b"user@host.invalid".as_slice(), b"git-upload-pack 'repo'"] {
+                assert!(words.contains(&word), "{words:?}");
+            }
         } else {
             assert!(
-                arguments.is_empty()
-                    || arguments
-                        .split(|byte| *byte == 0)
-                        .any(|word| word == b"user@-host"),
+                arguments.is_empty() || words.contains(&b"user@-host".as_slice()),
                 "{arguments:?}"
             );
         }
@@ -218,6 +229,11 @@ fn raw_url_and_rewrite_control_bytes_refuse_before_the_unescaped_query() {
 #[test]
 fn effective_url_lists_refuse_truncation_controls_helpers_and_implicit_file_transport() {
     let fixture = Fixture::new(false);
+    fixture.set(
+        &fixture.common.join("config"),
+        "remote.origin.url",
+        "https://example.invalid/repo",
+    );
     let remote = RemoteName::new("origin").unwrap();
     let config = fixture.output();
     let query = UrlQuery::new(&fixture.bound, &remote, Direction::Push, &config).unwrap();
