@@ -18,6 +18,15 @@ mod exec;
 mod filesystem;
 #[cfg(test)]
 mod fixture;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The private Git binding and config audit await transport, submodule and consent integration"
+    )
+)]
+mod git;
 mod interactive;
 mod keys;
 mod launch;
