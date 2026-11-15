@@ -36,16 +36,36 @@ const EXACT: &[&str] = &[
     "include.path",
     "protocol.allow",
     "http.proxy",
-    "http.sslcainfo",
-    "http.sslcert",
-    "http.sslkey",
     "ssh.variant",
+];
+
+/// HTTP settings that choose addresses, trust material, credentials or credential-file writes.
+const HTTP: &[&str] = &[
+    "curloptresolve",
+    "sslverify",
+    "sslcainfo",
+    "sslcapath",
+    "sslcert",
+    "sslkey",
+    "proxysslcert",
+    "proxysslkey",
+    "proxysslcainfo",
+    "cookiefile",
+    "savecookies",
+    "delegation",
+    "followredirects",
+    "schannelcheckrevoke",
+    "schannelusesslcainfo",
 ];
 
 /// Matches repository-controlled program, include, transport and indirection settings.
 pub(super) fn executable(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     EXACT.contains(&key.as_str())
+        || key
+            .strip_prefix("http.")
+            .and_then(|rest| rest.rsplit('.').next())
+            .is_some_and(|field| HTTP.contains(&field))
         || [
             "alias.",
             "pager.",

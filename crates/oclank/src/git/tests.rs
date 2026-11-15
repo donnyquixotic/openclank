@@ -14,6 +14,7 @@ use crate::repository::Selection;
 
 mod binding;
 mod config;
+mod http;
 mod plan;
 #[cfg(unix)]
 mod provenance;
