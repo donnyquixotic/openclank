@@ -147,7 +147,7 @@ fn supported_arithmetic_boundaries_fit_a_half_megabyte_stack() {
             let operators = MAX_ARITHMETIC_OPERATORS;
             let nesting = MAX_OPENERS - 2;
             for body in [
-                format!("{}1", "!".repeat(operators)),
+                format!("{}1", "! ".repeat(operators)),
                 format!("{}1", "~".repeat(operators)),
                 format!("{}1", "x=".repeat(operators)),
                 format!("{}1", "1**".repeat(operators / 2)),
@@ -156,7 +156,7 @@ fn supported_arithmetic_boundaries_fit_a_half_megabyte_stack() {
                 format!(
                     "{}{}1{}",
                     "(".repeat(nesting),
-                    "!".repeat(operators),
+                    "! ".repeat(operators),
                     ")".repeat(nesting)
                 ),
             ] {

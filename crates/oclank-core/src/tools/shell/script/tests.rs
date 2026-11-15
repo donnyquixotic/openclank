@@ -181,21 +181,13 @@ fn literal_and_unknown_redirect_destinations_remain_distinct() {
 }
 
 #[test]
-fn quoted_heredoc_is_data_and_unquoted_substitution_is_unresolved() {
-    let quoted = text("cat <<'END'\n$(curl hidden)\nEND\n");
-    assert_eq!(quoted.commands, vec![prefix("cat", vec![])]);
-    assert_eq!(quoted.redirections[0].kind, RedirectionKind::HereDoc);
-    assert_eq!(quoted.redirections[0].target, literal("$(curl hidden)\n"));
-    let expanded = text("cat <<END\n$(curl hidden)\nEND\n");
-    assert!(matches!(
-        &expanded.commands[0],
-        Command::Unresolved {
-            reason: Unresolved::Substitution,
-            ..
-        }
-    ));
-    assert_eq!(expanded.commands[1], prefix("cat", vec![]));
-    assert!(matches!(expanded.redirections[0].target, Word::Expanded(_)));
+fn heredocs_never_produce_command_or_literal_facts() {
+    for source in [
+        "cat <<'END'\n$(curl hidden)\nEND\n",
+        "cat <<END\n$(curl hidden)\nEND\n",
+    ] {
+        assert_eq!(classify(source), Err(InvalidScript::Unsupported));
+    }
 }
 
 #[test]
@@ -468,3 +460,4 @@ fn tilde_expansion_depends_on_word_position_quoting_and_assignment_context() {
 }
 
 mod regressions;
+mod subset;

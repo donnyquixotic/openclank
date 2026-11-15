@@ -159,7 +159,7 @@ impl Walker {
             Redirect::ReadWrite(fd, word) => (RedirectionKind::ReadWrite, fd, word),
             Redirect::Append(fd, word) => (RedirectionKind::Append, fd, word),
             Redirect::Clobber(fd, word) => (RedirectionKind::Clobber, fd, word),
-            Redirect::Heredoc(fd, word) => (RedirectionKind::HereDoc, fd, word),
+            Redirect::Heredoc(_, _) => return Err(InvalidScript::Unsupported),
             Redirect::DupRead(fd, word) => (RedirectionKind::DupRead, fd, word),
             Redirect::DupWrite(fd, word) => (RedirectionKind::DupWrite, fd, word),
         };

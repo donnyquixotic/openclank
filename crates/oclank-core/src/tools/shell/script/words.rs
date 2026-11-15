@@ -46,7 +46,7 @@ impl Parts {
 impl Walker {
     /// Removes only POSIX quoting; no variable, substitution, glob or tilde is evaluated.
     pub(super) fn word(&mut self, word: &ast::TopLevelWord<String>) -> Result<Word, InvalidScript> {
-        self.word_in_context(word, false)
+        self.word_in_context(word, false, false)
     }
 
     /// Assignment values also permit tilde prefixes after unquoted colons.
@@ -54,39 +54,48 @@ impl Walker {
         &mut self,
         word: &ast::TopLevelWord<String>,
     ) -> Result<Word, InvalidScript> {
-        self.word_in_context(word, true)
+        self.word_in_context(word, true, false)
     }
 
-    /// Quote boundaries prevent empty quotes from introducing a tilde prefix.
+    /// Carries enclosing double quotes through parameter operands without evaluating their value.
     fn word_in_context(
         &mut self,
         word: &ast::TopLevelWord<String>,
         assignment: bool,
+        quoted: bool,
     ) -> Result<Word, InvalidScript> {
         let mut parts = Parts {
             assignment,
-            tilde_allowed: true,
+            tilde_allowed: !quoted,
             ..Parts::default()
         };
         match &word.0 {
-            ComplexWord::Single(word) => self.segment(word, &mut parts)?,
+            ComplexWord::Single(word) => self.segment(word, quoted, &mut parts)?,
             ComplexWord::Concat(words) => {
                 for word in words {
-                    self.segment(word, &mut parts)?;
+                    self.segment(word, quoted, &mut parts)?;
                 }
             }
         }
         Ok(parts.finish())
     }
 
-    /// Single quotes are literal; double quotes suppress pathname and tilde expansion only.
-    fn segment(&mut self, word: &DefaultWord, parts: &mut Parts) -> Result<(), InvalidScript> {
+    /// Rejects nested quote segments instead of trusting their parameter-operand interpretation.
+    fn segment(
+        &mut self,
+        word: &DefaultWord,
+        quoted: bool,
+        parts: &mut Parts,
+    ) -> Result<(), InvalidScript> {
+        if quoted && !matches!(word, ast::Word::Simple(_)) {
+            return Err(InvalidScript::Unsupported);
+        }
         match word {
             ast::Word::SingleQuoted(literal) => {
                 parts.literal.push_str(literal);
                 parts.tilde_allowed = false;
             }
-            ast::Word::Simple(word) => self.fragment(word, false, parts)?,
+            ast::Word::Simple(word) => self.fragment(word, quoted, parts)?,
             ast::Word::DoubleQuoted(words) => {
                 parts.tilde_allowed = false;
                 for word in words {
@@ -119,7 +128,7 @@ impl Walker {
             }
             SimpleWord::Subst(substitution) => {
                 parts.expansion();
-                self.substitution(substitution, parts)?;
+                self.substitution(substitution, quoted, parts)?;
             }
             SimpleWord::Star
             | SimpleWord::Question
@@ -153,6 +162,7 @@ impl Walker {
     fn substitution(
         &mut self,
         substitution: &ast::DefaultParameterSubstitution,
+        quoted: bool,
         parts: &mut Parts,
     ) -> Result<(), InvalidScript> {
         use ParameterSubstitution as Subst;
@@ -164,7 +174,12 @@ impl Walker {
                 self.context = before;
                 result?;
             }
-            Subst::Arith(_) => self.context.uncertain = true,
+            Subst::Arith(expression) => {
+                if let Some(expression) = expression {
+                    arithmetic_identifiers(expression)?;
+                }
+                self.context.uncertain = true;
+            }
             Subst::Len(parameter) => parameter_identifier(parameter)?,
             Subst::Default(_, parameter, word)
             | Subst::Assign(_, parameter, word)
@@ -175,7 +190,7 @@ impl Walker {
                     self.context.uncertain = true;
                 }
                 if let Some(word) = word {
-                    parts.retain(self.word(word)?);
+                    parts.retain(self.word_in_context(word, false, quoted)?);
                 }
             }
             Subst::RemoveSmallestSuffix(parameter, word)
@@ -184,7 +199,7 @@ impl Walker {
             | Subst::RemoveLargestPrefix(parameter, word) => {
                 parameter_identifier(parameter)?;
                 if let Some(word) = word {
-                    parts.retain(self.word(word)?);
+                    parts.retain(self.word_in_context(word, false, quoted)?);
                 }
             }
         }
@@ -198,4 +213,53 @@ fn parameter_identifier(parameter: &Parameter<String>) -> Result<(), InvalidScri
         ascii_identifier(name)?;
     }
     Ok(())
+}
+
+/// Identifier checks also cover arithmetic assignments and nested operands without evaluating them.
+fn arithmetic_identifiers(expression: &ast::DefaultArithmetic) -> Result<(), InvalidScript> {
+    use ast::Arithmetic as Expr;
+    match expression {
+        Expr::Literal(_) => Ok(()),
+        Expr::Var(name)
+        | Expr::PostIncr(name)
+        | Expr::PostDecr(name)
+        | Expr::PreIncr(name)
+        | Expr::PreDecr(name) => ascii_identifier(name),
+        Expr::Assign(name, value) => {
+            ascii_identifier(name)?;
+            arithmetic_identifiers(value)
+        }
+        Expr::UnaryPlus(value)
+        | Expr::UnaryMinus(value)
+        | Expr::LogicalNot(value)
+        | Expr::BitwiseNot(value) => arithmetic_identifiers(value),
+        Expr::Pow(left, right)
+        | Expr::Mult(left, right)
+        | Expr::Div(left, right)
+        | Expr::Modulo(left, right)
+        | Expr::Add(left, right)
+        | Expr::Sub(left, right)
+        | Expr::ShiftLeft(left, right)
+        | Expr::ShiftRight(left, right)
+        | Expr::Less(left, right)
+        | Expr::LessEq(left, right)
+        | Expr::Great(left, right)
+        | Expr::GreatEq(left, right)
+        | Expr::Eq(left, right)
+        | Expr::NotEq(left, right)
+        | Expr::BitwiseAnd(left, right)
+        | Expr::BitwiseXor(left, right)
+        | Expr::BitwiseOr(left, right)
+        | Expr::LogicalAnd(left, right)
+        | Expr::LogicalOr(left, right) => {
+            arithmetic_identifiers(left)?;
+            arithmetic_identifiers(right)
+        }
+        Expr::Ternary(first, second, third) => {
+            arithmetic_identifiers(first)?;
+            arithmetic_identifiers(second)?;
+            arithmetic_identifiers(third)
+        }
+        Expr::Sequence(values) => values.iter().try_for_each(arithmetic_identifiers),
+    }
 }

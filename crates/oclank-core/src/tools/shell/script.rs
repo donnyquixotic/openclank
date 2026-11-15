@@ -65,7 +65,7 @@ pub(super) enum Unresolved {
     Substitution,
 }
 
-/// File destinations, descriptor operations and here-document bodies have distinct semantics.
+/// File destinations and descriptor operations have distinct semantics.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Redirection {
     pub kind: RedirectionKind,
@@ -83,7 +83,6 @@ pub(super) enum RedirectionKind {
     ReadWrite,
     Append,
     Clobber,
-    HereDoc,
     DupRead,
     DupWrite,
 }
@@ -108,6 +107,8 @@ pub(super) enum InvalidScript {
 /// Rejects malformed or over-bound syntax. Backticks, non-POSIX whitespace, escaped newlines
 /// and odd trailing backslashes are unsupported even when quoted. Unicode assignment, function,
 /// loop-variable and parameter names are unsupported; ordinary Unicode literal words remain valid.
+/// Heredoc tokens and undelimited `!` tokens are unsupported, including in quoted text.
+/// Additional quote segments inside a double-quoted parameter operand are unsupported.
 /// No command facts are returned on failure.
 pub(super) fn classify(source: &str) -> Result<Classified, InvalidScript> {
     if source.is_empty() || source.len() > MAX_SCRIPT_BYTES || source.contains('\0') {
@@ -148,6 +149,9 @@ fn bounded_tokens(source: &str) -> Result<Vec<Token>, InvalidScript> {
     let mut arithmetic_operators = 0;
     let arithmetic = source.contains("$((");
     for token in Lexer::new(source.chars()) {
+        if matches!(token, Token::DLess | Token::DLessDash) {
+            return Err(InvalidScript::Unsupported);
+        }
         if matches!(token, Token::ParenOpen | Token::CurlyOpen)
             || matches!(&token, Token::Name(name) if matches!(name.as_str(), "if" | "while" | "until" | "for" | "case"))
         {
@@ -163,6 +167,12 @@ fn bounded_tokens(source: &str) -> Result<Vec<Token>, InvalidScript> {
             return Err(InvalidScript::Complexity);
         }
         tokens.push(token);
+    }
+    if tokens
+        .windows(2)
+        .any(|pair| matches!(pair[0], Token::Bang) && !pair[1].is_word_delimiter())
+    {
+        return Err(InvalidScript::Unsupported);
     }
     Ok(tokens)
 }
