@@ -101,6 +101,7 @@ pub(super) fn executable(key: &str) -> bool {
 pub(super) fn automatic_transport(key: &str) -> bool {
     if key.eq_ignore_ascii_case("extensions.partialclone")
         || key.eq_ignore_ascii_case("fetch.bundleuri")
+        || key.eq_ignore_ascii_case("fetch.uriprotocols")
     {
         return true;
     }

@@ -59,6 +59,7 @@ fn implicit_transport_settings_refuse_at_every_scope_for_every_plan_and_query() 
         ("promisor.acceptFromServer", "all"),
         ("promisor.quiet", "false"),
         ("fetch.bundleURI", "/owned-fixture-bundle"),
+        ("fetch.uriProtocols", "https"),
     ] {
         for scope in [
             "local",

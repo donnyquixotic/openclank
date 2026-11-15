@@ -1,6 +1,7 @@
 //! Private structured status/fetch/pull/push descriptions preserve held roots and fixed safety
 //! options. They authorize no process: complete current audits, transport preflight, consent,
 //! environment control and the final launch boundary remain separate integration obligations.
+//! These builders do not constrain server-initiated transports and cannot authorize execution.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -74,7 +75,7 @@ impl Operation<'_> {
 /// Produces bound argv only, with hooks disabled and no implicit submodule traversal.
 /// Requires complete stdout from a successful bound configuration query, which is audited here.
 /// `hooks` must be an engine-owned directory kept empty and protected until the child exits.
-/// The returned arguments are not an audit, URL-preflight, consent or launch capability.
+/// The returned arguments do not constrain server-initiated transports or authorize execution.
 pub(crate) fn arguments(
     bound: &BoundGit,
     config: &[u8],

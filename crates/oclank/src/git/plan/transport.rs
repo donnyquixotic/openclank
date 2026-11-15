@@ -1,5 +1,6 @@
 //! Bound effective-URL queries check complete audited config before interpreting newline-delimited
 //! Git output. They retain every push destination and grant no live transport or launch authority.
+//! Configured URL lists do not bound auxiliary destinations supplied by a server response.
 
 use std::ffi::OsString;
 
@@ -98,7 +99,7 @@ impl<'a> UrlQuery<'a> {
     }
 }
 
-/// A bounded complete list; preserving this value alone is not transport authorization.
+/// A bounded complete configured-URL list, without authority over server-supplied destinations.
 pub(crate) struct EffectiveUrls(Vec<String>);
 
 impl EffectiveUrls {

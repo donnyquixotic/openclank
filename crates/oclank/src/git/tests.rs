@@ -192,6 +192,17 @@ fn invoke_environment(
     isolate_system: bool,
     ssh: Option<&Path>,
 ) -> Output {
+    invoke_with_exec_path(root, args, isolate_system, ssh, None)
+}
+
+/// Owned auxiliary transport programs make native protocol effects observable without networking.
+fn invoke_with_exec_path(
+    root: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    isolate_system: bool,
+    ssh: Option<&Path>,
+    exec_path: Option<&Path>,
+) -> Output {
     let stdout = root.join("stdout");
     let stderr = root.join("stderr");
     let mut command = Command::new("git");
@@ -209,6 +220,9 @@ fn invoke_environment(
     }
     if let Some(ssh) = ssh {
         command.env("GIT_SSH", ssh).env("GIT_SSH_VARIANT", "ssh");
+    }
+    if let Some(exec_path) = exec_path {
+        command.env("GIT_EXEC_PATH", exec_path);
     }
     let mut child = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
