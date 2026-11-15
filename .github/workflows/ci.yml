@@ -55,6 +55,12 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
+        if: runner.os == 'Linux'
+        env:
+          OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE: "1"
+        run: cargo nextest run --workspace --locked
+      - name: Tests
+        if: runner.os != 'Linux'
         run: cargo nextest run --workspace --locked
       - name: Doctests
         run: cargo test --doc --workspace --locked

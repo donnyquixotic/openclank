@@ -60,10 +60,6 @@ pub(super) fn denied(root: &Path, case: &str, terminal: &mut Terminal) {
             } else {
                 "protected_path"
             }));
-    if case == "script-wrapper-refresh" {
-        fs::create_dir(root.join("data/rules")).unwrap();
-        fs::write(root.join("data/rules/global.toml"), b"version=1").unwrap();
-    }
     if case == "script-redirect-escape" {
         assert_eq!(fs::read(root.join("outside/result")).unwrap(), b"unchanged");
     } else {
