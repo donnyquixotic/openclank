@@ -1,0 +1,262 @@
+//! Real configuration queries cover provenance, forbidden key families and remote namespaces.
+
+use super::*;
+
+#[test]
+fn local_executable_keys_refuse_by_name_without_running_their_values() {
+    let fixture = Fixture::new(false);
+    let path = fixture.common.join("config");
+    let original = fs::read(&path).unwrap();
+    for key in [
+        "core.hooksPath",
+        "core.worktree",
+        "core.fsmonitor",
+        "core.sshCommand",
+        "core.gitProxy",
+        "core.pager",
+        "core.editor",
+        "core.askPass",
+        "gpg.program",
+        "gpg.ssh.program",
+        "gpg.x.program",
+        "credential.helper",
+        "credential.x.helper",
+        "diff.x.command",
+        "diff.x.textconv",
+        "diff.external",
+        "merge.x.driver",
+        "merge.tool",
+        "mergetool.x.cmd",
+        "filter.x.clean",
+        "filter.x.smudge",
+        "filter.x.process",
+        "url.x.insteadOf",
+        "url.x.pushInsteadOf",
+        "sequence.editor",
+        "alias.x",
+        "include.path",
+        "includeIf.gitdir:*.path",
+        "sendemail.x",
+        "uploadpack.x",
+        "receive.x",
+        "remote.origin.vcs",
+        "remote.origin.proxy",
+        "remote.origin.uploadpack",
+        "remote.origin.receivepack",
+        "protocol.allow",
+        "protocol.x.allow",
+        "remote.origin.mirror",
+        "remote.origin.push",
+        "http.x.proxy",
+        "http.proxy",
+        "http.sslCAInfo",
+        "http.sslCert",
+        "http.sslKey",
+        "ssh.variant",
+    ] {
+        fs::write(&path, &original).unwrap();
+        fixture.set(
+            &path,
+            key,
+            &format!("touch {}", fixture.root.join("marker").display()),
+        );
+        fixture.denied(key);
+    }
+}
+
+#[test]
+fn worktree_and_included_local_settings_refuse() {
+    let fixture = Fixture::new(true);
+    fixture.set(
+        &fixture.common.join("config"),
+        "extensions.worktreeConfig",
+        "true",
+    );
+    fixture.set(
+        &fixture.private.join("config.worktree"),
+        "core.fsmonitor",
+        "marker",
+    );
+    fixture.denied("core.fsmonitor");
+    fs::remove_file(fixture.private.join("config.worktree")).unwrap();
+    let include = fixture.root.join("included");
+    fixture.set(&include, "core.editor", "marker");
+    fixture.set(
+        &fixture.common.join("config"),
+        "include.path",
+        include.to_str().unwrap(),
+    );
+    fixture.denied("include.path");
+}
+
+#[test]
+fn trusted_global_and_system_programs_and_normal_fetch_mappings_remain() {
+    let fixture = Fixture::new(false);
+    let global = fixture.root.join("home/.gitconfig");
+    let system = fixture.root.join("system");
+    fixture.set(&global, "gpg.program", "global-signing-program");
+    fixture.set(&global, "credential.helper", "global-credentials");
+    fixture.set(&system, "core.editor", "system-editor");
+    let include = fixture.root.join("trusted-include");
+    fixture.set(&include, "core.fsmonitor", "trusted-monitor");
+    fixture.set(&global, "include.path", include.to_str().unwrap());
+    for file in [&global, &system, &fixture.common.join("config")] {
+        fixture.set(
+            file,
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        );
+    }
+    fixture.audit().unwrap();
+    let bytes = fixture.output();
+    assert!(bytes.windows(7).any(|part| part == b"global\0"));
+    assert!(bytes.windows(7).any(|part| part == b"system\0"));
+    assert!(
+        bytes
+            .windows(b"global-signing-program".len())
+            .any(|part| part == b"global-signing-program")
+    );
+}
+
+#[test]
+fn an_outside_global_include_with_a_repository_origin_refuses() {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new(false);
+    let include = fixture.work.join("included");
+    fixture.set(&include, "core.editor", "marker");
+    let alias = fixture.root.join("outside-alias");
+    symlink(include, &alias).unwrap();
+    fixture.set(
+        &fixture.root.join("home/.gitconfig"),
+        "include.path",
+        alias.to_str().unwrap(),
+    );
+    fixture.denied("core.editor");
+}
+
+#[test]
+fn remote_branch_overwrites_mirrors_and_forcing_pushes_refuse_at_every_scope() {
+    for (linked, file) in [
+        (false, "home/.gitconfig"),
+        (false, "system"),
+        (false, "repository/.git/config"),
+        (true, "repository/.git/worktrees/branch/config.worktree"),
+    ] {
+        for (key, value) in [
+            (
+                "remote.origin.fetch",
+                "+refs/heads/main:refs/heads/saved-work",
+            ),
+            (
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/../heads/*",
+            ),
+            ("remote.origin.mirror", "yes"),
+            ("remote.origin.push", "+refs/heads/main:refs/heads/main"),
+        ] {
+            let fixture = Fixture::new(linked);
+            if linked {
+                fixture.set(
+                    &fixture.common.join("config"),
+                    "extensions.worktreeConfig",
+                    "true",
+                );
+            }
+            fixture.set(&fixture.root.join(file), key, value);
+            fixture.denied(key);
+        }
+    }
+}
+
+#[test]
+fn command_scope_and_an_overridden_global_mirror_are_still_audited() {
+    let fixture = Fixture::new(false);
+    for assignment in [
+        "remote.origin.mirror=true",
+        "remote.origin.push=+refs/heads/main:refs/heads/main",
+        "remote.origin.fetch=+refs/heads/main:refs/heads/saved-work",
+    ] {
+        let mut arguments = fixture.bound.audit_arguments().unwrap();
+        arguments.splice(0..0, ["-c".into(), assignment.into()]);
+        let bytes = run(&fixture.root, arguments).stdout;
+        let key = assignment.split_once('=').unwrap().0;
+        assert!(
+            matches!(fixture.bound.audit_output(&bytes), Err(AuditError::Key(actual)) if actual == key)
+        );
+    }
+    let global = fixture.root.join("home/.gitconfig");
+    fixture.set(&global, "remote.origin.mirror", "true");
+    fixture.set(&global, "remote.origin.mirror", "false");
+    fixture.denied("remote.origin.mirror");
+}
+
+#[test]
+fn documented_and_numeric_false_global_mirrors_agree_with_git() {
+    let fixture = Fixture::new(false);
+    let global = fixture.root.join("home/.gitconfig");
+    for value in ["", "false", "NO", "off", "0", "00", "-0", "+0", "0k", "0x0"] {
+        fs::write(&global, b"").unwrap();
+        fixture.set(&global, "remote.origin.mirror", value);
+        let canonical = run(
+            &fixture.root,
+            [
+                OsStr::new("config"),
+                OsStr::new("--file"),
+                global.as_os_str(),
+                OsStr::new("--type=bool"),
+                OsStr::new("--get"),
+                OsStr::new("remote.origin.mirror"),
+            ],
+        );
+        assert_eq!(canonical.stdout, b"false\n");
+        fixture.audit().unwrap();
+    }
+}
+
+#[test]
+fn remote_namespace_case_and_every_occurrence_are_preserved() {
+    let fixture = Fixture::new(false);
+    let file = fixture.root.join("home/.gitconfig");
+    fixture.set(
+        &file,
+        "remote.Mixed.fetch",
+        "refs/heads/*:refs/remotes/Mixed/*",
+    );
+    fixture.audit().unwrap();
+    fixture.set(
+        &file,
+        "remote.Mixed.fetch",
+        "refs/heads/*:refs/remotes/mixed/*",
+    );
+    fixture.denied("remote.Mixed.fetch");
+}
+
+#[test]
+fn config_frames_are_bounded_complete_and_do_not_split_values_at_newlines() {
+    let fixture = Fixture::new(false);
+    fixture.set(
+        &fixture.common.join("config"),
+        "audit.note",
+        "line1\ncore.editor=not-a-key",
+    );
+    let bytes = fixture.output();
+    fixture.bound.audit_output(&bytes).unwrap();
+    assert!(matches!(
+        fixture.bound.audit_output(&bytes[..bytes.len() - 1]),
+        Err(AuditError::Malformed)
+    ));
+    assert!(matches!(
+        fixture.bound.audit_output(b"local\0"),
+        Err(AuditError::Malformed)
+    ));
+    assert!(matches!(
+        fixture
+            .bound
+            .audit_output(b"unknown\0command line:\0x.y\nvalue\0"),
+        Err(AuditError::Malformed)
+    ));
+    assert!(matches!(
+        fixture.bound.audit_output(&vec![0; 1024 * 1024 + 1]),
+        Err(AuditError::TooLarge)
+    ));
+}
