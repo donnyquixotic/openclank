@@ -1,6 +1,6 @@
 //! Quote removal preserves literal values while expansions retain only known literal fragments.
 
-use super::{InvalidScript, Unresolved, Walker, Word, ast};
+use super::{InvalidScript, Unresolved, Walker, Word, ascii_identifier, ast};
 use conch_parser::ast::{
     ComplexWord, DefaultSimpleWord, DefaultWord, Parameter, ParameterSubstitution, SimpleWord,
 };
@@ -113,7 +113,10 @@ impl Walker {
                     parts.literal.push_str(literal);
                 }
             }
-            SimpleWord::Param(_) => parts.expansion(),
+            SimpleWord::Param(parameter) => {
+                parameter_identifier(parameter)?;
+                parts.expansion();
+            }
             SimpleWord::Subst(substitution) => {
                 parts.expansion();
                 self.substitution(substitution, parts)?;
@@ -162,11 +165,12 @@ impl Walker {
                 result?;
             }
             Subst::Arith(_) => self.context.uncertain = true,
-            Subst::Len(_) => {}
-            Subst::Default(_, _, word)
-            | Subst::Assign(_, _, word)
-            | Subst::Error(_, _, word)
-            | Subst::Alternative(_, _, word) => {
+            Subst::Len(parameter) => parameter_identifier(parameter)?,
+            Subst::Default(_, parameter, word)
+            | Subst::Assign(_, parameter, word)
+            | Subst::Error(_, parameter, word)
+            | Subst::Alternative(_, parameter, word) => {
+                parameter_identifier(parameter)?;
                 if matches!(substitution,Subst::Assign(_,Parameter::Var(name),_) if name=="PATH") {
                     self.context.uncertain = true;
                 }
@@ -174,10 +178,11 @@ impl Walker {
                     parts.retain(self.word(word)?);
                 }
             }
-            Subst::RemoveSmallestSuffix(_, word)
-            | Subst::RemoveLargestSuffix(_, word)
-            | Subst::RemoveSmallestPrefix(_, word)
-            | Subst::RemoveLargestPrefix(_, word) => {
+            Subst::RemoveSmallestSuffix(parameter, word)
+            | Subst::RemoveLargestSuffix(parameter, word)
+            | Subst::RemoveSmallestPrefix(parameter, word)
+            | Subst::RemoveLargestPrefix(parameter, word) => {
+                parameter_identifier(parameter)?;
                 if let Some(word) = word {
                     parts.retain(self.word(word)?);
                 }
@@ -185,4 +190,12 @@ impl Walker {
         }
         Ok(())
     }
+}
+
+/// Special and positional parameters have no identifier whose grammar can differ.
+fn parameter_identifier(parameter: &Parameter<String>) -> Result<(), InvalidScript> {
+    if let Parameter::Var(name) = parameter {
+        ascii_identifier(name)?;
+    }
+    Ok(())
 }

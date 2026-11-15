@@ -61,7 +61,6 @@ fn syntax_and_expansion_prevent_accidental_direct_argv_conversion() {
         "printf ~",
         "printf *.rs",
         "printf [ab]",
-        "printf `id`",
         "(printf x)",
         "{ printf x; }",
         "''",
@@ -467,3 +466,5 @@ fn tilde_expansion_depends_on_word_position_quoting_and_assignment_context() {
     let quoted = text("X='/bin:'~; printf ok");
     assert_eq!(quoted.other_words, vec![literal("/bin:~")]);
 }
+
+mod regressions;

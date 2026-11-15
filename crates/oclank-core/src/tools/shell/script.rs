@@ -15,6 +15,8 @@ pub(super) const MAX_SCRIPT_BYTES: usize = super::MAX_BYTES;
 const MAX_TOKENS: usize = 1024;
 /// Counts opening delimiters and compound keywords even when quoted, before recursive parsing.
 const MAX_OPENERS: usize = 32;
+/// Caps operator tokens across source containing a potential arithmetic opener, including quotes.
+const MAX_ARITHMETIC_OPERATORS: usize = 32;
 
 /// A complete literal command can use the existing argv route; every other form needs shell consent.
 #[derive(Debug, PartialEq, Eq)]
@@ -57,6 +59,7 @@ pub(super) enum Command {
 pub(super) enum Unresolved {
     Dynamic,
     Indirect,
+    /// Includes earlier loop facts that may repeat after a lookup-context change.
     Context,
     Function,
     Substitution,
@@ -94,11 +97,18 @@ pub(super) enum InvalidScript {
     Complexity,
     #[error("script is not valid supported POSIX syntax")]
     Syntax,
-    #[error("script contains unsupported escape syntax")]
+    #[error("script contains unsupported lexical syntax")]
     Unsupported,
 }
 
 /// Parses bounded source without executing expansions, looking up programs or reading a file.
+///
+/// # Errors
+///
+/// Rejects malformed or over-bound syntax. Backticks, non-POSIX whitespace, escaped newlines
+/// and odd trailing backslashes are unsupported even when quoted. Unicode assignment, function,
+/// loop-variable and parameter names are unsupported; ordinary Unicode literal words remain valid.
+/// No command facts are returned on failure.
 pub(super) fn classify(source: &str) -> Result<Classified, InvalidScript> {
     if source.is_empty() || source.len() > MAX_SCRIPT_BYTES || source.contains('\0') {
         return Err(InvalidScript::Input);
@@ -109,7 +119,13 @@ pub(super) fn classify(source: &str) -> Result<Classified, InvalidScript> {
         .rev()
         .take_while(|byte| *byte == b'\\')
         .count();
-    if source.contains("\\\n") || !trailing_backslashes.is_multiple_of(2) {
+    if source.contains("\\\n")
+        || !trailing_backslashes.is_multiple_of(2)
+        || source.contains('`')
+        || source
+            .chars()
+            .any(|character| character.is_whitespace() && !matches!(character, ' ' | '\t' | '\n'))
+    {
         return Err(InvalidScript::Unsupported);
     }
     let tokens = bounded_tokens(source)?;
@@ -129,18 +145,60 @@ pub(super) fn classify(source: &str) -> Result<Classified, InvalidScript> {
 fn bounded_tokens(source: &str) -> Result<Vec<Token>, InvalidScript> {
     let mut tokens = Vec::new();
     let mut openers = 0;
+    let mut arithmetic_operators = 0;
+    let arithmetic = source.contains("$((");
     for token in Lexer::new(source.chars()) {
-        if matches!(token, Token::ParenOpen | Token::CurlyOpen | Token::Backtick)
+        if matches!(token, Token::ParenOpen | Token::CurlyOpen)
             || matches!(&token, Token::Name(name) if matches!(name.as_str(), "if" | "while" | "until" | "for" | "case"))
         {
             openers += 1;
         }
-        if tokens.len() >= MAX_TOKENS || openers > MAX_OPENERS {
+        if arithmetic && arithmetic_operator(&token) {
+            arithmetic_operators += 1;
+        }
+        if tokens.len() >= MAX_TOKENS
+            || openers > MAX_OPENERS
+            || arithmetic_operators > MAX_ARITHMETIC_OPERATORS
+        {
             return Err(InvalidScript::Complexity);
         }
         tokens.push(token);
     }
     Ok(tokens)
+}
+
+/// Rejects Unicode identifier extensions without rejecting Unicode literal words.
+fn ascii_identifier(name: &str) -> Result<(), InvalidScript> {
+    name.is_ascii()
+        .then_some(())
+        .ok_or(InvalidScript::Unsupported)
+}
+
+/// Every arithmetic operation counts, without trying to infer its precedence before parsing.
+const fn arithmetic_operator(token: &Token) -> bool {
+    matches!(
+        token,
+        Token::Bang
+            | Token::Tilde
+            | Token::Plus
+            | Token::Dash
+            | Token::Equals
+            | Token::Question
+            | Token::Colon
+            | Token::Star
+            | Token::Slash
+            | Token::Percent
+            | Token::Less
+            | Token::Great
+            | Token::DLess
+            | Token::DGreat
+            | Token::Amp
+            | Token::Pipe
+            | Token::Caret
+            | Token::AndIf
+            | Token::OrIf
+            | Token::Comma
+    )
 }
 
 /// The complete grammar, not a character search, distinguishes quoted operators from syntax.

@@ -2,7 +2,7 @@
 
 use super::{
     Analysis, AstCommand, Command, InvalidScript, ListableCommand, PipeableCommand, Redirection,
-    RedirectionKind, Unresolved, Word, ast,
+    RedirectionKind, Unresolved, Word, ascii_identifier, ast,
 };
 use conch_parser::ast::{
     AndOr, CompoundCommandKind, DefaultCompoundCommand, DefaultListableCommand,
@@ -72,6 +72,7 @@ impl Walker {
             PipeableCommand::Simple(command) => self.simple(command),
             PipeableCommand::Compound(command) => self.compound(command),
             PipeableCommand::FunctionDef(name, body) => {
+                ascii_identifier(name)?;
                 self.analysis.other_words.push(Word::Literal(name.clone()));
                 let before = self.context.clone();
                 self.context.forced = Some(Unresolved::Function);
@@ -90,6 +91,7 @@ impl Walker {
             match prefix {
                 RedirectOrEnvVar::Redirect(redirection) => self.redirection(redirection)?,
                 RedirectOrEnvVar::EnvVar(name, value) => {
+                    ascii_identifier(name)?;
                     path_assignment |= name == "PATH";
                     if let Some(value) = value {
                         let value = self.assignment_word(value)?;
@@ -175,6 +177,13 @@ impl Walker {
         for redirection in &command.io {
             self.redirection(redirection)?;
         }
+        let loop_start = matches!(
+            &command.kind,
+            CompoundCommandKind::While(_)
+                | CompoundCommandKind::Until(_)
+                | CompoundCommandKind::For { .. }
+        )
+        .then_some((self.analysis.commands.len(), self.context.functions.len()));
         match &command.kind {
             CompoundCommandKind::Brace(commands) => self.list(commands)?,
             CompoundCommandKind::Subshell(commands) => {
@@ -200,6 +209,7 @@ impl Walker {
                 }
             }
             CompoundCommandKind::For { var, words, body } => {
+                ascii_identifier(var)?;
                 self.context.uncertain |= var == "PATH";
                 for word in words.iter().flatten() {
                     let word = self.word(word)?;
@@ -219,7 +229,27 @@ impl Walker {
                 }
             }
         }
+        if let Some((start, functions_before)) = loop_start
+            && (self.context.uncertain || self.context.functions.len() != functions_before)
+        {
+            self.invalidate_loop(start);
+        }
         Ok(())
+    }
+
+    /// A later iteration may inherit context changed after an earlier emitted prefix.
+    fn invalidate_loop(&mut self, start: usize) {
+        self.context.uncertain = true;
+        for command in &mut self.analysis.commands[start..] {
+            let Command::Prefix { program, arguments } = command else {
+                continue;
+            };
+            arguments.insert(0, Word::Literal(std::mem::take(program)));
+            *command = Command::Unresolved {
+                words: std::mem::take(arguments),
+                reason: Unresolved::Context,
+            };
+        }
     }
 }
 
