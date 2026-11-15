@@ -7,6 +7,7 @@ use crate::git::plan::{self, Class, Operation, PlanError};
 
 mod automatic;
 mod groups;
+mod helpers;
 mod legacy;
 mod packfile;
 mod transport;

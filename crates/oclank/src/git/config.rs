@@ -58,7 +58,7 @@ pub(super) fn audit(bound: &BoundGit, bytes: &[u8]) -> Result<(), AuditError> {
     Ok(())
 }
 
-/// Checks an audited buffer for group expansion and URL fields Git cannot frame unambiguously.
+/// Checks audited remote selection, helper overrides and URL fields Git cannot frame unambiguously.
 pub(super) fn transport_values(bytes: &[u8], remote: &str) -> Result<(), AuditError> {
     let group = format!("remotes.{remote}");
     let mut configured = false;
@@ -68,10 +68,10 @@ pub(super) fn transport_values(bytes: &[u8], remote: &str) -> Result<(), AuditEr
         let key = std::str::from_utf8(parts.next().ok_or(AuditError::Malformed)?)
             .map_err(|_| AuditError::Malformed)?;
         let value = parts.next().unwrap_or_default();
-        if key.eq_ignore_ascii_case(&group) {
+        if key.eq_ignore_ascii_case(&group) || selected_remote_field(key, remote, "vcs") {
             return Err(AuditError::Key(key.to_owned()));
         }
-        if selected_remote_url(key, remote) {
+        if selected_remote_field(key, remote, "url") {
             if value.is_empty() {
                 return Err(AuditError::MissingRemoteUrl);
             }
@@ -97,11 +97,11 @@ pub(super) fn transport_values(bytes: &[u8], remote: &str) -> Result<(), AuditEr
 }
 
 /// Git section/variable names ignore ASCII case; the named remote subsection does not.
-fn selected_remote_url(key: &str, remote: &str) -> bool {
+fn selected_remote_field(key: &str, remote: &str, field: &str) -> bool {
     key.split_once('.').is_some_and(|(section, rest)| {
         section.eq_ignore_ascii_case("remote")
-            && rest.rsplit_once('.').is_some_and(|(selected, field)| {
-                selected == remote && field.eq_ignore_ascii_case("url")
+            && rest.rsplit_once('.').is_some_and(|(selected, variable)| {
+                selected == remote && variable.eq_ignore_ascii_case(field)
             })
     })
 }

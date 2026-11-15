@@ -3,7 +3,7 @@
 use super::*;
 
 /// Emits actual scope/origin/key frames, including command-scope and repository-origin includes.
-fn scoped_config(scope: &str, key: &str, value: &str) -> (Fixture, Vec<u8>) {
+pub(super) fn scoped_config(scope: &str, key: &str, value: &str) -> (Fixture, Vec<u8>) {
     let fixture = Fixture::new(scope == "worktree");
     let common = fixture.common.join("config");
     fixture.set(&common, "remote.origin.url", "https://example.invalid/repo");
