@@ -110,7 +110,8 @@ pub(super) enum InvalidScript {
 /// Heredoc tokens and undelimited `!` tokens are unsupported, including in quoted text.
 /// Parameter operands inside double quotes are unsupported; `$VAR` and `${VAR}` remain valid.
 /// The `function` keyword token, `=#` adjacency and multidigit I/O prefixes are unsupported,
-/// including quoted occurrences.
+/// including quoted occurrences. Dollar-quoted extensions and unquoted brace words are
+/// unsupported to avoid dialect-dependent literal argv conversion.
 /// No command facts are returned on failure.
 pub(super) fn classify(source: &str) -> Result<Classified, InvalidScript> {
     if source.is_empty() || source.len() > MAX_SCRIPT_BYTES || source.contains('\0') {

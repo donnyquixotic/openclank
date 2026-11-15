@@ -1,0 +1,158 @@
+//! Screened script input retains either literal execution words or the exact POSIX-shell source and lexical facts.
+
+use super::script::{self, Analysis, Classified, Command, InvalidScript, Word};
+use super::{MAX_BYTES, MAX_TIMEOUT_S, ShellCall};
+use crate::redact::Redactor;
+
+/// Private preparation output, without command admission or execution permission.
+pub struct ScriptInput(Form);
+
+/// Literal conversion and complex source retain different execution and screening facts.
+enum Form {
+    Literal(ShellCall),
+    Text { call: ShellCall, analysis: Analysis },
+}
+
+/// Fixed failures never carry rejected source or credential bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ScriptInputError {
+    #[error("script or timeout exceeds the input bounds")]
+    /// Includes NUL, source length, syntax complexity and timeout bounds.
+    Bounds,
+    #[error("script carries a credential")]
+    /// A raw or decoded retained value matched the credential screen.
+    Credential,
+    #[error("script uses unsupported lexical syntax")]
+    /// No partial facts survive an unsupported parser or dialect form.
+    Unsupported,
+    #[error("script is not valid supported POSIX syntax")]
+    /// The grammar rejected the source without exposing it in the error.
+    Syntax,
+}
+
+impl ScriptInput {
+    /// Screens bounded raw and decoded values before retaining any preparation output.
+    ///
+    /// # Errors
+    ///
+    /// Returns a fixed input failure. Unsupported parser forms are refusals, not unresolved
+    /// command facts or permission to run without deny screening. Live schema and consent
+    /// integration must assess the supported subset's usability before offering script input.
+    pub fn parse(
+        source: &str,
+        timeout_s: u64,
+        redactor: &Redactor,
+    ) -> Result<Self, ScriptInputError> {
+        if source.is_empty()
+            || source.len() > MAX_BYTES
+            || source.contains('\0')
+            || !(1..=MAX_TIMEOUT_S).contains(&timeout_s)
+        {
+            return Err(ScriptInputError::Bounds);
+        }
+        if redactor.finds_credential(source) {
+            return Err(ScriptInputError::Credential);
+        }
+        match script::classify(source).map_err(input_error)? {
+            Classified::Argv(argv) => {
+                if argv.iter().any(|word| redactor.finds_credential(word)) {
+                    return Err(ScriptInputError::Credential);
+                }
+                Ok(Self(Form::Literal(ShellCall { argv, timeout_s })))
+            }
+            Classified::Text(analysis) => {
+                if source.len() > MAX_BYTES - 9 {
+                    return Err(ScriptInputError::Bounds);
+                }
+                if carries_credential(redactor, &analysis) {
+                    return Err(ScriptInputError::Credential);
+                }
+                Ok(Self(Form::Text {
+                    call: ShellCall {
+                        argv: vec!["/bin/sh".into(), "-c".into(), source.into()],
+                        timeout_s,
+                    },
+                    analysis,
+                }))
+            }
+        }
+    }
+
+    /// Borrows literal words or exactly `/bin/sh -c <source>`, without granting execution.
+    ///
+    /// Complex source is at most 8,183 bytes: the fixed wrapper contributes nine more
+    /// bytes to the existing 8,192-byte native argv bound. Literal validation is unchanged.
+    #[must_use]
+    pub const fn execution_call(&self) -> &ShellCall {
+        match &self.0 {
+            Form::Literal(call) | Form::Text { call, .. } => call,
+        }
+    }
+
+    /// Distinguishes an actual shell invocation from a literal conversion.
+    #[must_use]
+    pub const fn is_text(&self) -> bool {
+        matches!(self.0, Form::Text { .. })
+    }
+
+    /// Borrows the complete original source only when a shell is required.
+    #[must_use]
+    pub fn source(&self) -> Option<&str> {
+        match &self.0 {
+            Form::Text { call, .. } => call.argv().get(2).map(String::as_str),
+            Form::Literal(_) => None,
+        }
+    }
+
+    /// Borrows literal executable prefixes with retained lookup context, not native bindings.
+    pub fn literal_programs(&self) -> impl Iterator<Item = &str> {
+        let commands = match &self.0 {
+            Form::Text { analysis, .. } => analysis.commands.as_slice(),
+            Form::Literal(_) => &[],
+        };
+        commands.iter().filter_map(|command| match command {
+            Command::Prefix { program, .. } => Some(program.as_str()),
+            Command::Unresolved { .. } => None,
+        })
+    }
+}
+
+/// Every retained literal fragment is screened; unknown expansions are never invented values.
+fn carries_credential(redactor: &Redactor, analysis: &Analysis) -> bool {
+    analysis.commands.iter().any(|command| match command {
+        Command::Prefix { program, arguments } => {
+            redactor.finds_credential(program)
+                || arguments.iter().any(|word| word_credential(redactor, word))
+        }
+        Command::Unresolved { words, .. } => {
+            words.iter().any(|word| word_credential(redactor, word))
+        }
+    }) || analysis
+        .redirections
+        .iter()
+        .any(|redirection| word_credential(redactor, &redirection.target))
+        || analysis
+            .other_words
+            .iter()
+            .any(|word| word_credential(redactor, word))
+}
+
+/// A fragment remains separate across unknown expansions instead of fabricating concatenation.
+fn word_credential(redactor: &Redactor, word: &Word) -> bool {
+    match word {
+        Word::Literal(word) => redactor.finds_credential(word),
+        Word::Expanded(fragments) => fragments.iter().any(|word| redactor.finds_credential(word)),
+    }
+}
+
+/// Maps parser failures without retaining their rejected source or payload.
+const fn input_error(error: InvalidScript) -> ScriptInputError {
+    match error {
+        InvalidScript::Input | InvalidScript::Complexity => ScriptInputError::Bounds,
+        InvalidScript::Unsupported => ScriptInputError::Unsupported,
+        InvalidScript::Syntax => ScriptInputError::Syntax,
+    }
+}
+
+#[cfg(test)]
+mod tests;

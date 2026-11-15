@@ -1,0 +1,132 @@
+use super::*;
+use std::time::Duration;
+
+fn parse(source: &str) -> ScriptInput {
+    ScriptInput::parse(source, 5, &Redactor::new()).unwrap()
+}
+
+#[test]
+fn literal_input_converts_without_a_shell_and_complex_input_pins_bin_sh() {
+    let literal = parse("/bin/printf '%s' 'a b' ''");
+    assert!(!literal.is_text());
+    assert_eq!(literal.source(), None);
+    assert_eq!(
+        literal.execution_call().argv(),
+        ["/bin/printf", "%s", "a b", ""]
+    );
+    assert_eq!(literal.execution_call().timeout(), Duration::from_secs(5));
+    let source = "/bin/printf x | /bin/cat >out";
+    let complex = parse(source);
+    assert!(complex.is_text());
+    assert_eq!(complex.source(), Some(source));
+    assert_eq!(complex.execution_call().argv(), ["/bin/sh", "-c", source]);
+    assert_eq!(
+        complex.literal_programs().collect::<Vec<_>>(),
+        ["/bin/printf", "/bin/cat"]
+    );
+}
+
+#[test]
+fn raw_credentials_precede_parser_errors_and_decoded_values_are_screened() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_value("held-fixture-credential").unwrap();
+    for source in [
+        "printf 'held-fixture-credential",
+        "printf 'held-fixture-'credential",
+        "printf 'held-fixture-'credential | cat",
+        "TOOL='held-fixture-'credential; printf x",
+        "printf x >'held-fixture-'credential",
+        "\"$TOOL\" 'held-fixture-'credential",
+    ] {
+        assert_eq!(
+            ScriptInput::parse(source, 5, &redactor).err(),
+            Some(ScriptInputError::Credential),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn lexical_refusal_is_not_a_successful_unresolved_fallback() {
+    assert_eq!(
+        ScriptInput::parse("function f\n{ printf body; }", 5, &Redactor::new()).err(),
+        Some(ScriptInputError::Unsupported)
+    );
+    assert_eq!(
+        ScriptInput::parse("printf 'unterminated", 5, &Redactor::new()).err(),
+        Some(ScriptInputError::Syntax)
+    );
+    let dynamic = parse("\"$TOOL\" arg; printf later");
+    assert!(dynamic.is_text());
+    assert_eq!(
+        dynamic.literal_programs().collect::<Vec<_>>(),
+        [] as [&str; 0]
+    );
+}
+
+#[test]
+fn source_and_timeout_bounds_precede_retention_and_fixed_wrapper_is_additional() {
+    for (source, timeout) in [("", 5), ("x\0y", 5), ("printf x", 0), ("printf x", 3601)] {
+        assert_eq!(
+            ScriptInput::parse(source, timeout, &Redactor::new()).err(),
+            Some(ScriptInputError::Bounds)
+        );
+    }
+    let oversized = "x".repeat(MAX_BYTES + 1);
+    assert_eq!(
+        ScriptInput::parse(&oversized, 5, &Redactor::new()).err(),
+        Some(ScriptInputError::Bounds)
+    );
+    let source = format!("printf x;{}", " ".repeat(MAX_BYTES - 18));
+    let input = parse(&source);
+    assert_eq!(input.source().unwrap().len(), MAX_BYTES - 9);
+    assert_eq!(
+        input
+            .execution_call()
+            .argv()
+            .iter()
+            .map(String::len)
+            .sum::<usize>(),
+        MAX_BYTES
+    );
+    assert_eq!(
+        ScriptInput::parse(&(source + " "), 5, &Redactor::new()).err(),
+        Some(ScriptInputError::Bounds)
+    );
+    let literal = parse(&"x".repeat(MAX_BYTES));
+    assert!(!literal.is_text());
+    assert_eq!(literal.execution_call().argv()[0].len(), MAX_BYTES);
+}
+
+#[test]
+fn dialect_sensitive_words_cannot_claim_literal_argv_equivalence() {
+    for source in [
+        "printf $'a\\nb'",
+        "printf $\"message\"",
+        "printf {a,b}",
+        "printf {1..3}",
+    ] {
+        assert_eq!(
+            ScriptInput::parse(source, 5, &Redactor::new()).err(),
+            Some(ScriptInputError::Unsupported),
+            "{source}"
+        );
+    }
+    let quoted = parse(r#"/bin/printf '%s' '$' '{a,b}' "a{b,c}" \{x\}"#);
+    assert!(!quoted.is_text());
+    assert_eq!(
+        quoted.execution_call().argv(),
+        ["/bin/printf", "%s", "$", "{a,b}", "a{b,c}", "{x}"]
+    );
+}
+
+#[test]
+fn private_script_input_leaves_the_live_schema_unchanged() {
+    let fields = serde_json::from_value(serde_json::json!({"script":"printf x"})).unwrap();
+    assert!(ShellCall::validate(&fields).is_err());
+    assert!(
+        ShellCall::spec().parameters["properties"]
+            .get("script")
+            .is_none()
+    );
+}

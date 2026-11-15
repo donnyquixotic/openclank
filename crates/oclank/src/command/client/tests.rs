@@ -97,6 +97,9 @@ fn native_client_fixture() {
             crate::command::backend::tests::steps::native(&root, &executable, mode);
         }
         "backend" => crate::command::backend::tests::native(&root, &executable),
+        "script-oracle" | "script-stops" => {
+            crate::command::backend::tests::script::native(&root, &executable, &case);
+        }
         "basic" => basic(&root, &executable),
         "cancel-after-exit" => completion::cancelled_after_exit(&root, &executable),
         "large" => large(&root, &executable),

@@ -71,6 +71,12 @@ impl Walker {
         match &word.0 {
             ComplexWord::Single(word) => self.segment(word, &mut parts)?,
             ComplexWord::Concat(words) => {
+                if words.array_windows::<2>().any(|[first, second]| {
+                    matches!(first, ast::Word::Simple(SimpleWord::Literal(value)) if value.ends_with('$'))
+                        && matches!(second, ast::Word::SingleQuoted(_) | ast::Word::DoubleQuoted(_))
+                }) {
+                    return Err(InvalidScript::Unsupported);
+                }
                 for word in words {
                     self.segment(word, &mut parts)?;
                 }
@@ -107,7 +113,12 @@ impl Walker {
         let tilde_allowed = parts.tilde_allowed;
         parts.tilde_allowed = !quoted && parts.assignment && matches!(word, SimpleWord::Colon);
         match word {
-            SimpleWord::Literal(literal) => parts.literal.push_str(literal),
+            SimpleWord::Literal(literal) => {
+                if !quoted && (literal.contains('{') || literal.contains('}')) {
+                    return Err(InvalidScript::Unsupported);
+                }
+                parts.literal.push_str(literal);
+            }
             SimpleWord::Escaped(literal) => {
                 if literal != "\n" {
                     parts.literal.push_str(literal);
