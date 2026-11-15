@@ -134,6 +134,24 @@ fn an_outside_global_include_with_a_repository_origin_refuses() {
     fixture.denied("core.editor");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_repository_case_alias_cannot_turn_a_local_origin_into_trusted_global_config() {
+    let fixture = Fixture::new(false);
+    fixture.set(&fixture.work.join("included"), "core.editor", "marker");
+    let alias = fixture.root.join("REPOSITORY/included");
+    assert!(
+        alias.is_file(),
+        "native runner must exercise case-insensitive lookup"
+    );
+    fixture.set(
+        &fixture.root.join("home/.gitconfig"),
+        "include.path",
+        alias.to_str().unwrap(),
+    );
+    fixture.denied("core.editor");
+}
+
 #[test]
 fn remote_branch_overwrites_mirrors_and_forcing_pushes_refuse_at_every_scope() {
     for (linked, file) in [

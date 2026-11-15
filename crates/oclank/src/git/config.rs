@@ -57,6 +57,12 @@ fn untrusted_origin(bound: &BoundGit, scope: &[u8], origin: &[u8]) -> Result<boo
             Path::new(bound.worktree.recorded_path()).join(path)
         };
         let resolved = std::fs::canonicalize(&path)?;
+        let parent = crate::filesystem::identity::DirectoryIdentity::open(
+            resolved.parent().ok_or(AuditError::Malformed)?,
+        )?;
+        let resolved = Path::new(parent.recorded_path())
+            .join(resolved.file_name().ok_or(AuditError::Malformed)?);
+        parent.recheck()?;
         return Ok(bound.contains(&lexical(&path)) || bound.contains(&resolved));
     }
     if scope == b"command" && origin == b"command line:" {
