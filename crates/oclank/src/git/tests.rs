@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -60,8 +61,21 @@ impl Fixture {
         } else {
             (repository, common.clone())
         };
-        let selected = RepositoryDiscovery::within_fixture(&work, &root).unwrap();
-        let binding = Selection::Repository(selected).binding().unwrap();
+        let binding = if linked {
+            // The audit tests own this tuple; linked bootstrap's separate backlink proof is Linux-only.
+            Binding::Repository {
+                repository: common.parent().unwrap().to_str().unwrap().to_owned(),
+                worktree: work.to_str().unwrap().to_owned(),
+                git: oclank_core::record::GitDirectories::new(
+                    private.to_str().unwrap().to_owned(),
+                    common.to_str().unwrap().to_owned(),
+                )
+                .unwrap(),
+            }
+        } else {
+            let selected = RepositoryDiscovery::within_fixture(&work, &root).unwrap();
+            Selection::Repository(selected).binding().unwrap()
+        };
         let bound = BoundGit::open(&binding).unwrap();
         Self {
             root,
@@ -91,7 +105,24 @@ impl Fixture {
     }
 
     fn audit(&self) -> Result<(), AuditError> {
-        self.bound.audit_output(&self.output())
+        self.audit_bytes(&self.output())
+    }
+
+    fn audit_bytes(&self, bytes: &[u8]) -> Result<(), AuditError> {
+        let result = self.bound.audit_output(bytes);
+        if matches!(&result, Err(AuditError::Malformed)) {
+            writeln!(io::stderr().lock(), "{}", self.diagnostic(bytes)).unwrap();
+        }
+        result
+    }
+
+    fn diagnostic(&self, bytes: &[u8]) -> String {
+        let version = run(&self.root, ["--version"]).stdout;
+        format!(
+            "Git fixture framing: version={version:?} length={} bytes={:?}",
+            bytes.len(),
+            &bytes[..bytes.len().min(8192)]
+        )
     }
 
     fn denied(&self, key: &str) {

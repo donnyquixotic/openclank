@@ -44,7 +44,7 @@ pub(super) fn audit(bound: &BoundGit, bytes: &[u8]) -> Result<(), AuditError> {
     Ok(())
 }
 
-/// Classifies both the selected file spelling and its canonical target against repository roots.
+/// Checks native input ancestors as well as the complete resolved target against repository roots.
 fn untrusted_origin(bound: &BoundGit, scope: &[u8], origin: &[u8]) -> Result<bool, AuditError> {
     if let Some(path) = origin.strip_prefix(b"file:") {
         if path.is_empty() {
@@ -56,6 +56,12 @@ fn untrusted_origin(bound: &BoundGit, scope: &[u8], origin: &[u8]) -> Result<boo
         } else {
             Path::new(bound.worktree.recorded_path()).join(path)
         };
+        let mut selected_inside = false;
+        for ancestor in path.parent().ok_or(AuditError::Malformed)?.ancestors() {
+            let selected = crate::filesystem::identity::DirectoryIdentity::open(ancestor)?;
+            selected_inside |= bound.contains(Path::new(selected.recorded_path()));
+            selected.recheck()?;
+        }
         let resolved = std::fs::canonicalize(&path)?;
         let parent = crate::filesystem::identity::DirectoryIdentity::open(
             resolved.parent().ok_or(AuditError::Malformed)?,
@@ -63,7 +69,7 @@ fn untrusted_origin(bound: &BoundGit, scope: &[u8], origin: &[u8]) -> Result<boo
         let resolved = Path::new(parent.recorded_path())
             .join(resolved.file_name().ok_or(AuditError::Malformed)?);
         parent.recheck()?;
-        return Ok(bound.contains(&lexical(&path)) || bound.contains(&resolved));
+        return Ok(selected_inside || bound.contains(&lexical(&path)) || bound.contains(&resolved));
     }
     if scope == b"command" && origin == b"command line:" {
         return Ok(false);

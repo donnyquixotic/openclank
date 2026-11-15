@@ -198,8 +198,11 @@ fn command_scope_and_an_overridden_global_mirror_are_still_audited() {
         arguments.splice(0..0, ["-c".into(), assignment.into()]);
         let bytes = run(&fixture.root, arguments).stdout;
         let key = assignment.split_once('=').unwrap().0;
+        let result = fixture.bound.audit_output(&bytes);
         assert!(
-            matches!(fixture.bound.audit_output(&bytes), Err(AuditError::Key(actual)) if actual == key)
+            matches!(&result, Err(AuditError::Key(actual)) if actual == key),
+            "{result:?}; {}",
+            fixture.diagnostic(&bytes)
         );
     }
     let global = fixture.root.join("home/.gitconfig");
@@ -258,7 +261,7 @@ fn config_frames_are_bounded_complete_and_do_not_split_values_at_newlines() {
         "line1\ncore.editor=not-a-key",
     );
     let bytes = fixture.output();
-    fixture.bound.audit_output(&bytes).unwrap();
+    fixture.audit_bytes(&bytes).unwrap();
     assert!(matches!(
         fixture.bound.audit_output(&bytes[..bytes.len() - 1]),
         Err(AuditError::Malformed)
@@ -277,4 +280,61 @@ fn config_frames_are_bounded_complete_and_do_not_split_values_at_newlines() {
         fixture.bound.audit_output(&vec![0; 1024 * 1024 + 1]),
         Err(AuditError::TooLarge)
     ));
+}
+
+#[test]
+fn additional_program_selectors_refuse_locally_but_retain_trusted_user_settings() {
+    let mut accepted = Vec::new();
+    for key in [
+        "gpg.ssh.defaultKeyCommand",
+        "core.alternateRefsCommand",
+        "pager.status",
+        "difftool.fixture.cmd",
+        "interactive.diffFilter",
+    ] {
+        let fixture = Fixture::new(false);
+        let original = fs::read(fixture.common.join("config")).unwrap();
+        fixture.set(&fixture.common.join("config"), key, "fixture-program");
+        if !matches!(fixture.audit(), Err(AuditError::Key(actual)) if actual.eq_ignore_ascii_case(key))
+        {
+            accepted.push(key);
+        }
+        fs::write(fixture.common.join("config"), original).unwrap();
+        fixture.set(&fixture.root.join("home/.gitconfig"), key, "trusted-global");
+        fixture.set(&fixture.root.join("system"), key, "trusted-system");
+        fixture.audit().unwrap();
+    }
+    assert!(
+        accepted.is_empty(),
+        "repository program selectors accepted: {accepted:?}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_case_alias_with_outward_file_or_directory_link_remains_repository_controlled() {
+    use std::os::unix::fs::symlink;
+    for nested in [false, true] {
+        let fixture = Fixture::new(false);
+        let outside = fixture.root.join("outside");
+        fs::create_dir(&outside).unwrap();
+        fixture.set(&outside.join("outside.conf"), "core.editor", "marker");
+        let alias = if nested {
+            symlink(&outside, fixture.work.join("alias")).unwrap();
+            fixture.root.join("REPOSITORY/alias/outside.conf")
+        } else {
+            symlink(outside.join("outside.conf"), fixture.work.join("included")).unwrap();
+            fixture.root.join("REPOSITORY/included")
+        };
+        assert!(
+            alias.is_file(),
+            "native runner must exercise the case alias and outward link"
+        );
+        fixture.set(
+            &fixture.root.join("home/.gitconfig"),
+            "include.path",
+            alias.to_str().unwrap(),
+        );
+        fixture.denied("core.editor");
+    }
 }

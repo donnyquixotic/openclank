@@ -5,16 +5,19 @@ const EXACT: &[&str] = &[
     "core.hookspath",
     "core.worktree",
     "core.fsmonitor",
+    "core.alternaterefscommand",
     "core.sshcommand",
     "core.gitproxy",
     "core.pager",
     "core.editor",
     "core.askpass",
     "gpg.program",
+    "gpg.ssh.defaultkeycommand",
     "credential.helper",
     "diff.external",
     "merge.tool",
     "sequence.editor",
+    "interactive.difffilter",
     "include.path",
     "protocol.allow",
     "http.proxy",
@@ -28,7 +31,7 @@ const EXACT: &[&str] = &[
 pub(super) fn executable(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     EXACT.contains(&key.as_str())
-        || ["alias.", "sendemail.", "uploadpack.", "receive."]
+        || ["alias.", "pager.", "sendemail.", "uploadpack.", "receive."]
             .iter()
             .any(|prefix| key.starts_with(prefix))
         || [
@@ -36,6 +39,7 @@ pub(super) fn executable(key: &str) -> bool {
             ("credential.", ".helper"),
             ("diff.", ".command"),
             ("diff.", ".textconv"),
+            ("difftool.", ".cmd"),
             ("merge.", ".driver"),
             ("mergetool.", ".cmd"),
             ("filter.", ".clean"),

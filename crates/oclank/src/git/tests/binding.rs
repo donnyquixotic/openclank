@@ -34,7 +34,7 @@ fn bound_audit_and_read_ignore_a_replaced_worktree_pointer() {
             .windows(b"attacker".len())
             .any(|part| part == b"attacker")
     );
-    fixture.bound.audit_output(&bytes).unwrap();
+    fixture.audit_bytes(&bytes).unwrap();
     let mut args = fixture.bound.audit_arguments().unwrap();
     args.truncate(args.iter().position(|arg| arg == "config").unwrap());
     args.extend(["rev-parse", "--absolute-git-dir", "--show-toplevel"].map(OsString::from));
