@@ -20,7 +20,13 @@ fn assignment_hash_tokens_cannot_hide_a_command_or_substitution() {
         escaped.commands,
         vec![prefix("printf", vec![literal("visible")])]
     );
-    assert_eq!(escaped.other_words, vec![literal("#")]);
+    assert_eq!(
+        escaped.assignments,
+        vec![Assignment {
+            name: "X".into(),
+            value: literal("#")
+        }]
+    );
 }
 
 #[test]

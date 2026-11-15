@@ -1,6 +1,6 @@
 //! Screened script input retains either literal execution words or the exact POSIX-shell source and lexical facts.
 
-use super::script::{self, Analysis, Classified, Command, InvalidScript, Word};
+use super::script::{self, Analysis, Assignment, Classified, Command, InvalidScript, Word};
 use super::{MAX_BYTES, MAX_TIMEOUT_S, ShellCall};
 use crate::redact::Redactor;
 
@@ -128,13 +128,28 @@ fn carries_credential(redactor: &Redactor, analysis: &Analysis) -> bool {
             words.iter().any(|word| word_credential(redactor, word))
         }
     }) || analysis
-        .redirections
+        .assignments
         .iter()
-        .any(|redirection| word_credential(redactor, &redirection.target))
+        .any(|assignment| assignment_credential(redactor, assignment))
+        || analysis
+            .redirections
+            .iter()
+            .any(|redirection| word_credential(redactor, &redirection.target))
         || analysis
             .other_words
             .iter()
             .any(|word| word_credential(redactor, word))
+}
+
+/// Only a completely literal value can regain the assignment's credential-pattern context.
+fn assignment_credential(redactor: &Redactor, assignment: &Assignment) -> bool {
+    word_credential(redactor, &assignment.value)
+        || match &assignment.value {
+            Word::Literal(value) => {
+                redactor.finds_credential(&format!("{}={value}", assignment.name))
+            }
+            Word::Expanded(_) => false,
+        }
 }
 
 /// A fragment remains separate across unknown expansions instead of fabricating concatenation.

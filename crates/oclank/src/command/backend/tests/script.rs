@@ -26,6 +26,7 @@ pub(in crate::command) fn native(root: &Path, executable: &Path, case: &str) {
         complex_oracle(&backend, &context);
         execution_error(&backend, &context);
         refusals(&backend);
+        assignment_patterns(&backend);
     }
 }
 
@@ -274,4 +275,31 @@ fn boundary(backend: &Backend, context: &CaptureContext) {
         ScriptInput::parse(&(source + " "), 5, &Redactor::new()).err(),
         Some(ScriptInputError::Bounds)
     );
+}
+
+fn assignment_patterns(backend: &Backend) {
+    let safe = ScriptInput::parse("/bin/true", 5, &Redactor::new()).unwrap();
+    let prepared = backend
+        .prepare_invocation(safe.execution_call(), &stop(5))
+        .unwrap();
+    for (source, observation, value) in [
+        (
+            "TOKEN='abcd'efghijklmnop /bin/true",
+            "TOKEN='abcd'efghijklmnop /usr/bin/printenv TOKEN",
+            b"abcdefghijklmnop\n".as_slice(),
+        ),
+        (
+            "TOKEN='abcd'efghijklmnop; /bin/true",
+            "TOKEN='abcd'efghijklmnop; /bin/printf '%s' \"$TOKEN\"",
+            b"abcdefghijklmnop".as_slice(),
+        ),
+    ] {
+        let observed = oracle(observation, &prepared);
+        assert_eq!(observed.0, value);
+        assert_eq!(observed.1, Vec::<u8>::new());
+        assert_eq!(
+            ScriptInput::parse(source, 5, &Redactor::new()).err(),
+            Some(ScriptInputError::Credential)
+        );
+    }
 }

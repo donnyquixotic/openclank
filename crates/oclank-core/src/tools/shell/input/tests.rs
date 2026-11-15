@@ -130,3 +130,36 @@ fn private_script_input_leaves_the_live_schema_unchanged() {
             .is_none()
     );
 }
+
+#[test]
+fn decoded_prefix_assignment_keeps_credential_pattern_context_without_known_values() {
+    let source = "TOKEN='abcd'efghijklmnop /bin/true";
+    assert_eq!(
+        ScriptInput::parse(source, 5, &Redactor::new()).err(),
+        Some(ScriptInputError::Credential)
+    );
+}
+
+#[test]
+fn decoded_standalone_assignment_keeps_credential_pattern_context_without_known_values() {
+    let source = "TOKEN='abcd'efghijklmnop; /bin/true";
+    assert_eq!(
+        ScriptInput::parse(source, 5, &Redactor::new()).err(),
+        Some(ScriptInputError::Credential)
+    );
+}
+
+#[test]
+fn unknown_assignment_expansions_do_not_join_fragments_into_an_invented_value() {
+    for source in [
+        "TOKEN='abcd'$SUFFIX'efghijklmnop' /bin/true",
+        "TOKEN='abcd'$SUFFIX'efghijklmnop'; /bin/true",
+        "LABEL='abcd'efghijklmnop /bin/true",
+        "TOKEN= /bin/true",
+    ] {
+        assert!(
+            ScriptInput::parse(source, 5, &Redactor::new()).is_ok(),
+            "{source}"
+        );
+    }
+}

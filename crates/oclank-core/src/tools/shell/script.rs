@@ -30,8 +30,17 @@ pub(super) enum Classified {
 pub(super) struct Analysis {
     pub commands: Vec<Command>,
     pub redirections: Vec<Redirection>,
-    /// Assignment values, loop words and case patterns still need credential screening.
+    /// Names remain paired with values for decoded credential-pattern screening.
+    pub assignments: Vec<Assignment>,
+    /// Loop words, function names and case patterns still need credential screening.
     pub other_words: Vec<Word>,
+}
+
+/// An assignment preserves its syntactic name even when its value contains unknown expansions.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Assignment {
+    pub name: String,
+    pub value: Word,
 }
 
 /// Expansion is retained as unknown; literal fragments remain available for credential checks.

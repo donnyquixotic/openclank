@@ -1,8 +1,8 @@
 //! AST traversal preserves ordered command prefixes, redirects and unresolved execution contexts.
 
 use super::{
-    Analysis, AstCommand, Command, InvalidScript, ListableCommand, PipeableCommand, Redirection,
-    RedirectionKind, Unresolved, Word, ascii_identifier, ast,
+    Analysis, Assignment, AstCommand, Command, InvalidScript, ListableCommand, PipeableCommand,
+    Redirection, RedirectionKind, Unresolved, Word, ascii_identifier, ast,
 };
 use conch_parser::ast::{
     AndOr, CompoundCommandKind, DefaultCompoundCommand, DefaultListableCommand,
@@ -93,10 +93,14 @@ impl Walker {
                 RedirectOrEnvVar::EnvVar(name, value) => {
                     ascii_identifier(name)?;
                     path_assignment |= name == "PATH";
-                    if let Some(value) = value {
-                        let value = self.assignment_word(value)?;
-                        self.analysis.other_words.push(value);
-                    }
+                    let value = value.as_ref().map_or_else(
+                        || Ok(Word::Literal(String::new())),
+                        |value| self.assignment_word(value),
+                    )?;
+                    self.analysis.assignments.push(Assignment {
+                        name: name.clone(),
+                        value,
+                    });
                 }
             }
         }
