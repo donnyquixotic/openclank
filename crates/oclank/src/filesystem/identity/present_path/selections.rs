@@ -3,10 +3,6 @@
 use super::{
     Collector, EntryError, NativeDirectory, PresentPathError, Procfs, VerificationControl,
 };
-use crate::filesystem::identity::system_directory::observations::SystemDirectoryObservations;
-use crate::filesystem::identity::system_directory::{
-    SystemDirectoryError, SystemDirectoryMetadata,
-};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -15,7 +11,6 @@ pub(super) struct CatalogSelections<'kernel> {
     kernel: &'kernel Procfs,
     root: Option<Arc<NativeDirectory>>,
     directories: Option<recipes::DirectoryRecipes>,
-    system: Option<SystemDirectoryObservations>,
 }
 
 impl<'kernel> CatalogSelections<'kernel> {
@@ -25,24 +20,12 @@ impl<'kernel> CatalogSelections<'kernel> {
             kernel,
             root: None,
             directories: None,
-            system: None,
         }
     }
 
     /// Borrows the attempt's original invocation without supplying a successful verification state.
     pub(super) const fn kernel(&self) -> &'kernel Procfs {
         self.kernel
-    }
-
-    /// Reuses only an original system capture for this exact retained native selection.
-    pub(super) fn system_directory(
-        &mut self,
-        directory: Arc<NativeDirectory>,
-        control: VerificationControl<'_>,
-    ) -> Result<Arc<SystemDirectoryMetadata>, SystemDirectoryError> {
-        self.system
-            .get_or_insert_with(SystemDirectoryObservations::new)
-            .observe(directory, control)
     }
 
     /// Selects an independent entry while retaining directories by their exact original recipe.

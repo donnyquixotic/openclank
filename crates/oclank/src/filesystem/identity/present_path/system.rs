@@ -1,6 +1,5 @@
 //! Common installation path metadata preserves original selections without program or source authority.
 
-pub(crate) mod catalog;
 mod file_profile;
 mod frame;
 
@@ -149,46 +148,6 @@ impl<'source, 'kernel> SystemPathMetadata<'source, 'kernel> {
             after_collection,
             link_owner,
             |directory| SystemDirectoryMetadata::observe(directory, deadline, cancel).map(Arc::new),
-        )
-    }
-
-    /// Collects independent path facts using the catalog attempt's original selection objects.
-    fn open_in_catalog(
-        source: LiteralCommandSelector<'source>,
-        selections: &mut super::selections::CatalogSelections<'kernel>,
-        deadline: Instant,
-        cancel: &CancellationToken,
-    ) -> Result<Self, SystemPathError> {
-        let original = match PresentPath::open_in_catalog(source, selections, deadline, cancel) {
-            Ok(path) => {
-                let mode = path.graph.kernel.observe_installation_file(
-                    &path,
-                    super::VerificationControl::bounded(deadline, cancel),
-                )?;
-                OriginalPath::Present {
-                    path: Box::new(path),
-                    mode,
-                }
-            }
-            Err(PresentPathError::Endpoint(KernelTargetError::SourceMissing)) => {
-                OriginalPath::Missing(MissingPath::open_in_catalog(
-                    source, selections, deadline, cancel,
-                )?)
-            }
-            Err(error) => return Err(error.into()),
-        };
-        Self::observe_original(
-            original,
-            deadline,
-            cancel,
-            || {},
-            SymlinkMetadata::owner_uid,
-            |directory| {
-                selections.system_directory(
-                    directory,
-                    super::VerificationControl::bounded(deadline, cancel),
-                )
-            },
         )
     }
 
