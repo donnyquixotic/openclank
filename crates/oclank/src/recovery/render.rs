@@ -87,12 +87,6 @@ fn command(
     details: &oclank_core::record::ReconcileDetails<'_>,
     redactor: &Redactor,
 ) -> io::Result<String> {
-    if matches!(
-        details.operation.call.origin,
-        oclank_core::record::Origin::Engine(_)
-    ) {
-        return Ok("OpenClank internal Git check".into());
-    }
     if let Some(source) = details
         .arguments
         .as_ref()

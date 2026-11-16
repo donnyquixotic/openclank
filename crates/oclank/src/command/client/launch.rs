@@ -58,6 +58,7 @@ pub(super) fn spawn(
     command
         .arg("sandbox-exec")
         .env_clear()
+        .process_group(0)
         .stdin(Stdio::from(spec_read))
         .stdout(Stdio::from(report_write))
         .stderr(Stdio::from(diagnostic_write))
@@ -66,10 +67,6 @@ pub(super) fn spawn(
             child_fd: 3,
         }])
         .map_err(|_| Failure::Mapping)?;
-    // The detached supervisor must not become a group leader before setsid.
-    if spec.terminal == transport::Terminal::Inherited {
-        command.process_group(0);
-    }
     stop.check().map_err(Failure::Stopped)?;
     let child = command
         .spawn()

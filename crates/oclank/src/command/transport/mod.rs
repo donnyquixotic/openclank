@@ -14,15 +14,6 @@ mod wire;
 /// Payload bytes, excluding the four-byte length and one-byte tag.
 pub(crate) const MAX_PAYLOAD_BYTES: usize = 65_536;
 
-/// Whether the private supervisor may retain the engine's controlling terminal.
-#[derive(Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Terminal {
-    #[default]
-    Inherited,
-    Detached,
-}
-
 /// Phase-C launch inputs; serialization can borrow the retained invocation and environment.
 ///
 /// Deserialization owns its fields. This spec makes no grant or confinement claim.
@@ -36,8 +27,6 @@ pub(crate) struct SandboxSpec<'a> {
     pub(crate) cwd: Cow<'a, str>,
     pub(crate) environment: Cow<'a, BTreeMap<String, String>>,
     pub(crate) timeout_ms: u64,
-    #[serde(default)]
-    pub(crate) terminal: Terminal,
     /// Checked against the supervisor's parent after installing the parent-death signal.
     pub(crate) engine_pid: u32,
 }

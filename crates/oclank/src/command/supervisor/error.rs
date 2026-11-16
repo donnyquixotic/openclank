@@ -26,7 +26,6 @@ pub(super) enum Stage {
     Descriptors,
     Spec,
     Signals,
-    Terminal,
     Identity,
     Pipes,
     Spawn,

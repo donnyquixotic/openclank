@@ -63,36 +63,6 @@ impl PreparedCommand {
         })
     }
 
-    /// Prepares new words against the same selected executable, without repeating PATH lookup.
-    /// `binding` must be the same live binding used for the original preparation.
-    ///
-    /// # Errors
-    /// Refuses changed command names, invalid words or native argument preparation failures.
-    pub(crate) fn with_arguments(
-        &self,
-        argv: Vec<String>,
-        binding: &Binding,
-    ) -> Result<Self, PrepareError> {
-        super::validate(&argv)?;
-        if argv[0] != self.executable.argv()[0] {
-            return Err(PrepareError::InvalidArguments);
-        }
-        let worktree = match binding {
-            Binding::Plain(worktree) | Binding::Repository { worktree, .. } => worktree,
-            Binding::Unbound(_) => return Err(PrepareError::UnboundScope),
-        };
-        if Path::new(worktree) != self.worktree() {
-            return Err(PrepareError::ScopeMismatch);
-        }
-        let executable = PreparedExecutable {
-            argv,
-            lookup: self.executable.lookup().to_owned(),
-            canonical: self.executable.canonical().to_owned(),
-            in_worktree: self.executable.in_worktree(),
-        };
-        Self::from_executable(self.worktree(), executable, binding, &mut |_| {})
-    }
-
     /// The unchanged argument vector and its selected executable spellings.
     pub(crate) const fn executable(&self) -> &PreparedExecutable {
         &self.executable

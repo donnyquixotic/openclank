@@ -1,7 +1,7 @@
 //! Original admission evidence permits only interrupted-read settlement.
 
 mod child;
-use crate::record::model_call as request;
+mod request;
 
 pub(super) use child::child;
 

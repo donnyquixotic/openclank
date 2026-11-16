@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use nix::sys::prctl::{set_child_subreaper, set_pdeathsig};
 use nix::sys::signal::Signal;
-use nix::unistd::{close, getppid, setsid};
+use nix::unistd::{close, getppid};
 use oclank_core::record::ProcessIdentity;
 
 use super::error::{Cause, Failure, Protocol, Stage};
@@ -36,9 +36,6 @@ fn execute() -> Result<(), Failure> {
     close(0).map_err(|error| Cause::io(Stage::Spec, &error.into()))?;
     let spec = spec.map_err(Cause::Transport)?;
     initialize(spec.engine_pid)?;
-    if spec.terminal == transport::Terminal::Detached {
-        setsid().map_err(|error| Cause::io(Stage::Terminal, &error.into()))?;
-    }
     super::runner::run(spec, Path::new("/proc/self/exe"))
 }
 

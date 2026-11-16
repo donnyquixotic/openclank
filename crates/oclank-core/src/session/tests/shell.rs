@@ -1,7 +1,6 @@
 //! Direct admission and ordinary step dispatch pin current-source command authority.
 
 use super::*;
-mod git_remote;
 mod launch;
 use crate::permissions::source_load::{Attempt, Loaded, Ready};
 use crate::permissions::{

@@ -26,7 +26,7 @@ pub(super) enum LaunchApproval {
     Rule(RuleRef),
 }
 
-pub(super) enum Verdict {
+enum Verdict {
     Ask(Option<MandatoryApproval>),
     Denied {
         cause: PolicyDenial,
@@ -36,7 +36,7 @@ pub(super) enum Verdict {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum EvaluationError {
+enum EvaluationError {
     #[error(transparent)]
     Pattern(#[from] WorktreeCommandPatternError),
     #[error("command rule index cannot be recorded")]
@@ -59,7 +59,7 @@ impl Session {
         op: Op,
         command: CommandView<'_>,
     ) -> Result<Admission, SessionError> {
-        let evaluated = self.command_verdict(command).and_then(|verdict| {
+        let evaluated = self.shell_verdict(command).and_then(|verdict| {
             let allowed = if matches!(verdict, Verdict::Ask(None)) {
                 match first_command_allow(
                     &self.redactor,
@@ -97,7 +97,7 @@ impl Session {
                 return Ok(Admission::Settled);
             }
         };
-        self.record_command_decision(
+        self.record_shell_decision(
             op,
             &verdict,
             super::shell_dispatch::display::runs_repository_code(command),
@@ -131,7 +131,7 @@ impl Session {
             LaunchApproval::Yes => None,
             LaunchApproval::Rule(reference) => Some(self.selected_shell_rule(reference)?),
         };
-        let checked = self.command_verdict(command).and_then(|verdict| {
+        let checked = self.shell_verdict(command).and_then(|verdict| {
             if matches!(verdict, Verdict::Ask(_))
                 && let Some(rule) = rule
                 && !command_allow_paths(&self.redactor, &self.snapshot.policy, &self.live.policy, command, rule)?
@@ -175,10 +175,7 @@ impl Session {
         }
     }
 
-    pub(super) fn command_verdict(
-        &self,
-        command: CommandView<'_>,
-    ) -> Result<Verdict, EvaluationError> {
+    fn shell_verdict(&self, command: CommandView<'_>) -> Result<Verdict, EvaluationError> {
         let denies = self
             .live
             .commands
@@ -323,7 +320,7 @@ impl Session {
         )
     }
 
-    pub(super) fn record_command_decision(
+    fn record_shell_decision(
         &mut self,
         op: Op,
         verdict: &Verdict,
