@@ -3,9 +3,10 @@
 use super::*;
 use crate::fixture::Scratch;
 use crate::store::FileSystem;
-use oclank_core::permissions::ParsedAllowRule;
+use oclank_core::permissions::{ParsedAllowRule, builtin_policy};
 use oclank_core::record::{
-    ContentHash, Effects, Layout, NewSession, Record, RecordBody, Rule, SessionId, Writer,
+    ContentHash, Effects, Layout, NewSession, PermissionMode, Record, RecordBody, Rule, SessionId,
+    Writer,
 };
 use oclank_core::session::test_support::grants::{self, Stage};
 use oclank_core::session::{Ending, RunCompletion, Session};

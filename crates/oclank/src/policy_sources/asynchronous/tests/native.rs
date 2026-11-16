@@ -1,10 +1,29 @@
 use std::fs;
 
 use oclank_core::permissions::SecretExclusions;
-use oclank_core::permissions::source_load::Question;
+use oclank_core::permissions::source_load::{Activity, Question};
 
 use super::*;
 use crate::policy_sources::start::tests::Fixture;
+use oclank_core::permissions::builtin_policy;
+use oclank_core::record::{PermissionMode, SandboxKind, SandboxState};
+
+fn request() -> Request {
+    Request {
+        current: Arc::new(builtin_policy(
+            PermissionMode::Ask,
+            SandboxState {
+                available: false,
+                kind: SandboxKind::None,
+                reason: None,
+            },
+        )),
+        max_mode: PermissionMode::FullAuto,
+        activity: Activity::SafeBoundary,
+        acknowledged: None,
+        deferred: None,
+    }
+}
 
 fn sources(f: &Fixture) -> Arc<dyn PolicySource> {
     Arc::new(Sources::new(

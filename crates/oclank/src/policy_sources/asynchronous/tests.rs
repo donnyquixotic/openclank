@@ -2,32 +2,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
-use oclank_core::permissions::builtin_policy;
-use oclank_core::permissions::source_load::{Activity, Attempt};
-use oclank_core::record::{PermissionMode, SandboxKind, SandboxState};
+use oclank_core::permissions::source_load::Attempt;
 
 fn wait(future: SourceFuture) -> Result<Attempt, SourceError> {
     tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap()
         .block_on(future)
-}
-
-fn request() -> Request {
-    Request {
-        current: Arc::new(builtin_policy(
-            PermissionMode::Ask,
-            SandboxState {
-                available: false,
-                kind: SandboxKind::None,
-                reason: None,
-            },
-        )),
-        max_mode: PermissionMode::FullAuto,
-        activity: Activity::SafeBoundary,
-        acknowledged: None,
-        deferred: None,
-    }
 }
 
 #[test]
