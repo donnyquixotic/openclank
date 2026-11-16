@@ -180,3 +180,6 @@ fn recorded(path: &str) -> Result<Arc<DirectoryIdentity>, AuditError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use remote::query_fixture;

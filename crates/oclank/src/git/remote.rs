@@ -15,6 +15,11 @@ use crate::command::{PrepareError, PreparedCommand, SearchPath};
 use crate::filesystem::identity::DirectoryIdentity;
 use crate::repository::Binding;
 
+mod query;
+
+#[cfg(test)]
+pub(crate) use query::tests::native as query_fixture;
+
 /// Reasons native remote preparation cannot retain compatible evidence.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RemoteError {

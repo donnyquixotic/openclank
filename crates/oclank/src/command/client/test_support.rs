@@ -10,7 +10,7 @@ use oclank_core::capture::CaptureContext;
 use oclank_core::record::ProcessIdentity;
 use oclank_core::tools::Stop;
 
-use super::{Failure, Released, capture, launch, pump};
+use super::{Collection, Failure, Released, capture, launch, pump};
 use crate::command::transport::{SandboxSpec, Started};
 
 /// Wait is kernel ECHILD; `BoundedNoExit` substitutes unavailable observations at the release seam.
@@ -38,6 +38,27 @@ pub(in crate::command) fn run(
     spawned: &mut dyn FnMut(),
     started: &mut dyn FnMut(ProcessIdentity, Started) -> bool,
 ) -> Result<Released, Failure> {
+    run_collecting(
+        executable,
+        spec,
+        capture::Streams::new(context)?,
+        stop,
+        case,
+        spawned,
+        started,
+    )
+}
+
+/// Exercises the same native release failures with either real stream collection policy.
+pub(crate) fn run_collecting<C: Collection>(
+    executable: &Path,
+    spec: &SandboxSpec<'_>,
+    streams: C,
+    stop: &Stop,
+    case: (Point, FailureKind),
+    spawned: &mut dyn FnMut(),
+    started: &mut dyn FnMut(ProcessIdentity, Started) -> bool,
+) -> Result<C::Released, Failure> {
     let (point, kind) = case;
     let mut process = launch::spawn(executable, spec, stop)?;
     spawned();
@@ -66,12 +87,23 @@ pub(in crate::command) fn run(
     }
     // Fixture cleanup is independent of the production release account.
     let _cleanup = matches!(kind, FailureKind::BoundedNoExit).then(|| Exited(pid));
-    let pump = pump::Pump::new(process, capture::Streams::new(context)?).expect_point(point);
+    let pump = pump::Pump::new(process, streams).expect_point(point);
     let pump = match kind {
         FailureKind::Wait => pump,
         FailureKind::BoundedNoExit => pump.with_bounded_no_exit(),
     };
     pump.drive(stop, started)
+}
+
+/// Feeds the owned malformed native report producer into the same collection policy.
+pub(crate) fn synthetic<C: Collection>(
+    root: &Path,
+    mode: &str,
+    spec: &SandboxSpec<'_>,
+    stop: &Stop,
+    streams: C,
+) -> Result<C::Released, Failure> {
+    pump::Pump::new(launch::synthetic(root, mode, spec), streams).drive(stop, |_, _| true)
 }
 
 /// An observed zombie stays owned until independent fixture cleanup consumes its exit.

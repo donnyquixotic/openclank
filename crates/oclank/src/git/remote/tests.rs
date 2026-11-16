@@ -9,7 +9,7 @@ use super::*;
 use crate::git::plan::input::{BranchRef, RemoteName};
 use crate::git::tests::Fixture;
 
-fn binding(fixture: &Fixture) -> Binding {
+pub(super) fn binding(fixture: &Fixture) -> Binding {
     Binding::Repository {
         repository: fixture.common.parent().unwrap().to_str().unwrap().into(),
         worktree: fixture.work.to_str().unwrap().into(),

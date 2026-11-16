@@ -17,6 +17,19 @@ mod pump;
 mod release;
 mod reports;
 
+/// Native stream handling stays separate from process ownership and release.
+pub(crate) trait Collection {
+    /// Available only after the native supervisor has been reaped.
+    type Released;
+
+    /// Accepts the next validated stdout frame.
+    fn stdout(&mut self, bytes: &[u8]);
+    /// Accepts the next validated stderr frame.
+    fn stderr(&mut self, bytes: &[u8]);
+    /// Finishes collection with the independently established execution account.
+    fn release(self, account: Account, duration: Duration) -> Self::Released;
+}
+
 /// Only the native child reap can produce this command account and its deferred captures.
 pub(crate) struct Released {
     account: Account,
@@ -36,6 +49,17 @@ pub(crate) enum Account {
         pgid: Option<u32>,
         completion: Completion,
     },
+}
+
+impl Account {
+    /// Source-read failures are ordered stdout then stderr; a lost report proves neither complete.
+    pub(crate) const fn input_failed(&self) -> [bool; 2] {
+        match self {
+            Self::Report { report, .. } => [report.stdout.input_failed, report.stderr.input_failed],
+            Self::LaunchError(_) => [false; 2],
+            Self::Lost { .. } => [true; 2],
+        }
+    }
 }
 
 /// Startup refusal, caller abandonment or an actual unreaped-supervisor failure.
@@ -103,6 +127,22 @@ pub(crate) fn run_guarded(
     started: impl FnMut(ProcessIdentity, Started) -> bool,
 ) -> Result<Released, Failure> {
     let streams = capture::Streams::new(context)?;
+    run_collecting(self_exe, spec, stop, streams, spawned, started)
+}
+
+/// Pumps one native account into its caller-owned stream policy after durable intent publication.
+/// `started` must acknowledge synced process identity before any stream bytes are accepted.
+///
+/// # Errors
+/// Returns pre-spawn refusal, caller abandonment after cleanup, or an unreaped supervisor failure.
+pub(crate) fn run_collecting<C: Collection>(
+    self_exe: &Path,
+    spec: &SandboxSpec<'_>,
+    stop: &Stop,
+    streams: C,
+    spawned: impl FnOnce(),
+    started: impl FnMut(ProcessIdentity, Started) -> bool,
+) -> Result<C::Released, Failure> {
     let process = launch::spawn(self_exe, spec, stop)?;
     spawned();
     pump::Pump::new(process, streams).drive(stop, started)
