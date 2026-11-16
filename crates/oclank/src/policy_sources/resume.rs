@@ -320,6 +320,3 @@ fn safe(session: &ResumedSession) -> bool {
 #[cfg(unix)]
 mod tests;
 
-#[cfg(test)]
-#[cfg(not(unix))]
-mod unsupported;
