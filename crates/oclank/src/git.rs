@@ -15,6 +15,8 @@ mod config;
 #[cfg(target_os = "linux")]
 mod environment;
 pub(crate) mod plan;
+#[cfg(target_os = "linux")]
+mod remote;
 
 /// Why a recorded location or complete configuration cannot pass the private audit.
 #[derive(Debug, thiserror::Error)]

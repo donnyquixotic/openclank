@@ -63,6 +63,39 @@ fn argv(program: &str, words: &[&str]) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn new_arguments_retain_the_selected_executable_and_require_its_command_name_and_scope() {
+    let (scratch, work, bin) = fixture();
+    let binding = binding(&work, &scratch);
+    let original = command(&work, &bin, "tool", &[], &binding);
+    let changed = original
+        .with_arguments(argv("tool", &["--output=result"]), &binding)
+        .unwrap();
+    assert_eq!(original.executable().argv(), &["tool"]);
+    assert_eq!(changed.executable().argv(), &["tool", "--output=result"]);
+    assert_eq!(
+        changed.executable().lookup(),
+        original.executable().lookup()
+    );
+    assert_eq!(
+        changed.executable().canonical(),
+        original.executable().canonical()
+    );
+    for words in [vec![], argv("other", &[]), argv("tool", &["nul\0byte"])] {
+        assert!(matches!(
+            original.with_arguments(words, &binding),
+            Err(PrepareError::InvalidArguments)
+        ));
+    }
+    assert!(matches!(
+        original.with_arguments(
+            argv("tool", &[]),
+            &Binding::Plain(scratch.to_str().unwrap().into())
+        ),
+        Err(PrepareError::ScopeMismatch)
+    ));
+}
+
 fn command(
     work: &Path,
     bin: &Path,

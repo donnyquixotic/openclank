@@ -22,16 +22,16 @@ mod plan;
 mod provenance;
 mod selectors;
 
-struct Fixture {
-    root: Scratch,
-    work: PathBuf,
-    private: PathBuf,
-    common: PathBuf,
+pub(super) struct Fixture {
+    pub(super) root: Scratch,
+    pub(super) work: PathBuf,
+    pub(super) private: PathBuf,
+    pub(super) common: PathBuf,
     bound: BoundGit,
 }
 
 impl Fixture {
-    fn new(linked: bool) -> Self {
+    pub(super) fn new(linked: bool) -> Self {
         let root = Scratch::created("git-audit");
         fs::create_dir(root.join("home")).unwrap();
         fs::write(root.join("system"), b"").unwrap();
@@ -93,7 +93,7 @@ impl Fixture {
         }
     }
 
-    fn set(&self, file: &Path, key: &str, value: &str) {
+    pub(super) fn set(&self, file: &Path, key: &str, value: &str) {
         run(
             &self.root,
             [
