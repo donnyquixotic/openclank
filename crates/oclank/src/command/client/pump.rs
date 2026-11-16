@@ -7,11 +7,10 @@ use std::time::{Duration, Instant};
 use oclank_core::record::ProcessIdentity;
 use oclank_core::tools::Stop;
 
-use super::capture::Streams;
 use super::launch::Process;
 use super::release::Unreaped;
 use super::reports::{Event, Reports, Terminal};
-use super::{Account, Failure, Released};
+use super::{Account, Collection, Failure};
 use crate::command::transport::decoder::{Decoded, Decoder};
 use crate::command::transport::{Completion, Started};
 
@@ -21,12 +20,12 @@ enum Selected {
     Aborted,
 }
 
-/// Retains one supervisor and both screened collectors until its native exit is consumed.
-pub(super) struct Pump<'a> {
+/// Retains one supervisor and its stream collection until the native exit is consumed.
+pub(super) struct Pump<C> {
     process: Process,
     decoder: Decoder,
     reports: Reports,
-    streams: Streams<'a>,
+    streams: C,
     selected: Option<Selected>,
     pgid: Option<u32>,
     stopping: Option<Instant>,
@@ -38,9 +37,9 @@ pub(super) struct Pump<'a> {
     expected_point: Option<super::test_support::Point>,
 }
 
-impl<'a> Pump<'a> {
+impl<C: Collection> Pump<C> {
     /// Takes ownership before any report can be accepted or capture prepared.
-    pub(super) fn new(process: Process, streams: Streams<'a>) -> Self {
+    pub(super) fn new(process: Process, streams: C) -> Self {
         let reports = Reports::new(process.pid);
         Self {
             process,
@@ -68,7 +67,7 @@ impl<'a> Pump<'a> {
         mut self,
         stop: &Stop,
         mut started: impl FnMut(ProcessIdentity, Started) -> bool,
-    ) -> Result<Released, Failure> {
+    ) -> Result<C::Released, Failure> {
         loop {
             self.observe_stop(stop);
             // A native terminal requires spec EOF, which a failed delivery cannot have supplied.
@@ -233,18 +232,15 @@ impl<'a> Pump<'a> {
         }
     }
 
-    fn finish(self, selected: Selected, stop: &Stop) -> Result<Released, Failure> {
-        let (account, failed) = match selected {
+    fn finish(self, selected: Selected, stop: &Stop) -> Result<C::Released, Failure> {
+        let account = match selected {
             Selected::Terminal(Terminal::Report(report)) => {
-                let failed = [report.stdout.input_failed, report.stderr.input_failed];
                 let Some(pgid) = self.pgid else {
                     return Err(Failure::StartedRejected);
                 };
-                (Account::Report { pgid, report }, failed)
+                Account::Report { pgid, report }
             }
-            Selected::Terminal(Terminal::LaunchError(error)) => {
-                (Account::LaunchError(error), [false; 2])
-            }
+            Selected::Terminal(Terminal::LaunchError(error)) => Account::LaunchError(error),
             Selected::Lost => {
                 let completion = if stop.cancel().is_cancelled() {
                     Completion::Cancelled
@@ -253,22 +249,13 @@ impl<'a> Pump<'a> {
                 } else {
                     Completion::Exited
                 };
-                (
-                    Account::Lost {
-                        pgid: self.pgid,
-                        completion,
-                    },
-                    [true; 2],
-                )
+                Account::Lost {
+                    pgid: self.pgid,
+                    completion,
+                }
             }
             Selected::Aborted => return Err(Failure::StartedRejected),
         };
-        let (stdout, stderr) = self.streams.finish(failed);
-        Ok(Released {
-            account,
-            stdout,
-            stderr,
-            duration: self.began.elapsed(),
-        })
+        Ok(self.streams.release(account, self.began.elapsed()))
     }
 }

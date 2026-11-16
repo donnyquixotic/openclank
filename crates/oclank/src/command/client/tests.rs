@@ -35,7 +35,7 @@ fn binary() -> PathBuf {
     binary
 }
 
-pub(in crate::command) fn driver(case: &str) {
+pub(crate) fn driver(case: &str) {
     let root = Scratch::created("native-client");
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
@@ -114,6 +114,9 @@ fn native_client_fixture() {
         "git-terminal" => terminal::native(&root, &executable),
         "git-detached-tree" => terminal::cancel_tree(&root, &executable),
         "git-detached-lost" => terminal::lost(&root, &executable),
+        "git-query-native" | "git-query-stops" | "git-query-release" => {
+            crate::git::query_fixture(&root, &executable, &case);
+        }
         "stopped" => stopped(&root, &executable),
         "rejected" => rejected(&root, &executable),
         "publication" => publication::case(&root, &executable),

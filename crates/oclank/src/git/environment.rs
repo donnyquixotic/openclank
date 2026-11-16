@@ -51,6 +51,16 @@ pub(super) struct RemoteEnvironment {
 }
 
 impl RemoteEnvironment {
+    /// Adds only the fixed lazy-fetch guard to this retained authentication projection.
+    ///
+    /// # Errors
+    /// Returns an environment-hash encoding failure, without retaining the encoding text.
+    pub(super) fn query(&self) -> Result<Self, RemoteEnvironmentError> {
+        let mut variables = self.variables.clone();
+        variables.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
+        Self::from_variables(variables)
+    }
+
     /// Projects authentication inputs from one retained snapshot onto fixed native binding values.
     /// The caller uses this same projection for its audit, URL queries and remote operation.
     ///
@@ -101,9 +111,13 @@ impl RemoteEnvironment {
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned())),
         );
+        bound.recheck()?;
+        Self::from_variables(variables)
+    }
+
+    fn from_variables(variables: BTreeMap<String, String>) -> Result<Self, RemoteEnvironmentError> {
         let hash =
             ContentHash::of(&serde_json::to_vec(&variables).map_err(EnvironmentError::Encoding)?);
-        bound.recheck()?;
         Ok(Self { variables, hash })
     }
 
