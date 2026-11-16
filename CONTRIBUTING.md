@@ -50,13 +50,14 @@ The supplement emits one unique macOS check and runs no common quality job. It c
 - Every comment tells the reader something the name and type do not. Public items are documented; a field or variant is documented only when that adds something; inline comments explain why and never narrate history.
 - Tests pin the behavior the change introduces and would fail if the change were wrong.
 - No new `expect` attribute without a reason that is true.
-- Examine new abstractions, duplicated state, unused callers and platform assumptions for simpler alternatives. Additional rigor identifies the failure it prevents and its user or maintenance cost.
+- The change builds the documented behavior and nothing more. A check, state, prompt, retry or proof that the behavior does not need is removed, not added. Examine new abstractions, duplicated state, unused callers and platform assumptions for simpler alternatives.
+- Code that a change replaces leaves in the same change, with its tests; no adapters, flags or shims keep it alive.
 
-Mutation tests are useful for consequential invariants or disputed test quality, not a quota for each change. Preserve existing regression assertions. A commit, review verdict and CI result normally provide sufficient validation evidence; extra reconstruction artifacts need a concrete purpose.
+Mutation tests are useful for disputed test quality, not a quota for each change. Tests pin behavior a user can observe; tests that pin removed behavior leave with it. A commit, review verdict and CI result normally provide sufficient validation evidence.
 
 ## Pull requests
 
-- One concern per pull request, normally a few hundred changed lines, on a `feat/`, `fix/`, `docs/` or `chore/` branch.
+- One concern per pull request, on a `feat/`, `fix/`, `docs/` or `chore/` branch. Size alone is no reason to split: replacing a subsystem together with its tests is one concern.
 - A Conventional Commit title, `type(scope): summary`, which becomes the squash commit on `main`.
 - The template, filled in: a summary naming the requirement or issue, the validation performed as a short list, the checklist, and which review the change needs.
 - The body describes the final state only: what the change does and why, and how it was validated. It carries no interim fixes, no review history, no co-author or generated-by trailers, and no reference to tools used to write the change.
@@ -66,11 +67,11 @@ Mutation tests are useful for consequential invariants or disputed test quality,
 
 | Tier | Covers | Required before merge |
 | --- | --- | --- |
-| A, independent review | Changes affecting an authority or trust boundary: permissions, rules, the sandbox, secrets, shell and git execution, the session record format, provider request and billing paths, the release workflow, dependency updates affecting those boundaries, and changes to review or merge requirements | Tests for executable changes, required PR checks plus supplementary macOS evidence as described above (or the full manual fallback), and an independent review in a fresh context by a reviewer who did not write the change |
-| B, self-review | Features, the interface, skills, adapter happy paths, catalog data, other dependency updates | Tests, green CI, and the author's self-review against the polish list above |
+| A, independent review | Changes to what runs or is read without asking (permission evaluation and rules), the sandbox, the handling of secrets, the release workflow, dependency updates affecting those, and changes to review or merge requirements | Tests for executable changes, required PR checks plus supplementary macOS evidence as described above (or the full manual fallback), and an independent review in a fresh context by a reviewer who did not write the change |
+| B, self-review | Every other behavior change: tools, sessions and their records, providers, the interface, skills, catalog data, other dependency updates | Tests, green CI, and the author's self-review against the polish list above |
 | C, CI only | Documentation and chores | Green CI |
 
-Classify risk by changed behavior, not directory alone. Blocking findings state a concrete failure, its consequence and the smallest correction. Separate them from nonblocking suggestions, which may be folded in or explicitly deferred without another full review solely to restate them. A review limit never permits merging an unresolved blocker.
+Classify risk by changed behavior, not directory alone. A blocking finding states a plausible failure in normal use, data loss, or a security hole, with its consequence and the smallest correction. A mechanism the change adds beyond the documented behavior is also blocking, until it is removed or the maintainer approves it. A request for more rigor than the documented behavior needs is a suggestion, never a block. Suggestions may be folded in or explicitly deferred without another review solely to restate them. An independent review takes at most two rounds; a blocker left after the second goes to the maintainer, and no limit ever permits merging an unresolved blocker.
 
 Review the diff and checkout from fixed base and head commits. Check that review and CI still apply at merge, and use `gh pr merge --match-head-commit <reviewed-head>` to refuse a changed head. An absent, malformed or failed review is not acceptance.
 
