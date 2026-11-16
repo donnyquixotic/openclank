@@ -196,6 +196,35 @@ fn a_rule_matches_commands_that_start_with_its_words() {
 }
 
 #[test]
+fn a_deep_project_keeps_its_rules_file_name_short() {
+    let scratch = Scratch::new();
+    let deep = scratch.join("d".repeat(200)).join("e".repeat(200));
+    fs::create_dir_all(&deep).unwrap();
+    let workspace = Workspace::open(&deep, &[]).unwrap();
+    let files = RuleFiles::new(&workspace, None, &scratch.join("data"));
+    let name = files.project().parent().unwrap().file_name().unwrap();
+    assert!(name.len() <= 100, "{}", name.len());
+    assert!(name.to_string_lossy().ends_with(&format!(
+        "-{}",
+        &ContentHash::of(deep.as_os_str().as_encoded_bytes()).as_str()[..16]
+    )));
+    files
+        .save(&[Rule::parse(Decision::Allow, "make", files.project()).unwrap()])
+        .unwrap();
+}
+
+#[test]
+fn a_rule_with_a_trailing_operator_is_invalid() {
+    for text in ["cargo test &&", "cargo test;", "; cargo test"] {
+        assert_eq!(
+            Rule::parse(Decision::Allow, text, Path::new("r")),
+            Err(InvalidRule),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn projects_whose_names_read_alike_keep_separate_rules() {
     let scratch = Scratch::new();
     let file = |dir: &str| {

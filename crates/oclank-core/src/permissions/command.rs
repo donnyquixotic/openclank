@@ -126,8 +126,22 @@ impl Word {
 /// The words of one plain command such as a rule's text, or `None` when it
 /// holds anything but words.
 pub(super) fn words(text: &str) -> Option<Vec<Word>> {
-    let mut lists = word_lists(text)?;
-    (lists.len() == 1).then(|| lists.remove(0))
+    let mut lexer = Lexer::new(text, 0);
+    let tokens = lexer.tokens(false).ok()?;
+    if lexer.compound || !lexer.nested.is_empty() {
+        return None;
+    }
+    let raws = tokens
+        .into_iter()
+        .map(|token| match token {
+            Token::Word(raw) => Some(raw),
+            Token::End | Token::Open | Token::Close => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if raws.first().is_none_or(|raw| raw.assignment) {
+        return None;
+    }
+    Some(raws.into_iter().map(|raw| raw.word).collect())
 }
 
 /// The plain commands `text` lists, separated by `;` or another operator,
@@ -619,6 +633,12 @@ impl Lexer {
     }
 }
 
+/// Whether `word` holds a character that starts brace or pathname
+/// expansion, quoted or not.
+pub(super) fn patterned(word: &Word) -> bool {
+    word.text.contains(['*', '?', '[', '{'])
+}
+
 /// Whether `text` is a shell variable name.
 fn is_name(text: &str) -> bool {
     let mut chars = text.chars();
@@ -814,7 +834,7 @@ fn wrapped(words: &[Word]) -> Option<usize> {
     // An expansion among the wrapper's words could name the command itself.
     let plain = words
         .get(1..skip)
-        .is_some_and(|set| set.iter().all(|word| !word.expanded));
+        .is_some_and(|set| set.iter().all(|word| !word.expanded && !patterned(word)));
     (skip < words.len() && plain).then_some(skip)
 }
 

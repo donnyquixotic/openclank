@@ -18,6 +18,10 @@ use super::command::{Part, Word, join, word_lists, words};
 use crate::record::{ContentHash, Decision};
 use crate::workspace::Workspace;
 
+/// How many characters of the project's path name its rules file, beside
+/// the hash; its end, since that is the part that tells projects apart.
+const MAX_NAME_CHARS: usize = 80;
+
 /// A decision for every command that starts with the rule's words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
@@ -220,10 +224,17 @@ impl RuleFiles {
             .map_or_else(|| workspace.root(), |git| &git.root);
         // The readable name alone could be shared by two paths, so the hash
         // of the whole path keeps each project's file its own.
+        // Kept short, so the name with its hash stays within a file name's
+        // limit however deep the project is.
         let name: String = top
             .to_string_lossy()
             .chars()
-            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .rev()
+            .take(MAX_NAME_CHARS)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
             .collect();
         let hash = ContentHash::of(top.as_os_str().as_encoded_bytes());
         let key = format!("{name}-{}", &hash.as_str()[..16]);

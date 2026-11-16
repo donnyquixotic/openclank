@@ -226,7 +226,10 @@ impl App {
 
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
-        self.input.paste(text);
+        match &mut self.prompt {
+            Some(prompt) if prompt.editing() => prompt.paste(text),
+            _ => self.input.paste(text),
+        }
     }
 
     /// The transcript lines finished since the last call, wrapped to

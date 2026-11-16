@@ -374,6 +374,23 @@ mod prompt {
     }
 
     #[test]
+    fn paste_goes_to_the_rules_being_edited() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        app.apply(&record(command_requested(&["cargo test"])));
+        app.key(key(KeyCode::Char('a')));
+        app.paste(" --release");
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::AnswerAlways {
+                op: Seq(5),
+                rules: "cargo test --release".to_owned(),
+            })
+        );
+    }
+
+    #[test]
     fn a_command_prompt_without_rules_offers_only_yes_and_no() {
         let mut app = app();
         app.apply(&turn_started());

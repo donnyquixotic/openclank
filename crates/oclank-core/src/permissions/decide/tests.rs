@@ -397,6 +397,8 @@ fn a_wrapper_whose_words_expand_is_not_set_aside() {
         (AskMode, "timeout ${DURATION:-1 ./evil} ls", Ask),
         (AskMode, "timeout $D cargo test", Ask),
         (AskMode, "timeout 5 cargo test", Allow),
+        (AskMode, "timeout {1,./evil} ls", Ask),
+        (AskMode, "nice -n * ls", Ask),
     ]);
 }
 
@@ -420,6 +422,8 @@ fn auto_edit_file_commands_need_literal_paths_checked_where_they_land() {
         (AutoEdit, "touch .{git,cache}/config", Ask),
         (AutoEdit, "cp config .g[i]t/config", Ask),
         (AutoEdit, "touch src/*.rs", Ask),
+        (AutoEdit, "cp --target-directory${IFS}.git config", Ask),
+        (AutoEdit, "mkdir --mode=$M build", Ask),
     ]);
 }
 

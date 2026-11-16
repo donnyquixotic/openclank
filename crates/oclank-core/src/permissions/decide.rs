@@ -7,7 +7,7 @@
 
 use std::path::{Component, Path};
 
-use super::command::{CommandLine, Part, Word, join};
+use super::command::{CommandLine, Part, Word, join, patterned};
 use super::rules::{Rule, Rules};
 use crate::record::{Decision, PermissionMode};
 use crate::workspace::Workspace;
@@ -443,6 +443,10 @@ impl Context<'_> {
             "touch" => "rdt",
             _ => return false,
         };
+        let literal = part
+            .arguments()
+            .iter()
+            .all(|word| !word.expanded() && !patterned(word));
         let options_checked = part.arguments().iter().map(Word::text).all(|text| {
             let Some(letters) = text.strip_prefix('-').filter(|rest| !rest.starts_with('-')) else {
                 return true;
@@ -457,7 +461,8 @@ impl Context<'_> {
             .iter()
             .filter(|word| !word.text().starts_with('-') || word.text().contains('='))
             .peekable();
-        options_checked
+        literal
+            && options_checked
             && paths.peek().is_some()
             && paths.all(|word| {
                 let text = values(word).last().unwrap_or_default();

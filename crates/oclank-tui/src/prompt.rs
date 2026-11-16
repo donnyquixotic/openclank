@@ -86,6 +86,20 @@ impl Prompt {
         }
     }
 
+    /// Whether the rules "always" saves are being edited.
+    pub(crate) const fn editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// Inserts pasted text into the rules being edited, on one line.
+    pub(crate) fn paste(&mut self, text: &str) {
+        if let Some(editing) = &mut self.editing {
+            for c in text.chars().filter(|c| !c.is_control()) {
+                editing.edit(KeyCode::Char(c));
+            }
+        }
+    }
+
     /// The operation the prompt asks about.
     pub(crate) const fn op(&self) -> Op {
         self.op
