@@ -101,6 +101,7 @@ fn query(plan: &RemotePlan<'_>, arguments: Vec<OsString>) -> Vec<u8> {
         .current_dir(plan.bound.worktree.recorded_path())
         .env_clear()
         .envs(plan.environment.variables())
+        .env("GIT_CONFIG_SYSTEM", home.parent().unwrap().join("system"))
         .stdout(fs::File::create(&stdout).unwrap())
         .stderr(fs::File::create(&stderr).unwrap())
         .spawn()
@@ -119,6 +120,53 @@ fn query(plan: &RemotePlan<'_>, arguments: Vec<OsString>) -> Vec<u8> {
     };
     assert!(status.success(), "{}", fs::read_to_string(stderr).unwrap());
     fs::read(stdout).unwrap()
+}
+
+#[test]
+fn native_observations_use_only_the_owned_system_configuration() {
+    let fixture = Fixture::new(false);
+    configured(&fixture);
+    let binding = binding(&fixture);
+    let (search, snapshot, hooks) = inputs(&fixture);
+    let remote = RemoteName::new("origin").unwrap();
+    let plan = plan(&binding, &remote, &search, &snapshot, hooks);
+    assert!(
+        !plan
+            .environment
+            .variables()
+            .contains_key("GIT_CONFIG_SYSTEM")
+    );
+    let ordinary = observe(&plan).urls;
+    let system = fixture.root.join("system");
+    fixture.set(
+        &system,
+        "url.https://owned-system.example.invalid/.insteadOf",
+        "https://ordinary-user@git.example.invalid/",
+    );
+    let rewritten = observe(&plan);
+    assert_eq!(
+        rewritten.urls,
+        b"https://owned-system.example.invalid/repository\n"
+    );
+    let fields: Vec<_> = rewritten
+        .config
+        .strip_suffix(&[0])
+        .unwrap()
+        .split(|byte| *byte == 0)
+        .collect();
+    let system_origins: Vec<_> = fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|entry| entry[0] == b"system")
+        .map(|entry| entry[1])
+        .collect();
+    assert_eq!(
+        system_origins,
+        [format!("file:{}", system.display()).as_bytes()]
+    );
+    fs::write(system, b"").unwrap();
+    assert_eq!(observe(&plan).urls, ordinary);
 }
 
 #[test]
