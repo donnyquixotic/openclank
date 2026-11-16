@@ -84,7 +84,7 @@ pub(crate) enum LaunchError {
     Write(#[from] WriteError),
     #[error(transparent)]
     Session(#[from] SessionError),
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[error("commands: {0}")]
     Commands(io::Error),
 }
