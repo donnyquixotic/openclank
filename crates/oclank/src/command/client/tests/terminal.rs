@@ -137,12 +137,17 @@ pub(super) fn cancel_tree(root: &Path, executable: &Path) {
     let stopping = stop(10000);
     let token = stopping.cancel().clone();
     let ready = root.join("browser-ready");
+    let external = root.join("external-seen");
     let canceller = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(3);
-        while !ready.exists() && Instant::now() < deadline {
+        while (!ready.exists() || !external.exists()) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(ready.exists(), "double-fork browser did not start");
+        assert!(
+            external.exists(),
+            "IPC browser did not acknowledge its request"
+        );
         token.cancel();
     });
     let result = run(

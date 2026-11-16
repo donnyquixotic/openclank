@@ -6,7 +6,7 @@ use std::process::Stdio;
 use super::*;
 use crate::command::SearchPath;
 use crate::command::environment::BuiltEnvironment;
-use crate::git::environment::RemoteEnvironment;
+use crate::git::environment::{RemoteEnvironment, RemoteEnvironmentError};
 
 #[test]
 fn git_environment_is_bound_and_noninteractive() {
@@ -85,17 +85,20 @@ fn git_environment_is_bound_and_noninteractive() {
 fn git_environment_preserves_absence_and_refuses_ambiguous_inputs() {
     let fixture = Fixture::new(false);
     let search = SearchPath::new(&fixture.work, Some(OsStr::new("/usr/bin:/bin"))).unwrap();
-    let mut snapshot = snapshot(&fixture);
-    let environment = RemoteEnvironment::new(&fixture.bound, &snapshot, &search).unwrap();
+    let mut retained = snapshot(&fixture);
+    let environment = RemoteEnvironment::new(&fixture.bound, &retained, &search).unwrap();
     assert!(!environment.variables().contains_key("SSH_AUTH_SOCK"));
     assert!(!environment.variables().contains_key("DISPLAY"));
-    snapshot.extend([
+    retained.extend([
         ("SSH_AUTH_SOCK".into(), "first".into()),
         ("SSH_AUTH_SOCK".into(), "second".into()),
     ]);
-    assert!(RemoteEnvironment::new(&fixture.bound, &snapshot, &search).is_err());
+    assert!(RemoteEnvironment::new(&fixture.bound, &retained, &search).is_err());
     let other = SearchPath::new(&fixture.root, Some(OsStr::new("/usr/bin:/bin"))).unwrap();
-    assert!(RemoteEnvironment::new(&fixture.bound, &[], &other).is_err());
+    assert!(matches!(
+        RemoteEnvironment::new(&fixture.bound, &snapshot(&fixture), &other),
+        Err(RemoteEnvironmentError::Scope)
+    ));
 }
 
 #[test]
