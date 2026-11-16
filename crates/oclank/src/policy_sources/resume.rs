@@ -64,7 +64,7 @@ pub(crate) struct Recovered {
 
 /// A checked writer handoff still leaves conversation restoration to the recovery interface.
 #[cfg_attr(
-    not(test),
+    any(not(test), not(unix)),
     expect(
         dead_code,
         reason = "Continuing a recovered conversation is unavailable in this build"
@@ -285,7 +285,7 @@ impl Recovered {
 
     /// Refuses handoff until fresh authority, reconciliation and deferred completion all succeed.
     #[cfg_attr(
-        not(test),
+        any(not(test), not(unix)),
         expect(
             dead_code,
             reason = "Continuing a recovered conversation is unavailable in this build"
