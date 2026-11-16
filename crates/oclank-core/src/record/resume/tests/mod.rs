@@ -12,9 +12,6 @@ use crate::redact::Redactor;
 mod children;
 mod details;
 mod edits;
-mod grants;
-mod read_proof;
-mod read_state;
 mod reconcile;
 mod sizes;
 mod stop;
@@ -71,32 +68,6 @@ impl Inspector for Found {
             hash: ContentHash::of(b"after"),
             mode: Mode::Regular,
         }
-    }
-}
-
-/// A rules file in memory that stores, declines or fails as a test sets.
-#[derive(Default)]
-struct Rules {
-    stored: Mutex<Vec<Rule>>,
-    calls: Mutex<usize>,
-    decline: Option<GrantDecline>,
-    fail: bool,
-}
-
-impl Grants for Rules {
-    fn store(&self, rule: &Rule) -> io::Result<Stored> {
-        *self.calls.lock().unwrap() += 1;
-        if self.fail {
-            return Err(io::Error::other("the rules directory did not sync"));
-        }
-        if let Some(reason) = self.decline {
-            return Ok(Stored::Declined(reason));
-        }
-        let mut stored = self.stored.lock().unwrap();
-        if !stored.contains(rule) {
-            stored.push(rule.clone());
-        }
-        Ok(Stored::Stored)
     }
 }
 
@@ -167,16 +138,9 @@ impl Builder {
         let mut builder = Self { fs, writer };
         builder.append(RecordBody::Policy(Policy {
             mode,
-            lowered_from: None,
-            rules: Vec::new(),
-            deny_rules: Vec::new(),
-            protected_paths: vec![".env".to_owned()],
-            secret_exclusions: None,
             sandbox: sandbox(true),
             no_sandbox_flag: true,
             source,
-            from_answer: None,
-            declined: None,
         }));
         builder
     }
@@ -290,14 +254,8 @@ impl Builder {
         self.append(RecordBody::PermissionDecided(PermissionDecided {
             op,
             decision,
-            rule: Some(None),
             reason: "because".to_owned(),
-            deny_reason: Some(deny_reason),
-            policy: Seq(2),
-            live_policy: SessionSeq {
-                session: session_id(),
-                seq: Seq(2),
-            },
+            deny_reason,
         }));
     }
 
@@ -307,19 +265,15 @@ impl Builder {
             intent_hash: hash(),
             display: "run?".to_owned(),
             for_session: None,
+            always: Vec::new(),
         }));
     }
 
     fn answer(&mut self, op: Seq, answer: Answer) -> Seq {
-        self.answer_with(op, answer, None)
-    }
-
-    fn answer_with(&mut self, op: Seq, answer: Answer, rule: Option<Rule>) -> Seq {
         self.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
             op,
             intent_hash: hash(),
             answer,
-            rule,
         }))
     }
 
@@ -472,14 +426,7 @@ fn try_resume(fs: &SimFs) -> Result<ResumedSession, ResumeError> {
 
 fn try_resume_with(fs: &SimFs, inspector: &dyn Inspector) -> Result<ResumedSession, ResumeError> {
     let effects: Arc<dyn Effects> = Arc::new(fs.clone());
-    let rules = Rules::default();
-    resume(
-        &effects,
-        &Arc::new(Redactor::new()),
-        &layout(),
-        inspector,
-        &rules,
-    )
+    resume(&effects, &Arc::new(Redactor::new()), &layout(), inspector)
 }
 
 fn resume_fs(fs: &SimFs) -> ResumedSession {

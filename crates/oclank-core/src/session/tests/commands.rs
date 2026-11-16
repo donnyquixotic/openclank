@@ -297,7 +297,7 @@ fn a_command_this_build_cannot_act_on_is_answered_with_an_error() {
         Vec::new(),
         vec![
             Command::Compact,
-            Command::SetMode(PermissionMode::AutoEdit),
+            Command::SetMode(PermissionMode::FullAuto),
             Command::Submit(attached),
             oversized,
             Command::Cancel,
@@ -307,8 +307,12 @@ fn a_command_this_build_cannot_act_on_is_answered_with_an_error() {
     );
     let errors = ran.errors();
     let classes: Vec<&str> = errors.iter().map(|(class, _)| class.as_str()).collect();
-    assert_eq!(classes, ["unsupported", "unsupported", "input", "input"]);
+    assert_eq!(classes, ["unsupported", "mode", "input", "input"]);
     assert_eq!(errors[0].1, "compaction is not available in this build");
+    assert_eq!(
+        errors[1].1,
+        "full-auto runs commands in the sandbox, which is not available here"
+    );
     assert_eq!(ran.inputs(), []);
     assert_eq!(ran.turns(), []);
     assert!(ran.ends_with_shutdown());

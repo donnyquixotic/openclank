@@ -12,11 +12,9 @@ fn pending(h: &mut Harness, cancel: &CancellationToken) -> Seq {
     h.session
         .finish_process(outcome(op, Ownership::Unknown))
         .unwrap();
-    block_on(
-        h.session
-            .finish_turn(1, Totals::default(), Stop::Ownership, cancel),
-    )
-    .unwrap();
+    h.session
+        .finish_turn(1, &Totals::default(), Stop::Ownership, cancel)
+        .unwrap();
     h.session.submit("queued".into(), InputSource::Tui).unwrap()
 }
 

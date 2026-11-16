@@ -96,45 +96,25 @@ fn no_transient_event_reads_as_a_record() {
 }
 
 #[test]
-fn permission_progress_is_transient_and_keeps_its_exact_question_token() {
-    for (progress, expected) in [
-        (
-            PermissionEvent::CommandHandled,
-            json!({"state": "command_handled"}),
-        ),
-        (PermissionEvent::Loading, json!({"state": "loading"})),
-        (
-            PermissionEvent::Question {
-                id: PermissionPromptId(37),
-                display: "Current and Project".to_owned(),
-            },
-            json!({"state": "question", "id": 37, "display": "Current and Project"}),
-        ),
-        (
-            PermissionEvent::Applied {
-                mode: PermissionMode::Ask,
-                max_mode: PermissionMode::AutoEdit,
-                diagnostics: vec!["ignored unknown key".to_owned()],
-            },
-            json!({"state": "applied", "mode": "ask", "max_mode": "auto-edit",
-            "diagnostics": ["ignored unknown key"]}),
-        ),
-        (
-            PermissionEvent::Stopped {
-                message: "retained".to_owned(),
-            },
-            json!({"state": "stopped", "message": "retained"}),
-        ),
-    ] {
-        let event = event(EventKind::Permissions(progress));
-        assert!(!event.is_record());
-        let line = event.json_line().unwrap();
-        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(
-            value,
-            json!({"type": "permissions", "session": session(),
-            "depth": 1, "event": expected})
-        );
-        assert!(serde_json::from_str::<RecordBody>(&line).is_err());
-    }
+fn the_permissions_listing_is_transient() {
+    let listing = Permissions {
+        mode: PermissionMode::Ask,
+        rules: vec![ListedRule {
+            decision: Decision::Allow,
+            rule: "cargo test".to_owned(),
+            source: Some("/work/config/rules.toml".to_owned()),
+        }],
+        problems: vec![],
+    };
+    let event = event(EventKind::Permissions(listing));
+    assert!(!event.is_record());
+    let line = event.json_line().unwrap();
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        value,
+        json!({"type": "permissions", "session": session(), "depth": 1,
+        "permissions": {"mode": "ask", "problems": [], "rules": [{"decision": "allow",
+        "rule": "cargo test", "source": "/work/config/rules.toml"}]}})
+    );
+    assert!(serde_json::from_str::<RecordBody>(&line).is_err());
 }

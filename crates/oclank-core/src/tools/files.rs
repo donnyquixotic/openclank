@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use change::Change;
 
 use super::{MAX_EDIT_BYTES, ReadArgs, Stop, Stopped};
-use crate::permissions::SecretExclusions;
+use crate::permissions::Exclusions;
 use crate::record::ContentHash;
 use crate::workspace::{Location, Workspace};
 
@@ -56,11 +56,7 @@ impl FileTools {
     /// with: the personal file at `personal`, then each `AGENTS.md` from the
     /// repository's top down to the workspace, none that `exclusions` name.
     #[must_use]
-    pub fn new(
-        workspace: Workspace,
-        personal: Option<&Path>,
-        exclusions: &SecretExclusions,
-    ) -> Self {
+    pub fn new(workspace: Workspace, personal: Option<&Path>, exclusions: &Exclusions) -> Self {
         let guidance = guidance::at_start(&workspace, personal, exclusions);
         Self {
             workspace,
@@ -94,7 +90,7 @@ impl FileTools {
         &self,
         args: &ReadArgs,
         location: &Location,
-        exclusions: &SecretExclusions,
+        exclusions: &Exclusions,
         stop: &Stop,
     ) -> Result<String, ReadFailure> {
         let metadata = fs::metadata(location.path())?;
@@ -132,7 +128,7 @@ impl FileTools {
     fn with_nested_guidance(
         &self,
         location: &Location,
-        exclusions: &SecretExclusions,
+        exclusions: &Exclusions,
         result: String,
     ) -> String {
         let fresh: Vec<_> = guidance::nested(&self.workspace, location, exclusions)

@@ -1,4 +1,5 @@
-//! Root-turn admission freezes its offering after guidance; completion drains source IO before entering a fresh safe boundary.
+//! A turn: it reloads the rules and freezes its offering when it starts,
+//! steps until it ends, and records how it ended.
 
 use tokio_util::sync::CancellationToken;
 
@@ -38,12 +39,10 @@ impl Session {
     /// # Errors
     ///
     /// Returns [`SessionError::NoInput`], [`SessionError::TurnOpen`] or
-    /// [`SessionError::OwnershipAcknowledgement`] or [`SessionError::GrantPending`]
-    /// with nothing written. Source-boundary
-    /// failures can precede turn admission or follow
-    /// its finished record. Execution errors may leave the turn open. No
-    /// further turn is dispatched after these failures; the caller ends the
-    /// process, and resume settles any unfinished work.
+    /// [`SessionError::OwnershipAcknowledgement`] with nothing written.
+    /// Execution errors may leave the turn open. No further turn is
+    /// dispatched after these failures; the caller ends the process, and
+    /// resume settles any unfinished work.
     pub async fn run_turn(
         &mut self,
         cancel: &CancellationToken,
@@ -55,15 +54,12 @@ impl Session {
         if let Some(op) = super::ownership::pending(&replay) {
             return Err(SessionError::OwnershipAcknowledgement(op));
         }
-        if self.grant_pending() {
-            return Err(SessionError::GrantPending);
-        }
         let mut inputs = replay.queued_inputs;
         inputs.truncate(fitting(&inputs));
         if inputs.is_empty() {
             return Err(SessionError::NoInput);
         }
-        self.source_boundary(true, cancel).await?;
+        self.reload_rules();
         self.load_guidance();
         self.take_next_model();
         let turn = replay.turn + 1;
@@ -72,9 +68,7 @@ impl Session {
         #[cfg(feature = "test-support")]
         if let Some(fixture) = self.command_fixture.take() {
             self.test_command_output(fixture, cancel).await?;
-            return self
-                .finish_turn(turn, totals, TurnEnd::Completed.into(), cancel)
-                .await;
+            return self.finish_turn(turn, &totals, TurnEnd::Completed.into(), cancel);
         }
         let reason = loop {
             if totals.steps == self.max_steps {
@@ -84,18 +78,17 @@ impl Session {
                 break reason;
             }
         };
-        self.finish_turn(turn, totals, reason, cancel).await
+        self.finish_turn(turn, &totals, reason, cancel)
     }
 
-    /// Finalizes a started turn after its output has stopped executing calls.
-    pub(super) async fn finish_turn(
+    /// Records how a started turn ended, once its calls stopped running.
+    pub(super) fn finish_turn(
         &mut self,
         turn: u32,
-        totals: Totals,
+        totals: &Totals,
         reason: Stop,
         cancel: &CancellationToken,
     ) -> Result<TurnFinished, SessionError> {
-        self.wait_reload(cancel, false).await?;
         let reason = reason.reason(cancel.is_cancelled());
         let finished = TurnFinished {
             turn,
@@ -105,12 +98,6 @@ impl Session {
             cost_usd: totals.cost,
         };
         self.append(RecordBody::TurnFinished(finished))?;
-        let boundary_cancel = self
-            .quit
-            .as_ref()
-            .map(CancellationToken::child_token)
-            .unwrap_or_default();
-        self.source_boundary(false, &boundary_cancel).await?;
         Ok(finished)
     }
 
@@ -118,17 +105,9 @@ impl Session {
     /// delivers `inputs`, its context sized by the request the turn's first
     /// step will send. A model that takes no tools is offered none.
     pub(super) fn start_turn(&mut self, turn: u32, inputs: Vec<Seq>) -> Result<(), SessionError> {
-        self.set_source_activity(crate::permissions::source_load::Activity::Active);
-        self.snapshot = self.live.clone();
-        self.relaxed = None;
-        self.turn_grants.clear();
         self.touched_this_turn.clear();
         self.offering = if self.capabilities().tools {
-            Offering::of(
-                self.files.as_ref(),
-                self.shell.as_ref(),
-                self.snapshot.policy.mode,
-            )
+            Offering::of(self.files.as_ref(), self.shell.as_ref(), self.policy.mode)
         } else {
             None
         };
@@ -143,7 +122,7 @@ impl Session {
             tools: Some(OfferedTools::new(names.unwrap_or_default())?),
             turn,
             inputs,
-            policy: self.snapshot.seq,
+            policy: self.policy_seq,
             bindings: self.bindings,
             depth: 0,
             context: ContextSummary {

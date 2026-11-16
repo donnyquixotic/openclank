@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::Duration;
 
 use serde_json::json;
@@ -21,7 +20,6 @@ mod bound;
 mod commands;
 mod fake;
 mod files;
-pub(in crate::session) mod grant;
 pub(in crate::session) mod ownership;
 mod retry;
 mod shell;
@@ -45,11 +43,6 @@ fn prices() -> Prices {
 fn policy() -> Policy {
     Policy {
         mode: PermissionMode::Ask,
-        lowered_from: None,
-        rules: Vec::new(),
-        deny_rules: Vec::new(),
-        protected_paths: Vec::new(),
-        secret_exclusions: None,
         sandbox: SandboxState {
             available: false,
             kind: SandboxKind::None,
@@ -57,8 +50,6 @@ fn policy() -> Policy {
         },
         no_sandbox_flag: false,
         source: ConfigSource::Initial,
-        from_answer: None,
-        declined: None,
     }
 }
 
@@ -133,10 +124,9 @@ fn setup(provider: Arc<FakeProvider>, options: &Options) -> Setup {
 
 fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>) -> Setup {
     Setup {
-        commands: crate::permissions::CommandRules::default(),
-        sources: None,
-        max_mode: PermissionMode::FullAuto,
         policy: policy(),
+        rules: Rules::default(),
+        rule_files: None,
         bindings: bindings("fake", options.budget),
         provider,
         prices: prices(),
@@ -482,5 +472,3 @@ fn a_binding_that_names_no_usable_model_starts_no_session() {
     );
     assert_eq!(lines_of(&fs).len(), 1, "only the header");
 }
-
-mod reload;

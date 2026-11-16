@@ -90,20 +90,7 @@ fn native_client_fixture() {
     nix::sys::prctl::set_child_subreaper(true).unwrap();
     let _cleanup = Cleanup;
     match case.as_str() {
-        "step-readonly-startup" => {
-            crate::command::backend::tests::steps::read_only_startup(&root, &executable);
-        }
-        mode if mode.starts_with("step-") => {
-            crate::command::backend::tests::steps::native(&root, &executable, mode);
-        }
         "backend" => crate::command::backend::tests::native(&root, &executable),
-        "script-oracle"
-        | "script-stops"
-        | "script-screening"
-        | "script-screening-non-utf8"
-        | "script-screening-protected" => {
-            crate::command::backend::tests::script::native(&root, &executable, &case);
-        }
         "basic" => basic(&root, &executable),
         "cancel-after-exit" => completion::cancelled_after_exit(&root, &executable),
         "large" => large(&root, &executable),

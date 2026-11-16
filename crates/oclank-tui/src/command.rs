@@ -5,6 +5,7 @@
 use std::iter;
 
 use oclank_core::provider::ModelRef;
+use oclank_core::record::PermissionMode;
 
 /// What a submitted line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -18,12 +19,17 @@ pub(crate) enum Typed {
 /// What `/permissions` asks for.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PermissionCommand {
-    Reload,
+    /// `/permissions` alone: the mode and the rules.
+    Show,
+    /// `/permissions` and a mode's name.
+    Switch(PermissionMode),
+    /// `/permissions` followed by something that names no mode.
     Usage,
 }
 
-/// Shown when `/permissions` receives unsupported arguments.
-pub(crate) const PERMISSIONS_USAGE: &str = "reload with /permissions";
+/// How `/permissions` switches the mode, for the note that teaches it.
+pub(crate) const PERMISSIONS_USAGE: &str =
+    "switch with /permissions read-only, ask, auto-edit or full-auto";
 
 /// What `/model` asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,11 +49,7 @@ pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 pub(crate) fn parse(text: String) -> Typed {
     match command(&text) {
         Some(("model", rest)) => Typed::Model(model(rest)),
-        Some(("permissions", rest)) => Typed::Permissions(if rest.trim().is_empty() {
-            PermissionCommand::Reload
-        } else {
-            PermissionCommand::Usage
-        }),
+        Some(("permissions", rest)) => Typed::Permissions(permissions(rest)),
         _ => Typed::Input(text),
     }
 }
@@ -57,6 +59,17 @@ pub(crate) fn parse(text: String) -> Typed {
 fn command(text: &str) -> Option<(&str, &str)> {
     let line = text.strip_prefix('/')?;
     Some(line.split_at(line.find(char::is_whitespace).unwrap_or(line.len())))
+}
+
+fn permissions(rest: &str) -> PermissionCommand {
+    match rest.trim() {
+        "" => PermissionCommand::Show,
+        "read-only" => PermissionCommand::Switch(PermissionMode::ReadOnly),
+        "ask" => PermissionCommand::Switch(PermissionMode::Ask),
+        "auto-edit" => PermissionCommand::Switch(PermissionMode::AutoEdit),
+        "full-auto" => PermissionCommand::Switch(PermissionMode::FullAuto),
+        _ => PermissionCommand::Usage,
+    }
 }
 
 fn model(rest: &str) -> ModelCommand {
@@ -157,18 +170,25 @@ mod tests {
     }
 
     #[test]
-    fn permissions_is_reload_only_and_other_spellings_stay_model_input() {
+    fn permissions_shows_or_switches_and_other_spellings_stay_model_input() {
         for text in ["/permissions", "/permissions ", "/permissions\n"] {
             assert_eq!(
                 parse(text.to_owned()),
-                Typed::Permissions(PermissionCommand::Reload)
+                Typed::Permissions(PermissionCommand::Show)
             );
         }
-        for text in [
-            "/permissions ask",
-            "/permissions auto-edit",
-            "/permissions --yes",
+        for (text, mode) in [
+            ("/permissions read-only", PermissionMode::ReadOnly),
+            ("/permissions ask", PermissionMode::Ask),
+            ("/permissions  auto-edit\n", PermissionMode::AutoEdit),
+            ("/permissions full-auto", PermissionMode::FullAuto),
         ] {
+            assert_eq!(
+                parse(text.to_owned()),
+                Typed::Permissions(PermissionCommand::Switch(mode))
+            );
+        }
+        for text in ["/permissions --yes", "/permissions ask now"] {
             assert_eq!(
                 parse(text.to_owned()),
                 Typed::Permissions(PermissionCommand::Usage)

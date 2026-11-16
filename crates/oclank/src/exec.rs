@@ -51,8 +51,8 @@ pub(crate) struct Args {
     /// configured model.
     #[arg(long, value_name = "ENDPOINT/MODEL")]
     model: Option<String>,
-    /// How edits are decided: `ask` denies every edit, since nobody can
-    /// answer a prompt here; `auto-edit` permits edits within the loaded policy.
+    /// How calls are decided: in `ask` anything that would ask is refused,
+    /// since nobody can answer here; `auto-edit` also allows edits.
     #[arg(long, value_enum, default_value_t = Mode::Ask)]
     mode: Mode,
 }
@@ -92,16 +92,6 @@ enum ExecError {
     Session(#[from] SessionError),
 }
 
-impl ExecError {
-    const fn exit_code(&self) -> u8 {
-        match self {
-            Self::Launch(launch) => launch.exit_code(),
-            Self::Session(SessionError::PermissionAcknowledgement(_)) => 2,
-            _ => ERROR,
-        }
-    }
-}
-
 /// Runs `exec` and returns its exit code.
 pub(crate) fn main(args: &Args) -> ExitCode {
     // Every key read, and every value refused as one, joins this redactor,
@@ -112,7 +102,7 @@ pub(crate) fn main(args: &Args) -> ExitCode {
         Err(error) => {
             let unscreenable = matches!(&error, ExecError::Launch(launch) if launch.unscreenable());
             report::failure(&error, unscreenable, &redactor);
-            ExitCode::from(error.exit_code())
+            ExitCode::from(ERROR)
         }
     }
 }
@@ -130,8 +120,7 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         args.mode.into(),
         printer(args.json, args.stream, output.clone(), lines),
         launch::Interaction::Headless,
-    )?
-    .session;
+    )?;
     // The interrupt listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C from being seen.
     let runtime = launch::runtime().map_err(ExecError::Runtime)?;
@@ -307,22 +296,10 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::Compaction(_)
             | RecordBody::CompactionFailed(_) => Ok(()),
         },
-        EventKind::Permissions(event) => match event {
-            oclank_core::frontend::PermissionEvent::Question { display, .. } => error_line(display),
-            oclank_core::frontend::PermissionEvent::Stopped { message } => error_line(message),
-            oclank_core::frontend::PermissionEvent::Applied { diagnostics, .. } => {
-                for diagnostic in diagnostics {
-                    error_line(diagnostic)?;
-                }
-                Ok(())
-            }
-            oclank_core::frontend::PermissionEvent::Loading
-            | oclank_core::frontend::PermissionEvent::CommandHandled => Ok(()),
-        },
         EventKind::ReasoningDelta { .. }
         | EventKind::Meter(_)
         | EventKind::Change { .. }
-        | EventKind::ShellPrompt { .. } => Ok(()),
+        | EventKind::Permissions(_) => Ok(()),
     }
 }
 

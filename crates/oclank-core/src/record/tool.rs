@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::session::SandboxKind;
 use super::types::{
     Capture, ContentHash, Envelope, ErrorInfo, JsonObject, Mode, Money, Op, PathRef,
-    ProcessIdentity, Rule, Seq, SessionId, SessionSeq, Spill, Touched,
+    ProcessIdentity, Seq, SessionId, Spill, Touched,
 };
 
 /// Where a tool call came from.
@@ -44,14 +44,6 @@ pub enum Decision {
     Deny,
 }
 
-/// The rule behind a decision.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RuleRef {
-    /// The `policy` record holding the rule.
-    pub policy: Seq,
-    pub index: u32,
-}
-
 /// Why an operation was denied or not executed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,7 +51,6 @@ pub enum DenyReason {
     Rule,
     ProtectedPath,
     SecretExclusion,
-    CredentialInArguments,
     User,
     Expired,
     /// A crash cut the operation before it ran.
@@ -78,7 +69,6 @@ pub enum PolicyDenial {
     Rule,
     ProtectedPath,
     SecretExclusion,
-    CredentialInArguments,
 }
 
 impl From<PolicyDenial> for DenyReason {
@@ -87,36 +77,20 @@ impl From<PolicyDenial> for DenyReason {
             PolicyDenial::Rule => Self::Rule,
             PolicyDenial::ProtectedPath => Self::ProtectedPath,
             PolicyDenial::SecretExclusion => Self::SecretExclusion,
-            PolicyDenial::CredentialInArguments => Self::CredentialInArguments,
         }
     }
 }
 
-/// The engine evaluated a call.
+/// The engine decided whether a call runs, asks or is refused.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionDecided {
     pub op: Op,
     #[serde(deserialize_with = "super::decode::string")]
     pub decision: Decision,
-    /// Outer None is omitted evidence; inner None is an explicit null.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "super::present_value"
-    )]
-    pub rule: Option<Option<RuleRef>>,
+    /// Why, as the user and the model are told.
     pub reason: String,
-    /// Outer None is omitted evidence; inner None is an explicit null.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "super::present_value"
-    )]
-    pub deny_reason: Option<Option<PolicyDenial>>,
-    /// The turn's snapshot, consulted for allow and ask.
-    pub policy: Seq,
-    /// Consulted for denies, which always win.
-    pub live_policy: SessionSeq,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deny_reason: Option<PolicyDenial>,
 }
 
 /// An approval prompt was shown.
@@ -129,6 +103,10 @@ pub struct ApprovalRequested {
     /// the prompt does not offer one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_session: Option<ForSession>,
+    /// The allow rules an "always" answer saves; empty when the prompt does
+    /// not offer one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<String>,
 }
 
 /// What a "yes, for the rest of this session" answer allows.
@@ -159,8 +137,6 @@ pub struct ApprovalAnswered {
     pub op: Op,
     pub intent_hash: ContentHash,
     pub answer: Answer,
-    /// The validated rule an `always` answer creates.
-    pub rule: Option<Rule>,
 }
 
 /// The expected content of a path about to be written.

@@ -25,11 +25,9 @@ fn ownership_stop_survives_ack_and_late_cancel() {
         if cancelled {
             cancel.cancel();
         }
-        let finished =
-            block_on(
-                h.session
-                    .finish_turn(1, Totals::default(), Stop::Ownership, &cancel),
-            )
+        let finished = h
+            .session
+            .finish_turn(1, &Totals::default(), Stop::Ownership, &cancel)
             .unwrap();
         assert_eq!(
             finished.reason,
@@ -47,14 +45,15 @@ fn ownership_stop_survives_ack_and_late_cancel() {
     let cancel = CancellationToken::new();
     cancel.cancel();
     assert_eq!(
-        block_on(h.session.finish_turn(
-            1,
-            Totals::default(),
-            Stop::Finished(TurnEnd::Error),
-            &cancel
-        ))
-        .unwrap()
-        .reason,
+        h.session
+            .finish_turn(
+                1,
+                &Totals::default(),
+                Stop::Finished(TurnEnd::Error),
+                &cancel
+            )
+            .unwrap()
+            .reason,
         TurnEnd::Error
     );
 }
@@ -101,12 +100,12 @@ fn outcome_error_and_finalization_failures_stop_at_the_damaged_writer() {
             .unwrap();
         h.fs.plan(step, Fault::Fail);
         assert!(matches!(
-            block_on(h.session.finish_turn(
+            h.session.finish_turn(
                 1,
-                Totals::default(),
+                &Totals::default(),
                 Stop::Ownership,
                 &CancellationToken::new()
-            )),
+            ),
             Err(SessionError::Write(_))
         ));
         assert!(
@@ -132,15 +131,15 @@ fn process_ownership_result_reaches_turn_completion_after_acknowledgement() {
         if cancelled {
             cancel.cancel();
         }
-        let Next::End(reason) = h
-            .session
-            .after_calls(Next::Continue, ran, cancel.is_cancelled())
+        let Next::End(reason) = Session::after_calls(Next::Continue, ran, cancel.is_cancelled())
         else {
             panic!("ownership must end the model output")
         };
         assert!(matches!(reason, Stop::Ownership));
-        let finished =
-            block_on(h.session.finish_turn(1, Totals::default(), reason, &cancel)).unwrap();
+        let finished = (h
+            .session
+            .finish_turn(1, &Totals::default(), reason, &cancel))
+        .unwrap();
         assert_eq!(
             finished.reason,
             if cancelled {

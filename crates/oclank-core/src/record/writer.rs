@@ -15,8 +15,8 @@ use super::durable::{encode_line, publish, remove_if_present, write_durably};
 use super::fields::{self, Slot};
 use super::replay::Payloads;
 use super::{
-    ConfigSource, Effects, Header, Layout, LockGuard, MAX_INLINE_BYTES, MAX_LINE_BYTES, PayloadKey,
-    PayloadRef, Policy, Record, RecordBody, Seq, SessionId, StoreFile,
+    Effects, Header, Layout, LockGuard, MAX_INLINE_BYTES, MAX_LINE_BYTES, PayloadKey, PayloadRef,
+    Record, RecordBody, Seq, SessionId, StoreFile,
 };
 use crate::redact::Redactor;
 
@@ -49,9 +49,6 @@ pub enum WriteError {
     /// Fixed read fields were refused before I/O; the writer stays usable.
     #[error("invalid in-process read intent")]
     InvalidReadIntent,
-    /// Policy lists were refused before I/O; the writer stays usable.
-    #[error(transparent)]
-    InvalidPolicy(#[from] super::PolicyTooLarge),
     /// Fresh bound identity paths were refused before any session I/O.
     #[error(transparent)]
     InvalidIdentityPath(#[from] super::IdentityPathError),
@@ -174,14 +171,11 @@ impl Writer {
     ///
     /// # Errors
     ///
-    /// Returns [`WriteError::CredentialInExecutable`], [`WriteError::InvalidReadIntent`]
-    /// or [`WriteError::InvalidPolicy`] without writing or damaging the writer,
-    /// and [`WriteError::Damaged`] when it is damaged.
+    /// Returns [`WriteError::CredentialInExecutable`] or
+    /// [`WriteError::InvalidReadIntent`] without writing or damaging the
+    /// writer, and [`WriteError::Damaged`] when it is damaged.
     pub fn append(&mut self, body: RecordBody) -> Result<Appended, WriteError> {
         self.check_usable()?;
-        if let RecordBody::Policy(policy) = &body {
-            policy.validate_size()?;
-        }
         if let RecordBody::ToolIntent(intent) = &body
             && intent.read_execution.is_some()
             && !intent.has_read_shape()
@@ -203,30 +197,6 @@ impl Writer {
     #[must_use]
     pub fn worktree(&self) -> &str {
         &self.header.worktree
-    }
-
-    /// Appends a copy of `recorded`, a policy already in the session tree,
-    /// verbatim apart from `source`.
-    ///
-    /// Its executable text was checked where it entered the tree, so it is
-    /// not checked again: a value that became a known credential since must
-    /// not make a copy fail on every resume, and the copy adds nothing the
-    /// records do not already hold.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`WriteError::Damaged`] when the writer is damaged.
-    pub(crate) fn append_policy_copy(
-        &mut self,
-        recorded: &Policy,
-        source: ConfigSource,
-    ) -> Result<Appended, WriteError> {
-        self.check_usable()?;
-        recorded.validate_size()?;
-        self.write_body(RecordBody::Policy(Policy {
-            source,
-            ..recorded.clone()
-        }))
     }
 
     /// Redacts, encodes and writes a record whose executable text was

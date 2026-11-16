@@ -13,13 +13,14 @@ use serde_json::json;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use super::approval::Offer;
 use super::inbox::Woke;
 use super::{Session, SessionError, error_message};
-use crate::permissions::SecretExclusions;
+use crate::permissions::Rules;
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, DenyReason, ErrorClass, ErrorInfo, ForSession,
     JsonObject, Op, PathRef, PermissionDecided, PolicyDenial, ReadExecution, RecordBody,
-    SandboxKind, SessionSeq, Spill, ToolIntent, ToolOutcome, ToolStatus,
+    SandboxKind, Spill, ToolIntent, ToolOutcome, ToolStatus,
 };
 use crate::tools::{FileTools, ReadCall, ReadFailure, ReadTool, Stop, Stopped};
 use crate::workspace::Location;
@@ -86,9 +87,10 @@ fn run(
     files: &FileTools,
     call: &ReadCall,
     location: &Location,
-    exclusions: &SecretExclusions,
+    rules: &Rules,
     stop: &Stop,
 ) -> ReadResult {
+    let exclusions = rules.exclusions();
     match call {
         ReadCall::Read(args) => files.read(args, location, exclusions, stop),
         ReadCall::List(_) => files.list(location, exclusions, stop),
@@ -121,10 +123,10 @@ impl Session {
             args,
             call,
         } = admitted;
-        let exclusions = self.read_exclusions();
+        let rules = Arc::clone(&self.rules);
         let located = files.workspace().locate(call.path());
         let verdict = match &located {
-            Ok(location) if files.workspace().is_excluded(location, &exclusions) => {
+            Ok(location) if files.workspace().is_excluded(location, rules.exclusions()) => {
                 ReadVerdict::Excluded
             }
             Ok(location) if !location.inside() && !self.reads_allowed(location) => {
@@ -147,7 +149,7 @@ impl Session {
                     location.shown()
                 );
                 let directory = location.directory().display().to_string();
-                let scope = Some(ForSession::Reads { directory });
+                let scope = Offer::ForSession(ForSession::Reads { directory });
                 if let Err(settled) = self
                     .approve(op, &intent.intent_hash, display, scope, cancel)
                     .await?
@@ -166,10 +168,8 @@ impl Session {
         let result = match located {
             Ok(location) => {
                 let stop = Stop::new(cancel.clone(), started + tool.timeout());
-                self.on_worker(cancel, move || {
-                    run(&files, &call, &location, &exclusions, &stop)
-                })
-                .await?
+                self.on_worker(cancel, move || run(&files, &call, &location, &rules, &stop))
+                    .await?
             }
             Err(error) => Err(ReadFailure::Io(error)),
         };
@@ -200,7 +200,6 @@ impl Session {
                 Woke::Inbound(inbound) => self.handle(inbound, Some(cancel))?,
                 Woke::Other(message) => return message.map_err(|_| SessionError::ToolWorker),
                 Woke::Cancelled => {}
-                Woke::Reload(complete) => self.complete_reload(*complete)?,
             }
         }
     }
@@ -225,7 +224,7 @@ impl Session {
             read_execution: Some(ReadExecution::InProcess),
             env_policy: ContentHash::of(b"{}"),
             timeout_ms: u64::try_from(tool.timeout().as_millis()).unwrap_or(u64::MAX),
-            policy: self.snapshot.seq,
+            policy: self.policy_seq,
             child: Some(None),
             child_budget_usd: Some(None),
         }
@@ -242,35 +241,25 @@ impl Session {
             ReadVerdict::Outside => (Decision::Ask, OUTSIDE, None),
             ReadVerdict::Allowed => (Decision::Allow, ALLOWED, None),
         };
+        self.record_decision(op, decision, reason, denial)
+    }
+
+    /// Writes a call's one permission decision.
+    pub(super) fn record_decision(
+        &mut self,
+        op: Op,
+        decision: Decision,
+        reason: &str,
+        deny_reason: Option<PolicyDenial>,
+    ) -> Result<(), SessionError> {
+        let reason = error_message(&self.redactor, reason);
         self.append(RecordBody::PermissionDecided(PermissionDecided {
             op,
             decision,
-            rule: Some(None),
-            reason: reason.to_owned(),
-            deny_reason: Some(denial),
-            policy: self.snapshot.seq,
-            live_policy: self.live_policy(),
+            reason,
+            deny_reason,
         }))?;
         Ok(())
-    }
-
-    /// A call retains its turn's additions alongside every current live restriction.
-    pub(super) fn read_exclusions(&self) -> SecretExclusions {
-        let snapshot = self.snapshot.policy.secret_exclusions.as_ref();
-        match (snapshot, self.live.policy.secret_exclusions.as_ref()) {
-            (Some(snapshot), Some(live)) => snapshot.union(live),
-            (Some(exclusions), None) | (None, Some(exclusions)) => exclusions.clone(),
-            (None, None) => SecretExclusions::default(),
-        }
-    }
-
-    /// The policy a decision's restrictions were checked against: the
-    /// latest published one.
-    pub(super) const fn live_policy(&self) -> SessionSeq {
-        SessionSeq {
-            session: self.writer.session(),
-            seq: self.live.seq,
-        }
     }
 
     /// Writes the outcome of a read that ran.

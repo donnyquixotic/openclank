@@ -12,12 +12,6 @@ impl crate::record::Inspector for NoRecoveryEffects {
     }
 }
 
-impl crate::record::Grants for NoRecoveryEffects {
-    fn store(&self, _: &crate::record::Rule) -> std::io::Result<crate::record::Stored> {
-        panic!("a non-offered call must not store a grant");
-    }
-}
-
 #[test]
 fn recorded_exclusions_do_not_enable_tools_in_the_empty_offering_path() {
     let fs = SimFs::new();
@@ -30,16 +24,13 @@ fn recorded_exclusions_do_not_enable_tools_in_the_empty_offering_path() {
         ]),
         reply("done"),
     ]));
-    let mut setup = setup(
+    let setup = setup(
         Arc::clone(&provider),
         &Options {
             registered: &["read", "list", "grep", "read_output"],
             ..PLAIN
         },
     );
-    setup.policy.secret_exclusions = Some(crate::permissions::SecretExclusions::new(["**"
-        .parse()
-        .unwrap()]));
     let mut session = Session::start(writer(&fs), setup, Box::new(|_| {})).unwrap();
     session
         .submit("go".to_owned(), InputSource::ExecArg)
@@ -57,7 +48,6 @@ fn recorded_exclusions_do_not_enable_tools_in_the_empty_offering_path() {
         &effects,
         &Arc::new(Redactor::new()),
         &Layout::new(PathBuf::from("/data/sessions/s")),
-        &NoRecoveryEffects,
         &NoRecoveryEffects,
     )
     .unwrap();

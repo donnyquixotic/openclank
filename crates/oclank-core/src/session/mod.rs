@@ -5,10 +5,10 @@
 //! trips, or the user cancels. Every record goes through the session's one
 //! writer and out as an event, and the conversation each request carries is
 //! the replay fold of those records, so a live model sees exactly what a
-//! resumed one would. A turn offers the file tools its backends perform and
-//! its mode allows, frozen when it starts; a call is admitted by its
-//! disposition, the exact offered name, its schema and its permission, in
-//! that order.
+//! resumed one would. A turn reloads the permission rules and offers the
+//! tools its backends perform and its mode allows, frozen when it starts; a
+//! call is admitted by its disposition, the exact offered name, its schema
+//! and its permission, in that order.
 
 mod admit;
 mod approval;
@@ -17,17 +17,12 @@ mod change_display;
 mod commands;
 mod edit;
 mod error;
-mod grant;
 mod inbox;
 mod model;
 mod ownership;
-mod reload;
+mod permissions;
 mod shell;
-mod shell_consent;
-mod shell_dispatch;
 mod shell_launch;
-mod shell_prepared;
-mod shell_script;
 mod shell_worker;
 mod step;
 mod supervisor;
@@ -45,18 +40,19 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
+use crate::permissions::{RuleFiles, Rules};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Bindings, ContentHash, Cost, InputSource, InputState, LedgerOverflow, MAX_INLINE_BYTES, Money,
-    OfferedToolsError, PathRef, PermissionMode, Policy, Record, RecordBody, Replay, Seq, Usage,
-    UserInput, WriteError, Writer,
+    OfferedToolsError, PathRef, Policy, Record, RecordBody, Replay, Seq, Usage, UserInput,
+    WriteError, Writer,
 };
 use crate::redact::Redactor;
 use crate::tools::FileTools;
 pub use calls::Registry;
 use calls::{Offering, registry};
 pub use commands::{Ending, RunCompletion};
-use error::{MAX_ERROR_BYTES, error_message, recorded_len};
+use error::{error_message, recorded_len};
 use model::Active;
 pub use model::{ModelUnavailable, Models, Opened};
 
@@ -76,12 +72,13 @@ pub trait Pause: Send + Sync {
 
 /// What a session starts with.
 pub struct Setup {
-    /// The first policy snapshot, assembled by the caller from its sources.
+    /// The first policy record: the mode and the sandbox.
     pub policy: Policy,
-    /// Current-source commands compiled with the initial policy, never historical record JSON.
-    pub commands: crate::permissions::CommandRules,
-    /// The validated Project cap, which session permission changes may not exceed.
-    pub max_mode: PermissionMode,
+    /// The rules in force until the first turn reloads them.
+    pub rules: Rules,
+    /// Where each turn reloads the rules from and "always" saves them;
+    /// without it the rules stay as given and "always" is not offered.
+    pub rule_files: Option<RuleFiles>,
     /// The first model bindings; the session model is the one every turn
     /// uses, and the session budget is checked before every request.
     pub bindings: Bindings,
@@ -103,10 +100,8 @@ pub struct Setup {
     pub tools: Registry,
     /// The file tools; without them, a turn offers none.
     pub files: Option<Arc<FileTools>>,
-    /// A bound process adapter; commands are omitted when none is available.
+    /// The process adapter; without it, a turn offers no shell.
     pub shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
-    /// The fixed-scope source loader; `None` disables permission reloads.
-    pub sources: Option<Arc<dyn crate::permissions::source_load::PolicySource>>,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -147,27 +142,9 @@ pub enum SessionError {
     /// The session model's binding names no model this build can use.
     #[error("the session model: {0}")]
     Binding(#[from] IdError),
-    /// A headless load needs a user acknowledgement; no further call is admitted.
-    #[error("permission acknowledgement required: {0}")]
-    PermissionAcknowledgement(String),
     /// A completed root operation may still own a running process.
     #[error("operation {} needs process ownership acknowledgement", .0.0)]
     OwnershipAcknowledgement(Seq),
-    /// A failed or unclosed always answer blocks turn admission until reopen.
-    #[error("an always answer needs recovery; quit and reopen the session")]
-    GrantPending,
-    /// The recorded root answer is missing, closed, or not an always answer.
-    #[error("answer {} is not a pending always answer", .0.0)]
-    GrantAnswer(Seq),
-    /// A displayed comparison token cannot be allocated without reuse.
-    #[error("permission comparison tokens exhausted")]
-    PermissionPromptsExhausted,
-    /// A command menu generation cannot advance without reuse.
-    #[error("command approval generation exhausted")]
-    ShellPromptsExhausted,
-    /// A user-facing comparison could not be encoded.
-    #[error("permission presentation: {0}")]
-    PermissionPresentation(#[from] serde_json::Error),
     /// A tool's worker ended without its message; the operation stays
     /// open for resume to settle.
     #[error("a tool's worker stopped without reporting")]
@@ -180,9 +157,6 @@ pub enum SessionError {
     /// resume to settle.
     #[error("a tool's worker could not start: {0}")]
     ToolThread(#[source] std::io::Error),
-    /// Prepared native words or timeout differ from the exact intent arguments.
-    #[error("prepared command differs from its intent arguments")]
-    PreparedCommandMismatch,
     /// Capture provenance or result framing failed after supervisor release.
     #[error(transparent)]
     CapturePublication(#[from] crate::record::CapturePublishError),
@@ -210,8 +184,6 @@ impl From<LedgerOverflow> for SessionError {
 pub struct Session {
     #[cfg(feature = "test-support")]
     command_fixture: Option<test_support::CommandFixture>,
-    // Native source work drains before the session writer releases its lock.
-    reload: Option<reload::Reload>,
     writer: Writer,
     /// Every record this process wrote, which the fold reads.
     records: Vec<Record>,
@@ -234,15 +206,12 @@ pub struct Session {
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
-    /// Frozen together at turn start, including companion refreshes without a new record.
-    snapshot: PolicyState,
-    max_mode: PermissionMode,
-    /// The latest published `policy` record, which restrictions are checked
-    /// against at once.
-    live: PolicyState,
-    /// The policy an answer at a prompt this turn published to allow edits
-    /// for the rest of the session, which governs the turn's later edits.
-    relaxed: Option<Seq>,
+    /// The latest `policy` record, whose mode decides from now on.
+    policy: Policy,
+    policy_seq: Seq,
+    /// Shared with the read workers, which skip what the exclusions name.
+    rules: Arc<Rules>,
+    rule_files: Option<RuleFiles>,
     /// What this turn's own writes left each path holding, so a later
     /// edit of the same path in the turn publishes no second baseline.
     touched_this_turn: HashMap<PathRef, ContentHash>,
@@ -252,8 +221,6 @@ pub struct Session {
     /// Set while an edit waits for its answer, and cleared once the prompt
     /// is answered or left.
     prompt: Option<approval::OpenPrompt>,
-    shell_prompt: Option<shell_consent::OpenShellPrompt>,
-    turn_grants: Vec<grant::TurnGrant>,
     /// The `bindings` record every turn runs under.
     bindings: Seq,
     /// What the front-end sends, once [`Session::run`] drives the session;
@@ -267,20 +234,6 @@ pub struct Session {
     ending: Ending,
     /// Whether this run recorded any input yet.
     received_input: bool,
-    /// Permanent in this process, even if a later policy closes the answer.
-    failed_grant: Option<Seq>,
-    /// Policies a test publishes when the next command is handled, as a
-    /// command that reloads the sources would.
-    #[cfg(test)]
-    publications: Option<std::sync::mpsc::Receiver<Policy>>,
-}
-
-/// A published policy and the current-source commands paired with it.
-#[derive(Clone)]
-struct PolicyState {
-    seq: Seq,
-    policy: Arc<Policy>,
-    commands: Arc<crate::permissions::CommandRules>,
 }
 
 /// What a turn spent, for its `turn_finished`.
@@ -325,15 +278,9 @@ impl Session {
                 bound: model_ref.endpoint,
             });
         }
-        let initial = PolicyState {
-            seq: Seq(0),
-            policy: Arc::new(setup.policy.clone()),
-            commands: Arc::new(setup.commands),
-        };
         let mut session = Self {
             #[cfg(feature = "test-support")]
             command_fixture: None,
-            reload: setup.sources.map(reload::Reload::new),
             redactor: Arc::clone(writer.redactor()),
             writer,
             records: Vec::new(),
@@ -357,26 +304,20 @@ impl Session {
             offering: None,
             outside_reads: Vec::new(),
             pause: setup.pause,
-            snapshot: initial.clone(),
-            max_mode: setup.max_mode,
-            live: initial,
-            relaxed: None,
+            policy: setup.policy.clone(),
+            policy_seq: Seq(0),
+            rules: Arc::new(setup.rules),
+            rule_files: setup.rule_files,
             touched_this_turn: HashMap::new(),
             prompt: None,
-            shell_prompt: None,
-            turn_grants: Vec::new(),
             bindings: Seq(0),
             inbox: None,
             quitting: false,
             quit: None,
             ending: Ending::Interactive,
             received_input: false,
-            failed_grant: None,
-            #[cfg(test)]
-            publications: None,
         };
         session.publish_policy(setup.policy)?;
-        session.snapshot = session.live.clone();
         session.bindings = session.append(RecordBody::Bindings(setup.bindings))?;
         Ok(session)
     }
@@ -389,12 +330,7 @@ impl Session {
     /// text, as the record would hold it, passes the inline bound, and
     /// [`SessionError::Write`] when the record cannot be written.
     pub fn submit(&mut self, text: String, source: InputSource) -> Result<Seq, SessionError> {
-        let state = if self.grant_pending() {
-            InputState::Queued
-        } else {
-            InputState::Immediate
-        };
-        self.record_input(text, source, state)
+        self.record_input(text, source, InputState::Immediate)
     }
 
     /// Records input, as it arrived between turns or while one ran.
@@ -453,27 +389,10 @@ impl Session {
         Ok(Replay::fold(&self.records, &self.writer.payloads())?)
     }
 
-    /// Publishes `policy`, which restrictions are checked against from now
-    /// on and the next turn's snapshot is.
-    fn publish_policy(&mut self, policy: Policy) -> Result<Seq, SessionError> {
-        let published = Arc::new(policy.clone());
-        let seq = self.append(RecordBody::Policy(policy))?;
-        self.live.seq = seq;
-        self.live.policy = published;
-        Ok(seq)
-    }
-
-    /// Publishes what a test sent since the last command.
-    #[cfg(test)]
-    fn publish_sent(&mut self) -> Result<(), SessionError> {
-        let sent: Vec<Policy> = self
-            .publications
-            .as_ref()
-            .map(|publications| publications.try_iter().collect())
-            .unwrap_or_default();
-        for policy in sent {
-            self.publish_policy(policy)?;
-        }
+    /// Records `policy`, whose mode decides from now on.
+    fn publish_policy(&mut self, policy: Policy) -> Result<(), SessionError> {
+        self.policy_seq = self.append(RecordBody::Policy(policy.clone()))?;
+        self.policy = policy;
         Ok(())
     }
 

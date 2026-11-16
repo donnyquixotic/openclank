@@ -125,14 +125,6 @@ impl Terminal {
         });
     }
 
-    /// Services real terminal queries while a finite fixture checkpoint is pending.
-    pub(super) fn wait_until(&mut self, mut ready: impl FnMut() -> bool) {
-        until(|| {
-            self.drain().unwrap();
-            ready()
-        });
-    }
-
     pub(super) fn send(&mut self, mut bytes: &[u8]) {
         until(|| match self.writer.write(bytes) {
             Ok(0) => panic!("terminal accepted no input"),
@@ -246,6 +238,8 @@ fn configure(scratch: &Path) {
     for dir in ["config", "data", "work"] {
         fs::create_dir(scratch.join(dir)).unwrap();
     }
+    let work = fs::canonicalize(scratch.join("work")).unwrap();
+    crate::launch::trust::trust(&scratch.join("data"), &work).unwrap();
     fs::write(
         scratch.join("config/config.toml"),
         r#"model = "fixture/small"

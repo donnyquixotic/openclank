@@ -2,8 +2,8 @@ use super::*;
 use crate::frontend::{Command, Submission};
 use crate::record::sim::Fault;
 use crate::record::{
-    AppliedSandbox, Decision, Origin, Ownership, PermissionDecided, ProcessOutcome, SessionSeq,
-    Spill, ToolCall, ToolIntent, ToolOutcome, ToolStatus,
+    AppliedSandbox, Decision, Origin, Ownership, PermissionDecided, ProcessOutcome, Spill,
+    ToolCall, ToolIntent, ToolOutcome, ToolStatus,
 };
 use tokio::sync::mpsc;
 
@@ -36,14 +36,8 @@ pub(in crate::session) fn operation_from(
         .append(RecordBody::PermissionDecided(PermissionDecided {
             op,
             decision: Decision::Allow,
-            rule: Some(None),
             reason: String::new(),
-            deny_reason: Some(None),
-            policy: session.live.seq,
-            live_policy: SessionSeq {
-                session: session.writer.session(),
-                seq: session.live.seq,
-            },
+            deny_reason: None,
         }))
         .unwrap();
     session
@@ -62,7 +56,7 @@ pub(in crate::session) fn operation_from(
             },
             env_policy: ContentHash::of(b"fixture environment"),
             timeout_ms: 1000,
-            policy: session.live.seq,
+            policy: session.policy_seq,
             child: Some(None),
             child_budget_usd: Some(None),
             after: None,

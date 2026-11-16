@@ -1,25 +1,22 @@
-//! Dev-only fixtures drive approved commands through the ordinary call loop and native worker without enabling shell offering.
-
-pub mod grants;
+//! Dev-only fixtures drive approved commands through the ordinary call loop
+//! and the native worker, for the binary's process tests.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
 
 use super::admit::{Ran, intent_hash};
 use super::calls::{Called, ToolUse};
-use super::shell::Admission;
 use super::{Session, SessionError};
 use crate::frontend::{Command, Submission};
 use crate::provider::Disposition;
 use crate::record::{
-    Accounting, Answer, ApprovalAnswered, ApprovalRequested, InputSource, JsonObject, ModelOutput,
-    Money, Op, Purpose, RecordBody, RequestOutcome, RequestReserved, RequestStatus, Role, Spill,
-    StopReason, StoredBlock, Usage,
+    Accounting, Answer, ApprovalAnswered, ApprovalRequested, Decision, InputSource, JsonObject,
+    ModelOutput, Money, Op, Purpose, RecordBody, RequestOutcome, RequestReserved, RequestStatus,
+    Role, Spill, StopReason, StoredBlock, Usage,
 };
+use crate::tools::ShellCall;
 use crate::tools::command::CommandBackend;
-use crate::tools::{ShellCall, Stop};
 
 /// The next turn's private approved calls and their native adapter.
 pub(super) struct CommandFixture {
@@ -103,7 +100,8 @@ impl Session {
         Ok(())
     }
 
-    /// Records an explicit fixture answer before the production guarded launch transition.
+    /// Records an explicit yes answer, then launches the command as an
+    /// approved one is.
     pub(super) async fn test_approved_command(
         &mut self,
         op: Op,
@@ -111,48 +109,22 @@ impl Session {
         args: JsonObject,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
-        let call = ShellCall::validate(&args).map_err(|_| SessionError::PreparedCommandMismatch)?;
-        let stop = Stop::new(cancel.clone(), Instant::now() + call.timeout());
-        let (worker, prepared) = self
-            .prepare_shell(backend, call.into(), stop, cancel)
-            .await?;
-        let Ok(prepared) = prepared else {
-            worker.finish();
-            return Err(SessionError::ToolWorker);
-        };
-        match self.decide_shell(op, prepared.command().facts().view())? {
-            Admission::Settled => {
-                worker.finish();
-                return Ok(Ran::Finished);
-            }
-            Admission::Allow(_) => {
-                worker.finish();
-                return Err(SessionError::PreparedCommandMismatch);
-            }
-            Admission::Ask(_) => {}
-        }
+        let call = ShellCall::validate(&args).map_err(|_| SessionError::ToolWorker)?;
+        self.record_decision(op, Decision::Ask, "The fixture's command asks.", None)?;
         let hash = intent_hash("shell", &args, self.writer.worktree(), None, &[]);
         self.append(RecordBody::ApprovalRequested(ApprovalRequested {
             op,
             intent_hash: hash.clone(),
-            display: "shell: native recovery fixture".into(),
+            display: "$ native recovery fixture".into(),
             for_session: None,
+            always: Vec::new(),
         }))?;
         self.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
             op,
             intent_hash: hash,
             answer: Answer::Yes,
-            rule: None,
         }))?;
-        self.launch_shell(
-            worker,
-            prepared,
-            op,
-            args,
-            cancel,
-            super::shell::LaunchApproval::Yes,
-        )
-        .await
+        self.launch_shell(op, backend, args, &call, cancel).await
     }
 }
 

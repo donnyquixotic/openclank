@@ -450,6 +450,7 @@ fn try_model(
         model: Some(model.clone()),
         endpoints: BTreeMap::from([(model.endpoint.clone(), endpoint.clone())]),
         models: entry.map(|entry| entry.entry(model)).into_iter().collect(),
+        env_exclude: Vec::new(),
     };
     let store = cx.keys();
     let connection = connect::connect_with(

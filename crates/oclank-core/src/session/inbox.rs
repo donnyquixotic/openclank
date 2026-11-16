@@ -24,7 +24,6 @@ pub(super) enum Inbound {
 /// What ended a wait.
 pub(super) enum Woke<T> {
     Cancelled,
-    Reload(Box<super::reload::Completion>),
     Inbound(Inbound),
     /// What the wait was for.
     Other(T),
@@ -68,11 +67,6 @@ impl Session {
                 return Poll::Ready(Woke::Inbound(
                     command.map_or(Inbound::Closed, Inbound::Command),
                 ));
-            }
-            if let Some(reload) = self.reload.as_mut()
-                && let Poll::Ready(complete) = reload.poll(cx)
-            {
-                return Poll::Ready(Woke::Reload(Box::new(complete)));
             }
             other(cx).map(Woke::Other)
         })

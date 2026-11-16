@@ -25,9 +25,9 @@ fn call(op: Op) -> RecordBody {
     })
 }
 
-fn intent(words: serde_json::Value) -> RecordBody {
+fn intent(command: &str) -> RecordBody {
     let mut args = JsonObject::new();
-    args.insert("argv".into(), words);
+    args.insert("command".into(), command.into());
     RecordBody::ToolIntent(ToolIntent {
         op: OP,
         tool: "shell".into(),
@@ -98,7 +98,7 @@ fn prompt() -> App {
     let mut app = App::new(std::sync::Arc::new(Redactor::new()));
     for body in [
         call(OP),
-        intent(json!(["echo", "owner"])),
+        intent("echo owner"),
         outcome(OP, ProcessOwnership::Unknown, Some(17)),
     ] {
         app.apply(&event(body));
@@ -122,7 +122,7 @@ fn acknowledgement_keys_send_once_and_keep_the_prompt_until_matching_reconciliat
             shown(&app),
             [
                 "A process started by this command may still be running.",
-                "shell: \"echo\" \"owner\"",
+                "$ echo owner",
                 "Process group 17.",
                 "OpenClank cannot check or stop it in this build.",
                 "› Acknowledge and continue (a, Enter)",
@@ -150,7 +150,7 @@ fn acknowledgement_keys_send_once_and_keep_the_prompt_until_matching_reconciliat
 fn child_foreign_and_later_stopping_events_cannot_replace_or_close_root_evidence() {
     let mut app = prompt();
     let before = shown(&app);
-    for body in [call(OP), intent(json!(["wrong"])), reconciliation(OP)] {
+    for body in [call(OP), intent("wrong"), reconciliation(OP)] {
         for child in [true, false] {
             let mut other = event(body.clone());
             if child {
@@ -174,7 +174,7 @@ fn child_foreign_and_later_stopping_events_cannot_replace_or_close_root_evidence
 fn process_started_is_group_fallback_and_unavailable_arguments_keep_only_the_tool_name() {
     let mut app = App::new(std::sync::Arc::new(Redactor::new()));
     app.apply(&event(call(OP)));
-    let mut unavailable = intent(json!(["not retained"]));
+    let mut unavailable = intent("not retained");
     let RecordBody::ToolIntent(intent) = &mut unavailable else {
         panic!("intent")
     };
@@ -195,49 +195,10 @@ fn process_started_is_group_fallback_and_unavailable_arguments_keep_only_the_too
 }
 
 #[test]
-fn raw_values_and_assembled_command_are_screened_before_drawing() {
-    let mut redactor = Redactor::new();
-    redactor.add_known_spelling("known\u{1b}value").unwrap();
-    let args = Spill::Inline(
-        serde_json::from_value(json!({"argv":["echo","known\u{1b}value","quote\"","\u{1b}"]}))
-            .unwrap(),
-    );
-    let display = command(&args, &redactor).unwrap();
-    assert!(!display.contains("known"));
-    assert!(!display.contains('\u{1b}'));
-    assert!(display.contains("[!]"));
-    assert!(display.contains("quote\\\""));
-    redactor.add_known_spelling("shell: \"echo\"").unwrap();
-    assert_eq!(command(&args, &redactor).unwrap(), "[!]");
-    assert_eq!(command(&Spill::Inline(JsonObject::new()), &redactor), None);
-    let malformed = Spill::Inline(serde_json::from_value(json!({"argv":[7]})).unwrap());
-    assert_eq!(command(&malformed, &redactor), None);
-}
-
-#[test]
-fn source_consent_keeps_key_priority_and_global_control_keys_keep_their_behavior() {
-    let mut app = prompt();
-    app.permissions.dispatched();
-    assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-    let control_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
-    assert_eq!(app.key(control_c), Some(Command::Cancel));
-    let mut handled = event(call(OP));
-    handled.kind = EventKind::Permissions(oclank_core::frontend::PermissionEvent::CommandHandled);
-    app.apply(&handled);
-    app.paste("retained draft");
-    assert_eq!(app.key(control_c), None);
-    assert_eq!(app.key(control_c), Some(Command::Quit));
-    assert_eq!(
-        app.key(key(KeyCode::Char('a'))),
-        Some(Command::Acknowledge { op: OP })
-    );
-}
-
-#[test]
 fn known_ownership_drops_evidence_without_opening_an_acknowledgement() {
     let mut app = App::new(std::sync::Arc::new(Redactor::new()));
     app.apply(&event(call(OP)));
-    app.apply(&event(intent(json!(["echo", "owner"]))));
+    app.apply(&event(intent("echo owner")));
     app.apply(&event(outcome(OP, ProcessOwnership::Known, Some(17))));
     assert!(!app.ownership.active());
     assert!(app.ownership.current.is_none());
@@ -248,17 +209,17 @@ fn known_ownership_drops_evidence_without_opening_an_acknowledgement() {
 fn running_command_evidence_requires_both_root_session_and_operation() {
     let mut app = App::new(std::sync::Arc::new(Redactor::new()));
     app.apply(&event(call(OP)));
-    app.apply(&event(intent(json!(["echo", "owner"]))));
+    app.apply(&event(intent("echo owner")));
     app.apply(&event(started(OP, 17)));
     for depth in [0, 1] {
-        let mut other = event(intent(json!(["wrong foreign command"])));
+        let mut other = event(intent("wrong foreign command"));
         if depth == 0 {
             other.session = SessionId::generate();
         }
         other.depth = depth;
         app.apply(&other);
     }
-    let mut wrong = intent(json!(["wrong operation"]));
+    let mut wrong = intent("wrong operation");
     let RecordBody::ToolIntent(wrong_intent) = &mut wrong else {
         panic!("intent")
     };
@@ -267,22 +228,20 @@ fn running_command_evidence_requires_both_root_session_and_operation() {
     app.apply(&event(started(Seq(8), 99)));
     app.apply(&event(outcome(Seq(8), ProcessOwnership::Unknown, Some(99))));
     app.apply(&event(outcome(OP, ProcessOwnership::Unknown, None)));
-    assert_eq!(shown(&app)[1], "shell: \"echo\" \"owner\"");
+    assert_eq!(shown(&app)[1], "$ echo owner");
     assert_eq!(shown(&app)[2], "Process group 17.");
 }
 
 #[test]
-fn escape_cancels_source_loading_without_closing_ownership() {
-    let mut app = prompt();
-    assert_eq!(app.key(key(KeyCode::Esc)), None);
-    assert_eq!(
-        app.key(key(KeyCode::Char('a'))),
-        Some(Command::Acknowledge { op: OP })
-    );
-    assert_eq!(app.key(key(KeyCode::Esc)), None);
-    let mut loading = event(call(OP));
-    loading.kind = EventKind::Permissions(oclank_core::frontend::PermissionEvent::Loading);
-    app.apply(&loading);
-    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
-    assert!(app.ownership.active());
+fn a_command_carrying_a_known_value_is_withheld_whole() {
+    let mut redactor = Redactor::new();
+    redactor.add_known_spelling("known-value-1234").unwrap();
+    let args =
+        Spill::Inline(serde_json::from_value(json!({"command": "echo known-value-1234"})).unwrap());
+    assert_eq!(command(&args, &redactor).unwrap(), "[!]");
+    let plain = Spill::Inline(serde_json::from_value(json!({"command": "echo hi"})).unwrap());
+    assert_eq!(command(&plain, &redactor).unwrap(), "$ echo hi");
+    assert_eq!(command(&Spill::Inline(JsonObject::new()), &redactor), None);
+    let malformed = Spill::Inline(serde_json::from_value(json!({"command": 7})).unwrap());
+    assert_eq!(command(&malformed, &redactor), None);
 }

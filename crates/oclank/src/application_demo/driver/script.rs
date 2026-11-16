@@ -1,7 +1,7 @@
-//! Real terminal consent drives live scripts, current-source reload and same-files recovery cuts.
+//! Real terminal approvals drive compound commands, refusals, cancellation
+//! and same-files recovery cuts.
 
 use super::*;
-mod screening;
 
 pub(super) fn exercise(case: &str) {
     let scratch = Scratch::created("script-application");
@@ -12,16 +12,11 @@ pub(super) fn exercise(case: &str) {
             .map(|path| PathBuf::from(path).join(case)),
     };
     configure(&root);
-    screening::configure(&root, case);
     nix::sys::prctl::set_child_subreaper(true).unwrap();
     let _cleanup = crate::command::fixture_process::Cleanup;
     let mut terminal = launch(&root, case);
     terminal.until(|_| ready(&root, 0));
     terminal.keys("Run the requested script and verify its actual result.\r");
-    if screening::initial(case) {
-        screening::denied(&root, case, &mut terminal);
-        return;
-    }
     let first = pending(&root, &mut terminal);
     assert_pending(&root, first);
     assert!(!root.join("work/out").exists());
@@ -37,10 +32,7 @@ pub(super) fn exercise(case: &str) {
             b"fixture-firstfixture-second"
         );
         verify_success(&root);
-    } else if matches!(
-        case,
-        "script-no" | "script-prompt-cancel" | "script-refresh" | "script-wrapper-refresh"
-    ) {
+    } else if matches!(case, "script-no" | "script-prompt-cancel") {
         refuse(&root, case, first, &mut terminal);
     } else if case == "script-error" {
         terminal.keys("y");
@@ -85,37 +77,8 @@ pub(super) fn exercise(case: &str) {
 }
 
 fn refuse(root: &Path, case: &str, first: u64, terminal: &mut Terminal) {
-    if case.ends_with("-refresh") {
-        let policies = records(root)
-            .into_iter()
-            .filter(|record| record["type"] == "policy")
-            .collect::<Vec<_>>();
-        if case == "script-wrapper-refresh" {
-            fs::write(
-                root.join("data/rules/global.toml"),
-                format!(
-                    "version=1\n[[deny]]\nname='blocked-interpreter'\nexecutable={:?}",
-                    fs::canonicalize("/bin/sh").unwrap().to_str().unwrap()
-                ),
-            )
-            .unwrap();
-        }
-        fs::write(root.join("reload-go"), b"go").unwrap();
-        terminal.until(|_| root.join("reloaded").exists());
-        assert_pending(root, first);
-        let published = records(root)
-            .into_iter()
-            .filter(|record| record["type"] == "policy")
-            .collect::<Vec<_>>();
-        if case == "script-refresh" {
-            assert_eq!(published, policies);
-        } else {
-            assert_eq!(published.len(), policies.len() + 1);
-        }
-        terminal.keys("y");
-    } else {
-        terminal.keys(if case == "script-no" { "n" } else { "\x03" });
-    }
+    assert_pending(root, first);
+    terminal.keys(if case == "script-no" { "n" } else { "\x03" });
     terminal.until(|_| {
         assert!(
             !records(root).iter().any(|record| matches!(
@@ -137,12 +100,6 @@ fn refuse(root: &Path, case: &str, first: u64, terminal: &mut Terminal) {
             .any(|record| record["type"] == "tool_outcome" && record["status"] == "denied")
     );
     assert!(!root.join("work/out").exists());
-    if case.ends_with("-refresh") {
-        assert!(
-            all.iter()
-                .any(|record| record["type"] == "tool_outcome" && record["reason"] == "rule")
-        );
-    }
 }
 
 fn pending(root: &Path, terminal: &mut Terminal) -> u64 {
@@ -180,9 +137,9 @@ fn assert_pending(root: &Path, op: u64) {
         .find(|record| record["type"] == "approval_requested" && record["op"] == op)
         .unwrap();
     let display = requested["display"].as_str().unwrap();
-    assert!(display.contains("shell script:"));
-    assert!(display.contains("Always is unavailable"));
-    assert!(display.contains("No session temp directory"));
+    assert!(display.starts_with("$ /bin/"), "{display}");
+    assert!(display.contains("redirects to a file"), "{display}");
+    assert!(requested.get("always").is_none(), "{requested}");
 }
 
 fn finish(root: &Path, terminal: &mut Terminal) {
@@ -208,8 +165,7 @@ fn verify_success(root: &Path) {
         2
     );
     for intent in intents {
-        assert!(intent["args"]["script"].is_string());
-        assert!(intent["args"].get("argv").is_none());
+        assert!(intent["args"]["command"].is_string());
         let call = all
             .iter()
             .find(|record| record["type"] == "tool_call" && record["op"] == intent["op"])
@@ -262,7 +218,7 @@ fn crash(root: &Path, case: &str, op: u64, terminal: &mut Terminal) {
     assert!(
         before
             .iter()
-            .any(|record| record["type"] == "tool_intent" && record["args"]["script"].is_string())
+            .any(|record| record["type"] == "tool_intent" && record["args"]["command"].is_string())
     );
     assert_eq!(
         before
@@ -415,14 +371,14 @@ os.execv(sys.argv[3],sys.argv[3:])
 }
 
 #[test]
-fn application_scripts_ask_each_time_in_ask_and_auto_edit() {
+fn application_compound_commands_ask_each_time_in_ask_and_auto_edit() {
     for case in ["script-ask", "script-auto-edit"] {
         isolated(case);
     }
 }
 #[test]
-fn application_script_no_cancel_and_equal_policy_reload_prevent_dispatch() {
-    for case in ["script-no", "script-prompt-cancel", "script-refresh"] {
+fn application_script_no_and_cancel_prevent_dispatch() {
+    for case in ["script-no", "script-prompt-cancel"] {
         isolated(case);
     }
 }

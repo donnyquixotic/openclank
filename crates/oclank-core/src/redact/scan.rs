@@ -135,16 +135,6 @@ pub(super) fn scan(text: &[u8], before: Option<u8>, known: &[Box<[u8]>]) -> Span
     }
 }
 
-/// Applies the quoted whole-value assignment rule to decoded bytes without inserting quote syntax.
-pub(crate) fn secret_assignment(name: &str, value: &str) -> bool {
-    let lowercase = name.to_ascii_lowercase();
-    SECRET_NAMES
-        .iter()
-        .any(|secret| lowercase.as_bytes().ends_with(secret))
-        && !value.bytes().any(|byte| byte.is_ascii_whitespace())
-        && assigned_credential(value.as_bytes())
-}
-
 /// Orders spans, the longest first at each start, and drops any span that
 /// begins inside the one before it.
 fn without_overlaps(mut spans: Vec<Span>) -> Vec<Span> {

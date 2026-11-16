@@ -41,10 +41,7 @@ pub(super) enum Next {
 
 impl Session {
     /// Combines the model result, calls and recovery hold before any retry.
-    pub(super) fn after_calls(&self, next: Next, ran: Ran, cancelled: bool) -> Next {
-        if self.grant_pending() {
-            return Next::End(TurnEnd::Error.into());
-        }
+    pub(super) fn after_calls(next: Next, ran: Ran, cancelled: bool) -> Next {
         match (ran, next) {
             (Ran::Ownership, _) => Next::End(Stop::Ownership),
             (_, Next::Continue) if cancelled => Next::End(TurnEnd::Cancelled.into()),
@@ -274,8 +271,8 @@ impl Session {
                 }
                 None => Ran::Finished,
             };
-            let next = self.after_calls(next, ran, cancel.is_cancelled());
-            if self.grant_pending() || matches!(next, Next::End(Stop::Ownership)) {
+            let next = Self::after_calls(next, ran, cancel.is_cancelled());
+            if matches!(next, Next::End(Stop::Ownership)) {
                 return Ok(next);
             }
             let Some(delay) = retry else {
@@ -343,7 +340,6 @@ impl Session {
                 .await
             {
                 Woke::Cancelled => return Ok(false),
-                Woke::Reload(complete) => self.complete_reload(*complete)?,
                 Woke::Other(()) => return Ok(true),
                 Woke::Inbound(inbound) => self.handle(inbound, Some(cancel))?,
             }
@@ -373,10 +369,6 @@ impl Session {
                 Woke::Other(Some(item)) => (assembler.push(item), false),
                 Woke::Other(None) => (assembler.end(), true),
                 Woke::Cancelled => (assembler.cancel(), true),
-                Woke::Reload(complete) => {
-                    self.complete_reload(*complete)?;
-                    continue;
-                }
                 Woke::Inbound(inbound) => {
                     self.handle(inbound, Some(cancel))?;
                     continue;

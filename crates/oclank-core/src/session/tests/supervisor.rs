@@ -67,7 +67,7 @@ fn pending(session: &mut Session, started: bool) -> (Seq, Seq) {
         .append(RecordBody::TurnStarted(TurnStarted {
             turn: 1,
             inputs: vec![input],
-            policy: session.live.seq,
+            policy: session.policy_seq,
             bindings: session.bindings,
             depth: 0,
             context: ContextSummary {
@@ -180,11 +180,6 @@ impl crate::record::Inspector for NoEffects {
         panic!("a command is never inspected")
     }
 }
-impl crate::record::Grants for NoEffects {
-    fn store(&self, _: &crate::record::Rule) -> std::io::Result<crate::record::Stored> {
-        panic!("a halted command has no grant")
-    }
-}
 
 #[test]
 fn halt_recovery_requires_verdict_and_closes_later_calls_and_turn_only_once() {
@@ -201,8 +196,7 @@ fn halt_recovery_requires_verdict_and_closes_later_calls_and_turn_only_once() {
         let effects: Arc<dyn Effects> = Arc::new(fs.clone());
         let layout = Layout::new(PathBuf::from("/data/sessions/s"));
         let redactor = Arc::new(Redactor::new());
-        let mut resumed =
-            crate::record::resume(&effects, &redactor, &layout, &NoEffects, &NoEffects).unwrap();
+        let mut resumed = crate::record::resume(&effects, &redactor, &layout, &NoEffects).unwrap();
         assert_eq!(resumed.reconcile.len(), 1);
         let entry = resumed.reconcile[0].clone();
         assert_eq!(
@@ -224,8 +218,7 @@ fn halt_recovery_requires_verdict_and_closes_later_calls_and_turn_only_once() {
             )
             .unwrap();
         drop(resumed);
-        let again =
-            crate::record::resume(&effects, &redactor, &layout, &NoEffects, &NoEffects).unwrap();
+        let again = crate::record::resume(&effects, &redactor, &layout, &NoEffects).unwrap();
         assert_eq!(again.reconcile, []);
         assert_eq!(again.replay.queued_inputs, [queued]);
         let entries = records(&fs);

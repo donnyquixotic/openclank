@@ -5,22 +5,14 @@
 //! they stream, the spending meter and the change an allowed edit makes)
 //! are never persisted.
 
-#[expect(
-    missing_docs,
-    reason = "Transient menu fields and answer variants name their values; the boundary is documented"
-)]
-mod shell;
-pub use shell::{ShellAnswer, ShellMenu, ShellPromptId};
-
-mod permissions;
-pub use permissions::{PermissionEvent, PermissionPromptId};
-
 use std::borrow::Cow;
 use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::record::{Appended, Binding, Cost, InputSource, Op, PermissionMode, SessionId};
+use crate::record::{
+    Appended, Binding, Cost, Decision, InputSource, Op, PermissionMode, SessionId,
+};
 
 /// What a front-end asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,29 +20,18 @@ pub enum Command {
     /// Input from the user, delivered at the next turn start; recorded as
     /// queued when it arrives while a turn runs.
     Submit(Submission),
-    /// The user's answer to the edit approval for `op`; commands carry a stage token.
+    /// The user's answer to the approval prompt for `op`.
     Answer { op: Op, answer: PromptAnswer },
-    /// Answers one exact stage of a command approval.
-    AnswerShell {
-        id: ShellPromptId,
-        answer: ShellAnswer,
-    },
     /// Acknowledges unresolved process ownership for a root-session operation.
     Acknowledge { op: Op },
     /// Cancels the current step and ends the turn.
     Cancel,
     /// Binds the session model from the next turn on.
     SetModel(Binding),
-    /// Changes the permission mode; a deny applies at once, the rest from
-    /// the next turn.
+    /// Changes the permission mode from the next decision on.
     SetMode(PermissionMode),
-    /// Reloads the fixed selected policy sources through the root publication path.
-    ReloadPermissions,
-    /// Answers the exact displayed source comparison, independently of an operation.
-    AnswerPermissions {
-        id: PermissionPromptId,
-        accepted: bool,
-    },
+    /// Asks for the mode and the rules in force.
+    ShowPermissions,
     /// Compacts the conversation, opening a new compaction episode.
     Compact,
     /// Ends the session cleanly.
@@ -73,8 +54,8 @@ pub struct Submission {
 pub enum PromptAnswer {
     Yes,
     No,
-    /// Yes, and a rule that allows calls like this one from now on; never
-    /// offered for an edit.
+    /// Yes, and save the rules the prompt shows, so commands like this one
+    /// run from now on; offered only for a command.
     Always,
     /// Yes, and what the prompt names is allowed without asking for the rest
     /// of the session.
@@ -102,26 +83,41 @@ pub enum EventKind {
     ReasoningDelta { op: Op, attempt: u32, text: String },
     /// The session's spending so far, charged and uncertain.
     Meter(Cost),
-    /// What an edit allowed without a prompt is about to change: screened
-    /// and bounded as a prompt's display is, shown once the decision is
-    /// recorded and before the change is installed.
+    /// What an edit or a command allowed without a prompt is about to do:
+    /// screened and bounded as a prompt's display is, shown once the
+    /// decision is recorded and before it runs.
     Change { op: Op, display: String },
-    /// Source reload progress; no event grants authority before durable publication.
-    Permissions(PermissionEvent),
-    /// Screened command consent, with no durable `Always` answer until rule acceptance.
-    ShellPrompt { id: ShellPromptId, menu: ShellMenu },
+    /// The mode and the rules in force, as `/permissions` asked.
+    Permissions(Permissions),
+}
+
+/// The mode and the rules in force.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Permissions {
+    /// The mode decisions are taken in.
+    pub mode: PermissionMode,
+    /// The built-in rules first, then each file's in the order read.
+    pub rules: Vec<ListedRule>,
+    /// What is wrong with a rules file; while there is any, every command
+    /// asks.
+    pub problems: Vec<String>,
+}
+
+/// One rule as `/permissions` lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ListedRule {
+    /// Allow, ask or deny.
+    pub decision: Decision,
+    /// The command prefix, or what a built-in rule covers.
+    pub rule: String,
+    /// The file it came from; `None` for a built-in rule.
+    pub source: Option<String>,
 }
 
 /// The JSON shape of a transient event; its `type` names no record type.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Transient<'a> {
-    ShellPrompt {
-        session: SessionId,
-        depth: u8,
-        id: ShellPromptId,
-        menu: &'a ShellMenu,
-    },
     TextDelta {
         session: SessionId,
         depth: u8,
@@ -144,7 +140,7 @@ enum Transient<'a> {
     Permissions {
         session: SessionId,
         depth: u8,
-        event: &'a PermissionEvent,
+        permissions: &'a Permissions,
     },
     Change {
         session: SessionId,
@@ -191,16 +187,10 @@ impl Event {
                 depth,
                 cost_usd: *cost_usd,
             },
-            EventKind::ShellPrompt { id, menu } => Transient::ShellPrompt {
+            EventKind::Permissions(permissions) => Transient::Permissions {
                 session,
                 depth,
-                id: *id,
-                menu,
-            },
-            EventKind::Permissions(event) => Transient::Permissions {
-                session,
-                depth,
-                event,
+                permissions,
             },
             EventKind::Change { op, display } => Transient::Change {
                 session,

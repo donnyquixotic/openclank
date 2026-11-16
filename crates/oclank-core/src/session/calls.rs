@@ -20,8 +20,7 @@ use crate::record::{
     ToolCall, ToolStatus,
 };
 use crate::tools::command::CommandBackend;
-use crate::tools::shell::request::ShellInput;
-use crate::tools::{FileTools, ReadTool, WriteTool};
+use crate::tools::{FileTools, ReadTool, ShellCall, WriteTool};
 
 /// The engine's name for the user's own `!command`, which a model can never
 /// call.
@@ -104,7 +103,7 @@ impl Tool {
         match self {
             Self::Read(tool) => tool.spec(),
             Self::Write(tool) => tool.spec(),
-            Self::Shell => ShellInput::spec(),
+            Self::Shell => ShellCall::spec(),
         }
     }
 }
@@ -121,14 +120,14 @@ pub(super) struct Offering {
 
 impl Offering {
     /// The tools `mode` offers, or `None` when there are none. Read-only
-    /// offers no edit tool, so no offered call is ever denied by its mode.
+    /// offers no edit tool. The shell runs in the file tools' workspace, so
+    /// it is offered only with them.
     pub(super) fn of(
         files: Option<&Arc<FileTools>>,
         shell: Option<&Arc<dyn CommandBackend>>,
         mode: PermissionMode,
     ) -> Option<Self> {
-        let shell =
-            shell.filter(|_| matches!(mode, PermissionMode::Ask | PermissionMode::AutoEdit));
+        let shell = shell.filter(|_| files.is_some());
         let reads = files.map(|_| ReadTool::ALL.map(Tool::Read));
         let writes = files
             .filter(|_| offers_edits(mode))
@@ -166,7 +165,11 @@ impl Offering {
             .copied()
             .find(|tool| tool.name() == name)?;
         match tool {
-            Tool::Shell => self.shell.clone().map(Offered::Shell),
+            Tool::Shell => self
+                .shell
+                .clone()
+                .zip(self.files.clone())
+                .map(|(shell, files)| Offered::Shell(shell, files)),
             Tool::Read(tool) => self.files.clone().map(|files| Offered::Read(tool, files)),
             Tool::Write(tool) => self.files.clone().map(|files| Offered::Write(tool, files)),
         }
@@ -175,7 +178,7 @@ impl Offering {
 
 /// An offered tool and the backend that performs it.
 enum Offered {
-    Shell(Arc<dyn CommandBackend>),
+    Shell(Arc<dyn CommandBackend>, Arc<FileTools>),
     Read(ReadTool, Arc<FileTools>),
     Write(WriteTool, Arc<FileTools>),
 }
@@ -262,7 +265,7 @@ pub(super) fn tool_uses(
 
 /// How a call is answered, decided before its arguments are read.
 enum Route {
-    Shell(Arc<dyn CommandBackend>, JsonObject),
+    Shell(Arc<dyn CommandBackend>, Arc<FileTools>, JsonObject),
     #[cfg(feature = "test-support")]
     ApprovedCommand(Arc<dyn CommandBackend>, JsonObject),
     Rejected(RejectReason),
@@ -288,14 +291,15 @@ impl Session {
         let mut ran = Ran::Finished;
         for tool_use in uses {
             let op = self.writer.next_seq();
-            let stopping =
-                stopping || ran != Ran::Finished || self.grant_pending() || cancel.is_cancelled();
+            let stopping = stopping || ran != Ran::Finished || cancel.is_cancelled();
             let (call, route) = self.route(op, output, tool_use, stopping);
             self.append(RecordBody::ToolCall(call))?;
             match route {
-                Route::Shell(backend, args) => match ShellInput::validate(&args) {
+                Route::Shell(backend, files, args) => match ShellCall::validate(&args) {
                     Ok(call) => {
-                        ran = self.run_shell(op, backend, args, call, cancel).await?;
+                        ran = self
+                            .run_shell(op, backend, &files, args, call, cancel)
+                            .await?;
                     }
                     Err(_) => self.invalid_arguments(op, "shell")?,
                 },
@@ -361,8 +365,8 @@ impl Session {
             ),
             Call::Stopping => (String::new(), Route::Stopping),
             Call::Offered(..) if stopping => (String::new(), Route::Stopping),
-            Call::Offered(Offered::Shell(backend), args) => {
-                (String::new(), Route::Shell(backend, args))
+            Call::Offered(Offered::Shell(backend, files), args) => {
+                (String::new(), Route::Shell(backend, files, args))
             }
             Call::Offered(Offered::Read(tool, backend), args) => {
                 (String::new(), Route::Read(tool, backend, args))

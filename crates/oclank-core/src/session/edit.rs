@@ -11,22 +11,20 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::admit::{Ran, STOPPING, intent_hash};
+use super::approval::Offer;
 use super::change_display::change_display;
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, EditClass, ErrorClass, ErrorInfo, ForSession,
-    JsonObject, Op, PermissionDecided, PermissionMode, PolicyDenial, RecordBody, SandboxKind,
-    Spill, ToolIntent, ToolOutcome, ToolStatus,
+    JsonObject, Op, PermissionMode, PolicyDenial, RecordBody, SandboxKind, Spill, ToolIntent,
+    ToolOutcome, ToolStatus,
 };
 use crate::tools::{Change, FileTools, Stopped, WriteCall, WriteFailure, WriteTool};
 use outcome::saved_outcome;
 
 /// The reason an edit's decision gives when the mode allows it.
 const ALLOWED: &str = "Edit-class tool allowed.";
-
-/// The reason when an answer at a prompt this session allowed edits.
-const ALLOWED_AT_PROMPT: &str = "Edit-class tool allowed by the mode chosen at a prompt.";
 
 /// The reason when the mode asks.
 const ASKS: &str = "Edit-class tool asks.";
@@ -96,7 +94,7 @@ impl Session {
             Some(PolicyDenial::ProtectedPath)
         } else if files
             .workspace()
-            .is_excluded(&location, &self.read_exclusions())
+            .is_excluded(&location, self.rules.exclusions())
         {
             Some(PolicyDenial::SecretExclusion)
         } else {
@@ -128,17 +126,14 @@ impl Session {
             Verdict::Outside
         };
         self.decide_edit(op, verdict)?;
-        let for_session = match verdict {
-            Verdict::Asks => Some(Some(ForSession::Edits)),
-            Verdict::Outside => Some(None),
+        let offer = match verdict {
+            Verdict::Asks => Some(Offer::ForSession(ForSession::Edits)),
+            Verdict::Outside => Some(Offer::None),
             Verdict::Allowed(_) | Verdict::Denied(_) => None,
         };
-        match for_session {
-            Some(for_session) => {
-                if let Err(settled) = self
-                    .approve(op, &hash, display, for_session, cancel)
-                    .await?
-                {
+        match offer {
+            Some(offer) => {
+                if let Err(settled) = self.approve(op, &hash, display, offer, cancel).await? {
                     return Ok(settled.into());
                 }
             }
@@ -205,16 +200,12 @@ impl Session {
         }
     }
 
-    /// What the turn's mode decides about an edit inside the workspace:
-    /// allowed under auto-edit and full-auto, or once an answer at a prompt
-    /// allowed edits, and asked about otherwise. Read-only offers no edit,
-    /// so it never decides one.
-    fn edit_verdict(&self) -> Verdict {
-        match self.snapshot.policy.mode {
+    /// What the mode decides about an edit inside the workspace: allowed
+    /// under auto-edit and full-auto, asked about otherwise. Read-only
+    /// offers no edit tool, so it decides one only after a switch mid-turn.
+    const fn edit_verdict(&self) -> Verdict {
+        match self.policy.mode {
             PermissionMode::AutoEdit | PermissionMode::FullAuto => Verdict::Allowed(ALLOWED),
-            PermissionMode::Ask | PermissionMode::ReadOnly if self.relaxed.is_some() => {
-                Verdict::Allowed(ALLOWED_AT_PROMPT)
-            }
             PermissionMode::Ask | PermissionMode::ReadOnly => Verdict::Asks,
         }
     }
@@ -227,16 +218,7 @@ impl Session {
             Verdict::Outside => (Decision::Ask, OUTSIDE, None),
             Verdict::Denied(denial) => (Decision::Deny, denied_text(denial), Some(denial)),
         };
-        self.append(RecordBody::PermissionDecided(PermissionDecided {
-            op,
-            decision,
-            rule: Some(None),
-            reason: reason.to_owned(),
-            deny_reason: Some(denial),
-            policy: self.snapshot.seq,
-            live_policy: self.live_policy(),
-        }))?;
-        Ok(())
+        self.record_decision(op, decision, reason, denial)
     }
 
     /// Writes the denial of a call with class-only text: it names no path.
@@ -325,7 +307,7 @@ impl Session {
             read_execution: None,
             env_policy: ContentHash::of(b"{}"),
             timeout_ms: u64::try_from(tool.timeout().as_millis()).unwrap_or(u64::MAX),
-            policy: self.snapshot.seq,
+            policy: self.policy_seq,
             child: Some(None),
             child_budget_usd: Some(None),
         }
@@ -355,9 +337,6 @@ const fn denied_text(denial: PolicyDenial) -> &'static str {
         PolicyDenial::SecretExclusion => "The requested path is excluded from file tools.",
         PolicyDenial::ProtectedPath => {
             "The requested path is protected and is never written; change files elsewhere."
-        }
-        PolicyDenial::CredentialInArguments => {
-            "The requested path carries a credential and was refused."
         }
         PolicyDenial::Rule => "A rule denies this call.",
     }

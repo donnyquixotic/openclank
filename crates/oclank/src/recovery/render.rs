@@ -1,8 +1,7 @@
 //! Recorded operations are rendered as screened terminal lines without resolving them.
 
-use oclank_core::permissions::source_load::screened_notice;
 use oclank_core::record::{ReconcileEntry, ReconcileKind};
-use oclank_core::redact::Redactor;
+use oclank_core::redact::{Redactor, WITHHELD_MESSAGE, presentation_withheld};
 use std::io::{self, Write};
 
 const CANNOT_STOP: &str = "OpenClank cannot check or stop it in this build.";
@@ -19,7 +18,7 @@ pub(crate) fn present(
             let details = recovered
                 .reconcile_details(entry)
                 .ok_or_else(|| io::Error::other("reconciliation details are unavailable"))?;
-            let command = command(&details, redactor)?;
+            let command = command(&details, redactor);
             let uncertain = entry.kind == ReconcileKind::UncertainEffect;
             let label = if uncertain {
                 "Interrupted, not rerun"
@@ -83,47 +82,39 @@ pub(crate) fn present(
     }
 }
 
-fn command(
-    details: &oclank_core::record::ReconcileDetails<'_>,
-    redactor: &Redactor,
-) -> io::Result<String> {
-    if let Some(source) = details
+fn command(details: &oclank_core::record::ReconcileDetails<'_>, redactor: &Redactor) -> String {
+    let command = details
         .arguments
         .as_ref()
-        .and_then(|args| args.get("script"))
-        .and_then(serde_json::Value::as_str)
-    {
-        return Ok(oclank_core::tools::script_source_preview(source, redactor)
-            .unwrap_or_else(|| "shell script: [withheld]".into()));
-    }
-    let Some(words) = details
-        .arguments
-        .as_ref()
-        .and_then(|args| args.get("argv"))
-        .and_then(serde_json::Value::as_array)
-    else {
-        return Ok(value(&details.operation.call.tool, redactor));
-    };
-    let words = words
-        .iter()
-        .map(|word| {
-            let word = word
-                .as_str()
-                .ok_or_else(|| io::Error::other("recorded argv contains a non-string"))?;
-            serde_json::to_string(&value(word, redactor)).map_err(io::Error::other)
-        })
-        .collect::<io::Result<Vec<_>>>()?;
-    Ok(format!("shell: {}", words.join(" ")))
+        .and_then(|args| args.get("command"))
+        .and_then(serde_json::Value::as_str);
+    command.map_or_else(
+        || value(&details.operation.call.tool, redactor),
+        |command| value(&format!("$ {command}"), redactor),
+    )
 }
 
+/// Writes `text` as one line, withheld whole when it would show a
+/// credential, and with control characters escaped.
 pub(super) fn line(output: &mut impl Write, redactor: &Redactor, text: &str) -> io::Result<()> {
-    output.write_all(screened_notice(text, redactor).as_bytes())
+    writeln!(output, "{}", value(text, redactor))
 }
 
 fn value(text: &str, redactor: &Redactor) -> String {
-    let mut text = screened_notice(text, redactor);
-    if text.ends_with('\n') {
-        text.pop();
-    }
-    text
+    let shown = if presentation_withheld(redactor, text) {
+        WITHHELD_MESSAGE
+    } else {
+        text
+    };
+    shown
+        .chars()
+        .flat_map(|c| {
+            let escaped: Vec<char> = if c.is_control() {
+                c.escape_unicode().collect()
+            } else {
+                vec![c]
+            };
+            escaped
+        })
+        .collect()
 }

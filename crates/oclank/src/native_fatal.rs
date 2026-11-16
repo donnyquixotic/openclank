@@ -82,20 +82,20 @@ fn child() {
     let started = crate::launch::start(connection, PermissionMode::Ask, Box::new(move |event| {
         if matches!(&event.kind, EventKind::Record(appended) if matches!(&appended.record.body,RecordBody::Error(error) if error.class=="supervisor")) {
             after_halt.try_send(input("must not be recorded after halt")).unwrap();
-            after_halt.try_send(Input::ReloadPermissions).unwrap();
+            after_halt.try_send(Input::SetMode(PermissionMode::AutoEdit)).unwrap();
         }
         events_tx.send(event).ok();
     }), crate::launch::Interaction::Headless).unwrap();
     let work = root.join("work");
     fs::write(work.join("canary"), KEY).unwrap();
-    let args = command_args(&work, point);
-    let native = Native::new(&work, &root.join("data"), binary(), point, kind);
+    let args = command_args();
+    let native = Native::new(&work, binary(), point, kind);
     let native = if interactive {
         native.with_gate(root.join("go"))
     } else {
         native
     };
-    let mut session = started.session;
+    let mut session = started;
     oclank_core::session::test_support::install_approved_command(
         &mut session,
         Arc::new(native),
@@ -130,21 +130,12 @@ fn child() {
     std::process::exit(i32::from(code));
 }
 
-fn command_args(work: &Path, point: Point) -> oclank_core::record::JsonObject {
-    use std::os::unix::fs::PermissionsExt as _;
-    let argv = if matches!(point, Point::LaunchError) {
-        let target = work.join("vanishing");
-        fs::write(&target, b"#!/bin/sh\nexit 0\n").unwrap();
-        fs::set_permissions(&target, fs::Permissions::from_mode(0o700)).unwrap();
-        vec![target.to_str().unwrap().to_owned()]
-    } else {
-        vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            "cat canary; printf side >&2; exit 7".into(),
-        ]
-    };
-    serde_json::from_value(json!({"argv":argv,"timeout_s":5})).unwrap()
+fn command_args() -> oclank_core::record::JsonObject {
+    serde_json::from_value(json!({
+        "command": "cat canary; printf side >&2; exit 7",
+        "timeout_s": 5
+    }))
+    .unwrap()
 }
 
 fn configure(root: &Path) {

@@ -22,7 +22,6 @@ mod interactive;
 mod keys;
 mod launch;
 mod paths;
-mod policy_sources;
 mod recovery;
 mod report;
 mod repository;

@@ -81,20 +81,19 @@ fn a_required_field_cannot_be_missing() {
 #[test]
 fn a_decision_without_a_deny_reason_still_reads() {
     let line = r#"{"seq":2,"at":"t","type":"permission_decided","op":2,"decision":"deny",
-        "rule":null,"reason":"r","policy":1,"live_policy":{"session":
-        "019a6d0e-7c00-7000-8000-000000000001","seq":1}}"#;
+        "reason":"r"}"#;
     let RecordBody::PermissionDecided(decided) = parse(line).unwrap().body else {
         panic!("not a decision");
     };
     assert_eq!(decided.deny_reason, None);
     let with_reason = line.replace(
-        r#""rule":null"#,
-        r#""rule":null,"deny_reason":"protected_path""#,
+        r#""reason":"r""#,
+        r#""reason":"r","deny_reason":"protected_path""#,
     );
     let RecordBody::PermissionDecided(decided) = parse(&with_reason).unwrap().body else {
         panic!("not a decision");
     };
-    assert_eq!(decided.deny_reason, Some(Some(PolicyDenial::ProtectedPath)));
+    assert_eq!(decided.deny_reason, Some(PolicyDenial::ProtectedPath));
 }
 
 #[test]
@@ -287,18 +286,4 @@ fn a_sandbox_recorded_without_signal_scoping_reads_as_unscoped() {
     let applied: AppliedSandbox =
         serde_json::from_value(json!({"applied": "landlock", "network": false})).unwrap();
     assert_eq!(applied.signals_scoped, None);
-}
-
-#[test]
-fn a_declined_closure_names_its_reason_and_an_older_policy_reads_without_one() {
-    let mut policy: Policy = from_json(json!({
-        "mode": "ask", "rules": [], "deny_rules": [], "protected_paths": [],
-        "sandbox": {"available": true, "kind": "landlock", "reason": null},
-        "no_sandbox_flag": false, "source": "always_answer",
-        "from_answer": {"session": "019a6d0e-7c00-7000-8000-000000000001", "seq": 4}
-    }));
-    assert_eq!(policy.declined, None);
-    policy.declined = Some(GrantDecline::NoRoom);
-    let line = serde_json::to_string(&policy).unwrap();
-    assert!(line.contains(r#""declined":"no_room""#), "{line}");
 }

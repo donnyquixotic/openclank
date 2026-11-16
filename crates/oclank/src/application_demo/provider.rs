@@ -94,7 +94,7 @@ impl Provider for Model {
                 0 | 4 => Some(("read", json!({"path":"calc.py"}))),
                 1 | 3 | 6 => Some((
                     "shell",
-                    json!({"argv":["/usr/bin/python3","-m","unittest","-q","test_calc.py"],"timeout_s":10}),
+                    json!({"command":"/usr/bin/python3 -m unittest -q test_calc.py","timeout_s":10}),
                 )),
                 2 => Some((
                     "edit",
@@ -114,7 +114,7 @@ impl Provider for Model {
             );
             Some((
                 "shell",
-                json!({"argv":["/usr/bin/python3","tree.py"],"timeout_s":20}),
+                json!({"command":"/usr/bin/python3 tree.py","timeout_s":20}),
             ))
         };
         if let Some((name, _)) = &call {

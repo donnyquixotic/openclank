@@ -1,8 +1,7 @@
 //! What may be drawn: a unit fitted to its width as ratatui will draw it,
 //! and checked once more in that form, since fitting can bring text together
 //! that the unit's screen saw apart. A unit whose drawn form the screen
-//! would change is withheld whole. Command consent additionally requires explicit
-//! completeness from sanitization and wrapping, so substituted characters cannot authorize.
+//! would change is withheld whole.
 
 use ratatui::buffer::CellWidth;
 use ratatui::text::Line;
@@ -12,49 +11,17 @@ use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
 
 use crate::row::Row;
 
-/// Complete rows fitted to `width`, or none when no column or the screen prevents display.
+/// The rows fitted to `width`, or none when no column fits or the screen
+/// would change what is drawn.
 pub(crate) fn fit_unit(
     unit: &[Row],
     width: u16,
     redactor: &Redactor,
 ) -> Option<Vec<Line<'static>>> {
-    fit(unit, width, redactor, false)
-}
-
-/// A command display is available only when no original character was replaced or dropped.
-pub(crate) fn fit_command(
-    unit: &[Row],
-    width: u16,
-    redactor: &Redactor,
-) -> Option<Vec<Line<'static>>> {
-    fit(unit, width, redactor, true)
-}
-
-fn fit(
-    unit: &[Row],
-    width: u16,
-    redactor: &Redactor,
-    require_complete: bool,
-) -> Option<Vec<Line<'static>>> {
     if width == 0 {
         return None;
     }
-    let mut complete = true;
-    let lines: Vec<Line<'static>> = unit
-        .iter()
-        .flat_map(|row| {
-            if require_complete {
-                let wrapped = row.wrap_checked(width);
-                complete &= wrapped.complete;
-                wrapped.lines
-            } else {
-                row.wrap(width)
-            }
-        })
-        .collect();
-    if require_complete && !complete {
-        return None;
-    }
+    let lines: Vec<Line<'static>> = unit.iter().flat_map(|row| row.wrap(width)).collect();
     let drawn = lines
         .iter()
         .map(ToString::to_string)

@@ -3,7 +3,6 @@
 //! replaces what a terminal would act on instead of showing, so a reply
 //! cannot move the cursor, change colors or reorder what is drawn, and what
 //! ratatui would drop, so the text a row is screened as is the text drawn.
-//! Literal rows retain spaces, and checked fitting reports substitutions and prefix clipping.
 
 use std::borrow::Cow;
 use std::mem;
@@ -33,14 +32,6 @@ pub(crate) struct Row {
     lead: Vec<Span<'static>>,
     hang: Vec<Span<'static>>,
     body: Vec<Span<'static>>,
-    altered: bool,
-    retain_spaces: bool,
-}
-
-/// Fitted lines and whether every original character survived sanitization and wrapping.
-pub(crate) struct Wrapped {
-    pub(crate) lines: Vec<Line<'static>>,
-    pub(crate) complete: bool,
 }
 
 /// What a wide tab becomes; no terminal tab stop survives wrapping.
@@ -54,16 +45,6 @@ impl Row {
             lead,
             hang,
             body: Vec::new(),
-            altered: false,
-            retain_spaces: false,
-        }
-    }
-
-    /// A literal display row keeps every space when a line wraps.
-    pub(crate) fn literal() -> Self {
-        Self {
-            retain_spaces: true,
-            ..Self::default()
         }
     }
 
@@ -78,9 +59,8 @@ impl Row {
     /// reordering and zero-width graphemes as U+FFFD.
     pub(crate) fn push(&mut self, text: &str, style: Style) {
         if !text.is_empty() {
-            let shown = sanitize(text);
-            self.altered |= shown.as_ref() != text;
-            self.body.push(Span::styled(shown.into_owned(), style));
+            self.body
+                .push(Span::styled(sanitize(text).into_owned(), style));
         }
     }
 
@@ -99,20 +79,12 @@ impl Row {
     /// wider than the terminal.
     #[must_use]
     pub(crate) fn wrap(&self, width: u16) -> Vec<Line<'static>> {
-        self.wrap_checked(width).lines
-    }
-
-    /// Fits the actual lines while retaining every substitution or deletion as incomplete.
-    pub(crate) fn wrap_checked(&self, width: u16) -> Wrapped {
         if width == 0 {
-            return Wrapped {
-                lines: Vec::new(),
-                complete: false,
-            };
+            return Vec::new();
         }
         // A prefix leaves at least one cell, so every row advances.
-        let (lead, lead_complete) = cut(&self.lead, width - 1);
-        let (hang, hang_complete) = cut(&self.hang, width - 1);
+        let lead = cut(&self.lead, width - 1);
+        let hang = cut(&self.hang, width - 1);
         let mut breaker = Breaker {
             first: usize::from(width) - spans_width(&lead),
             rest: usize::from(width) - spans_width(&hang),
@@ -120,8 +92,6 @@ impl Row {
             line: Vec::new(),
             used: 0,
             space: None,
-            complete: true,
-            retain_spaces: self.retain_spaces,
         };
         // Each grapheme keeps the index of its span, so that a wrapped line
         // joins only graphemes that were together, which ratatui measures
@@ -131,10 +101,8 @@ impl Row {
                 breaker.push(grapheme, index);
             }
         }
-        let mut complete = !self.altered && lead_complete && breaker.complete;
-        let parts = breaker.finish();
-        complete &= parts.len() <= 1 || hang_complete;
-        let lines = parts
+        breaker
+            .finish()
             .into_iter()
             .enumerate()
             .map(|(index, graphemes)| {
@@ -146,8 +114,7 @@ impl Row {
                 spans.extend(self.merge(graphemes));
                 Line::from(spans)
             })
-            .collect();
-        Wrapped { lines, complete }
+            .collect()
     }
 
     /// Consecutive graphemes of one span of the body as one span.
@@ -177,8 +144,6 @@ struct Breaker<'a> {
     used: usize,
     /// The index in `line` of its last space, where it can break.
     space: Option<usize>,
-    complete: bool,
-    retain_spaces: bool,
 }
 
 /// What a grapheme too wide for any line is drawn as.
@@ -196,24 +161,17 @@ impl<'a> Breaker<'a> {
     fn push(&mut self, grapheme: &'a str, span: usize) {
         let wide = usize::from(grapheme.cell_width());
         if grapheme == " " && !self.line.is_empty() && self.used + wide > self.room() {
-            // Literal consent keeps the separator that ordinary wrapping consumes.
             self.lines.push(mem::take(&mut self.line));
             self.used = 0;
             self.space = None;
-            if !self.retain_spaces {
-                self.complete = false;
-                return;
-            }
+            return;
         }
         // The word carried down may not leave the grapheme room either.
         while !self.line.is_empty() && self.used + wide > self.room() {
             let carried = match self.space.take() {
                 Some(at) => {
                     let carried = self.line.split_off(at + 1);
-                    if !self.retain_spaces {
-                        self.line.pop();
-                        self.complete = false;
-                    }
+                    self.line.pop();
                     carried
                 }
                 None => Vec::new(),
@@ -229,7 +187,6 @@ impl<'a> Breaker<'a> {
                 .sum();
         }
         let (grapheme, wide) = if wide > self.room() {
-            self.complete = false;
             (UNFITTABLE, 1)
         } else {
             (grapheme, wide)
@@ -248,7 +205,7 @@ impl<'a> Breaker<'a> {
 }
 
 /// The start of `spans` that fits in `cells`, cut at a grapheme.
-fn cut(spans: &[Span<'static>], cells: u16) -> (Vec<Span<'static>>, bool) {
+fn cut(spans: &[Span<'static>], cells: u16) -> Vec<Span<'static>> {
     let mut left = cells;
     let mut kept = Vec::new();
     for span in spans {
@@ -258,13 +215,10 @@ fn cut(spans: &[Span<'static>], cells: u16) -> (Vec<Span<'static>>, bool) {
             kept.push(Span::styled(text.to_owned(), span.style));
         }
         if text.len() < span.content.len() {
-            return (kept, false);
+            break;
         }
     }
-    let complete = spans
-        .iter()
-        .all(|span| span.content.graphemes(true).all(is_drawn));
-    (kept, complete)
+    kept
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
@@ -319,7 +273,6 @@ const fn is_hidden(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    mod completeness;
     use ratatui::style::Style;
     use ratatui::text::{Line, Span};
 

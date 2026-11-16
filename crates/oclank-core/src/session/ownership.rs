@@ -21,7 +21,7 @@ impl Session {
     /// Whether queued input can start a turn without an ownership acknowledgement.
     pub(super) fn ready(&self) -> Result<bool, SessionError> {
         let replay = self.fold()?;
-        Ok(!self.grant_pending() && !replay.queued_inputs.is_empty() && pending(&replay).is_none())
+        Ok(!replay.queued_inputs.is_empty() && pending(&replay).is_none())
     }
 
     /// Resolves only a completed root operation's unknown ownership, never its effect.
@@ -70,7 +70,6 @@ impl Session {
 
     /// Holds further effects after a released command reports unknown tree ownership.
     pub(super) fn hold_ownership(&mut self, op: Op) -> Result<(), SessionError> {
-        self.set_source_activity(crate::permissions::source_load::Activity::Active);
         self.append(RecordBody::Error(EngineError {
             class: "ownership".into(),
             message: error_message(&self.redactor, "A process started by this command may still be running. Acknowledge it to continue."),

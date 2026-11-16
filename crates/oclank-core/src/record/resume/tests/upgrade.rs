@@ -173,14 +173,7 @@ fn every_fresh_upgrade_identity_is_screened_before_io() {
         let mut redactor = Redactor::new();
         redactor.add_known_value(KEY).unwrap();
         let effects: Arc<dyn Effects> = Arc::new(fs.clone());
-        let mut resumed = resume(
-            &effects,
-            &Arc::new(redactor),
-            &layout(),
-            &Found,
-            &Rules::default(),
-        )
-        .unwrap();
+        let mut resumed = resume(&effects, &Arc::new(redactor), &layout(), &Found).unwrap();
         let identity = GitDirectories::new(
             if field == "git" {
                 format!("/work/{KEY}")

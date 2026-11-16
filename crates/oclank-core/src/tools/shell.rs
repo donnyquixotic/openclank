@@ -1,4 +1,5 @@
-//! Literal execution calls share bounds with script normalization before native preparation and permission checks.
+//! The `shell` tool's arguments: the command text a shell runs and its
+//! timeout.
 
 use std::time::Duration;
 
@@ -8,129 +9,124 @@ use super::InvalidArguments;
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 
-mod script;
+const DEFAULT_TIMEOUT_S: u64 = 120;
+const MAX_TIMEOUT_S: u64 = 600;
 
-#[cfg_attr(
-    not(feature = "test-support"),
-    expect(
-        unreachable_pub,
-        reason = "Native fixture types remain private unless test-support exports them"
-    )
-)]
-pub(crate) mod input;
-
-pub(crate) mod request;
-#[cfg_attr(
-    not(feature = "test-support"),
-    expect(
-        unreachable_pub,
-        reason = "Private script screening is exported only for native fixtures"
-    )
-)]
-pub(crate) mod screening;
-
-const MAX_WORDS: usize = 256;
-const MAX_BYTES: usize = 8192;
-const DEFAULT_TIMEOUT_S: u64 = 300;
-const MAX_TIMEOUT_S: u64 = 3600;
-
-/// Validated execution words and a bounded deadline, without execution permission.
-#[derive(Debug, PartialEq, Eq)]
+/// A validated `shell` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellCall {
-    argv: Vec<String>,
+    command: String,
     timeout_s: u64,
 }
 
 impl ShellCall {
-    /// Checks the complete argv/timeout schema without resolving or executing any word.
+    /// A call running `command` for at most `timeout_s` seconds.
+    #[must_use]
+    pub const fn new(command: String, timeout_s: u64) -> Self {
+        Self { command, timeout_s }
+    }
+
+    /// Checks the arguments against the schema.
     ///
     /// # Errors
     ///
-    /// Rejects unknown fields, non-string words, an empty command, NUL, excess UTF-8 bytes
-    /// or word count, and a timeout outside the integer range from 1 to 3,600 seconds.
+    /// Rejects unknown fields, an empty command or one holding NUL, and a
+    /// timeout outside 1 to 600 seconds.
     pub fn validate(fields: &JsonObject) -> Result<Self, InvalidArguments> {
         if fields
             .keys()
-            .any(|key| !matches!(key.as_str(), "argv" | "timeout_s"))
+            .any(|key| !matches!(key.as_str(), "command" | "timeout_s"))
         {
             return Err(InvalidArguments);
         }
-        let words = fields
-            .get("argv")
-            .and_then(Value::as_array)
+        let command = fields
+            .get("command")
+            .and_then(Value::as_str)
+            .filter(|command| !command.trim().is_empty() && !command.contains('\0'))
             .ok_or(InvalidArguments)?;
-        if words.is_empty() || words.len() > MAX_WORDS {
-            return Err(InvalidArguments);
-        }
-        let mut bytes = 0usize;
-        let mut argv = Vec::with_capacity(words.len());
-        for word in words {
-            let word = word.as_str().ok_or(InvalidArguments)?;
-            bytes = bytes
-                .checked_add(word.len())
-                .filter(|total| *total <= MAX_BYTES)
-                .ok_or(InvalidArguments)?;
-            if word.contains('\0') || (argv.is_empty() && word.is_empty()) {
-                return Err(InvalidArguments);
-            }
-            argv.push(word.to_owned());
-        }
-        let timeout_s = timeout(fields)?;
-        Ok(Self { argv, timeout_s })
+        let timeout_s = fields
+            .get("timeout_s")
+            .map_or(Ok(DEFAULT_TIMEOUT_S), |value| {
+                value
+                    .as_u64()
+                    .filter(|seconds| (1..=MAX_TIMEOUT_S).contains(seconds))
+                    .ok_or(InvalidArguments)
+            })?;
+        Ok(Self::new(command.to_owned(), timeout_s))
     }
 
-    /// Borrows every execution word, including empty tail words and literal operators.
+    /// The command text, as the model wrote it.
     #[must_use]
-    pub fn argv(&self) -> &[String] {
-        &self.argv
+    pub fn command(&self) -> &str {
+        &self.command
     }
 
-    /// The requested timeout, defaulting to five minutes.
+    /// How long the command may run, two minutes unless the call says.
     #[must_use]
     pub const fn timeout(&self) -> Duration {
         Duration::from_secs(self.timeout_s)
     }
 
-    /// Builds the literal-argument portion of the command definition.
+    /// The tool's definition.
     pub(crate) fn spec() -> ToolSpec {
         let mut parameters = JsonObject::new();
         parameters.insert("type".into(), json!("object"));
-        parameters.insert("properties".into(), json!({
-            "argv": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": MAX_WORDS,
-                "items": {"type": "string", "maxLength": MAX_BYTES, "pattern": "^[^\\u0000]*$"},
-                "description": "Literal words: argv[0] must be nonempty; all words together contain at most 8192 decoded UTF-8 bytes and no NUL. Operators and variables are not interpreted."
-            },
-            "timeout_s": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": MAX_TIMEOUT_S,
-                "description": "Command timeout in seconds; defaults to 300."
-            }
-        }));
-        parameters.insert("required".into(), json!(["argv"]));
+        parameters.insert(
+            "properties".into(),
+            json!({
+                "command": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The command, as you would type it in bash."
+                },
+                "timeout_s": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_TIMEOUT_S,
+                    "description": "Seconds before the command is stopped; defaults to 120."
+                }
+            }),
+        );
+        parameters.insert("required".into(), json!(["command"]));
         parameters.insert("additionalProperties".into(), json!(false));
         ToolSpec {
             name: "shell".into(),
-            description: "Run one command in the worktree as an argv list, with a timeout and a sanitized environment. There is no shell: no pipes, redirection, globbing or variables; run commands one at a time. A shell, a launcher such as env, timeout or xargs, and git outside status, diff, log, show, blame, ls-files and rev-parse ask every time; use timeout_s for a deadline. Build and test commands execute repository code. Inspect exit status and capture separately; never rerun an effect to recover a missing log.".into(),
+            description: "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have.".into(),
             parameters,
         }
     }
 }
 
-/// Both request forms share one bounded timeout without changing execution words.
-fn timeout(fields: &JsonObject) -> Result<u64, InvalidArguments> {
-    fields
-        .get("timeout_s")
-        .map_or(Ok(DEFAULT_TIMEOUT_S), |value| {
-            value
-                .as_u64()
-                .filter(|number| (1..=MAX_TIMEOUT_S).contains(number))
-                .ok_or(InvalidArguments)
-        })
-}
-
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn validate(value: &Value) -> Result<ShellCall, InvalidArguments> {
+        ShellCall::validate(value.as_object().unwrap())
+    }
+
+    #[test]
+    fn a_command_and_an_optional_timeout_are_accepted() {
+        let call = validate(&json!({"command": "cargo test 2>&1 | tail"})).unwrap();
+        assert_eq!(call.command(), "cargo test 2>&1 | tail");
+        assert_eq!(call.timeout(), Duration::from_secs(120));
+        let call = validate(&json!({"command": "ls", "timeout_s": 600})).unwrap();
+        assert_eq!(call.timeout(), Duration::from_secs(600));
+    }
+
+    #[test]
+    fn invalid_arguments_are_refused() {
+        for value in [
+            json!({}),
+            json!({"command": " "}),
+            json!({"command": "a\u{0}b"}),
+            json!({"command": 1}),
+            json!({"command": "ls", "timeout_s": 0}),
+            json!({"command": "ls", "timeout_s": 601}),
+            json!({"command": "ls", "cwd": "/"}),
+            json!({"argv": ["ls"]}),
+        ] {
+            assert_eq!(validate(&value), Err(InvalidArguments), "{value}");
+        }
+    }
+}

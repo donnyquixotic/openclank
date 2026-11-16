@@ -11,8 +11,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    AttachmentBody, Binding, Bindings, JsonObject, PayloadRef, Policy, RecordBody, Spill,
-    StoredBlock, ToolOutcome,
+    AttachmentBody, Binding, Bindings, JsonObject, PayloadRef, RecordBody, Spill, StoredBlock,
+    ToolOutcome,
 };
 
 /// A value a payload file can hold.
@@ -369,19 +369,6 @@ fn object_text(object: &JsonObject, visit: &mut dyn FnMut(&str)) {
     object_strings(object, visit);
 }
 
-fn policy_text(policy: &Policy, visit: &mut dyn FnMut(&str)) {
-    for rule in policy.rules.iter().chain(&policy.deny_rules) {
-        object_text(&rule.0, visit);
-    }
-    policy.protected_paths.iter().for_each(|path| visit(path));
-    if let Some(exclusions) = &policy.secret_exclusions {
-        exclusions
-            .as_slice()
-            .iter()
-            .for_each(|pattern| visit(pattern.as_str()));
-    }
-}
-
 fn binding_text(binding: &Binding, visit: &mut dyn FnMut(&str)) {
     visit(&binding.endpoint);
     visit(&binding.model);
@@ -418,7 +405,6 @@ fn block_executable(block: &StoredBlock, visit: &mut dyn FnMut(&str)) {
 /// so must already be free of credentials.
 pub(super) fn executable(body: &RecordBody, visit: &mut dyn FnMut(&str)) {
     match body {
-        RecordBody::Policy(policy) => policy_text(policy, visit),
         RecordBody::Bindings(bindings) => bindings_text(bindings, visit),
         RecordBody::TurnStarted(started) => {
             if let Some(tools) = &started.tools {
@@ -431,10 +417,8 @@ pub(super) fn executable(body: &RecordBody, visit: &mut dyn FnMut(&str)) {
                 object_text(args, visit);
             }
         }
-        RecordBody::ApprovalAnswered(answered) => {
-            if let Some(rule) = &answered.rule {
-                object_text(&rule.0, visit);
-            }
+        RecordBody::ApprovalRequested(requested) => {
+            requested.always.iter().for_each(|rule| visit(rule));
         }
         RecordBody::ModelOutput(output) => {
             for block in &output.content {
@@ -442,6 +426,8 @@ pub(super) fn executable(body: &RecordBody, visit: &mut dyn FnMut(&str)) {
             }
         }
         RecordBody::Header(_)
+        | RecordBody::Policy(_)
+        | RecordBody::ApprovalAnswered(_)
         | RecordBody::SegmentClosed(_)
         | RecordBody::Repair(_)
         | RecordBody::Resumed(_)
@@ -455,7 +441,6 @@ pub(super) fn executable(body: &RecordBody, visit: &mut dyn FnMut(&str)) {
         | RecordBody::RequestOutcome(_)
         | RecordBody::ToolCall(_)
         | RecordBody::PermissionDecided(_)
-        | RecordBody::ApprovalRequested(_)
         | RecordBody::ProcessStarted(_)
         | RecordBody::ToolOutcome(_)
         | RecordBody::Reconciled(_)

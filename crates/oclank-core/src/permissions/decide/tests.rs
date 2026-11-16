@@ -1,0 +1,382 @@
+use std::fs;
+
+use super::*;
+use crate::permissions::RuleFiles;
+use crate::record::PermissionMode::{AutoEdit, FullAuto, ReadOnly};
+use crate::scratch::Scratch;
+
+use Decision::{Allow, Ask, Deny};
+use PermissionMode::Ask as AskMode;
+
+/// A repository at `repo` with a `src` directory, global rules from
+/// `global`, and `config` as its `.oclank/config.toml` when given.
+struct Fixture {
+    _scratch: Scratch,
+    workspace: Workspace,
+    files: RuleFiles,
+}
+
+fn fixture(global: &str, config: Option<&str>) -> Fixture {
+    let scratch = Scratch::new();
+    scratch.file("config/rules.toml", global);
+    scratch.file("repo/src/main.rs", "");
+    fs::create_dir_all(scratch.join("repo/.git")).unwrap();
+    fs::create_dir_all(scratch.join("data")).unwrap();
+    if let Some(config) = config {
+        scratch.file("repo/.oclank/config.toml", config);
+    }
+    let workspace = Workspace::open(&scratch.join("repo"), &[]).unwrap();
+    let files = RuleFiles::new(
+        &workspace,
+        Some(&scratch.join("config")),
+        &scratch.join("data"),
+    );
+    Fixture {
+        _scratch: scratch,
+        workspace,
+        files,
+    }
+}
+
+impl Fixture {
+    fn verdict(&self, mode: PermissionMode, command: &str) -> Verdict {
+        let rules = self.files.load();
+        decide(
+            command,
+            &Context {
+                mode,
+                rules: &rules,
+                workspace: &self.workspace,
+                project_rules: self.files.project(),
+            },
+        )
+    }
+
+    fn check(&self, rows: &[(PermissionMode, &str, Decision)]) {
+        for &(mode, command, expected) in rows {
+            let verdict = self.verdict(mode, command);
+            assert_eq!(
+                verdict.decision, expected,
+                "{mode:?} `{command}`: {verdict:?}"
+            );
+        }
+    }
+
+    fn always(&self, mode: PermissionMode, command: &str) -> Vec<String> {
+        self.verdict(mode, command)
+            .always
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+}
+
+const RULES: &str = r#"
+allow = ["cargo test", "cat .env.local", "cat notes", "git push origin feature"]
+ask = ["cargo publish"]
+deny = ["make clean"]
+"#;
+
+#[test]
+fn modes_decide_commands_no_rule_covers() {
+    fixture("", None).check(&[
+        (ReadOnly, "ls -la", Allow),
+        (ReadOnly, "cargo build", Ask),
+        (AskMode, "git status", Allow),
+        (AskMode, "cargo build", Ask),
+        (AutoEdit, "cargo build", Ask),
+        (AutoEdit, "mkdir -p build/out", Allow),
+        (AskMode, "mkdir -p build/out", Ask),
+        (FullAuto, "cargo build", Allow),
+        (FullAuto, "ls > listing.txt", Allow),
+    ]);
+}
+
+#[test]
+fn allow_rules_match_by_prefix_except_in_read_only() {
+    fixture(RULES, None).check(&[
+        (AskMode, "cargo test", Allow),
+        (AskMode, "cargo test --release -p core", Allow),
+        (AutoEdit, "cargo test", Allow),
+        (ReadOnly, "cargo test", Ask),
+        (AskMode, "cargo testing", Ask),
+        (AskMode, "cargo", Ask),
+    ]);
+}
+
+#[test]
+fn every_part_of_a_compound_command_needs_a_match() {
+    fixture(RULES, None).check(&[
+        (AskMode, "cargo test && git diff", Allow),
+        (AskMode, "cargo test; cargo build", Ask),
+        (AskMode, "ls | wc -l", Allow),
+        (AskMode, "cargo test 2>&1 | tail -n 20", Allow),
+        (AskMode, "cargo test > out.txt", Ask),
+        (AskMode, "cargo test $(echo x)", Ask),
+        (AskMode, "(cargo test)", Ask),
+        (AskMode, "cat <<EOF\nx\nEOF", Ask),
+        (AskMode, "if true; then ls; fi", Ask),
+        (AskMode, "case x in x) ls;; esac", Ask),
+        (FullAuto, "case x in x) ls;; esac", Ask),
+    ]);
+}
+
+#[test]
+fn wrappers_and_safe_assignments_are_looked_past() {
+    fixture(RULES, None).check(&[
+        (AskMode, "timeout 60 cargo test", Allow),
+        (AskMode, "nice -n 5 nohup cargo test", Allow),
+        (AskMode, "RUST_LOG=debug RUST_BACKTRACE=1 cargo test", Allow),
+        (AskMode, "LD_PRELOAD=x.so cargo test", Ask),
+        (AskMode, "NO_COLOR=1 git status", Allow),
+        (AskMode, "PAGER=evil git log", Ask),
+        (AskMode, "env cargo test", Ask),
+    ]);
+}
+
+#[test]
+fn deny_rules_refuse_anywhere_in_the_command() {
+    fixture(RULES, None).check(&[
+        (AskMode, "make clean", Deny),
+        (AskMode, "make clean all", Deny),
+        (AskMode, "ls && make clean", Deny),
+        (AskMode, "(make clean)", Deny),
+        (AskMode, "echo $(make clean)", Deny),
+        (AskMode, "if true; then make clean; fi", Deny),
+        (AskMode, "CI=1 make clean", Deny),
+        (AskMode, "LD_PRELOAD=x make clean", Deny),
+        (FullAuto, "make clean", Deny),
+        (ReadOnly, "make clean", Deny),
+        (AskMode, "make", Ask),
+    ]);
+}
+
+#[test]
+fn the_built_in_deny_list_refuses_catastrophes_and_force_pushes() {
+    fixture(RULES, None).check(&[
+        (FullAuto, "rm -rf /", Deny),
+        (FullAuto, "rm -fr ~", Deny),
+        (FullAuto, "sudo rm -r -f /*", Allow),
+        (FullAuto, "/bin/rm --recursive --force ~/", Deny),
+        (FullAuto, "rm -rf ./build", Allow),
+        (FullAuto, "rm -r /", Allow),
+        (FullAuto, "mkfs.ext4 /dev/sda1", Deny),
+        (FullAuto, "dd if=x of=/dev/sda", Deny),
+        (FullAuto, "dd if=x of=disk.img", Allow),
+        (FullAuto, "git push --force", Deny),
+        (FullAuto, "git push origin +main", Deny),
+        (FullAuto, "git -C . push -fu origin main", Deny),
+        (FullAuto, "git push --force-with-lease=main origin", Deny),
+        (AskMode, "git push origin feature --force", Deny),
+    ]);
+}
+
+#[test]
+fn push_asks_unless_a_rule_allows_it() {
+    fixture(RULES, None).check(&[
+        (AskMode, "git push", Ask),
+        (FullAuto, "git push origin main", Ask),
+        (FullAuto, "git -C . push", Ask),
+        (FullAuto, "(git push)", Ask),
+        (AskMode, "git push origin feature", Allow),
+        (FullAuto, "git push origin feature", Allow),
+        (FullAuto, "git fetch && git pull", Allow),
+    ]);
+}
+
+#[test]
+fn ask_rules_ask_even_where_an_allow_or_the_mode_would_not() {
+    let fixture = fixture(RULES, Some("ask = [\"cargo test --release\"]\n"));
+    fixture.check(&[
+        (AskMode, "cargo publish", Ask),
+        (FullAuto, "cargo publish --dry-run", Ask),
+        (FullAuto, "(cargo publish)", Ask),
+        (AskMode, "cargo test --release", Ask),
+        (AskMode, "cargo test", Allow),
+    ]);
+    assert_eq!(
+        fixture.always(AskMode, "cargo publish"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn built_in_read_only_commands_ask_for_flags_that_write_or_run() {
+    fixture("", None).check(&[
+        (AskMode, "find . -name '*.rs'", Allow),
+        (AskMode, "find . -name x -delete", Ask),
+        (AskMode, "find . -exec rm {} ;", Ask),
+        (AskMode, "rg TODO src", Allow),
+        (AskMode, "rg --pre=cat TODO", Ask),
+        (AskMode, "git diff HEAD~1", Allow),
+        (AskMode, "git diff --output=patch", Ask),
+        (AskMode, "git log --ext-diff", Ask),
+        (AskMode, "git --no-pager log -n 3", Allow),
+        (AskMode, "git branch -a", Allow),
+        (AskMode, "git branch -D old", Ask),
+        (AskMode, "git remote -v", Allow),
+        (AskMode, "git remote add x y", Ask),
+        (AskMode, "git commit -m x", Ask),
+        (AskMode, "ps aux", Allow),
+        (AskMode, "ps e", Ask),
+        (AskMode, "sort -o out names", Ask),
+        (AskMode, "sort -ro out names", Ask),
+        (AskMode, "sort -r names", Allow),
+        (AskMode, "uniq names", Allow),
+        (AskMode, "uniq names out", Ask),
+        (AskMode, "sed -n 1,20p src/main.rs", Allow),
+        (AskMode, "sed -n '$p' src/main.rs", Allow),
+        (AskMode, "sed -i s/a/b/ src/main.rs", Ask),
+        (AskMode, "sed -n 'w out' src/main.rs", Ask),
+        (AskMode, "tree -o out", Ask),
+        (AskMode, "date -s now", Ask),
+        (AskMode, "grep -n 'end$' src/main.rs", Allow),
+    ]);
+}
+
+#[test]
+fn built_in_read_only_commands_ask_for_paths_outside_or_expanded() {
+    fixture("", None).check(&[
+        (AskMode, "cat src/main.rs", Allow),
+        (AskMode, "cat /etc/passwd", Ask),
+        (AskMode, "cat ~/.bashrc", Ask),
+        (AskMode, "cat ../outside", Ask),
+        (AskMode, "grep --file=/etc/x y", Ask),
+        (AskMode, "echo $HOME", Ask),
+        (AskMode, "git log main..feature", Allow),
+        (AskMode, "/bin/ls", Ask),
+    ]);
+}
+
+#[test]
+fn cd_stays_read_only_inside_the_workspace_and_not_beside_git() {
+    fixture("", None).check(&[
+        (AskMode, "cd src && ls", Allow),
+        (AskMode, "cd src && git status", Ask),
+        (AskMode, "cd . && git status", Allow),
+        (AskMode, "cd /tmp && ls", Ask),
+        (AskMode, "cd", Ask),
+        (AskMode, "cd missing-dir", Allow),
+    ]);
+}
+
+#[test]
+fn naming_a_secret_asks_unless_your_rule_names_it() {
+    fixture(RULES, Some("exclude = [\"notes\"]\n")).check(&[
+        (AskMode, "cat .env", Ask),
+        (AskMode, "cat .env.example", Allow),
+        (FullAuto, "cat .env", Ask),
+        (FullAuto, "(cat .env)", Ask),
+        (AskMode, "cat .env.local", Allow),
+        (AskMode, "cat ~/.ssh/id_rsa", Ask),
+        (AskMode, "grep KEY --file=.env", Ask),
+        (AskMode, "cat notes", Allow),
+        (AskMode, "head notes", Ask),
+        (AutoEdit, "touch .env", Ask),
+    ]);
+}
+
+#[test]
+fn auto_edit_runs_file_commands_only_where_an_edit_could_change_files() {
+    fixture("", None).check(&[
+        (AutoEdit, "touch src/new.rs", Allow),
+        (AutoEdit, "cp src/main.rs src/copy.rs", Allow),
+        (AutoEdit, "mv src/main.rs src/lib.rs", Allow),
+        (AutoEdit, "mkdir --mode=700 build", Allow),
+        (AutoEdit, "mv src/main.rs ../away.rs", Ask),
+        (AutoEdit, "cp src/main.rs /tmp/x", Ask),
+        (AutoEdit, "touch .git/hooks/pre-commit", Ask),
+        (AutoEdit, "cp x .oclank/config.toml", Ask),
+        (AutoEdit, "touch $HOME/x", Ask),
+        (AutoEdit, "mkdir", Ask),
+        (AutoEdit, "rm src/main.rs", Ask),
+        (AutoEdit, "sed -i s/a/b/ src/main.rs", Ask),
+    ]);
+}
+
+#[test]
+fn a_bad_rules_file_makes_every_command_ask_but_denies_still_refuse() {
+    let fixture = fixture("allow = [\"cargo test\"]\nunknown = 1\n", None);
+    fixture.check(&[
+        (AskMode, "ls", Ask),
+        (AskMode, "cargo test", Ask),
+        (FullAuto, "cargo build", Ask),
+        (FullAuto, "rm -rf /", Deny),
+    ]);
+    let reason = fixture.verdict(AskMode, "ls").reason;
+    assert!(reason.contains("rules.toml, line 2"), "{reason}");
+    assert!(
+        reason.contains("every command asks until it is fixed"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn always_saves_two_words_or_the_exact_command_for_each_part_that_asked() {
+    let fixture = fixture("", None);
+    assert_eq!(
+        fixture.always(AskMode, "cargo build --release"),
+        ["cargo build"]
+    );
+    assert_eq!(
+        fixture.always(AskMode, "npm run build && npm test && ls"),
+        ["npm run", "npm test"]
+    );
+    assert_eq!(fixture.always(AskMode, "make"), ["make"]);
+    assert_eq!(
+        fixture.always(AskMode, "python3 scripts/gen.py --all"),
+        ["python3 scripts/gen.py --all"]
+    );
+    assert_eq!(
+        fixture.always(AskMode, "bash -c 'make all'"),
+        ["bash -c 'make all'"]
+    );
+    assert_eq!(
+        fixture.always(AskMode, "git push origin main"),
+        ["git push"]
+    );
+    assert_eq!(fixture.always(FullAuto, "git push"), ["git push"]);
+    assert_eq!(fixture.always(AskMode, "make && make"), ["make"]);
+    for none in [
+        "cat .env",
+        "make > log",
+        "a; b; c; d; e; f",
+        "case x in x) ls;; esac",
+    ] {
+        assert!(fixture.always(AskMode, none).is_empty(), "{none}");
+    }
+    assert_eq!(fixture.always(ReadOnly, "make"), Vec::<String>::new());
+}
+
+#[test]
+fn a_saved_always_rule_allows_the_command_next_time() {
+    let fixture = fixture("", None);
+    let rules = fixture
+        .verdict(AskMode, "cargo build -p core && npm test")
+        .always;
+    fixture.files.save(&rules).unwrap();
+    fixture.check(&[
+        (AskMode, "cargo build -p core && npm test", Allow),
+        (AskMode, "cargo build", Allow),
+        (AskMode, "npm install", Ask),
+    ]);
+}
+
+#[test]
+fn the_reason_names_the_rule_and_its_file() {
+    let fixture = fixture(RULES, None);
+    let verdict = fixture.verdict(AskMode, "make clean");
+    assert!(
+        verdict.reason.starts_with("Rule `make clean` in "),
+        "{verdict:?}"
+    );
+    assert!(verdict.reason.ends_with("rules.toml denies this command."));
+    assert_eq!(
+        fixture.verdict(AskMode, "rm -rf /").reason,
+        "The built-in deny list refuses removing / or ~ recursively."
+    );
+    assert_eq!(
+        fixture.verdict(AskMode, "ls").reason,
+        "A built-in read-only command."
+    );
+}

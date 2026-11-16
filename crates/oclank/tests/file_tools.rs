@@ -11,7 +11,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use oclank_core::permissions::SecretExclusions;
+use oclank_core::permissions::Exclusions;
 use oclank_core::record::{JsonObject, SessionId};
 use oclank_core::tools::{FileTools, ReadCall, ReadFailure, ReadTool, Stop, WriteTool};
 use oclank_core::workspace::Workspace;
@@ -36,7 +36,7 @@ impl Drop for Scratch {
 
 fn tools(root: &Path) -> FileTools {
     let workspace = Workspace::open(root, &[]).unwrap();
-    FileTools::new(workspace, None, &SecretExclusions::default())
+    FileTools::new(workspace, None, &Exclusions::default())
 }
 
 fn args(text: &str) -> JsonObject {
@@ -63,7 +63,7 @@ fn a_named_pipe_is_refused_without_waiting_for_a_writer() {
         unreachable!()
     };
     assert!(matches!(
-        tools.read(&read, &location, &SecretExclusions::default(), &stop()),
+        tools.read(&read, &location, &Exclusions::default(), &stop()),
         Err(ReadFailure::Failed(_))
     ));
     let write = WriteTool::Write
@@ -93,7 +93,7 @@ fn guidance_links_to_excluded_or_outside_files_are_not_loaded() {
         unreachable!()
     };
     let shown = tools
-        .read(&read, &location, &SecretExclusions::default(), &stop())
+        .read(&read, &location, &Exclusions::default(), &stop())
         .unwrap();
     assert!(!shown.contains("outside text"), "{shown}");
 }
@@ -105,7 +105,8 @@ fn an_excluded_guidance_name_stays_excluded_when_it_links_to_an_allowed_file() {
     fs::write(root.0.join("instructions.txt"), "linked rules\n").unwrap();
     symlink(root.0.join("instructions.txt"), root.0.join("AGENTS.md")).unwrap();
     let workspace = Workspace::open(&root.0, &[]).unwrap();
-    let excluded = SecretExclusions::new(["AGENTS.md".parse().unwrap()]);
+    let mut excluded = Exclusions::default();
+    excluded.add(&root.0, &["AGENTS.md".to_owned()]).unwrap();
     let tools = FileTools::new(workspace, None, &excluded);
     assert!(
         !tools.guidance().contains("linked rules"),

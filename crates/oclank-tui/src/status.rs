@@ -24,15 +24,6 @@ impl Status {
     /// Takes in one event.
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
-            EventKind::Permissions(event) => match event {
-                oclank_core::frontend::PermissionEvent::Applied { mode, .. } => {
-                    self.mode = Some(*mode);
-                }
-                oclank_core::frontend::PermissionEvent::CommandHandled
-                | oclank_core::frontend::PermissionEvent::Loading
-                | oclank_core::frontend::PermissionEvent::Question { .. }
-                | oclank_core::frontend::PermissionEvent::Stopped { .. } => {}
-            },
             EventKind::Meter(cost) => self.spent = *cost,
             EventKind::Record(appended) => match &appended.record.body {
                 RecordBody::Bindings(bindings) => {
@@ -70,7 +61,7 @@ impl Status {
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
-            | EventKind::ShellPrompt { .. } => {}
+            | EventKind::Permissions(_) => {}
         }
     }
 

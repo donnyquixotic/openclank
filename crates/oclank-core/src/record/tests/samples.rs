@@ -68,6 +68,10 @@ pub(super) fn header(seq: u64, segment: u32) -> Record {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one sample of every session record type, in record order"
+)]
 fn session_bodies() -> Vec<RecordBody> {
     vec![
         RecordBody::SegmentClosed(SegmentClosed {
@@ -106,19 +110,9 @@ fn session_bodies() -> Vec<RecordBody> {
         }),
         RecordBody::Policy(Policy {
             mode: PermissionMode::AutoEdit,
-            lowered_from: None,
-            rules: vec![Rule(from_json(json!({"executable": "/usr/bin/cargo"})))],
-            deny_rules: Vec::new(),
-            protected_paths: vec![".git/**".to_owned()],
-            secret_exclusions: None,
             sandbox: sandbox_off(),
             no_sandbox_flag: false,
-            source: ConfigSource::AlwaysAnswer,
-            from_answer: Some(SessionSeq {
-                session: session(),
-                seq: Seq(4),
-            }),
-            declined: None,
+            source: ConfigSource::Command,
         }),
         RecordBody::Bindings(Bindings {
             planner: binding(),
@@ -351,29 +345,20 @@ fn tool_bodies() -> Vec<RecordBody> {
         RecordBody::PermissionDecided(PermissionDecided {
             op: Seq(7),
             decision: Decision::Ask,
-            rule: Some(Some(RuleRef {
-                policy: Seq(3),
-                index: 0,
-            })),
-            reason: "shell text".to_owned(),
-            deny_reason: Some(None),
-            policy: Seq(3),
-            live_policy: SessionSeq {
-                session: session(),
-                seq: Seq(3),
-            },
+            reason: String::new(),
+            deny_reason: None,
         }),
         RecordBody::ApprovalRequested(ApprovalRequested {
             op: Seq(7),
             intent_hash: hash('d'),
-            display: "cargo test".to_owned(),
+            display: "$ cargo test".to_owned(),
             for_session: None,
+            always: vec!["cargo test".to_owned()],
         }),
         RecordBody::ApprovalAnswered(ApprovalAnswered {
             op: Seq(7),
             intent_hash: hash('d'),
             answer: Answer::Always,
-            rule: Some(Rule(from_json(json!({"executable": "/usr/bin/cargo"})))),
         }),
         RecordBody::ToolIntent(ToolIntent {
             after: None,

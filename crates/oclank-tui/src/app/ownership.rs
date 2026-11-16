@@ -1,11 +1,11 @@
 //! One root command's ownership prompt survives until its matching reconciliation.
 
 use oclank_core::frontend::{Command, Event, EventKind};
-use oclank_core::permissions::source_load::screened_notice;
 use oclank_core::record::{
     JsonObject, Op, Ownership as ProcessOwnership, RecordBody, SessionId, Spill,
 };
 use oclank_core::redact::Redactor;
+use oclank_core::redact::{WITHHELD_MESSAGE, presentation_withheld};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
 use crate::row::Row;
@@ -139,20 +139,17 @@ fn command(args: &Spill<JsonObject>, redactor: &Redactor) -> Option<String> {
     let Spill::Inline(args) = args else {
         return None;
     };
-    let words = args.get("argv")?.as_array()?;
-    let words = words
-        .iter()
-        .map(|word| Some(serde_json::Value::String(value(word.as_str()?, redactor)).to_string()))
-        .collect::<Option<Vec<_>>>()?;
-    Some(value(&format!("shell: {}", words.join(" ")), redactor))
+    let command = args.get("command")?.as_str()?;
+    Some(value(&format!("$ {command}"), redactor))
 }
 
+/// `text` as shown, or withheld whole when it would show a credential.
 fn value(text: &str, redactor: &Redactor) -> String {
-    let mut value = screened_notice(text, redactor);
-    if value.ends_with('\n') {
-        value.pop();
+    if presentation_withheld(redactor, text) {
+        WITHHELD_MESSAGE.to_owned()
+    } else {
+        text.to_owned()
     }
-    value
 }
 
 #[cfg(test)]

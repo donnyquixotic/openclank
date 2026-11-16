@@ -1,230 +1,67 @@
-//! Commands receive one immutable allowlisted environment and the hash of its exact map.
+//! The environment a command gets: yours, unchanged, except OpenClank's
+//! own provider keys, its `OCLANK_*` variables and the names `env_exclude`
+//! lists in `config.toml`.
 
-use std::collections::{BTreeMap, btree_map::Entry};
-use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 
 use oclank_core::record::ContentHash;
 
-use super::SearchPath;
-
-const PASSTHROUGH: [&str; 12] = [
-    "TZ",
-    "CARGO_TERM_COLOR",
-    "RUST_BACKTRACE",
-    "RUST_LOG",
-    "NODE_ENV",
-    "PYTHONDONTWRITEBYTECODE",
-    "PYTHONUNBUFFERED",
-    "CI",
-    "FORCE_COLOR",
-    "TMPDIR",
-    "TMP",
-    "TEMP",
-];
-
-/// Class-only failures never retain native names, values or the supplied home.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum EnvironmentError {
-    #[error("command environment requires a valid absolute home")]
-    Home,
-    #[error("command environment pass names must be ASCII variable names of at most 256 bytes")]
-    PassName,
-    #[error("a selected command environment value is not UTF-8 or contains NUL")]
-    Value,
-    #[error("the native snapshot repeats a selected command environment key")]
-    Duplicate,
-    #[error("command environment encoding failed")]
-    Encoding(#[from] serde_json::Error),
-}
-
-/// The exact process environment and its compact sorted JSON hash remain inseparable.
-pub(crate) struct BuiltEnvironment {
+/// The variables a command gets, and the hash its intent records.
+pub(super) struct Environment {
     variables: BTreeMap<String, String>,
     hash: ContentHash,
 }
 
-impl BuiltEnvironment {
-    /// Builds from retained native inputs; pass names must come from the selected current rule.
-    ///
-    /// Home is required, absolute, UTF-8 and NUL-free; its spelling is retained. Fixed keys and
-    /// forbidden families outrank pass selection. Selected native keys must be unique, with
-    /// UTF-8, NUL-free values; empty values are retained. No native lookup is performed.
-    ///
-    /// An empty pass list serves a yes/default decision. Structural name validation grants no
-    /// authority, and this producer never obtains names from recorded policy data.
-    ///
-    /// # Errors
-    ///
-    /// Refuses invalid home/pass names, selected representation failures, duplicate selected keys
-    /// or encoding failure. Ignored entries cannot cause value or duplicate failures.
-    pub(crate) fn new(
-        snapshot: &[(OsString, OsString)],
-        home: Option<&Path>,
-        search: &SearchPath,
-        pass: &[String],
-    ) -> Result<Self, EnvironmentError> {
-        if !pass.iter().all(|name| valid_name(name)) {
-            return Err(EnvironmentError::PassName);
-        }
-        let fixed = [
-            ("PATH", search_path(search)?),
-            ("HOME", home_text(home)?.to_owned()),
-            ("LANG", "C.UTF-8".to_owned()),
-            ("LC_ALL", "C.UTF-8".to_owned()),
-            ("TERM", "dumb".to_owned()),
-            ("NO_COLOR", "1".to_owned()),
-        ];
-        let variables: BTreeMap<_, _> = fixed
+impl Environment {
+    /// `variables` without the names `excluded` lists and the `OCLANK_*`
+    /// ones. A variable whose name or value is not UTF-8 is left out, since
+    /// the supervisor passes text.
+    pub(super) fn new(
+        variables: impl IntoIterator<Item = (OsString, OsString)>,
+        excluded: &[String],
+    ) -> Self {
+        let variables: BTreeMap<String, String> = variables
             .into_iter()
-            .map(|(name, value)| (name.to_owned(), value))
+            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+            .filter(|(name, _)| !name.starts_with("OCLANK_") && !excluded.contains(name))
             .collect();
-        Self::selected(variables, snapshot, pass)
-    }
-
-    /// Selects a rule's extra names from the same retained snapshot, preserving the fixed map.
-    pub(crate) fn with_pass(
-        &self,
-        snapshot: &[(OsString, OsString)],
-        pass: &[String],
-    ) -> Result<Self, EnvironmentError> {
-        if !pass.iter().all(|name| valid_name(name)) {
-            return Err(EnvironmentError::PassName);
-        }
-        let fixed = self
-            .variables
+        let encoded: Vec<u8> = variables
             .iter()
-            .filter(|(name, _)| {
-                matches!(
-                    name.as_str(),
-                    "PATH" | "HOME" | "LANG" | "LC_ALL" | "TERM" | "NO_COLOR"
-                )
-            })
-            .map(|(name, value)| (name.clone(), value.clone()))
+            .flat_map(|(name, value)| [name.as_bytes(), b"=", value.as_bytes(), b"\0"].concat())
             .collect();
-        Self::selected(fixed, snapshot, pass)
+        let hash = ContentHash::of(&encoded);
+        Self { variables, hash }
     }
 
-    fn selected(
-        mut variables: BTreeMap<String, String>,
-        snapshot: &[(OsString, OsString)],
-        pass: &[String],
-    ) -> Result<Self, EnvironmentError> {
-        for (name, value) in snapshot {
-            let Some(name) = name.to_str().filter(|name| selected(name, pass)) else {
-                continue;
-            };
-            match variables.entry(name.to_owned()) {
-                Entry::Vacant(entry) => {
-                    entry.insert(value_text(value)?.to_owned());
-                }
-                Entry::Occupied(_) => return Err(EnvironmentError::Duplicate),
-            }
-        }
-        let hash = ContentHash::of(&serde_json::to_vec(&variables)?);
-        Ok(Self { variables, hash })
-    }
-
-    /// The exact map supplied to the process, without access to mutate its hashed values.
-    pub(crate) const fn variables(&self) -> &BTreeMap<String, String> {
+    pub(super) const fn variables(&self) -> &BTreeMap<String, String> {
         &self.variables
     }
 
-    /// BLAKE3 of the effective map's sorted compact JSON, without policy metadata.
-    pub(crate) const fn hash(&self) -> &ContentHash {
+    pub(super) const fn hash(&self) -> &ContentHash {
         &self.hash
     }
 }
 
-fn home_text(home: Option<&Path>) -> Result<&str, EnvironmentError> {
-    home.filter(|path| path.is_absolute())
-        .and_then(Path::to_str)
-        .filter(|text| !text.as_bytes().contains(&0))
-        .ok_or(EnvironmentError::Home)
-}
-
-fn search_path(search: &SearchPath) -> Result<String, EnvironmentError> {
-    search
-        .directories
-        .iter()
-        .map(|path| value_text(path.as_os_str()))
-        .collect::<Result<Vec<_>, _>>()
-        .map(|paths| paths.join(":"))
-}
-
-fn value_text(value: &OsStr) -> Result<&str, EnvironmentError> {
-    value
-        .to_str()
-        .filter(|text| !text.as_bytes().contains(&0))
-        .ok_or(EnvironmentError::Value)
-}
-
-fn valid_name(name: &str) -> bool {
-    name.len() <= 256
-        && name.as_bytes().split_first().is_some_and(|(first, rest)| {
-            (*first == b'_' || first.is_ascii_alphabetic())
-                && rest
-                    .iter()
-                    .all(|byte| *byte == b'_' || byte.is_ascii_alphanumeric())
-        })
-}
-
-fn selected(name: &str, pass: &[String]) -> bool {
-    !matches!(
-        name,
-        "PATH"
-            | "HOME"
-            | "LANG"
-            | "LC_ALL"
-            | "TERM"
-            | "NO_COLOR"
-            | "GIT_DIR"
-            | "GIT_WORK_TREE"
-            | "CARGO_TARGET_DIR"
-    ) && !forbidden(name)
-        && (PASSTHROUGH.contains(&name) || pass.iter().any(|entry| entry == name))
-}
-
-fn forbidden(name: &str) -> bool {
-    [
-        "AWS_",
-        "AZURE_",
-        "GOOGLE_",
-        "GCLOUD_",
-        "GITHUB_",
-        "GH_",
-        "GITLAB_",
-        "OPENAI_",
-        "ANTHROPIC_",
-        "OPENROUTER_",
-        "OCLANK_",
-        "TWINE_",
-        "UV_INDEX_",
-        "GIT_",
-        "SSL_CERT_",
-        "LD_",
-        "DYLD_",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix))
-        || ["_TOKEN", "_SECRET", "_API_KEY", "_PASSWORD"]
-            .iter()
-            .any(|suffix| name.ends_with(suffix))
-        || matches!(
-            name,
-            "SSH_AUTH_SOCK"
-                | "SSH_AGENT_PID"
-                | "GPG_AGENT_INFO"
-                | "GNUPGHOME"
-                | "HTTP_PROXY"
-                | "HTTPS_PROXY"
-                | "ALL_PROXY"
-                | "NO_PROXY"
-                | "CURL_CA_BUNDLE"
-                | "REQUESTS_CA_BUNDLE"
-                | "SSLKEYLOGFILE"
-        )
-}
-
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn your_environment_passes_except_provider_keys_and_our_own_variables() {
+        let environment = Environment::new(
+            [
+                ("PATH", "/usr/bin"),
+                ("SSH_AUTH_SOCK", "/run/agent"),
+                ("GITHUB_TOKEN", "ghp-yours"),
+                ("OPENROUTER_API_KEY", "sk-or-ours"),
+                ("OCLANK_MODEL", "local/x"),
+                ("SECRET_EXTRA", "x"),
+            ]
+            .map(|(name, value)| (name.into(), value.into())),
+            &["OPENROUTER_API_KEY".to_owned(), "SECRET_EXTRA".to_owned()],
+        );
+        let names: Vec<&str> = environment.variables().keys().map(String::as_str).collect();
+        assert_eq!(names, ["GITHUB_TOKEN", "PATH", "SSH_AUTH_SOCK"]);
+    }
+}

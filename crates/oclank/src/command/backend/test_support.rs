@@ -17,22 +17,27 @@ pub(crate) struct Native {
 }
 
 impl Native {
-    /// Builds the adapter from the real fixture scope and data roots.
+    /// Builds the adapter for commands in `worktree`.
     pub(crate) fn new(
         worktree: &Path,
-        data: &Path,
         executable: PathBuf,
         point: Point,
         kind: FailureKind,
     ) -> Self {
+        let shell = if matches!(point, Point::LaunchError) {
+            use std::os::unix::fs::PermissionsExt as _;
+            let vanishing = worktree.join("vanishing");
+            std::fs::write(&vanishing, b"#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&vanishing, std::fs::Permissions::from_mode(0o700)).unwrap();
+            vanishing.to_str().unwrap().to_owned()
+        } else {
+            "/bin/sh".to_owned()
+        };
         Self {
             backend: Backend {
-                search: SearchPath::new(worktree, Some(std::ffi::OsStr::new("/usr/bin:/bin")))
-                    .unwrap(),
-                binding: crate::repository::bind(worktree).unwrap(),
-                data: Arc::new(DataRoots::new(data, data).unwrap()),
-                environment: vec![].into(),
-                home: Some(data.to_owned()),
+                shell,
+                workspace: worktree.to_str().unwrap().to_owned(),
+                environment: Arc::new(Environment::new([], &[])),
                 self_exe: executable,
             },
             point,
@@ -56,7 +61,8 @@ impl CommandBackend for Native {
             0,
             "later call reached native preparation"
         );
-        let invocation = self.backend.prepare_invocation(call, stop)?;
+        stop.check()?;
+        let invocation = self.backend.invocation(call);
         Ok(Box::new(Fault {
             invocation,
             point: self.point,
@@ -76,35 +82,16 @@ struct Fault {
     dispatched: Arc<AtomicUsize>,
 }
 impl Prepared for Fault {
-    fn facts(&self) -> CommandFacts<'_> {
-        self.invocation.facts()
-    }
-    fn lookup(&self) -> &str {
-        self.invocation.lookup()
-    }
-
-    fn argv(&self) -> &[String] {
-        self.invocation.argv()
-    }
     fn timeout(&self) -> std::time::Duration {
         self.invocation.timeout()
     }
     fn env_policy(&self) -> &ContentHash {
         self.invocation.env_policy()
     }
-    fn configure_rule(
-        &mut self,
-        pass: &[String],
-        timeout: std::time::Duration,
-    ) -> Result<(), CommandFailure> {
-        self.invocation.configure_rule(pass, timeout)
-    }
-
     fn run(
         self: Box<Self>,
         context: &CaptureContext,
         stop: &Stop,
-        spawned: &mut dyn FnMut(),
         started: &mut dyn FnMut(ProcessIdentity, u32) -> bool,
     ) -> Result<ReleasedCommand, CommandFailure> {
         assert_eq!(
@@ -122,14 +109,13 @@ impl Prepared for Fault {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
-        let executable = self.invocation.command.executable();
         if matches!(self.point, Point::LaunchError) {
-            std::fs::remove_file(executable.lookup()).unwrap();
+            std::fs::remove_file(&self.invocation.shell).unwrap();
         }
         let spec = SandboxSpec {
-            lookup: executable.lookup().into(),
-            argv: executable.argv().into(),
-            cwd: self.invocation.command.worktree().to_str().unwrap().into(),
+            lookup: Cow::Borrowed(&self.invocation.shell),
+            argv: Cow::Borrowed(&self.invocation.argv),
+            cwd: Cow::Borrowed(&self.invocation.workspace),
             environment: Cow::Borrowed(self.invocation.environment.variables()),
             timeout_ms: self.invocation.timeout_ms,
             engine_pid: if matches!(self.point, Point::Lost) {
@@ -144,7 +130,7 @@ impl Prepared for Fault {
             context,
             stop,
             (self.point, self.kind),
-            spawned,
+            &mut || {},
             &mut |identity, command| started(identity, command.pgid),
         );
         assert!(

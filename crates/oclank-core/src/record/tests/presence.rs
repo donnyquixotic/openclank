@@ -88,45 +88,6 @@ fn raw_signal_null_is_invalid_even_without_a_read_marker() {
 }
 
 #[test]
-fn raw_permission_evidence_keeps_omission_null_and_values_distinct() {
-    for (evidence, rule, denial) in [
-        ("", None, None),
-        (
-            r#", "rule":null,"deny_reason":null"#,
-            Some(None),
-            Some(None),
-        ),
-        (
-            r#", "rule":{"policy":1,"index":0},"deny_reason":"protected_path""#,
-            Some(Some(RuleRef {
-                policy: Seq(1),
-                index: 0,
-            })),
-            Some(Some(PolicyDenial::ProtectedPath)),
-        ),
-    ] {
-        let raw = format!(
-            r#"{{"seq":3,"at":"t","type":"permission_decided",
-            "op":2,"decision":"deny","reason":"r","policy":1,
-            "live_policy":{{"session":"019a6d0e-7c00-7000-8000-000000000001","seq":1}}
-            {evidence}}}"#
-        );
-        let record: Record = serde_json::from_slice(raw.as_bytes()).unwrap();
-        let encoded = serde_json::to_vec(&record).unwrap();
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&encoded).unwrap(),
-            serde_json::from_str::<serde_json::Value>(&raw).unwrap()
-        );
-        assert_eq!(serde_json::from_slice::<Record>(&encoded).unwrap(), record);
-        let RecordBody::PermissionDecided(decided) = record.body else {
-            panic!("not a decision");
-        };
-        assert_eq!(decided.rule, rule);
-        assert_eq!(decided.deny_reason, denial);
-    }
-}
-
-#[test]
 fn a_preimage_mode_is_kept_when_recorded_and_absent_otherwise() {
     let hash = ContentHash::of(b"before");
     let preimage = |mode: &str| {

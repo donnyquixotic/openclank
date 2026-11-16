@@ -1,7 +1,8 @@
 //! The user's configuration, `config.toml` in the configuration directory:
-//! the session's model, the endpoints setup made, and model entries that
-//! extend the catalog. No key is ever in it; an endpoint says where its key
-//! is kept. `OCLANK_MODEL` overrides the model.
+//! the session's model, the endpoints setup made, model entries that extend
+//! the catalog, and the variables commands are not given. No key is ever in
+//! it; an endpoint says where its key is kept. `OCLANK_MODEL` overrides the
+//! model.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -37,6 +38,9 @@ pub(crate) struct Config {
     pub(crate) endpoints: BTreeMap<EndpointId, EndpointConfig>,
     /// Entries that replace or extend the catalog's.
     pub(crate) models: Vec<CatalogEntry>,
+    /// Variables left out of every command's environment, besides the
+    /// endpoints' key variables.
+    pub(crate) env_exclude: Vec<String>,
 }
 
 /// An endpoint as the configuration describes it.
@@ -143,6 +147,8 @@ struct RawConfig {
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
     models: Vec<CatalogEntry>,
+    #[serde(default)]
+    env_exclude: Vec<String>,
 }
 
 /// The lock file that serializes changes to the configuration and the keys
@@ -322,7 +328,23 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         model,
         endpoints,
         models: raw.models,
+        env_exclude: raw.env_exclude,
     })
+}
+
+impl Config {
+    /// The variables commands are not given: each endpoint's key variable
+    /// and the names `env_exclude` lists.
+    pub(crate) fn excluded_variables(&self) -> Vec<String> {
+        self.endpoints
+            .values()
+            .filter_map(|endpoint| match &endpoint.key {
+                Some(KeySource::Env(name)) => Some(name.clone()),
+                Some(KeySource::Keychain | KeySource::File) | None => None,
+            })
+            .chain(self.env_exclude.iter().cloned())
+            .collect()
+    }
 }
 
 /// Whether `name` can name an environment variable on every platform.

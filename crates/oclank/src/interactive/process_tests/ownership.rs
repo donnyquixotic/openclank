@@ -15,7 +15,7 @@ pub(super) fn child(delayed: bool) -> ! {
     for body in [
         json!({"type":"tool_call","op":7,"call_id":"","tool":"shell","args_display":"","origin":"user"}),
         json!({
-            "type":"tool_intent","op":7,"tool":"shell","args":{"argv":["sleep","9",KEY]},
+            "type":"tool_intent","op":7,"tool":"shell","args":{"command":format!("sleep 9 {KEY}")},
             "intent_hash":ContentHash::of(b"fixture"),"cwd":"/work","observed_absent":[],
             "sandbox":{"applied":"none","network":true},
             "env_policy":ContentHash::of(b"environment"),"timeout_ms":1000,"policy":1
@@ -78,9 +78,8 @@ fn terminal_ownership_keys_acknowledge_or_quit_and_restore_terminal_flags() {
         control.set_nonblocking(false).unwrap();
         control.set_read_timeout(Some(PATIENCE)).unwrap();
         terminal.wait_for(b"Acknowledge");
-        terminal.wait_for(b"\"sleep\"");
         terminal.wait_for(b"17.");
-        terminal.wait_for(b"\"[!]\"");
+        terminal.wait_for(b"[!]");
         assert!(!terminal.cooked());
         terminal.send(key);
         let mut answer = String::new();
@@ -104,7 +103,7 @@ fn delayed_child(
     let mut pending = false;
     let mut checked = false;
     oclank_tui::test_support::observe(move |point| match point {
-        oclank_tui::test_support::Point::Enter(_) => pending = true,
+        oclank_tui::test_support::Point::Enter => pending = true,
         oclank_tui::test_support::Point::Tick if pending && !checked => {
             checked = true;
             writeln!(observed, "input-consumed").unwrap();

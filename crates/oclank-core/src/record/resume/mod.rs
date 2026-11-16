@@ -11,11 +11,8 @@
 mod children;
 mod details;
 mod edit;
-mod grant_stores;
-mod grants;
 mod policy;
 mod probe;
-mod read_proof;
 mod reconcile;
 mod settle;
 mod upgrade;
@@ -36,9 +33,6 @@ use crate::record::replay::Payloads;
 use crate::redact::Redactor;
 pub use details::ReconcileDetails;
 pub use edit::Inspected;
-pub use grant_stores::GrantStores;
-pub(crate) use grants::has_unclosed;
-pub use grants::{GrantClosure, Grants, PendingGrant, Stored};
 pub use policy::PolicyPublicationError;
 pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, STOP_WAIT, Unbound, probe};
 pub use reconcile::{Action, MAX_NOTE_BYTES, ReconcileError};
@@ -62,12 +56,6 @@ pub struct ResumedSession {
     pub reconcile: Vec<ReconcileEntry>,
     /// Whether a torn tail was removed on open.
     pub repaired: bool,
-    /// The `always` answers whose rules this resume stored or declined,
-    /// which the session-start path closes with `policy {from_answer}`.
-    pub grants: Vec<GrantClosure>,
-    /// The `always` answers whose rules could not be shown durable, which
-    /// stay open and are named to the user.
-    pub pending_grants: Vec<PendingGrant>,
     /// The children of open delegates, held under their locks until each
     /// delegate's outcome exists.
     children: BTreeMap<SessionId, OpenChild>,
@@ -177,29 +165,6 @@ pub fn resume(
     redactor: &Arc<Redactor>,
     layout: &Layout,
     inspector: &dyn Inspector,
-    grants: &dyn Grants,
-) -> Result<ResumedSession, ResumeError> {
-    resume_with_stores(
-        effects,
-        redactor,
-        layout,
-        inspector,
-        &grant_stores::OneStore(grants),
-    )
-}
-
-/// Resumes records while selecting a scoped grant store independently for each affected session.
-///
-/// # Errors
-///
-/// Returns [`ResumeError`] for record failures. Store selection failures leave answers pending
-/// while record-only recovery continues.
-pub fn resume_with_stores(
-    effects: &Arc<dyn Effects>,
-    redactor: &Arc<Redactor>,
-    layout: &Layout,
-    inspector: &dyn Inspector,
-    grants: &dyn GrantStores,
 ) -> Result<ResumedSession, ResumeError> {
     let Opened {
         records,
@@ -208,28 +173,21 @@ pub fn resume_with_stores(
     } = open(Arc::clone(effects), Arc::clone(redactor), layout.clone())?;
     let payloads = Payloads::new(effects.as_ref(), layout);
     let found = Replay::fold(&records, &payloads)?;
-    let proven_reads = read_proof::root(&records, &payloads, &found.operations);
     let from_seq = records.last().map_or(Seq(0), |record| record.seq);
     let original_len = records.len();
     let mut session = Session { writer, records };
-    let mut stored =
-        grants::store_unclosed(&session.records, session.id(), &session.records, grants);
     let recovery = Recovery {
         effects,
         redactor,
         inspector,
-        grants,
     };
     let children = children::recover(&session, layout, &found.operations, &recovery)?;
     let reconcile = settle::operations(
         &mut session,
         &found.operations,
         inspector,
-        &stored.declined_calls,
         children.delegates,
-        &proven_reads,
     )?;
-    stored.extend(children.grants);
     finish_open_turn(&mut session, &found)?;
     session.append(RecordBody::Resumed(resumed_record(
         from_seq, repaired, &reconcile, found,
@@ -242,8 +200,6 @@ pub fn resume_with_stores(
         replay,
         reconcile,
         repaired,
-        grants: stored.closures,
-        pending_grants: stored.pending,
         children: children.open,
         automatic_closures,
     })

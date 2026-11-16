@@ -80,19 +80,15 @@ fn explicit_roots_are_read_only_and_children_are_rejected_before_recovery() {
     bytes.extend_from_slice(b"{torn");
     fs::write(child.segment(1), &bytes).unwrap();
     let lock = fs::read(child.lock()).unwrap();
-    let refused =
-        crate::policy_sources::resume::recover(&f.effects, &f.redactor, &child, &f.data, |_| {
-            panic!("child rejection loads no sources")
-        });
+    let refused = crate::recovery::resumed::recover(&f.effects, &f.redactor, &child);
     assert!(matches!(
         refused,
-        Err(crate::policy_sources::resume::RecoverError::Selection(
+        Err(crate::recovery::resumed::RecoverError::Selection(
             Error::Child
         ))
     ));
     assert_eq!(fs::read(child.segment(1)).unwrap(), bytes, "no repair");
     assert_eq!(fs::read(child.lock()).unwrap(), lock, "no writer");
-    assert!(!f.data.join("rules").exists());
 }
 
 #[test]

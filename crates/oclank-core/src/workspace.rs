@@ -7,7 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::permissions::{SecretExclusions, matches_builtin_secret_name};
+use crate::permissions::Exclusions;
 
 /// The directory a session works in, the Git repository around it, and the
 /// directories OpenClank keeps its own configuration and data in.
@@ -96,16 +96,9 @@ impl Workspace {
     /// Whether a built-in or configured secret exclusion names `location`,
     /// as requested or as resolved.
     #[must_use]
-    pub fn is_excluded(&self, location: &Location, exclusions: &SecretExclusions) -> bool {
-        excluded(&location.requested, exclusions)
-            || self.is_excluded_path(&location.path, exclusions)
-    }
-
-    /// Whether a secret exclusion names any part of the absolute `path`, so
-    /// starting inside an excluded directory keeps it excluded.
-    #[must_use]
-    pub fn is_excluded_path(&self, path: &Path, exclusions: &SecretExclusions) -> bool {
-        excluded(path, exclusions)
+    pub fn is_excluded(&self, location: &Location, exclusions: &Exclusions) -> bool {
+        exclusions.excludes(&self.root.join(&location.requested))
+            || exclusions.excludes(&location.path)
     }
 
     /// How the records name `location`: relative to the top of the working
@@ -220,20 +213,6 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
-}
-
-fn excluded(path: &Path, exclusions: &SecretExclusions) -> bool {
-    let names = || {
-        path.components().filter_map(|component| match component {
-            Component::Normal(name) => Some(name.as_encoded_bytes()),
-            _ => None,
-        })
-    };
-    matches_builtin_secret_name(path)
-        || exclusions
-            .as_slice()
-            .iter()
-            .any(|pattern| pattern.matches_components(names()))
 }
 
 fn protected_name(path: &Path) -> bool {

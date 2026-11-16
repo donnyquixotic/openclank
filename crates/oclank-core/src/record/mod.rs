@@ -14,7 +14,6 @@ mod fields;
 mod git_identity;
 mod layout;
 mod offering;
-mod policy;
 mod read_identity;
 #[expect(
     missing_docs,
@@ -48,7 +47,6 @@ pub use layout::Layout;
 pub use offering::{
     MAX_OFFERED_TOOL_NAME_BYTES, MAX_OFFERED_TOOLS_BYTES, OfferedTools, OfferedToolsError,
 };
-pub use policy::{MAX_POLICY_LIST_BYTES, PolicyTooLarge};
 pub use read_identity::ReadIdentityErrorKind;
 pub use read_intent::{AfterImage, ReadExecution};
 pub use reader::{OpenError, Opened, open};
@@ -57,12 +55,10 @@ pub use replay::{
     ToolOperation, ToolState, UncalledToolUse, UndoOperation,
 };
 pub use request::*;
-pub(crate) use resume::has_unclosed;
 pub use resume::{
-    Action, BoundSupervisor, GitUpgradeError, GrantClosure, GrantStores, Grants, Inspected,
-    Inspector, MAX_NOTE_BYTES, PendingGrant, PolicyPublicationError, Probe, ProcessHandle,
-    Processes, ReconcileDetails, ReconcileError, ResumeError, ResumedSession, STOP_WAIT, Stored,
-    Unbound, probe, resume, resume_with_stores,
+    Action, BoundSupervisor, GitUpgradeError, Inspected, Inspector, MAX_NOTE_BYTES,
+    PolicyPublicationError, Probe, ProcessHandle, Processes, ReconcileDetails, ReconcileError,
+    ResumeError, ResumedSession, STOP_WAIT, Unbound, probe, resume,
 };
 pub use session::*;
 pub use tool::*;

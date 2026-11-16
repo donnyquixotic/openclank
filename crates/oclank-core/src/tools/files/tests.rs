@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::permissions::SecretExclusions;
+use crate::permissions::Exclusions;
 use crate::record::{EditClass, JsonObject};
 use crate::scratch::Scratch;
 use crate::tools::{ReadCall, ReadTool, WriteCall, WriteFailure, WriteTool};
@@ -14,7 +14,7 @@ fn tools(root: &Scratch) -> FileTools {
     FileTools::new(
         Workspace::open(root, &[]).unwrap(),
         None,
-        &SecretExclusions::default(),
+        &Exclusions::default(),
     )
 }
 
@@ -41,7 +41,7 @@ fn write_call(tool: WriteTool, value: Value) -> WriteCall {
 fn run(tools: &FileTools, tool: ReadTool, value: Value) -> Result<String, ReadFailure> {
     let call = read_call(tool, value);
     let location = tools.workspace().locate(call.path()).unwrap();
-    let none = SecretExclusions::default();
+    let none = Exclusions::default();
     match &call {
         ReadCall::Read(args) => tools.read(args, &location, &none, &stop()),
         ReadCall::List(_) => tools.list(&location, &none, &stop()),
@@ -101,7 +101,7 @@ fn guidance_comes_from_the_personal_file_and_the_repository_down_to_the_workspac
     root.file("crates/core/src/AGENTS.md", "Nested rules.");
     let personal = root.file("personal/AGENTS.md", "Mine.");
     let workspace = Workspace::open(&root.join("crates/core"), &[]).unwrap();
-    let tools = FileTools::new(workspace, Some(&personal), &SecretExclusions::default());
+    let tools = FileTools::new(workspace, Some(&personal), &Exclusions::default());
     let guidance = tools.guidance();
     let order: Vec<_> = ["Mine.", "Top rules.", "Crate rules."]
         .into_iter()
@@ -185,7 +185,7 @@ fn a_search_that_is_cancelled_stops() {
     let location = tools.workspace().locate(".").unwrap();
     let stopped = Stop::new(cancel, Instant::now() + Duration::from_secs(30));
     assert!(matches!(
-        tools.grep(args, &location, &SecretExclusions::default(), &stopped),
+        tools.grep(args, &location, &Exclusions::default(), &stopped),
         Err(ReadFailure::Stopped(Stopped::Cancelled))
     ));
 }
@@ -385,7 +385,7 @@ fn a_change_from_a_nested_workspace_records_its_path_from_the_working_tree() {
     let tools = FileTools::new(
         Workspace::open(&root.join("sub"), &[]).unwrap(),
         None,
-        &SecretExclusions::default(),
+        &Exclusions::default(),
     );
     let call = write_call(WriteTool::Write, json!({"path": "new.txt", "content": "x"}));
     let location = tools.workspace().locate(call.path()).unwrap();

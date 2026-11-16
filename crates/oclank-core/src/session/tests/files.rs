@@ -23,16 +23,6 @@ pub(super) fn bodies_of(fs: &SimFs) -> Vec<RecordBody> {
         .collect()
 }
 
-/// A front-end submission of `text`.
-pub(super) fn submission(text: &str) -> crate::frontend::Submission {
-    crate::frontend::Submission {
-        text: text.to_owned(),
-        attachments: Vec::new(),
-        images: Vec::new(),
-        source: InputSource::Stdin,
-    }
-}
-
 /// One interactive turn in `mode` over the workspace `root`, the model
 /// making `calls` before it answers, each prompt answered with the next of
 /// `answers`. Returns the records and the model's first request.
@@ -50,7 +40,7 @@ fn turn(
     setup.files = Some(Arc::new(FileTools::new(
         workspace,
         None,
-        &crate::permissions::SecretExclusions::default(),
+        &crate::permissions::Exclusions::default(),
     )));
     let (sender, commands) = mpsc::channel(64);
     let answers = Mutex::new(answers.into_iter());
@@ -279,7 +269,7 @@ fn protected_paths_are_never_written() {
     );
     for decided in decisions(&bodies) {
         assert_eq!(decided.decision, Decision::Deny);
-        assert_eq!(decided.deny_reason, Some(Some(PolicyDenial::ProtectedPath)));
+        assert_eq!(decided.deny_reason, Some(PolicyDenial::ProtectedPath));
     }
     assert!(!root.join(".git").exists() && !root.join(".oclank").exists());
 }

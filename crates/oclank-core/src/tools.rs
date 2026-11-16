@@ -10,7 +10,7 @@ mod arguments;
 )]
 pub mod command;
 mod files;
-pub(crate) mod shell;
+mod shell;
 mod stop;
 mod write;
 
@@ -29,11 +29,6 @@ pub use arguments::{
 };
 pub use files::{Change, FileTools, ReadFailure};
 pub use shell::ShellCall;
-pub use shell::input::script_source_preview;
-#[cfg(feature = "test-support")]
-pub use shell::input::{ScriptInput, ScriptInputError};
-#[cfg(feature = "test-support")]
-pub use shell::screening::{PreparedScript, ScriptRefusal};
 pub use stop::{Stop, Stopped};
 pub use write::{
     EditArgs, MAX_EDIT_BYTES, MAX_EDIT_STRING_BYTES, MAX_WRITE_CONTENT_BYTES, WriteArgs, WriteCall,

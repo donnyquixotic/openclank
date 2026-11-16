@@ -1,15 +1,12 @@
-//! Startup presents screened notices and asks for baseline relaxation before terminal raw mode or records.
+//! What startup asks or tells on the terminal before the session starts:
+//! the one-time folder trust question, and what is wrong with a rules file.
 
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 
-use crate::policy_sources::start::{Consent, Diagnostic};
-use crate::policy_sources::transaction::document::{Relaxation, Restrictions};
-use oclank_core::permissions::source_load::{
-    diagnostic_display as diagnostic_line, project_relaxation_display, screened_notice as screened,
-};
 use oclank_core::redact::Redactor;
 
-/// Headless startup never consumes input as an acknowledgement.
+/// Whether startup can ask: a headless run never reads input as an answer.
 #[derive(Clone, Copy)]
 pub(crate) enum Interaction {
     Terminal,
@@ -17,62 +14,76 @@ pub(crate) enum Interaction {
 }
 
 impl Interaction {
-    pub(super) fn confirm(
-        self,
-        loss: &Relaxation,
-        target: &Restrictions,
-        redactor: &Redactor,
-    ) -> io::Result<Consent> {
-        confirm(
-            self,
-            &mut io::stdin().lock(),
-            &mut io::stderr().lock(),
-            loss,
-            target,
-            redactor,
-        )
+    /// Asks whether you trust the files in `folder`, unless the run is
+    /// headless, which does not ask. Returns whether the session may start.
+    pub(super) fn trust(self, folder: &Path) -> io::Result<bool> {
+        match self {
+            Self::Headless => Ok(true),
+            Self::Terminal => ask_trust(&mut io::stdin().lock(), &mut io::stderr().lock(), folder),
+        }
     }
 }
 
-pub(super) fn diagnostics(items: &[Diagnostic], redactor: &Redactor) -> io::Result<()> {
+/// Shows each problem with a rules file, which makes every command ask.
+pub(super) fn problems(problems: &[String], redactor: &Redactor) -> io::Result<()> {
     let mut out = io::stderr().lock();
-    for item in items {
-        out.write_all(
-            diagnostic_line(item, redactor)
-                .map_err(io::Error::other)?
-                .as_bytes(),
+    for problem in problems {
+        writeln!(
+            out,
+            "oclank: {}; every command asks until it is fixed",
+            redactor.screen(problem)
         )?;
     }
     Ok(())
 }
 
-fn confirm(
-    interaction: Interaction,
-    input: &mut impl BufRead,
-    out: &mut impl Write,
-    loss: &Relaxation,
-    target: &Restrictions,
-    redactor: &Redactor,
-) -> io::Result<Consent> {
-    out.write_all(
-        project_relaxation_display(loss, target, redactor)
-            .map_err(io::Error::other)?
-            .as_bytes(),
+fn ask_trust(input: &mut impl BufRead, out: &mut impl Write, folder: &Path) -> io::Result<bool> {
+    write!(
+        out,
+        "Do you trust the files in {}?\nOpenClank reads them and runs the commands you allow; Git's own configuration there can run programs too.\nTrust this folder? [y/N] ",
+        folder.display()
     )?;
-    if matches!(interaction, Interaction::Headless) {
-        return Ok(Consent::Headless);
-    }
-    out.write_all(screened("Accept this relaxation? [y/N]", redactor).as_bytes())?;
     out.flush()?;
     let mut line = String::new();
-    if input.read_line(&mut line)? != 0
-        && (line.trim().eq_ignore_ascii_case("y") || line.trim().eq_ignore_ascii_case("yes"))
-    {
-        Ok(Consent::Accepted)
-    } else {
-        Ok(Consent::Refused)
-    }
+    input.read_line(&mut line)?;
+    let answer = line.trim();
+    Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    fn answered(input: &str) -> (bool, String) {
+        let mut out = Vec::new();
+        let trusted = ask_trust(&mut input.as_bytes(), &mut out, Path::new("/work/repo")).unwrap();
+        (trusted, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn only_yes_trusts_the_folder() {
+        for (input, expected) in [
+            ("y\n", true),
+            ("YES\n", true),
+            ("n\n", false),
+            ("\n", false),
+            ("", false),
+        ] {
+            assert_eq!(answered(input).0, expected, "{input:?}");
+        }
+        assert!(
+            answered("y\n")
+                .1
+                .starts_with("Do you trust the files in /work/repo?")
+        );
+    }
+
+    #[test]
+    fn a_headless_start_does_not_ask() {
+        assert!(
+            Interaction::Headless
+                .trust(Path::new("/work/repo"))
+                .unwrap()
+        );
+    }
+}

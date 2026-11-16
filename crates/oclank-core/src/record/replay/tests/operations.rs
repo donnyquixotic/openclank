@@ -6,14 +6,8 @@ fn decided(session: &mut Session, op: Seq, decision: Decision) {
     session.append(RecordBody::PermissionDecided(PermissionDecided {
         op,
         decision,
-        rule: Some(None),
         reason: "because".to_owned(),
-        deny_reason: Some((decision == Decision::Deny).then_some(PolicyDenial::Rule)),
-        policy: Seq(1),
-        live_policy: SessionSeq {
-            session: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
-            seq: Seq(1),
-        },
+        deny_reason: (decision == Decision::Deny).then_some(PolicyDenial::Rule),
     }));
 }
 
@@ -23,6 +17,7 @@ fn prompted(session: &mut Session, op: Seq) {
         intent_hash: hash(),
         display: "run?".to_owned(),
         for_session: None,
+        always: Vec::new(),
     }));
 }
 
@@ -31,7 +26,6 @@ fn answered(session: &mut Session, op: Seq, answer: Answer) {
         op,
         intent_hash: hash(),
         answer,
-        rule: None,
     }));
 }
 

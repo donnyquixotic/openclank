@@ -1,9 +1,8 @@
-//! Tool previews and outcomes are displayed once per operation. A command's complete
-//! display keeps its operation identity through final wrapping so approval can depend on
-//! the actual rendered result.
+//! Tool previews and outcomes, each shown once per operation: an edit's
+//! change or a command, then how it ended.
 
-use oclank_core::frontend::ShellPromptId;
-use oclank_core::record::{Op, Spill, ToolCall, ToolOutcome, ToolStatus};
+use oclank_core::frontend::Permissions;
+use oclank_core::record::{Decision, Op, Spill, ToolCall, ToolOutcome, ToolStatus};
 use ratatui::style::{Color, Modifier, Style};
 
 use super::{Transcript, error_row, note_row};
@@ -19,12 +18,6 @@ pub(super) struct Operation {
 }
 
 impl Transcript {
-    /// Each rule preview or returned command is a fresh literal consent unit.
-    pub(super) fn shell_preview(&mut self, id: ShellPromptId, display: &str) {
-        self.end_reply();
-        self.finish_unit(change_rows(display, true), Some(id));
-    }
-
     /// Remembers an operation whose preview is shown when known.
     pub(super) fn tool_call(&mut self, call: &ToolCall) {
         if DISPLAYED_TOOLS.contains(&call.tool.as_str()) {
@@ -53,16 +46,34 @@ impl Transcript {
         if std::mem::replace(&mut operation.shown, true) {
             return;
         }
-        let command = operation.shell.then_some(ShellPromptId::initial(op));
-        let rows = change_rows(display, command.is_some());
-        // Command consent must retain the final fit's withholding result.
-        let rows = if command.is_some() {
-            rows
-        } else {
-            self.composed(rows)
-        };
+        let rows = self.composed(change_rows(display));
         self.end_reply();
-        self.finish_unit(rows, command);
+        self.finish(rows);
+    }
+
+    /// Lists the mode and the rules `/permissions` asked for.
+    pub(super) fn permissions(&mut self, permissions: &Permissions) {
+        let mut lines = vec![format!(
+            "Mode: {}",
+            crate::status::mode_name(permissions.mode)
+        )];
+        lines.extend(permissions.rules.iter().map(|rule| {
+            let decision = match rule.decision {
+                Decision::Allow => "allow",
+                Decision::Ask => "ask",
+                Decision::Deny => "deny",
+            };
+            let source = rule.source.as_deref().unwrap_or("built in");
+            format!("  {decision:<5} {}  ({source})", rule.rule)
+        }));
+        lines.extend(
+            permissions
+                .problems
+                .iter()
+                .map(|problem| format!("  ! {problem}")),
+        );
+        lines.push(crate::command::PERMISSIONS_USAGE.to_owned());
+        self.notice(&lines);
     }
 
     /// Shows the result a displayed operation ended with.
@@ -91,14 +102,8 @@ impl Transcript {
 
 /// A change's display as rows: its header bold, then its diff with removed
 /// lines red, added lines green and hunk headers dim.
-fn change_rows(display: &str, literal: bool) -> Vec<Row> {
-    let row = || {
-        if literal {
-            Row::literal()
-        } else {
-            Row::default()
-        }
-    };
+fn change_rows(display: &str) -> Vec<Row> {
+    let row = Row::default;
     let mut lines = display.lines();
     let mut rows = Vec::new();
     if let Some(header) = lines.next() {
