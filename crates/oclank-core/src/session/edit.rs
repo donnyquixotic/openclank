@@ -165,7 +165,7 @@ impl Session {
         let outcome = saved_outcome(&self.redactor, op, &change, saved, elapsed, undo);
         if outcome.status == ToolStatus::Ok {
             self.touched_this_turn
-                .insert(change.path().to_owned(), change.after().hash);
+                .insert(change.recorded().to_owned(), change.after().hash);
         }
         self.write_outcome(outcome)?;
         Ok(Ran::Finished)
@@ -186,7 +186,7 @@ impl Session {
         let Some(before) = change.before() else {
             return Ok(Ok(None));
         };
-        if self.touched_this_turn.get(change.path()) == Some(&ContentHash::of(before)) {
+        if self.touched_this_turn.get(change.recorded()) == Some(&ContentHash::of(before)) {
             return Ok(Ok(None));
         }
         if self.redactor.finds_credential_bytes(before) {

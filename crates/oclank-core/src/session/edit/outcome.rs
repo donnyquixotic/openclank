@@ -26,7 +26,7 @@ pub(super) fn saved_outcome(
         Ok(result) => ToolOutcome {
             duration_ms,
             touched: Some(vec![Touched {
-                path: change.path().to_owned(),
+                path: change.recorded().to_owned(),
                 before: change.preimage().map(|preimage| preimage.hash),
                 after: Some(change.after().hash),
                 mode_before: None,

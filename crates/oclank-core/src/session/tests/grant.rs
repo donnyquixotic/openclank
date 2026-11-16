@@ -351,7 +351,11 @@ fn grant_hold_stops_offered_calls_before_preparation_and_propagates_writer_damag
         let root = crate::scratch::Scratch::new();
         root.file("later", "never read");
         let workspace = crate::workspace::Workspace::open(&root, &[]).unwrap();
-        h.session.files = Some(Arc::new(FileTools::new(workspace, None)));
+        h.session.files = Some(Arc::new(FileTools::new(
+            workspace,
+            None,
+            &crate::permissions::SecretExclusions::default(),
+        )));
         let (_, answer) = pending(&mut h.session);
         h.session.fail_grant(answer, "failed").unwrap();
         let content = [ContentBlock::ToolUse {

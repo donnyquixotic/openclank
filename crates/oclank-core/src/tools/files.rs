@@ -17,6 +17,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use change::Change;
 
 use super::{MAX_EDIT_BYTES, ReadArgs, Stop, Stopped};
+use crate::permissions::SecretExclusions;
 use crate::record::ContentHash;
 use crate::workspace::{Location, Workspace};
 
@@ -53,10 +54,14 @@ pub enum ReadFailure {
 impl FileTools {
     /// The tools of a session in `workspace`, with the guidance it starts
     /// with: the personal file at `personal`, then each `AGENTS.md` from the
-    /// repository's top down to the workspace.
+    /// repository's top down to the workspace, none that `exclusions` name.
     #[must_use]
-    pub fn new(workspace: Workspace, personal: Option<&Path>) -> Self {
-        let guidance = guidance::at_start(&workspace, personal);
+    pub fn new(
+        workspace: Workspace,
+        personal: Option<&Path>,
+        exclusions: &SecretExclusions,
+    ) -> Self {
+        let guidance = guidance::at_start(&workspace, personal, exclusions);
         Self {
             workspace,
             guidance,
@@ -89,12 +94,19 @@ impl FileTools {
         &self,
         args: &ReadArgs,
         location: &Location,
+        exclusions: &SecretExclusions,
         stop: &Stop,
     ) -> Result<String, ReadFailure> {
         let metadata = fs::metadata(location.path())?;
         if metadata.is_dir() {
             return Err(ReadFailure::Failed(format!(
                 "{} is a directory; use list to see its entries.",
+                location.shown()
+            )));
+        }
+        if !metadata.is_file() {
+            return Err(ReadFailure::Failed(format!(
+                "{} is not a regular file.",
                 location.shown()
             )));
         }
@@ -112,13 +124,18 @@ impl FileTools {
         self.seen()
             .files
             .insert(location.path().to_owned(), ContentHash::of(&bytes));
-        Ok(self.with_nested_guidance(location, shown))
+        Ok(self.with_nested_guidance(location, exclusions, shown))
     }
 
     /// `result` preceded by any nested `AGENTS.md` between the workspace and
     /// `location` that the conversation does not have yet.
-    fn with_nested_guidance(&self, location: &Location, result: String) -> String {
-        let fresh: Vec<_> = guidance::nested(&self.workspace, location)
+    fn with_nested_guidance(
+        &self,
+        location: &Location,
+        exclusions: &SecretExclusions,
+        result: String,
+    ) -> String {
+        let fresh: Vec<_> = guidance::nested(&self.workspace, location, exclusions)
             .into_iter()
             .filter(|(file, _)| self.seen().guidance.insert(file.clone()))
             .map(|(_, text)| text)

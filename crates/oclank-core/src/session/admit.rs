@@ -90,7 +90,7 @@ fn run(
     stop: &Stop,
 ) -> ReadResult {
     match call {
-        ReadCall::Read(args) => files.read(args, location, stop),
+        ReadCall::Read(args) => files.read(args, location, exclusions, stop),
         ReadCall::List(_) => files.list(location, exclusions, stop),
         ReadCall::Glob(args) => files.glob(args, location, exclusions, stop),
         ReadCall::Grep(args) => files.grep(args, location, exclusions, stop),

@@ -182,7 +182,8 @@ pub(crate) fn start(
     interaction::diagnostics(&loaded.diagnostics, &connection.redactor)
         .map_err(LaunchError::Output)?;
     let personal = config.map(|dir| dir.join("AGENTS.md"));
-    let files = Arc::new(FileTools::new(workspace, personal.as_deref()));
+    let exclusions = loaded.policy.secret_exclusions.clone().unwrap_or_default();
+    let files = Arc::new(FileTools::new(workspace, personal.as_deref(), &exclusions));
     let id = SessionId::generate();
     let layout = Layout::new(data.join("sessions").join(id.to_string()));
     #[cfg(target_os = "linux")]

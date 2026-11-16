@@ -102,11 +102,24 @@ impl Workspace {
             || self.is_excluded_path(&location.path, exclusions)
     }
 
-    /// Whether a secret exclusion names the absolute `path`, matched relative
-    /// to the workspace when it lies inside.
+    /// Whether a secret exclusion names any part of the absolute `path`, so
+    /// starting inside an excluded directory keeps it excluded.
     #[must_use]
     pub fn is_excluded_path(&self, path: &Path, exclusions: &SecretExclusions) -> bool {
-        excluded(path.strip_prefix(&self.root).unwrap_or(path), exclusions)
+        excluded(path, exclusions)
+    }
+
+    /// How the records name `location`: relative to the top of the working
+    /// tree they record, or absolute outside it.
+    #[must_use]
+    pub fn recorded(&self, location: &Location) -> String {
+        let base = self.git.as_ref().map_or(&self.root, |git| &git.root);
+        location
+            .path
+            .strip_prefix(base)
+            .unwrap_or(&location.path)
+            .display()
+            .to_string()
     }
 
     /// Whether `location` is somewhere the tools never write: inside any

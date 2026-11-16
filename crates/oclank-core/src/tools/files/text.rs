@@ -18,6 +18,9 @@ const NOTE_BYTES: usize = 128;
 /// Lines `offset` to `offset + limit - 1` of `bytes`, numbered from 1,
 /// within [`MAX_RESULT_BYTES`], the note that more remains included.
 pub(super) fn render(bytes: &[u8], offset: u32, limit: u32) -> Result<String, NotText> {
+    if is_binary(bytes) {
+        return Err(NotText);
+    }
     let text = std::str::from_utf8(bytes).map_err(|_| NotText)?;
     if text.is_empty() {
         return Ok("The file is empty.".to_owned());
@@ -55,6 +58,14 @@ pub(super) fn render(bytes: &[u8], offset: u32, limit: u32) -> Result<String, No
     Ok(shown)
 }
 
+/// How much of a file is checked for a NUL byte, which marks it binary.
+const BINARY_PROBE: usize = 8 * 1024;
+
+/// Whether `bytes` hold a NUL in their first part, as binary files do.
+pub(super) fn is_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(BINARY_PROBE)].contains(&0)
+}
+
 /// One line as a result shows it: its number, a tab, and at most
 /// [`MAX_LINE_CHARS`] characters.
 fn numbered(number: usize, line: &str) -> String {
@@ -86,6 +97,7 @@ mod tests {
         );
         assert_eq!(render(b"", 1, 5).unwrap(), "The file is empty.");
         assert_eq!(render(b"\xff\xfe", 1, 5), Err(NotText));
+        assert_eq!(render(b"abc\0def\n", 1, 5), Err(NotText));
     }
 
     #[test]

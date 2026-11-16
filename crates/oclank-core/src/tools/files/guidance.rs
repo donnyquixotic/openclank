@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::permissions::SecretExclusions;
 use crate::workspace::{Location, Workspace};
 
 const FILE: &str = "AGENTS.md";
@@ -13,7 +14,11 @@ const FILE: &str = "AGENTS.md";
 const MAX_BYTES: usize = 32 * 1024;
 
 /// The guidance a session starts with, labeled by source.
-pub(super) fn at_start(workspace: &Workspace, personal: Option<&Path>) -> String {
+pub(super) fn at_start(
+    workspace: &Workspace,
+    personal: Option<&Path>,
+    exclusions: &SecretExclusions,
+) -> String {
     let top = workspace
         .git()
         .map_or_else(|| workspace.root(), |git| git.root.as_path());
@@ -30,7 +35,10 @@ pub(super) fn at_start(workspace: &Workspace, personal: Option<&Path>) -> String
     });
     let mut text = String::new();
     for (file, name, scope) in personal.into_iter().chain(repository) {
-        let Ok(content) = fs::read_to_string(&file) else {
+        // The personal file is named by the user; repository files must stay
+        // within the repository.
+        let within = scope.map(|_| top);
+        let Some(content) = permitted(&file, within, workspace, exclusions) else {
             continue;
         };
         let entry = labeled(&name, scope, &content);
@@ -45,7 +53,11 @@ pub(super) fn at_start(workspace: &Workspace, personal: Option<&Path>) -> String
 
 /// Each `AGENTS.md` strictly beneath the workspace on the way to `location`,
 /// outermost first, labeled as the model receives it.
-pub(super) fn nested(workspace: &Workspace, location: &Location) -> Vec<(PathBuf, String)> {
+pub(super) fn nested(
+    workspace: &Workspace,
+    location: &Location,
+    exclusions: &SecretExclusions,
+) -> Vec<(PathBuf, String)> {
     if !location.inside() {
         return Vec::new();
     }
@@ -58,7 +70,7 @@ pub(super) fn nested(workspace: &Workspace, location: &Location) -> Vec<(PathBuf
     dirs.into_iter()
         .filter_map(|dir| {
             let file = dir.join(FILE);
-            let content = fs::read_to_string(&file).ok()?;
+            let content = permitted(&file, Some(workspace.root()), workspace, exclusions)?;
             let scope = dir.strip_prefix(workspace.root()).unwrap_or(dir);
             let mut entry = labeled(&shown(scope), Some(scope), &content);
             if entry.len() > MAX_BYTES {
@@ -69,6 +81,24 @@ pub(super) fn nested(workspace: &Workspace, location: &Location) -> Vec<(PathBuf
             Some((file, entry))
         })
         .collect()
+}
+
+/// The text of the guidance `file`, when it resolves to a regular file that no
+/// exclusion names, inside `within` when that is set; links are followed, so
+/// the target is what is checked.
+fn permitted(
+    file: &Path,
+    within: Option<&Path>,
+    workspace: &Workspace,
+    exclusions: &SecretExclusions,
+) -> Option<String> {
+    let resolved = fs::canonicalize(file).ok()?;
+    let allowed = fs::metadata(&resolved).is_ok_and(|metadata| metadata.is_file())
+        && within.is_none_or(|dir| resolved.starts_with(dir))
+        && !workspace.is_excluded_path(&resolved, exclusions);
+    allowed
+        .then(|| fs::read_to_string(&resolved).ok())
+        .flatten()
 }
 
 /// The file's name relative to `scope`'s repository or workspace.

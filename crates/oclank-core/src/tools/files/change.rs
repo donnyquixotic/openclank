@@ -23,6 +23,7 @@ const CHANGED: &str = " The file had other changes since it was last read; the e
 #[derive(Clone, Debug)]
 pub struct Change {
     location: Location,
+    recorded: String,
     before: Option<Vec<u8>>,
     after: Vec<u8>,
     changed_since_read: bool,
@@ -34,6 +35,12 @@ impl Change {
     #[must_use]
     pub fn path(&self) -> &str {
         self.location.shown()
+    }
+
+    /// The path the change writes, as the records name it.
+    #[must_use]
+    pub fn recorded(&self) -> &str {
+        &self.recorded
     }
 
     /// Where the change writes.
@@ -52,7 +59,7 @@ impl Change {
     #[must_use]
     pub fn preimage(&self) -> Option<Preimage> {
         self.before.as_deref().map(|before| Preimage {
-            path: self.path().to_owned(),
+            path: self.recorded.clone(),
             hash: ContentHash::of(before),
             mode: None,
         })
@@ -72,7 +79,7 @@ impl Change {
     pub fn observed_absent(&self) -> Vec<PathRef> {
         match self.before {
             Some(_) => Vec::new(),
-            None => vec![self.path().to_owned()],
+            None => vec![self.recorded.clone()],
         }
     }
 
@@ -97,6 +104,11 @@ impl FileTools {
         let before = match fs::metadata(location.path()) {
             Ok(metadata) if metadata.is_dir() => {
                 return Err(WriteFailure::Refused(format!("{path} is a directory.")));
+            }
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(WriteFailure::Refused(format!(
+                    "{path} is not a regular file."
+                )));
             }
             Ok(metadata) if metadata.len() > MAX_EDIT_BYTES => return Err(too_large_to_edit()),
             Ok(_) => Some(fs::read(location.path())?),
@@ -128,6 +140,7 @@ impl FileTools {
         let display = describe(call, before.as_deref(), &after).display;
         Ok(Change {
             location: location.clone(),
+            recorded: self.workspace.recorded(location),
             before,
             after,
             changed_since_read: changed,

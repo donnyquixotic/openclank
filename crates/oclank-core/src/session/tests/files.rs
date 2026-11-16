@@ -47,7 +47,11 @@ fn turn(
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
     setup.policy = Policy { mode, ..policy() };
     let workspace = Workspace::open(root, &[]).unwrap();
-    setup.files = Some(Arc::new(FileTools::new(workspace, None)));
+    setup.files = Some(Arc::new(FileTools::new(
+        workspace,
+        None,
+        &crate::permissions::SecretExclusions::default(),
+    )));
     let (sender, commands) = mpsc::channel(64);
     let answers = Mutex::new(answers.into_iter());
     let sink = move |event: Event| {
@@ -278,4 +282,33 @@ fn protected_paths_are_never_written() {
         assert_eq!(decided.deny_reason, Some(Some(PolicyDenial::ProtectedPath)));
     }
     assert!(!root.join(".git").exists() && !root.join(".oclank").exists());
+}
+
+#[test]
+fn every_read_tool_runs_through_its_intent_and_outcome() {
+    let root = Scratch::new();
+    root.file("src/lib.rs", "needle\n");
+    let (bodies, _) = turn(
+        &root,
+        PermissionMode::Ask,
+        &[
+            ("a", "list", "{}"),
+            ("b", "glob", r#"{"pattern":"*.rs"}"#),
+            ("c", "grep", r#"{"pattern":"needle"}"#),
+            ("d", "read", r#"{"path":"src/lib.rs"}"#),
+        ],
+        Vec::new(),
+    );
+    let outcomes = outcomes(&bodies);
+    assert_eq!(outcomes.len(), 4);
+    for outcome in &outcomes {
+        assert_eq!(outcome.status, ToolStatus::Ok, "{}", text(outcome));
+    }
+    assert!(text(outcomes[1]).contains("lib.rs"));
+    assert!(text(outcomes[2]).contains(":1: needle"));
+    let intents = bodies
+        .iter()
+        .filter(|body| matches!(body, RecordBody::ToolIntent(_)))
+        .count();
+    assert_eq!(intents, 4);
 }

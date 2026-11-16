@@ -121,3 +121,33 @@ fn a_linked_worktree_names_its_metadata_and_the_shared_directory() {
     assert_eq!(git.git_dir, private);
     assert_eq!(git.common_dir, common);
 }
+
+#[test]
+fn starting_inside_an_excluded_directory_keeps_it_excluded() {
+    let root = Scratch::new();
+    root.file(".ssh/config", "");
+    root.file("private/credentials.txt", "");
+    let configured = exclusions(&["private/**"]);
+    for (start, path) in [(".ssh", "config"), ("private", "credentials.txt")] {
+        let workspace = Workspace::open(&root.join(start), &[]).unwrap();
+        let location = workspace.locate(path).unwrap();
+        assert!(
+            workspace.is_excluded(&location, &configured),
+            "{start}/{path}"
+        );
+    }
+}
+
+#[test]
+fn records_name_paths_from_the_top_of_the_working_tree() {
+    let root = Scratch::new();
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(root.join("sub")).unwrap();
+    let workspace = Workspace::open(&root.join("sub"), &[]).unwrap();
+    let location = workspace.locate("new.txt").unwrap();
+    assert_eq!(location.shown(), "new.txt");
+    assert_eq!(
+        workspace.recorded(&location),
+        Path::new("sub").join("new.txt").display().to_string()
+    );
+}

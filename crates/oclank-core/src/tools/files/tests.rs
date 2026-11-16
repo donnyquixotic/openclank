@@ -11,7 +11,11 @@ use crate::scratch::Scratch;
 use crate::tools::{ReadCall, ReadTool, WriteCall, WriteFailure, WriteTool};
 
 fn tools(root: &Scratch) -> FileTools {
-    FileTools::new(Workspace::open(root, &[]).unwrap(), None)
+    FileTools::new(
+        Workspace::open(root, &[]).unwrap(),
+        None,
+        &SecretExclusions::default(),
+    )
 }
 
 fn stop() -> Stop {
@@ -39,7 +43,7 @@ fn run(tools: &FileTools, tool: ReadTool, value: Value) -> Result<String, ReadFa
     let location = tools.workspace().locate(call.path()).unwrap();
     let none = SecretExclusions::default();
     match &call {
-        ReadCall::Read(args) => tools.read(args, &location, &stop()),
+        ReadCall::Read(args) => tools.read(args, &location, &none, &stop()),
         ReadCall::List(_) => tools.list(&location, &none, &stop()),
         ReadCall::Glob(args) => tools.glob(args, &location, &none, &stop()),
         ReadCall::Grep(args) => tools.grep(args, &location, &none, &stop()),
@@ -65,8 +69,7 @@ fn edit_class(failure: WriteFailure) -> EditClass {
 fn a_read_shows_numbered_lines_and_refuses_what_is_not_text() {
     let root = Scratch::new();
     root.file("src/lib.rs", "one\ntwo\nthree\n");
-    root.file("blob.bin", "\u{0}\u{ff}");
-    fs::write(root.join("blob.bin"), [0xff, 0xfe, 0x00]).unwrap();
+    root.file("blob.bin", "abc\u{0}def\n");
     let tools = tools(&root);
     assert_eq!(
         run(
@@ -98,7 +101,7 @@ fn guidance_comes_from_the_personal_file_and_the_repository_down_to_the_workspac
     root.file("crates/core/src/AGENTS.md", "Nested rules.");
     let personal = root.file("personal/AGENTS.md", "Mine.");
     let workspace = Workspace::open(&root.join("crates/core"), &[]).unwrap();
-    let tools = FileTools::new(workspace, Some(&personal));
+    let tools = FileTools::new(workspace, Some(&personal), &SecretExclusions::default());
     let guidance = tools.guidance();
     let order: Vec<_> = ["Mine.", "Top rules.", "Crate rules."]
         .into_iter()
@@ -123,7 +126,8 @@ fn guidance_comes_from_the_personal_file_and_the_repository_down_to_the_workspac
 fn listings_and_searches_skip_ignored_excluded_and_git_entries() {
     let root = Scratch::new();
     fs::create_dir(root.join(".git")).unwrap();
-    root.file(".gitignore", "target/\n");
+    root.file(".gitignore", "target/\ngenerated.rs\n");
+    root.file("src/generated.rs", "needle\n");
     root.file("target/out.rs", "needle\n");
     root.file(".env", "needle\n");
     root.file("src/lib.rs", "a\nneedle here\n");
@@ -159,7 +163,7 @@ fn listings_and_searches_skip_ignored_excluded_and_git_entries() {
     );
     assert_eq!(
         run(&tools, ReadTool::Grep, json!({"pattern": "absent"})).unwrap(),
-        "No matches."
+        "No matches.\n"
     );
     assert!(matches!(
         run(&tools, ReadTool::Grep, json!({"pattern": "("})),
@@ -356,4 +360,38 @@ mod budgets {
         assert!(read < Duration::from_millis(50), "{read:?}");
         assert!(edit < Duration::from_millis(100), "{edit:?}");
     }
+}
+
+#[test]
+fn a_search_of_a_missing_path_fails_instead_of_finding_nothing() {
+    let root = Scratch::new();
+    let tools = tools(&root);
+    for (tool, value) in [
+        (ReadTool::Grep, json!({"pattern": "x", "path": "missing"})),
+        (
+            ReadTool::Glob,
+            json!({"pattern": "*.rs", "path": "missing"}),
+        ),
+    ] {
+        assert!(matches!(run(&tools, tool, value), Err(ReadFailure::Io(_))));
+    }
+}
+
+#[test]
+fn a_change_from_a_nested_workspace_records_its_path_from_the_working_tree() {
+    let root = Scratch::new();
+    fs::create_dir(root.join(".git")).unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    let tools = FileTools::new(
+        Workspace::open(&root.join("sub"), &[]).unwrap(),
+        None,
+        &SecretExclusions::default(),
+    );
+    let call = write_call(WriteTool::Write, json!({"path": "new.txt", "content": "x"}));
+    let location = tools.workspace().locate(call.path()).unwrap();
+    let change = tools.prepare(&call, &location).unwrap();
+    let recorded = Path::new("sub").join("new.txt").display().to_string();
+    assert_eq!(change.path(), "new.txt");
+    assert_eq!(change.recorded(), recorded);
+    assert_eq!(change.observed_absent(), [recorded]);
 }

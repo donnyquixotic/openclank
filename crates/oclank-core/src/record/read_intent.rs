@@ -88,5 +88,5 @@ impl ToolIntent {
 pub(super) mod tests;
 
 pub(super) fn is_read_name(name: &str) -> bool {
-    matches!(name, "read_output" | "read" | "list" | "grep")
+    matches!(name, "read_output" | "read" | "list" | "glob" | "grep")
 }
