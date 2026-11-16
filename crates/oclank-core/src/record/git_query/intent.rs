@@ -156,14 +156,16 @@ pub(super) fn validate(
         })
         .ok_or(GitQueryIdentityError::Intent)?;
     let policy = records.iter().rev().find_map(|record| match &record.body {
-        RecordBody::Policy(_) if record.seq < seq => Some(record.seq),
+        RecordBody::Policy(policy) if record.seq < seq => Some((record.seq, policy.mode)),
         _ => None,
     });
     let args = arguments(intent).ok_or(GitQueryIdentityError::Intent)?;
     let base = find(records, queries[0].op).ok_or(GitQueryIdentityError::Intent)?;
     let base_args = arguments(base).ok_or(GitQueryIdentityError::Intent)?;
     if !shape(intent, header)
-        || policy != Some(intent.policy)
+        || policy.is_none_or(|(seq, mode)| {
+            seq != intent.policy || mode == crate::record::PermissionMode::ReadOnly
+        })
         || !expected(&args, header, index, parent)
         || args.lookup != base_args.lookup
         || intent.env_policy != base.env_policy

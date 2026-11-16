@@ -217,6 +217,9 @@ fn query_outcome(records: &[Record], query: Op) -> Result<()> {
                     return Err(GitQueryIdentityError::Outcome);
                 }
                 if value.process.is_some_and(|process| process.pgid.is_some()) && started.is_none()
+                    || started.is_some()
+                        && value.process.is_none()
+                        && value.status != ToolStatus::Reconciled
                 {
                     return Err(GitQueryIdentityError::Outcome);
                 }

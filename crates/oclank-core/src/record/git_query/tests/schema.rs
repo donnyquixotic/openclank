@@ -392,3 +392,70 @@ fn a_wrong_intent_hash_or_query_permission_record_refuses_before_mutation() {
     ));
     assert_refused(fixture, GitQueryIdentityError::Order);
 }
+
+#[test]
+fn every_started_query_failure_keeps_ownership_evidence_or_refuses_before_mutation() {
+    for status in [
+        ToolStatus::Error,
+        ToolStatus::Timeout,
+        ToolStatus::Cancelled,
+    ] {
+        for has_process in [false, true] {
+            let mut fixture = Fixture::new();
+            let query = fixture.query();
+            fixture.intent(query, false);
+            fixture.started(query);
+            fixture.outcome(query, Ownership::Unknown);
+            let RecordBody::ToolOutcome(outcome) = &mut fixture.records.last_mut().unwrap().body
+            else {
+                unreachable!()
+            };
+            outcome.status = status;
+            outcome.exit = None;
+            if has_process {
+                let (fs, layout) = fixture.install(false);
+                let opened = opened(&fs, &layout).unwrap();
+                let replay = Replay::fold(&opened.records, &opened.writer.payloads()).unwrap();
+                assert_eq!(
+                    replay.operations.tools[&query].state(),
+                    ToolState::OwnershipUnknown
+                );
+            } else {
+                outcome.process = None;
+                assert_refused(fixture, GitQueryIdentityError::Outcome);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_read_only_policy_between_query_call_and_intent_refuses_before_mutation() {
+    for mode in [PermissionMode::ReadOnly, PermissionMode::AutoEdit] {
+        let mut fixture = Fixture::new();
+        let query = fixture.query();
+        let policy = fixture.append(RecordBody::Policy(crate::permissions::builtin_policy(
+            mode,
+            SandboxState {
+                available: false,
+                kind: SandboxKind::None,
+                reason: None,
+            },
+        )));
+        let intent_seq = fixture.intent(query, false);
+        let RecordBody::ToolIntent(intent) = fixture.body_mut(intent_seq) else {
+            unreachable!()
+        };
+        intent.policy = policy;
+        if mode == PermissionMode::ReadOnly {
+            assert_refused(fixture, GitQueryIdentityError::Intent);
+        } else {
+            let (fs, layout) = fixture.install(false);
+            let opened = opened(&fs, &layout).unwrap();
+            let replay = Replay::fold(&opened.records, &opened.writer.payloads()).unwrap();
+            assert_eq!(
+                replay.operations.tools[&query].state(),
+                ToolState::Uncertain
+            );
+        }
+    }
+}
