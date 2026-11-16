@@ -395,3 +395,33 @@ fn a_change_from_a_nested_workspace_records_its_path_from_the_working_tree() {
     assert_eq!(change.recorded(), recorded);
     assert_eq!(change.observed_absent(), [recorded]);
 }
+
+#[test]
+fn globs_narrow_a_single_file_search_and_negated_globs_drop_only_their_matches() {
+    let root = Scratch::new();
+    root.file("src/lib.rs", "needle\n");
+    root.file("README.md", "needle\n");
+    let tools = tools(&root);
+    let single = run(
+        &tools,
+        ReadTool::Grep,
+        json!({"pattern": "needle", "path": "src/lib.rs", "glob": "*.rs"}),
+    )
+    .unwrap();
+    assert!(single.contains("lib.rs:1: needle"), "{single}");
+    let negated = run(
+        &tools,
+        ReadTool::Grep,
+        json!({"pattern": "needle", "glob": "!*.md"}),
+    )
+    .unwrap();
+    assert!(
+        negated.contains("lib.rs") && !negated.contains("README"),
+        "{negated}"
+    );
+    let globbed = run(&tools, ReadTool::Glob, json!({"pattern": "!*.md"})).unwrap();
+    assert!(
+        globbed.contains("lib.rs") && !globbed.contains("README"),
+        "{globbed}"
+    );
+}

@@ -99,12 +99,12 @@ impl FileTools {
         stop: &Stop,
     ) -> Result<String, ReadFailure> {
         fs::metadata(location.path())?;
-        let filter = pattern_filter(location.path(), args.pattern())?;
+        let filter = pattern_filter(location, args.pattern())?;
         let walker = self.walker(location.path(), exclusions);
         let found = Mutex::new(Vec::new());
         let unreadable = walk(&walker, stop, |entry| {
             if entry.file_type().is_some_and(|kind| kind.is_file())
-                && filter.matched(entry.path(), false).is_whitelist()
+                && !filter.matched(entry.path(), false).is_ignore()
             {
                 let modified = entry.metadata().ok().and_then(|data| data.modified().ok());
                 let shown = self.shown(entry.path());
@@ -145,7 +145,7 @@ impl FileTools {
         fs::metadata(location.path())?;
         let filter = args
             .glob()
-            .map(|glob| pattern_filter(location.path(), glob))
+            .map(|glob| pattern_filter(location, glob))
             .transpose()?;
         let walker = self.walker(location.path(), exclusions);
         let found = Mutex::new(Vec::new());
@@ -153,7 +153,7 @@ impl FileTools {
             if !entry.file_type().is_some_and(|kind| kind.is_file())
                 || filter
                     .as_ref()
-                    .is_some_and(|filter| !filter.matched(entry.path(), false).is_whitelist())
+                    .is_some_and(|filter| filter.matched(entry.path(), false).is_ignore())
             {
                 return Step::Next;
             }
@@ -274,12 +274,14 @@ fn with_unreadable(mut shown: String, unreadable: usize) -> String {
     shown
 }
 
-/// The paths beneath `root` matching `pattern`, in `.gitignore` syntax. It is
-/// checked after the walk's ignore rules, which it cannot override.
-fn pattern_filter(root: &Path, pattern: &str) -> Result<Override, ReadFailure> {
+/// The paths beneath `location`, or beside it when it is a file, that
+/// `pattern` keeps, in `.gitignore` syntax; a `!` pattern drops what it
+/// matches. It is checked after the walk's ignore rules, which it cannot
+/// override.
+fn pattern_filter(location: &Location, pattern: &str) -> Result<Override, ReadFailure> {
     let invalid =
         |error: ignore::Error| ReadFailure::Failed(format!("The glob is invalid: {error}"));
-    let mut builder = OverrideBuilder::new(root);
+    let mut builder = OverrideBuilder::new(location.directory());
     builder.add(pattern).map_err(invalid)?;
     builder.build().map_err(invalid)
 }

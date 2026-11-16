@@ -31,7 +31,8 @@ pub struct Change {
 }
 
 impl Change {
-    /// The path the change writes, as results and records name it.
+    /// The path the change writes, relative to the workspace, as results
+    /// show it; records use [`Change::recorded`].
     #[must_use]
     pub fn path(&self) -> &str {
         self.location.shown()

@@ -97,3 +97,19 @@ fn guidance_links_to_excluded_or_outside_files_are_not_loaded() {
         .unwrap();
     assert!(!shown.contains("outside text"), "{shown}");
 }
+
+#[test]
+fn an_excluded_guidance_name_stays_excluded_when_it_links_to_an_allowed_file() {
+    let root = Scratch::new();
+    fs::create_dir(root.0.join(".git")).unwrap();
+    fs::write(root.0.join("instructions.txt"), "linked rules\n").unwrap();
+    symlink(root.0.join("instructions.txt"), root.0.join("AGENTS.md")).unwrap();
+    let workspace = Workspace::open(&root.0, &[]).unwrap();
+    let excluded = SecretExclusions::new(["AGENTS.md".parse().unwrap()]);
+    let tools = FileTools::new(workspace, None, &excluded);
+    assert!(
+        !tools.guidance().contains("linked rules"),
+        "{}",
+        tools.guidance()
+    );
+}

@@ -83,9 +83,8 @@ pub(super) fn nested(
         .collect()
 }
 
-/// The text of the guidance `file`, when it resolves to a regular file that no
-/// exclusion names, inside `within` when that is set; links are followed, so
-/// the target is what is checked.
+/// The text of the guidance `file`, when it resolves to a regular file inside
+/// `within`, if set, and no exclusion names the file or what it resolves to.
 fn permitted(
     file: &Path,
     within: Option<&Path>,
@@ -95,6 +94,7 @@ fn permitted(
     let resolved = fs::canonicalize(file).ok()?;
     let allowed = fs::metadata(&resolved).is_ok_and(|metadata| metadata.is_file())
         && within.is_none_or(|dir| resolved.starts_with(dir))
+        && !workspace.is_excluded_path(file, exclusions)
         && !workspace.is_excluded_path(&resolved, exclusions);
     allowed
         .then(|| fs::read_to_string(&resolved).ok())
