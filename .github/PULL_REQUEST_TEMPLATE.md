@@ -22,6 +22,6 @@
 
 <!-- Keep the one line that applies; CONTRIBUTING says what each requires. -->
 
-- Independent review: touches permissions, rules, the sandbox, secrets, shell or git execution, the session record, provider billing, or the release workflow
-- Self-review: a feature, the interface, a skill, an adapter's happy path, catalog data, or a dependency update off those paths
+- Independent review: changes what runs or is read without asking, the sandbox, the handling of secrets, the release workflow, or review and merge requirements
+- Self-review: any other behavior change: tools, sessions, providers, the interface, skills, catalog data, or a dependency update off those paths
 - CI only: documentation or a chore

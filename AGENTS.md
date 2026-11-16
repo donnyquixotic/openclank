@@ -46,6 +46,7 @@ The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the
 
 Rust's own conventions come first: the [API Guidelines](https://rust-lang.github.io/api-guidelines/), the standard library's style and what Clippy teaches outrank general clean-code advice. Write the simplest code an experienced Rust reviewer would call obvious.
 
+- Build the documented behavior and nothing more. Prefer deleting a mechanism to adding one: a check, state or prompt that the behavior does not need is a defect, not a safeguard.
 - Make invalid states unrepresentable: newtypes and enums instead of bare strings, integers and flag pairs, validated at the boundary so the rest of the code can trust the type.
 - Borrow by default and own where ownership transfers. A `clone` that only quiets the borrow checker means the shape is wrong.
 - Errors are typed and propagated with `?`, and carry what the caller needs. Nothing is swallowed.
