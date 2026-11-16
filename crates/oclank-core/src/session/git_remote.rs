@@ -48,7 +48,7 @@ impl Session {
             self.not_executed(op, None, STOPPING)?;
             return Ok(());
         }
-        if !self.check_git_remote(op, prepared.facts().view(), true)? {
+        if !self.check_git_remote(op, prepared.facts().view(), &remote, true)? {
             return Ok(());
         }
         let display = match remote.display(&self.redactor) {
@@ -75,13 +75,24 @@ impl Session {
             self.not_executed(op, None, STOPPING)?;
             return Ok(());
         }
-        if self.check_git_remote(op, prepared.facts().view(), false)? {
+        if self.check_git_remote(op, prepared.facts().view(), &remote, false)? {
             admitted(self, prepared, args)?;
         }
         Ok(())
     }
 
-    fn git_remote_verdict(&self, command: CommandView<'_>) -> Result<Verdict, EvaluationError> {
+    fn git_remote_verdict(
+        &self,
+        command: CommandView<'_>,
+        remote: &RemoteDescription<'_>,
+    ) -> Result<Verdict, EvaluationError> {
+        if remote.carries_credential(&self.redactor) {
+            return Ok(Verdict::Denied {
+                cause: PolicyDenial::CredentialInArguments,
+                rule: None,
+                message: "The remote URL carries a credential and was refused.".into(),
+            });
+        }
         let verdict = self.command_verdict(command)?;
         if matches!(verdict, Verdict::Denied { .. }) {
             return Ok(verdict);
@@ -102,9 +113,10 @@ impl Session {
         &mut self,
         op: Op,
         command: CommandView<'_>,
+        remote: &RemoteDescription<'_>,
         initial: bool,
     ) -> Result<bool, SessionError> {
-        let verdict = match self.git_remote_verdict(command) {
+        let verdict = match self.git_remote_verdict(command, remote) {
             Ok(verdict) => verdict,
             Err(error) => {
                 self.shell_preparation_failure(

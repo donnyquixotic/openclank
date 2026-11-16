@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use crate::record::MAX_INLINE_BYTES;
-use crate::redact::{Redactor, presentation_withheld};
+use crate::redact::{Redactor, hides_credential, presentation_withheld};
 
 /// The validated structured remote operation, never shell text or arbitrary options.
 pub(in crate::session) enum RemoteOperation<'a> {
@@ -68,11 +68,24 @@ pub(in crate::session) enum DisplayError {
 }
 
 impl RemoteDescription<'_> {
+    /// Screens original URLs and raw HTTPS userinfo before any presentation transformation.
+    pub(in crate::session) fn carries_credential(&self, redactor: &Redactor) -> bool {
+        self.urls.0.iter().any(|url| {
+            hides_credential(redactor, url)
+                || https_userinfo(url)
+                    .is_some_and(|(userinfo, _)| hides_credential(redactor, userinfo))
+        })
+    }
+
     /// Builds the whole display; userinfo masking never replaces credential screening.
     ///
     /// # Errors
-    /// Refuses credential-bearing or over-bound presentation and JSON encoding failure.
+    /// Refuses credentials in original URLs or presentation, over-bound displays and JSON
+    /// encoding failure.
     pub(in crate::session) fn display(&self, redactor: &Redactor) -> Result<String, DisplayError> {
+        if self.carries_credential(redactor) {
+            return Err(DisplayError::Withheld);
+        }
         let operation = match self.operation {
             RemoteOperation::Fetch { remote } => format!("Fetch from `{remote}`?"),
             RemoteOperation::Pull { remote, branch } => format!("Pull `{branch}` from `{remote}`?"),
@@ -124,13 +137,17 @@ impl RemoteDescription<'_> {
 }
 
 fn mask_userinfo(url: &str) -> Cow<'_, str> {
-    if let Some(rest) = url.strip_prefix("https://") {
-        let authority = rest.split('/').next().unwrap_or_default();
-        if let Some(at) = authority.rfind('@') {
-            return Cow::Owned(format!("https://***@{}", &rest[at + 1..]));
-        }
+    if let Some((_, destination)) = https_userinfo(url) {
+        return Cow::Owned(format!("https://***@{destination}"));
     }
     Cow::Borrowed(url)
+}
+
+fn https_userinfo(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split('/').next().unwrap_or_default();
+    let at = authority.rfind('@')?;
+    Some((&rest[..at], &rest[at + 1..]))
 }
 
 #[cfg(test)]

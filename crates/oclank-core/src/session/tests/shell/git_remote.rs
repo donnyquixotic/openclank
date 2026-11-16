@@ -320,7 +320,7 @@ fn the_recorded_prompt_is_the_same_masked_projection_that_is_shown() {
     let mut session = started(&fs, false);
     interactive(&mut session, false);
     let op = git_call(&mut session);
-    let urls = vec![format!("https://{KNOWN}@git.example.invalid/repository")];
+    let urls = vec!["https://ordinary-user@git.example.invalid/repository".into()];
     let expected = description(&urls).display(&session.redactor).unwrap();
     block_on(session.with_git_remote_consent(
         op,
@@ -341,7 +341,7 @@ fn the_recorded_prompt_is_the_same_masked_projection_that_is_shown() {
         .unwrap();
     assert_eq!(recorded, &expected);
     assert!(recorded.contains("https://***@git.example.invalid/repository"));
-    assert!(!recorded.contains(KNOWN));
+    assert!(!recorded.contains("ordinary-user"));
     assert_no_execution(&session);
 }
 
@@ -447,19 +447,94 @@ fn assert_no_execution(session: &Session) {
 }
 
 #[test]
-fn read_only_headless_and_cancelled_calls_never_reach_the_continuation() {
-    for case in ["read-only", "headless", "cancelled"] {
+fn credentials_in_any_original_url_deny_before_current_rules_or_prompting() {
+    let pattern = format!("sk-{}", "a".repeat(24));
+    for (urls, hidden, whole_url_match) in [
+        (
+            vec![format!("https://{KNOWN}@git.example.invalid/repository")],
+            KNOWN,
+            true,
+        ),
+        (
+            vec![format!("https://{pattern}@git.example.invalid/repository")],
+            pattern.as_str(),
+            false,
+        ),
+        (
+            vec![
+                "https://first.example.invalid/repository".into(),
+                format!("https://second.example.invalid/repository?auth={pattern}"),
+            ],
+            pattern.as_str(),
+            true,
+        ),
+        (
+            vec![
+                "https://first.example.invalid/repository".into(),
+                format!("https://second.example.invalid/{KNOWN}"),
+            ],
+            KNOWN,
+            true,
+        ),
+    ] {
+        let fs = SimFs::new();
+        let mut session = started(&fs, true);
+        interactive(&mut session, false);
+        assert!(session.redactor.finds_credential(hidden));
+        assert_eq!(
+            urls.iter()
+                .any(|url| crate::redact::hides_credential(&session.redactor, url)),
+            whole_url_match
+        );
+        let op = git_call(&mut session);
+        block_on(session.with_git_remote_consent(
+            op,
+            args(),
+            description(&urls),
+            Prepared::new(&["fetch", "origin"]),
+            &CancellationToken::new(),
+            |_, _, _| panic!("credential-bearing original URL admitted"),
+        ))
+        .unwrap();
+        let recorded = decision(&session, op);
+        assert_eq!(recorded.decision, Decision::Deny);
+        assert_eq!(
+            recorded.deny_reason,
+            Some(Some(crate::record::PolicyDenial::CredentialInArguments))
+        );
+        assert!(
+            matches!(&session.records.last().unwrap().body, RecordBody::ToolOutcome(outcome) if outcome.status == ToolStatus::Denied && outcome.reason == Some(DenyReason::CredentialInArguments))
+        );
+        assert!(
+            !session
+                .records
+                .iter()
+                .any(|record| matches!(record.body, RecordBody::ApprovalRequested(_)))
+        );
+        assert!(
+            !serde_json::to_string(&session.records)
+                .unwrap()
+                .contains(hidden)
+        );
+        assert_no_execution(&session);
+    }
+}
+
+#[test]
+fn snapshot_only_or_live_only_read_only_denies_before_interactive_yes() {
+    for snapshot_only in [false, true] {
         let fs = SimFs::new();
         let mut session = started(&fs, false);
-        if case == "read-only" {
+        let mut policy = (*session.live.policy).clone();
+        policy.mode = PermissionMode::ReadOnly;
+        session.publish_policy(policy).unwrap();
+        if snapshot_only {
+            session.snapshot = session.live.clone();
             let mut policy = (*session.live.policy).clone();
-            policy.mode = PermissionMode::ReadOnly;
+            policy.mode = PermissionMode::Ask;
             session.publish_policy(policy).unwrap();
         }
-        let cancel = CancellationToken::new();
-        if case == "cancelled" {
-            cancel.cancel();
-        }
+        interactive(&mut session, false);
         let op = git_call(&mut session);
         let urls = vec!["https://git.example.invalid/repository".into()];
         block_on(session.with_git_remote_consent(
@@ -467,13 +542,115 @@ fn read_only_headless_and_cancelled_calls_never_reach_the_continuation() {
             args(),
             description(&urls),
             Prepared::new(&["fetch", "origin"]),
-            &cancel,
-            |_, _, _| panic!("unapproved call admitted"),
+            &CancellationToken::new(),
+            |_, _, _| panic!("read-only call admitted"),
         ))
         .unwrap();
+        assert_eq!(decision(&session, op).decision, Decision::Deny);
+        assert_eq!(
+            decision(&session, op).deny_reason,
+            Some(Some(crate::record::PolicyDenial::Rule))
+        );
+        assert!(
+            matches!(&session.records.last().unwrap().body, RecordBody::ToolOutcome(outcome) if outcome.status == ToolStatus::Denied && outcome.reason == Some(DenyReason::Rule))
+        );
+        assert!(
+            !session
+                .records
+                .iter()
+                .any(|record| matches!(record.body, RecordBody::ApprovalRequested(_)))
+        );
         assert_no_execution(&session);
-        assert!(!session.records.iter().any(|record| matches!(&record.body, RecordBody::ApprovalAnswered(answer) if answer.answer == Answer::Yes)));
     }
+}
+
+#[test]
+fn cancelled_interactive_call_settles_without_a_decision_or_prompt() {
+    let fs = SimFs::new();
+    let mut session = started(&fs, false);
+    interactive(&mut session, false);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let op = git_call(&mut session);
+    let urls = vec!["https://git.example.invalid/repository".into()];
+    block_on(session.with_git_remote_consent(
+        op,
+        args(),
+        description(&urls),
+        Prepared::new(&["fetch", "origin"]),
+        &cancel,
+        |_, _, _| panic!("cancelled call admitted"),
+    ))
+    .unwrap();
+    assert!(
+        matches!(&session.records.last().unwrap().body, RecordBody::ToolOutcome(outcome) if outcome.status == ToolStatus::NotExecuted && outcome.reason.is_none() && matches!(&outcome.result, crate::record::Spill::Inline(text) if text == admit::STOPPING))
+    );
+    assert!(!session.records.iter().any(|record| matches!(
+        record.body,
+        RecordBody::PermissionDecided(_) | RecordBody::ApprovalRequested(_)
+    )));
+    assert_no_execution(&session);
+}
+
+#[test]
+fn cancellation_queued_after_yes_settles_before_the_continuation() {
+    let fs = SimFs::new();
+    let mut session = started(&fs, false);
+    let (sender, receiver) = mpsc::channel(8);
+    session.inbox = Some(receiver);
+    session.events = Box::new(move |event| {
+        if let EventKind::ShellPrompt { id, .. } = event.kind {
+            sender
+                .try_send(Command::AnswerShell {
+                    id,
+                    answer: ShellAnswer::Yes,
+                })
+                .unwrap();
+            sender.try_send(Command::Cancel).unwrap();
+        }
+    });
+    let op = git_call(&mut session);
+    let urls = vec!["https://git.example.invalid/repository".into()];
+    block_on(session.with_git_remote_consent(
+        op,
+        args(),
+        description(&urls),
+        Prepared::new(&["fetch", "origin"]),
+        &CancellationToken::new(),
+        |_, _, _| panic!("cancelled approval admitted"),
+    ))
+    .unwrap();
+    assert_eq!(decision(&session, op).decision, Decision::Ask);
+    assert!(session.records.iter().any(|record| matches!(&record.body, RecordBody::ApprovalAnswered(answer) if answer.answer == Answer::Yes)));
+    assert!(
+        matches!(&session.records.last().unwrap().body, RecordBody::ToolOutcome(outcome) if outcome.status == ToolStatus::NotExecuted && outcome.reason.is_none())
+    );
+    assert_no_execution(&session);
+}
+
+#[test]
+fn headless_ask_records_no_and_user_denial_even_with_an_answer_channel() {
+    let fs = SimFs::new();
+    let mut session = started(&fs, false);
+    interactive(&mut session, false);
+    session.ending = Ending::Exec;
+    let op = git_call(&mut session);
+    let urls = vec!["https://git.example.invalid/repository".into()];
+    block_on(session.with_git_remote_consent(
+        op,
+        args(),
+        description(&urls),
+        Prepared::new(&["fetch", "origin"]),
+        &CancellationToken::new(),
+        |_, _, _| panic!("headless call admitted"),
+    ))
+    .unwrap();
+    assert_eq!(decision(&session, op).decision, Decision::Ask);
+    assert!(session.records.iter().any(|record| matches!(&record.body, RecordBody::ApprovalAnswered(answer) if answer.answer == Answer::No)));
+    assert!(
+        matches!(&session.records.last().unwrap().body, RecordBody::ToolOutcome(outcome) if outcome.status == ToolStatus::Denied && outcome.reason == Some(DenyReason::User))
+    );
+    assert_no_execution(&session);
 }
 
 #[test]

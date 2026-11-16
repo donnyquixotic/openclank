@@ -63,27 +63,32 @@ fn remote_prompt_lists_all_urls_in_order_with_plural_server_warning() {
 }
 
 #[test]
-fn https_userinfo_is_masked_but_credentials_elsewhere_withhold_the_prompt() {
+fn ordinary_https_userinfo_is_masked_but_original_credentials_withhold_the_prompt() {
     let mut redactor = Redactor::new();
     redactor.add_known_value("owned-saved-credential").unwrap();
-    let urls = vec!["https://owned-saved-credential@git.example.invalid/repository".into()];
+    let urls = vec!["https://ordinary-user@git.example.invalid/repository".into()];
     let description = RemoteDescription {
         operation: RemoteOperation::Fetch { remote: "origin" },
         urls: EffectiveRemoteUrls::new(&urls).unwrap(),
     };
     let display = description.display(&redactor).unwrap();
     assert!(display.contains("https://***@git.example.invalid/repository"));
-    assert!(!display.contains("owned-saved-credential"));
-    assert!(urls[0].contains("owned-saved-credential"));
-    let urls = vec!["https://git.example.invalid/owned-saved-credential".into()];
-    let description = RemoteDescription {
-        operation: RemoteOperation::Fetch { remote: "origin" },
-        urls: EffectiveRemoteUrls::new(&urls).unwrap(),
-    };
-    assert!(matches!(
-        description.display(&redactor),
-        Err(DisplayError::Withheld)
-    ));
+    assert!(!display.contains("ordinary-user"));
+    assert!(urls[0].contains("ordinary-user"));
+    for url in [
+        "https://owned-saved-credential@git.example.invalid/repository",
+        "https://git.example.invalid/owned-saved-credential",
+    ] {
+        let urls = vec![url.into()];
+        let description = RemoteDescription {
+            operation: RemoteOperation::Fetch { remote: "origin" },
+            urls: EffectiveRemoteUrls::new(&urls).unwrap(),
+        };
+        assert!(matches!(
+            description.display(&redactor),
+            Err(DisplayError::Withheld)
+        ));
+    }
 }
 
 #[test]
