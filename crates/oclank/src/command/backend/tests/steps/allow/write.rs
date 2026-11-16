@@ -17,7 +17,7 @@ fn ordinary_write_rule_refuses_builtin_ancestors_with_actual_native_facts() {
     }
 }
 
-pub(super) fn invocation(work: &Path, data: &Path, case: &str) -> Invocation {
+pub(super) fn invocation(work: &Path, case: &str) -> Invocation {
     let private = work.join("main/.git/worktrees/linked");
     fs::create_dir_all(work.join("main/.git/objects")).unwrap();
     fs::create_dir_all(&private).unwrap();
@@ -35,10 +35,7 @@ pub(super) fn invocation(work: &Path, data: &Path, case: &str) -> Invocation {
     fs::write(work.join(".oclank/config.toml"), b"retained config").unwrap();
     fs::create_dir(work.join("sibling")).unwrap();
     fs::write(work.join("sibling/removable"), b"safe target").unwrap();
-    let binding = crate::repository::Selection::discover(work, data)
-        .unwrap()
-        .binding()
-        .unwrap();
+    let binding = crate::repository::bind(work).unwrap();
     assert!(matches!(&binding, Binding::Repository { .. }));
     let target = match case {
         "step-allow-write-git-ancestor" => "main",

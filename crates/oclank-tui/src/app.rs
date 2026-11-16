@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::ModelRef;
-use oclank_core::record::{Binding, InputSource, RecordBody};
+use oclank_core::record::{Binding, ForSession, InputSource, RecordBody};
 use oclank_core::redact::Redactor;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -126,10 +126,12 @@ impl App {
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 RecordBody::ApprovalRequested(requested) => {
-                    self.prompt = Some(if self.transcript.command_prompt(requested.op) {
-                        Prompt::shell(requested.op)
-                    } else {
-                        Prompt::new(requested.op, self.max_mode)
+                    let op = requested.op;
+                    self.prompt = Some(match &requested.for_session {
+                        _ if self.transcript.command_prompt(op) => Prompt::shell(op),
+                        Some(ForSession::Edits) => Prompt::new(op, self.max_mode),
+                        Some(ForSession::Reads { .. }) => Prompt::outside(op, true),
+                        None => Prompt::outside(op, false),
                     });
                 }
                 RecordBody::ApprovalAnswered(answered)

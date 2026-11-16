@@ -9,7 +9,9 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AfterImage {
     pub hash: ContentHash,
-    pub mode: Mode,
+    /// `None` when the write keeps the file's permissions as they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
 }
 
 /// A recorded execution mechanism, insufficient alone to prove confinement.
@@ -24,7 +26,8 @@ pub enum ReadExecution {
 #[derive(Deserialize)]
 struct AfterFields {
     hash: ContentHash,
-    mode: Mode,
+    #[serde(default)]
+    mode: Option<Mode>,
 }
 
 /// Refuses positional sequences while retaining unknown-field compatibility.

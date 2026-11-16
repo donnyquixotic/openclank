@@ -48,7 +48,7 @@ fn every_invalid_fixed_read_field_refuses_before_io() {
         |value| {
             value.after = Some(AfterImage {
                 hash: ContentHash::of(b"after"),
-                mode: Mode::Regular,
+                mode: Some(Mode::Regular),
             });
         },
         |value| value.observed_absent.push("/work/proj/f".to_owned()),

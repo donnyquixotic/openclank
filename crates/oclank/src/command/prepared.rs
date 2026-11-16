@@ -34,10 +34,7 @@ impl PreparedCommand {
         binding: &Binding,
         mut observed: impl FnMut(&str),
     ) -> Result<Self, PrepareError> {
-        let worktree = match binding {
-            Binding::Plain(worktree) | Binding::Repository { worktree, .. } => worktree,
-            Binding::Unbound(_) => return Err(PrepareError::UnboundScope),
-        };
+        let (Binding::Plain(worktree) | Binding::Repository { worktree, .. }) = binding;
         if Path::new(worktree) != search.worktree {
             return Err(PrepareError::ScopeMismatch);
         }

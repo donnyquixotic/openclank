@@ -67,7 +67,7 @@ fn intended_file_state_is_typed_and_never_erased_by_roundtrip() {
         original.tool = "edit".to_owned();
         original.after = Some(AfterImage {
             hash: ContentHash::of(b"after"),
-            mode,
+            mode: Some(mode),
         });
         let mut value = serde_json::to_value(&original).unwrap();
         value["after"]["future_field"] = json!(true);
@@ -85,7 +85,6 @@ fn intended_file_state_is_typed_and_never_erased_by_roundtrip() {
     for after in [
         Value::Null,
         json!({}),
-        json!({"hash":"a".repeat(64)}),
         json!({"hash":"short","mode":"100644"}),
         json!({"hash":"a".repeat(64),"mode":"100600"}),
         json!(["a".repeat(64), "100644"]),

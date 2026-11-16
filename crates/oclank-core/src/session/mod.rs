@@ -21,7 +21,6 @@ mod grant;
 mod inbox;
 mod model;
 mod ownership;
-mod preparation;
 mod reload;
 mod shell;
 mod shell_consent;
@@ -36,12 +35,11 @@ mod supervisor;
 pub mod test_support;
 mod turn;
 mod worker;
-mod write_worker;
 
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
@@ -49,21 +47,18 @@ use tokio_util::sync::CancellationToken;
 use crate::frontend::{Command, Event, EventKind};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
-    Bindings, ContentHash, Cost, EngineError, InputSource, InputState, LedgerOverflow,
-    MAX_INLINE_BYTES, Money, OfferedToolsError, PathRef, PermissionMode, Policy, Record,
-    RecordBody, Replay, Seq, Usage, UserInput, WriteError, Writer,
+    Bindings, ContentHash, Cost, InputSource, InputState, LedgerOverflow, MAX_INLINE_BYTES, Money,
+    OfferedToolsError, PathRef, PermissionMode, Policy, Record, RecordBody, Replay, Seq, Usage,
+    UserInput, WriteError, Writer,
 };
 use crate::redact::Redactor;
-use crate::tools::{ReadBackend, ReadFailure, Stop, Stopped, WriteBackend};
+use crate::tools::FileTools;
 pub use calls::Registry;
 use calls::{Offering, registry};
 pub use commands::{Ending, RunCompletion};
 use error::{MAX_ERROR_BYTES, error_message, recorded_len};
 use model::Active;
 pub use model::{ModelUnavailable, Models, Opened};
-
-/// The longest the repository guidance of a turn's start may take to read.
-const GUIDANCE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Receives every event the session emits, in order.
 pub type EventSink = Box<dyn FnMut(Event) + Send>;
@@ -106,12 +101,8 @@ pub struct Setup {
     pub max_steps: u32,
     /// The tools this build has, which a call's answer names.
     pub tools: Registry,
-    /// The confined file access the read tools run on; without one, a turn
-    /// offers no read tool.
-    pub reads: Option<Arc<dyn ReadBackend>>,
-    /// The confined file access the edit tools run on; without one, a turn
-    /// offers no edit tool.
-    pub writes: Option<Arc<dyn WriteBackend>>,
+    /// The file tools; without them, a turn offers none.
+    pub files: Option<Arc<FileTools>>,
     /// A bound process adapter; commands are omitted when none is available.
     pub shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
     /// The fixed-scope source loader; `None` disables permission reloads.
@@ -156,10 +147,6 @@ pub enum SessionError {
     /// The session model's binding names no model this build can use.
     #[error("the session model: {0}")]
     Binding(#[from] IdError),
-    /// Repository guidance that applies to the turn cannot be read whole;
-    /// no turn started and the input stays queued.
-    #[error("repository guidance: {0}")]
-    Guidance(String),
     /// A headless load needs a user acknowledgement; no further call is admitted.
     #[error("permission acknowledgement required: {0}")]
     PermissionAcknowledgement(String),
@@ -242,8 +229,7 @@ pub struct Session {
     limits: Limits,
     max_steps: u32,
     tools: Registry,
-    reads: Option<Arc<dyn ReadBackend>>,
-    writes: Option<Arc<dyn WriteBackend>>,
+    files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
@@ -260,6 +246,9 @@ pub struct Session {
     /// What this turn's own writes left each path holding, so a later
     /// edit of the same path in the turn publishes no second baseline.
     touched_this_turn: HashMap<PathRef, ContentHash>,
+    /// Directories outside the workspace the user allowed reads beneath for
+    /// the rest of the session.
+    outside_reads: Vec<std::path::PathBuf>,
     /// Set while an edit waits for its answer, and cleared once the prompt
     /// is answered or left.
     prompt: Option<approval::OpenPrompt>,
@@ -278,9 +267,6 @@ pub struct Session {
     ending: Ending,
     /// Whether this run recorded any input yet.
     received_input: bool,
-    /// Set when guidance refused a turn, so queued input waits for the
-    /// user's next command instead of being retried at once.
-    held: bool,
     /// Permanent in this process, even if a later policy closes the answer.
     failed_grant: Option<Seq>,
     /// Policies a test publishes when the next command is handled, as a
@@ -365,16 +351,11 @@ impl Session {
             system: setup.system,
             limits: setup.limits,
             max_steps: setup.max_steps,
-            tools: registry(
-                setup.tools,
-                setup.reads.as_deref(),
-                setup.writes.as_deref(),
-                setup.shell.as_deref(),
-            ),
-            reads: setup.reads,
-            writes: setup.writes,
+            tools: registry(setup.tools, setup.files.is_some(), setup.shell.is_some()),
+            files: setup.files,
             shell: setup.shell,
             offering: None,
+            outside_reads: Vec::new(),
             pause: setup.pause,
             snapshot: initial.clone(),
             max_mode: setup.max_mode,
@@ -390,7 +371,6 @@ impl Session {
             quit: None,
             ending: Ending::Interactive,
             received_input: false,
-            held: false,
             failed_grant: None,
             #[cfg(test)]
             publications: None,
@@ -439,44 +419,22 @@ impl Session {
         }))
     }
 
-    /// Sets the turn's prefix to the system prompt with the backend's
-    /// guidance before its last block, or refuses the turn with a bounded
-    /// error record when that guidance cannot be read. The guidance is read
-    /// on a worker while the front-end is served; a cancel meanwhile leaves
-    /// the prefix without it, for a turn that ends before any request.
-    async fn load_guidance(&mut self, cancel: &CancellationToken) -> Result<(), SessionError> {
+    /// Sets the turn's prefix to the system prompt with the session's
+    /// guidance before its last block.
+    fn load_guidance(&mut self) {
         self.prefix.clone_from(&self.system);
-        let Some(reads) = self.reads.clone() else {
-            return Ok(());
+        let Some(guidance) = self.files.as_ref().map(|files| files.guidance().to_owned()) else {
+            return;
         };
-        let stop = Stop::new(cancel.clone(), Instant::now() + GUIDANCE_TIMEOUT);
-        let loaded = self.prepare_guidance(reads, stop, cancel).await?;
-        if cancel.is_cancelled() {
-            return Ok(());
-        }
-        match loaded {
-            Ok(guidance) if guidance.is_empty() => Ok(()),
-            Ok(guidance) => {
-                let at = self.prefix.len().saturating_sub(1);
-                self.prefix.insert(
-                    at,
-                    SystemBlock {
-                        text: guidance,
-                        cache_boundary: false,
-                    },
-                );
-                Ok(())
-            }
-            Err(ReadFailure::Stopped(Stopped::Cancelled)) => Ok(()),
-            Err(failure) => {
-                let message = error_message(&self.redactor, &failure.to_string());
-                self.append(RecordBody::Error(EngineError {
-                    class: "pre_execution".to_owned(),
-                    message: message.clone(),
-                    op: None,
-                }))?;
-                Err(SessionError::Guidance(message))
-            }
+        if !guidance.is_empty() {
+            let at = self.prefix.len().saturating_sub(1);
+            self.prefix.insert(
+                at,
+                SystemBlock {
+                    text: guidance,
+                    cache_boundary: false,
+                },
+            );
         }
     }
 

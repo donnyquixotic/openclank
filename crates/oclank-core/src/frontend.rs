@@ -76,8 +76,9 @@ pub enum PromptAnswer {
     /// Yes, and a rule that allows calls like this one from now on; never
     /// offered for an edit.
     Always,
-    /// Yes, and edits are allowed without asking for the rest of the session.
-    AllowEdits,
+    /// Yes, and what the prompt names is allowed without asking for the rest
+    /// of the session.
+    ForSession,
 }
 
 /// Something the engine emits, in the session it belongs to.

@@ -72,9 +72,7 @@ pub use protected_pattern::{
 pub use source_nesting::{MAX_POLICY_SOURCE_BYTES, SourceNestingError, check_source_nesting};
 
 pub use secret_exclusions::{SecretExclusionSourceError, SecretExclusions};
-pub use secret_names::{
-    matches_builtin_secret_component, matches_builtin_secret_name, matches_builtin_secret_pair,
-};
+pub use secret_names::{matches_builtin_secret_component, matches_builtin_secret_name};
 pub use secret_pattern::{MAX_SECRET_PATTERN_BYTES, SecretPattern, SecretPatternError};
 
 pub use source_rule::{

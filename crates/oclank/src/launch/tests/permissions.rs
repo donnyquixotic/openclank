@@ -87,6 +87,7 @@ fn approval(question: &Event) -> Event {
                     op: Seq(7),
                     intent_hash: ContentHash::of(b"edit"),
                     display: "edit original target".into(),
+                    for_session: None,
                 }),
             },
         })),

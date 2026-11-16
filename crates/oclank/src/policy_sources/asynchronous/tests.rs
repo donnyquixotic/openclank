@@ -108,28 +108,6 @@ fn dropping_a_future_with_an_already_delivered_result_drains_the_worker() {
 mod native;
 
 #[test]
-fn unbound_attempts_select_only_global_on_every_platform() {
-    let f = crate::policy_sources::start::tests::Fixture::new();
-    std::fs::write(f.global(), "version=1\nsecret_exclusions=['global/**']").unwrap();
-    std::fs::write(f.repository(), "invalid repository document").unwrap();
-    let source = Sources::new(
-        f.data.clone(),
-        Binding::Unbound(f.scope().worktree.into()),
-        Arc::new(Redactor::new()),
-    );
-    let Attempt::Ready(loaded) = wait(source.attempt(request())).unwrap() else {
-        panic!("expected global-only load");
-    };
-    assert_eq!(loaded.loaded.policy.mode, PermissionMode::Ask);
-    assert_eq!(loaded.loaded.max_mode, PermissionMode::FullAuto);
-    assert_eq!(
-        loaded.loaded.policy.secret_exclusions.unwrap().as_slice()[0].as_str(),
-        "global/**"
-    );
-    assert!(!f.baseline().exists());
-}
-
-#[test]
 fn an_attempt_starts_on_its_owned_worker_before_the_future_is_polled() {
     let caller = thread::current().id();
     let (sender, receiver) = mpsc::channel();

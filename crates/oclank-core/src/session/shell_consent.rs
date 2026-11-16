@@ -65,6 +65,7 @@ impl Session {
             op,
             intent_hash: hash.clone(),
             display: display.clone(),
+            for_session: None,
         }))?;
         let interactive = self.ending == Ending::Interactive && self.inbox.is_some();
         if !interactive {

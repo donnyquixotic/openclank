@@ -325,6 +325,7 @@ mod prompt {
             op: Seq(5),
             intent_hash: ContentHash::of(b"intent"),
             display: DISPLAY.to_owned(),
+            for_session: Some(oclank_core::record::ForSession::Edits),
         })
     }
 
@@ -351,6 +352,7 @@ mod prompt {
             op: Seq(5),
             intent_hash: ContentHash::of(b"intent"),
             display: display.into(),
+            for_session: Some(oclank_core::record::ForSession::Edits),
         })));
         let shown = finished_text(&mut app);
         assert!(shown.contains("cargo") && shown.contains("Not sandboxed"));
@@ -414,7 +416,7 @@ mod prompt {
             app.key(key(KeyCode::Enter)),
             Some(Command::Answer {
                 op: Seq(5),
-                answer: PromptAnswer::AllowEdits,
+                answer: PromptAnswer::ForSession,
             })
         );
         assert!(!screen(&app).contains("Make this change?"), "answered once");
@@ -494,7 +496,7 @@ mod prompt {
             app.key(key(KeyCode::Char('a'))),
             Some(Command::Answer {
                 op: Seq(5),
-                answer: PromptAnswer::AllowEdits,
+                answer: PromptAnswer::ForSession,
             })
         );
     }

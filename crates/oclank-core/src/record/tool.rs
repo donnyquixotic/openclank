@@ -125,6 +125,20 @@ pub struct ApprovalRequested {
     pub op: Op,
     pub intent_hash: ContentHash,
     pub display: String,
+    /// What a "yes, for the rest of this session" answer allows; `None` when
+    /// the prompt does not offer one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub for_session: Option<ForSession>,
+}
+
+/// What a "yes, for the rest of this session" answer allows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForSession {
+    /// Edits without asking.
+    Edits,
+    /// Reads outside the workspace beneath this directory.
+    Reads { directory: PathRef },
 }
 
 /// The answer to an approval prompt.

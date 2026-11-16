@@ -46,23 +46,17 @@ fn only_normal_components_make_a_spelling() {
 }
 
 #[test]
-fn the_fixed_families_deny_at_any_depth_and_in_pairs() {
+fn the_built_in_names_deny_at_any_depth() {
     let policy = policy();
     assert_eq!(denial(&policy, "src/lib.rs"), None);
-    for path in [
-        ".env",
-        "config/.ENV",
-        ".ssh/known",
-        "keys/a.pem",
-        ".kube/config",
-    ] {
+    for path in [".env", "config/.ENV", ".ssh/known", "keys/a.pem"] {
         assert_eq!(
             denial(&policy, path),
             Some(PolicyDenial::SecretExclusion),
             "{path}"
         );
     }
-    assert_eq!(denial(&policy, "kube/config"), None);
+    assert_eq!(denial(&policy, ".kube/config"), None);
 }
 
 #[test]

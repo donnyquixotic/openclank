@@ -46,12 +46,6 @@ pub(super) fn diagnostics(items: &[Diagnostic], redactor: &Redactor) -> io::Resu
     Ok(())
 }
 
-pub(super) fn notice(text: &str, redactor: &Redactor) -> io::Result<()> {
-    io::stderr()
-        .lock()
-        .write_all(screened(text, redactor).as_bytes())
-}
-
 fn confirm(
     interaction: Interaction,
     input: &mut impl BufRead,

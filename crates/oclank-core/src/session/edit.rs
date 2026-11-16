@@ -1,10 +1,9 @@
-//! Admitting an offered edit or write and running it. A worker prepares the
-//! call from metadata and the target's bytes; after the inbox is drained,
-//! every spelling it classified is checked against the latest restrictions
-//! before anything about the path is published. A change that cannot apply
-//! settles before any decision. An allowed change then waits for the
-//! worktree lock and, holding it, is checked again, revalidated, made
-//! durable as an intent and only then installed.
+//! Admitting an offered edit or write and running it. The call's path is
+//! resolved and checked: a protected or excluded path is denied. The change
+//! is computed from the file as it is now; a change that cannot apply settles
+//! before any decision. The mode then decides, and a path outside the
+//! workspace asks every time. The file's earlier content is kept for undo,
+//! the intent is recorded, and only then is the change saved.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,59 +12,39 @@ use tokio_util::sync::CancellationToken;
 
 use super::admit::{Ran, STOPPING, intent_hash};
 use super::change_display::change_display;
-use super::write_worker::{Found, Prepared, WriteWorker};
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
-use crate::permissions::{Spelling, file_denial};
 use crate::record::{
-    AppliedSandbox, ContentHash, Decision, EditClass, EditOutcome, ErrorClass, ErrorInfo,
-    JsonObject, Op, PermissionDecided, PermissionMode, PolicyDenial, RecordBody, SandboxKind, Seq,
+    AppliedSandbox, ContentHash, Decision, EditClass, ErrorClass, ErrorInfo, ForSession,
+    JsonObject, Op, PermissionDecided, PermissionMode, PolicyDenial, RecordBody, SandboxKind,
     Spill, ToolIntent, ToolOutcome, ToolStatus,
 };
-use crate::tools::{
-    Change, LockFailure, Stop, Stopped, WriteBackend, WriteCall, WriteFailure, WriteTool,
-};
-use outcome::installed_outcome;
+use crate::tools::{Change, FileTools, Stopped, WriteCall, WriteFailure, WriteTool};
+use outcome::saved_outcome;
 
 /// The reason an edit's decision gives when the mode allows it.
 const ALLOWED: &str = "Edit-class tool allowed.";
 
-/// The reason when an answer at a prompt this turn allowed edits.
-const ALLOWED_AT_PROMPT: &str = "Edit-class tool allowed by the mode chosen at a prompt this turn.";
+/// The reason when an answer at a prompt this session allowed edits.
+const ALLOWED_AT_PROMPT: &str = "Edit-class tool allowed by the mode chosen at a prompt.";
 
 /// The reason when the mode asks.
 const ASKS: &str = "Edit-class tool asks.";
 
-/// What the model is told when the worktree lock stays busy; used for lock
-/// contention only.
-const LOCKED: &str = "The worktree is locked by another session; try again.";
+/// The reason when the path lies outside the workspace.
+const OUTSIDE: &str = "Edit outside the workspace asks.";
 
 const CANCELLED: &str = "Edit cancelled.";
-
-const TIMED_OUT: &str = "Edit timed out.";
 
 /// What a result adds when the path's contents could not be kept for undo.
 const UNDO_UNAVAILABLE: &str =
     "Undo is unavailable for this path: it holds a credential, which is never stored.";
-
-/// What the model is told when preparation or revalidation ran out of time.
-const TIMED_OUT_BEFORE: &str = "The edit timed out before it could run; nothing was written.";
 
 /// An admitted edit or write, with the arguments its intent records verbatim.
 pub(super) struct AdmittedWrite {
     pub(super) op: Op,
     pub(super) args: JsonObject,
     pub(super) call: WriteCall,
-}
-
-/// What every row before an intent reports a call by.
-#[derive(Clone, Copy)]
-struct Pending<'a> {
-    op: Op,
-    /// The requested spelling, which a failure's message names.
-    path: &'a str,
-    /// When preparation began, which a pre-execution outcome is timed from.
-    began: Instant,
 }
 
 /// How a call that did not reach its intent was settled.
@@ -93,239 +72,143 @@ enum Verdict {
     /// With the reason the decision gives.
     Allowed(&'static str),
     Asks,
+    Outside,
     Denied(PolicyDenial),
 }
 
 impl Session {
-    /// Prepares, decides and runs `admitted` on `backend`, writing its
-    /// decision, intent and outcome.
+    /// Decides and runs `admitted` with `files`, writing its decision,
+    /// intent and outcome.
     pub(super) async fn run_write(
         &mut self,
-        backend: Arc<dyn WriteBackend>,
+        files: Arc<FileTools>,
         admitted: AdmittedWrite,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
         let AdmittedWrite { op, args, call } = admitted;
-        let (tool, path) = (call.tool(), call.path().to_owned());
-        let pending = Pending {
-            op,
-            path: &path,
-            began: Instant::now(),
+        let tool = call.tool();
+        let began = Instant::now();
+        let location = match files.workspace().locate(call.path()) {
+            Ok(location) => location,
+            Err(error) => return self.failed(op, &call, error.into(), began).map(Into::into),
         };
-        let stop = Stop::new(cancel.clone(), pending.began + tool.timeout());
-        let Some((worker, Prepared { spellings, found })) =
-            self.prepare_write(backend, call, stop, cancel).await?
-        else {
+        let denial = if files.workspace().is_protected(&location) {
+            Some(PolicyDenial::ProtectedPath)
+        } else if files
+            .workspace()
+            .is_excluded(&location, &self.read_exclusions())
+        {
+            Some(PolicyDenial::SecretExclusion)
+        } else {
+            None
+        };
+        if let Some(denial) = denial {
+            self.decide_edit(op, Verdict::Denied(denial))?;
+            self.deny(op, denial)?;
+            return Ok(Ran::Finished);
+        }
+        let prepared = {
+            let (files, call, location) = (Arc::clone(&files), call.clone(), location.clone());
+            self.on_worker(cancel, move || files.prepare(&call, &location))
+                .await?
+        };
+        let change = match prepared {
+            Ok(change) => change,
+            Err(failure) => return self.failed(op, &call, failure, began).map(Into::into),
+        };
+        if cancel.is_cancelled() {
             self.not_executed(op, None, STOPPING)?;
             return Ok(Ran::Stopped);
-        };
-        let change = match self.admit(&pending, &spellings, found, cancel)? {
-            Ok(change) => change,
-            Err(settled) => {
-                worker.finish();
-                return Ok(settled.into());
-            }
-        };
+        }
         let hash = self.change_hash(tool, &args, &change);
-        let display = change_display(&self.redactor, &change.display);
-        let verdict = self.edit_verdict();
+        let display = change_display(&self.redactor, change.display());
+        let verdict = if location.inside() {
+            self.edit_verdict()
+        } else {
+            Verdict::Outside
+        };
         self.decide_edit(op, verdict)?;
-        match verdict {
-            Verdict::Asks => {
-                if let Err(settled) = self.approve(op, &hash, display, cancel).await? {
-                    worker.finish();
+        let for_session = match verdict {
+            Verdict::Asks => Some(Some(ForSession::Edits)),
+            Verdict::Outside => Some(None),
+            Verdict::Allowed(_) | Verdict::Denied(_) => None,
+        };
+        match for_session {
+            Some(for_session) => {
+                if let Err(settled) = self
+                    .approve(op, &hash, display, for_session, cancel)
+                    .await?
+                {
                     return Ok(settled.into());
                 }
             }
-            Verdict::Allowed(_) | Verdict::Denied(_) => {
-                self.emit(EventKind::Change { op, display });
-            }
+            None => self.emit(EventKind::Change { op, display }),
         }
-        let launched = match self
-            .launch(&pending, tool, &spellings, &worker, cancel)
-            .await?
-        {
-            Ok(preimage) => self.baseline(&pending, &change, preimage)?,
-            Err(settled) => Err(settled),
-        };
-        let undo = match launched {
+        let undo = match self.baseline(op, &call, &change, began)? {
             Ok(undo) => undo,
-            Err(settled) => {
-                worker.finish();
-                return Ok(settled.into());
-            }
+            Err(settled) => return Ok(settled.into()),
         };
         let intent = self.write_intent(op, tool, args, &change, hash);
         self.append(RecordBody::ToolIntent(intent))?;
-        let started = Instant::now();
         if cancel.is_cancelled() {
-            worker.finish();
-            self.write_outcome(stopped(op, Stopped::Cancelled, CANCELLED.to_owned(), 0))?;
+            self.write_outcome(stopped(op))?;
             return Ok(Ran::Stopped);
         }
-        let installed = self.wait_for(cancel, &mut worker.install()).await;
-        worker.finish();
+        let started = Instant::now();
+        let (change, saved) = self
+            .on_worker(cancel, move || {
+                let saved = files.save(&change);
+                (change, saved)
+            })
+            .await?;
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (outcome, ran) =
-            installed_outcome(&self.redactor, op, &change, installed?, elapsed, undo);
-        for touched in outcome.touched.iter().flatten() {
-            if let Some(after) = &touched.after {
-                self.touched_this_turn
-                    .insert(touched.path.clone(), after.clone());
-            }
+        let outcome = saved_outcome(&self.redactor, op, &change, saved, elapsed, undo);
+        if outcome.status == ToolStatus::Ok {
+            self.touched_this_turn
+                .insert(change.path().to_owned(), change.after().hash);
         }
         self.write_outcome(outcome)?;
-        Ok(ran)
+        Ok(Ran::Finished)
     }
 
-    /// Checks cancellation and live restrictions after preparation has drained
-    /// the inbox, then reports any preparation failure or returns the change.
-    fn admit(
-        &mut self,
-        pending: &Pending<'_>,
-        spellings: &[Spelling],
-        found: Found,
-        cancel: &CancellationToken,
-    ) -> Result<Result<Change, Settled>, SessionError> {
-        let op = pending.op;
-        if cancel.is_cancelled() {
-            self.not_executed(op, None, STOPPING)?;
-            return Ok(Err(Settled::Stopped));
-        }
-        let found = match found {
-            Found::Denied(denial) => Err(denial),
-            Found::Failed(failure) => Ok(Err(failure)),
-            Found::Ready(change) => Ok(Ok(change)),
-        };
-        // A restriction wins over a failure, whose text could name the path.
-        match found.and_then(|found| self.restricted(spellings).map_or(Ok(found), Err)) {
-            Err(denial) => {
-                self.decide_edit(op, Verdict::Denied(denial))?;
-                self.deny(op, denial)?;
-                Ok(Err(Settled::Finished))
-            }
-            Ok(Err(failure)) => self.failed(pending, failure).map(Err),
-            Ok(Ok(change)) => Ok(Ok(change)),
-        }
-    }
-
-    /// The launch boundary: the worktree lock within a budget that starts
-    /// now that the decision is final, then, holding it, the final check
-    /// against the latest restrictions and the revalidation. Waiting on the
-    /// worker serves the front-end, so what it reports is published only
-    /// after a restriction published meanwhile has been checked, and none
-    /// can be published between that check and the intent. Every failure
-    /// keeps the decision and adds no second one.
-    async fn launch(
-        &mut self,
-        pending: &Pending<'_>,
-        tool: WriteTool,
-        spellings: &[Spelling],
-        worker: &WriteWorker,
-        cancel: &CancellationToken,
-    ) -> Result<Result<Option<Vec<u8>>, Settled>, SessionError> {
-        let op = pending.op;
-        let stop = Stop::new(cancel.clone(), Instant::now() + tool.timeout());
-        let locked = self.wait_for(cancel, &mut worker.lock(stop)).await?;
-        let mut checked = match self.check_at_launch(op, spellings, cancel)? {
-            Ok(checked) => checked,
-            // A restriction or a cancel wins over a lock failure.
-            Err(settled) => return Ok(Err(settled)),
-        };
-        if let Err(failure) = locked {
-            return self.not_locked(pending, &failure).map(Err);
-        }
-        let revalidated = self.wait_for(cancel, &mut worker.revalidate()).await?;
-        // The wait served the front-end, so a cancel or a restriction that
-        // arrived meanwhile acts before what the worker reported.
-        loop {
-            let latest = match self.check_at_launch(op, spellings, cancel)? {
-                Ok(latest) => latest,
-                Err(settled) => return Ok(Err(settled)),
-            };
-            if latest == checked {
-                break;
-            }
-            checked = latest;
-        }
-        match revalidated {
-            Ok(preimage) => Ok(Ok(preimage)),
-            Err(failure) => self.failed(pending, failure).map(Err),
-        }
-    }
-
-    /// Publishes the undo baseline of `change`, the bytes `preimage` its
-    /// existing target held at revalidation, before its intent, unless the
-    /// file is as this turn's own last write left it. Returns the note a
-    /// result adds when undo is unavailable for the path; a baseline that
-    /// cannot be stored refuses the call before its intent.
+    /// Publishes the undo baseline of `change`, the content its existing
+    /// file holds, before its intent, unless the file is as this turn's own
+    /// last write left it. Returns the note a result adds when undo is
+    /// unavailable for the path; a baseline that cannot be stored refuses the
+    /// call before its intent.
     fn baseline(
         &mut self,
-        pending: &Pending<'_>,
+        op: Op,
+        call: &WriteCall,
         change: &Change,
-        preimage: Option<Vec<u8>>,
+        began: Instant,
     ) -> Result<Result<Option<&'static str>, Settled>, SessionError> {
-        let Some(observed) = change.preimage() else {
+        let Some(before) = change.before() else {
             return Ok(Ok(None));
         };
-        if self.touched_this_turn.get(&observed.path) == Some(&observed.hash) {
+        if self.touched_this_turn.get(change.path()) == Some(&ContentHash::of(before)) {
             return Ok(Ok(None));
         }
-        let path = pending.path;
-        let failed = |why: &str| {
-            WriteFailure::Refused(format!(
-                "Could not store the undo baseline for {path}: {why}; nothing was written."
-            ))
-        };
-        let Some(bytes) = preimage else {
-            let failure = failed("its contents were not kept");
-            return self.failed(pending, failure).map(Err);
-        };
-        if self.redactor.finds_credential_bytes(&bytes) {
+        if self.redactor.finds_credential_bytes(before) {
             return Ok(Ok(Some(UNDO_UNAVAILABLE)));
         }
-        match self.writer.publish_baseline(&bytes)? {
+        match self.writer.publish_baseline(before)? {
             Ok(_) => Ok(Ok(None)),
             Err(error) => {
-                let failure = failed(&error.kind().to_string());
-                self.failed(pending, failure).map(Err)
+                let failure = WriteFailure::Refused(format!(
+                    "Could not store the undo baseline for {}: {}; nothing was written.",
+                    call.path(),
+                    error.kind()
+                ));
+                self.failed(op, call, failure, began).map(Err)
             }
         }
     }
 
-    /// Drains the inbox, then checks for a cancel and the latest
-    /// restrictions; returns the policy checked against when neither stops
-    /// the call.
-    fn check_at_launch(
-        &mut self,
-        op: Op,
-        spellings: &[Spelling],
-        cancel: &CancellationToken,
-    ) -> Result<Result<Seq, Settled>, SessionError> {
-        self.drain_inbox(Some(cancel))?;
-        if cancel.is_cancelled() {
-            self.not_executed(op, None, STOPPING)?;
-            return Ok(Err(Settled::Stopped));
-        }
-        let checked = self.live.seq;
-        if let Some(denial) = self.restricted(spellings) {
-            self.deny(op, denial)?;
-            return Ok(Err(Settled::Finished));
-        }
-        Ok(Ok(checked))
-    }
-
-    /// The first restriction a spelling reaches under the latest policy.
-    fn restricted(&self, spellings: &[Spelling]) -> Option<PolicyDenial> {
-        spellings
-            .iter()
-            .find_map(|spelling| file_denial(&self.live.policy, &self.redactor, spelling))
-    }
-
-    /// What the turn's mode decides about an edit that passed the live
-    /// check: allowed under auto-edit and full-auto, or once an answer at a
-    /// prompt this turn allowed edits, and asked about otherwise. Read-only
-    /// offers no edit, so it never decides one.
+    /// What the turn's mode decides about an edit inside the workspace:
+    /// allowed under auto-edit and full-auto, or once an answer at a prompt
+    /// allowed edits, and asked about otherwise. Read-only offers no edit,
+    /// so it never decides one.
     fn edit_verdict(&self) -> Verdict {
         match self.snapshot.policy.mode {
             PermissionMode::AutoEdit | PermissionMode::FullAuto => Verdict::Allowed(ALLOWED),
@@ -341,6 +224,7 @@ impl Session {
         let (decision, reason, denial) = match verdict {
             Verdict::Allowed(reason) => (Decision::Allow, reason, None),
             Verdict::Asks => (Decision::Ask, ASKS, None),
+            Verdict::Outside => (Decision::Ask, OUTSIDE, None),
             Verdict::Denied(denial) => (Decision::Deny, denied_text(denial), Some(denial)),
         };
         self.append(RecordBody::PermissionDecided(PermissionDecided {
@@ -364,53 +248,37 @@ impl Session {
         })
     }
 
-    /// Settles a call whose change cannot apply, before its intent: the
-    /// stopping row for a cancel, and otherwise one pre-execution error
-    /// naming the cause.
+    /// Settles a call whose change cannot apply, before its intent, with
+    /// one pre-execution error naming the cause.
     fn failed(
         &mut self,
-        pending: &Pending<'_>,
+        op: Op,
+        call: &WriteCall,
         failure: WriteFailure,
+        began: Instant,
     ) -> Result<Settled, SessionError> {
-        let Pending { op, path, began } = *pending;
         let (message, class) = match failure {
             WriteFailure::Stopped(Stopped::Cancelled) => {
                 self.not_executed(op, None, STOPPING)?;
                 return Ok(Settled::Stopped);
             }
-            WriteFailure::Stopped(Stopped::TimedOut) => (TIMED_OUT_BEFORE.to_owned(), None),
+            WriteFailure::Stopped(Stopped::TimedOut) => (
+                "The edit timed out before it could run; nothing was written.".to_owned(),
+                None,
+            ),
             WriteFailure::Edit { class, message } => (message, Some(class)),
             WriteFailure::Refused(message) => (message, None),
-            WriteFailure::Io(error) => (format!("Could not read {path}: {}.", error.kind()), None),
+            WriteFailure::Io(error) => (
+                format!("Could not read {}: {}.", call.path(), error.kind()),
+                None,
+            ),
         };
         self.pre_execution(op, &message, class, began)?;
         Ok(Settled::Finished)
     }
 
-    /// Settles a call whose worktree lock was not taken.
-    fn not_locked(
-        &mut self,
-        pending: &Pending<'_>,
-        failure: &LockFailure,
-    ) -> Result<Settled, SessionError> {
-        let Pending { op, path, began } = *pending;
-        let message = match failure {
-            LockFailure::Cancelled => {
-                self.not_executed(op, None, STOPPING)?;
-                return Ok(Settled::Stopped);
-            }
-            LockFailure::Busy => LOCKED.to_owned(),
-            LockFailure::Io(error) => format!(
-                "Could not lock the worktree to change {path}: {}.",
-                error.kind()
-            ),
-        };
-        self.pre_execution(op, &message, None, began)?;
-        Ok(Settled::Finished)
-    }
-
     /// Writes the one outcome of a failure found before the intent, timed
-    /// from when preparation began.
+    /// from when the call began.
     fn pre_execution(
         &mut self,
         op: Op,
@@ -426,7 +294,7 @@ impl Session {
                 message: message.clone(),
             }),
             duration_ms: u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX),
-            edit: class.map(|class| EditOutcome { class }),
+            edit: class.map(|class| crate::record::EditOutcome { class }),
             ..outcome(op, message)
         })
     }
@@ -446,9 +314,9 @@ impl Session {
             intent_hash,
             args: Spill::Inline(args),
             cwd: self.writer.worktree().to_owned(),
-            preimage: Some(change.preimage().cloned()),
-            after: Some(change.after.clone()),
-            observed_absent: change.observed_absent().to_vec(),
+            preimage: Some(change.preimage()),
+            after: Some(change.after()),
+            observed_absent: change.observed_absent(),
             sandbox: AppliedSandbox {
                 applied: SandboxKind::None,
                 network: false,
@@ -470,8 +338,8 @@ impl Session {
             tool.name(),
             args,
             self.writer.worktree(),
-            change.preimage().map(|preimage| &preimage.hash),
-            change.observed_absent(),
+            change.preimage().map(|preimage| preimage.hash).as_ref(),
+            &change.observed_absent(),
         )
     }
 
@@ -513,20 +381,15 @@ const fn outcome(op: Op, result: String) -> ToolOutcome {
     }
 }
 
-/// The outcome of a call stopped after its intent, nothing installed.
-fn stopped(op: Op, stopped: Stopped, message: String, duration_ms: u64) -> ToolOutcome {
-    let (status, class) = match stopped {
-        Stopped::Cancelled => (ToolStatus::Cancelled, ErrorClass::Cancelled),
-        Stopped::TimedOut => (ToolStatus::Timeout, ErrorClass::Timeout),
-    };
+/// The outcome of a call cancelled after its intent, nothing saved.
+fn stopped(op: Op) -> ToolOutcome {
     ToolOutcome {
-        status,
+        status: ToolStatus::Cancelled,
         error: Some(ErrorInfo {
-            class,
-            message: message.clone(),
+            class: ErrorClass::Cancelled,
+            message: CANCELLED.to_owned(),
         }),
-        duration_ms,
-        ..outcome(op, message)
+        ..outcome(op, CANCELLED.to_owned())
     }
 }
 

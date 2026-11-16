@@ -340,7 +340,7 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
             "note keychain",
             "ok data",
             "note sandbox",
-            "note file"
+            "ok file"
         ]
     );
 }

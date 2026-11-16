@@ -52,7 +52,7 @@ impl PolicySource for Sources {
             };
             load::attempt(
                 &data,
-                binding.sources().as_ref(),
+                Some(&binding.sources()),
                 &context,
                 &redactor,
                 request.acknowledged.as_ref(),
@@ -67,9 +67,7 @@ impl PolicySource for Sources {
         let binding = Arc::clone(&self.binding);
         let redactor = Arc::clone(&self.redactor);
         spawn(move || {
-            let scope = binding.sources().ok_or_else(|| {
-                SourceError::Load("rule storage requires a bound source scope".into())
-            })?;
+            let scope = binding.sources();
             let empty = oclank_core::permissions::SecretExclusions::default();
             let held = request.current.secret_exclusions.as_ref().unwrap_or(&empty);
             update::store_rule(

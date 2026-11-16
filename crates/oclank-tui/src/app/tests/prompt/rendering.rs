@@ -28,6 +28,7 @@ pub(super) fn command_args(argv: &[&str]) -> App {
         op: Seq(5),
         intent_hash: ContentHash::of(b"intent"),
         display,
+        for_session: Some(oclank_core::record::ForSession::Edits),
     })));
     app
 }

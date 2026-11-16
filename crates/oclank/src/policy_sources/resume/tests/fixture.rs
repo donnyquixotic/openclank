@@ -128,6 +128,7 @@ impl Fixture {
                 op,
                 intent_hash: hash.clone(),
                 display: "pending".into(),
+                for_session: None,
             }))
             .unwrap();
         writer

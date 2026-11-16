@@ -1,16 +1,12 @@
-//! The restrictions an edit's spellings are checked against: a credential
-//! in a derived spelling, the fixed secret-name families, the policy's
-//! configured exclusions and its protected paths. Pure, so the engine can
-//! check every spelling preparation classified against the latest policy
-//! again, after preparation and under the worktree lock.
+//! The restrictions a command's path spellings are checked against: a
+//! credential in a derived spelling, the built-in secret names, the policy's
+//! configured exclusions and its protected paths. Pure, so a command can be
+//! checked against the latest policy again before it launches.
 
 use std::str::FromStr;
 use std::sync::Arc;
 
-use super::{
-    ProtectedLocation, ProtectedPattern, matches_builtin_secret_component,
-    matches_builtin_secret_pair,
-};
+use super::{ProtectedLocation, ProtectedPattern, matches_builtin_secret_component};
 use crate::record::{Policy, PolicyDenial};
 use crate::redact::Redactor;
 
@@ -127,9 +123,6 @@ pub(super) fn is_secret(policy: &Policy, spelling: &Spelling) -> bool {
     names
         .iter()
         .any(|name| matches_builtin_secret_component(name))
-        || names
-            .windows(2)
-            .any(|pair| matches_builtin_secret_pair(&pair[0], &pair[1]))
         || policy.secret_exclusions.as_ref().is_some_and(|exclusions| {
             exclusions
                 .as_slice()

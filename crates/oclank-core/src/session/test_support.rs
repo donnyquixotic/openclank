@@ -136,6 +136,7 @@ impl Session {
             op,
             intent_hash: hash.clone(),
             display: "shell: native recovery fixture".into(),
+            for_session: None,
         }))?;
         self.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
             op,

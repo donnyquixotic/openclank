@@ -13,7 +13,7 @@ use crate::permissions::source_load::{
     Relaxation, Request, Restrictions, SourceError, SourceFuture,
 };
 use crate::record::{Effects, LockAttempt};
-use crate::session::tests::reads::{bodies_of, submission};
+use crate::session::tests::files::{bodies_of, submission};
 
 pub(super) struct Script {
     replies: Mutex<VecDeque<Result<Attempt, SourceError>>>,

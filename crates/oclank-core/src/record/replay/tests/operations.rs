@@ -22,6 +22,7 @@ fn prompted(session: &mut Session, op: Seq) {
         op,
         intent_hash: hash(),
         display: "run?".to_owned(),
+        for_session: None,
     }));
 }
 

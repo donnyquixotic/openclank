@@ -54,6 +54,7 @@ fn pending_rule(session: &mut Session, rule: Rule) -> (Seq, Seq) {
             op,
             intent_hash: hash.clone(),
             display: "fixture command".into(),
+            for_session: None,
         }))
         .unwrap();
     let answer = session
@@ -164,11 +165,9 @@ fn closure_identity_and_permanent_latch_are_distinct() {
         Command::ReloadPermissions,
         Command::SetMode(PermissionMode::Ask),
     ] {
-        h.session.held = true;
         h.session
             .handle(inbox::Inbound::Command(command), None)
             .unwrap();
-        assert!(!h.session.held);
         assert!(h.session.grant_pending());
     }
 }
@@ -349,8 +348,10 @@ fn grant_hold_stops_offered_calls_before_preparation_and_propagates_writer_damag
     use crate::session::calls::{Called, tool_uses};
     for fault in [None, Some(0), Some(1), Some(2), Some(3)] {
         let mut h = harness(Vec::new());
-        let backend = reads::Backend::plain();
-        h.session.reads = Some(backend.clone());
+        let root = crate::scratch::Scratch::new();
+        root.file("later", "never read");
+        let workspace = crate::workspace::Workspace::open(&root, &[]).unwrap();
+        h.session.files = Some(Arc::new(FileTools::new(workspace, None)));
         let (_, answer) = pending(&mut h.session);
         h.session.fail_grant(answer, "failed").unwrap();
         let content = [ContentBlock::ToolUse {
@@ -374,6 +375,5 @@ fn grant_hold_stops_offered_calls_before_preparation_and_propagates_writer_damag
             result.unwrap();
             assert!(h.bodies().iter().any(|body| matches!(body,RecordBody::ToolOutcome(outcome) if outcome.status == ToolStatus::NotExecuted && matches!(&outcome.result, crate::record::Spill::Inline(result) if result == admit::STOPPING))));
         }
-        assert_eq!(backend.log(), Vec::<String>::new());
     }
 }

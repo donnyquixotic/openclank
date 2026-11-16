@@ -52,7 +52,7 @@ fn file(contents: &[u8], mode: Mode) -> Inspected {
 fn after() -> AfterImage {
     AfterImage {
         hash: ContentHash::of(b"after"),
-        mode: Mode::Regular,
+        mode: Some(Mode::Regular),
     }
 }
 
@@ -318,6 +318,7 @@ fn admission(op: Seq, ask: bool) -> Vec<RecordBody> {
             op,
             intent_hash: hash(),
             display: "edit src/lib.rs".to_owned(),
+            for_session: None,
         }));
         bodies.push(RecordBody::ApprovalAnswered(ApprovalAnswered {
             op,

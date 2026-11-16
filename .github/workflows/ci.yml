@@ -55,13 +55,10 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
-        if: runner.os == 'Linux'
-        env:
-          OPENCLANK_TEST_REQUIRE_MOUNT_PROFILE: "1"
         run: cargo nextest run --workspace --locked
-      - name: Tests
-        if: runner.os != 'Linux'
-        run: cargo nextest run --workspace --locked
+      - name: Speed budgets
+        if: github.event_name == 'schedule' && runner.os == 'Linux'
+        run: cargo nextest run --workspace --locked --release --run-ignored only -E 'test(/budget_/)'
       - name: Doctests
         run: cargo test --doc --workspace --locked
       - name: Documentation

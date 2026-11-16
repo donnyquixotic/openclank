@@ -119,7 +119,7 @@ fn establish(
     redactor: &Redactor,
     confirm: impl FnMut(&Question) -> io::Result<Consent>,
 ) -> Result<Authority, Failure> {
-    let scope = ResumedScope::discover(session.records(), data, redactor)?;
+    let scope = ResumedScope::discover(session.records(), redactor)?;
     if !session.pending_grants.is_empty() {
         return Err(Failure::PendingGrants);
     }
@@ -147,7 +147,7 @@ fn establish(
     };
     let result = load::complete(
         data,
-        scope.binding.sources().as_ref(),
+        Some(&scope.binding.sources()),
         &context,
         redactor,
         None,
@@ -252,7 +252,7 @@ impl Recovered {
         };
         let ready = match load::complete(
             data,
-            authority.binding.sources().as_ref(),
+            Some(&authority.binding.sources()),
             &context,
             redactor,
             Some(&deferred),

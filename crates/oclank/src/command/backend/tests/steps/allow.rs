@@ -29,7 +29,7 @@ pub(super) fn native(root: &Path, executable: &Path, case: &str) {
     fs::create_dir(&outside).unwrap();
     symlink(&outside, work.join("alias")).unwrap();
     let invocation = if case.starts_with("step-allow-write-") {
-        write::invocation(&work, &data, case)
+        write::invocation(&work, case)
     } else {
         let value = if case == "step-allow-outside" {
             outside.join("file").to_str().unwrap().to_owned()

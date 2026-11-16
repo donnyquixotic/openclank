@@ -110,7 +110,7 @@ pub(super) fn settle(intent: &ToolIntent, worktree: &str, inspector: &dyn Inspec
                 before: before.cloned(),
                 after: Some(after.hash.clone()),
                 mode_before,
-                mode_after: Some(after.mode),
+                mode_after: after.mode,
             }),
         };
     }
@@ -134,9 +134,10 @@ pub(super) fn settle(intent: &ToolIntent, worktree: &str, inspector: &dyn Inspec
     }
 }
 
-/// Whether `found` is the intended result.
+/// Whether `found` is the intended result; an intent that kept the file's
+/// permissions compares its contents alone.
 fn holds(found: &Inspected, after: &AfterImage) -> bool {
-    matches!(found, Inspected::File { hash, mode } if *hash == after.hash && *mode == after.mode)
+    matches!(found, Inspected::File { hash, mode } if *hash == after.hash && after.mode.is_none_or(|intended| intended == *mode))
 }
 
 /// What was found at `path`, exactly, in words the model reads.

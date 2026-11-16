@@ -16,6 +16,7 @@ use oclank_core::record::{
 };
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Registry, Session, SessionError, Setup};
+use oclank_core::tools::FileTools;
 
 use crate::config::{self, ConfigError};
 use crate::connect::{self, ConnectError, Connection};
@@ -160,37 +161,28 @@ pub(crate) fn start(
     #[cfg(target_os = "linux")]
     let recorded_data = data.clone();
     let data = std::fs::canonicalize(data).map_err(LaunchError::DataDirectory)?;
-    let selection = repository::Selection::discover(&cwd, &data)?;
-    let binding = selection.binding()?;
-    if selection.credential_in_locators(&connection.redactor)?
-        || binding
-            .identities()
-            .into_iter()
-            .any(|path| connection.redactor.finds_credential(path))
+    let config = paths::config_dir();
+    let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
+    let (workspace, binding) = repository::open(&cwd, &own)?;
+    if binding
+        .identities()
+        .into_iter()
+        .any(|path| connection.redactor.finds_credential(path))
     {
         return Err(LaunchError::KeyInPath);
     }
     let loaded = crate::policy_sources::start::load(
         &data,
-        binding.sources().as_ref(),
+        Some(&binding.sources()),
         mode,
         &sandbox(),
         &connection.redactor,
         |loss, target| interaction.confirm(loss, target, &connection.redactor),
     )?;
-    let opened = repository::open(&selection, &data);
     interaction::diagnostics(&loaded.diagnostics, &connection.redactor)
         .map_err(LaunchError::Output)?;
-    if let Some(reason) = opened.unavailable {
-        interaction::notice(
-            &format!(
-                "File tools are off: {}.",
-                reason.notice(&connection.redactor)
-            ),
-            &connection.redactor,
-        )
-        .map_err(LaunchError::Output)?;
-    }
+    let personal = config.map(|dir| dir.join("AGENTS.md"));
+    let files = Arc::new(FileTools::new(workspace, personal.as_deref()));
     let id = SessionId::generate();
     let layout = Layout::new(data.join("sessions").join(id.to_string()));
     #[cfg(target_os = "linux")]
@@ -216,8 +208,7 @@ pub(crate) fn start(
     let mut setup = setup(connection, loaded.policy, max_mode);
     setup.commands = loaded.commands;
     setup.sources = Some(sources);
-    setup.reads = opened.reads;
-    setup.writes = opened.writes;
+    setup.files = Some(files);
     setup.shell = shell;
     Ok(Started {
         session: Session::start(writer, setup, events)?,
@@ -263,8 +254,7 @@ fn setup(connection: Connection, policy: Policy, max_mode: PermissionMode) -> Se
         },
         max_steps: MAX_STEPS,
         tools: Registry::default(),
-        reads: None,
-        writes: None,
+        files: None,
         shell: None,
         pause: Arc::new(Clock),
     }

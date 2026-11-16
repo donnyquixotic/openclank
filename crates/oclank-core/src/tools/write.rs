@@ -50,10 +50,10 @@ impl WriteTool {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Edit => {
-                "Replace one exact, unique old string with a new string in an observed file. The file must still match its last read. On no_match, ambiguous, stale or malformed, inspect the error and re-read before constructing a new call; never guess line numbers or bypass the check with another writer."
+                "Replace one exact, unique string in a file you have read. If the file changed since, the edit still applies when old_string matches exactly once. On no_match, ambiguous, stale or malformed, read the file again before retrying."
             }
             Self::Write => {
-                "Create a file at a path that does not exist, or replace an existing file after reading it. The file must still match its last read. Use edit for a small replacement. Under a sandbox that cannot create an entry at the worktree root, use this tool to create the needed file first; permissions still apply."
+                "Create a file, or replace a whole file you have read that has not changed since. Prefer edit for a small change."
             }
         }
     }
@@ -95,8 +95,7 @@ impl WriteTool {
         schema
     }
 
-    /// The longest one call may run once its decision is final, waiting for
-    /// the worktree lock included; preparation has a budget of the same length.
+    /// The longest one call may run.
     #[must_use]
     pub const fn timeout(self) -> Duration {
         Duration::from_secs(30)

@@ -27,9 +27,23 @@ pub struct InvalidArguments;
 #[expect(missing_docs, reason = "each variant carries its tool's arguments")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadCall {
+    Glob(GlobArgs),
     Grep(GrepArgs),
     List(ListArgs),
     Read(ReadArgs),
+}
+
+impl ReadCall {
+    /// The path the call names, as the model wrote it.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        match self {
+            Self::Glob(args) => args.path(),
+            Self::Grep(args) => args.path(),
+            Self::List(args) => args.path(),
+            Self::Read(args) => args.path(),
+        }
+    }
 }
 
 /// A validated `read`: a path and a line range within [`MAX_LINES`].
@@ -50,7 +64,7 @@ impl ReadArgs {
         })
     }
 
-    /// As the model wrote it, relative to the repository root.
+    /// As the model wrote it.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
@@ -83,30 +97,68 @@ impl ListArgs {
         })
     }
 
-    /// As the model wrote it, relative to the repository root; `.` when the
-    /// call named none.
+    /// As the model wrote it; `.` when the call named none.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
     }
 }
 
-/// A validated `grep`: a pattern, where to search, and whether case counts.
+/// A validated `glob`: a pattern and where to search.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlobArgs {
+    pattern: String,
+    path: String,
+}
+
+impl GlobArgs {
+    pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
+        only(args, &["pattern", "path"])?;
+        Ok(Self {
+            pattern: string(args, "pattern", MAX_PATTERN_CHARS)?.ok_or(InvalidArguments)?,
+            path: path(args)?.unwrap_or_else(|| ROOT.to_owned()),
+        })
+    }
+
+    /// A glob in `.gitignore` syntax, unchecked: whether it compiles is the
+    /// search's to report.
+    #[must_use]
+    pub fn pattern(&self) -> &str {
+        &self.pattern
+    }
+
+    /// As the model wrote it; `.` when the call named none.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+/// A validated `grep`: a pattern, where to search, which files, and whether
+/// case counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrepArgs {
     pattern: String,
     path: String,
+    glob: Option<String>,
     ignore_case: bool,
 }
 
 impl GrepArgs {
     pub(super) fn validate(args: &JsonObject) -> Result<Self, InvalidArguments> {
-        only(args, &["pattern", "path", "ignore_case"])?;
+        only(args, &["pattern", "path", "glob", "ignore_case"])?;
         Ok(Self {
             pattern: string(args, "pattern", MAX_PATTERN_CHARS)?.ok_or(InvalidArguments)?,
             path: path(args)?.unwrap_or_else(|| ROOT.to_owned()),
+            glob: string(args, "glob", MAX_PATTERN_CHARS)?,
             ignore_case: boolean(args, "ignore_case")?.unwrap_or(false),
         })
+    }
+
+    /// The glob a searched file must match, if any.
+    #[must_use]
+    pub fn glob(&self) -> Option<&str> {
+        self.glob.as_deref()
     }
 
     /// A regular expression, unchecked: whether it compiles is the search's
@@ -116,8 +168,7 @@ impl GrepArgs {
         &self.pattern
     }
 
-    /// As the model wrote it, relative to the repository root; `.` when the
-    /// call named none.
+    /// As the model wrote it; `.` when the call named none.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path

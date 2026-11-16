@@ -1,8 +1,9 @@
-//! Admitting an offered read call and running it. After the call's
-//! arguments pass the tool's schema, a worker prepares it from metadata, the
-//! engine decides its permission, makes its intent durable, and only then
-//! lets the worker read. A denial or a stop before the intent leaves nothing
-//! to recover; after it, the outcome says how the read ended.
+//! Admitting an offered read call and running it. The call's path is
+//! resolved and decided: an excluded path is denied, and one outside the
+//! workspace asks unless the user allowed its directory for the session. The
+//! intent is recorded, then the tool runs on its own thread. A denial or a
+//! stop before the intent leaves nothing to recover; after it, the outcome
+//! says how the read ended.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -13,18 +14,24 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::inbox::Woke;
-use super::worker::ReadResult;
 use super::{Session, SessionError, error_message};
 use crate::permissions::SecretExclusions;
 use crate::record::{
-    AppliedSandbox, ContentHash, Decision, DenyReason, ErrorClass, ErrorInfo, JsonObject, Op,
-    PathRef, PermissionDecided, PolicyDenial, ReadExecution, RecordBody, SandboxKind, SessionSeq,
-    Spill, ToolIntent, ToolOutcome, ToolStatus,
+    AppliedSandbox, ContentHash, Decision, DenyReason, ErrorClass, ErrorInfo, ForSession,
+    JsonObject, Op, PathRef, PermissionDecided, PolicyDenial, ReadExecution, RecordBody,
+    SandboxKind, SessionSeq, Spill, ToolIntent, ToolOutcome, ToolStatus,
 };
-use crate::tools::{ReadBackend, ReadCall, ReadFailure, ReadTool, Stop, Stopped};
+use crate::tools::{FileTools, ReadCall, ReadFailure, ReadTool, Stop, Stopped};
+use crate::workspace::Location;
 
 /// The reason an allowed read's decision gives.
 const ALLOWED: &str = "Read-class tool allowed.";
+
+/// The reason a read outside the workspace asks.
+const OUTSIDE: &str = "Read outside the workspace asks.";
+
+/// What a read produced: its bounded result, or why it has none.
+type ReadResult = Result<String, ReadFailure>;
 
 /// What the model is told of a call that reaches an excluded path; it names
 /// no path, so an exclusion discloses nothing.
@@ -65,6 +72,31 @@ pub(super) enum Ran {
     Ownership,
 }
 
+/// What a read's decision is.
+#[derive(Clone, Copy)]
+enum ReadVerdict {
+    Allowed,
+    /// Outside the workspace, in a directory not yet allowed for the session.
+    Outside,
+    Excluded,
+}
+
+/// Runs the read tool `call` names at `location`.
+fn run(
+    files: &FileTools,
+    call: &ReadCall,
+    location: &Location,
+    exclusions: &SecretExclusions,
+    stop: &Stop,
+) -> ReadResult {
+    match call {
+        ReadCall::Read(args) => files.read(args, location, stop),
+        ReadCall::List(_) => files.list(location, exclusions, stop),
+        ReadCall::Glob(args) => files.glob(args, location, exclusions, stop),
+        ReadCall::Grep(args) => files.grep(args, location, exclusions, stop),
+    }
+}
+
 /// An admitted read's tool and validated call, with the arguments its
 /// intent records verbatim.
 pub(super) struct Admitted {
@@ -75,11 +107,11 @@ pub(super) struct Admitted {
 }
 
 impl Session {
-    /// Prepares, decides and runs `admitted` on `backend`, writing its
-    /// decision, intent and outcome.
+    /// Decides and runs `admitted` with `files`, writing its decision,
+    /// intent and outcome.
     pub(super) async fn run_read(
         &mut self,
-        backend: Arc<dyn ReadBackend>,
+        files: Arc<FileTools>,
         admitted: Admitted,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
@@ -89,39 +121,68 @@ impl Session {
             args,
             call,
         } = admitted;
-        let stop = Stop::new(cancel.clone(), Instant::now() + tool.timeout());
-        let Some((worker, excluded)) = self.prepare_read(backend, call, stop, cancel).await? else {
-            self.not_executed(op, None, STOPPING)?;
-            return Ok(Ran::Stopped);
+        let exclusions = self.read_exclusions();
+        let located = files.workspace().locate(call.path());
+        let verdict = match &located {
+            Ok(location) if files.workspace().is_excluded(location, &exclusions) => {
+                ReadVerdict::Excluded
+            }
+            Ok(location) if !location.inside() && !self.reads_allowed(location) => {
+                ReadVerdict::Outside
+            }
+            Ok(_) | Err(_) => ReadVerdict::Allowed,
         };
-        if cancel.is_cancelled() {
-            worker.abandon();
-            self.not_executed(op, None, STOPPING)?;
-            return Ok(Ran::Stopped);
-        }
-        // The intent records only the assembler's screened arguments and the
-        // header's validated worktree, so it derives no executable value a
-        // credential could have entered; the writer still refuses one.
-        self.decide(op, excluded)?;
-        if excluded {
-            worker.abandon();
-            let reason = Some(DenyReason::SecretExclusion);
-            self.settle(op, ToolStatus::Denied, reason, None, 0, EXCLUDED)?;
-            return Ok(Ran::Finished);
-        }
+        self.decide(op, verdict)?;
         let intent = self.read_intent(op, tool, args);
+        match (verdict, &located) {
+            (ReadVerdict::Excluded, _) => {
+                let reason = Some(DenyReason::SecretExclusion);
+                self.settle(op, ToolStatus::Denied, reason, None, 0, EXCLUDED)?;
+                return Ok(Ran::Finished);
+            }
+            (ReadVerdict::Outside, Ok(location)) => {
+                let display = format!(
+                    "{} {} (outside the workspace)",
+                    tool.name(),
+                    location.shown()
+                );
+                let directory = location.directory().display().to_string();
+                let scope = Some(ForSession::Reads { directory });
+                if let Err(settled) = self
+                    .approve(op, &intent.intent_hash, display, scope, cancel)
+                    .await?
+                {
+                    return Ok(settled.into());
+                }
+            }
+            _ => {}
+        }
         self.append(RecordBody::ToolIntent(intent))?;
         if cancel.is_cancelled() {
-            worker.abandon();
             self.stopped(op, Stopped::Cancelled, 0)?;
             return Ok(Ran::Stopped);
         }
         let started = Instant::now();
-        let mut dispatched = worker.dispatch();
-        let result = self.wait_for(cancel, dispatched.result()).await;
-        dispatched.join();
+        let result = match located {
+            Ok(location) => {
+                let stop = Stop::new(cancel.clone(), started + tool.timeout());
+                self.on_worker(cancel, move || {
+                    run(&files, &call, &location, &exclusions, &stop)
+                })
+                .await?
+            }
+            Err(error) => Err(ReadFailure::Io(error)),
+        };
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.settle_read(op, result?, elapsed)
+        self.settle_read(op, result, elapsed)
+    }
+
+    /// Whether the user allowed reads beneath `location`'s directory for the
+    /// rest of the session.
+    fn reads_allowed(&self, location: &Location) -> bool {
+        self.outside_reads
+            .iter()
+            .any(|directory| location.path().starts_with(directory))
     }
 
     /// Waits for a worker's message while serving the front-end; a cancel
@@ -170,18 +231,16 @@ impl Session {
         }
     }
 
-    /// Writes the call's one permission decision: denied when it reaches an
-    /// `excluded` path, and otherwise allowed, as the read class is in
-    /// every mode.
-    fn decide(&mut self, op: Op, excluded: bool) -> Result<(), SessionError> {
-        let (decision, reason, denial) = if excluded {
-            (
+    /// Writes the call's one permission decision.
+    fn decide(&mut self, op: Op, verdict: ReadVerdict) -> Result<(), SessionError> {
+        let (decision, reason, denial) = match verdict {
+            ReadVerdict::Excluded => (
                 Decision::Deny,
                 EXCLUDED,
                 Some(PolicyDenial::SecretExclusion),
-            )
-        } else {
-            (Decision::Allow, ALLOWED, None)
+            ),
+            ReadVerdict::Outside => (Decision::Ask, OUTSIDE, None),
+            ReadVerdict::Allowed => (Decision::Allow, ALLOWED, None),
         };
         self.append(RecordBody::PermissionDecided(PermissionDecided {
             op,
