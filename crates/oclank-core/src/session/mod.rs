@@ -17,11 +17,6 @@ mod change_display;
 mod commands;
 mod edit;
 mod error;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Remote Git consent has no offered dispatcher")
-)]
-mod git_remote;
 mod grant;
 mod inbox;
 mod model;

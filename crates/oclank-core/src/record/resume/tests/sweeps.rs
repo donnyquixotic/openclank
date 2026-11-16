@@ -97,7 +97,6 @@ pub(super) fn settlements(records: &[Record]) -> BTreeMap<String, usize> {
             RecordBody::ToolCall(c) => match c.origin {
                 Origin::Model { output, index } => format!("call {} {index}", output.0),
                 Origin::User => format!("call {}", c.op.0),
-                Origin::Engine(origin) => format!("internal check for {}", origin.parent.0),
             },
             _ => continue,
         };

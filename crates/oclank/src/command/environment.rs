@@ -67,7 +67,19 @@ impl BuiltEnvironment {
         if !pass.iter().all(|name| valid_name(name)) {
             return Err(EnvironmentError::PassName);
         }
-        Self::selected(fixed_variables(home, search)?, snapshot, pass)
+        let fixed = [
+            ("PATH", search_path(search)?),
+            ("HOME", home_text(home)?.to_owned()),
+            ("LANG", "C.UTF-8".to_owned()),
+            ("LC_ALL", "C.UTF-8".to_owned()),
+            ("TERM", "dumb".to_owned()),
+            ("NO_COLOR", "1".to_owned()),
+        ];
+        let variables: BTreeMap<_, _> = fixed
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect();
+        Self::selected(variables, snapshot, pass)
     }
 
     /// Selects a rule's extra names from the same retained snapshot, preserving the fixed map.
@@ -122,28 +134,6 @@ impl BuiltEnvironment {
     pub(crate) const fn hash(&self) -> &ContentHash {
         &self.hash
     }
-}
-
-/// Builds the common host-fixed values before shell and remote Git apply separate projections.
-///
-/// # Errors
-/// Refuses absent, relative, non-UTF-8 or NUL-containing HOME, or retained search directories
-/// whose spellings are not UTF-8 or contain NUL.
-pub(crate) fn fixed_variables(
-    home: Option<&Path>,
-    search: &SearchPath,
-) -> Result<BTreeMap<String, String>, EnvironmentError> {
-    Ok([
-        ("PATH", search_path(search)?),
-        ("HOME", home_text(home)?.to_owned()),
-        ("LANG", "C.UTF-8".to_owned()),
-        ("LC_ALL", "C.UTF-8".to_owned()),
-        ("TERM", "dumb".to_owned()),
-        ("NO_COLOR", "1".to_owned()),
-    ]
-    .into_iter()
-    .map(|(name, value)| (name.to_owned(), value))
-    .collect())
 }
 
 fn home_text(home: Option<&Path>) -> Result<&str, EnvironmentError> {

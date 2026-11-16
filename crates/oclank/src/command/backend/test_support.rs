@@ -130,7 +130,6 @@ impl Prepared for Fault {
             std::fs::remove_file(executable.lookup()).unwrap();
         }
         let spec = SandboxSpec {
-            terminal: super::super::transport::Terminal::Inherited,
             lookup: executable.lookup().into(),
             argv: executable.argv().into(),
             cwd: self.invocation.command.worktree().to_str().unwrap().into(),

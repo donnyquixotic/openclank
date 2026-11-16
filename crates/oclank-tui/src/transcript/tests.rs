@@ -14,45 +14,6 @@ use crate::testing::{OP, delta, draw, record, texts, turn_finished, turn_started
 const KEY: &str = "abcdefgh-1234";
 const NONE: [&str; 0] = [];
 
-#[test]
-fn internal_git_check_records_are_labelled_separately_from_model_replies() {
-    use oclank_core::record::{
-        EngineOrigin, Origin, Seq, Spill, ToolCall, ToolOutcome, ToolStatus,
-    };
-    let mut transcript = transcript();
-    transcript.apply(&record(RecordBody::ToolCall(ToolCall {
-        op: OP,
-        call_id: String::new(),
-        tool: "git".into(),
-        args_display: String::new(),
-        origin: Origin::Engine(EngineOrigin { parent: Seq(3) }),
-    })));
-    transcript.apply(&record(RecordBody::ToolOutcome(ToolOutcome {
-        op: OP,
-        status: ToolStatus::Ok,
-        reason: None,
-        error: None,
-        exit: None,
-        duration_ms: 0,
-        result: Spill::Inline(
-            "Git check: 8 stdout bytes, 0 stderr bytes; contents were not recorded.".into(),
-        ),
-        capture: None,
-        touched: None,
-        process: None,
-        edit: None,
-        envelope: None,
-    })));
-    assert_eq!(
-        finished(&mut transcript),
-        [
-            "OpenClank internal Git check",
-            "",
-            "Git check: 8 stdout bytes, 0 stderr bytes; contents were not recorded."
-        ]
-    );
-}
-
 fn output(attempt: u32) -> Event {
     record(RecordBody::ModelOutput(ModelOutput {
         op: OP,

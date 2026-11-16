@@ -123,13 +123,10 @@ impl<'r> Fold<'r> {
     }
 
     fn tool_outcome(&mut self, seq: Seq, outcome: &ToolOutcome, payloads: &Payloads<'_>) {
+        let notices = capture_notices(outcome, payloads, &mut self.missing);
         let Some(call) = self.calls.get(&outcome.op).copied() else {
             return;
         };
-        if matches!(call.origin, Origin::Engine(_)) {
-            return;
-        }
-        let notices = capture_notices(outcome, payloads, &mut self.missing);
         let mut text = user_text(&outcome.result, payloads, &mut self.missing);
         text.push_str(&notices);
         match call.origin {
@@ -159,7 +156,6 @@ impl<'r> Fold<'r> {
                 };
                 self.push(seq, MessageRole::Tool, vec![result]);
             }
-            Origin::Engine(_) => {}
         }
     }
 

@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 mod backend;
-pub(crate) mod client;
+mod client;
 pub(crate) mod environment;
 #[cfg(test)]
 #[path = "../tests/command_supervisor/process.rs"]
@@ -53,11 +53,6 @@ pub(crate) struct SearchPath {
 }
 
 impl SearchPath {
-    /// The canonical worktree excluded from this retained executable search path.
-    pub(crate) fn worktree(&self) -> &Path {
-        &self.worktree
-    }
-
     /// Filters absolute resolvable directories outside W, retaining each first original spelling.
     ///
     /// Failed observations exclude that entry. Empty results filter the fixed fallback candidates;
@@ -282,14 +277,3 @@ mod tests;
 pub(crate) use backend::test_support;
 
 pub(crate) use backend::open;
-
-#[cfg(test)]
-pub(crate) use client::tests::driver as native_client_fixture;
-
-#[cfg(test)]
-pub(crate) use client::test_support::synthetic as native_query_report_fixture;
-
-#[cfg(test)]
-pub(crate) use client::test_support::{
-    FailureKind as NativeFailure, Point as NativePoint, run_collecting as native_release_fixture,
-};

@@ -1,10 +1,6 @@
 //! The writer's screening context owns both collectors; publication remains with Core after release.
 
-use std::time::Duration;
-
 use oclank_core::capture::{CaptureCollector, CaptureContext, CaptureError, PreparedCapture};
-
-use super::{Account, Collection, Released};
 
 struct Stream<'a> {
     collector: CaptureCollector<'a>,
@@ -72,26 +68,6 @@ impl<'a> Streams<'a> {
         Result<PreparedCapture, CaptureError>,
     ) {
         (self.stdout.finish(failed[0]), self.stderr.finish(failed[1]))
-    }
-}
-
-impl Collection for Streams<'_> {
-    type Released = Released;
-
-    fn stdout(&mut self, bytes: &[u8]) {
-        Self::stdout(self, bytes);
-    }
-    fn stderr(&mut self, bytes: &[u8]) {
-        Self::stderr(self, bytes);
-    }
-    fn release(self, account: Account, duration: Duration) -> Released {
-        let (stdout, stderr) = self.finish(account.input_failed());
-        Released {
-            account,
-            stdout,
-            stderr,
-            duration,
-        }
     }
 }
 

@@ -12,10 +12,7 @@ mod durable;
 mod effects;
 mod fields;
 mod git_identity;
-mod git_query;
-mod hash;
 mod layout;
-mod model_call;
 mod offering;
 mod policy;
 mod read_identity;
@@ -47,8 +44,6 @@ pub use compaction::*;
 pub use durable::{DirectoryEffects, create_dir_durably};
 pub use effects::*;
 pub use git_identity::{GitDirectories, IdentityPathError, MAX_IDENTITY_PATH_BYTES};
-pub use git_query::GitQueryIdentityError;
-pub(crate) use hash::intent_hash;
 pub use layout::Layout;
 pub use offering::{
     MAX_OFFERED_TOOL_NAME_BYTES, MAX_OFFERED_TOOLS_BYTES, OfferedTools, OfferedToolsError,
