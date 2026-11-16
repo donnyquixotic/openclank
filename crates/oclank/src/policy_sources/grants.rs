@@ -88,4 +88,3 @@ fn scope_error(error: ScopeFailure) -> io::Error {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;
-

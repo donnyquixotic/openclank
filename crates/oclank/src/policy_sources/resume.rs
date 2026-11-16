@@ -319,4 +319,3 @@ fn safe(session: &ResumedSession) -> bool {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;
-
