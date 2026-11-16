@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
 
@@ -32,7 +32,10 @@ impl Directory {
     }
 
     /// Opens the directory `name` directly beneath this one, refusing a link.
+    #[cfg(unix)]
     pub(crate) fn child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
+        use cap_fs_ext::DirExt;
+
         self.0.open_dir_nofollow(name).map(Self)
     }
 
