@@ -126,22 +126,31 @@ impl Word {
 /// The words of one plain command such as a rule's text, or `None` when it
 /// holds anything but words.
 pub(super) fn words(text: &str) -> Option<Vec<Word>> {
+    let mut lists = word_lists(text)?;
+    (lists.len() == 1).then(|| lists.remove(0))
+}
+
+/// The plain commands `text` lists, separated by `;` or another operator,
+/// or `None` when it holds anything but words between them.
+pub(super) fn word_lists(text: &str) -> Option<Vec<Vec<Word>>> {
     let mut lexer = Lexer::new(text, 0);
     let tokens = lexer.tokens(false).ok()?;
     if lexer.compound || !lexer.nested.is_empty() {
         return None;
     }
-    let raws = tokens
-        .into_iter()
-        .map(|token| match token {
-            Token::Word(raw) => Some(raw),
-            Token::End | Token::Open | Token::Close => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    if raws.first().is_none_or(|raw| raw.assignment) {
-        return None;
+    let mut lists = vec![Vec::new()];
+    for token in tokens {
+        match (token, lists.last_mut()) {
+            (Token::Word(raw), Some(list)) if !(list.is_empty() && raw.assignment) => {
+                list.push(raw.word);
+            }
+            (Token::End, Some(list)) if !list.is_empty() => lists.push(Vec::new()),
+            (Token::End, _) => {}
+            (Token::Word(_) | Token::Open | Token::Close, _) => return None,
+        }
     }
-    Some(raws.into_iter().map(|raw| raw.word).collect())
+    lists.retain(|list| !list.is_empty());
+    (!lists.is_empty()).then_some(lists)
 }
 
 /// `words` as a shell would read them back.
@@ -498,12 +507,8 @@ impl Lexer {
             (Some('('), Some('(')) => self.bracketed(raw, '(', ')')?,
             (Some('('), _) => self.substitution(raw, 1)?,
             (Some('{'), _) => self.bracketed(raw, '{', '}')?,
-            (Some('\''), _) if !quoted => {
-                self.pos += 1;
-                self.ansi_quoted(&mut raw.word.text)?;
-                raw.plain = false;
-                return Ok(());
-            }
+            // `$'…'` decodes escapes this reader does not follow.
+            (Some('\''), _) if !quoted => return Err(Unreadable),
             (Some('"'), _) if !quoted => {
                 self.pos += 1;
                 return self.double_quoted(raw);
@@ -530,24 +535,6 @@ impl Lexer {
         }
         raw.word.expanded = true;
         Ok(())
-    }
-
-    /// Reads a `$'…'` string, keeping its text as written.
-    fn ansi_quoted(&mut self, text: &mut String) -> Result<(), Unreadable> {
-        self.pos += 1;
-        loop {
-            let c = self.peek().ok_or(Unreadable)?;
-            self.pos += 1;
-            match c {
-                '\'' => return Ok(()),
-                '\\' => {
-                    text.push(c);
-                    text.extend(self.peek());
-                    self.pos += 1;
-                }
-                c => text.push(c),
-            }
-        }
     }
 
     /// Reads `${…}` or `$((…))`, which expand without running a command.
@@ -704,7 +691,8 @@ impl Grammar {
                 Token::Open | Token::Close | Token::End => Err(Unreadable),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some(part) = Part::from_raw(&raws) {
+        if !raws.is_empty() {
+            let part = Part::from_raw(&raws);
             if inside {
                 self.line.nested.push(part);
             } else {
@@ -779,8 +767,9 @@ enum Keyword {
 
 impl Part {
     /// The command these words form, its assignments and wrappers set
-    /// aside; `None` for assignments alone.
-    fn from_raw(raws: &[&Raw]) -> Option<Self> {
+    /// aside. Assignments alone are a part with no words, since they change
+    /// what later parts run.
+    fn from_raw(raws: &[&Raw]) -> Self {
         let split = raws.iter().take_while(|raw| raw.assignment).count();
         let assignments = raws[..split]
             .iter()
@@ -791,7 +780,7 @@ impl Part {
         while let Some(skip) = wrapped(&words) {
             words.drain(..skip);
         }
-        (!words.is_empty()).then_some(Self { assignments, words })
+        Self { assignments, words }
     }
 }
 
@@ -822,7 +811,11 @@ fn wrapped(words: &[Word]) -> Option<usize> {
     if wrapper == "timeout" {
         skip += 1;
     }
-    (skip < words.len()).then_some(skip)
+    // An expansion among the wrapper's words could name the command itself.
+    let plain = words
+        .get(1..skip)
+        .is_some_and(|set| set.iter().all(|word| !word.expanded));
+    (skip < words.len() && plain).then_some(skip)
 }
 
 #[cfg(test)]

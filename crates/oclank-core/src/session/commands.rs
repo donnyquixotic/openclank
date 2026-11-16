@@ -210,6 +210,7 @@ impl Session {
                 Ok(())
             }
             Command::Answer { op, answer } => self.answer_prompt(op, answer),
+            Command::AnswerAlways { op, rules } => self.answer_always(op, &rules),
             Command::Acknowledge { op } => self.acknowledge(op),
             Command::SetModel(binding) => self.set_model(binding),
             Command::SetMode(mode) => self.set_mode(mode),

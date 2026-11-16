@@ -18,6 +18,7 @@ use oclank_core::record::{
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Registry, Session, SessionError, Setup};
 use oclank_core::tools::FileTools;
+use oclank_core::tools::command::CommandBackend;
 
 use crate::config::{self, ConfigError};
 use crate::connect::{self, ConnectError, Connection};
@@ -165,13 +166,7 @@ pub(crate) fn start(
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
     interaction::problems(rules.problems(), &connection.redactor).map_err(LaunchError::Output)?;
-    #[cfg(target_os = "linux")]
-    let shell = Some(
-        crate::command::open(workspace.root(), &connection.excluded_variables)
-            .map_err(LaunchError::Commands)?,
-    );
-    #[cfg(not(target_os = "linux"))]
-    let shell = None;
+    let shell = commands(workspace.root(), &connection.excluded_variables)?;
     let personal = config.map(|dir| dir.join("AGENTS.md"));
     let files = Arc::new(FileTools::new(
         workspace,
@@ -188,6 +183,31 @@ pub(crate) fn start(
     setup.files = Some(files);
     setup.shell = shell;
     Ok(Session::start(writer, setup, events)?)
+}
+
+/// The process adapter commands run through, without the variables
+/// `excluded` names.
+#[cfg(target_os = "linux")]
+fn commands(
+    workspace: &Path,
+    excluded: &[String],
+) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
+    crate::command::open(workspace, excluded)
+        .map(Some)
+        .map_err(LaunchError::Commands)
+}
+
+/// No process adapter: commands run only on Linux in this build.
+#[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the Linux adapter's"
+)]
+fn commands(
+    _workspace: &Path,
+    _excluded: &[String],
+) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
+    Ok(None)
 }
 
 /// Asks whether you trust `folder` unless it is listed already, and lists

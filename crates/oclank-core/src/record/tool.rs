@@ -137,6 +137,9 @@ pub struct ApprovalAnswered {
     pub op: Op,
     pub intent_hash: ContentHash,
     pub answer: Answer,
+    /// The allow rules an "always" answer saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub always: Vec<String>,
 }
 
 /// The expected content of a path about to be written.

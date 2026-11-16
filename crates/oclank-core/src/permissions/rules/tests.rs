@@ -29,15 +29,11 @@ fn the_files_are_the_global_one_the_projects_and_each_config_from_the_git_root_d
     let scratch = Scratch::new();
     let files = files(&scratch);
     assert_eq!(files.global, Some(scratch.join("config/rules.toml")));
-    let key: String = scratch
-        .join("repo")
-        .to_string_lossy()
-        .chars()
-        .map(|c| if c.is_alphanumeric() { c } else { '-' })
-        .collect();
+    let project = files.project();
+    assert_eq!(project.file_name().unwrap(), "rules.toml");
     assert_eq!(
-        files.project(),
-        scratch.join("data/projects").join(key).join("rules.toml")
+        project.parent().unwrap().parent().unwrap(),
+        scratch.join("data/projects")
     );
     assert_eq!(
         files.configs,
@@ -197,4 +193,41 @@ fn a_rule_matches_commands_that_start_with_its_words() {
         Rule::parse(Decision::Allow, "  ", Path::new("r")),
         Err(InvalidRule)
     );
+}
+
+#[test]
+fn projects_whose_names_read_alike_keep_separate_rules() {
+    let scratch = Scratch::new();
+    let file = |dir: &str| {
+        fs::create_dir_all(scratch.join(dir)).unwrap();
+        let workspace = Workspace::open(&scratch.join(dir), &[]).unwrap();
+        RuleFiles::new(&workspace, None, &scratch.join("data"))
+            .project()
+            .to_owned()
+    };
+    let (dashed, nested, underscored) = (file("foo-bar"), file("foo/bar"), file("foo_bar"));
+    assert_ne!(dashed, nested);
+    assert_ne!(dashed, underscored);
+    assert_ne!(nested, underscored);
+    assert_eq!(dashed, file("foo-bar"));
+}
+
+#[test]
+fn an_edited_list_reads_one_rule_per_part() {
+    let source = Path::new("r");
+    let rules = Rule::parse_list(
+        Decision::Allow,
+        "npm run build; cargo test -p 'my core';",
+        source,
+    )
+    .unwrap();
+    let texts: Vec<String> = rules.iter().map(ToString::to_string).collect();
+    assert_eq!(texts, ["npm run build", "cargo test -p 'my core'"]);
+    for invalid in ["", " ; ", "a > out", "A=1 make", "echo $(x)", "(ls)"] {
+        assert_eq!(
+            Rule::parse_list(Decision::Allow, invalid, source),
+            Err(InvalidRule),
+            "{invalid}"
+        );
+    }
 }

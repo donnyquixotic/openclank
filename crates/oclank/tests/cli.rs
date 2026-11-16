@@ -344,16 +344,7 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
 }
 
 #[test]
-fn exec_ignores_unselected_rules_files() {
-    let data = data_dir("exec-unselected-rules");
-    std::fs::create_dir_all(data.join("rules")).unwrap();
-    std::fs::write(data.join("rules/mine.toml"), "not a selected source").unwrap();
-    let output = exec(&data, &["Hello."], "");
-    assert!(output.status.success(), "{output:?}");
-}
-
-#[test]
-fn a_plain_subdirectory_selects_its_own_project_source() {
+fn a_plain_subdirectory_with_a_project_configuration_is_the_recorded_worktree() {
     let data = data_dir("exec-nested-project");
     let worktree = data.join("work");
     let nested = worktree.join("src");

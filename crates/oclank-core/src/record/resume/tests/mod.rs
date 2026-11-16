@@ -274,6 +274,7 @@ impl Builder {
             op,
             intent_hash: hash(),
             answer,
+            always: Vec::new(),
         }))
     }
 

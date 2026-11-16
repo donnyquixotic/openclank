@@ -420,6 +420,9 @@ pub(super) fn executable(body: &RecordBody, visit: &mut dyn FnMut(&str)) {
         RecordBody::ApprovalRequested(requested) => {
             requested.always.iter().for_each(|rule| visit(rule));
         }
+        RecordBody::ApprovalAnswered(answered) => {
+            answered.always.iter().for_each(|rule| visit(rule));
+        }
         RecordBody::ModelOutput(output) => {
             for block in &output.content {
                 block_executable(block, visit);
@@ -427,7 +430,6 @@ pub(super) fn executable(body: &RecordBody, visit: &mut dyn FnMut(&str)) {
         }
         RecordBody::Header(_)
         | RecordBody::Policy(_)
-        | RecordBody::ApprovalAnswered(_)
         | RecordBody::SegmentClosed(_)
         | RecordBody::Repair(_)
         | RecordBody::Resumed(_)

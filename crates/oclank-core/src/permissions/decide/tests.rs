@@ -380,3 +380,53 @@ fn the_reason_names_the_rule_and_its_file() {
         "A built-in read-only command."
     );
 }
+
+#[test]
+fn assignments_alone_ask_unless_they_set_safe_variables() {
+    fixture("", None).check(&[
+        (AskMode, "PATH=.; ls", Ask),
+        (AskMode, "CI=1; ls", Allow),
+        (AskMode, "printf -v PATH .; ls", Ask),
+        (AskMode, "printf '%s' x", Allow),
+    ]);
+}
+
+#[test]
+fn a_wrapper_whose_words_expand_is_not_set_aside() {
+    fixture(RULES, None).check(&[
+        (AskMode, "timeout ${DURATION:-1 ./evil} ls", Ask),
+        (AskMode, "timeout $D cargo test", Ask),
+        (AskMode, "timeout 5 cargo test", Allow),
+    ]);
+}
+
+#[test]
+fn quoting_that_decodes_escapes_is_unreadable() {
+    fixture("", None).check(&[(AskMode, "cat $'\\x2eenv'", Ask)]);
+}
+
+#[test]
+fn auto_edit_file_commands_need_literal_paths_checked_where_they_land() {
+    fixture("", None).check(&[
+        (AutoEdit, "PATH=. touch out", Ask),
+        (AutoEdit, "cd .git && cp HEAD config", Ask),
+        (AutoEdit, "cd src && touch new.rs", Ask),
+        (AutoEdit, "cp -t.git config", Ask),
+        (AutoEdit, "cp -t/tmp payload", Ask),
+        (AutoEdit, "cp -t build src/main.rs", Allow),
+        (AutoEdit, "cp -rt build src", Allow),
+        (AutoEdit, "cp -tr build src", Ask),
+        (AutoEdit, "mkdir -pv build/out", Allow),
+        (AutoEdit, "touch .{git,cache}/config", Ask),
+        (AutoEdit, "cp config .g[i]t/config", Ask),
+        (AutoEdit, "touch src/*.rs", Ask),
+    ]);
+}
+
+#[test]
+fn your_rule_overrides_an_exclusion_only_for_the_files_it_names() {
+    fixture(RULES, None).check(&[
+        (AskMode, "cat .env.local", Allow),
+        (AskMode, "cat .env.local .env.production", Ask),
+    ]);
+}

@@ -200,6 +200,7 @@ fn settle_tool(
                     op,
                     intent_hash: intent_hash.clone(),
                     answer: Answer::Expired,
+                    always: Vec::new(),
                 }))?;
             }
             not_executed(op, DenyReason::Expired)

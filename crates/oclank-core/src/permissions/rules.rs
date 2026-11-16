@@ -14,8 +14,8 @@ use serde::Deserialize;
 use toml_edit::{Array, DocumentMut};
 
 use super::Exclusions;
-use super::command::{Part, Word, join, words};
-use crate::record::Decision;
+use super::command::{Part, Word, join, word_lists, words};
+use crate::record::{ContentHash, Decision};
 use crate::workspace::Workspace;
 
 /// A decision for every command that starts with the rule's words.
@@ -103,6 +103,29 @@ impl Rule {
         })
     }
 
+    /// Reads the rules `text` lists, separated by `;`, as an edited
+    /// "always" answer gives them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidRule`] when any of them is not plain words, or none
+    /// is given.
+    pub fn parse_list(
+        decision: Decision,
+        text: &str,
+        source: &Path,
+    ) -> Result<Vec<Self>, InvalidRule> {
+        let lists = word_lists(text).ok_or(InvalidRule)?;
+        Ok(lists
+            .into_iter()
+            .map(|prefix| Self {
+                decision,
+                prefix,
+                source: source.to_owned(),
+            })
+            .collect())
+    }
+
     /// Allow, ask or deny.
     #[must_use]
     pub const fn decision(&self) -> Decision {
@@ -188,18 +211,22 @@ impl Rules {
 
 impl RuleFiles {
     /// The files for `workspace`: `rules.toml` in the configuration
-    /// directory, the project's file in the data directory, keyed by the Git
-    /// root or else the workspace, and the project configuration files.
+    /// directory, the project's file in the data directory, named for the
+    /// Git root or else the workspace, and the project configuration files.
     #[must_use]
     pub fn new(workspace: &Workspace, config: Option<&Path>, data: &Path) -> Self {
         let top = workspace
             .git()
             .map_or_else(|| workspace.root(), |git| &git.root);
-        let key: String = top
+        // The readable name alone could be shared by two paths, so the hash
+        // of the whole path keeps each project's file its own.
+        let name: String = top
             .to_string_lossy()
             .chars()
             .map(|c| if c.is_alphanumeric() { c } else { '-' })
             .collect();
+        let hash = ContentHash::of(top.as_os_str().as_encoded_bytes());
+        let key = format!("{name}-{}", &hash.as_str()[..16]);
         let mut configs: Vec<PathBuf> = workspace
             .root()
             .ancestors()

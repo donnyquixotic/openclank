@@ -359,6 +359,7 @@ fn tool_bodies() -> Vec<RecordBody> {
             op: Seq(7),
             intent_hash: hash('d'),
             answer: Answer::Always,
+            always: Vec::new(),
         }),
         RecordBody::ToolIntent(ToolIntent {
             after: None,

@@ -361,13 +361,16 @@ mod prompt {
         let menu = screen(&app);
         assert!(menu.contains("Run this command?"), "{menu}");
         assert!(menu.contains("don't ask again for `cargo test`"), "{menu}");
+        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+        assert!(screen(&app).contains("Save these rules?"));
         assert_eq!(
-            app.key(key(KeyCode::Char('a'))),
-            Some(Command::Answer {
+            app.key(key(KeyCode::Enter)),
+            Some(Command::AnswerAlways {
                 op: Seq(5),
-                answer: PromptAnswer::Always,
+                rules: "cargo test".to_owned(),
             })
         );
+        assert!(!screen(&app).contains("Save these rules?"), "answered once");
     }
 
     #[test]
@@ -476,6 +479,7 @@ mod prompt {
             op: Seq(5),
             intent_hash: ContentHash::of(b"intent"),
             answer: Answer::No,
+            always: Vec::new(),
         })));
         assert!(!screen(&app).contains("Make this change?"));
     }

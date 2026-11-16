@@ -319,6 +319,7 @@ fn admission(op: Seq, ask: bool) -> Vec<RecordBody> {
             op,
             intent_hash: hash(),
             answer: Answer::Yes,
+            always: Vec::new(),
         }));
     }
     bodies.push(RecordBody::ToolIntent(ToolIntent {

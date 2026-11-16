@@ -61,7 +61,7 @@ mod tests {
     fn built_in_names_are_excluded_anywhere() {
         let exclusions = Exclusions::default();
         assert!(exclusions.excludes(Path::new("/repo/app/.env")));
-        assert!(exclusions.excludes(Path::new("/home/me/.ssh/config")));
+        assert!(exclusions.excludes(Path::new("/work/user/.ssh/config")));
         assert!(!exclusions.excludes(Path::new("/repo/.env.example")));
     }
 

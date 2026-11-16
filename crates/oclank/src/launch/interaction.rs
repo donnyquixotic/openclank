@@ -31,17 +31,32 @@ pub(super) fn problems(problems: &[String], redactor: &Redactor) -> io::Result<(
         writeln!(
             out,
             "oclank: {}; every command asks until it is fixed",
-            redactor.screen(problem)
+            escaped(&redactor.screen(problem))
         )?;
     }
     Ok(())
+}
+
+/// `text` with every control character written as its escape, so a file's
+/// contents cannot move the cursor or change the terminal.
+fn escaped(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let shown: Vec<char> = if c.is_control() {
+                c.escape_unicode().collect()
+            } else {
+                vec![c]
+            };
+            shown
+        })
+        .collect()
 }
 
 fn ask_trust(input: &mut impl BufRead, out: &mut impl Write, folder: &Path) -> io::Result<bool> {
     write!(
         out,
         "Do you trust the files in {}?\nOpenClank reads them and runs the commands you allow; Git's own configuration there can run programs too.\nTrust this folder? [y/N] ",
-        folder.display()
+        escaped(&folder.display().to_string())
     )?;
     out.flush()?;
     let mut line = String::new();
@@ -76,6 +91,15 @@ mod tests {
                 .1
                 .starts_with("Do you trust the files in /work/repo?")
         );
+    }
+
+    #[test]
+    fn control_characters_in_what_startup_shows_are_escaped() {
+        assert_eq!(escaped("a\u{1b}[2Jb"), "a\\u{1b}[2Jb");
+        let mut out = Vec::new();
+        ask_trust(&mut &b"n\n"[..], &mut out, Path::new("/work/\u{1b}]0;x")).unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        assert!(!shown.contains('\u{1b}'), "{shown:?}");
     }
 
     #[test]

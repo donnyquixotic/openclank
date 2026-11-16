@@ -114,6 +114,16 @@ fn workspace(scratch: &Path) -> Workspace {
     Workspace::open(&scratch.join("repo"), &[]).unwrap()
 }
 
+/// How the test answers a prompt.
+#[derive(Clone, Copy)]
+enum Reply {
+    Answer(PromptAnswer),
+    /// Always, saving the rules this lists.
+    Always(&'static str),
+}
+
+const NO: Reply = Reply::Answer(PromptAnswer::No);
+
 /// What one interactive turn in `mode` recorded and ran: the model makes
 /// each shell call of `commands` before it answers, and each prompt is
 /// answered with the next of `answers`.
@@ -123,12 +133,7 @@ struct Ran {
     events: Vec<Event>,
 }
 
-fn turn(
-    project: &Project,
-    mode: PermissionMode,
-    commands: &[&str],
-    answers: Vec<PromptAnswer>,
-) -> Ran {
+fn turn(project: &Project, mode: PermissionMode, commands: &[&str], answers: Vec<Reply>) -> Ran {
     turn_with(project, mode, commands, answers, &[], &|| {})
 }
 
@@ -138,7 +143,7 @@ fn turn_with(
     project: &Project,
     mode: PermissionMode,
     commands: &[&str],
-    answers: Vec<PromptAnswer>,
+    answers: Vec<Reply>,
     before: &[Command],
     started: &dyn Fn(),
 ) -> Ran {
@@ -193,12 +198,19 @@ fn turn_with(
             _ => return,
         };
         *last.lock().unwrap() = op;
-        let answer = answers
+        let reply = answers
             .lock()
             .unwrap()
             .next()
             .expect("an unexpected prompt");
-        sender.try_send(Command::Answer { op, answer }).unwrap();
+        let command = match reply {
+            Reply::Answer(answer) => Command::Answer { op, answer },
+            Reply::Always(rules) => Command::AnswerAlways {
+                op,
+                rules: rules.to_owned(),
+            },
+        };
+        sender.try_send(command).unwrap();
     };
     let mut session = Session::start(writer(&fs), setup, Box::new(sink)).unwrap();
     started();
@@ -283,7 +295,7 @@ fn a_read_only_command_runs_at_once_and_another_asks() {
         &project,
         PermissionMode::Ask,
         &["git status && ls src", "cargo build --release"],
-        vec![PromptAnswer::No],
+        vec![NO],
     );
     assert_eq!(ran.decisions(), [Decision::Allow, Decision::Ask]);
     assert_eq!(ran.prompts(), [vec!["cargo build".to_owned()]]);
@@ -302,7 +314,7 @@ fn always_saves_the_shown_rules_which_apply_at_once() {
         &project,
         PermissionMode::Ask,
         &["cargo build --release && npm test", "cargo build -p core"],
-        vec![PromptAnswer::Always],
+        vec![Reply::Always("cargo build; npm test")],
     );
     assert_eq!(
         ran.prompts(),
@@ -318,6 +330,42 @@ fn always_saves_the_shown_rules_which_apply_at_once() {
         _ => None,
     });
     assert_eq!(answered, Some(crate::record::Answer::Always));
+}
+
+#[test]
+fn an_edited_always_saves_what_you_left_and_only_that_applies() {
+    let project = Project::new("");
+    let ran = turn(
+        &project,
+        PermissionMode::Ask,
+        &["npm run build", "npm run build -- --prod", "npm run lint"],
+        vec![Reply::Always("npm run build"), NO],
+    );
+    assert_eq!(ran.prompts()[0], ["npm run"]);
+    assert_eq!(ran.commands, ["npm run build", "npm run build -- --prod"]);
+    assert_eq!(project.saved(), "allow = [\"npm run build\"]\n");
+    let saved = ran.bodies.iter().find_map(|body| match body {
+        RecordBody::ApprovalAnswered(answered) => Some(answered.always.clone()),
+        _ => None,
+    });
+    assert_eq!(saved, Some(vec!["npm run build".to_owned()]));
+}
+
+#[test]
+fn an_edited_rule_that_is_not_plain_words_is_refused_and_the_prompt_stays() {
+    let project = Project::new("");
+    let ran = turn(
+        &project,
+        PermissionMode::Ask,
+        &["make all"],
+        vec![Reply::Always("make > out"), Reply::Always("make")],
+    );
+    assert_eq!(ran.commands, ["make all"]);
+    assert_eq!(project.saved(), "allow = [\"make\"]\n");
+    assert!(ran.bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::Error(error) if error.class == "answer"
+    )));
 }
 
 #[test]
@@ -362,7 +410,7 @@ fn read_only_offers_no_always_and_refuses_one() {
         &project,
         PermissionMode::ReadOnly,
         &["make"],
-        vec![PromptAnswer::Always, PromptAnswer::No],
+        vec![Reply::Always("make"), NO],
     );
     assert_eq!(ran.prompts(), [Vec::<String>::new()]);
     assert_eq!(ran.commands, Vec::<String>::new());

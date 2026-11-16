@@ -123,6 +123,7 @@ impl Session {
             op,
             intent_hash: hash,
             answer: Answer::Yes,
+            always: Vec::new(),
         }))?;
         self.launch_shell(op, backend, args, &call, cancel).await
     }

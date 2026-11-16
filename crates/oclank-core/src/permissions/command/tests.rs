@@ -134,6 +134,10 @@ fn wrappers_and_assignments_are_set_aside() {
     assert_eq!(part.text(), "cargo test");
     assert_eq!(read("time -p stdbuf -oL make").parts()[0].text(), "make");
     assert_eq!(read("timeout 5").parts()[0].text(), "timeout 5");
+    assert_eq!(read("timeout $T make").parts()[0].program(), "timeout");
+    let alone = read("PATH=. ; ls");
+    assert_eq!(alone.parts()[0].assignments(), ["PATH"]);
+    assert_eq!(alone.parts()[0].words(), []);
     assert_eq!(read("\"A\"=1 make").parts()[0].program(), "A=1");
     assert_eq!(
         read("! git diff --quiet").parts()[0].text(),
@@ -166,6 +170,7 @@ fn syntax_this_reader_does_not_follow_is_unreadable() {
         "cat <<EOF\nno end",
         "cat <<EOF\n$(rm -rf /)\nEOF",
         "echo >",
+        "cat $'\\x2eenv'",
     ] {
         assert_eq!(CommandLine::parse(text), None, "{text}");
     }

@@ -115,7 +115,8 @@ fn ready(root: &Path, previous: u64) -> bool {
         .is_some_and(|frame| frame["frame"].as_u64().unwrap() > previous && frame["op"].is_null())
 }
 /// Answers only the operation whose actual displayed menu currently owns
-/// the keys: "always" where the prompt offers it, and yes otherwise.
+/// the keys: "always" with the proposed rules where the prompt offers it,
+/// and yes otherwise.
 fn approve(root: &Path, terminal: &mut Terminal, answered: &mut BTreeSet<u64>) {
     let Some(frame) = frame(root) else { return };
     for record in records(root) {
@@ -124,8 +125,9 @@ fn approve(root: &Path, terminal: &mut Terminal, answered: &mut BTreeSet<u64>) {
             && frame["op"] == op
             && answered.insert(op)
         {
+            // "a" opens the proposed rules for editing; Enter saves them.
             terminal.keys(if record.get("always").is_some() {
-                "a"
+                "a\r"
             } else {
                 "y"
             });

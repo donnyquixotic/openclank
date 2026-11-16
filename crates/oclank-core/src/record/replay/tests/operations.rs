@@ -26,6 +26,7 @@ fn answered(session: &mut Session, op: Seq, answer: Answer) {
         op,
         intent_hash: hash(),
         answer,
+        always: Vec::new(),
     }));
 }
 

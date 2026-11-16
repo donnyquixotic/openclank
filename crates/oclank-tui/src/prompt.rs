@@ -1,11 +1,14 @@
 //! The approval menu the keys answer while a prompt is open: yes, no, and
 //! what else the prompt offers, "yes for this session" for edits and reads
-//! outside the workspace, or "always" for a command, naming the rules it
-//! saves.
+//! outside the workspace, or "always" for a command, which shows the rules
+//! it saves for editing before they are saved.
+
+use std::path::Path;
 
 use crate::row::Row;
 use oclank_core::frontend::{Command, PromptAnswer};
-use oclank_core::record::Op;
+use oclank_core::permissions::{MAX_ALWAYS_RULES, Rule};
+use oclank_core::record::{Decision, Op};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 
@@ -22,13 +25,32 @@ pub(crate) enum Kind {
     Command { always: Vec<String> },
 }
 
+/// What one choice of the menu does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    Answer(PromptAnswer),
+    /// Opens the rules "always" saves for editing.
+    Always,
+}
+
 /// One open approval menu.
 pub(crate) struct Prompt {
     op: Op,
     kind: Kind,
-    /// Answers in the order shown, each with its key and label.
-    choices: Vec<(PromptAnswer, char, String)>,
+    /// Choices in the order shown, each with its key and label.
+    choices: Vec<(Choice, char, String)>,
     selected: usize,
+    /// The rules being edited after "always", once chosen.
+    editing: Option<Editing>,
+}
+
+/// The rules to save as the user edits them, separated by `;`.
+struct Editing {
+    text: String,
+    /// A byte offset at a character boundary.
+    cursor: usize,
+    /// Why the last Enter saved nothing.
+    problem: Option<String>,
 }
 
 impl Prompt {
@@ -36,30 +58,31 @@ impl Prompt {
     pub(crate) fn new(op: Op, kind: Kind) -> Self {
         let third = match &kind {
             Kind::Edit => Some((
-                PromptAnswer::ForSession,
+                Choice::Answer(PromptAnswer::ForSession),
                 "Yes, and allow edits for the rest of this session".to_owned(),
             )),
             Kind::Outside { read: true } => Some((
-                PromptAnswer::ForSession,
+                Choice::Answer(PromptAnswer::ForSession),
                 "Yes, and allow reads in this directory for the rest of this session".to_owned(),
             )),
             Kind::Command { always } if !always.is_empty() => {
                 let rules: Vec<String> = always.iter().map(|rule| format!("`{rule}`")).collect();
                 Some((
-                    PromptAnswer::Always,
+                    Choice::Always,
                     format!("Yes, and don't ask again for {}", rules.join(", ")),
                 ))
             }
             Kind::Outside { read: false } | Kind::Command { .. } => None,
         };
-        let mut choices = vec![(PromptAnswer::Yes, 'y', "Yes".to_owned())];
-        choices.extend(third.map(|(answer, label)| (answer, 'a', label)));
-        choices.push((PromptAnswer::No, 'n', "No".to_owned()));
+        let mut choices = vec![(Choice::Answer(PromptAnswer::Yes), 'y', "Yes".to_owned())];
+        choices.extend(third.map(|(choice, label)| (choice, 'a', label)));
+        choices.push((Choice::Answer(PromptAnswer::No), 'n', "No".to_owned()));
         Self {
             op,
             kind,
             choices,
             selected: 0,
+            editing: None,
         }
     }
 
@@ -69,9 +92,23 @@ impl Prompt {
     }
 
     /// Handles one key: arrows move, Enter takes the selection, a letter
-    /// takes its answer, and Esc answers no.
+    /// takes its answer, and Esc answers no. While the rules are edited,
+    /// keys edit them, Enter saves them and Esc goes back to the menu.
     pub(crate) fn key(&mut self, key: KeyEvent) -> Option<Command> {
-        let answer = match key.code {
+        if let Some(editing) = &mut self.editing {
+            return match key.code {
+                KeyCode::Esc => {
+                    self.editing = None;
+                    None
+                }
+                KeyCode::Enter => editing.submit(self.op),
+                code => {
+                    editing.edit(code);
+                    None
+                }
+            };
+        }
+        let choice = match key.code {
             KeyCode::Up => {
                 self.selected = self.selected.saturating_sub(1);
                 return None;
@@ -81,7 +118,7 @@ impl Prompt {
                 return None;
             }
             KeyCode::Enter => self.choices[self.selected].0,
-            KeyCode::Esc => PromptAnswer::No,
+            KeyCode::Esc => Choice::Answer(PromptAnswer::No),
             KeyCode::Char(typed) => {
                 self.choices
                     .iter()
@@ -90,14 +127,31 @@ impl Prompt {
             }
             _ => return None,
         };
-        Some(Command::Answer {
-            op: self.op,
-            answer,
-        })
+        match choice {
+            Choice::Answer(answer) => Some(Command::Answer {
+                op: self.op,
+                answer,
+            }),
+            Choice::Always => {
+                if let Kind::Command { always } = &self.kind {
+                    let text = always.join("; ");
+                    self.editing = Some(Editing {
+                        cursor: text.len(),
+                        text,
+                        problem: None,
+                    });
+                }
+                None
+            }
+        }
     }
 
-    /// The heading and the answers, the selected one marked.
+    /// The heading and the answers, the selected one marked; or the rules
+    /// being edited.
     pub(crate) fn rows(&self) -> Vec<Row> {
+        if let Some(editing) = &self.editing {
+            return editing.rows();
+        }
         let heading = match self.kind {
             Kind::Edit | Kind::Outside { read: false } => "Make this change?",
             Kind::Outside { read: true } => "Read outside the workspace?",
@@ -120,6 +174,70 @@ impl Prompt {
     }
 }
 
+impl Editing {
+    /// Saves the rules when they read as rules, and otherwise says why not.
+    fn submit(&mut self, op: Op) -> Option<Command> {
+        match Rule::parse_list(Decision::Allow, &self.text, Path::new("")) {
+            Ok(rules) if rules.len() <= MAX_ALWAYS_RULES => Some(Command::AnswerAlways {
+                op,
+                rules: self.text.clone(),
+            }),
+            Ok(_) => {
+                self.problem = Some(format!("At most {MAX_ALWAYS_RULES} rules."));
+                None
+            }
+            Err(error) => {
+                self.problem = Some(format!("Not saved: {error}."));
+                None
+            }
+        }
+    }
+
+    /// Types, deletes or moves the cursor.
+    fn edit(&mut self, code: KeyCode) {
+        let before = self.text[..self.cursor]
+            .chars()
+            .next_back()
+            .map_or(0, char::len_utf8);
+        let after = self.text[self.cursor..]
+            .chars()
+            .next()
+            .map_or(0, char::len_utf8);
+        match code {
+            KeyCode::Char(c) => {
+                self.text.insert(self.cursor, c);
+                self.cursor += c.len_utf8();
+            }
+            KeyCode::Backspace if before > 0 => {
+                self.cursor -= before;
+                self.text.remove(self.cursor);
+            }
+            KeyCode::Delete if after > 0 => {
+                self.text.remove(self.cursor);
+            }
+            KeyCode::Left => self.cursor -= before,
+            KeyCode::Right => self.cursor += after,
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.text.len(),
+            _ => {}
+        }
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let mut line = Row::default();
+        line.push("› ", Style::new());
+        line.push(&self.text[..self.cursor], Style::new());
+        line.push("▏", Style::new().add_modifier(Modifier::BOLD));
+        line.push(&self.text[self.cursor..], Style::new());
+        let mut rows = vec![
+            Row::plain("Save these rules? Separate them with ;. Enter saves, Esc goes back."),
+            line,
+        ];
+        rows.extend(self.problem.as_deref().map(Row::plain));
+        rows
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oclank_core::record::Seq;
@@ -129,6 +247,10 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn command(prompt: &mut Prompt, code: KeyCode) -> Option<Command> {
+        prompt.key(key(code))
     }
 
     fn answer(prompt: &mut Prompt, code: KeyCode) -> Option<PromptAnswer> {
@@ -196,6 +318,52 @@ mod tests {
     }
 
     #[test]
+    fn always_opens_the_rules_for_editing_and_enter_saves_them() {
+        let always = vec!["npm run".to_owned()];
+        let mut prompt = Prompt::new(Seq(7), Kind::Command { always });
+        assert_eq!(command(&mut prompt, KeyCode::Char('a')), None);
+        assert_eq!(labels(&prompt)[1], "› npm run▏");
+        for c in " build".chars() {
+            assert_eq!(command(&mut prompt, KeyCode::Char(c)), None);
+        }
+        assert_eq!(
+            command(&mut prompt, KeyCode::Enter),
+            Some(Command::AnswerAlways {
+                op: Seq(7),
+                rules: "npm run build".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn an_edit_that_is_not_a_rule_is_explained_and_esc_goes_back() {
+        let always = vec!["make".to_owned()];
+        let mut prompt = Prompt::new(Seq(7), Kind::Command { always });
+        command(&mut prompt, KeyCode::Char('a'));
+        for code in [
+            KeyCode::Home,
+            KeyCode::Delete,
+            KeyCode::Delete,
+            KeyCode::Right,
+        ] {
+            command(&mut prompt, code);
+        }
+        assert_eq!(labels(&prompt)[1], "› k▏e");
+        command(&mut prompt, KeyCode::End);
+        for c in " > out".chars() {
+            command(&mut prompt, KeyCode::Char(c));
+        }
+        assert_eq!(command(&mut prompt, KeyCode::Enter), None);
+        assert!(labels(&prompt)[2].starts_with("Not saved: a rule is a command prefix"));
+        assert_eq!(command(&mut prompt, KeyCode::Esc), None);
+        assert_eq!(labels(&prompt)[0], "Run this command?");
+        assert_eq!(
+            answer(&mut prompt, KeyCode::Char('n')),
+            Some(PromptAnswer::No)
+        );
+    }
+
+    #[test]
     fn a_command_offers_always_naming_the_rules_it_saves() {
         let always = vec!["cargo build".to_owned(), "npm test".to_owned()];
         let mut prompt = Prompt::new(Seq(7), Kind::Command { always });
@@ -208,10 +376,8 @@ mod tests {
                 "  No (n)",
             ]
         );
-        assert_eq!(
-            answer(&mut prompt, KeyCode::Char('a')),
-            Some(PromptAnswer::Always)
-        );
+        assert_eq!(command(&mut prompt, KeyCode::Char('a')), None);
+        assert!(labels(&prompt)[0].starts_with("Save these rules?"));
         let mut plain = Prompt::new(Seq(7), Kind::Command { always: Vec::new() });
         assert_eq!(labels(&plain).len(), 3);
         assert_eq!(answer(&mut plain, KeyCode::Char('a')), None);

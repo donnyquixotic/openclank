@@ -17,10 +17,10 @@ use super::edit::Settled;
 use super::inbox::Woke;
 use super::{Session, SessionError};
 use crate::frontend::PromptAnswer;
-use crate::permissions::Rule;
+use crate::permissions::{MAX_ALWAYS_RULES, Rule};
 use crate::record::{
-    Answer, ApprovalAnswered, ApprovalRequested, ConfigSource, ContentHash, DenyReason, ForSession,
-    Op, PermissionMode, RecordBody, ToolStatus,
+    Answer, ApprovalAnswered, ApprovalRequested, ConfigSource, ContentHash, Decision, DenyReason,
+    ForSession, Op, PermissionMode, RecordBody, ToolStatus,
 };
 
 /// What the model is told when the user answers `no`.
@@ -47,11 +47,11 @@ pub(super) struct OpenPrompt {
 }
 
 /// How the waiting call sees a prompt answer.
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Answered {
     Yes,
     ForSession,
-    Always,
+    /// With the rules to save, as the user left them.
+    Always(Vec<Rule>),
     No,
     /// A turn cancel answered `no`; the remaining calls do not run.
     Cancelled,
@@ -69,7 +69,7 @@ impl Session {
         offer: Offer,
         cancel: &CancellationToken,
     ) -> Result<Result<(), Settled>, SessionError> {
-        let (for_session, always) = match offer {
+        let (for_session, proposed) = match offer {
             Offer::None => (None, Vec::new()),
             Offer::ForSession(scope) => (Some(scope), Vec::new()),
             Offer::Always(rules) => (None, rules),
@@ -79,14 +79,14 @@ impl Session {
             intent_hash: intent_hash.clone(),
             display,
             for_session: for_session.clone(),
-            always: always.iter().map(ToString::to_string).collect(),
+            always: proposed.iter().map(ToString::to_string).collect(),
         }))?;
         let can_ask = self.ending == Ending::Interactive && self.inbox.is_some();
         let answered = if can_ask {
             let prompt = OpenPrompt {
                 op,
                 for_session: for_session.is_some(),
-                always: !always.is_empty(),
+                always: !proposed.is_empty(),
                 answer: None,
             };
             match self.wait_for_answer(prompt, cancel).await? {
@@ -96,15 +96,19 @@ impl Session {
         } else {
             Answered::No
         };
-        let answer = match answered {
-            Answered::Yes | Answered::ForSession => Answer::Yes,
-            Answered::Always => Answer::Always,
-            Answered::No | Answered::Cancelled => Answer::No,
+        let (answer, always) = match &answered {
+            Answered::Yes | Answered::ForSession => (Answer::Yes, Vec::new()),
+            Answered::Always(rules) => (
+                Answer::Always,
+                rules.iter().map(ToString::to_string).collect(),
+            ),
+            Answered::No | Answered::Cancelled => (Answer::No, Vec::new()),
         };
         self.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
             op,
             intent_hash: intent_hash.clone(),
             answer,
+            always,
         }))?;
         let settled = match answered {
             Answered::Yes => return Ok(Ok(())),
@@ -120,8 +124,8 @@ impl Session {
                 }
                 return Ok(Ok(()));
             }
-            Answered::Always => {
-                self.save_rules(always)?;
+            Answered::Always(rules) => {
+                self.save_rules(rules)?;
                 return Ok(Ok(()));
             }
             Answered::No => Settled::Finished,
@@ -163,7 +167,7 @@ impl Session {
     ) -> Result<Option<Answered>, SessionError> {
         self.prompt = Some(prompt);
         let answered = loop {
-            if let Some(answered) = self.prompt.as_ref().and_then(|prompt| prompt.answer) {
+            if let Some(answered) = self.prompt.as_mut().and_then(|prompt| prompt.answer.take()) {
                 break Some(answered);
             }
             // A quit cancels the turn too, so it is told apart first, whether
@@ -212,12 +216,46 @@ impl Session {
             PromptAnswer::Yes => Answered::Yes,
             PromptAnswer::No => Answered::No,
             PromptAnswer::ForSession if prompt.for_session => Answered::ForSession,
-            PromptAnswer::Always if prompt.always => Answered::Always,
-            PromptAnswer::ForSession | PromptAnswer::Always => {
+            PromptAnswer::ForSession => {
                 return self.refuse(Refusal::Answer, "this prompt does not offer that answer");
             }
         };
         prompt.answer = Some(answered);
+        Ok(())
+    }
+
+    /// Takes yes to the command prompt for `op`, with the allow rules
+    /// `rules` lists to save. Rules that are not plain words, more than
+    /// [`MAX_ALWAYS_RULES`] of them, or a prompt that offers no "always" are
+    /// refused and leave the prompt as it was.
+    pub(super) fn answer_always(&mut self, op: Op, rules: &str) -> Result<(), SessionError> {
+        let source = self
+            .rule_files
+            .as_ref()
+            .map(|files| files.project().to_owned());
+        let open = self
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.op == op && prompt.answer.is_none() && prompt.always);
+        let (true, Some(source)) = (open, source) else {
+            return self.refuse(
+                Refusal::Answer,
+                "no prompt that offers always is open for that operation",
+            );
+        };
+        let parsed = match Rule::parse_list(Decision::Allow, rules, &source) {
+            Ok(parsed) if parsed.len() <= MAX_ALWAYS_RULES => parsed,
+            Ok(_) => {
+                return self.refuse(
+                    Refusal::Answer,
+                    &format!("always saves at most {MAX_ALWAYS_RULES} rules"),
+                );
+            }
+            Err(error) => return self.refuse(Refusal::Answer, &error.to_string()),
+        };
+        if let Some(prompt) = self.prompt.as_mut() {
+            prompt.answer = Some(Answered::Always(parsed));
+        }
         Ok(())
     }
 }

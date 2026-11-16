@@ -22,6 +22,9 @@ pub enum Command {
     Submit(Submission),
     /// The user's answer to the approval prompt for `op`.
     Answer { op: Op, answer: PromptAnswer },
+    /// Yes to the command prompt for `op`, saving the allow rules `rules`
+    /// lists, separated by `;`: the ones the prompt showed, or as edited.
+    AnswerAlways { op: Op, rules: String },
     /// Acknowledges unresolved process ownership for a root-session operation.
     Acknowledge { op: Op },
     /// Cancels the current step and ends the turn.
@@ -54,9 +57,6 @@ pub struct Submission {
 pub enum PromptAnswer {
     Yes,
     No,
-    /// Yes, and save the rules the prompt shows, so commands like this one
-    /// run from now on; offered only for a command.
-    Always,
     /// Yes, and what the prompt names is allowed without asking for the rest
     /// of the session.
     ForSession,

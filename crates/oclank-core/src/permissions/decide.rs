@@ -13,7 +13,7 @@ use crate::record::{Decision, PermissionMode};
 use crate::workspace::Workspace;
 
 /// The most rules one "always" answer saves.
-const MAX_ALWAYS_RULES: usize = 5;
+pub const MAX_ALWAYS_RULES: usize = 5;
 
 /// Programs whose "always" rule is the exact command, since their first two
 /// words can run anything.
@@ -302,13 +302,26 @@ impl Context<'_> {
             .flatten();
         let allowed =
             |rule: &Rule| format!("Rule `{rule}` in {} allows it.", rule.source().display());
-        if let Some((index, word)) = part
+        if part.words().is_empty() {
+            return if safe || self.mode == PermissionMode::FullAuto {
+                Need::Runs("It sets only safe variables.".to_owned())
+            } else {
+                Need::Asks {
+                    reason: Some("It sets a variable that can change what runs.".to_owned()),
+                    rule: None,
+                }
+            };
+        }
+        let secrets: Vec<(usize, &Word)> = part
             .words()
             .iter()
             .enumerate()
-            .find(|(_, w)| self.secret(w))
-        {
-            return match allow.filter(|rule| rule.reaches(index)) {
+            .filter(|(_, word)| self.secret(word))
+            .collect();
+        if let Some((_, word)) = secrets.first() {
+            // Your rule overrides an exclusion only for the files it names.
+            return match allow.filter(|rule| secrets.iter().all(|(index, _)| rule.reaches(*index)))
+            {
                 Some(rule) => Need::Runs(allowed(rule)),
                 None => Need::Asks {
                     reason: Some(format!(
@@ -333,7 +346,11 @@ impl Context<'_> {
         if safe && self.read_only(part, changes_directory) {
             return Need::Runs("A built-in read-only command.".to_owned());
         }
-        if self.mode == PermissionMode::AutoEdit && self.file_command(part) {
+        if safe
+            && self.mode == PermissionMode::AutoEdit
+            && !changes_directory
+            && self.file_command(part)
+        {
             return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
         }
         self.asks(part, None)
@@ -378,6 +395,8 @@ impl Context<'_> {
             && match program {
                 "file" => !has_option(arguments, &["-C", "--compile"]),
                 "date" => !has_option(arguments, &["-s", "--set"]),
+                // `printf -v` sets a variable later parts run with.
+                "printf" => !arguments.iter().any(|w| w.text().starts_with("-v")),
                 "find" => !has_option(arguments, &FIND_ACTIONS),
                 "rg" => !has_option(arguments, &["--pre"]),
                 "sort" => {
@@ -414,22 +433,37 @@ impl Context<'_> {
                 .is_ok_and(|location| location.inside())
     }
 
-    /// Whether `part` is `mkdir`, `touch`, `cp` or `mv` on paths an edit
-    /// could change without asking.
+    /// Whether `part` is `mkdir`, `touch`, `cp` or `mv` on literal paths an
+    /// edit could change without asking. A short option with its value
+    /// attached, such as `-tdir`, asks, since its path is not checked.
     fn file_command(&self, part: &Part) -> bool {
-        if !matches!(part.program(), "mkdir" | "touch" | "cp" | "mv") {
-            return false;
-        }
+        let takes_value = match part.program() {
+            "cp" | "mv" => "tS",
+            "mkdir" => "m",
+            "touch" => "rdt",
+            _ => return false,
+        };
+        let options_checked = part.arguments().iter().map(Word::text).all(|text| {
+            let Some(letters) = text.strip_prefix('-').filter(|rest| !rest.starts_with('-')) else {
+                return true;
+            };
+            letters.chars().all(|c| c.is_ascii_alphabetic())
+                && !letters
+                    .char_indices()
+                    .any(|(at, c)| takes_value.contains(c) && at + 1 < letters.len())
+        });
         let mut paths = part
             .arguments()
             .iter()
             .filter(|word| !word.text().starts_with('-') || word.text().contains('='))
             .peekable();
-        paths.peek().is_some()
+        options_checked
+            && paths.peek().is_some()
             && paths.all(|word| {
                 let text = values(word).last().unwrap_or_default();
                 !word.expanded()
                     && !text.starts_with('~')
+                    && !text.contains(['*', '?', '[', '{'])
                     && self.workspace.locate(text).is_ok_and(|location| {
                         location.inside()
                             && !self.workspace.is_protected(&location)
