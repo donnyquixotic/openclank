@@ -62,7 +62,7 @@ impl Operation<'_> {
     }
 
     /// Returns the named remote whose effective transport must be preflighted separately.
-    const fn remote(&self) -> Option<&RemoteName> {
+    pub(super) const fn remote(&self) -> Option<&RemoteName> {
         match self {
             Self::Status => None,
             Self::Fetch(remote) | Self::Pull { remote, .. } | Self::Push { remote, .. } => {
@@ -171,7 +171,7 @@ fn setting(arguments: &mut Vec<OsString>, value: &str) {
 }
 
 /// Rechecks the original empty engine directory rather than accepting a worktree-controlled path.
-fn empty_hooks(bound: &BoundGit, hooks: &DirectoryIdentity) -> Result<(), PlanError> {
+pub(super) fn empty_hooks(bound: &BoundGit, hooks: &DirectoryIdentity) -> Result<(), PlanError> {
     hooks.recheck().map_err(AuditError::from)?;
     if bound.contains(Path::new(hooks.recorded_path())) {
         return Err(PlanError::Hooks);
