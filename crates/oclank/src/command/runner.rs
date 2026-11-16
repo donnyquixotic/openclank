@@ -54,11 +54,13 @@ pub(super) fn run(
         .spawn()
         .map_err(CommandError::Start)?;
     let group = Pid::from_child(&child);
-    let mut open = true;
+    let mut pipe = Pipe::Waiting;
     let mut exited = None;
     let mut buffer = vec![0; 64 * 1024];
     loop {
-        open = open && drain(&mut reader, &mut buffer, output);
+        if pipe != Pipe::Closed {
+            pipe = read(&mut reader, &mut buffer, output);
+        }
         if exited.is_none() {
             exited = child.try_wait().map_err(|error| unconfirmed(&error))?;
             // What the shell left running in its group goes with it.
@@ -66,7 +68,7 @@ pub(super) fn run(
                 kill(group)?;
             }
         }
-        if let (false, Some(status)) = (open, exited) {
+        if let (Pipe::Closed, Some(status)) = (pipe, exited) {
             return exit(status);
         }
         if let Err(stopped) = stop.check() {
@@ -76,19 +78,34 @@ pub(super) fn run(
             }
             return Err(stopped.into());
         }
-        thread::sleep(POLL);
+        if pipe != Pipe::Read {
+            thread::sleep(POLL);
+        }
     }
 }
 
-/// Passes on what the pipe holds now, and says whether it is still open.
-fn drain(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8])) -> bool {
-    loop {
-        match reader.read(buffer) {
-            Ok(0) => return false,
-            Ok(count) => output(&buffer[..count]),
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return error.kind() == ErrorKind::WouldBlock,
+/// What one read of the output pipe found.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pipe {
+    Read,
+    /// Open, with nothing to read yet.
+    Waiting,
+    Closed,
+}
+
+/// Passes on one bufferful of output, so the caller checks its stop between
+/// reads however fast the command writes.
+fn read(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8])) -> Pipe {
+    match reader.read(buffer) {
+        Ok(0) => Pipe::Closed,
+        Ok(count) => {
+            output(&buffer[..count]);
+            Pipe::Read
         }
+        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+            Pipe::Waiting
+        }
+        Err(_) => Pipe::Closed,
     }
 }
 

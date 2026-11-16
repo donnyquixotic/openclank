@@ -554,3 +554,35 @@ fn a_stopped_command_says_so_and_keeps_its_output() {
         );
     }
 }
+
+#[test]
+fn a_command_whose_end_is_unconfirmed_warns_and_the_turn_goes_on() {
+    let project = Project::new("allow = [\"make\"]\n");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        &["make", "make check"],
+        Vec::new(),
+        &[],
+        &|| {},
+        Backend {
+            output: b"partial\n".to_vec(),
+            end: || {
+                Err(CommandError::Unconfirmed(
+                    "its supervisor stopped".to_owned(),
+                ))
+            },
+            ..Backend::default()
+        },
+    );
+    assert_eq!(ran.commands, ["make", "make check"]);
+    let outcome = ran.outcomes()[0];
+    assert_eq!((outcome.status, outcome.exit), (ToolStatus::Error, None));
+    assert_eq!(
+        outcome.result,
+        Spill::Inline(
+            "The command's end could not be confirmed (its supervisor stopped); a process it started may still be running.\npartial\n"
+                .to_owned()
+        )
+    );
+}

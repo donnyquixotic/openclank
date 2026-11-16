@@ -109,6 +109,31 @@ fn a_timeout_kills_the_whole_group_and_keeps_the_output() {
 }
 
 #[test]
+fn a_command_that_never_stops_printing_still_times_out() {
+    let workspace = Scratch::created("runner");
+    let stop = Stop::new(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_millis(500),
+    );
+    let began = Instant::now();
+    let mut printed = 0;
+    let ended = run(
+        Path::new("/bin/sh"),
+        "yes",
+        &workspace,
+        &Environment::new([("PATH".into(), "/usr/bin:/bin".into())], &[]),
+        &stop,
+        &mut |bytes| printed += bytes.len(),
+    );
+    assert!(matches!(
+        ended,
+        Err(CommandError::Stopped(Stopped::TimedOut))
+    ));
+    assert!(printed > 0);
+    assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
 fn a_cancel_kills_the_whole_group() {
     let workspace = Scratch::created("runner");
     let stop = within(20);

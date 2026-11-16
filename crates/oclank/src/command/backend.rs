@@ -7,6 +7,8 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(target_os = "linux")]
+use oclank_core::record::Ownership;
 use oclank_core::record::{ContentHash, Exit};
 #[cfg(target_os = "linux")]
 use oclank_core::tools::Stopped;
@@ -108,6 +110,12 @@ impl Backend {
             engine_pid: std::process::id(),
         };
         match client::run(&self.self_exe, &spec, stop, output) {
+            Ok(Account::Report(report)) if report.ownership == Ownership::Unknown => {
+                Err(CommandError::Unconfirmed(
+                    "its supervisor could not confirm that everything it started stopped"
+                        .to_owned(),
+                ))
+            }
             Ok(Account::Report(report)) => match report.completion {
                 Completion::Exited => Ok(report.exit),
                 Completion::TimedOut => Err(Stopped::TimedOut.into()),
