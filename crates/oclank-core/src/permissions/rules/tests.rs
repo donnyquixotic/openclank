@@ -118,21 +118,14 @@ fn an_invalid_file_is_a_problem_naming_it_and_adds_nothing() {
     assert_eq!(problems.len(), 4, "{problems:?}");
     assert!(problems[0].starts_with(&format!(
         "{}, line 2: unknown field `allow_all`",
-        scratch.join("config/rules.toml").display()
+        files.global.as_ref().unwrap().display()
     )));
     assert!(
         problems[1].contains("unknown field `allow`"),
         "{problems:?}"
     );
     assert!(problems[2].contains("`a && b`: a rule is a command prefix"));
-    assert!(
-        problems[3].starts_with(
-            &scratch
-                .join("repo/crates/.oclank/config.toml")
-                .display()
-                .to_string()
-        )
-    );
+    assert!(problems[3].starts_with(&files.configs[1].display().to_string()));
 }
 
 #[test]
