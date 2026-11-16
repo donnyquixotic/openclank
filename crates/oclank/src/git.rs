@@ -12,6 +12,8 @@ use crate::filesystem::identity::metadata::{LocatorFile, LocatorKind, MetadataEr
 use crate::repository::Binding;
 
 mod config;
+#[cfg(target_os = "linux")]
+mod environment;
 pub(crate) mod plan;
 
 /// Why a recorded location or complete configuration cannot pass the private audit.

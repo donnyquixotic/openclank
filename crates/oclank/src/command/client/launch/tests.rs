@@ -102,6 +102,7 @@ fn native_launch_fixture() {
 
 fn spec(root: &Path) -> SandboxSpec<'_> {
     SandboxSpec {
+        terminal: transport::Terminal::Inherited,
         lookup: "/bin/sh".into(),
         argv: vec![
             "original word".into(),

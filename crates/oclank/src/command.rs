@@ -53,6 +53,11 @@ pub(crate) struct SearchPath {
 }
 
 impl SearchPath {
+    /// The canonical worktree excluded from this retained executable search path.
+    pub(crate) fn worktree(&self) -> &Path {
+        &self.worktree
+    }
+
     /// Filters absolute resolvable directories outside W, retaining each first original spelling.
     ///
     /// Failed observations exclude that entry. Empty results filter the fixed fallback candidates;
