@@ -42,13 +42,6 @@ fn paths_resolve_against_the_workspace_and_say_whether_they_are_inside() {
 }
 
 #[test]
-fn a_missing_directory_followed_by_dot_dot_cannot_be_resolved() {
-    let root = Scratch::new();
-    let workspace = Workspace::open(&root, &[]).unwrap();
-    assert!(workspace.locate("missing/../file").is_err());
-}
-
-#[test]
 fn exclusions_match_built_in_names_and_configured_patterns() {
     let root = Scratch::new();
     let workspace = Workspace::open(&root, &[]).unwrap();

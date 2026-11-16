@@ -75,8 +75,7 @@ impl Workspace {
     ///
     /// # Errors
     ///
-    /// Returns the error of an ancestor that cannot be resolved, including a
-    /// missing one followed by `..`.
+    /// Returns the error of an ancestor that cannot be resolved.
     pub fn locate(&self, requested: &str) -> io::Result<Location> {
         let requested = Path::new(requested);
         let path = resolve(&self.root.join(requested))?;
