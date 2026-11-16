@@ -8,7 +8,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde_json::json;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -18,8 +17,8 @@ use super::{Session, SessionError, error_message};
 use crate::permissions::SecretExclusions;
 use crate::record::{
     AppliedSandbox, ContentHash, Decision, DenyReason, ErrorClass, ErrorInfo, JsonObject, Op,
-    PathRef, PermissionDecided, PolicyDenial, ReadExecution, RecordBody, SandboxKind, SessionSeq,
-    Spill, ToolIntent, ToolOutcome, ToolStatus,
+    PermissionDecided, PolicyDenial, ReadExecution, RecordBody, SandboxKind, SessionSeq, Spill,
+    ToolIntent, ToolOutcome, ToolStatus,
 };
 use crate::tools::{ReadBackend, ReadCall, ReadFailure, ReadTool, Stop, Stopped};
 
@@ -37,24 +36,7 @@ const CANCELLED: &str = "Read cancelled.";
 
 const TIMED_OUT: &str = "Read timed out.";
 
-/// D3's canonical hash of what an intent is about to do, which binds it to
-/// its approval.
-pub(super) fn intent_hash(
-    tool: &str,
-    args: &JsonObject,
-    cwd: &str,
-    preimage_hash: Option<&ContentHash>,
-    observed_absent: &[PathRef],
-) -> ContentHash {
-    let canonical = json!({
-        "args": args,
-        "cwd": cwd,
-        "observed_absent": observed_absent,
-        "preimage_hash": preimage_hash,
-        "tool": tool,
-    });
-    ContentHash::of(canonical.to_string().as_bytes())
-}
+pub(super) use crate::record::intent_hash;
 
 /// Whether later calls of the output may run, retaining an ownership stop
 /// until the turn's cancellation state is final.

@@ -1,12 +1,13 @@
-//! One root command's ownership prompt survives until its matching reconciliation.
+//! Root command evidence survives nested internal checks until its matching outcome or reconciliation.
 
 use oclank_core::frontend::{Command, Event, EventKind};
 use oclank_core::permissions::source_load::screened_notice;
 use oclank_core::record::{
-    JsonObject, Op, Ownership as ProcessOwnership, RecordBody, SessionId, Spill,
+    JsonObject, Op, Origin, Ownership as ProcessOwnership, RecordBody, SessionId, Spill,
 };
 use oclank_core::redact::Redactor;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
+use std::collections::BTreeMap;
 
 use crate::row::Row;
 
@@ -14,7 +15,7 @@ use crate::row::Row;
 #[derive(Default)]
 pub(super) struct Ownership {
     root: Option<SessionId>,
-    current: Option<Evidence>,
+    current: BTreeMap<Op, Evidence>,
     prompt: Option<Prompt>,
 }
 
@@ -23,6 +24,7 @@ struct Evidence {
     op: Op,
     command: String,
     pgid: Option<u32>,
+    internal: bool,
 }
 
 /// One answer may be sent before durable reconciliation closes the prompt.
@@ -42,29 +44,36 @@ impl Ownership {
         };
         match &appended.record.body {
             RecordBody::ToolCall(call) => {
-                self.current = Some(Evidence {
-                    op: call.op,
-                    command: value(&call.tool, redactor),
-                    pgid: None,
-                });
+                let internal = matches!(call.origin, Origin::Engine(_));
+                self.current.insert(
+                    call.op,
+                    Evidence {
+                        op: call.op,
+                        command: if internal {
+                            "OpenClank internal Git check".into()
+                        } else {
+                            value(&call.tool, redactor)
+                        },
+                        pgid: None,
+                        internal,
+                    },
+                );
             }
             RecordBody::ToolIntent(intent) => {
-                if let Some(current) = &mut self.current
-                    && current.op == intent.op
+                if let Some(current) = self.current.get_mut(&intent.op)
+                    && !current.internal
                     && let Some(command) = command(&intent.args, redactor)
                 {
                     current.command = command;
                 }
             }
             RecordBody::ProcessStarted(started) => {
-                if let Some(current) = &mut self.current
-                    && current.op == started.op
-                {
+                if let Some(current) = self.current.get_mut(&started.op) {
                     current.pgid = Some(started.pgid);
                 }
             }
             RecordBody::ToolOutcome(outcome) => {
-                if let Some(mut evidence) = self.current.take_if(|current| current.op == outcome.op)
+                if let Some(mut evidence) = self.current.remove(&outcome.op)
                     && let Some(process) = outcome.process
                     && process.ownership == ProcessOwnership::Unknown
                     && self.prompt.is_none()

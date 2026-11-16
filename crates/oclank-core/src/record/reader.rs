@@ -53,6 +53,13 @@ pub enum OpenError {
         op: Op,
         kind: ReadIdentityErrorKind,
     },
+    /// Internal query provenance is contradictory; nothing was changed.
+    #[error("corrupt session {session}: internal Git checks for {} are inconsistent ({kind})", parent.0)]
+    InconsistentGitQuery {
+        session: SessionId,
+        parent: Op,
+        kind: super::GitQueryIdentityError,
+    },
     /// A system call failed.
     #[error("opening the session: {0}")]
     Io(#[from] io::Error),
@@ -276,6 +283,10 @@ pub fn open(
     check_pending(&pending, &validated, &completion)?;
     super::git_identity::validate_chain(&validated.records)?;
     read_identity::validate(&validated.records)?;
+    super::git_query::validate(
+        &validated.records,
+        &super::Payloads::new(effects.as_ref(), &layout),
+    )?;
 
     let repaired = completion.torn.is_some() || !matches!(pending, PendingRepair::Clean);
     let segment_bytes = complete(

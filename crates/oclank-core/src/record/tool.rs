@@ -9,11 +9,13 @@ use super::types::{
 };
 
 /// Where a tool call came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     /// The user's `!command`.
     User,
+    /// A fixed internal Git query belonging to one model-origin remote call.
+    Engine(EngineOrigin),
     #[serde(untagged)]
     Model {
         /// The `model_output` record.
@@ -21,6 +23,14 @@ pub enum Origin {
         /// The block's index.
         index: u32,
     },
+}
+
+mod origin;
+
+/// The same-session remote operation that owns an internal Git check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct EngineOrigin {
+    pub parent: Op,
 }
 
 /// A tool call entered the engine; this record opens the operation.

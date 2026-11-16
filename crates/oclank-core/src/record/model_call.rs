@@ -1,6 +1,5 @@
 //! The completed producing request and sequential block admission stay in one turn.
 
-use super::one;
 use crate::provider::Disposition;
 use crate::record::{
     DenyReason, JsonObject, ModelOutput, Origin, Purpose, Record, RecordBody, RequestStatus, Seq,
@@ -212,4 +211,9 @@ pub(super) fn original<'a>(
         index,
         args,
     })
+}
+
+fn one<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let first = items.next()?;
+    items.next().is_none().then_some(first)
 }

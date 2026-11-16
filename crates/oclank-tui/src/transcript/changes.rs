@@ -3,7 +3,7 @@
 //! the actual rendered result.
 
 use oclank_core::frontend::ShellPromptId;
-use oclank_core::record::{Op, Spill, ToolCall, ToolOutcome, ToolStatus};
+use oclank_core::record::{Op, Origin, Spill, ToolCall, ToolOutcome, ToolStatus};
 use ratatui::style::{Color, Modifier, Style};
 
 use super::{Transcript, error_row, note_row};
@@ -27,14 +27,19 @@ impl Transcript {
 
     /// Remembers an operation whose preview is shown when known.
     pub(super) fn tool_call(&mut self, call: &ToolCall) {
-        if DISPLAYED_TOOLS.contains(&call.tool.as_str()) {
+        let internal = matches!(call.origin, Origin::Engine(_));
+        if internal || DISPLAYED_TOOLS.contains(&call.tool.as_str()) {
             self.operations.insert(
                 call.op,
                 Operation {
-                    shown: false,
+                    shown: internal,
                     shell: call.tool == "shell",
                 },
             );
+            if internal {
+                self.end_reply();
+                self.finish(vec![note_row("OpenClank internal Git check")]);
+            }
         }
     }
 
