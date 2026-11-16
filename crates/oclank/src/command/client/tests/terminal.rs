@@ -130,13 +130,13 @@ pub(super) fn cancel_tree(root: &Path, executable: &Path) {
     let (writer, _) = writer(root);
     let mut input = spec(
         root,
-        "printf 'open\\n' > browser-ipc; /usr/bin/setsid -f /bin/sh -c 'echo $$ > browser-pid; exec sleep 60'; : > ready; exec sleep 60",
+        "printf 'open\\n' > browser-ipc; /usr/bin/setsid -f /bin/sh -c 'echo $$ > browser-pid && : > browser-ready; exec sleep 60'; exec sleep 60",
         10000,
     );
     input.terminal = Mode::Detached;
     let stopping = stop(10000);
     let token = stopping.cancel().clone();
-    let ready = root.join("browser-pid");
+    let ready = root.join("browser-ready");
     let canceller = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(3);
         while !ready.exists() && Instant::now() < deadline {

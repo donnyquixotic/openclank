@@ -53,6 +53,11 @@ pub(super) struct RemoteEnvironment {
 impl RemoteEnvironment {
     /// Projects authentication inputs from one retained snapshot onto fixed native binding values.
     /// The caller uses this same projection for its audit, URL queries and remote operation.
+    ///
+    /// # Errors
+    /// Refuses changed bindings, a search path for another worktree, absent, duplicate or relative
+    /// HOME, non-UTF-8 or NUL-containing HOME or selected values, duplicate selected keys,
+    /// or hash encoding failure.
     pub(super) fn new(
         bound: &BoundGit,
         snapshot: &[(OsString, OsString)],

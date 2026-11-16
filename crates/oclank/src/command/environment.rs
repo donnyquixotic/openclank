@@ -125,6 +125,10 @@ impl BuiltEnvironment {
 }
 
 /// Builds the common host-fixed values before shell and remote Git apply separate projections.
+///
+/// # Errors
+/// Refuses absent, relative, non-UTF-8 or NUL-containing HOME, or retained search directories
+/// whose spellings are not UTF-8 or contain NUL.
 pub(crate) fn fixed_variables(
     home: Option<&Path>,
     search: &SearchPath,
