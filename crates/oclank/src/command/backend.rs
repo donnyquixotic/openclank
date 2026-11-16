@@ -109,31 +109,36 @@ impl Backend {
             timeout_ms: u64::try_from(call.timeout().as_millis()).unwrap_or(u64::MAX),
             engine_pid: std::process::id(),
         };
-        match client::run(&self.self_exe, &spec, stop, output) {
-            Ok(Account::Report(report)) if report.ownership == Ownership::Unknown => {
-                Err(CommandError::Unconfirmed(
-                    "its supervisor could not confirm that everything it started stopped"
-                        .to_owned(),
-                ))
-            }
-            Ok(Account::Report(report)) => match report.completion {
-                Completion::Exited => Ok(report.exit),
-                Completion::TimedOut => Err(Stopped::TimedOut.into()),
-                Completion::Cancelled => Err(Stopped::Cancelled.into()),
-            },
-            Ok(Account::LaunchError(error)) => Err(CommandError::Start(
-                std::io::Error::from_raw_os_error(error.errno),
-            )),
-            Ok(Account::Lost) => Err(CommandError::Unconfirmed(
-                "its supervisor stopped without reporting".to_owned(),
-            )),
-            Err(Failure::Stopped(stopped)) => Err(stopped.into()),
-            Err(error @ (Failure::Spawn(_) | Failure::Mapping | Failure::Spec(_))) => {
-                Err(CommandError::Start(std::io::Error::other(error)))
-            }
-            Err(error @ (Failure::Wait(_) | Failure::NoExitAfterKill)) => {
-                Err(CommandError::Unconfirmed(error.to_string()))
-            }
+        ended(client::run(&self.self_exe, &spec, stop, output))
+    }
+}
+
+/// How the supervisor's account of a command reaches the session.
+#[cfg(target_os = "linux")]
+fn ended(account: Result<Account, Failure>) -> Result<Exit, CommandError> {
+    match account {
+        Ok(Account::Report(report)) if report.ownership == Ownership::Unknown => {
+            Err(CommandError::Unconfirmed(
+                "its supervisor could not confirm that everything it started stopped".to_owned(),
+            ))
+        }
+        Ok(Account::Report(report)) => match report.completion {
+            Completion::Exited => Ok(report.exit),
+            Completion::TimedOut => Err(Stopped::TimedOut.into()),
+            Completion::Cancelled => Err(Stopped::Cancelled.into()),
+        },
+        Ok(Account::LaunchError(error)) => Err(CommandError::Start(
+            std::io::Error::from_raw_os_error(error.errno),
+        )),
+        Ok(Account::Lost) => Err(CommandError::Unconfirmed(
+            "its supervisor stopped without reporting".to_owned(),
+        )),
+        Err(Failure::Stopped(stopped)) => Err(stopped.into()),
+        Err(error @ (Failure::Spawn(_) | Failure::Mapping | Failure::Spec(_))) => {
+            Err(CommandError::Start(std::io::Error::other(error)))
+        }
+        Err(error @ (Failure::Wait(_) | Failure::NoExitAfterKill)) => {
+            Err(CommandError::Unconfirmed(error.to_string()))
         }
     }
 }

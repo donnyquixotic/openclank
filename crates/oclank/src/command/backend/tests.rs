@@ -81,3 +81,44 @@ fn a_command_runs_in_the_workspace_without_provider_keys_and_reports_how_it_ende
     let root = crate::fixture::Scratch::created("backend");
     native(&root, Path::new(""));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_report_with_unknown_cleanup_is_unconfirmed_however_the_command_ended() {
+    use super::super::transport::{Completion, RunReport, StreamReport};
+    use oclank_core::record::Ownership;
+
+    let report = |completion, ownership| {
+        Ok(Account::Report(RunReport {
+            exit: Exit::Code(0),
+            completion,
+            ownership,
+            stdout: StreamReport {
+                bytes: 0,
+                input_failed: false,
+            },
+            stderr: StreamReport {
+                bytes: 0,
+                input_failed: false,
+            },
+        }))
+    };
+    for completion in [
+        Completion::Exited,
+        Completion::TimedOut,
+        Completion::Cancelled,
+    ] {
+        assert!(matches!(
+            ended(report(completion, Ownership::Unknown)),
+            Err(CommandError::Unconfirmed(_))
+        ));
+    }
+    assert_eq!(
+        ended(report(Completion::Exited, Ownership::Known)).unwrap(),
+        Exit::Code(0)
+    );
+    assert!(matches!(
+        ended(report(Completion::TimedOut, Ownership::Known)),
+        Err(CommandError::Stopped(Stopped::TimedOut))
+    ));
+}
