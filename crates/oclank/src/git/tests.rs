@@ -14,6 +14,8 @@ use crate::repository::Selection;
 
 mod binding;
 mod config;
+#[cfg(target_os = "linux")]
+mod environment;
 mod http;
 mod plan;
 #[cfg(unix)]

@@ -57,6 +57,7 @@ fn native_runner_fault_fixture() {
             | "early-launch-unknown"
     );
     let spec = SandboxSpec {
+        terminal: transport::Terminal::Inherited,
         lookup: "/bin/true".into(),
         argv: vec!["true".to_owned()].into(),
         cwd: root.to_str().unwrap().to_owned().into(),

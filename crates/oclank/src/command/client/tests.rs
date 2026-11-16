@@ -21,6 +21,7 @@ mod completion;
 mod fatal;
 mod publication;
 mod synthetic;
+mod terminal;
 mod waitability;
 
 use crate::command::fixture_process::{Cleanup, Guard};
@@ -110,6 +111,9 @@ fn native_client_fixture() {
         "failure" => failures(&root, &executable),
         "cancel" => cancel(&root, &executable),
         "timeout" => timeout(&root, &executable),
+        "git-terminal" => terminal::native(&root, &executable),
+        "git-detached-tree" => terminal::cancel_tree(&root, &executable),
+        "git-detached-lost" => terminal::lost(&root, &executable),
         "stopped" => stopped(&root, &executable),
         "rejected" => rejected(&root, &executable),
         "publication" => publication::case(&root, &executable),
@@ -159,6 +163,7 @@ fn spec<'a>(root: &'a Path, script: &str, timeout_ms: u64) -> SandboxSpec<'a> {
             ("PATH".into(), "/usr/bin:/bin".into()),
         ])),
         timeout_ms,
+        terminal: crate::command::transport::Terminal::Inherited,
         engine_pid: std::process::id(),
     }
 }

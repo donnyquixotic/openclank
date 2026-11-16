@@ -4,6 +4,7 @@ mod fragments;
 
 fn spec<'a>(argv: &'a [String], environment: &'a BTreeMap<String, String>) -> SandboxSpec<'a> {
     SandboxSpec {
+        terminal: Terminal::Inherited,
         lookup: Cow::Borrowed("/bin/tool"),
         argv: Cow::Borrowed(argv),
         cwd: Cow::Borrowed("/work"),
@@ -21,7 +22,7 @@ fn spec_json_borrows_for_writing_and_owns_exact_fields_after_eof() {
         ("A".to_owned(), String::new()),
     ]);
     let input = spec(&argv, &environment);
-    let expected = r#"{"lookup":"/bin/tool","argv":["original","quote\"\\\né"],"cwd":"/work","environment":{"A":"","Z":"2"},"timeout_ms":25,"engine_pid":7}"#;
+    let expected = r#"{"lookup":"/bin/tool","argv":["original","quote\"\\\né"],"cwd":"/work","environment":{"A":"","Z":"2"},"timeout_ms":25,"terminal":"inherited","engine_pid":7}"#;
     let mut bytes = Vec::new();
     write_spec(&mut bytes, &input).unwrap();
     assert_eq!(bytes, expected.as_bytes());
@@ -46,6 +47,25 @@ fn spec_json_borrows_for_writing_and_owns_exact_fields_after_eof() {
             TransportError::Json
         );
     }
+}
+
+#[test]
+fn terminal_mode_is_explicit_and_unknown_modes_refuse() {
+    let argv = ["git".to_owned()];
+    let environment = BTreeMap::new();
+    let mut input = spec(&argv, &environment);
+    input.terminal = Terminal::Detached;
+    let mut bytes = Vec::new();
+    write_spec(&mut bytes, &input).unwrap();
+    assert!(read_spec(bytes.as_slice()).unwrap().terminal == Terminal::Detached);
+    let text = String::from_utf8(bytes).unwrap();
+    let omitted = text.replace(",\"terminal\":\"detached\"", "");
+    assert!(read_spec(omitted.as_bytes()).unwrap().terminal == Terminal::Inherited);
+    let invalid = text.replace("\"detached\"", "\"unsupported\"");
+    assert!(matches!(
+        read_spec(invalid.as_bytes()),
+        Err(TransportError::Json)
+    ));
 }
 
 #[test]

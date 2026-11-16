@@ -187,6 +187,7 @@ impl Prepared for Invocation {
             })?),
             environment: Cow::Borrowed(self.environment.variables()),
             timeout_ms: self.timeout_ms,
+            terminal: super::transport::Terminal::Inherited,
             engine_pid: std::process::id(),
         };
         let released = client::run_guarded(
