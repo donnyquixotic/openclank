@@ -86,31 +86,6 @@ fn a_delegate_stays_open_until_the_last_entry_of_its_child_is_settled() {
 }
 
 #[test]
-fn a_child_still_holding_an_unclosed_answer_keeps_its_delegate_open() {
-    let (root, op) = delegating();
-    let mut child = root.child(op);
-    always_in_child(&mut child);
-    let request = child.reserve(Purpose::Turn, "0.1");
-    child.settle_request(request, 1, "0.01");
-    let output = child.tool_uses(request, &["u"]);
-    let uncertain = child.call(output, 0, "u", "shell");
-    child.decide(uncertain, Decision::Allow, None);
-    child.intent(uncertain, "shell", unsandboxed());
-    let fs = crash_both(root, child);
-    let mut resumed = resume_fs(&fs);
-    let [entry] = resumed.reconcile.clone().try_into().unwrap();
-    resumed.reconcile(&entry, DONE).unwrap();
-    assert_eq!(resumed.reconcile, []);
-    assert_eq!(
-        resumed.replay.operations.tools[&op].state(),
-        ToolState::Uncertain,
-        "waiting for the closure"
-    );
-    drop(resumed);
-    assert_eq!(delegate_outcomes(&fs, op), []);
-}
-
-#[test]
 fn an_unreadable_child_is_acknowledged_by_its_delegate_outcome_alone() {
     let (root, op) = delegating();
     let fs = root.crash();

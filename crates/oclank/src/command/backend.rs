@@ -1,147 +1,96 @@
-//! The command adapter lends retained native facts and releases only reaped supervisor accounts.
+//! The command adapter: it runs each command as `shell -c <command>` in
+//! the workspace, with the environment fixed when the session started,
+//! through the command supervisor.
 
 use std::borrow::Cow;
-use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use oclank_core::capture::CaptureContext;
 use oclank_core::record::{
     ContentHash, ErrorClass, ErrorInfo, Ownership, ProcessIdentity, ProcessOutcome, ToolStatus,
 };
 use oclank_core::tools::command::{
-    CommandBackend, CommandFacts, CommandFailure, PreparedCommand as Prepared, ReleasedCommand,
+    CommandBackend, CommandFailure, PreparedCommand as Prepared, ReleasedCommand,
 };
 use oclank_core::tools::{ShellCall, Stop};
 
 use super::client::{self, Account, Failure};
-use super::environment::BuiltEnvironment;
+use super::environment::Environment;
 use super::transport::{Completion, SandboxSpec};
-use super::{DataRoots, PrepareError, PreparedCommand, SearchPath};
-use crate::repository::Binding;
 
-/// Fixed session-start process configuration and immutable native inputs.
+/// What every command of a session runs with.
 pub(super) struct Backend {
-    pub(super) search: SearchPath,
-    pub(super) binding: Binding,
-    pub(super) data: std::sync::Arc<DataRoots>,
-    pub(super) environment: std::sync::Arc<[(OsString, OsString)]>,
-    pub(super) home: Option<PathBuf>,
+    pub(super) shell: String,
+    pub(super) workspace: String,
+    pub(super) environment: Arc<Environment>,
     pub(super) self_exe: PathBuf,
 }
 
-/// Opens commands only for a bound scope, capturing PATH and environment once at startup.
+/// The backend for commands in `workspace`: the shell found on the `PATH`
+/// and your environment without the variables `excluded` names.
+///
+/// # Errors
+///
+/// Returns the failure to find a shell or this executable, or a path that
+/// is not UTF-8.
 pub(crate) fn open(
-    binding: &Binding,
-    recorded_data: &Path,
-    canonical_data: &Path,
-) -> Result<Option<std::sync::Arc<dyn CommandBackend>>, PrepareError> {
-    let (Binding::Repository { worktree, .. } | Binding::Plain(worktree)) = binding;
-    let worktree = Path::new(worktree);
-    Ok(Some(std::sync::Arc::new(Backend {
-        search: SearchPath::new(worktree, std::env::var_os("PATH").as_deref())?,
-        binding: binding.clone(),
-        data: std::sync::Arc::new(DataRoots::new(recorded_data, canonical_data)?),
-        environment: std::env::vars_os().collect(),
-        home: std::env::var_os("HOME").map(PathBuf::from),
-        self_exe: {
-            let self_exe = std::env::current_exe()?;
-            // The libtest executable has no supervisor entry point.
-            #[cfg(test)]
-            let self_exe =
-                std::env::var_os("OCLANK_FIXTURE_COMMAND_BINARY").map_or(self_exe, PathBuf::from);
-            self_exe
-        },
-    })))
+    workspace: &Path,
+    excluded: &[String],
+) -> std::io::Result<Arc<dyn CommandBackend>> {
+    let text = |path: PathBuf| {
+        path.into_os_string().into_string().map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "a path is not UTF-8")
+        })
+    };
+    let self_exe = std::env::current_exe()?;
+    // The libtest executable has no supervisor entry point.
+    #[cfg(test)]
+    let self_exe =
+        std::env::var_os("OCLANK_FIXTURE_COMMAND_BINARY").map_or(self_exe, PathBuf::from);
+    Ok(Arc::new(Backend {
+        shell: text(super::shell(std::env::var_os("PATH").as_deref())?)?,
+        workspace: text(workspace.to_owned())?,
+        environment: Arc::new(Environment::new(std::env::vars_os(), excluded)),
+        self_exe,
+    }))
 }
 
-/// One call retains its native facts, default environment and unchanged deadline together.
+/// One command, ready to run.
 struct Invocation {
-    command: PreparedCommand,
-    data: std::sync::Arc<DataRoots>,
-    environment: BuiltEnvironment,
-    snapshot: std::sync::Arc<[(OsString, OsString)]>,
+    argv: [String; 3],
+    shell: String,
+    workspace: String,
+    environment: Arc<Environment>,
     self_exe: PathBuf,
     timeout_ms: u64,
 }
 
 impl CommandBackend for Backend {
     fn prepare(&self, call: &ShellCall, stop: &Stop) -> Result<Box<dyn Prepared>, CommandFailure> {
-        Ok(Box::new(self.prepare_invocation(call, stop)?))
-    }
-
-    fn script_path(
-        &self,
-        value: &str,
-        stop: &Stop,
-    ) -> Result<oclank_core::tools::command::ScriptPathFacts, CommandFailure> {
         stop.check()?;
-        let result = super::paths::script_path(&self.search.worktree, value, &self.data)
-            .map_err(|error| CommandFailure::Preparation(error.to_string()))?;
-        stop.check()?;
-        Ok(result)
+        Ok(Box::new(self.invocation(call)))
     }
 }
 
 impl Backend {
-    fn prepare_invocation(
-        &self,
-        call: &ShellCall,
-        stop: &Stop,
-    ) -> Result<Invocation, CommandFailure> {
-        stop.check()?;
-        let command = self
-            .search
-            .prepare_command(call.argv().to_vec(), &self.binding)
-            .map_err(|error| preparation(call, &error))?;
-        let environment =
-            BuiltEnvironment::new(&self.environment, self.home.as_deref(), &self.search, &[])
-                .map_err(|error| CommandFailure::Preparation(error.to_string()))?;
-        stop.check()?;
-        Ok(Invocation {
-            command,
-            data: std::sync::Arc::clone(&self.data),
-            environment,
-            snapshot: std::sync::Arc::clone(&self.environment),
+    fn invocation(&self, call: &ShellCall) -> Invocation {
+        Invocation {
+            argv: [
+                self.shell.clone(),
+                "-c".to_owned(),
+                call.command().to_owned(),
+            ],
+            shell: self.shell.clone(),
+            workspace: self.workspace.clone(),
+            environment: Arc::clone(&self.environment),
             self_exe: self.self_exe.clone(),
             timeout_ms: u64::try_from(call.timeout().as_millis()).unwrap_or(u64::MAX),
-        })
+        }
     }
 }
 
 impl Prepared for Invocation {
-    fn facts(&self) -> CommandFacts<'_> {
-        let executable = self.command.executable();
-        CommandFacts {
-            values: self.command.values(&self.data).collect(),
-            spellings: self.command.spellings().collect(),
-            data_roots: self.data.spellings(),
-            names: executable.names(),
-            canonical: executable.canonical(),
-            worktree_components: Path::new(executable.canonical())
-                .strip_prefix(self.command.worktree())
-                .ok()
-                .map(|path| {
-                    path.components()
-                        .filter_map(|component| match component {
-                            Component::Normal(value) => Some(value.as_encoded_bytes()),
-                            _ => None,
-                        })
-                        .collect()
-                }),
-            words: &executable.argv()[1..],
-            arguments: self.command.argument_facts().collect(),
-            floor_paths: self.command.floor_facts(),
-        }
-    }
-
-    fn lookup(&self) -> &str {
-        self.command.executable().lookup()
-    }
-
-    fn argv(&self) -> &[String] {
-        self.command.executable().argv()
-    }
-
     fn timeout(&self) -> std::time::Duration {
         std::time::Duration::from_millis(self.timeout_ms)
     }
@@ -150,39 +99,16 @@ impl Prepared for Invocation {
         self.environment.hash()
     }
 
-    fn configure_rule(
-        &mut self,
-        pass: &[String],
-        timeout: std::time::Duration,
-    ) -> Result<(), CommandFailure> {
-        if timeout.is_zero() || timeout > self.timeout() {
-            return Err(CommandFailure::Preparation(
-                "invalid command rule timeout".into(),
-            ));
-        }
-        let environment = self
-            .environment
-            .with_pass(&self.snapshot, pass)
-            .map_err(|error| CommandFailure::Preparation(error.to_string()))?;
-        self.environment = environment;
-        self.timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-        Ok(())
-    }
-
     fn run(
         self: Box<Self>,
         context: &CaptureContext,
         stop: &Stop,
-        spawned: &mut dyn FnMut(),
         started: &mut dyn FnMut(ProcessIdentity, u32) -> bool,
     ) -> Result<ReleasedCommand, CommandFailure> {
-        let executable = self.command.executable();
         let spec = SandboxSpec {
-            lookup: Cow::Borrowed(executable.lookup()),
-            argv: Cow::Borrowed(executable.argv()),
-            cwd: Cow::Borrowed(self.command.worktree().to_str().ok_or_else(|| {
-                CommandFailure::Preparation("command worktree is not UTF-8".into())
-            })?),
+            lookup: Cow::Borrowed(&self.shell),
+            argv: Cow::Borrowed(&self.argv),
+            cwd: Cow::Borrowed(&self.workspace),
             environment: Cow::Borrowed(self.environment.variables()),
             timeout_ms: self.timeout_ms,
             engine_pid: std::process::id(),
@@ -192,7 +118,7 @@ impl Prepared for Invocation {
             &spec,
             context,
             stop,
-            spawned,
+            || {},
             |identity, command| started(identity, command.pgid),
         )
         .map_err(|error| failure(&error))?;
@@ -212,15 +138,6 @@ impl Prepared for Invocation {
             stderr,
         })
     }
-}
-
-/// Formats a pre-execution failure without exposing native values before engine screening.
-fn preparation(call: &ShellCall, error: &PrepareError) -> CommandFailure {
-    CommandFailure::Preparation(match error {
-        PrepareError::NotFound => format!("Command not found: {}.", call.argv()[0]),
-        PrepareError::Io(error) => format!("{} cannot be run: {:?}.", call.argv()[0], error.kind()),
-        error => error.to_string(),
-    })
 }
 
 /// Keeps an unreaped native failure distinct from every pre-spawn refusal.

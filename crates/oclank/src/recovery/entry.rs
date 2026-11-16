@@ -10,11 +10,11 @@ use std::sync::Arc;
 use oclank_core::record::{Effects, Layout, SessionId};
 use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
 
+use super::resumed::{self, RecoverError};
 use crate::Streams;
 use crate::keys;
 use crate::launch::LaunchError;
 use crate::paths;
-use crate::policy_sources::resume::{self, RecoverError};
 use crate::repository;
 use crate::store::{FileSystem, selection};
 
@@ -118,10 +118,8 @@ pub(crate) fn run(
             selection::latest(effects.as_ref(), data, &binding)?
         }
     };
-    let recovered = resume::recover(&effects, redactor, &layout, data, |question| {
-        super::confirm(question, redactor, input, output)
-    })?;
-    Ok(super::screen(recovered, data, redactor, input, output)?)
+    let recovered = resumed::recover(&effects, redactor, &layout)?;
+    Ok(super::screen(recovered, redactor, input, output)?)
 }
 
 fn failure(error: &Error, redactor: &Redactor) -> ExitCode {

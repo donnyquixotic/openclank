@@ -405,19 +405,14 @@ fn an_interrupted_fetch_may_have_reached_its_server_and_is_left_to_the_user() {
 
 #[test]
 fn a_deny_recorded_without_its_reason_is_not_given_a_guessed_one() {
-    for deny_reason in [None, Some(None)] {
+    {
+        let deny_reason = None;
         let (settled, _) = settle(|b, op| {
             b.append(RecordBody::PermissionDecided(PermissionDecided {
                 op,
                 decision: Decision::Deny,
-                rule: Some(None),
                 reason: "because".to_owned(),
                 deny_reason,
-                policy: Seq(2),
-                live_policy: SessionSeq {
-                    session: session_id(),
-                    seq: Seq(2),
-                },
             }));
         });
         let outcome = only_outcome(&settled);

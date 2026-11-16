@@ -1,0 +1,568 @@
+//! Whether a command runs, asks or is refused. Deny rules, the built-in
+//! deny list among them, are checked first, in every part of the command,
+//! nested ones included, and no rule lifts a built-in deny. Ask rules come
+//! next. Then each top-level part must be allowed: by the mode, by an allow
+//! rule, or by being a built-in read-only command. A part that is none asks,
+//! and so does the whole command.
+
+use std::path::{Component, Path};
+
+use super::command::{CommandLine, Part, Word, join, patterned};
+use super::rules::{Rule, Rules};
+use crate::record::{Decision, PermissionMode};
+use crate::workspace::Workspace;
+
+/// The most rules one "always" answer saves.
+pub const MAX_ALWAYS_RULES: usize = 5;
+
+/// Programs whose "always" rule is the exact command, since their first two
+/// words can run anything.
+const EXACT: [&str; 17] = [
+    "sh", "bash", "zsh", "dash", "ksh", "fish", "python", "python3", "node", "ruby", "perl", "php",
+    "deno", "bun", "sudo", "env", "xargs",
+];
+
+/// Commands that read and never write, as long as no flag below makes them
+/// write files or run programs.
+const READ_ONLY: [&str; 37] = [
+    "ls", "pwd", "cat", "head", "tail", "wc", "file", "stat", "du", "df", "which", "echo",
+    "printf", "date", "uname", "whoami", "true", "false", "test", "[", "grep", "rg", "find",
+    "diff", "sort", "uniq", "cut", "tr", "nl", "sed", "tree", "basename", "dirname", "realpath",
+    "ps", "git", "cd",
+];
+
+/// The variables a leading assignment may set without the command asking.
+const SAFE_VARIABLES: [&str; 8] = [
+    "NODE_ENV",
+    "RUST_BACKTRACE",
+    "RUST_LOG",
+    "CI",
+    "FORCE_COLOR",
+    "NO_COLOR",
+    "PYTHONUNBUFFERED",
+    "TZ",
+];
+
+/// The `git branch` options that only list branches.
+const BRANCH_LISTING: [&str; 12] = [
+    "-a",
+    "--all",
+    "-r",
+    "--remotes",
+    "-l",
+    "--list",
+    "-v",
+    "-vv",
+    "--verbose",
+    "--show-current",
+    "--color",
+    "--no-color",
+];
+
+/// The built-in rules, as `/permissions` lists them.
+pub const BUILT_IN_RULES: [(Decision, &str); 5] = [
+    (Decision::Deny, "rm -rf of / or ~"),
+    (Decision::Deny, "mkfs"),
+    (Decision::Deny, "dd onto a device"),
+    (
+        Decision::Deny,
+        "git push --force, -f, --force-with-lease or +ref",
+    ),
+    (Decision::Ask, "git push"),
+];
+
+/// What a command needs before it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verdict {
+    pub decision: Decision,
+    /// Why, in a sentence for the user and the model.
+    pub reason: String,
+    /// The allow rules an "always" answer saves; empty when "always" is not
+    /// offered.
+    pub always: Vec<Rule>,
+}
+
+/// What a decision is taken under.
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    pub mode: PermissionMode,
+    pub rules: &'a Rules,
+    pub workspace: &'a Workspace,
+    /// The file "always" saves rules to, which its rules name as their
+    /// source.
+    pub project_rules: &'a Path,
+}
+
+/// What one top-level part needs.
+enum Need {
+    Runs(String),
+    Asks {
+        reason: Option<String>,
+        /// The rule "always" would save; `None` when no rule would stop the
+        /// asking.
+        rule: Option<Rule>,
+    },
+}
+
+/// Decides `command` under `context`.
+#[must_use]
+pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
+    let Some(line) = CommandLine::parse(command) else {
+        return asks("The command uses syntax OpenClank does not read, so it asks.");
+    };
+    if let Some(reason) = line.all().find_map(|part| denial(part, context.rules)) {
+        return Verdict {
+            decision: Decision::Deny,
+            reason,
+            always: Vec::new(),
+        };
+    }
+    if let Some(problem) = context.rules.problems().first() {
+        return asks(&format!("{problem}; every command asks until it is fixed."));
+    }
+    if let Some(rule) = line
+        .all()
+        .find_map(|part| context.rules.matching(Decision::Ask, part))
+    {
+        return asks(&format!(
+            "Rule `{rule}` in {} asks.",
+            rule.source().display()
+        ));
+    }
+    if context.mode == PermissionMode::FullAuto {
+        // Nested parts escape no ask: a secret or a push inside a subshell
+        // still asks.
+        for part in line.nested() {
+            if let Need::Asks { reason, .. } = context.need(part, false) {
+                return asks(&reason.unwrap_or_default());
+            }
+        }
+    } else if line.compound() {
+        return asks(
+            "The command redirects to a file or uses a substitution, a subshell, a here-document or control flow.",
+        );
+    }
+    let changes_directory = line
+        .parts()
+        .iter()
+        .any(|part| part.program() == "cd" && part.arguments().iter().any(|w| w.text() != "."));
+    let needs: Vec<Need> = line
+        .parts()
+        .iter()
+        .map(|part| context.need(part, changes_directory))
+        .collect();
+    verdict(needs, context.mode)
+}
+
+/// Combines what each part needs: the command runs only if every part does.
+fn verdict(needs: Vec<Need>, mode: PermissionMode) -> Verdict {
+    let mut runs = Vec::new();
+    let mut reasons = Vec::new();
+    let mut always = Some(Vec::new());
+    for need in needs {
+        match need {
+            Need::Runs(reason) if runs.contains(&reason) => {}
+            Need::Runs(reason) => runs.push(reason),
+            Need::Asks { reason, rule } => {
+                reasons.extend(reason);
+                match (rule, &mut always) {
+                    (Some(rule), Some(rules)) if !rules.contains(&rule) => rules.push(rule),
+                    (Some(_), Some(_)) => {}
+                    (None, _) | (_, None) => always = None,
+                }
+            }
+        }
+    }
+    let Some(always) = always else {
+        return asks(&reasons.join(" "));
+    };
+    if always.is_empty() {
+        let reason = if runs.is_empty() {
+            "The command runs nothing.".to_owned()
+        } else {
+            runs.join(" ")
+        };
+        return Verdict {
+            decision: Decision::Allow,
+            reason,
+            always,
+        };
+    }
+    let offered = mode != PermissionMode::ReadOnly && always.len() <= MAX_ALWAYS_RULES;
+    Verdict {
+        decision: Decision::Ask,
+        reason: reasons.join(" "),
+        always: if offered { always } else { Vec::new() },
+    }
+}
+
+fn asks(reason: &str) -> Verdict {
+    Verdict {
+        decision: Decision::Ask,
+        reason: reason.to_owned(),
+        always: Vec::new(),
+    }
+}
+
+/// Why a deny rule refuses `part`, if one does.
+fn denial(part: &Part, rules: &Rules) -> Option<String> {
+    if let Some(what) = built_in_denial(part) {
+        return Some(format!("The built-in deny list refuses {what}."));
+    }
+    rules.matching(Decision::Deny, part).map(|rule| {
+        format!(
+            "Rule `{rule}` in {} denies this command.",
+            rule.source().display()
+        )
+    })
+}
+
+/// What the built-in deny list refuses in `part`, if anything.
+fn built_in_denial(part: &Part) -> Option<&'static str> {
+    let program = basename(part.program());
+    let arguments = part.arguments();
+    match program {
+        "rm" if removes_root(arguments) => Some("removing / or ~ recursively"),
+        "mkfs" => Some("making a filesystem"),
+        program if program.starts_with("mkfs.") => Some("making a filesystem"),
+        "dd" if arguments.iter().any(|w| w.text().starts_with("of=/dev/")) => {
+            Some("writing to a device with dd")
+        }
+        "git" if force_push(arguments) => Some("force pushes"),
+        _ => None,
+    }
+}
+
+/// Whether `rm` is told to remove `/` or `~` recursively and by force.
+fn removes_root(arguments: &[Word]) -> bool {
+    let (mut recursive, mut force, mut root) = (false, false, false);
+    let mut options = true;
+    for word in arguments {
+        let text = word.text();
+        if options && text == "--" {
+            options = false;
+        } else if options && text.starts_with("--") {
+            recursive |= text == "--recursive";
+            force |= text == "--force";
+        } else if options && text.starts_with('-') {
+            recursive |= text.contains(['r', 'R']);
+            force |= text.contains('f');
+        } else {
+            root |= matches!(text, "/" | "/*" | "~" | "~/" | "~/*");
+        }
+    }
+    recursive && force && root
+}
+
+/// Whether `git` is told to push by force.
+fn force_push(arguments: &[Word]) -> bool {
+    let Some(("push", rest)) = git_subcommand(arguments) else {
+        return false;
+    };
+    rest.iter().map(Word::text).any(|text| {
+        matches!(text, "--force" | "-f")
+            || text.starts_with("--force-with-lease")
+            || text.starts_with('+')
+            || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
+    })
+}
+
+/// Git's subcommand and its arguments, past Git's own options.
+fn git_subcommand(arguments: &[Word]) -> Option<(&str, &[Word])> {
+    let mut index = 0;
+    while let Some(text) = arguments.get(index).map(Word::text) {
+        if !text.starts_with('-') {
+            return Some((text, &arguments[index + 1..]));
+        }
+        index += if matches!(
+            text,
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace"
+        ) {
+            2
+        } else {
+            1
+        };
+    }
+    None
+}
+
+fn basename(program: &str) -> &str {
+    program.rsplit('/').next().unwrap_or(program)
+}
+
+impl Context<'_> {
+    /// What one top-level part needs under the mode and the rules.
+    fn need(&self, part: &Part, changes_directory: bool) -> Need {
+        let safe = part
+            .assignments()
+            .iter()
+            .all(|name| SAFE_VARIABLES.contains(&name.as_str()));
+        let allow = (self.mode != PermissionMode::ReadOnly && safe)
+            .then(|| self.rules.matching(Decision::Allow, part))
+            .flatten();
+        let allowed =
+            |rule: &Rule| format!("Rule `{rule}` in {} allows it.", rule.source().display());
+        if part.words().is_empty() {
+            return if safe || self.mode == PermissionMode::FullAuto {
+                Need::Runs("It sets only safe variables.".to_owned())
+            } else {
+                Need::Asks {
+                    reason: Some("It sets a variable that can change what runs.".to_owned()),
+                    rule: None,
+                }
+            };
+        }
+        let secrets: Vec<(usize, &Word)> = part
+            .words()
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| self.secret(word))
+            .collect();
+        if let Some((_, word)) = secrets.first() {
+            // Your rule overrides an exclusion only for the files it names.
+            return match allow.filter(|rule| secrets.iter().all(|(index, _)| rule.reaches(*index)))
+            {
+                Some(rule) => Need::Runs(allowed(rule)),
+                None => Need::Asks {
+                    reason: Some(format!(
+                        "It names {}, which is excluded as a secret.",
+                        word.text()
+                    )),
+                    rule: None,
+                },
+            };
+        }
+        if let Some(rule) = allow {
+            return Need::Runs(allowed(rule));
+        }
+        if basename(part.program()) == "git"
+            && matches!(git_subcommand(part.arguments()), Some(("push", _)))
+        {
+            return self.asks(part, Some("Pushing asks unless a rule allows it."));
+        }
+        if self.mode == PermissionMode::FullAuto {
+            return Need::Runs("Full-auto runs commands without asking.".to_owned());
+        }
+        if safe && self.read_only(part, changes_directory) {
+            return Need::Runs("A built-in read-only command.".to_owned());
+        }
+        if safe
+            && self.mode == PermissionMode::AutoEdit
+            && !changes_directory
+            && self.file_command(part)
+        {
+            return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
+        }
+        self.asks(part, None)
+    }
+
+    /// A part that asks, with the rule "always" would save for it.
+    fn asks(&self, part: &Part, reason: Option<&str>) -> Need {
+        let words = part.words();
+        let take = if EXACT.contains(&basename(part.program())) {
+            words.len()
+        } else {
+            words.len().min(2)
+        };
+        Need::Asks {
+            reason: reason.map(str::to_owned),
+            rule: Rule::parse(Decision::Allow, &join(&words[..take]), self.project_rules).ok(),
+        }
+    }
+
+    /// Whether `word` names a secret-excluded file, relative to the
+    /// workspace.
+    fn secret(&self, word: &Word) -> bool {
+        values(word).any(|text| {
+            self.rules
+                .exclusions()
+                .excludes(&self.workspace.root().join(text))
+        })
+    }
+
+    /// Whether `part` is a built-in read-only command with nothing that
+    /// makes it ask.
+    fn read_only(&self, part: &Part, changes_directory: bool) -> bool {
+        let program = part.program();
+        let arguments = part.arguments();
+        if !READ_ONLY.contains(&program) || part.words()[0].expanded() {
+            return false;
+        }
+        if program == "cd" {
+            return self.cd_inside(arguments);
+        }
+        arguments.iter().all(plain_path)
+            && match program {
+                "file" => !has_option(arguments, &["-C", "--compile"]),
+                "date" => !has_option(arguments, &["-s", "--set"]),
+                // `printf -v` sets a variable later parts run with.
+                "printf" => !arguments.iter().any(|w| w.text().starts_with("-v")),
+                "find" => !has_option(arguments, &FIND_ACTIONS),
+                "rg" => !has_option(arguments, &["--pre"]),
+                "sort" => {
+                    !has_option(arguments, &["-o", "--output", "--compress-program"])
+                        && !short_option(arguments, 'o')
+                }
+                "uniq" => {
+                    arguments
+                        .iter()
+                        .filter(|w| !w.text().starts_with('-'))
+                        .count()
+                        <= 1
+                }
+                "tree" => !has_option(arguments, &["-o"]),
+                "ps" => !arguments
+                    .iter()
+                    .any(|w| !w.text().starts_with('-') && w.text().contains('e')),
+                "sed" => sed_prints(arguments),
+                "git" => !changes_directory && git_reads(arguments),
+                _ => true,
+            }
+    }
+
+    /// Whether `cd` goes to a directory inside the workspace.
+    fn cd_inside(&self, arguments: &[Word]) -> bool {
+        let [target] = arguments else {
+            return false;
+        };
+        plain_path(target)
+            && !target.text().starts_with('-')
+            && self
+                .workspace
+                .locate(target.text())
+                .is_ok_and(|location| location.inside())
+    }
+
+    /// Whether `part` is `mkdir`, `touch`, `cp` or `mv` on literal paths an
+    /// edit could change without asking. A short option with its value
+    /// attached, such as `-tdir`, asks, since its path is not checked.
+    fn file_command(&self, part: &Part) -> bool {
+        let takes_value = match part.program() {
+            "cp" | "mv" => "tS",
+            "mkdir" => "m",
+            "touch" => "rdt",
+            _ => return false,
+        };
+        let literal = part
+            .arguments()
+            .iter()
+            .all(|word| !word.expanded() && !patterned(word));
+        let options_checked = part.arguments().iter().map(Word::text).all(|text| {
+            let Some(letters) = text.strip_prefix('-').filter(|rest| !rest.starts_with('-')) else {
+                return true;
+            };
+            letters.chars().all(|c| c.is_ascii_alphabetic())
+                && !letters
+                    .char_indices()
+                    .any(|(at, c)| takes_value.contains(c) && at + 1 < letters.len())
+        });
+        let mut paths = part
+            .arguments()
+            .iter()
+            .filter(|word| !word.text().starts_with('-') || word.text().contains('='))
+            .peekable();
+        literal
+            && options_checked
+            && paths.peek().is_some()
+            && paths.all(|word| {
+                let text = values(word).last().unwrap_or_default();
+                !word.expanded()
+                    && !text.starts_with('~')
+                    && !text.contains(['*', '?', '[', '{'])
+                    && self.workspace.locate(text).is_ok_and(|location| {
+                        location.inside()
+                            && !self.workspace.is_protected(&location)
+                            && !self
+                                .workspace
+                                .is_excluded(&location, self.rules.exclusions())
+                    })
+            })
+    }
+}
+
+/// The `find` actions that write files or run programs.
+const FIND_ACTIONS: [&str; 9] = [
+    "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
+];
+
+/// The word, and the value of an `--option=value`.
+fn values(word: &Word) -> impl Iterator<Item = &str> {
+    let text = word.text();
+    let value = text
+        .starts_with('-')
+        .then(|| text.split_once('=').map(|(_, value)| value))
+        .flatten();
+    std::iter::once(text).chain(value)
+}
+
+/// Whether `word` is nothing a built-in read-only command asks for: an
+/// absolute path, a path starting with `~`, a `..` component or an
+/// expansion.
+fn plain_path(word: &Word) -> bool {
+    !word.expanded()
+        && values(word).all(|text| {
+            !text.starts_with('/')
+                && !text.starts_with('~')
+                && !Path::new(text)
+                    .components()
+                    .any(|component| component == Component::ParentDir)
+        })
+}
+
+/// Whether any argument is one of `options`, alone or as `--option=value`.
+fn has_option(arguments: &[Word], options: &[&str]) -> bool {
+    arguments.iter().map(Word::text).any(|text| {
+        options.iter().any(|option| {
+            text == *option
+                || text
+                    .strip_prefix(option)
+                    .is_some_and(|rest| rest.starts_with('='))
+        })
+    })
+}
+
+/// Whether a cluster of short options such as `-ro` holds `letter`.
+fn short_option(arguments: &[Word], letter: char) -> bool {
+    arguments
+        .iter()
+        .map(Word::text)
+        .any(|text| text.starts_with('-') && !text.starts_with("--") && text[1..].contains(letter))
+}
+
+/// Whether `sed` only prints: `-n` and a script of an optional line range
+/// and `p`.
+fn sed_prints(arguments: &[Word]) -> bool {
+    let [quiet, script, ..] = arguments else {
+        return false;
+    };
+    let line =
+        |text: &str| text == "$" || (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()));
+    let range = script.text().strip_suffix('p').unwrap_or("x");
+    matches!(quiet.text(), "-n" | "--quiet" | "--silent")
+        && (range.is_empty()
+            || range
+                .split_once(',')
+                .map_or_else(|| line(range), |(from, to)| line(from) && line(to)))
+        && arguments[2..].iter().all(|w| !w.text().starts_with('-'))
+}
+
+/// Whether a `git` command is one that only reads.
+fn git_reads(arguments: &[Word]) -> bool {
+    let arguments = match arguments.split_first() {
+        Some((first, rest)) if first.text() == "--no-pager" => rest,
+        _ => arguments,
+    };
+    let Some((subcommand, rest)) = arguments.split_first() else {
+        return false;
+    };
+    match subcommand.text() {
+        "status" | "blame" | "rev-parse" | "ls-files" => true,
+        "diff" | "log" | "show" => !has_option(rest, &["--output", "--ext-diff"]),
+        "remote" => rest.iter().all(|w| matches!(w.text(), "-v" | "--verbose")),
+        "branch" => rest.iter().all(|w| BRANCH_LISTING.contains(&w.text())),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;

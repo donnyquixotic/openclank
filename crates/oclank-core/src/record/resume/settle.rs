@@ -1,17 +1,16 @@
 //! The transition table: what resume writes for each operation a crash left
 //! open, and which ones it leaves to the user.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use super::children::Child;
-use super::grants::declined_text;
 use super::{Inspector, Session, edit};
 use crate::record::{
     Accounting, Answer, ApprovalAnswered, Attempt, CompactionFailed, CompactionFailure, Cost,
-    DenyReason, Envelope, EnvelopeStatus, GrantDecline, Money, Op, Operations, Origin, Ownership,
-    ProcessOutcome, ReconcileEntry, ReconcileKind, Reconciled, RecordBody, RequestOutcome,
-    RequestReserved, RequestStatus, Seq, SessionId, Spill, StopObserved, ToolCall, ToolOperation,
-    ToolOutcome, ToolState, ToolStatus, UncalledToolUse, Usage, Verdict, WriteError,
+    DenyReason, Envelope, EnvelopeStatus, Money, Op, Operations, Origin, Ownership, ProcessOutcome,
+    ReconcileEntry, ReconcileKind, Reconciled, RecordBody, RequestOutcome, RequestReserved,
+    RequestStatus, Seq, SessionId, Spill, StopObserved, ToolCall, ToolOperation, ToolOutcome,
+    ToolState, ToolStatus, UncalledToolUse, Usage, Verdict, WriteError,
 };
 
 /// What a model is told about an operation a crash cut.
@@ -80,15 +79,13 @@ pub(super) fn operations(
     session: &mut Session,
     operations: &Operations,
     inspector: &dyn Inspector,
-    declined: &BTreeMap<Op, GrantDecline>,
     mut children: BTreeMap<Op, Child>,
-    proven_reads: &BTreeSet<Op>,
 ) -> Result<Vec<ReconcileEntry>, WriteError> {
     let mut reconcile = Vec::new();
     for operation in open_operations(operations) {
         if let Open::Tool(tool) = operation
             && tool.state() == ToolState::Uncertain
-            && proven_reads.contains(&tool.call.op)
+            && tool.is_read_candidate()
         {
             session.append(RecordBody::ToolOutcome(interrupted_read(tool.call.op)))?;
             continue;
@@ -99,7 +96,7 @@ pub(super) fn operations(
             reconcile.extend(settle_delegate(session, tool.call.op, child)?);
             continue;
         }
-        if let Some((op, kind)) = settle(session, operation, inspector, declined)? {
+        if let Some((op, kind)) = settle(session, operation, inspector)? {
             reconcile.push(ReconcileEntry {
                 session: session.id(),
                 op: Some(op),
@@ -154,11 +151,10 @@ fn settle(
     session: &mut Session,
     operation: Open<'_>,
     inspector: &dyn Inspector,
-    declined: &BTreeMap<Op, GrantDecline>,
 ) -> Result<Option<(Op, ReconcileKind)>, WriteError> {
     let body = match operation {
         Open::Tool(tool) => {
-            let kind = settle_tool(session, tool, inspector, declined.get(&tool.call.op))?;
+            let kind = settle_tool(session, tool, inspector)?;
             return Ok(kind.map(|kind| (tool.call.op, kind)));
         }
         Open::Uncalled(tool_use) => return settle_uncalled(session, tool_use).map(|()| None),
@@ -183,20 +179,14 @@ fn settle_tool(
     session: &mut Session,
     tool: &ToolOperation,
     inspector: &dyn Inspector,
-    declined: Option<&GrantDecline>,
 ) -> Result<Option<ReconcileKind>, WriteError> {
     let op = tool.call.op;
     let outcome = match tool.state() {
         ToolState::Settled => return Ok(None),
-        ToolState::NotEvaluated | ToolState::NotPrompted => not_executed(op, DenyReason::Resumed),
-        ToolState::NotStarted => match declined {
-            Some(reason) => ToolOutcome {
-                result: Spill::Inline(declined_text(*reason).to_owned()),
-                ..not_executed(op, DenyReason::Resumed)
-            },
-            None => not_executed(op, DenyReason::Resumed),
-        },
-        ToolState::Denied => match tool.decision.as_ref().and_then(|d| d.deny_reason.flatten()) {
+        ToolState::NotEvaluated | ToolState::NotPrompted | ToolState::NotStarted => {
+            not_executed(op, DenyReason::Resumed)
+        }
+        ToolState::Denied => match tool.decision.as_ref().and_then(|d| d.deny_reason) {
             Some(reason) => denied(op, Some(reason.into())),
             // A decision recorded without its reason is not given a guessed one.
             None => ToolOutcome {
@@ -210,7 +200,7 @@ fn settle_tool(
                     op,
                     intent_hash: intent_hash.clone(),
                     answer: Answer::Expired,
-                    rule: None,
+                    always: Vec::new(),
                 }))?;
             }
             not_executed(op, DenyReason::Expired)

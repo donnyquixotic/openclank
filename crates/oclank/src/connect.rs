@@ -28,6 +28,8 @@ pub(crate) struct Connection {
     /// Holds the endpoint's key; the session's writer must use this one.
     pub(crate) redactor: Arc<Redactor>,
     pub(crate) models: Switchable,
+    /// The variables commands are not given.
+    pub(crate) excluded_variables: Vec<String>,
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -113,6 +115,7 @@ pub(crate) fn connect_with(
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.to_string()))?;
     let key = register_key(key(endpoint), redactor)?;
     let redactor = Arc::new(redactor.clone());
+    let excluded_variables = config.excluded_variables();
     let Config {
         endpoints, models, ..
     } = config;
@@ -131,6 +134,7 @@ pub(crate) fn connect_with(
         prices: opened.prices,
         redactor: Arc::clone(&models.redactor),
         models,
+        excluded_variables,
     })
 }
 
@@ -287,6 +291,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
             redactor,
             echo: echo_ref()?,
         },
+        excluded_variables: Vec::new(),
     })
 }
 

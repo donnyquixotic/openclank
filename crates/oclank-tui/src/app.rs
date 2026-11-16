@@ -17,20 +17,15 @@ use ratatui::widgets::Paragraph;
 
 use crate::command::{self, MODEL_USAGE, ModelCommand, PermissionCommand, Typed};
 use crate::input::{Edit, Input};
-use crate::prompt::Prompt;
+use crate::prompt::{Kind, Prompt};
 use crate::screen;
 use crate::status::Status;
 use crate::transcript::Transcript;
 
-/// The interaction and option set that bind answer keys.
+/// What the answer keys belong to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AnswerContext {
-    Shell {
-        id: oclank_core::frontend::ShellPromptId,
-        always: bool,
-    },
-    Edit(oclank_core::record::Op, oclank_core::record::PermissionMode),
-    Permissions(oclank_core::frontend::PermissionPromptId),
+    Prompt(oclank_core::record::Op),
     Ownership(oclank_core::record::Op),
 }
 
@@ -46,8 +41,6 @@ pub struct App {
     prompt: Option<Prompt>,
     /// The terminal alone clears this barrier after showing the display and draining old input.
     answers_blocked: bool,
-    max_mode: oclank_core::record::PermissionMode,
-    permissions: permissions::Permissions,
     ownership: ownership::Ownership,
 }
 
@@ -77,8 +70,6 @@ impl App {
             models: Vec::new(),
             prompt: None,
             answers_blocked: false,
-            max_mode: oclank_core::record::PermissionMode::FullAuto,
-            permissions: permissions::Permissions::default(),
             ownership: ownership::Ownership::default(),
         }
     }
@@ -90,49 +81,24 @@ impl App {
         self
     }
 
-    /// Limits the edit prompt to answers permitted by the session's validated Project cap.
-    #[must_use]
-    pub const fn with_mode_cap(mut self, max_mode: oclank_core::record::PermissionMode) -> Self {
-        self.max_mode = max_mode;
-        self
-    }
-
     /// Takes in one event from the engine.
     pub fn apply(&mut self, event: &Event) {
-        if let EventKind::ShellPrompt { id, menu } = &event.kind
-            && !self
-                .prompt
-                .as_mut()
-                .is_some_and(|prompt| prompt.menu(*id, menu))
-        {
-            return;
-        }
         self.transcript.apply(event);
         self.ownership.apply(event, &self.redactor);
         self.status.apply(event);
-        if let EventKind::Permissions(progress) = &event.kind {
-            self.permissions.apply(progress);
-        }
-        if let EventKind::Permissions(oclank_core::frontend::PermissionEvent::Applied {
-            max_mode,
-            ..
-        }) = &event.kind
-        {
-            self.max_mode = *max_mode;
-            if let Some(prompt) = &mut self.prompt {
-                prompt.set_mode_cap(*max_mode);
-            }
-        }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 RecordBody::ApprovalRequested(requested) => {
                     let op = requested.op;
-                    self.prompt = Some(match &requested.for_session {
-                        _ if self.transcript.command_prompt(op) => Prompt::shell(op),
-                        Some(ForSession::Edits) => Prompt::new(op, self.max_mode),
-                        Some(ForSession::Reads { .. }) => Prompt::outside(op, true),
-                        None => Prompt::outside(op, false),
-                    });
+                    let kind = match &requested.for_session {
+                        _ if self.transcript.command_prompt(op) => Kind::Command {
+                            always: requested.always.clone(),
+                        },
+                        Some(ForSession::Edits) => Kind::Edit,
+                        Some(ForSession::Reads { .. }) => Kind::Outside { read: true },
+                        None => Kind::Outside { read: false },
+                    };
+                    self.prompt = Some(Prompt::new(op, kind));
                 }
                 RecordBody::ApprovalAnswered(answered)
                     if self
@@ -148,32 +114,20 @@ impl App {
         }
     }
 
-    /// Whether a turn or source reload is active, which decides what Esc and Ctrl+C do.
+    /// Whether a turn is running, which decides what Esc and Ctrl+C do.
     #[must_use]
     pub const fn working(&self) -> bool {
-        self.status.working() || self.permissions.active()
+        self.status.working()
     }
 
-    /// The highest-priority interaction that can take an authority-changing answer.
+    /// What the answer keys belong to, if anything.
     pub(crate) fn answer_context(&self) -> Option<AnswerContext> {
-        if self.permissions.owns_keys() {
-            return self.permissions.prompt_id().map(AnswerContext::Permissions);
-        }
         if let Some(op) = self.ownership.prompt_op() {
             return Some(AnswerContext::Ownership(op));
         }
-        if self.prompt.as_ref().is_some_and(Prompt::awaiting_stage) {
-            return None;
-        }
-        if let Some(id) = self.shell_prompt_id() {
-            return Some(AnswerContext::Shell {
-                id,
-                always: self.prompt.as_ref().is_some_and(Prompt::always_offered),
-            });
-        }
         self.prompt
             .as_ref()
-            .map(|prompt| AnswerContext::Edit(prompt.op(), self.max_mode))
+            .map(|prompt| AnswerContext::Prompt(prompt.op()))
     }
 
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
@@ -186,20 +140,10 @@ impl App {
         self.answers_blocked
     }
 
-    /// The shell menu currently owning logical answer keys.
-    pub(crate) fn shell_prompt_id(&self) -> Option<oclank_core::frontend::ShellPromptId> {
-        if self.permissions.owns_keys() || self.ownership.active() {
-            return None;
-        }
-        self.prompt.as_ref().and_then(Prompt::shell_id)
-    }
-
     /// Applies one key, and returns the command it sends, if any. Esc stops
     /// the running turn; Ctrl+C stops it, or else clears the input, or else
     /// quits; Ctrl+D quits when the input is empty. A submitted line is
-    /// input for the model, except `/model` and `/permissions`. Source
-    /// questions take answer keys before edit approvals and default to No;
-    /// pending source commands remain cancellable until acknowledged.
+    /// input for the model, except `/model` and `/permissions`.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
@@ -207,15 +151,12 @@ impl App {
             let safe = match key.code {
                 KeyCode::Esc => true,
                 KeyCode::Char('n' | 'N') => self.answer_context().is_some(),
-                KeyCode::Char('q') => self.ownership.active() && !self.permissions.owns_keys(),
+                KeyCode::Char('q') => self.ownership.active(),
                 _ => false,
             };
             if !safe {
                 return None;
             }
-        }
-        if self.permissions.owns_keys() && !ctrl {
-            return self.permissions.key(key);
         }
         if self.ownership.active() && !ctrl {
             if key.code == KeyCode::Esc && self.working() {
@@ -225,11 +166,10 @@ impl App {
         }
         if let Some(prompt) = &mut self.prompt
             && !ctrl
-            && !prompt.awaiting_stage()
         {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
-            if answer.is_some() && !prompt.awaiting_stage() {
+            if answer.is_some() {
                 self.prompt = None;
             }
             return answer;
@@ -256,15 +196,8 @@ impl App {
 
     fn submitted(&mut self, text: String) -> Option<Command> {
         match command::parse(text) {
-            Typed::Permissions(PermissionCommand::Reload) => {
-                if self.permissions.active() {
-                    self.transcript
-                        .notice(&["A permissions update is already in progress."]);
-                    return None;
-                }
-                self.permissions.dispatched();
-                Some(Command::ReloadPermissions)
-            }
+            Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
+            Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
             Typed::Permissions(PermissionCommand::Usage) => {
                 self.transcript.notice(&[command::PERMISSIONS_USAGE]);
                 None
@@ -293,29 +226,23 @@ impl App {
 
     /// Inserts pasted text into the input.
     pub fn paste(&mut self, text: &str) {
-        self.input.paste(text);
+        match &mut self.prompt {
+            Some(prompt) if prompt.editing() => prompt.paste(text),
+            _ => self.input.paste(text),
+        }
     }
 
     /// The transcript lines finished since the last call, wrapped to
-    /// `width`, for the scrollback. Command approval stays disabled unless this pass
-    /// emits that operation's complete screened display.
+    /// `width`, for the scrollback.
     pub fn take_finished(&mut self, width: u16) -> Vec<Line<'static>> {
-        let mut lines = Vec::new();
-        for unit in self.transcript.take_finished() {
-            let fitted = if unit.command.is_some() {
-                screen::fit_command(&unit.rows, width, &self.redactor)
-            } else {
-                screen::fit_unit(&unit.rows, width, &self.redactor)
-            };
-            if let Some(prompt) = &mut self.prompt
-                && unit.command.is_some()
-                && unit.command == prompt.shell_id()
-            {
-                prompt.display_rendered(fitted.is_some());
-            }
-            lines.extend(fitted.unwrap_or_else(|| screen::withheld(width)));
-        }
-        lines
+        self.transcript
+            .take_finished()
+            .iter()
+            .flat_map(|unit| {
+                screen::fit_unit(unit, width, &self.redactor)
+                    .unwrap_or_else(|| screen::withheld(width))
+            })
+            .collect()
     }
 
     /// How many rows the viewport wants at `width`.
@@ -330,9 +257,8 @@ impl App {
         let prompt = if self.answers_blocked && self.answer_context().is_some() {
             Some(vec![crate::row::Row::plain("Review the display above.")])
         } else {
-            self.permissions
+            self.ownership
                 .rows()
-                .or_else(|| self.ownership.rows())
                 .or_else(|| self.prompt.as_ref().map(Prompt::rows))
         };
         View {
@@ -390,7 +316,5 @@ impl App {
 
 #[cfg(test)]
 mod tests;
-
-mod permissions;
 
 mod ownership;

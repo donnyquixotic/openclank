@@ -114,7 +114,9 @@ fn ready(root: &Path, previous: u64) -> bool {
     frame(root)
         .is_some_and(|frame| frame["frame"].as_u64().unwrap() > previous && frame["op"].is_null())
 }
-/// Answers only the operation whose actual displayed menu currently owns the keys.
+/// Answers only the operation whose actual displayed menu currently owns
+/// the keys: "always" with the proposed rules where the prompt offers it,
+/// and yes otherwise.
 fn approve(root: &Path, terminal: &mut Terminal, answered: &mut BTreeSet<u64>) {
     let Some(frame) = frame(root) else { return };
     for record in records(root) {
@@ -123,7 +125,12 @@ fn approve(root: &Path, terminal: &mut Terminal, answered: &mut BTreeSet<u64>) {
             && frame["op"] == op
             && answered.insert(op)
         {
-            terminal.keys("y");
+            // "a" opens the proposed rules for editing; Enter saves them.
+            terminal.keys(if record.get("always").is_some() {
+                "a\r"
+            } else {
+                "y"
+            });
         }
     }
 }
@@ -211,7 +218,9 @@ pub(super) fn exercise(case: &str) {
     let all = records(&root);
     fs::write(root.join("summary.json"),serde_json::to_vec_pretty(&json!({"case":case,"prompts":answered.len(),"records":all.len(),"commands":all.iter().filter(|r|r["type"]=="tool_intent" && r["tool"]=="shell").map(|r|r["args"].clone()).collect::<Vec<_>>()})).unwrap()).unwrap();
 }
-/// Pins two native failures followed by successful verification and the mode-specific prompts.
+/// Pins two native failures followed by successful verification, and the
+/// prompts: once for the test command, which "always" then allows, and once
+/// for each edit in ask mode.
 fn verify_fix(root: &Path, case: &str, prompts: usize) {
     assert_eq!(
         fs::read_to_string(root.join("work/calc.py")).unwrap(),
@@ -231,7 +240,7 @@ fn verify_fix(root: &Path, case: &str, prompts: usize) {
         vec![json!({"code":1}), json!({"code":1}), json!({"code":0})]
     );
     assert!(processes.iter().all(|r| r["process"]["reaped"] == true));
-    assert_eq!(prompts, if case == "fix-ask" { 5 } else { 3 });
+    assert_eq!(prompts, if case == "fix-ask" { 3 } else { 1 });
 }
 /// Distinguishes an original fixture process from a later reuse of its numeric pid.
 fn original_process_alive(identity: &Value) -> bool {

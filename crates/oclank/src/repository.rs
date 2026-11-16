@@ -66,25 +66,6 @@ impl Binding {
         })
     }
 
-    /// The paths a permission source is selected by: the repository and the
-    /// workspace, the same directory when there is no repository.
-    pub(crate) fn sources(&self) -> crate::policy_sources::Scope<'_> {
-        match self {
-            Self::Repository {
-                repository,
-                worktree,
-                ..
-            } => crate::policy_sources::Scope {
-                repository,
-                worktree,
-            },
-            Self::Plain(root) => crate::policy_sources::Scope {
-                repository: root,
-                worktree: root,
-            },
-        }
-    }
-
     /// Every path the records keep, which is screened before any is written.
     pub(crate) fn identities(&self) -> Vec<&str> {
         match self {

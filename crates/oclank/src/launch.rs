@@ -1,14 +1,15 @@
-//! What every session starts from: the connection to the chosen model, and a
-//! new session in the data directory on it, under the first policy and
-//! bindings. `exec` and the interactive session start the same way.
+//! What every session starts from: the connection to the chosen model, the
+//! folder's trust, the permission rules, and a new session in the data
+//! directory on them. `exec` and the interactive session start the same way.
 
 use std::env;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use oclank_core::permissions::{RuleFiles, Rules};
 use oclank_core::provider::{Limits, ModelRefError};
 use oclank_core::record::{
     Bindings, Budgets, ConfigSource, IdentityPathError, Layout, PermissionMode, Policy,
@@ -17,16 +18,17 @@ use oclank_core::record::{
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Registry, Session, SessionError, Setup};
 use oclank_core::tools::FileTools;
+use oclank_core::tools::command::CommandBackend;
 
 use crate::config::{self, ConfigError};
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, KeyStore};
 use crate::paths;
-use crate::policy_sources::start::StartError;
 use crate::repository;
 use crate::store::FileSystem;
 
 mod interaction;
+pub(crate) mod trust;
 pub(crate) use interaction::Interaction;
 
 /// The most output a request asks for; a model that allows less lowers it.
@@ -66,8 +68,10 @@ pub(crate) enum LaunchError {
     Connect(#[from] ConnectError),
     #[error("the working directory: {0}")]
     WorkingDir(io::Error),
-    #[error(transparent)]
-    Sources(#[from] StartError),
+    #[error("{} is not trusted; nothing was started", .0.display())]
+    Untrusted(PathBuf),
+    #[error("the trusted folders: {0}")]
+    Trust(io::Error),
     #[error(transparent)]
     Scope(#[from] repository::ScopeError),
     #[error(transparent)]
@@ -81,20 +85,11 @@ pub(crate) enum LaunchError {
     #[error(transparent)]
     Session(#[from] SessionError),
     #[cfg(target_os = "linux")]
-    #[error("command backend: {0}")]
-    Commands(#[from] crate::command::PrepareError),
+    #[error("commands: {0}")]
+    Commands(io::Error),
 }
 
 impl LaunchError {
-    /// Headless relaxation needs a distinct status before any session record exists.
-    pub(crate) const fn exit_code(&self) -> u8 {
-        if matches!(self, Self::Sources(StartError::Headless)) {
-            2
-        } else {
-            1
-        }
-    }
-
     /// Whether the failure is that a value read could not be withheld, which
     /// nothing may quote.
     pub(crate) const fn unscreenable(&self) -> bool {
@@ -139,27 +134,20 @@ pub(crate) fn connection(
     Ok(connect::connect(&model, config, &keys, redactor)?)
 }
 
-/// The session and the validated cap its interface must present.
-pub(crate) struct Started {
-    pub(crate) session: Session,
-    pub(crate) max_mode: PermissionMode,
-}
-
-/// Starts only after the selected source load and any baseline update complete.
+/// Starts a session in the working directory: asks the trust question a
+/// new folder gets, reads the rules, and records the session's start.
 pub(crate) fn start(
     connection: Connection,
     mode: PermissionMode,
     events: EventSink,
     interaction: Interaction,
-) -> Result<Started, LaunchError> {
+) -> Result<Session, LaunchError> {
     let data = paths::data_dir().ok_or(LaunchError::NoDataDir)?;
     let cwd = env::current_dir().map_err(LaunchError::WorkingDir)?;
     if connection.redactor.finds_credential(&cwd.to_string_lossy()) {
         return Err(LaunchError::KeyInPath);
     }
     crate::filesystem::create_data_directory(&data).map_err(LaunchError::DataDirectory)?;
-    #[cfg(target_os = "linux")]
-    let recorded_data = data.clone();
     let data = std::fs::canonicalize(data).map_err(LaunchError::DataDirectory)?;
     let config = paths::config_dir();
     let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
@@ -171,50 +159,70 @@ pub(crate) fn start(
     {
         return Err(LaunchError::KeyInPath);
     }
-    let loaded = crate::policy_sources::start::load(
-        &data,
-        Some(&binding.sources()),
-        mode,
-        &sandbox(),
-        &connection.redactor,
-        |loss, target| interaction.confirm(loss, target, &connection.redactor),
-    )?;
-    interaction::diagnostics(&loaded.diagnostics, &connection.redactor)
-        .map_err(LaunchError::Output)?;
+    let folder = workspace
+        .git()
+        .map_or_else(|| workspace.root(), |git| &git.root);
+    check_trust(interaction, &data, folder)?;
+    let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
+    let rules = rule_files.load();
+    interaction::problems(rules.problems(), &connection.redactor).map_err(LaunchError::Output)?;
+    let shell = commands(workspace.root(), &connection.excluded_variables)?;
     let personal = config.map(|dir| dir.join("AGENTS.md"));
-    let exclusions = loaded.policy.secret_exclusions.clone().unwrap_or_default();
-    let files = Arc::new(FileTools::new(workspace, personal.as_deref(), &exclusions));
+    let files = Arc::new(FileTools::new(
+        workspace,
+        personal.as_deref(),
+        rules.exclusions(),
+    ));
     let id = SessionId::generate();
     let layout = Layout::new(data.join("sessions").join(id.to_string()));
-    #[cfg(target_os = "linux")]
-    let shell = if matches!(
-        loaded.policy.mode,
-        PermissionMode::Ask | PermissionMode::AutoEdit
-    ) {
-        crate::command::open(&binding, &recorded_data, &data)?
-    } else {
-        None
-    };
-    #[cfg(not(target_os = "linux"))]
-    let shell = None;
-    let sources = Arc::new(crate::policy_sources::asynchronous::Sources::new(
-        data,
-        binding.clone(),
-        Arc::clone(&connection.redactor),
-    ));
     let new = binding.session(id);
     let redactor = Arc::clone(&connection.redactor);
     let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
-    let max_mode = loaded.max_mode;
-    let mut setup = setup(connection, loaded.policy, max_mode);
-    setup.commands = loaded.commands;
-    setup.sources = Some(sources);
+    let mut setup = setup(connection, mode, rules);
+    setup.rule_files = Some(rule_files);
     setup.files = Some(files);
     setup.shell = shell;
-    Ok(Started {
-        session: Session::start(writer, setup, events)?,
-        max_mode,
-    })
+    Ok(Session::start(writer, setup, events)?)
+}
+
+/// The process adapter commands run through, without the variables
+/// `excluded` names.
+#[cfg(target_os = "linux")]
+fn commands(
+    workspace: &Path,
+    excluded: &[String],
+) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
+    crate::command::open(workspace, excluded)
+        .map(Some)
+        .map_err(LaunchError::Commands)
+}
+
+/// No process adapter: commands run only on Linux in this build.
+#[cfg(not(target_os = "linux"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the Linux adapter's"
+)]
+fn commands(
+    _workspace: &Path,
+    _excluded: &[String],
+) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
+    Ok(None)
+}
+
+/// Asks whether you trust `folder` unless it is listed already, and lists
+/// it on a yes; a headless start does not ask.
+fn check_trust(interaction: Interaction, data: &Path, folder: &Path) -> Result<(), LaunchError> {
+    if trust::trusted(data, folder).map_err(LaunchError::Trust)? {
+        return Ok(());
+    }
+    if !interaction.trust(folder).map_err(LaunchError::Output)? {
+        return Err(LaunchError::Untrusted(folder.to_owned()));
+    }
+    match interaction {
+        Interaction::Terminal => trust::trust(data, folder).map_err(LaunchError::Trust),
+        Interaction::Headless => Ok(()),
+    }
 }
 
 pub(crate) fn sandbox() -> SandboxState {
@@ -225,13 +233,17 @@ pub(crate) fn sandbox() -> SandboxState {
     }
 }
 
-fn setup(connection: Connection, policy: Policy, max_mode: PermissionMode) -> Setup {
+fn setup(connection: Connection, mode: PermissionMode, rules: Rules) -> Setup {
     let model = connection.binding;
     Setup {
-        commands: oclank_core::permissions::CommandRules::default(),
-        sources: None,
-        max_mode,
-        policy,
+        policy: Policy {
+            mode,
+            sandbox: sandbox(),
+            no_sandbox_flag: false,
+            source: ConfigSource::Initial,
+        },
+        rules,
+        rule_files: None,
         bindings: Bindings {
             planner: model.clone(),
             implementer: model.clone(),
@@ -279,29 +291,17 @@ impl Pause for Clock {
     }
 }
 
-/// Uses the ordinary startup configuration with a fixture-owned connection and policy.
-#[cfg(all(test, unix))]
-pub(crate) fn fixture_setup(connection: Connection, policy: Policy) -> Setup {
-    setup(connection, policy, PermissionMode::FullAuto)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    mod permissions;
-    mod sources;
-
     #[test]
     fn shared_startup_supplies_the_literal_behavior_and_records_normal_style() {
         let connection = connect::echo(&"echo/echo".parse().unwrap()).unwrap();
-        let setup = setup(
-            connection,
-            oclank_core::permissions::builtin_policy(PermissionMode::AutoEdit, sandbox()),
-            PermissionMode::FullAuto,
-        );
+        let setup = setup(connection, PermissionMode::AutoEdit, Rules::default());
         assert_eq!(setup.system, oclank_core::behavior::implementer_prefix());
         assert_eq!(setup.bindings.style, "normal");
         assert_eq!(setup.policy.mode, PermissionMode::AutoEdit);
+        assert!(!setup.policy.sandbox.available);
     }
 }

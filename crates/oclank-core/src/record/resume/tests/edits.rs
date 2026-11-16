@@ -304,14 +304,8 @@ fn admission(op: Seq, ask: bool) -> Vec<RecordBody> {
     let mut bodies = vec![RecordBody::PermissionDecided(PermissionDecided {
         op,
         decision,
-        rule: Some(None),
         reason: reason.to_owned(),
-        deny_reason: Some(None),
-        policy: Seq(2),
-        live_policy: SessionSeq {
-            session: session_id(),
-            seq: Seq(2),
-        },
+        deny_reason: None,
     })];
     if ask {
         bodies.push(RecordBody::ApprovalRequested(ApprovalRequested {
@@ -319,12 +313,13 @@ fn admission(op: Seq, ask: bool) -> Vec<RecordBody> {
             intent_hash: hash(),
             display: "edit src/lib.rs".to_owned(),
             for_session: None,
+            always: Vec::new(),
         }));
         bodies.push(RecordBody::ApprovalAnswered(ApprovalAnswered {
             op,
             intent_hash: hash(),
             answer: Answer::Yes,
-            rule: None,
+            always: Vec::new(),
         }));
     }
     bodies.push(RecordBody::ToolIntent(ToolIntent {
@@ -430,16 +425,9 @@ fn third_answer_crash_prefixes_recover_conservatively() {
         if kept >= 2 {
             b.append(RecordBody::Policy(Policy {
                 mode: PermissionMode::AutoEdit,
-                lowered_from: None,
-                rules: Vec::new(),
-                deny_rules: Vec::new(),
-                protected_paths: vec![".env".to_owned()],
-                secret_exclusions: None,
                 sandbox: sandbox(true),
                 no_sandbox_flag: true,
                 source: ConfigSource::Command,
-                from_answer: None,
-                declined: None,
             }));
         }
         let fs = b.crash();

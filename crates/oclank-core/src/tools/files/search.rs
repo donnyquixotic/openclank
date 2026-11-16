@@ -14,7 +14,7 @@ use ignore::{DirEntry, WalkBuilder, WalkState};
 use regex::bytes::RegexBuilder;
 
 use super::{FileTools, ReadFailure};
-use crate::permissions::SecretExclusions;
+use crate::permissions::Exclusions;
 use crate::tools::{GlobArgs, GrepArgs, MAX_EDIT_BYTES, Stop, Stopped};
 use crate::workspace::Location;
 
@@ -48,7 +48,7 @@ impl FileTools {
     pub fn list(
         &self,
         location: &Location,
-        exclusions: &SecretExclusions,
+        exclusions: &Exclusions,
         stop: &Stop,
     ) -> Result<String, ReadFailure> {
         if !fs::metadata(location.path())?.is_dir() {
@@ -59,8 +59,7 @@ impl FileTools {
         }
         let mut entries = Vec::new();
         let mut unreadable = 0;
-        for entry in self
-            .walker(location.path(), exclusions)
+        for entry in Self::walker(location.path(), exclusions)
             .max_depth(Some(1))
             .build()
         {
@@ -95,12 +94,12 @@ impl FileTools {
         &self,
         args: &GlobArgs,
         location: &Location,
-        exclusions: &SecretExclusions,
+        exclusions: &Exclusions,
         stop: &Stop,
     ) -> Result<String, ReadFailure> {
         fs::metadata(location.path())?;
         let filter = pattern_filter(location, args.pattern())?;
-        let walker = self.walker(location.path(), exclusions);
+        let walker = Self::walker(location.path(), exclusions);
         let found = Mutex::new(Vec::new());
         let unreadable = walk(&walker, stop, |entry| {
             if entry.file_type().is_some_and(|kind| kind.is_file())
@@ -134,7 +133,7 @@ impl FileTools {
         &self,
         args: &GrepArgs,
         location: &Location,
-        exclusions: &SecretExclusions,
+        exclusions: &Exclusions,
         stop: &Stop,
     ) -> Result<String, ReadFailure> {
         let regex = RegexBuilder::new(args.pattern())
@@ -147,7 +146,7 @@ impl FileTools {
             .glob()
             .map(|glob| pattern_filter(location, glob))
             .transpose()?;
-        let walker = self.walker(location.path(), exclusions);
+        let walker = Self::walker(location.path(), exclusions);
         let found = Mutex::new(Vec::new());
         let unreadable = walk(&walker, stop, |entry| {
             if !entry.file_type().is_some_and(|kind| kind.is_file())
@@ -199,17 +198,15 @@ impl FileTools {
 
     /// A walker from `start` that honors `.gitignore` and skips `.git` and
     /// excluded paths.
-    fn walker(&self, start: &Path, exclusions: &SecretExclusions) -> WalkBuilder {
+    fn walker(start: &Path, exclusions: &Exclusions) -> WalkBuilder {
         let mut walker = WalkBuilder::new(start);
-        let workspace = self.workspace.clone();
         let exclusions = exclusions.clone();
         walker
             .hidden(false)
             .require_git(false)
             .follow_links(false)
             .filter_entry(move |entry| {
-                entry.file_name() != ".git"
-                    && !workspace.is_excluded_path(entry.path(), &exclusions)
+                entry.file_name() != ".git" && !exclusions.excludes(entry.path())
             });
         walker
     }

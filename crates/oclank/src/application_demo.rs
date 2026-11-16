@@ -68,16 +68,12 @@ fn child() {
     if case.starts_with("script-") {
         script_support::scope_snapshot(&root, "after-startup");
     }
-    if case.ends_with("-refresh") || case.starts_with("script-crash-") {
-        script_support::controls(root.clone(), case.clone(), sender.clone());
+    if case.starts_with("script-crash-") {
+        script_support::controls(root.clone(), sender.clone());
     }
     let runtime = crate::launch::runtime().unwrap();
     let engine = std::thread::spawn(move || {
-        runtime.block_on(started.session.run(
-            commands,
-            Ending::Interactive,
-            CancellationToken::new(),
-        ))
+        runtime.block_on(started.run(commands, Ending::Interactive, CancellationToken::new()))
     });
     let frame_root = root.clone();
     let mut frame = 0;
@@ -103,7 +99,7 @@ fn child() {
             std::process::exit(86);
         });
     }
-    let mut app = oclank_tui::App::new(Arc::clone(&redactor)).with_mode_cap(started.max_mode);
+    let mut app = oclank_tui::App::new(Arc::clone(&redactor));
     let shown = oclank_tui::run(&mut app, &events, &mut |command| {
         sender.blocking_send(command).ok();
     });

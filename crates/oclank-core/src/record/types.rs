@@ -468,11 +468,6 @@ pub struct ProcessIdentity {
     pub boot_id: String,
 }
 
-/// A permission rule in the grammar of the rules contract, kept as data.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Rule(pub JsonObject);
-
 /// A record in some session, used where a reference crosses sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct SessionSeq {

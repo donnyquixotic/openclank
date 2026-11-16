@@ -45,7 +45,7 @@ fn finished(transcript: &mut Transcript) -> Vec<String> {
         &transcript
             .take_finished()
             .into_iter()
-            .flat_map(|unit| unit.rows)
+            .flatten()
             .collect::<Vec<_>>(),
         80,
     )
@@ -237,7 +237,7 @@ fn draws_no_known_value_that_ratatui_would_join() {
             &transcript
                 .take_finished()
                 .into_iter()
-                .flat_map(|unit| unit.rows)
+                .flatten()
                 .collect::<Vec<_>>(),
             80,
         );
@@ -306,29 +306,4 @@ fn an_engine_error_during_a_turn_leaves_the_reply_whole_and_follows_it() {
         "error: `local/x` is not in the catalog".to_owned(),
     ]);
     assert_eq!(shown(true), expected);
-}
-
-#[test]
-fn source_diagnostics_render_the_shared_newline_terminated_output_as_lines() {
-    use crate::testing::event;
-    use oclank_core::frontend::{EventKind, PermissionEvent};
-    use oclank_core::permissions::source_load::{Diagnostic, diagnostic_display};
-    use oclank_core::record::PermissionMode;
-
-    let redactor = Redactor::new();
-    let display =
-        diagnostic_display(&Diagnostic::IgnoredProjectKey("unknown".into()), &redactor).unwrap();
-    assert!(display.ends_with('\n'));
-    let mut expected = vec![
-        "Permissions: ask; Project cap: auto-edit.".to_owned(),
-        String::new(),
-    ];
-    expected.extend(display.lines().map(str::to_owned));
-    let mut transcript = transcript();
-    transcript.apply(&event(EventKind::Permissions(PermissionEvent::Applied {
-        mode: PermissionMode::Ask,
-        max_mode: PermissionMode::AutoEdit,
-        diagnostics: vec![display],
-    })));
-    assert_eq!(finished(&mut transcript), expected);
 }

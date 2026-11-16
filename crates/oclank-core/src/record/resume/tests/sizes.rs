@@ -124,7 +124,7 @@ fn a_call_for_a_tool_use_near_the_bound_fits_even_after_a_secret_becomes_known()
     let knowing = Arc::new(knowing);
     let from = last_seq(&fs);
     for _ in 0..2 {
-        let resumed = resume(&effects, &knowing, &layout(), &Found, &Rules::default()).unwrap();
+        let resumed = resume(&effects, &knowing, &layout(), &Found).unwrap();
         every_tool_use_is_answered(&resumed.replay);
     }
     let calls: Vec<_> = written_after(&fs, from)

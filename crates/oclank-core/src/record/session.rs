@@ -3,9 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-use super::types::{
-    ContentHash, Cost, Money, Op, PathRef, PayloadRef, Rule, Seq, SessionId, SessionSeq, Usage,
-};
+use super::types::{ContentHash, Cost, Money, Op, PathRef, PayloadRef, Seq, SessionId, Usage};
 use super::{OfferedTools, Record};
 
 /// The first line of every segment.
@@ -192,8 +190,6 @@ pub struct SandboxState {
 pub enum ConfigSource {
     Initial,
     Command,
-    AlwaysAnswer,
-    RulesFile,
     /// Copied from the parent at spawn.
     Parent,
     /// Copied from the root while a child ran.
@@ -201,42 +197,18 @@ pub enum ConfigSource {
     Resume,
 }
 
-/// A full snapshot of the permission policy.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+/// The permission mode in force from this record on, and the sandbox it
+/// runs commands in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
+    #[serde(deserialize_with = "super::decode::string")]
     pub mode: PermissionMode,
-    /// The recorded mode before resume lowered it; information, never authority.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lowered_from: Option<PermissionMode>,
-    /// The allow and ask rules.
-    pub rules: Vec<Rule>,
-    pub deny_rules: Vec<Rule>,
-    pub protected_paths: Vec<String>,
-    /// Absence preserves historical records; built-in exclusions are separate.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub secret_exclusions: Option<crate::permissions::SecretExclusions>,
+    #[serde(deserialize_with = "super::decode::object")]
     pub sandbox: SandboxState,
     /// History only: the exemption always comes from the current invocation.
     pub no_sandbox_flag: bool,
+    #[serde(deserialize_with = "super::decode::string")]
     pub source: ConfigSource,
-    /// The `always` answer this snapshot completes.
-    pub from_answer: Option<SessionSeq>,
-    /// Set only with `from_answer`, when the answer was closed without
-    /// storing its rule.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub declined: Option<GrantDecline>,
-}
-
-/// Why an `always` rule was not stored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GrantDecline {
-    /// The rule now carries a known credential value or pattern.
-    Credential,
-    /// The rule fails the grammar this build accepts.
-    Invalid,
-    /// The rules file has no room for it under the policy bound.
-    NoRoom,
 }
 
 /// How hard a model should reason.

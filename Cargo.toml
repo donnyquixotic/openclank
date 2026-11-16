@@ -44,8 +44,6 @@ clap = { version = "4.6.7", features = ["derive"] }
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 # Substring search whose cost does not grow with the needle.
 memchr = "2.8.3"
-# Pure POSIX syntax parsing; no shell execution or expansion runtime.
-conch-parser = "0.1.1"
 # The line diff an edit's approval prompt and transcript show.
 similar = { version = "2.7.0", default-features = false, features = ["text"] }
 # The search pattern of `grep`, with bounded compiled size and linear-time
@@ -69,8 +67,8 @@ libc = "0.2.191"
 rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }
 # The catalog's data and the configuration files.
 toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
-toml_parser = { version = "1.1.5", default-features = false, features = ["std"] }
-# Setup's edits to the configuration, which keep the user's comments.
+# Edits that keep a file's comments: setup's to the configuration, and the
+# rules "always" saves.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
 # A key typed at setup without showing it.
 rpassword = "7.5.4"

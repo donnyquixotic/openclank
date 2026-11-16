@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::{iter, mem};
 
-use oclank_core::frontend::{Event, EventKind, ShellMenu, ShellPromptId};
+use oclank_core::frontend::{Event, EventKind};
 use oclank_core::record::{ConfigSource, InputState, Op, RecordBody, TurnEnd, UserInput};
 use oclank_core::redact::Redactor;
 use ratatui::style::{Color, Modifier, Style};
@@ -32,7 +32,7 @@ pub(crate) struct Transcript {
     redactor: Arc<Redactor>,
     /// Units ready for the scrollback, oldest first: each entry, or each
     /// piece of a reply, with the blank row before it.
-    finished: Vec<Finished>,
+    finished: Vec<Vec<Row>>,
     /// Whether any row was finished, so the next entry starts after a blank
     /// row.
     started: bool,
@@ -43,12 +43,6 @@ pub(crate) struct Transcript {
     running: bool,
     /// Displayed operations keep their tool class and whether their preview was shown.
     operations: BTreeMap<Op, changes::Operation>,
-}
-
-/// One complete scrollback unit, optionally carrying the command consent it presents.
-pub(crate) struct Finished {
-    pub(crate) rows: Vec<Row>,
-    pub(crate) command: Option<ShellPromptId>,
 }
 
 /// The text of one attempt's reply, and how much of it is finished.
@@ -83,47 +77,13 @@ impl Transcript {
             EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
             EventKind::Record(appended) => self.record(&appended.record.body),
             EventKind::Change { op, display } => self.change(*op, display),
-            EventKind::ShellPrompt { id, menu } => match menu {
-                ShellMenu::Initial { .. } => (),
-                ShellMenu::Command { display, .. } | ShellMenu::Rule { display } => {
-                    self.shell_preview(*id, display);
-                }
-            },
-            EventKind::Permissions(event) => match event {
-                oclank_core::frontend::PermissionEvent::CommandHandled => {}
-                oclank_core::frontend::PermissionEvent::Loading => {
-                    self.notice(&["Reloading permissions."]);
-                }
-                oclank_core::frontend::PermissionEvent::Question { display, .. } => {
-                    self.notice(&display.lines().collect::<Vec<_>>());
-                }
-                oclank_core::frontend::PermissionEvent::Applied {
-                    mode,
-                    max_mode,
-                    diagnostics,
-                } => {
-                    self.notice(&[format!(
-                        "Permissions: {}; Project cap: {}.",
-                        crate::status::mode_name(*mode),
-                        crate::status::mode_name(*max_mode)
-                    )]);
-                    self.notice(
-                        &diagnostics
-                            .iter()
-                            .flat_map(|text| text.lines())
-                            .collect::<Vec<_>>(),
-                    );
-                }
-                oclank_core::frontend::PermissionEvent::Stopped { message } => {
-                    self.notice(&message.lines().collect::<Vec<_>>());
-                }
-            },
+            EventKind::Permissions(permissions) => self.permissions(permissions),
             EventKind::ReasoningDelta { .. } | EventKind::Meter(_) => {}
         }
     }
 
     /// The units finished since the last call, for the scrollback.
-    pub(crate) fn take_finished(&mut self) -> Vec<Finished> {
+    pub(crate) fn take_finished(&mut self) -> Vec<Vec<Row>> {
         mem::take(&mut self.finished)
     }
 
@@ -186,26 +146,6 @@ impl Transcript {
             RecordBody::Bindings(bindings) if bindings.source == ConfigSource::Command => {
                 let model = &bindings.session_model;
                 self.notice(&[format!("switched to {model}, from the next turn")]);
-            }
-            RecordBody::Policy(oclank_core::record::Policy {
-                source: ConfigSource::AlwaysAnswer,
-                declined: Some(declined),
-                ..
-            }) => {
-                let reason = match declined {
-                    oclank_core::record::GrantDecline::Invalid => {
-                        "the proposed rule is no longer valid"
-                    }
-                    oclank_core::record::GrantDecline::Credential => {
-                        "the proposed rule carries a credential"
-                    }
-                    oclank_core::record::GrantDecline::NoRoom => {
-                        "the policy has no room for the proposed rule"
-                    }
-                };
-                self.notice(&[format!(
-                    "Rule not saved: {reason}. This approval applies to this command only."
-                )]);
             }
             RecordBody::ToolCall(call) => self.tool_call(call),
             RecordBody::ApprovalRequested(requested) => {
@@ -325,11 +265,6 @@ impl Transcript {
     /// Adds one entry's rows to the finished ones as a unit, after a blank
     /// row when an entry came before.
     pub(super) fn finish(&mut self, rows: Vec<Row>) {
-        self.finish_unit(rows, None);
-    }
-
-    /// Finishes a unit with the operation whose command consent depends on its rendering.
-    fn finish_unit(&mut self, rows: Vec<Row>, command: Option<ShellPromptId>) {
         if rows.is_empty() {
             return;
         }
@@ -338,10 +273,7 @@ impl Transcript {
             unit.push(Row::default());
         }
         unit.extend(rows);
-        self.finished.push(Finished {
-            rows: unit,
-            command,
-        });
+        self.finished.push(unit);
         self.started = true;
     }
 

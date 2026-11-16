@@ -1,5 +1,5 @@
-//! The display of a change an edit or a write is about to make, as a prompt
-//! shows it and the front-end receives it: redacted, bounded at a line
+//! The display of what an edit, a write or a command is about to do, as a
+//! prompt shows it and the front-end receives it: redacted, bounded at a line
 //! boundary with a final line saying how many lines were left out, and then
 //! screened whole, so neither a replacement's edge nor the closing line can
 //! leave a credential in it.

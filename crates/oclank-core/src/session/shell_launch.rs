@@ -1,14 +1,14 @@
-//! Approved commands cross one serialized deny-check, intent-sync and native-spawn boundary.
+//! Launching an approved command: it is prepared, its intent is written and
+//! synced, and only then does it run. Its process and outcome are recorded
+//! as the worker reports them.
 
 use std::pin::Pin;
-use std::sync::Arc;
+use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
 
 use super::admit::{Ran, STOPPING, intent_hash};
 use super::inbox::Woke;
-use super::shell::LaunchApproval;
-use super::shell_prepared::{PreparationFailure, PreparedShell};
 use super::shell_worker::{Event, Worker};
 use super::supervisor::Cause;
 use super::{Session, SessionError, error_message};
@@ -19,118 +19,53 @@ use crate::record::{
     RecordBody, SandboxKind, Spill, ToolIntent, ToolOutcome, ToolStatus,
 };
 use crate::tools::command::{CommandBackend, CommandFailure, ReleasedCommand};
-use crate::tools::shell::request::ShellInput;
-use crate::tools::{Stop, Stopped};
+use crate::tools::{ShellCall, Stop, Stopped};
 
 impl Session {
-    /// Prepares once on a worker; completed source loads publish before the first decision.
-    pub(super) async fn prepare_shell(
-        &mut self,
-        backend: Arc<dyn CommandBackend>,
-        call: ShellInput,
-        stop: Stop,
-        cancel: &CancellationToken,
-    ) -> Result<(Worker, Result<PreparedShell, PreparationFailure>), SessionError> {
-        let mut worker = Worker::spawn(
-            backend,
-            call,
-            Arc::clone(&self.snapshot.policy),
-            Arc::clone(&self.redactor),
-            self.writer.capture_context(),
-            stop,
-        )
-        .map_err(SessionError::ToolThread)?;
-        let prepared = async {
-            let prepared = self.wait_for(cancel, worker.prepared()).await?;
-            self.drain_inbox(Some(cancel))?;
-            self.wait_reload(cancel, true).await?;
-            Ok(prepared)
-        }
-        .await;
-        match prepared {
-            Ok(prepared) => Ok((worker, prepared)),
-            Err(error) => {
-                worker.finish();
-                Err(error)
-            }
-        }
-    }
-
-    /// Launches only a call whose exact args have a snapshot rule or durable yes answer.
+    /// Prepares `call`, syncs its intent, and runs it.
     pub(super) async fn launch_shell(
         &mut self,
-        worker: Worker,
-        prepared: PreparedShell,
         op: Op,
+        backend: std::sync::Arc<dyn CommandBackend>,
         args: JsonObject,
+        call: &ShellCall,
         cancel: &CancellationToken,
-        approval: LaunchApproval,
     ) -> Result<Ran, SessionError> {
-        let mut worker = worker;
-        let result = async {
-            let call =
-                ShellInput::validate(&args).map_err(|_| SessionError::PreparedCommandMismatch)?;
-            let timeout = match approval {
-                LaunchApproval::Yes => call.timeout(),
-                LaunchApproval::Rule(reference) => call.timeout().min(
-                    std::time::Duration::from_secs(self.selected_shell_rule(reference)?.timeout_s),
-                ),
-            };
-            if !prepared.matches(&call)
-                || timeout != prepared.command().timeout()
-                || (prepared.script().is_some() && matches!(approval, LaunchApproval::Rule(_)))
-            {
-                return Err(SessionError::PreparedCommandMismatch);
-            }
-            self.drain_inbox(Some(cancel))?;
-            self.wait_reload(cancel, true).await?;
-            if cancel.is_cancelled() {
-                self.not_executed(op, None, STOPPING)?;
-                return Ok(Ran::Stopped);
-            }
-            // No await, inbox poll or publication is permitted until the actual spawn handshake.
-            let rechecked = if prepared.script().is_some() {
-                self.recheck_script(op, &prepared)?
-            } else {
-                self.recheck_shell(op, prepared.command().facts().view(), approval)?
-            };
-            if !rechecked {
-                return Ok(Ran::Finished);
-            }
-            let cwd = self.writer.worktree().to_owned();
-            self.append(RecordBody::ToolIntent(ToolIntent {
-                op,
-                tool: "shell".into(),
-                intent_hash: intent_hash("shell", &args, &cwd, None, &[]),
-                args: Spill::Inline(args),
-                cwd,
-                preimage: Some(None),
-                after: None,
-                observed_absent: vec![],
-                sandbox: AppliedSandbox {
-                    applied: SandboxKind::None,
-                    network: true,
-                    signals_scoped: Some(false),
-                },
-                read_execution: None,
-                env_policy: prepared.command().env_policy().clone(),
-                timeout_ms: u64::try_from(prepared.command().timeout().as_millis())
-                    .unwrap_or(u64::MAX),
-                policy: self.snapshot.seq,
-                child: Some(None),
-                child_budget_usd: Some(None),
-            }))?;
-            self.writer.sync_pending()?;
-            if cancel.is_cancelled() {
-                self.shell_failure(op, &CommandFailure::Stopped(Stopped::Cancelled))
-            } else {
-                worker
-                    .start(prepared.into_execution())
-                    .map_err(|()| SessionError::ToolWorker)?;
-                self.wait_shell(op, &mut worker, cancel).await
-            }
+        let stop = Stop::new(cancel.clone(), Instant::now() + call.timeout());
+        let prepared = match backend.prepare(call, &stop) {
+            Ok(prepared) => prepared,
+            Err(error) => return self.shell_failure(op, &error),
+        };
+        if cancel.is_cancelled() {
+            self.not_executed(op, None, STOPPING)?;
+            return Ok(Ran::Stopped);
         }
-        .await;
+        let cwd = self.writer.worktree().to_owned();
+        self.append(RecordBody::ToolIntent(ToolIntent {
+            op,
+            tool: "shell".into(),
+            intent_hash: intent_hash("shell", &args, &cwd, None, &[]),
+            args: Spill::Inline(args),
+            cwd,
+            preimage: Some(None),
+            after: None,
+            observed_absent: vec![],
+            sandbox: AppliedSandbox {
+                applied: SandboxKind::None,
+                network: true,
+                signals_scoped: Some(false),
+            },
+            read_execution: None,
+            env_policy: prepared.env_policy().clone(),
+            timeout_ms: u64::try_from(prepared.timeout().as_millis()).unwrap_or(u64::MAX),
+            policy: self.policy_seq,
+            child: Some(None),
+            child_budget_usd: Some(None),
+        }))?;
+        self.writer.sync_pending()?;
+        let mut worker = Worker::spawn(prepared, self.writer.capture_context(), cancel.clone())
+            .map_err(SessionError::ToolThread)?;
+        let result = self.wait_shell(op, &mut worker, cancel).await;
         if result.is_err() {
             cancel.cancel();
         }
@@ -138,7 +73,8 @@ impl Session {
         result
     }
 
-    /// Services input and source loads after spawn while acknowledging native process identity.
+    /// Serves input while the command runs, recording its process when it
+    /// starts.
     async fn wait_shell(
         &mut self,
         op: Op,
@@ -152,10 +88,6 @@ impl Session {
             {
                 Woke::Inbound(inbound) => {
                     self.handle(inbound, Some(cancel))?;
-                    continue;
-                }
-                Woke::Reload(complete) => {
-                    self.complete_reload(*complete)?;
                     continue;
                 }
                 Woke::Cancelled => continue,

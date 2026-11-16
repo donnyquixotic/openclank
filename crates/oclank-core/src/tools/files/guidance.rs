@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::permissions::SecretExclusions;
+use crate::permissions::Exclusions;
 use crate::workspace::{Location, Workspace};
 
 const FILE: &str = "AGENTS.md";
@@ -17,7 +17,7 @@ const MAX_BYTES: usize = 32 * 1024;
 pub(super) fn at_start(
     workspace: &Workspace,
     personal: Option<&Path>,
-    exclusions: &SecretExclusions,
+    exclusions: &Exclusions,
 ) -> String {
     let top = workspace
         .git()
@@ -38,7 +38,7 @@ pub(super) fn at_start(
         // The personal file is named by the user; repository files must stay
         // within the repository.
         let within = scope.map(|_| top);
-        let Some(content) = permitted(&file, within, workspace, exclusions) else {
+        let Some(content) = permitted(&file, within, exclusions) else {
             continue;
         };
         let entry = labeled(&name, scope, &content);
@@ -56,7 +56,7 @@ pub(super) fn at_start(
 pub(super) fn nested(
     workspace: &Workspace,
     location: &Location,
-    exclusions: &SecretExclusions,
+    exclusions: &Exclusions,
 ) -> Vec<(PathBuf, String)> {
     if !location.inside() {
         return Vec::new();
@@ -70,7 +70,7 @@ pub(super) fn nested(
     dirs.into_iter()
         .filter_map(|dir| {
             let file = dir.join(FILE);
-            let content = permitted(&file, Some(workspace.root()), workspace, exclusions)?;
+            let content = permitted(&file, Some(workspace.root()), exclusions)?;
             let scope = dir.strip_prefix(workspace.root()).unwrap_or(dir);
             let mut entry = labeled(&shown(scope), Some(scope), &content);
             if entry.len() > MAX_BYTES {
@@ -85,17 +85,12 @@ pub(super) fn nested(
 
 /// The text of the guidance `file`, when it resolves to a regular file inside
 /// `within`, if set, and no exclusion names the file or what it resolves to.
-fn permitted(
-    file: &Path,
-    within: Option<&Path>,
-    workspace: &Workspace,
-    exclusions: &SecretExclusions,
-) -> Option<String> {
+fn permitted(file: &Path, within: Option<&Path>, exclusions: &Exclusions) -> Option<String> {
     let resolved = fs::canonicalize(file).ok()?;
     let allowed = fs::metadata(&resolved).is_ok_and(|metadata| metadata.is_file())
         && within.is_none_or(|dir| resolved.starts_with(dir))
-        && !workspace.is_excluded_path(file, exclusions)
-        && !workspace.is_excluded_path(&resolved, exclusions);
+        && !exclusions.excludes(file)
+        && !exclusions.excludes(&resolved);
     allowed
         .then(|| fs::read_to_string(&resolved).ok())
         .flatten()

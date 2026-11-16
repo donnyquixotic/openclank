@@ -177,7 +177,7 @@ fn input(app: &mut App, event: TerminalEvent) -> Option<Command> {
         TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
             #[cfg(feature = "test-support")]
             if key.code == terminal_event::KeyCode::Enter {
-                crate::test_support::at(crate::test_support::Point::Enter(app.shell_prompt_id()));
+                crate::test_support::at(crate::test_support::Point::Enter);
             }
             app.key(key)
         }
@@ -290,10 +290,6 @@ impl Screen<CrosstermBackend<Stdout>> {
         if wanted > self.height || (wanted < self.height && !app.working()) {
             self.reopen(wanted)?;
         }
-        #[cfg(feature = "test-support")]
-        crate::test_support::at(crate::test_support::Point::BeforePaint(
-            app.shell_prompt_id(),
-        ));
         self.paint(app)?;
         Ok(true)
     }

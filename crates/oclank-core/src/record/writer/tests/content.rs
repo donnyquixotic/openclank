@@ -235,11 +235,6 @@ fn every_diagnostic_string_is_redacted_and_flagged() {
     let bodies = [
         RecordBody::Policy(Policy {
             mode: PermissionMode::Ask,
-            lowered_from: None,
-            rules: Vec::new(),
-            deny_rules: Vec::new(),
-            protected_paths: Vec::new(),
-            secret_exclusions: None,
             sandbox: SandboxState {
                 available: false,
                 kind: SandboxKind::None,
@@ -247,8 +242,6 @@ fn every_diagnostic_string_is_redacted_and_flagged() {
             },
             no_sandbox_flag: false,
             source: ConfigSource::Initial,
-            from_answer: None,
-            declined: None,
         }),
         RecordBody::UndoOutcome(UndoOutcome {
             op: Seq(2),
@@ -291,7 +284,6 @@ fn clean_text_is_written_as_given_without_the_flag() {
 #[test]
 fn a_credential_in_executable_text_is_refused_and_nothing_changes() {
     let credential = format!("run {KNOWN}");
-    let rule = Rule(serde_json::from_value(json!({"executable": credential})).unwrap());
     let refused = [
         intent(json!({"command": credential}), "/work/proj"),
         intent(json!({"nested": [{"deep": credential}]}), "/work/proj"),
@@ -310,23 +302,6 @@ fn a_credential_in_executable_text_is_refused_and_nothing_changes() {
             "/work/proj",
         ),
         intent(json!({}), &credential),
-        RecordBody::Policy(Policy {
-            mode: PermissionMode::Ask,
-            lowered_from: None,
-            rules: vec![rule],
-            deny_rules: Vec::new(),
-            protected_paths: Vec::new(),
-            secret_exclusions: None,
-            sandbox: SandboxState {
-                available: false,
-                kind: SandboxKind::None,
-                reason: None,
-            },
-            no_sandbox_flag: false,
-            source: ConfigSource::Initial,
-            from_answer: None,
-            declined: None,
-        }),
         model_output(vec![call(json!({"command": credential}))]),
         model_output(vec![call(json!({"api_key": "qwertyuiopasdfgh1234"}))]),
         model_output(vec![StoredBlock::Opaque {

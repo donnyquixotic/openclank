@@ -1,25 +1,21 @@
 //! A plain terminal settles recorded effects without executing or continuing them.
 
 use std::io::{self, BufRead, Write};
-use std::path::Path;
 use std::process::ExitCode;
 
-use oclank_core::permissions::source_load::question_display;
-use oclank_core::record::{Action, GitUpgradeError, ReconcileKind, Verdict};
+use oclank_core::record::{Action, ReconcileKind, Verdict};
 use oclank_core::redact::Redactor;
-
-use crate::policy_sources::resume::{Failure, Recovered};
-use crate::policy_sources::start::{Consent, StartError};
 
 mod credentials;
 pub(crate) mod entry;
 pub(crate) mod render;
+pub(crate) mod resumed;
 use render::{line, present};
+use resumed::Recovered;
 
 /// Consumes record-only recovery and leaves every unanswered item pending.
 pub(crate) fn screen(
     mut recovered: Recovered,
-    data: &Path,
     redactor: &Redactor,
     input: &mut impl BufRead,
     output: &mut impl Write,
@@ -37,21 +33,9 @@ pub(crate) fn screen(
             &format!("{closed} interrupted operations were closed; nothing was rerun."),
         )?;
     }
-    for grant in &recovered.recovery().pending_grants {
-        line(
-            output,
-            redactor,
-            &format!("An always rule is not saved yet: {}.", grant.error),
-        )?;
-    }
     if let Some(failure) = recovered.failure() {
         line(output, redactor, &failure.to_string())?;
-        if fatal(failure) {
-            return Ok(ExitCode::FAILURE);
-        }
-        if matches!(failure, Failure::Sources(StartError::Refused)) {
-            return Ok(ExitCode::from(3));
-        }
+        return Ok(ExitCode::FAILURE);
     }
     while let Some(entry) = recovered.recovery().reconcile.first().cloned() {
         present(recovered.recovery(), &entry, redactor, output)?;
@@ -66,25 +50,7 @@ pub(crate) fn screen(
             return Ok(ExitCode::FAILURE);
         }
     }
-    recovered.complete_boundary(data, redactor, |question| {
-        confirm(question, redactor, input, output)
-    });
-    if let Some(failure) = recovered.failure()
-        && fatal(failure)
-    {
-        line(output, redactor, &failure.to_string())?;
-        return Ok(ExitCode::FAILURE);
-    }
-    if let Some(warning) = recovered.warning() {
-        line(output, redactor, &warning.to_string())?;
-    }
-    let remaining = recovered.recovery().reconcile.len()
-        + recovered.recovery().pending_grants.len()
-        + usize::from(
-            recovered
-                .failure()
-                .is_some_and(|failure| !matches!(failure, Failure::PendingGrants)),
-        );
+    let remaining = recovered.recovery().reconcile.len();
     if let Err(error) = recovered.shutdown() {
         line(output, redactor, &error.to_string())?;
         return Ok(ExitCode::FAILURE);
@@ -100,44 +66,6 @@ pub(crate) fn screen(
     line(output, redactor, &message)?;
     output.flush()?;
     Ok(code)
-}
-
-fn confirm(
-    question: &crate::policy_sources::load::Question,
-    redactor: &Redactor,
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-) -> io::Result<Consent> {
-    output.write_all(
-        question_display(question, redactor)
-            .map_err(io::Error::other)?
-            .as_bytes(),
-    )?;
-    line(output, redactor, "Accept this relaxation? [y/N]")?;
-    output.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    Ok(
-        if answer.trim().eq_ignore_ascii_case("y") || answer.trim().eq_ignore_ascii_case("yes") {
-            Consent::Accepted
-        } else {
-            Consent::Refused
-        },
-    )
-}
-
-const fn fatal(failure: &Failure) -> bool {
-    match failure {
-        Failure::Record(_) | Failure::Publication(_) => true,
-        Failure::Upgrade(error) => match error {
-            GitUpgradeError::Mismatch => false,
-            GitUpgradeError::Write(_) | GitUpgradeError::Ledger(_) => true,
-        },
-        Failure::Scope(_)
-        | Failure::Sources(_)
-        | Failure::PendingGrants
-        | Failure::Continuation => false,
-    }
 }
 
 fn action(kind: ReconcileKind, first: Option<char>) -> Option<Action<'static>> {

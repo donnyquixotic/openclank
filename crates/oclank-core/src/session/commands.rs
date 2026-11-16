@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::inbox::{Inbound, Woke};
 use super::{Session, SessionError, error_message};
-use crate::frontend::{Command, PermissionEvent, Submission};
+use crate::frontend::{Command, Submission};
 use crate::record::{
     EngineError, InputState, RecordBody, SessionId, Shutdown, ShutdownReason, TurnEnd,
 };
@@ -50,6 +50,10 @@ pub(super) enum Refusal {
     Unsupported,
     /// An answer no open prompt takes.
     Answer,
+    /// A permission mode that cannot be switched to.
+    Mode,
+    /// Rules "always" could not save.
+    Rules,
 }
 
 impl Refusal {
@@ -59,6 +63,8 @@ impl Refusal {
             Self::Model => "model",
             Self::Unsupported => "unsupported",
             Self::Answer => "answer",
+            Self::Mode => "mode",
+            Self::Rules => "rules",
         }
     }
 }
@@ -95,19 +101,13 @@ impl Session {
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
             }
-            if self.ending == Ending::Exec
-                && (self.grant_pending() || super::ownership::pending(&self.fold()?).is_some())
-            {
+            if self.ending == Ending::Exec && super::ownership::pending(&self.fold()?).is_some() {
                 self.append(RecordBody::Shutdown(Shutdown {
                     reason: ShutdownReason::ExecDone,
                 }))?;
                 return Ok(RunCompletion::NeedsReopen(self.writer.session()));
             }
-            if self.quitting || (self.inbox.is_none() && !self.reload_loading()) {
-                break;
-            }
-            self.idle_source_boundary(&quit.child_token()).await?;
-            if self.quitting {
+            if self.quitting || self.inbox.is_none() {
                 break;
             }
             if self.ready()? {
@@ -134,18 +134,17 @@ impl Session {
         &mut self,
         quit: &CancellationToken,
     ) -> Result<Option<Inbound>, SessionError> {
-        loop {
-            if self.inbox.is_none() && !self.reload_loading() {
-                return Ok(None);
-            }
-            let cancelled = pin!(quit.cancelled());
-            match self.woken(cancelled, |_| Poll::<Infallible>::Pending).await {
-                Woke::Cancelled => return Ok(None),
-                Woke::Inbound(inbound) => return Ok(Some(inbound)),
-                Woke::Reload(complete) => self.complete_reload(*complete)?,
-                Woke::Other(never) => match never {},
-            }
+        if self.inbox.is_none() {
+            return Ok(None);
         }
+        let cancelled = pin!(quit.cancelled());
+        Ok(
+            match self.woken(cancelled, |_| Poll::<Infallible>::Pending).await {
+                Woke::Cancelled => None,
+                Woke::Inbound(inbound) => Some(inbound),
+                Woke::Other(never) => match never {},
+            },
+        )
     }
 
     /// Handles the commands already waiting, at most [`DRAIN_LIMIT`] of
@@ -182,21 +181,15 @@ impl Session {
         inbound: Inbound,
         turn: Option<&CancellationToken>,
     ) -> Result<(), SessionError> {
-        #[cfg(test)]
-        self.publish_sent()?;
         let command = match inbound {
             Inbound::Command(command) => command,
             Inbound::Closed if self.ending == Ending::Exec => return Ok(()),
             Inbound::Closed => Command::Quit,
         };
-        let permission_command = matches!(
-            command,
-            Command::ReloadPermissions | Command::AnswerPermissions { .. }
-        );
-        let result = match command {
+        match command {
             Command::Submit(submission) => {
                 let headless_later = self.ending == Ending::Exec && self.received_input;
-                let state = if turn.is_some() || headless_later || self.grant_pending() {
+                let state = if turn.is_some() || headless_later {
                     InputState::Queued
                 } else {
                     InputState::Immediate
@@ -204,41 +197,32 @@ impl Session {
                 self.accept(submission, state)
             }
             Command::Cancel => {
-                self.cancel_reload();
                 if let Some(turn) = turn {
                     turn.cancel();
                 }
                 Ok(())
             }
             Command::Quit => {
-                self.cancel_reload();
                 self.quitting = true;
                 if let Some(turn) = turn {
                     turn.cancel();
                 }
                 Ok(())
             }
-            Command::ReloadPermissions => self.reload_permissions(),
-            Command::AnswerPermissions { id, accepted } => self.answer_permissions(id, accepted),
             Command::Answer { op, answer } => self.answer_prompt(op, answer),
-            Command::AnswerShell { id, answer } => self.answer_shell_prompt(id, answer),
+            Command::AnswerAlways { op, rules } => self.answer_always(op, &rules),
             Command::Acknowledge { op } => self.acknowledge(op),
             Command::SetModel(binding) => self.set_model(binding),
-            Command::SetMode(_) => self.refuse(
-                Refusal::Unsupported,
-                "switching the permission mode is not available in this build",
-            ),
+            Command::SetMode(mode) => self.set_mode(mode),
+            Command::ShowPermissions => {
+                self.show_permissions();
+                Ok(())
+            }
             Command::Compact => self.refuse(
                 Refusal::Unsupported,
                 "compaction is not available in this build",
             ),
-        };
-        if permission_command {
-            self.emit(crate::frontend::EventKind::Permissions(
-                PermissionEvent::CommandHandled,
-            ));
         }
-        result
     }
 
     /// Records a submission, or tells the user why it was not; input too

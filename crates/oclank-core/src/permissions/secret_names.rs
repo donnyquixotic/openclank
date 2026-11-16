@@ -1,5 +1,5 @@
-//! The built-in secret names the file tools exclude and command screening
-//! treats as secret. Matching native component bytes avoids a lossy
+//! The built-in secret names: the file tools exclude them, and a command
+//! naming one asks. Matching native component bytes avoids a lossy
 //! conversion that could hide an excluded spelling.
 
 use std::path::{Component, Path};

@@ -30,8 +30,6 @@ const QUERY: &[u8] = b"\x1b[6n";
 
 #[path = "pty/recovery.rs"]
 mod recovery;
-#[path = "pty/sources.rs"]
-mod sources;
 
 /// A fresh directory for one test, under the system's temporary one.
 fn scratch(name: &str) -> PathBuf {
@@ -313,6 +311,8 @@ fn a_configured_session_answers_and_leaves_the_terminal_as_it_found_it() {
     let dir = scratch("configured");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
     let mut terminal = Terminal::bare(&dir);
+    terminal.wait_for("Trust this folder? [y/N]");
+    terminal.answer("y");
     terminal.wait_for("echo/echo");
     assert!(!terminal.cooked(), "the session runs in raw mode");
     terminal.submit("ping from the test");
@@ -357,6 +357,8 @@ fn the_first_oclank_sets_up_and_then_opens_the_session_it_set_up() {
     terminal.answer("y");
     terminal.wait_for("Saved ");
     assert!(dir.join("config/config.toml").exists());
+    terminal.wait_for("Trust this folder? [y/N]");
+    terminal.answer("y");
     until(
         || {
             records(&dir)
@@ -371,4 +373,33 @@ fn the_first_oclank_sets_up_and_then_opens_the_session_it_set_up() {
     assert!(terminal.quit(), "the session ends cleanly");
     assert!(terminal.cooked());
     assert!(has(&records(&dir), "shutdown", "reason", &json!("quit")));
+}
+
+#[test]
+fn a_folder_you_do_not_trust_starts_no_session_and_is_asked_again() {
+    let dir = scratch("untrusted");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    for _ in 0..2 {
+        let mut terminal = Terminal::bare(&dir);
+        terminal.wait_for("Do you trust the files in");
+        terminal.answer("n");
+        terminal.wait_for("is not trusted; nothing was started");
+        assert_ne!(terminal.child.wait().unwrap().exit_code(), 0);
+    }
+    assert_eq!(records(&dir), Vec::<Value>::new());
+}
+
+#[test]
+fn a_trusted_folder_is_not_asked_again() {
+    let dir = scratch("trusted");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut first = Terminal::bare(&dir);
+    first.wait_for("Trust this folder? [y/N]");
+    first.answer("y");
+    first.wait_for("echo/echo");
+    assert!(first.quit());
+    let mut second = Terminal::bare(&dir);
+    second.wait_for("echo/echo");
+    assert!(!second.shown().contains("Do you trust"));
+    assert!(second.quit());
 }

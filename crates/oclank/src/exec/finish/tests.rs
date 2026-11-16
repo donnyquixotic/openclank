@@ -94,16 +94,12 @@ fn child() {
         "write" => Err(SessionError::Write(
             oclank_core::record::WriteError::Damaged("fixture writer".into()),
         )),
-        "permission" => Err(SessionError::PermissionAcknowledgement("fixture".into())),
         "needs" | "cancel" | "output" => Ok(RunCompletion::NeedsReopen(id())),
         other => panic!("unknown fixture: {other}"),
     };
     let result = run(
         completion,
-        matches!(
-            case.to_str().unwrap(),
-            "cancel" | "halt-cancel" | "write" | "permission"
-        ),
+        matches!(case.to_str().unwrap(), "cancel" | "halt-cancel" | "write"),
         Some(reader),
         &output,
         &redactor,
@@ -113,7 +109,7 @@ fn child() {
         Ok(code) => code,
         Err(error) => {
             report::failure(&error, false, &redactor);
-            error.exit_code()
+            ERROR
         }
     };
     std::process::exit(i32::from(code));
@@ -148,7 +144,6 @@ fn exec_needs_reopen_does_not_join_stdin() {
         ("halt-cancel", 3, true),
         ("halt-output", 1, true),
         ("write", 1, false),
-        ("permission", 2, false),
     ] {
         let scratch = Scratch::created("finish");
         let mut child = Process::new(std::env::current_exe().unwrap())
@@ -184,27 +179,19 @@ fn exec_needs_reopen_does_not_join_stdin() {
 }
 
 #[test]
-fn ordinary_session_failures_keep_their_exit_mapping_before_interrupt_handling() {
-    for (error, code) in [
-        (SessionError::PermissionAcknowledgement("fixture".into()), 2),
-        (
-            SessionError::Write(oclank_core::record::WriteError::Damaged(
-                "fixture writer".into(),
-            )),
-            1,
-        ),
-    ] {
-        let mut notice = Vec::new();
-        let error = run(
-            Err(error),
-            true,
-            None,
-            &Output::default(),
-            &Redactor::new(),
-            &mut notice,
-        )
-        .unwrap_err();
-        assert_eq!(error.exit_code(), code);
-        assert_eq!(notice, Vec::<u8>::new());
-    }
+fn an_ordinary_session_failure_is_returned_before_interrupt_handling() {
+    let mut notice = Vec::new();
+    let error = run(
+        Err(SessionError::Write(
+            oclank_core::record::WriteError::Damaged("fixture writer".into()),
+        )),
+        true,
+        None,
+        &Output::default(),
+        &Redactor::new(),
+        &mut notice,
+    )
+    .unwrap_err();
+    assert!(matches!(error, ExecError::Session(SessionError::Write(_))));
+    assert_eq!(notice, Vec::<u8>::new());
 }

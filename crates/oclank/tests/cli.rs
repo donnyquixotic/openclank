@@ -57,8 +57,6 @@ mod fixture;
 use fixture::{data_dir, worktree};
 #[path = "cli/configuration.rs"]
 mod configuration;
-#[path = "cli/sources.rs"]
-mod sources;
 
 /// Runs `oclank exec` with `args`, `stdin` piped in, sessions under `data`.
 fn exec(data: &Path, args: &[&str], stdin: &str) -> Output {
@@ -346,37 +344,7 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
 }
 
 #[test]
-fn exec_ignores_unselected_rules_files() {
-    let data = data_dir("exec-unselected-rules");
-    std::fs::create_dir_all(data.join("rules")).unwrap();
-    std::fs::write(data.join("rules/mine.toml"), "not a selected source").unwrap();
-    let output = exec(&data, &["Hello."], "");
-    assert!(output.status.success(), "{output:?}");
-}
-
-#[test]
-fn exec_records_the_built_in_deny_floor() {
-    let data = data_dir("exec-deny-floor");
-    let output = exec(&data, &["Hello."], "");
-    assert!(output.status.success(), "{output:?}");
-    let policy: Value = session_lines(&data)
-        .iter()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .find(|record| record["type"] == "policy")
-        .unwrap();
-    let ids: Vec<&str> = policy["deny_rules"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|rule| rule["builtin"]["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(ids.len(), 12);
-    assert_eq!(ids[0], "deny.git.push-force");
-    assert_eq!(policy["rules"], serde_json::json!([]));
-}
-
-#[test]
-fn a_plain_subdirectory_selects_its_own_project_source() {
+fn a_plain_subdirectory_with_a_project_configuration_is_the_recorded_worktree() {
     let data = data_dir("exec-nested-project");
     let worktree = data.join("work");
     let nested = worktree.join("src");
@@ -401,12 +369,16 @@ fn a_plain_subdirectory_selects_its_own_project_source() {
 }
 
 #[test]
-fn a_data_directory_detour_never_hides_an_invalid_selected_source() {
-    let data = data_dir("exec-detoured-data");
-    std::fs::create_dir_all(data.join("rules")).unwrap();
-    std::fs::write(data.join("rules/global.toml"), "version='bad'").unwrap();
-    let detour = data.join("missing/..");
-    let output = exec(&detour, &["Hello."], "");
-    assert!(!output.status.success(), "{output:?}");
-    assert!(!data.join("sessions").exists());
+fn a_bad_rules_file_is_shown_and_the_session_still_starts() {
+    let data = data_dir("exec-bad-rules");
+    std::fs::create_dir_all(data.join("no-config")).unwrap();
+    std::fs::write(data.join("no-config/rules.toml"), "allow = [\"a && b\"]\n").unwrap();
+    let output = exec(&data, &["Hello."], "");
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("rules.toml"), "{stderr}");
+    assert!(
+        stderr.contains("every command asks until it is fixed"),
+        "{stderr}"
+    );
 }

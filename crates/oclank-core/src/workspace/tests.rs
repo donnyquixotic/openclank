@@ -3,8 +3,11 @@ use std::fs;
 use super::*;
 use crate::scratch::Scratch;
 
-fn exclusions(patterns: &[&str]) -> SecretExclusions {
-    SecretExclusions::new(patterns.iter().map(|pattern| pattern.parse().unwrap()))
+fn exclusions(root: &Path, patterns: &[&str]) -> Exclusions {
+    let mut exclusions = Exclusions::default();
+    let patterns: Vec<String> = patterns.iter().map(|&pattern| pattern.to_owned()).collect();
+    exclusions.add(root, &patterns).unwrap();
+    exclusions
 }
 
 #[test]
@@ -45,7 +48,7 @@ fn paths_resolve_against_the_workspace_and_say_whether_they_are_inside() {
 fn exclusions_match_built_in_names_and_configured_patterns() {
     let root = Scratch::new();
     let workspace = Workspace::open(&root, &[]).unwrap();
-    let configured = exclusions(&["config/secrets/**"]);
+    let configured = exclusions(&root, &["config/secrets/**"]);
     for path in [
         ".env",
         "app/.env.local",
@@ -120,7 +123,7 @@ fn starting_inside_an_excluded_directory_keeps_it_excluded() {
     let root = Scratch::new();
     root.file(".ssh/config", "");
     root.file("private/credentials.txt", "");
-    let configured = exclusions(&["private/**"]);
+    let configured = exclusions(&root, &["private/**"]);
     for (start, path) in [(".ssh", "config"), ("private", "credentials.txt")] {
         let workspace = Workspace::open(&root.join(start), &[]).unwrap();
         let location = workspace.locate(path).unwrap();

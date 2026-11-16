@@ -402,11 +402,6 @@ fn a_compaction_replaces_its_ranges_with_the_summary() {
 fn the_latest_policy_and_bindings_win() {
     let policy = |mode| Policy {
         mode,
-        lowered_from: None,
-        rules: Vec::new(),
-        deny_rules: Vec::new(),
-        protected_paths: Vec::new(),
-        secret_exclusions: None,
         sandbox: SandboxState {
             available: false,
             kind: SandboxKind::None,
@@ -414,8 +409,6 @@ fn the_latest_policy_and_bindings_win() {
         },
         no_sandbox_flag: false,
         source: ConfigSource::Command,
-        from_answer: None,
-        declined: None,
     };
     let bindings = |style: &str| {
         let binding = Binding {

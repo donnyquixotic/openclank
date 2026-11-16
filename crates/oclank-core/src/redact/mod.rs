@@ -16,7 +16,6 @@ use std::fmt;
 
 use memchr::memmem;
 
-pub(crate) use scan::secret_assignment;
 use scan::{Span, Spans};
 pub(crate) use screen::{bounded, carries_credential, presentable, screened_cut};
 pub use screen::{hides_credential, presentation_withheld};

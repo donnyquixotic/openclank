@@ -5,17 +5,8 @@ use std::collections::BTreeMap;
 use super::*;
 
 mod details;
-mod grants;
 mod inspection;
-mod policy;
 mod read_identity;
-mod read_proof;
-mod read_state;
-mod stores;
-
-fn rule() -> Rule {
-    Rule(serde_json::from_value(json!({"executable": "/usr/bin/cargo"})).unwrap())
-}
 
 /// A root session cut while its delegate `d`, with a cap of 1, ran.
 fn delegating() -> (Builder, Seq) {
@@ -103,43 +94,6 @@ fn edited(builder: &mut Builder, op: Seq, paths: &[&str]) {
     }));
 }
 
-/// A child call answered `always`, cut before the rules file and its root
-/// closure; the call never started.
-fn always_in_child(child: &mut Builder) -> Seq {
-    always_in_child_with_rule(child, Some(rule()))
-}
-
-fn always_in_child_with_rule(child: &mut Builder, rule: Option<Rule>) -> Seq {
-    let request = child.reserve(Purpose::Turn, "0.1");
-    child.settle_request(request, 1, "0.01");
-    let output = child.tool_uses(request, &["c"]);
-    let op = child.call(output, 0, "c", "shell");
-    child.decide(op, Decision::Ask, None);
-    child.prompt(op);
-    child.answer_with(op, Answer::Always, rule)
-}
-
-/// The root's closure of the child's answer, as the live transaction or
-/// session start writes it.
-fn closure(answer: Seq, declined: Option<GrantDecline>, rules: Vec<Rule>) -> RecordBody {
-    RecordBody::Policy(Policy {
-        mode: PermissionMode::Ask,
-        lowered_from: None,
-        rules,
-        deny_rules: Vec::new(),
-        protected_paths: vec![".env".to_owned()],
-        secret_exclusions: None,
-        sandbox: sandbox(true),
-        no_sandbox_flag: false,
-        source: ConfigSource::AlwaysAnswer,
-        from_answer: Some(SessionSeq {
-            session: child_id(),
-            seq: answer,
-        }),
-        declined,
-    })
-}
-
 fn crash_both(root: Builder, mut child: Builder) -> SimFs {
     child.writer.sync_pending().unwrap();
     drop(child);
@@ -161,18 +115,6 @@ fn delegate_outcomes(fs: &SimFs, op: Seq) -> Vec<ToolOutcome> {
         .into_iter()
         .filter_map(|record| match record.body {
             RecordBody::ToolOutcome(outcome) if outcome.op == op => Some(outcome),
-            _ => None,
-        })
-        .collect()
-}
-
-fn child_copies(records: &[Record]) -> Vec<Policy> {
-    records
-        .iter()
-        .filter_map(|record| match &record.body {
-            RecordBody::Policy(policy) if policy.source == ConfigSource::ParentUpdate => {
-                Some(policy.clone())
-            }
             _ => None,
         })
         .collect()
@@ -337,51 +279,6 @@ fn a_child_naming_another_parent_op_is_unreadable_and_left_unsettled() {
 }
 
 #[test]
-fn a_copy_of_a_closure_at_the_load_bound_fits_a_child_with_longer_seqs() {
-    let (mut root, op) = delegating();
-    let mut child = root.child(op);
-    for _ in 0..1000 {
-        child.input("later", InputState::Queued);
-    }
-    let answer = always_in_child(&mut child);
-    // Lists whose JSON sums to exactly the 192 KiB the policy bound allows:
-    // rules up to just short of it, then the last one padded to the byte.
-    let bound = 192 * 1024;
-    let lists = |rules: &[Rule]| {
-        let RecordBody::Policy(policy) = closure(answer, None, rules.to_vec()) else {
-            unreachable!("a closure is a policy");
-        };
-        [
-            serde_json::to_vec(&policy.rules).unwrap().len(),
-            serde_json::to_vec(&policy.deny_rules).unwrap().len(),
-            serde_json::to_vec(&policy.protected_paths).unwrap().len(),
-        ]
-        .iter()
-        .sum::<usize>()
-    };
-    let named = |n: usize, pad: usize| {
-        let name = format!("/usr/bin/tool-{n:0>width$}", width = 40 + pad);
-        Rule(serde_json::from_value(json!({"executable": name})).unwrap())
-    };
-    let mut rules = Vec::new();
-    let mut size = lists(&rules);
-    while size < bound - 128 {
-        let rule = named(rules.len(), 0);
-        size += serde_json::to_vec(&rule).unwrap().len() + 1;
-        rules.push(rule);
-    }
-    let last = rules.len() - 1;
-    let short = bound - lists(&rules);
-    rules[last] = named(last, short);
-    assert_eq!(lists(&rules), bound);
-    root.append(closure(answer, None, rules));
-    let fs = crash_both(root, child);
-    drop(resume_fs(&fs));
-    assert_eq!(child_copies(&child_records_of(&fs)).len(), 1);
-    assert_eq!(delegate_outcomes(&fs, op).len(), 1);
-}
-
-#[test]
 fn a_child_at_its_maxima_settles_with_its_paths_cut_and_its_findings_spilled() {
     let (root, op) = delegating();
     let mut child = root.child(op);
@@ -445,35 +342,4 @@ fn paths_whose_json_is_exactly_at_the_bound_all_fit_and_one_byte_more_does_not()
     }
 }
 
-#[test]
-fn a_closure_whose_text_became_a_known_credential_is_still_copied_verbatim() {
-    let secret = "abcdefgh-later-known";
-    let (mut root, op) = delegating();
-    let mut child = root.child(op);
-    let answer = always_in_child(&mut child);
-    let RecordBody::Policy(mut policy) = closure(answer, None, vec![rule()]) else {
-        unreachable!("a closure is a policy");
-    };
-    policy.protected_paths.push(secret.to_owned());
-    root.append(RecordBody::Policy(policy.clone()));
-    let fs = crash_both(root, child);
-    let mut knowing = Redactor::new();
-    knowing.add_known_value(secret).unwrap();
-    let effects: Arc<dyn Effects> = Arc::new(fs.clone());
-    let knowing = Arc::new(knowing);
-    for _ in 0..2 {
-        drop(resume(&effects, &knowing, &layout(), &Found, &Rules::default()).unwrap());
-    }
-    let [copy] = child_copies(&child_records_of(&fs)).try_into().unwrap();
-    assert_eq!(
-        copy,
-        Policy {
-            source: ConfigSource::ParentUpdate,
-            ..policy
-        }
-    );
-    assert_eq!(delegate_outcomes(&fs, op).len(), 1);
-}
-
 mod reconcile;
-mod sweeps;

@@ -294,8 +294,6 @@ fn a_listed_model_holding_a_known_value_is_screened() {
 }
 
 mod prompt {
-    mod lifecycle;
-    mod rendering;
     use oclank_core::frontend::{EventKind, PromptAnswer};
     use oclank_core::record::{
         Answer, ApprovalAnswered, ApprovalRequested, ContentHash, Origin, Seq, Spill, ToolCall,
@@ -326,6 +324,7 @@ mod prompt {
             intent_hash: ContentHash::of(b"intent"),
             display: DISPLAY.to_owned(),
             for_session: Some(oclank_core::record::ForSession::Edits),
+            always: Vec::new(),
         })
     }
 
@@ -342,29 +341,88 @@ mod prompt {
         format!("{backend:?}")
     }
 
-    #[test]
-    fn a_shell_prompt_shows_complete_command_and_only_yes_no() {
-        let mut app = app().with_mode_cap(oclank_core::record::PermissionMode::AutoEdit);
-        app.apply(&turn_started());
-        app.apply(&record(call("shell")));
-        let display = "shell: \"cargo\" \"test\"\nruns: \"/usr/bin/cargo\"\nin: \"/work\"\nRuns code from this repository.\nNot sandboxed: runs with your access to files and the network.";
-        app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+    fn command_requested(always: &[&str]) -> RecordBody {
+        RecordBody::ApprovalRequested(ApprovalRequested {
             op: Seq(5),
             intent_hash: ContentHash::of(b"intent"),
-            display: display.into(),
-            for_session: Some(oclank_core::record::ForSession::Edits),
-        })));
-        let shown = finished_text(&mut app);
-        assert!(shown.contains("cargo") && shown.contains("Not sandboxed"));
+            display: "$ cargo test --release".into(),
+            for_session: None,
+            always: always.iter().map(|&rule| rule.to_owned()).collect(),
+        })
+    }
+
+    #[test]
+    fn a_command_prompt_shows_the_command_and_offers_always_with_its_rules() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        app.apply(&record(command_requested(&["cargo test"])));
+        assert!(finished_text(&mut app).contains("$ cargo test --release"));
         let menu = screen(&app);
-        assert!(menu.contains("Run this command?") && !menu.contains("allow edits"));
+        assert!(menu.contains("Run this command?"), "{menu}");
+        assert!(menu.contains("don't ask again for `cargo test`"), "{menu}");
+        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+        assert!(screen(&app).contains("Save these rules?"));
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::AnswerAlways {
+                op: Seq(5),
+                rules: "cargo test".to_owned(),
+            })
+        );
+        assert!(!screen(&app).contains("Save these rules?"), "answered once");
+    }
+
+    #[test]
+    fn paste_goes_to_the_rules_being_edited() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        app.apply(&record(command_requested(&["cargo test"])));
+        app.key(key(KeyCode::Char('a')));
+        app.paste(" --release");
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::AnswerAlways {
+                op: Seq(5),
+                rules: "cargo test --release".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_command_prompt_without_rules_offers_only_yes_and_no() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        app.apply(&record(command_requested(&[])));
+        assert!(!screen(&app).contains("don't ask again"));
         assert_eq!(app.key(key(KeyCode::Char('a'))), None);
         assert_eq!(app.key(key(KeyCode::Down)), None);
         assert_eq!(
             app.key(key(KeyCode::Enter)),
-            Some(Command::AnswerShell {
-                id: oclank_core::frontend::ShellPromptId::initial(Seq(5)),
-                answer: oclank_core::frontend::ShellAnswer::No
+            Some(Command::Answer {
+                op: Seq(5),
+                answer: PromptAnswer::No,
+            })
+        );
+    }
+
+    #[test]
+    fn answer_keys_wait_for_the_display_while_control_keys_pass() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("shell")));
+        app.apply(&record(command_requested(&[])));
+        app.block_answers(true);
+        assert_eq!(app.key(key(KeyCode::Char('y'))), None);
+        assert_eq!(app.key(ctrl('c')), Some(Command::Cancel));
+        app.block_answers(false);
+        assert_eq!(
+            app.key(key(KeyCode::Char('y'))),
+            Some(Command::Answer {
+                op: Seq(5),
+                answer: PromptAnswer::Yes,
             })
         );
     }
@@ -428,80 +486,6 @@ mod prompt {
     }
 
     #[test]
-    fn the_validated_cap_reaches_an_open_prompt() {
-        for cap in [
-            oclank_core::record::PermissionMode::Ask,
-            oclank_core::record::PermissionMode::ReadOnly,
-        ] {
-            let mut app = app().with_mode_cap(cap);
-            app.apply(&turn_started());
-            app.apply(&record(call("edit")));
-            app.apply(&record(requested()));
-            assert!(!screen(&app).contains("allow edits"));
-            assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-            assert!(screen(&app).contains("Make this change?"));
-            assert_eq!(app.key(key(KeyCode::Down)), None);
-            assert_eq!(
-                app.key(key(KeyCode::Enter)),
-                Some(Command::Answer {
-                    op: Seq(5),
-                    answer: PromptAnswer::No,
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn fresh_caps_update_open_and_future_prompts_without_shifting_no() {
-        use oclank_core::frontend::PermissionEvent;
-        use oclank_core::record::PermissionMode;
-
-        let mut app = app().with_mode_cap(PermissionMode::Ask);
-        app.apply(&record(requested()));
-        app.key(key(KeyCode::Down));
-        let applied = |max_mode| {
-            event(EventKind::Permissions(PermissionEvent::Applied {
-                mode: PermissionMode::Ask,
-                max_mode,
-                diagnostics: Vec::new(),
-            }))
-        };
-        app.apply(&applied(PermissionMode::AutoEdit));
-        assert!(screen(&app).contains("allow edits"));
-        assert_eq!(
-            app.key(key(KeyCode::Enter)),
-            Some(Command::Answer {
-                op: Seq(5),
-                answer: PromptAnswer::No,
-            })
-        );
-        app.apply(&record(requested()));
-        assert!(
-            screen(&app).contains("allow edits"),
-            "fresh prompt uses the raised cap"
-        );
-        assert_eq!(
-            app.key(key(KeyCode::Esc)),
-            Some(Command::Answer {
-                op: Seq(5),
-                answer: PromptAnswer::No,
-            })
-        );
-        app.apply(&applied(PermissionMode::ReadOnly));
-        app.apply(&record(requested()));
-        assert!(!screen(&app).contains("allow edits"));
-        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-        app.apply(&applied(PermissionMode::FullAuto));
-        assert_eq!(
-            app.key(key(KeyCode::Char('a'))),
-            Some(Command::Answer {
-                op: Seq(5),
-                answer: PromptAnswer::ForSession,
-            })
-        );
-    }
-
-    #[test]
     fn a_cancel_still_reaches_the_turn_while_the_prompt_is_open() {
         let mut app = app();
         app.apply(&turn_started());
@@ -512,7 +496,7 @@ mod prompt {
             op: Seq(5),
             intent_hash: ContentHash::of(b"intent"),
             answer: Answer::No,
-            rule: None,
+            always: Vec::new(),
         })));
         assert!(!screen(&app).contains("Make this change?"));
     }
@@ -565,4 +549,61 @@ mod prompt {
     }
 }
 
-mod permissions;
+mod permissions {
+    use oclank_core::frontend::{EventKind, ListedRule, Permissions};
+    use oclank_core::record::{Decision, PermissionMode};
+
+    use super::*;
+    use crate::testing::event;
+
+    #[test]
+    fn permissions_asks_for_the_listing_or_switches_the_mode() {
+        let mut app = app();
+        assert_eq!(
+            submit(&mut app, "/permissions"),
+            Some(Command::ShowPermissions)
+        );
+        assert_eq!(
+            submit(&mut app, "/permissions auto-edit"),
+            Some(Command::SetMode(PermissionMode::AutoEdit))
+        );
+        assert_eq!(submit(&mut app, "/permissions everything"), None);
+        assert!(
+            finished(&mut app)
+                .join("\n")
+                .contains("switch with /permissions")
+        );
+    }
+
+    #[test]
+    fn the_listing_shows_the_mode_and_each_rule_with_its_source() {
+        let mut app = app();
+        app.apply(&event(EventKind::Permissions(Permissions {
+            mode: PermissionMode::Ask,
+            rules: vec![
+                ListedRule {
+                    decision: Decision::Ask,
+                    rule: "git push".to_owned(),
+                    source: None,
+                },
+                ListedRule {
+                    decision: Decision::Allow,
+                    rule: "cargo test".to_owned(),
+                    source: Some("/work/config/rules.toml".to_owned()),
+                },
+            ],
+            problems: vec!["/repo/.oclank/config.toml, line 2: unknown field `allow`".to_owned()],
+        })));
+        let shown = finished(&mut app).join("\n");
+        assert!(shown.contains("Mode: ask"), "{shown}");
+        assert!(shown.contains("ask   git push  (built in)"), "{shown}");
+        assert!(
+            shown.contains("allow cargo test  (/work/config/rules.toml)"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("! /repo/.oclank/config.toml, line 2"),
+            "{shown}"
+        );
+    }
+}

@@ -16,13 +16,7 @@ fn malformed_fields(body: &RecordBody) -> Vec<(String, Value)> {
             ("/sandbox/kind", json!({"none":null})),
             ("/sandbox", json!([true, "none", null])),
         ],
-        RecordBody::PermissionDecided(_) => vec![
-            ("/decision", json!({"allow":null})),
-            (
-                "/live_policy",
-                json!(["019a6d0e-7c00-7000-8000-000000000001", 1]),
-            ),
-        ],
+        RecordBody::PermissionDecided(_) => vec![("/decision", json!({"allow":null}))],
         RecordBody::ToolIntent(_) => vec![
             ("/sandbox", json!(["none", false, false])),
             ("/sandbox/applied", json!({"none":null})),
@@ -125,15 +119,7 @@ fn canonical_evidence_strings_keep_all_valid_variants() {
                 ("/mode", &["read-only", "ask", "auto-edit", "full-auto"]),
                 (
                     "/source",
-                    &[
-                        "initial",
-                        "command",
-                        "always_answer",
-                        "rules_file",
-                        "parent",
-                        "parent_update",
-                        "resume",
-                    ],
+                    &["initial", "command", "parent", "parent_update", "resume"],
                 ),
                 ("/sandbox/kind", &["none", "landlock", "seatbelt"]),
             ],

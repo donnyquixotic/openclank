@@ -1,7 +1,7 @@
 //! Test-only controls and scope snapshots retain evidence from the actual application child.
 
 use super::*;
-use oclank_core::frontend::{Command, Event, PermissionEvent, Submission};
+use oclank_core::frontend::{Command, Event, Submission};
 use oclank_core::record::InputSource;
 use std::os::unix::fs::MetadataExt as _;
 
@@ -29,21 +29,16 @@ pub(super) fn scope_snapshot(root: &Path, label: &str) {
     .unwrap();
 }
 
-pub(super) fn controls(root: PathBuf, case: String, sender: tokio::sync::mpsc::Sender<Command>) {
+pub(super) fn controls(root: PathBuf, sender: tokio::sync::mpsc::Sender<Command>) {
     std::thread::spawn(move || {
-        let reload = case.ends_with("-refresh");
-        wait(&root.join(if reload { "reload-go" } else { "queue-go" }));
+        wait(&root.join("queue-go"));
         sender
-            .blocking_send(if reload {
-                Command::ReloadPermissions
-            } else {
-                Command::Submit(Submission {
-                    text: "queued before crash".into(),
-                    attachments: vec![],
-                    images: vec![],
-                    source: InputSource::Tui,
-                })
-            })
+            .blocking_send(Command::Submit(Submission {
+                text: "queued before crash".into(),
+                attachments: vec![],
+                images: vec![],
+                source: InputSource::Tui,
+            }))
             .unwrap();
     });
 }
@@ -53,15 +48,6 @@ pub(super) fn controls(root: PathBuf, case: String, sender: tokio::sync::mpsc::S
     reason = "The isolated script fixture cuts the actual application at one record event"
 )]
 pub(super) fn event(root: &Path, case: &str, event: &Event) {
-    if case.ends_with("-refresh")
-        && root.join("reload-go").exists()
-        && matches!(
-            &event.kind,
-            EventKind::Permissions(PermissionEvent::Applied { .. })
-        )
-    {
-        fs::write(root.join("reloaded"), b"applied").unwrap();
-    }
     let cut = matches!(&event.kind,EventKind::Record(appended) if
         (case=="script-crash-intent" && matches!(appended.record.body,RecordBody::ToolIntent(_)))
         || (case=="script-crash-started" && matches!(appended.record.body,RecordBody::ProcessStarted(_))));

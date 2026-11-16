@@ -1,340 +1,460 @@
-//! Direct admission and ordinary step dispatch pin current-source command authority.
+//! The shell in a session: how the mode and the rules decide a command,
+//! what its prompt offers, and what "always" saves.
+
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
 
 use super::*;
-mod launch;
-use crate::permissions::source_load::{Attempt, Loaded, Ready};
-use crate::permissions::{
-    CommandRules, CommandSpelling, CommandView, FloorPathFacts, LiteralProjection,
-    MandatoryApproval, RootTargets, SourceEnvelope, SourceKind, Spelling, SpellingRole,
-};
+use crate::capture::CaptureContext;
+use crate::frontend::{Command, Permissions, PromptAnswer};
+use crate::permissions::RuleFiles;
 use crate::record::{
-    Decision, DenyReason, Origin, PermissionDecided, RuleRef, ToolCall, ToolStatus,
+    ContentHash, Decision, DenyReason, Exit, Ownership, ProcessIdentity, ProcessOutcome,
+    ToolOutcome, ToolStatus,
 };
-use crate::session::shell::{Admission, LaunchApproval};
+use crate::scratch::Scratch;
+use crate::tools::command::{CommandBackend, CommandFailure, PreparedCommand, ReleasedCommand};
+use crate::tools::{FileTools, ShellCall, Stop};
+use crate::workspace::Workspace;
 
-fn current(active: bool) -> (Policy, CommandRules) {
-    let redactor = Redactor::new();
-    let source = SourceEnvelope::parse(
-        SourceKind::Global,
-        Some(b"version=1\nsecret_exclusions=['private/**']\n[[deny]]\nname='current-deny'\nexecutable='/native'"),
-    )
-    .unwrap()
-    .unwrap()
-    .decode()
-    .unwrap()
-    .screen_credentials(&redactor)
-    .unwrap()
-    .project_literals(&redactor, |literal, _| {
-        Ok::<_, ()>(if active {
-            LiteralProjection::Present(literal.as_str().into())
-        } else {
-            LiteralProjection::Absent
-        })
-    })
-    .unwrap();
-    let mut policy = crate::permissions::builtin_policy(PermissionMode::Ask, policy().sandbox);
-    policy.deny_rules.extend(source.deny.clone());
-    policy.secret_exclusions = source.secret_exclusions.clone();
-    (
-        policy,
-        CommandRules::from_sources(Some(&source), None, None).unwrap(),
-    )
+/// Runs nothing, and remembers each command it was asked to run.
+#[derive(Default)]
+struct Backend {
+    ran: Arc<Mutex<Vec<String>>>,
 }
 
-fn started(fs: &SimFs, active: bool) -> Session {
-    let (policy, commands) = current(active);
-    let mut config = setup(Arc::new(FakeProvider::new(vec![])), &PLAIN);
-    config.policy = policy;
-    config.commands = commands;
-    let mut session = Session::start(writer(fs), config, Box::new(|_| {})).unwrap();
-    let input = session
-        .submit("private fixture".into(), InputSource::Tui)
-        .unwrap();
-    session.start_turn(1, vec![input]).unwrap();
-    session
+struct Prepared {
+    command: String,
+    ran: Arc<Mutex<Vec<String>>>,
+    environment: ContentHash,
 }
 
-fn call(session: &mut Session) -> Seq {
-    let op = session.writer.next_seq();
-    session
-        .append(RecordBody::ToolCall(ToolCall {
-            op,
-            call_id: String::new(),
-            tool: "shell".into(),
-            args_display: String::new(),
-            origin: Origin::User,
+impl CommandBackend for Backend {
+    fn prepare(
+        &self,
+        call: &ShellCall,
+        _: &Stop,
+    ) -> Result<Box<dyn PreparedCommand>, CommandFailure> {
+        Ok(Box::new(Prepared {
+            command: call.command().to_owned(),
+            ran: Arc::clone(&self.ran),
+            environment: ContentHash::of(b"{}"),
         }))
-        .unwrap();
-    op
-}
-
-fn spelling(path: &str) -> Spelling {
-    Spelling::new(
-        path.split('/')
-            .map(|part| part.as_bytes().to_vec())
-            .collect(),
-        SpellingRole::Traversed,
-    )
-    .unwrap()
-}
-
-fn view<'a>(
-    words: &'a [String],
-    values: &'a [&'a [u8]],
-    roots: &'a [Spelling; 2],
-) -> CommandView<'a> {
-    CommandView {
-        words,
-        values,
-        data_roots: [&roots[0], &roots[1]],
-        spellings: &[],
-        names: ["native"; 3],
-        canonical: "/native",
-        worktree_components: None,
-        arguments: &[],
-        floor_paths: FloorPathFacts {
-            root_targets: RootTargets::RootOrUnavailable,
-            output_outside_git: None,
-        },
     }
 }
 
-fn decision(session: &Session, op: Seq) -> &PermissionDecided {
-    let decisions: Vec<_> = session
-        .records
-        .iter()
-        .filter_map(|record| match &record.body {
-            RecordBody::PermissionDecided(decision) if decision.op == op => Some(decision),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(decisions.len(), 1);
-    decisions[0]
-}
+impl PreparedCommand for Prepared {
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(5)
+    }
 
-#[test]
-fn same_sequence_refresh_keeps_the_turn_companion_and_uses_live_denies() {
-    let fs = SimFs::new();
-    let mut session = started(&fs, false);
-    let frozen = session.snapshot.clone();
-    let (policy, commands) = current(true);
-    session.reload = Some(super::super::reload::Reload::new(reload::Script::new(
-        vec![Ok(Attempt::Ready(Ready {
-            loaded: Loaded {
-                policy,
-                commands,
-                max_mode: PermissionMode::FullAuto,
-                diagnostics: vec![],
-            },
-            deferred: None,
-        }))],
-    )));
-    session.reload_permissions().unwrap();
-    block_on(session.wait_reload(&CancellationToken::new(), true)).unwrap();
-    assert_eq!(session.live.seq, frozen.seq);
-    assert!(Arc::ptr_eq(&session.snapshot.policy, &frozen.policy));
-    assert!(Arc::ptr_eq(&session.snapshot.commands, &frozen.commands));
-    assert!(session.snapshot.commands.denies()[0].selector.is_none());
-    assert!(session.live.commands.denies()[0].selector.is_some());
-    let op = call(&mut session);
-    let roots = [spelling("data"), spelling("canonical-data")];
-    assert!(matches!(
-        session.decide_shell(op, view(&[], &[], &roots)).unwrap(),
-        Admission::Settled
-    ));
-    let decision = decision(&session, op);
-    assert_eq!(decision.decision, Decision::Deny);
-    assert_eq!(decision.policy, frozen.seq);
-    assert_eq!(decision.live_policy.seq, frozen.seq);
-    assert_eq!(
-        decision.rule,
-        Some(Some(RuleRef {
-            policy: frozen.seq,
-            index: 12
-        }))
-    );
-    assert!(decision.reason.contains("current-deny"));
-    assert!(
-        matches!(session.records.last().unwrap().body, RecordBody::ToolOutcome(ref outcome) if outcome.status == ToolStatus::Denied && outcome.reason == Some(DenyReason::Rule) && outcome.process.is_none() && outcome.capture.is_none() && outcome.exit.is_none())
-    );
-    block_on(session.finish_turn(
-        1,
-        Totals::default(),
-        turn::Stop::Finished(TurnEnd::Completed),
-        &CancellationToken::new(),
-    ))
-    .unwrap();
-    let input = session
-        .submit("next turn".into(), InputSource::Tui)
-        .unwrap();
-    session.start_turn(2, vec![input]).unwrap();
-    assert!(Arc::ptr_eq(
-        &session.snapshot.commands,
-        &session.live.commands
-    ));
-}
+    fn env_policy(&self) -> &ContentHash {
+        &self.environment
+    }
 
-#[test]
-fn command_screens_and_floor_precede_current_denies_and_mandatory_asks() {
-    let roots = [spelling("data"), spelling("canonical-data")];
-    let restriction = spelling("private/file");
-    let absolute = spelling("work/proj/private/file");
-    let paths = [CommandSpelling {
-        in_worktree: true,
-        restriction_spelling: &restriction,
-        absolute_spelling: &absolute,
-    }];
-    for (credential, secret, floor, expected) in [
-        (
-            true,
-            true,
-            true,
-            crate::record::PolicyDenial::CredentialInArguments,
-        ),
-        (
-            false,
-            true,
-            true,
-            crate::record::PolicyDenial::SecretExclusion,
-        ),
-        (false, false, true, crate::record::PolicyDenial::Rule),
-        (false, false, false, crate::record::PolicyDenial::Rule),
-    ] {
-        let fs = SimFs::new();
-        let mut session = started(&fs, true);
-        if secret {
-            let mut policy = (*session.live.policy).clone();
-            policy.secret_exclusions = None;
-            session.publish_policy(policy).unwrap();
-        }
-        let words = ["push", "--force"].map(str::to_owned);
-        let values = credential
-            .then_some(KNOWN.as_bytes())
-            .into_iter()
-            .collect::<Vec<_>>();
-        let mut command = view(&words, &values, &roots);
-        command.names = if floor {
-            ["git", "git", "sh"]
-        } else {
-            ["sh"; 3]
+    fn run(
+        self: Box<Self>,
+        context: &CaptureContext,
+        _: &Stop,
+        _: &mut dyn FnMut(ProcessIdentity, u32) -> bool,
+    ) -> Result<ReleasedCommand, CommandFailure> {
+        self.ran.lock().unwrap().push(self.command);
+        let empty = || {
+            context
+                .collector()
+                .and_then(crate::capture::CaptureCollector::finish)
         };
-        if secret {
-            command.spellings = &paths;
-        }
-        let op = call(&mut session);
-        assert!(matches!(
-            session.decide_shell(op, command).unwrap(),
-            Admission::Settled
-        ));
-        let recorded = decision(&session, op);
-        assert_eq!(recorded.deny_reason, Some(Some(expected)));
-        assert_eq!(
-            recorded.rule,
-            Some(
-                (expected == crate::record::PolicyDenial::Rule).then_some(RuleRef {
-                    policy: session.live.seq,
-                    index: if floor { 0 } else { 12 }
-                })
-            )
-        );
-        assert!(
-            matches!(&session.records.last().unwrap().body, RecordBody::ToolOutcome(outcome) if outcome.reason == Some(expected.into()))
-        );
-        assert!(!session.records.iter().any(|record| matches!(
-            record.body,
-            RecordBody::ToolIntent(_)
-                | RecordBody::ApprovalRequested(_)
-                | RecordBody::ProcessStarted(_)
-        )));
+        Ok(ReleasedCommand {
+            status: ToolStatus::Ok,
+            error: None,
+            message: "Command exited with code 0.".to_owned(),
+            exit: Some(Exit::Code(0)),
+            process: ProcessOutcome {
+                pgid: None,
+                reaped: true,
+                ownership: Ownership::Known,
+            },
+            duration: Duration::ZERO,
+            stdout: empty(),
+            stderr: empty(),
+        })
     }
 }
 
-#[test]
-fn private_asks_record_null_rule_and_do_not_create_a_prompt_or_intent() {
-    for (names, expected) in [
-        (["native"; 3], None),
-        (["sh"; 3], Some(MandatoryApproval::Shell)),
-    ] {
-        let fs = SimFs::new();
-        let mut session = started(&fs, false);
-        let roots = [spelling("data"), spelling("canonical-data")];
-        let mut command = view(&[], &[], &roots);
-        command.names = names;
-        let op = call(&mut session);
-        assert!(
-            matches!(session.decide_shell(op, command).unwrap(), Admission::Ask(actual) if actual == expected)
+/// A repository at `repo` with the configuration and data directories
+/// beside it, and `rules` as the global rules file.
+struct Project {
+    scratch: Scratch,
+    files: RuleFiles,
+}
+
+impl Project {
+    fn new(rules: &str) -> Self {
+        let scratch = Scratch::new();
+        scratch.file("config/rules.toml", rules);
+        scratch.file("repo/src/main.rs", "fn main() {}\n");
+        fs::create_dir_all(scratch.join("repo/.git")).unwrap();
+        let files = RuleFiles::new(
+            &workspace(&scratch),
+            Some(&scratch.join("config")),
+            &scratch.join("data"),
         );
-        let record = decision(&session, op);
-        assert_eq!(record.decision, Decision::Ask);
-        assert_eq!(record.rule, Some(None));
-        assert_eq!(record.deny_reason, Some(None));
-        assert!(matches!(
-            session.records.last().unwrap().body,
-            RecordBody::PermissionDecided(_)
-        ));
+        Self { scratch, files }
+    }
+
+    fn saved(&self) -> String {
+        fs::read_to_string(self.files.project()).unwrap_or_default()
     }
 }
 
-#[test]
-fn defining_the_private_schema_does_not_offer_or_admit_shell_calls() {
-    let mut h = harness_with(
-        vec![
-            calls(&[("private", "shell", r#"{"argv":["native"]}"#)]),
-            reply("done"),
-        ],
-        &Options {
-            registered: &["shell"],
-            ..PLAIN
-        },
-    );
-    h.say("go");
-    assert!(
-        h.provider
-            .requests()
+fn workspace(scratch: &Path) -> Workspace {
+    Workspace::open(&scratch.join("repo"), &[]).unwrap()
+}
+
+/// How the test answers a prompt.
+#[derive(Clone, Copy)]
+enum Reply {
+    Answer(PromptAnswer),
+    /// Always, saving the rules this lists.
+    Always(&'static str),
+}
+
+const NO: Reply = Reply::Answer(PromptAnswer::No);
+
+/// What one interactive turn in `mode` recorded and ran: the model makes
+/// each shell call of `commands` before it answers, and each prompt is
+/// answered with the next of `answers`.
+struct Ran {
+    bodies: Vec<RecordBody>,
+    commands: Vec<String>,
+    events: Vec<Event>,
+}
+
+fn turn(project: &Project, mode: PermissionMode, commands: &[&str], answers: Vec<Reply>) -> Ran {
+    turn_with(project, mode, commands, answers, &[], &|| {})
+}
+
+/// As [`turn`], with `before` waiting for the session as it starts, and
+/// `started` run once the session has read its first rules.
+fn turn_with(
+    project: &Project,
+    mode: PermissionMode,
+    commands: &[&str],
+    answers: Vec<Reply>,
+    before: &[Command],
+    started: &dyn Fn(),
+) -> Ran {
+    let args: Vec<String> = commands
+        .iter()
+        .map(|command| serde_json::json!({ "command": command }).to_string())
+        .collect();
+    let calls: Vec<(String, &str, &str)> = args
+        .iter()
+        .enumerate()
+        .map(|(index, args)| (format!("c{index}"), "shell", args.as_str()))
+        .collect();
+    let calls: Vec<(&str, &str, &str)> = calls
+        .iter()
+        .map(|(id, name, args)| (id.as_str(), *name, *args))
+        .collect();
+    let fs = SimFs::new();
+    let provider = Arc::new(FakeProvider::new(vec![fake::calls(&calls), reply("done")]));
+    let backend = Backend::default();
+    let ran = Arc::clone(&backend.ran);
+    let mut setup = setup(provider, &PLAIN);
+    setup.policy = Policy { mode, ..policy() };
+    setup.rules = project.files.load();
+    setup.rule_files = Some(project.files.clone());
+    setup.files = Some(Arc::new(FileTools::new(
+        workspace(&project.scratch),
+        None,
+        &crate::permissions::Exclusions::default(),
+    )));
+    setup.shell = Some(Arc::new(backend));
+    let (sender, receiver) = mpsc::channel(64);
+    for command in before {
+        sender.try_send(command.clone()).unwrap();
+    }
+    let answers = Mutex::new(answers.into_iter());
+    let last = Mutex::new(Seq(0));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&events);
+    let sink = move |event: Event| {
+        seen.lock().unwrap().push(event.clone());
+        let EventKind::Record(appended) = &event.kind else {
+            return;
+        };
+        let op = match &appended.record.body {
+            RecordBody::ApprovalRequested(requested) => requested.op,
+            // A refused answer leaves the prompt open for the next one.
+            RecordBody::Error(error) if error.class == "answer" => *last.lock().unwrap(),
+            RecordBody::TurnFinished(_) => {
+                sender.try_send(Command::Quit).unwrap();
+                return;
+            }
+            _ => return,
+        };
+        *last.lock().unwrap() = op;
+        let reply = answers
+            .lock()
+            .unwrap()
+            .next()
+            .expect("an unexpected prompt");
+        let command = match reply {
+            Reply::Answer(answer) => Command::Answer { op, answer },
+            Reply::Always(rules) => Command::AnswerAlways {
+                op,
+                rules: rules.to_owned(),
+            },
+        };
+        sender.try_send(command).unwrap();
+    };
+    let mut session = Session::start(writer(&fs), setup, Box::new(sink)).unwrap();
+    started();
+    session.submit("go".to_owned(), InputSource::Tui).unwrap();
+    block_on(session.run(receiver, Ending::Interactive, CancellationToken::new())).unwrap();
+    let commands = ran.lock().unwrap().clone();
+    let events = events.lock().unwrap().clone();
+    Ran {
+        bodies: files::bodies_of(&fs),
+        commands,
+        events,
+    }
+}
+
+impl Ran {
+    /// The rules each prompt offered to save.
+    fn prompts(&self) -> Vec<Vec<String>> {
+        self.bodies
             .iter()
-            .all(|request| request.tools.is_empty())
+            .filter_map(|body| match body {
+                RecordBody::ApprovalRequested(requested) => Some(requested.always.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn decisions(&self) -> Vec<Decision> {
+        self.bodies
+            .iter()
+            .filter_map(|body| match body {
+                RecordBody::PermissionDecided(decided) => Some(decided.decision),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn outcomes(&self) -> Vec<&ToolOutcome> {
+        self.bodies
+            .iter()
+            .filter_map(|body| match body {
+                RecordBody::ToolOutcome(outcome) => Some(outcome),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn permissions(&self) -> Vec<&Permissions> {
+        self.events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::Permissions(permissions) => Some(permissions),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn every_mode_offers_the_shell() {
+    let project = Project::new("");
+    for mode in [
+        PermissionMode::ReadOnly,
+        PermissionMode::Ask,
+        PermissionMode::AutoEdit,
+    ] {
+        let ran = turn(&project, mode, &[], Vec::new());
+        let offered = ran.bodies.iter().find_map(|body| match body {
+            RecordBody::TurnStarted(started) => started.tools.clone(),
+            _ => None,
+        });
+        assert!(
+            offered.unwrap().as_slice().contains(&"shell".to_owned()),
+            "{mode:?}"
+        );
+    }
+}
+
+#[test]
+fn a_read_only_command_runs_at_once_and_another_asks() {
+    let project = Project::new("");
+    let ran = turn(
+        &project,
+        PermissionMode::Ask,
+        &["git status && ls src", "cargo build --release"],
+        vec![NO],
     );
-    assert!(h.bodies().iter().any(|body| matches!(body, RecordBody::ToolOutcome(outcome) if outcome.reason == Some(DenyReason::NotOffered))));
-    assert!(!h.bodies().iter().any(|body| matches!(
+    assert_eq!(ran.decisions(), [Decision::Allow, Decision::Ask]);
+    assert_eq!(ran.prompts(), [vec!["cargo build".to_owned()]]);
+    assert_eq!(ran.commands, ["git status && ls src"]);
+    let denied = ran.outcomes()[1];
+    assert_eq!(
+        (denied.status, denied.reason),
+        (ToolStatus::Denied, Some(DenyReason::User))
+    );
+}
+
+#[test]
+fn always_saves_the_shown_rules_which_apply_at_once() {
+    let project = Project::new("");
+    let ran = turn(
+        &project,
+        PermissionMode::Ask,
+        &["cargo build --release && npm test", "cargo build -p core"],
+        vec![Reply::Always("cargo build; npm test")],
+    );
+    assert_eq!(
+        ran.prompts(),
+        [vec!["cargo build".to_owned(), "npm test".to_owned()]]
+    );
+    assert_eq!(
+        ran.commands,
+        ["cargo build --release && npm test", "cargo build -p core"]
+    );
+    assert_eq!(project.saved(), "allow = [\"cargo build\", \"npm test\"]\n");
+    let answered = ran.bodies.iter().find_map(|body| match body {
+        RecordBody::ApprovalAnswered(answered) => Some(answered.answer),
+        _ => None,
+    });
+    assert_eq!(answered, Some(crate::record::Answer::Always));
+}
+
+#[test]
+fn an_edited_always_saves_what_you_left_and_only_that_applies() {
+    let project = Project::new("");
+    let ran = turn(
+        &project,
+        PermissionMode::Ask,
+        &["npm run build", "npm run build -- --prod", "npm run lint"],
+        vec![Reply::Always("npm run build"), NO],
+    );
+    assert_eq!(ran.prompts()[0], ["npm run"]);
+    assert_eq!(ran.commands, ["npm run build", "npm run build -- --prod"]);
+    assert_eq!(project.saved(), "allow = [\"npm run build\"]\n");
+    let saved = ran.bodies.iter().find_map(|body| match body {
+        RecordBody::ApprovalAnswered(answered) => Some(answered.always.clone()),
+        _ => None,
+    });
+    assert_eq!(saved, Some(vec!["npm run build".to_owned()]));
+}
+
+#[test]
+fn an_edited_rule_that_is_not_plain_words_is_refused_and_the_prompt_stays() {
+    let project = Project::new("");
+    let ran = turn(
+        &project,
+        PermissionMode::Ask,
+        &["make all"],
+        vec![Reply::Always("make > out"), Reply::Always("make")],
+    );
+    assert_eq!(ran.commands, ["make all"]);
+    assert_eq!(project.saved(), "allow = [\"make\"]\n");
+    assert!(ran.bodies.iter().any(|body| matches!(
         body,
-        RecordBody::PermissionDecided(_) | RecordBody::ToolIntent(_)
+        RecordBody::Error(error) if error.class == "answer"
     )));
 }
 
 #[test]
-fn reached_command_matcher_failure_settles_before_any_permission_decision() {
-    let fs = SimFs::new();
-    let mut session = started(&fs, false);
-    let redactor = Redactor::new();
-    let source = SourceEnvelope::parse(
-        SourceKind::Global,
-        Some(b"version=1\n[[deny]]\nname='pattern'\nexecutable='./**'"),
-    )
-    .unwrap()
-    .unwrap()
-    .decode()
-    .unwrap()
-    .screen_credentials(&redactor)
-    .unwrap()
-    .project_literals(&redactor, |_, _| Ok::<_, ()>(LiteralProjection::Absent))
-    .unwrap();
-    let mut policy = (*session.live.policy).clone();
-    policy.deny_rules.truncate(12);
-    policy.deny_rules.extend(source.deny.clone());
-    session.publish_policy(policy).unwrap();
-    session.live.commands =
-        Arc::new(CommandRules::from_sources(Some(&source), None, None).unwrap());
-    let op = call(&mut session);
-    let roots = [spelling("data"), spelling("canonical-data")];
-    let invalid = [b"..".as_slice()];
-    let mut command = view(&[], &[], &roots);
-    command.worktree_components = Some(&invalid);
-    assert!(matches!(
-        session.decide_shell(op, command).unwrap(),
-        Admission::Settled
-    ));
-    assert!(!session.records.iter().any(|record| matches!(&record.body, RecordBody::PermissionDecided(decision) if decision.op == op)));
-    assert!(
-        matches!(&session.records.last().unwrap().body, RecordBody::ToolOutcome(outcome) if outcome.status == ToolStatus::Error && outcome.error.as_ref().unwrap().class == crate::record::ErrorClass::PreExecution && outcome.process.is_none() && outcome.capture.is_none())
+fn a_deny_rule_refuses_without_asking() {
+    let project = Project::new("deny = [\"make clean\"]\n");
+    let ran = turn(
+        &project,
+        PermissionMode::Ask,
+        &["ls && make clean"],
+        Vec::new(),
     );
+    assert_eq!(ran.decisions(), [Decision::Deny]);
+    assert_eq!(ran.commands, Vec::<String>::new());
+    let refused = ran.outcomes()[0];
+    assert_eq!(
+        (refused.status, refused.reason),
+        (ToolStatus::Denied, Some(DenyReason::Rule))
+    );
+}
+
+#[test]
+fn the_rules_are_read_again_as_the_turn_starts() {
+    let project = Project::new("");
+    let rules = project.scratch.join("config/rules.toml");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        &["make all"],
+        Vec::new(),
+        &[],
+        &|| {
+            fs::write(&rules, "allow = [\"make\"]\n").unwrap();
+        },
+    );
+    assert_eq!(ran.commands, ["make all"]);
+}
+
+#[test]
+fn read_only_offers_no_always_and_refuses_one() {
+    let project = Project::new("");
+    let ran = turn(
+        &project,
+        PermissionMode::ReadOnly,
+        &["make"],
+        vec![Reply::Always("make"), NO],
+    );
+    assert_eq!(ran.prompts(), [Vec::<String>::new()]);
+    assert_eq!(ran.commands, Vec::<String>::new());
+    assert!(ran.bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::Error(error) if error.class == "answer"
+    )));
+}
+
+#[test]
+fn permissions_shows_the_mode_and_every_rule_with_its_source() {
+    let project = Project::new("allow = [\"cargo test\"]\n");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        &[],
+        Vec::new(),
+        &[
+            Command::SetMode(PermissionMode::AutoEdit),
+            Command::ShowPermissions,
+        ],
+        &|| {},
+    );
+    let [shown] = ran.permissions()[..] else {
+        panic!("{:?}", ran.permissions());
+    };
+    assert_eq!(shown.mode, PermissionMode::AutoEdit);
+    let listed: Vec<(Decision, &str, bool)> = shown
+        .rules
+        .iter()
+        .map(|rule| (rule.decision, rule.rule.as_str(), rule.source.is_some()))
+        .collect();
+    assert_eq!(listed[4], (Decision::Ask, "git push", false));
+    assert_eq!(listed[5], (Decision::Allow, "cargo test", true));
+    assert!(
+        shown.rules[5]
+            .source
+            .as_deref()
+            .unwrap()
+            .ends_with("rules.toml")
+    );
+    assert!(ran.bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::Policy(policy) if policy.mode == PermissionMode::AutoEdit
+            && policy.source == ConfigSource::Command
+    )));
 }

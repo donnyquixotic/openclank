@@ -1,18 +1,16 @@
 //! Dev-only checkpoints observe actual terminal input and completed loop iterations without replacing the event source.
 
-use oclank_core::frontend::ShellPromptId;
 use std::cell::RefCell;
 
 /// A checkpoint in the real terminal loop.
 #[derive(Clone, Copy)]
 pub enum Point {
-    /// The active shell menu, when it owns keys, at receipt of an Enter.
-    Enter(Option<ShellPromptId>),
-    /// Scrollback fitting is complete, before the viewport is painted.
-    BeforePaint(Option<ShellPromptId>),
+    /// An Enter was received.
+    Enter,
     /// Input handling and any resulting engine send have completed.
     Tick,
-    /// The active edit/shell operation after its display/input barrier; None for other input contexts.
+    /// The operation whose prompt owns the keys once its display and input
+    /// barrier is past; `None` for other input.
     Displayed(Option<oclank_core::record::Op>),
 }
 
@@ -44,7 +42,7 @@ pub(crate) fn at(point: Point) {
     });
 }
 
-/// Reports edit/shell display ownership only after the terminal activation barrier completes.
+/// Reports which prompt owns the keys, once the terminal's barrier completes.
 pub(crate) fn displayed(app: &crate::app::App) {
     use crate::app::AnswerContext;
     if OBSERVER.with_borrow(Option::is_none) {
@@ -54,9 +52,8 @@ pub(crate) fn displayed(app: &crate::app::App) {
         return;
     }
     let op = match app.answer_context() {
-        Some(AnswerContext::Shell { id, .. }) => Some(id.op),
-        Some(AnswerContext::Edit(op, _)) => Some(op),
-        Some(AnswerContext::Permissions(_) | AnswerContext::Ownership(_)) | None => None,
+        Some(AnswerContext::Prompt(op)) => Some(op),
+        Some(AnswerContext::Ownership(_)) | None => None,
     };
     at(Point::Displayed(op));
 }
