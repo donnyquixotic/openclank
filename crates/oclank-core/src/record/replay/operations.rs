@@ -356,7 +356,7 @@ impl Operations {
             .values()
             .filter_map(|tool| match tool.call.origin {
                 Origin::Model { output, index } => Some((output, index)),
-                Origin::User => None,
+                Origin::User | Origin::Engine(_) => None,
             })
             .collect();
         self.uncalled

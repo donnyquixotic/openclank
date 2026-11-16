@@ -2,9 +2,9 @@ use super::*;
 use crate::App;
 use crate::testing::{OP, record};
 use oclank_core::record::{
-    AppliedSandbox, ContentHash, Origin, OwnershipSettled, PayloadKey, PayloadRef, ProcessIdentity,
-    ProcessOutcome, ProcessStarted, Reconciled, SandboxKind, Seq, ToolCall, ToolIntent,
-    ToolOutcome, ToolStatus,
+    AppliedSandbox, ContentHash, EngineOrigin, Origin, OwnershipSettled, PayloadKey, PayloadRef,
+    ProcessIdentity, ProcessOutcome, ProcessStarted, Reconciled, SandboxKind, Seq, ToolCall,
+    ToolIntent, ToolOutcome, ToolStatus,
 };
 use ratatui::crossterm::event::KeyModifiers;
 use serde_json::json;
@@ -112,6 +112,46 @@ fn key(code: KeyCode) -> KeyEvent {
 
 fn shown(app: &App) -> Vec<String> {
     app.view(120).live.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn internal_git_query_ownership_uses_a_fixed_label_without_its_native_arguments() {
+    let mut app = App::new(std::sync::Arc::new(Redactor::new()));
+    let mut internal = call(OP);
+    let RecordBody::ToolCall(call) = &mut internal else {
+        unreachable!()
+    };
+    call.tool = "git".into();
+    call.origin = Origin::Engine(EngineOrigin { parent: Seq(3) });
+    for body in [
+        internal,
+        intent(json!(["git", "private-query-argument"])),
+        outcome(OP, ProcessOwnership::Unknown, Some(17)),
+    ] {
+        app.apply(&event(body));
+    }
+    assert_eq!(shown(&app)[1], "OpenClank internal Git check");
+    assert!(!shown(&app).join("\n").contains("private-query-argument"));
+    assert_eq!(app.ownership.prompt_op(), Some(OP));
+}
+
+#[test]
+fn a_completed_internal_check_preserves_the_pending_parent_ownership_evidence() {
+    let mut app = App::new(std::sync::Arc::new(Redactor::new()));
+    app.apply(&event(call(OP)));
+    app.apply(&event(intent(json!(["echo", "parent-command"]))));
+    let query = Seq(OP.0 + 1);
+    let mut internal = call(query);
+    let RecordBody::ToolCall(call) = &mut internal else {
+        unreachable!()
+    };
+    call.tool = "git".into();
+    call.origin = Origin::Engine(EngineOrigin { parent: OP });
+    app.apply(&event(internal));
+    app.apply(&event(outcome(query, ProcessOwnership::Known, None)));
+    app.apply(&event(outcome(OP, ProcessOwnership::Unknown, Some(19))));
+    assert_eq!(app.ownership.prompt_op(), Some(OP));
+    assert_eq!(shown(&app)[1], "shell: \"echo\" \"parent-command\"");
 }
 
 #[test]
@@ -240,7 +280,7 @@ fn known_ownership_drops_evidence_without_opening_an_acknowledgement() {
     app.apply(&event(intent(json!(["echo", "owner"]))));
     app.apply(&event(outcome(OP, ProcessOwnership::Known, Some(17))));
     assert!(!app.ownership.active());
-    assert!(app.ownership.current.is_none());
+    assert!(app.ownership.current.is_empty());
     assert_eq!(app.key(key(KeyCode::Enter)), None);
 }
 
