@@ -204,12 +204,6 @@ impl Process {
         self.control = None;
         self.cancel = Cancel::Sent;
     }
-
-    /// Ends input delivery while retaining report and diagnostic pipes for cleanup.
-    pub(super) fn abandon(&mut self) {
-        self.input = None;
-        self.close_control();
-    }
 }
 
 #[cfg(test)]

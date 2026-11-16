@@ -157,8 +157,6 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         interrupted.load(Ordering::SeqCst),
         reader,
         &output,
-        redactor,
-        &mut io::stderr().lock(),
     )
 }
 
@@ -286,7 +284,6 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::ApprovalRequested(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
-            | RecordBody::ProcessStarted(_)
             | RecordBody::ToolOutcome(_)
             | RecordBody::Reconciled(_)
             | RecordBody::Checkpoint(_)
@@ -301,25 +298,4 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
         | EventKind::Change { .. }
         | EventKind::Permissions(_) => Ok(()),
     }
-}
-
-#[cfg(test)]
-#[cfg(target_os = "linux")]
-pub(crate) fn finish_native_fixture(
-    ended: Result<oclank_core::session::RunCompletion, SessionError>,
-    redactor: &Redactor,
-) -> u8 {
-    let reader = thread::spawn(|| {
-        let mut line = String::new();
-        io::stdin().lock().read_line(&mut line).map(|_| ())
-    });
-    finish::run(
-        ended,
-        false,
-        Some(reader),
-        &Output::default(),
-        redactor,
-        &mut io::stderr().lock(),
-    )
-    .unwrap()
 }

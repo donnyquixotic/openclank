@@ -442,7 +442,6 @@ mod prompt {
             result: Spill::Inline(
                 "Command exited with code 0.\nstdout:\nfirst\nsecond\nstderr:\nwarning".into(),
             ),
-            capture: None,
             touched: None,
             process: None,
             edit: None,
@@ -524,7 +523,6 @@ mod prompt {
             result: Spill::Inline(
                 "Applied edit to src/lib.rs: 1 line removed, 1 line added.".to_owned(),
             ),
-            capture: None,
             touched: None,
             process: None,
             edit: None,

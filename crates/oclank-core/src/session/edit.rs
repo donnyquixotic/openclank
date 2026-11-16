@@ -352,7 +352,6 @@ const fn outcome(op: Op, result: String) -> ToolOutcome {
         exit: None,
         duration_ms: 0,
         result: Spill::Inline(result),
-        capture: None,
         touched: None,
         process: None,
         edit: None,

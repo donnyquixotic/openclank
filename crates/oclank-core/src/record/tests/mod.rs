@@ -231,7 +231,7 @@ fn money_reads_only_from_strings() {
 
 #[test]
 fn every_record_type_has_its_durability_class() {
-    const SYNCED: [&str; 20] = [
+    const SYNCED: [&str; 19] = [
         "header",
         "segment_closed",
         "repair",
@@ -240,7 +240,6 @@ fn every_record_type_has_its_durability_class() {
         "bindings",
         "approval_answered",
         "tool_intent",
-        "process_started",
         "request_reserved",
         "checkpoint",
         "undo_intent",

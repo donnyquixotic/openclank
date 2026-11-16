@@ -10,36 +10,14 @@ use crate::record::{
     fitting,
 };
 
-/// A turn's recorded result or ownership stop awaiting final cancellation state.
-pub(super) enum Stop {
-    Finished(TurnEnd),
-    Ownership,
-}
-
-impl From<TurnEnd> for Stop {
-    fn from(reason: TurnEnd) -> Self {
-        Self::Finished(reason)
-    }
-}
-
-impl Stop {
-    pub(super) const fn reason(self, cancelled: bool) -> TurnEnd {
-        match (self, cancelled) {
-            (Self::Finished(TurnEnd::Error), _) | (Self::Ownership, false) => TurnEnd::Error,
-            (Self::Finished(_) | Self::Ownership, true) => TurnEnd::Cancelled,
-            (Self::Finished(reason), false) => reason,
-        }
-    }
-}
-
 impl Session {
     /// Runs one turn: delivers the oldest waiting inputs that fit the list
     /// bound, then steps until the turn ends, and records how it ended.
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::NoInput`], [`SessionError::TurnOpen`] or
-    /// [`SessionError::OwnershipAcknowledgement`] with nothing written.
+    /// Returns [`SessionError::NoInput`] or [`SessionError::TurnOpen`] with
+    /// nothing written.
     /// Execution errors may leave the turn open. No further turn is
     /// dispatched after these failures; the caller ends the process, and
     /// resume settles any unfinished work.
@@ -50,9 +28,6 @@ impl Session {
         let replay = self.fold()?;
         if let Some(turn) = replay.open_turn {
             return Err(SessionError::TurnOpen(turn));
-        }
-        if let Some(op) = super::ownership::pending(&replay) {
-            return Err(SessionError::OwnershipAcknowledgement(op));
         }
         let mut inputs = replay.queued_inputs;
         inputs.truncate(fitting(&inputs));
@@ -65,14 +40,9 @@ impl Session {
         let turn = replay.turn + 1;
         self.start_turn(turn, inputs)?;
         let mut totals = Totals::default();
-        #[cfg(feature = "test-support")]
-        if let Some(fixture) = self.command_fixture.take() {
-            self.test_command_output(fixture, cancel).await?;
-            return self.finish_turn(turn, &totals, TurnEnd::Completed.into(), cancel);
-        }
         let reason = loop {
             if totals.steps == self.max_steps {
-                break Stop::Finished(TurnEnd::MaxSteps);
+                break TurnEnd::MaxSteps;
             }
             if let step::Next::End(reason) = self.step(cancel, &mut totals).await? {
                 break reason;
@@ -86,10 +56,14 @@ impl Session {
         &mut self,
         turn: u32,
         totals: &Totals,
-        reason: Stop,
+        reason: TurnEnd,
         cancel: &CancellationToken,
     ) -> Result<TurnFinished, SessionError> {
-        let reason = reason.reason(cancel.is_cancelled());
+        let reason = match reason {
+            TurnEnd::Error => TurnEnd::Error,
+            _ if cancel.is_cancelled() => TurnEnd::Cancelled,
+            reason => reason,
+        };
         let finished = TurnFinished {
             turn,
             reason,
@@ -112,12 +86,6 @@ impl Session {
             None
         };
         let names = self.offering.as_ref().map(Offering::names);
-        #[cfg(feature = "test-support")]
-        let names = if self.command_fixture.is_some() {
-            Some(vec!["shell".into()])
-        } else {
-            names
-        };
         let mut started = TurnStarted {
             tools: Some(OfferedTools::new(names.unwrap_or_default())?),
             turn,

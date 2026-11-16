@@ -2,14 +2,7 @@
 //! its application tests. Configuration, sessions and output remain private
 //! to this entry point.
 
-#[cfg(target_os = "linux")]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Direct preparation and blocking transport helpers retain test-only callers."
-    )
-)]
+#[cfg(unix)]
 mod command;
 mod config;
 mod connect;
@@ -262,10 +255,6 @@ mod tests {
         assert_eq!(opened.get(), 1);
     }
 }
-
-#[cfg(test)]
-#[cfg(target_os = "linux")]
-mod native_fatal;
 
 #[cfg(test)]
 #[cfg(target_os = "linux")]

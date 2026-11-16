@@ -261,7 +261,6 @@ const fn not_executed(op: Op, reason: DenyReason) -> ToolOutcome {
         exit: None,
         duration_ms: 0,
         result: Spill::Inline(String::new()),
-        capture: None,
         touched: None,
         process: None,
         edit: None,
@@ -380,8 +379,8 @@ fn interrupted(tool: &ToolOperation, worktree: &str, inspector: &dyn Inspector) 
         status: ToolStatus::Interrupted,
         result: Spill::Inline(result),
         touched,
-        process: runs_command.then(|| ProcessOutcome {
-            pgid: tool.process.as_ref().map(|process| process.pgid),
+        process: runs_command.then_some(ProcessOutcome {
+            pgid: None,
             reaped: false,
             ownership: Ownership::Unknown,
         }),

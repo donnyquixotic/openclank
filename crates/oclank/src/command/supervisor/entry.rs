@@ -11,9 +11,9 @@ use std::sync::atomic::AtomicBool;
 use nix::sys::prctl::{set_child_subreaper, set_pdeathsig};
 use nix::sys::signal::Signal;
 use nix::unistd::{close, getppid};
-use oclank_core::record::ProcessIdentity;
 
 use super::error::{Cause, Failure, Protocol, Stage};
+use crate::command::transport::ProcessIdentity;
 use crate::command::{helper, transport};
 
 /// Routes the private supervisor before application startup.

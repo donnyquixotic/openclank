@@ -44,16 +44,11 @@ pub(crate) fn at(point: Point) {
 
 /// Reports which prompt owns the keys, once the terminal's barrier completes.
 pub(crate) fn displayed(app: &crate::app::App) {
-    use crate::app::AnswerContext;
     if OBSERVER.with_borrow(Option::is_none) {
         return;
     }
     if app.answers_blocked() {
         return;
     }
-    let op = match app.answer_context() {
-        Some(AnswerContext::Prompt(op)) => Some(op),
-        Some(AnswerContext::Ownership(_)) | None => None,
-    };
-    at(Point::Displayed(op));
+    at(Point::Displayed(app.answer_context()));
 }

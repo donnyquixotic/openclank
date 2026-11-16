@@ -34,6 +34,8 @@ toml_edit = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+# Killing a command's process group.
+rustix = { workspace = true, features = ["process"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 command-fds = { workspace = true }
@@ -41,9 +43,6 @@ command-fds = { workspace = true }
 nix = { workspace = true, features = ["process"] }
 rustix = { workspace = true, features = ["process", "linux_4_11"] }
 signal-hook = { workspace = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-rustix = { workspace = true }
 
 [dev-dependencies]
 oclank-tui = { workspace = true, features = ["test-support"] }

@@ -86,7 +86,6 @@ fn edited(builder: &mut Builder, op: Seq, paths: &[&str]) {
         exit: None,
         duration_ms: 1,
         result: Spill::Inline("edited".to_owned()),
-        capture: None,
         touched: Some(touched),
         process: None,
         edit: None,

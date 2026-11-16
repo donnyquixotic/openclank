@@ -48,7 +48,6 @@ impl Status {
                 | RecordBody::ApprovalRequested(_)
                 | RecordBody::ApprovalAnswered(_)
                 | RecordBody::ToolIntent(_)
-                | RecordBody::ProcessStarted(_)
                 | RecordBody::ToolOutcome(_)
                 | RecordBody::Reconciled(_)
                 | RecordBody::Checkpoint(_)

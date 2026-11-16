@@ -4,22 +4,20 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::sys::wait::{WaitPidFlag, waitpid};
 use nix::unistd::Pid;
-use oclank_core::record::{Exit, Layout, NewSession, Ownership, SessionId, Writer};
-use oclank_core::redact::Redactor;
+use oclank_core::record::{Exit, Ownership};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::fixture::{KEY, Scratch};
+use crate::command::transport::Completion;
+use crate::fixture::Scratch;
 
 mod completion;
 mod fatal;
-mod publication;
 mod synthetic;
 mod waitability;
 
@@ -98,8 +96,6 @@ fn native_client_fixture() {
         "cancel" => cancel(&root, &executable),
         "timeout" => timeout(&root, &executable),
         "stopped" => stopped(&root, &executable),
-        "rejected" => rejected(&root, &executable),
-        "publication" => publication::case(&root, &executable),
         "ignored-chld" | "no-child-wait" => waitability::case(&root, &executable, &case),
         "unreaped-report" | "unreaped-launch" | "unreaped-lost" => {
             fatal::case(&root, &executable, &case);
@@ -114,26 +110,17 @@ fn native_client_fixture() {
     );
 }
 
-fn writer(root: &Path) -> (Writer, Layout) {
-    let mut redactor = Redactor::new();
-    redactor.add_known_value(KEY).unwrap();
-    let id = SessionId::generate();
-    let layout = Layout::new(root.join("records").join(id.to_string()));
-    let writer = Writer::create(
-        Arc::new(crate::store::FileSystem),
-        Arc::new(redactor),
-        layout.clone(),
-        NewSession {
-            id,
-            repository: root.to_str().unwrap().into(),
-            worktree: root.to_str().unwrap().into(),
-            git: None,
-            branch: None,
-            parent: None,
-        },
-    )
-    .unwrap();
-    (writer, layout)
+/// Runs `spec`, returning the account and what the command printed.
+fn collect(
+    executable: &Path,
+    spec: &SandboxSpec<'_>,
+    stop: &Stop,
+) -> (Result<Account, Failure>, String) {
+    let mut printed = Vec::new();
+    let account = run(executable, spec, stop, &mut |bytes| {
+        printed.extend_from_slice(bytes);
+    });
+    (account, String::from_utf8_lossy(&printed).into_owned())
 }
 
 fn spec<'a>(root: &'a Path, script: &str, timeout_ms: u64) -> SandboxSpec<'a> {
@@ -158,56 +145,26 @@ fn stop(timeout_ms: u64) -> Stop {
 }
 
 fn basic(root: &Path, executable: &Path) {
-    fs::write(root.join("secret"), KEY).unwrap();
-    let (writer, layout) = writer(root);
-    let context = writer.capture_context();
-    let mut identity = None;
-    let result = run(
+    let began = Instant::now();
+    let (account, printed) = collect(
         executable,
-        &spec(
-            root,
-            "printf out; cat secret; printf err >&2; exit 7",
-            10000,
-        ),
-        &context,
+        &spec(root, "printf out; printf err >&2; exit 7", 10000),
         &stop(10000),
-        |supervisor, command| {
-            assert_ne!(supervisor.pid, command.pid);
-            assert_eq!(command.pid, command.pgid);
-            assert_eq!(fs::read_dir(layout.payloads()).unwrap().count(), 0);
-            identity = Some(supervisor);
-            true
-        },
-    )
-    .unwrap();
-    let (account, stdout, stderr, duration) = result.into_parts();
-    let Account::Report { pgid, report } = account else {
+    );
+    let Ok(Account::Report(report)) = account else {
         panic!("native report missing");
     };
     assert_eq!(report.exit, Exit::Code(7));
     assert_eq!(report.completion, Completion::Exited);
     assert_eq!(report.ownership, Ownership::Known);
-    assert!(pgid > 0);
-    let stdout = stdout.unwrap();
-    let stderr = stderr.unwrap();
-    assert!(stdout.matches_context(&context));
-    assert!(stderr.matches_context(&context));
-    assert_eq!(
-        stdout.info().bytes_total,
-        u64::try_from(3 + KEY.len()).unwrap()
+    assert!(
+        ["outerr", "errout"].contains(&printed.as_str()),
+        "{printed}"
     );
-    assert!(!stdout.info().inline.text.contains(KEY));
-    assert!(!stdout.info().retained.text.contains(KEY));
-    assert_eq!(stderr.info().inline.text, "err");
-    assert_eq!(stderr.info().bytes_total, 3);
-    assert_eq!(fs::read_dir(layout.payloads()).unwrap().count(), 0);
-    assert!(identity.is_some());
-    assert!(duration < Duration::from_secs(5));
+    assert!(began.elapsed() < Duration::from_secs(5));
 }
 
 fn large(root: &Path, executable: &Path) {
-    let (writer, _) = writer(root);
-    let context = writer.capture_context();
     let mut spec = spec(
         root,
         "printf '%s' \"${#LARGE}\"; i=0; while [ \"$i\" -lt 4096 ]; do printf 'a\\377\\000'; printf 'stderr' >&2; i=$((i+1)); done",
@@ -217,60 +174,34 @@ fn large(root: &Path, executable: &Path) {
         unreachable!();
     };
     environment.insert("LARGE".into(), "x".repeat(100 * 1024));
-    let result = run(executable, &spec, &context, &stop(10000), |_, _| true).unwrap();
-    let (account, stdout, stderr, _) = result.into_parts();
-    let Account::Report { report, .. } = account else {
+    let mut printed = 0;
+    let account = run(executable, &spec, &stop(10000), &mut |bytes| {
+        printed += bytes.len();
+    });
+    let Ok(Account::Report(report)) = account else {
         panic!("large spec failed");
     };
     assert_eq!(report.exit, Exit::Code(0));
     assert_eq!(report.stdout.bytes, 6 + 3 * 4096);
     assert_eq!(report.stderr.bytes, 6 * 4096);
-    let stdout = stdout.unwrap();
-    let stderr = stderr.unwrap();
-    assert!(stdout.info().replaced);
-    assert!(stdout.info().inline.omitted_bytes > 0);
-    assert!(stdout.info().inline.text.starts_with("102400"));
-    assert_eq!(stdout.info().bytes_total, report.stdout.bytes);
-    assert_eq!(stderr.info().bytes_total, report.stderr.bytes);
-    assert!(!stdout.info().failed && !stderr.info().failed);
+    assert_eq!(printed as u64, report.stdout.bytes + report.stderr.bytes);
 }
 
 fn failures(root: &Path, executable: &Path) {
-    let (writer, _) = writer(root);
-    let context = writer.capture_context();
     let mut input = spec(root, "exit 0", 10000);
     input.lookup = "/missing-native-client-target".into();
-    let result = run(executable, &input, &context, &stop(10000), |_, _| {
-        panic!("failed target started")
-    })
-    .unwrap();
-    let (account, stdout, stderr, _) = result.into_parts();
+    let (account, printed) = collect(executable, &input, &stop(10000));
     assert!(matches!(
         account,
-        Account::LaunchError(LaunchError { errno: 2, .. })
+        Ok(Account::LaunchError(LaunchError { errno: 2, .. }))
     ));
-    assert_eq!(stdout.unwrap().info().bytes_total, 0);
-    assert_eq!(stderr.unwrap().info().bytes_total, 0);
+    assert_eq!(printed, "");
     input.engine_pid = 0;
-    let result = run(executable, &input, &context, &stop(10000), |_, _| {
-        panic!("wrong parent started")
-    })
-    .unwrap();
-    let (account, stdout, stderr, _) = result.into_parts();
-    assert!(matches!(
-        account,
-        Account::Lost {
-            pgid: None,
-            completion: Completion::Exited
-        }
-    ));
-    assert!(stdout.unwrap().info().failed);
-    assert!(stderr.unwrap().info().failed);
+    let (account, _) = collect(executable, &input, &stop(10000));
+    assert!(matches!(account, Ok(Account::Lost)));
 }
 
 fn cancel(root: &Path, executable: &Path) {
-    let (writer, _) = writer(root);
-    let context = writer.capture_context();
     let stop = stop(10000);
     let token = stop.cancel().clone();
     let ready = root.join("ready");
@@ -282,25 +213,33 @@ fn cancel(root: &Path, executable: &Path) {
         token.cancel();
         assert!(ready.exists(), "target never installed its trap");
     });
-    let result = run(executable, &spec(root, "trap '' TERM; : > ready; i=0; while [ \"$i\" -lt 600 ]; do sleep .02; i=$((i+1)); done", 10000), &context, &stop, |_, _| true).unwrap();
+    let began = Instant::now();
+    let (account, _) = collect(
+        executable,
+        &spec(
+            root,
+            "trap '' TERM; : > ready; i=0; while [ \"$i\" -lt 600 ]; do sleep .02; i=$((i+1)); done",
+            10000,
+        ),
+        &stop,
+    );
     canceller.join().unwrap();
-    let (account, _, _, duration) = result.into_parts();
-    let Account::Report { report, .. } = account else {
+    let Ok(Account::Report(report)) = account else {
         panic!("cancel report missing");
     };
     assert_eq!(report.completion, Completion::Cancelled);
     assert_eq!(report.exit, Exit::Signal(9));
     assert_eq!(report.ownership, Ownership::Known);
-    assert!(duration >= Duration::from_secs(5));
-    assert!(duration < Duration::from_secs(9));
+    assert!(began.elapsed() >= Duration::from_secs(5));
+    assert!(began.elapsed() < Duration::from_secs(9));
 }
 
 #[test]
-fn native_client_collects_writer_screened_streams_only_after_supervisor_reap() {
+fn native_client_passes_both_streams_on_and_releases_after_supervisor_reap() {
     driver("basic");
 }
 #[test]
-fn native_client_delivers_large_spec_and_collects_both_binary_streams() {
+fn native_client_delivers_large_spec_and_passes_both_binary_streams_on() {
     driver("large");
 }
 #[test]
@@ -313,72 +252,36 @@ fn native_client_cancel_releases_a_term_resistant_native_tree() {
 }
 
 fn timeout(root: &Path, executable: &Path) {
-    let (writer, _) = writer(root);
-    let context = writer.capture_context();
-    let result = run(executable, &spec(root, "trap '' TERM; : > ready; i=0; while [ \"$i\" -lt 600 ]; do sleep .02; i=$((i+1)); done", 2000), &context, &stop(2000), |_, _| true).unwrap();
-    let (account, _, _, duration) = result.into_parts();
-    let Account::Report { report, .. } = account else {
+    let began = Instant::now();
+    let (account, _) = collect(
+        executable,
+        &spec(
+            root,
+            "trap '' TERM; : > ready; i=0; while [ \"$i\" -lt 600 ]; do sleep .02; i=$((i+1)); done",
+            2000,
+        ),
+        &stop(2000),
+    );
+    let Ok(Account::Report(report)) = account else {
         panic!("timeout report missing");
     };
     assert!(root.join("ready").exists());
     assert_eq!(report.completion, Completion::TimedOut);
     assert_eq!(report.exit, Exit::Signal(9));
     assert_eq!(report.ownership, Ownership::Known);
-    assert!(duration >= Duration::from_secs(7));
-    assert!(duration < Duration::from_secs(11));
+    assert!(began.elapsed() >= Duration::from_secs(7));
+    assert!(began.elapsed() < Duration::from_secs(11));
 }
 
 fn stopped(root: &Path, executable: &Path) {
-    let (writer, layout) = writer(root);
-    let context = writer.capture_context();
     let stop = stop(10000);
     stop.cancel().cancel();
-    let result = run(
-        executable,
-        &spec(root, ": > spawned", 10000),
-        &context,
-        &stop,
-        |_, _| panic!("cancelled operation spawned"),
-    );
-    assert!(matches!(result, Err(Failure::Stopped(Stopped::Cancelled))));
+    let (account, _) = collect(executable, &spec(root, ": > spawned", 10000), &stop);
+    assert!(matches!(account, Err(Failure::Stopped(Stopped::Cancelled))));
     let stop = Stop::new(CancellationToken::new(), Instant::now());
-    let result = run(
-        executable,
-        &spec(root, ": > spawned", 10000),
-        &context,
-        &stop,
-        |_, _| panic!("expired operation spawned"),
-    );
-    assert!(matches!(result, Err(Failure::Stopped(Stopped::TimedOut))));
+    let (account, _) = collect(executable, &spec(root, ": > spawned", 10000), &stop);
+    assert!(matches!(account, Err(Failure::Stopped(Stopped::TimedOut))));
     assert!(!root.join("spawned").exists());
-    assert_eq!(fs::read_dir(layout.payloads()).unwrap().count(), 0);
-}
-
-fn rejected(root: &Path, executable: &Path) {
-    let (writer, layout) = writer(root);
-    let context = writer.capture_context();
-    let began = Instant::now();
-    let result = run(
-        executable,
-        &spec(
-            root,
-            "trap '' TERM; : > ready; printf prefix; i=0; while [ \"$i\" -lt 600 ]; do sleep .02; i=$((i+1)); done",
-            10000,
-        ),
-        &context,
-        &stop(10000),
-        |_, _| {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !root.join("ready").exists() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            assert!(root.join("ready").exists());
-            false
-        },
-    );
-    assert!(matches!(result, Err(Failure::StartedRejected)));
-    assert!(began.elapsed() >= Duration::from_secs(5));
-    assert_eq!(fs::read_dir(layout.payloads()).unwrap().count(), 0);
 }
 
 #[test]
@@ -386,12 +289,8 @@ fn native_client_preserves_native_timeout_and_reaps_before_release() {
     driver("timeout");
 }
 #[test]
-fn native_client_stop_observed_before_spawn_creates_no_child_or_capture() {
+fn native_client_stop_observed_before_spawn_creates_no_child() {
     driver("stopped");
-}
-#[test]
-fn native_client_rejected_started_cleans_and_discards_capture() {
-    driver("rejected");
 }
 
 #[test]
@@ -403,11 +302,11 @@ fn native_client_drains_reports_and_diagnostics_without_crossing_streams() {
     driver("diagnostics");
 }
 #[test]
-fn native_client_preserves_partition_screening_read_failure_and_actual_exit() {
+fn native_client_keeps_the_exit_of_a_command_whose_stream_read_failed() {
     driver("stream-failure");
 }
 #[test]
-fn native_client_truncated_report_keeps_only_received_prefix_with_unknown_ownership() {
+fn native_client_truncated_report_keeps_only_received_prefix_and_is_lost() {
     driver("truncated");
 }
 #[test]
@@ -420,20 +319,15 @@ fn native_client_rejects_partial_trailing_frame_after_actual_exit() {
 }
 
 #[test]
-fn native_client_publication_failure_preserves_actual_execution_status() {
-    driver("publication");
-}
-
-#[test]
-fn native_client_actual_report_wait_failure_discards_capture() {
+fn native_client_actual_report_wait_failure_is_unreaped() {
     driver("unreaped-report");
 }
 #[test]
-fn native_client_actual_launch_error_wait_failure_discards_capture() {
+fn native_client_actual_launch_error_wait_failure_is_unreaped() {
     driver("unreaped-launch");
 }
 #[test]
-fn native_client_actual_lost_cleanup_wait_failure_discards_capture() {
+fn native_client_actual_lost_cleanup_wait_failure_is_unreaped() {
     driver("unreaped-lost");
 }
 

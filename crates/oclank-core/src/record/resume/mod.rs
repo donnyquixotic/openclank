@@ -12,7 +12,6 @@ mod children;
 mod details;
 mod edit;
 mod policy;
-mod probe;
 mod reconcile;
 mod settle;
 mod upgrade;
@@ -34,7 +33,6 @@ use crate::redact::Redactor;
 pub use details::ReconcileDetails;
 pub use edit::Inspected;
 pub use policy::PolicyPublicationError;
-pub use probe::{BoundSupervisor, Probe, ProcessHandle, Processes, STOP_WAIT, Unbound, probe};
 pub use reconcile::{Action, MAX_NOTE_BYTES, ReconcileError};
 pub use upgrade::GitUpgradeError;
 

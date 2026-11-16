@@ -28,7 +28,6 @@ pub(super) fn cut_session() -> SimFs {
     b.prompt(calls[3]);
     b.answer(calls[3], Answer::No);
     b.intent(calls[4], "shell", sandboxed(false));
-    b.process(calls[4]);
     b.intent(calls[5], "shell", unsandboxed());
     b.edit(calls[6], "src/lib.rs");
     b.compaction();

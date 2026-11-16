@@ -334,7 +334,6 @@ fn admission(op: Seq, ask: bool) -> Vec<RecordBody> {
         exit: None,
         duration_ms: 4,
         result: Spill::Inline("Applied edit to src/lib.rs.".to_owned()),
-        capture: None,
         touched: Some(vec![Touched {
             path: "src/lib.rs".to_owned(),
             before: Some(ContentHash::of(b"before")),

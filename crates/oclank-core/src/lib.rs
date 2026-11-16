@@ -7,7 +7,6 @@
 //! provider's wire protocol.
 
 pub mod behavior;
-pub mod capture;
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 pub mod frontend;
 pub mod permissions;

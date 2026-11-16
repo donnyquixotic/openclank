@@ -370,7 +370,7 @@ fn in_exec_the_end_of_input_cancels_nothing_and_delivers_every_queued_input() {
     });
     let session = Session::start(writer(&fs), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
     let last = block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
-    assert_eq!(last, RunCompletion::Completed(Some(TurnEnd::Completed)));
+    assert_eq!(last, Some(TurnEnd::Completed));
     let ran = Ran { fs, provider };
     let states: Vec<InputState> = ran.inputs().iter().map(|(_, input)| input.state).collect();
     assert_eq!(states, [InputState::Immediate, InputState::Queued]);
@@ -398,7 +398,7 @@ fn a_quit_signalled_after_the_input_ended_still_cancels_the_running_turn() {
     });
     let session = Session::start(writer(&fs), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
     let last = block_on(session.run(commands, Ending::Exec, quit)).unwrap();
-    assert_eq!(last, RunCompletion::Completed(Some(TurnEnd::Cancelled)));
+    assert_eq!(last, Some(TurnEnd::Cancelled));
     let ran = Ran { fs, provider };
     assert!(ran.ends_with_shutdown());
 }
@@ -418,7 +418,7 @@ fn a_quit_signalled_between_turns_ends_the_session() {
     .unwrap();
     assert_eq!(
         block_on(session.run(commands, Ending::Interactive, quit)).unwrap(),
-        RunCompletion::Completed(None)
+        None
     );
     assert!(Ran { fs, provider }.ends_with_shutdown());
 }

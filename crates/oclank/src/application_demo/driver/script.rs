@@ -42,10 +42,7 @@ pub(super) fn exercise(case: &str) {
                 .iter()
                 .any(|record| record["type"] == "tool_outcome"
                     && record["status"] == "error"
-                    && record["exit"]["code"] == 1
-                    && record["process"]["reaped"] == true
-                    && record["capture"]["stdout"]["state"] == "complete"
-                    && record["capture"]["stderr"]["state"] == "complete")
+                    && record["exit"]["code"] == 1)
         );
     } else if case.starts_with("script-crash-") {
         crash(&root, case, first, &mut terminal);
@@ -66,9 +63,7 @@ pub(super) fn exercise(case: &str) {
         assert!(
             records(&root)
                 .iter()
-                .any(|record| record["type"] == "tool_outcome"
-                    && record["status"] == status
-                    && record["process"]["reaped"] == true)
+                .any(|record| record["type"] == "tool_outcome" && record["status"] == status)
         );
         verify_tree_gone(&root);
         assert!(!root.join("work/out").exists());
@@ -81,20 +76,19 @@ fn refuse(root: &Path, case: &str, first: u64, terminal: &mut Terminal) {
     terminal.keys(if case == "script-no" { "n" } else { "\x03" });
     terminal.until(|_| {
         assert!(
-            !records(root).iter().any(|record| matches!(
-                record["type"].as_str(),
-                Some("tool_intent" | "process_started")
-            )),
+            !records(root)
+                .iter()
+                .any(|record| matches!(record["type"].as_str(), Some("tool_intent"))),
             "denied script dispatched"
         );
         root.join("finished").exists()
     });
     finish(root, terminal);
     let all = records(root);
-    assert!(!all.iter().any(|record| matches!(
-        record["type"].as_str(),
-        Some("tool_intent" | "process_started")
-    )));
+    assert!(
+        !all.iter()
+            .any(|record| matches!(record["type"].as_str(), Some("tool_intent")))
+    );
     assert!(
         all.iter()
             .any(|record| record["type"] == "tool_outcome" && record["status"] == "denied")
@@ -127,11 +121,11 @@ fn pending_after(root: &Path, terminal: &mut Terminal, after: u64) -> u64 {
 
 fn assert_pending(root: &Path, op: u64) {
     let all = records(root);
-    assert!(!all.iter().any(|record| record["op"] == op
-        && matches!(
-            record["type"].as_str(),
-            Some("tool_intent" | "process_started")
-        )));
+    assert!(
+        !all.iter()
+            .any(|record| record["op"] == op
+                && matches!(record["type"].as_str(), Some("tool_intent")))
+    );
     let requested = all
         .iter()
         .find(|record| record["type"] == "approval_requested" && record["op"] == op)
@@ -186,9 +180,7 @@ fn verify_success(root: &Path) {
     }
     assert_eq!(
         all.iter()
-            .filter(|record| record["type"] == "tool_outcome"
-                && record["status"] == "ok"
-                && record["process"]["reaped"] == true)
+            .filter(|record| record["type"] == "tool_outcome" && record["status"] == "ok")
             .count(),
         2
     );
@@ -220,13 +212,6 @@ fn crash(root: &Path, case: &str, op: u64, terminal: &mut Terminal) {
             .iter()
             .any(|record| record["type"] == "tool_intent" && record["args"]["command"].is_string())
     );
-    assert_eq!(
-        before
-            .iter()
-            .filter(|record| record["type"] == "process_started")
-            .count(),
-        usize::from(started)
-    );
     assert!(!before.iter().any(|record| record["type"] == "tool_outcome"));
     fs::write(root.join("crash-go"), b"go").unwrap();
     assert_eq!(terminal.wait(), 86, "{}", terminal.shown());
@@ -234,10 +219,10 @@ fn crash(root: &Path, case: &str, op: u64, terminal: &mut Terminal) {
     if started {
         verify_tree_gone(root);
     }
-    reopen(root, started);
+    reopen(root);
 }
 
-fn reopen(root: &Path, started: bool) {
+fn reopen(root: &Path) {
     let before = records(root);
     let queued = before
         .iter()
@@ -298,12 +283,6 @@ fn reopen(root: &Path, started: bool) {
         );
         assert_eq!(
             all.iter()
-                .filter(|record| record["type"] == "process_started")
-                .count(),
-            usize::from(started)
-        );
-        assert_eq!(
-            all.iter()
                 .filter(|record| record["type"] == "reconciled")
                 .count(),
             1
@@ -314,7 +293,7 @@ fn reopen(root: &Path, started: bool) {
             .collect::<Vec<_>>();
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0]["status"], "reconciled");
-        for field in ["exit", "capture", "process"] {
+        for field in ["exit", "process"] {
             assert!(outcomes[0][field].is_null());
         }
         let resumed = all
@@ -383,7 +362,7 @@ fn application_script_no_and_cancel_prevent_dispatch() {
     }
 }
 #[test]
-fn application_script_native_cancellation_and_timeout_return_reaped_accounts() {
+fn application_script_native_cancellation_and_timeout_stop_the_command() {
     for case in ["script-cancel", "script-timeout", "script-error"] {
         isolated(case);
     }

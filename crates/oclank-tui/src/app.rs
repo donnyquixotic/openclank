@@ -22,13 +22,6 @@ use crate::screen;
 use crate::status::Status;
 use crate::transcript::Transcript;
 
-/// What the answer keys belong to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AnswerContext {
-    Prompt(oclank_core::record::Op),
-    Ownership(oclank_core::record::Op),
-}
-
 /// One session's interface.
 pub struct App {
     redactor: Arc<Redactor>,
@@ -41,7 +34,6 @@ pub struct App {
     prompt: Option<Prompt>,
     /// The terminal alone clears this barrier after showing the display and draining old input.
     answers_blocked: bool,
-    ownership: ownership::Ownership,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -70,7 +62,6 @@ impl App {
             models: Vec::new(),
             prompt: None,
             answers_blocked: false,
-            ownership: ownership::Ownership::default(),
         }
     }
 
@@ -84,7 +75,6 @@ impl App {
     /// Takes in one event from the engine.
     pub fn apply(&mut self, event: &Event) {
         self.transcript.apply(event);
-        self.ownership.apply(event, &self.redactor);
         self.status.apply(event);
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
@@ -120,14 +110,9 @@ impl App {
         self.status.working()
     }
 
-    /// What the answer keys belong to, if anything.
-    pub(crate) fn answer_context(&self) -> Option<AnswerContext> {
-        if let Some(op) = self.ownership.prompt_op() {
-            return Some(AnswerContext::Ownership(op));
-        }
-        self.prompt
-            .as_ref()
-            .map(|prompt| AnswerContext::Prompt(prompt.op()))
+    /// The operation whose prompt the answer keys belong to, if any.
+    pub(crate) fn answer_context(&self) -> Option<oclank_core::record::Op> {
+        self.prompt.as_ref().map(Prompt::op)
     }
 
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
@@ -151,18 +136,11 @@ impl App {
             let safe = match key.code {
                 KeyCode::Esc => true,
                 KeyCode::Char('n' | 'N') => self.answer_context().is_some(),
-                KeyCode::Char('q') => self.ownership.active(),
                 _ => false,
             };
             if !safe {
                 return None;
             }
-        }
-        if self.ownership.active() && !ctrl {
-            if key.code == KeyCode::Esc && self.working() {
-                return Some(Command::Cancel);
-            }
-            return self.ownership.key(key);
         }
         if let Some(prompt) = &mut self.prompt
             && !ctrl
@@ -257,9 +235,7 @@ impl App {
         let prompt = if self.answers_blocked && self.answer_context().is_some() {
             Some(vec![crate::row::Row::plain("Review the display above.")])
         } else {
-            self.ownership
-                .rows()
-                .or_else(|| self.prompt.as_ref().map(Prompt::rows))
+            self.prompt.as_ref().map(Prompt::rows)
         };
         View {
             live: self
@@ -316,5 +292,3 @@ impl App {
 
 #[cfg(test)]
 mod tests;
-
-mod ownership;

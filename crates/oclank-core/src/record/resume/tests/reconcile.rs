@@ -423,7 +423,6 @@ fn a_record_appended_between_actions_is_in_the_replay_and_seen_by_the_next_actio
             exit: None,
             duration_ms: 0,
             result: Spill::Inline("settled elsewhere".to_owned()),
-            capture: None,
             touched: None,
             process: None,
             edit: None,

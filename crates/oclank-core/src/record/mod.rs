@@ -56,20 +56,14 @@ pub use replay::{
 };
 pub use request::*;
 pub use resume::{
-    Action, BoundSupervisor, GitUpgradeError, Inspected, Inspector, MAX_NOTE_BYTES,
-    PolicyPublicationError, Probe, ProcessHandle, Processes, ReconcileDetails, ReconcileError,
-    ResumeError, ResumedSession, STOP_WAIT, Unbound, probe, resume,
+    Action, GitUpgradeError, Inspected, Inspector, MAX_NOTE_BYTES, PolicyPublicationError,
+    ReconcileDetails, ReconcileError, ResumeError, ResumedSession, resume,
 };
 pub use session::*;
 pub use tool::*;
 pub use types::*;
 pub use undo::*;
-pub use writer::{
-    Appended, CaptureFailures, CaptureOutcomeError, CaptureOutcomeErrorKind,
-    CapturePublicationFailure, CapturePublicationStage, CapturePublishError, CaptureResultError,
-    CapturedAppended, NewSession, OutputInfo, OutputReadError, OutputReader, OutputStream,
-    OutputView, PublishedCapture, PublishedInfo, ReservedCapture, WriteError, Writer,
-};
+pub use writer::{Appended, NewSession, WriteError, Writer};
 
 use serde::{Deserialize, Serialize};
 
@@ -152,7 +146,6 @@ pub enum RecordBody {
     ApprovalRequested(ApprovalRequested),
     ApprovalAnswered(ApprovalAnswered),
     ToolIntent(ToolIntent),
-    ProcessStarted(ProcessStarted),
     ToolOutcome(ToolOutcome),
     Reconciled(Reconciled),
     Checkpoint(Checkpoint),
@@ -180,7 +173,6 @@ impl RecordBody {
             | Self::Bindings(_)
             | Self::ApprovalAnswered(_)
             | Self::ToolIntent(_)
-            | Self::ProcessStarted(_)
             | Self::RequestReserved(_)
             | Self::Checkpoint(_)
             | Self::UndoIntent(_)

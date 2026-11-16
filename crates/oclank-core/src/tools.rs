@@ -4,12 +4,9 @@
 
 mod apply;
 mod arguments;
-#[expect(
-    missing_docs,
-    reason = "plain boundary data: field names carry the meaning"
-)]
 pub mod command;
 mod files;
+mod output;
 mod shell;
 mod stop;
 mod write;
@@ -28,6 +25,7 @@ pub use arguments::{
     ReadArgs, ReadCall,
 };
 pub use files::{Change, FileTools, ReadFailure};
+pub(crate) use output::{CommandOutput, OutputCollector};
 pub use shell::ShellCall;
 pub use stop::{Stop, Stopped};
 pub use write::{

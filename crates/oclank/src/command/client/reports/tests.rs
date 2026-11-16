@@ -1,5 +1,5 @@
 use super::*;
-use crate::command::transport::{Completion, StreamReport};
+use crate::command::transport::{Completion, ProcessIdentity, Started, StreamReport};
 use oclank_core::record::{Exit, Ownership};
 
 fn identity(pid: u32) -> ReportFrame<'static> {
@@ -55,28 +55,7 @@ fn running() -> Reports {
         reports.accept(identity(100)).unwrap(),
         Event::Identity
     ));
-    let Event::Started {
-        supervisor,
-        command,
-    } = reports.accept(started()).unwrap()
-    else {
-        panic!("started event missing");
-    };
-    assert_eq!(
-        supervisor,
-        ProcessIdentity {
-            pid: 100,
-            start_time: 8192,
-            boot_id: "actual-boot".into()
-        }
-    );
-    assert_eq!(
-        command,
-        Started {
-            pid: 101,
-            pgid: 101
-        }
-    );
+    assert!(matches!(reports.accept(started()).unwrap(), Event::Started));
     reports
 }
 

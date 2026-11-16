@@ -1,11 +1,29 @@
-//! A finite PTY fixture drives both the actual interface and the production reopen entry.
+//! A finite PTY fixture that drives the real interface, in a new session or
+//! a resumed one.
 
-use super::*;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::io::{Read, Write};
 
-pub(crate) struct Terminal {
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Locates the production binary built beside the unit-test directory.
+pub(super) fn binary() -> PathBuf {
+    std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("oclank")
+}
+
+pub(super) struct Terminal {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
     reader: Box<dyn Read + Send>,
@@ -16,28 +34,14 @@ pub(crate) struct Terminal {
 }
 
 impl Terminal {
-    pub(crate) fn unit(root: &Path, case: &str) -> Self {
-        let mut command = CommandBuilder::new(std::env::current_exe().unwrap());
-        command.env_clear();
-        command.args([
-            "--exact",
-            "native_fatal::child",
-            "--nocapture",
-            "--test-threads=1",
-        ]);
-        command.env(CASE, case);
-        command.env(ROOT, root);
-        Self::spawn(root, command)
-    }
-
-    pub(crate) fn resume(root: &Path, id: &str) -> Self {
+    pub(super) fn resume(root: &Path, id: &str) -> Self {
         let mut command = CommandBuilder::new(binary());
         command.env_clear();
         command.args(["--resume", id]);
         Self::spawn(root, command)
     }
 
-    pub(crate) fn spawn(root: &Path, mut command: CommandBuilder) -> Self {
+    pub(super) fn spawn(root: &Path, mut command: CommandBuilder) -> Self {
         let pty = native_pty_system()
             .openpty(PtySize {
                 rows: 30,
@@ -72,27 +76,24 @@ impl Terminal {
         }
     }
 
-    pub(crate) fn shown(&self) -> String {
+    pub(super) fn shown(&self) -> String {
         String::from_utf8_lossy(&self.output).into_owned()
     }
-    pub(crate) fn cooked(&self) -> bool {
+    pub(super) fn cooked(&self) -> bool {
         let termios: libc::termios = self.master.get_termios().unwrap().into();
         termios.c_lflag == self.baseline
     }
-    pub(crate) fn wait_for_raw(&mut self) {
-        self.until(|terminal| !terminal.cooked());
-    }
-    pub(crate) fn wait_for(&mut self, text: &str) {
+    pub(super) fn wait_for(&mut self, text: &str) {
         self.until(|terminal| terminal.shown().contains(text));
     }
-    pub(crate) fn keys(&mut self, text: &str) {
+    pub(super) fn keys(&mut self, text: &str) {
         self.writer.write_all(text.as_bytes()).unwrap();
     }
-    pub(crate) fn answer(&mut self, text: &str) {
+    pub(super) fn answer(&mut self, text: &str) {
         self.writer.write_all(text.as_bytes()).unwrap();
         self.writer.write_all(b"\n").unwrap();
     }
-    pub(crate) fn wait(&mut self) -> u32 {
+    pub(super) fn wait(&mut self) -> u32 {
         let mut status = None;
         self.until(|terminal| {
             status = terminal.child.try_wait().unwrap();
@@ -101,7 +102,7 @@ impl Terminal {
         self.drain();
         status.unwrap().exit_code()
     }
-    pub(crate) fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
+    pub(super) fn until(&mut self, mut done: impl FnMut(&mut Self) -> bool) {
         let deadline = Instant::now() + PATIENCE;
         loop {
             self.drain();

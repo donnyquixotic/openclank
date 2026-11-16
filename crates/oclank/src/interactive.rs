@@ -20,8 +20,6 @@ use tokio_util::sync::CancellationToken;
 use crate::launch::{self, LaunchError};
 use crate::report;
 
-mod finish;
-
 /// Why the interactive session could not run.
 #[derive(Debug, thiserror::Error)]
 enum InteractiveError {
@@ -31,8 +29,6 @@ enum InteractiveError {
     Runtime(io::Error),
     #[error("the terminal: {0}")]
     Terminal(io::Error),
-    #[error("writing the recovery instruction: {0}")]
-    Output(io::Error),
     #[error("the session stopped unexpectedly")]
     Engine,
     #[error(transparent)]
@@ -128,7 +124,9 @@ fn run(redactor: &mut Redactor, known: &OnceLock<Redactor>) -> Result<u8, Intera
     // interface that failed still leaves a clean shutdown behind it.
     drop(sender);
     let ended = engine.join().map_err(|_| InteractiveError::Engine)?;
-    finish::run(ended, shown, redactor, &mut io::stderr().lock())
+    shown.map_err(InteractiveError::Terminal)?;
+    ended.map_err(InteractiveError::Session)?;
+    Ok(0)
 }
 
 #[cfg(test)]
@@ -158,13 +156,3 @@ mod tests {
 #[cfg(test)]
 #[cfg(unix)]
 mod process_tests;
-
-#[cfg(test)]
-#[cfg(target_os = "linux")]
-pub(crate) fn finish_native_fixture(
-    ended: Result<oclank_core::session::RunCompletion, SessionError>,
-    shown: io::Result<()>,
-    redactor: &Redactor,
-) -> u8 {
-    finish::run(ended, shown, redactor, &mut io::stderr().lock()).unwrap()
-}

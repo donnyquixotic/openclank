@@ -1,4 +1,4 @@
-//! The thread a file tool runs on, so the engine keeps serving the front-end
+//! The thread a tool runs on, so the engine keeps serving the front-end
 //! while it waits. The tool checks its stop, which observes the turn's
 //! cancellation, so a cancelled call returns promptly.
 
@@ -20,7 +20,7 @@ impl<T: Send + 'static> Worker<T> {
     fn spawn(work: impl FnOnce() -> T + Send + 'static) -> io::Result<Self> {
         let (sender, result) = oneshot::channel();
         let thread = thread::Builder::new()
-            .name("oclank-files".to_owned())
+            .name("oclank-tool".to_owned())
             .spawn(move || {
                 // A dropped receiver means the session stopped waiting.
                 sender.send(work()).ok();

@@ -13,7 +13,7 @@ mod read_state;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use blocks::{attachment_text, capture_notices, image_block, stored_block, user_text};
+use blocks::{attachment_text, image_block, stored_block, user_text};
 pub use ledger::{Ledger, LedgerOverflow};
 pub use operations::{
     Attempt, CompactionOperation, Operations, ToolOperation, ToolState, UncalledToolUse,
@@ -123,12 +123,10 @@ impl<'r> Fold<'r> {
     }
 
     fn tool_outcome(&mut self, seq: Seq, outcome: &ToolOutcome, payloads: &Payloads<'_>) {
-        let notices = capture_notices(outcome, payloads, &mut self.missing);
         let Some(call) = self.calls.get(&outcome.op).copied() else {
             return;
         };
-        let mut text = user_text(&outcome.result, payloads, &mut self.missing);
-        text.push_str(&notices);
+        let text = user_text(&outcome.result, payloads, &mut self.missing);
         match call.origin {
             Origin::User => {
                 let ran = ContentBlock::Text {
@@ -148,7 +146,7 @@ impl<'r> Fold<'r> {
                 let result = ContentBlock::ToolResult {
                     tool_use_id: call.call_id.clone(),
                     text: if unavailable {
-                        format!("{ARGUMENTS_UNAVAILABLE}{notices}")
+                        ARGUMENTS_UNAVAILABLE.to_owned()
                     } else {
                         text
                     },
@@ -223,7 +221,6 @@ impl<'r> Fold<'r> {
             | RecordBody::ApprovalRequested(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
-            | RecordBody::ProcessStarted(_)
             | RecordBody::Reconciled(_)
             | RecordBody::Checkpoint(_)
             | RecordBody::UndoIntent(_)

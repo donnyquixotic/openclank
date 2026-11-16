@@ -3,7 +3,7 @@
 //! a crash at any point leaves a prefix that the next resume completes
 //! without asking again, and the same action repeated writes nothing.
 
-use super::{Probe, Processes, ResumedSession, Session, children, probe, settle};
+use super::{ResumedSession, Session, children, settle};
 use crate::record::{
     LedgerOverflow, Money, Op, OwnershipSettled, ReconcileEntry, ReconcileKind, Reconciled,
     RecordBody, Replay, SessionId, StopObserved, ToolOperation, ToolState, UndoOutcome, UndoStatus,
@@ -108,28 +108,6 @@ impl ResumedSession {
         self.reconcile.retain(|listed| listed != entry);
         self.refold()?;
         Ok(())
-    }
-
-    /// Probes the supervisor of an uncertain effect `entry` names, in the
-    /// root or a child, before the user chooses. `None` when the operation
-    /// started no process, or the entry is not an open uncertain effect, so
-    /// no stop is offered.
-    #[must_use]
-    pub fn probe(&self, entry: &ReconcileEntry, processes: &dyn Processes) -> Option<Probe> {
-        if entry.kind != ReconcileKind::UncertainEffect {
-            return None;
-        }
-        let replay = if entry.session == self.session.id() {
-            &self.replay
-        } else {
-            &self.children.get(&entry.session)?.replay
-        };
-        let tool = replay.operations.tools.get(&entry.op?)?;
-        if tool.is_read_candidate() {
-            return None;
-        }
-        let started = tool.process.as_ref()?;
-        (tool.state() == ToolState::Uncertain).then(|| probe(processes, &started.supervisor))
     }
 
     /// Settles every listed entry in order as headless `--reconcile` does:

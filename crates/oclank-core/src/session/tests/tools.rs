@@ -64,9 +64,7 @@ fn recorded_exclusions_do_not_enable_tools_in_the_empty_offering_path() {
     }
     assert!(!bodies.iter().any(|body| matches!(
         body,
-        RecordBody::PermissionDecided(_)
-            | RecordBody::ToolIntent(_)
-            | RecordBody::ProcessStarted(_)
+        RecordBody::PermissionDecided(_) | RecordBody::ToolIntent(_)
     )));
 }
 
@@ -180,7 +178,6 @@ fn a_call_naming_a_tool_the_turn_did_not_offer_is_answered_and_never_evaluated()
             | RecordBody::ApprovalRequested(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
-            | RecordBody::ProcessStarted(_)
     )));
     let output = h.records().iter().find_map(|record| match record.body {
         RecordBody::ModelOutput(_) => Some(record.seq),
@@ -228,7 +225,7 @@ fn a_call_naming_a_tool_the_turn_did_not_offer_is_answered_and_never_evaluated()
         assert_eq!(outcome.reason, Some(DenyReason::NotOffered));
         assert_eq!(outcome.duration_ms, 0);
         assert_eq!(result(&outcome), text);
-        assert!(outcome.error.is_none() && outcome.capture.is_none() && outcome.envelope.is_none());
+        assert!(outcome.error.is_none() && outcome.envelope.is_none());
     }
 
     let messages = &h.provider.requests()[1].messages;
