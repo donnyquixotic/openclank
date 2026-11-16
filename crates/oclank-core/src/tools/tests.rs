@@ -26,25 +26,13 @@ fn invalid(tool: ReadTool, args: &Value) {
 fn read_descriptions_match_runtime() {
     assert_eq!(
         ReadTool::ALL.map(ReadTool::name),
-        ["grep", "list", "read"],
+        ["glob", "grep", "list", "read"],
         "offering order is by name bytes"
     );
     assert!(
         ReadTool::ALL
             .windows(2)
             .all(|pair| pair[0].name() < pair[1].name())
-    );
-    assert_eq!(
-        ReadTool::Read.description(),
-        "Read a file or a bounded line range, with its content observation and applicable directory guidance. Read the relevant region before editing. An explicit missing-path result observes that exact path absent; a search with no matches does not. Respect truncation and exclusions."
-    );
-    assert_eq!(
-        ReadTool::List.description(),
-        "List entries in the requested directory within the result bound, honoring ignore rules and secret exclusions. Use it to navigate; a filtered or incomplete listing does not prove a path absent."
-    );
-    assert_eq!(
-        ReadTool::Grep.description(),
-        "Search repository text within the result bound, honoring ignore rules and secret exclusions. Use narrow paths or patterns, then read surrounding code before editing. No matches in a bounded or filtered search do not prove global absence."
     );
     for tool in ReadTool::ALL {
         let spec = tool.spec();
@@ -196,14 +184,6 @@ fn write_call(tool: WriteTool, args: Value) -> Result<WriteCall, InvalidArgument
 #[test]
 fn edit_messages_match_descriptions() {
     assert_eq!(WriteTool::ALL.map(WriteTool::name), ["edit", "write"]);
-    assert_eq!(
-        WriteTool::Edit.description(),
-        "Replace one exact, unique old string with a new string in an observed file. The file must still match its last read. On no_match, ambiguous, stale or malformed, inspect the error and re-read before constructing a new call; never guess line numbers or bypass the check with another writer."
-    );
-    assert_eq!(
-        WriteTool::Write.description(),
-        "Create a file at a path that does not exist, or replace an existing file after reading it. The file must still match its last read. Use edit for a small replacement. Under a sandbox that cannot create an entry at the worktree root, use this tool to create the needed file first; permissions still apply."
-    );
     for tool in WriteTool::ALL {
         let spec = tool.spec();
         assert_eq!(

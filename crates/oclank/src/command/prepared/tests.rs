@@ -1,6 +1,5 @@
 use super::*;
 use crate::fixture::Scratch;
-use crate::repository::Selection;
 use oclank_core::permissions::{RootTargets, builtin_policy, command_screen};
 use oclank_core::record::{PermissionMode, SandboxKind, SandboxState};
 use oclank_core::redact::Redactor;
@@ -49,11 +48,8 @@ fn search(work: &Path, bin: &Path) -> SearchPath {
     SearchPath::new(work, Some(&std::env::join_paths([bin]).unwrap())).unwrap()
 }
 
-fn binding(work: &Path, scratch: &Path) -> Binding {
-    Selection::discover(work, &scratch.join("data"))
-        .unwrap()
-        .binding()
-        .unwrap()
+fn binding(work: &Path, _scratch: &Path) -> Binding {
+    crate::repository::bind(work).unwrap()
 }
 
 fn argv(program: &str, words: &[&str]) -> Vec<String> {
@@ -253,22 +249,15 @@ fn exact_inputs_are_prepared_once_and_missing_bare_words_remain_unqualified() {
 }
 
 #[test]
-fn bound_scope_and_worktree_mismatch_are_rejected_before_input_preparation() {
+fn a_worktree_mismatch_is_rejected_before_input_preparation() {
     let (scratch, work, bin) = fixture();
     let search = search(&work, &bin);
-    for (binding, mismatch) in [
-        (Binding::Unbound(work.to_str().unwrap().into()), false),
-        (Binding::Plain(scratch.to_str().unwrap().into()), true),
-    ] {
-        let result =
-            PreparedCommand::prepare_with(&search, argv("tool", &["./probe"]), &binding, |_| {
-                panic!("invalid scope reached native inputs")
-            });
-        assert!(
-            matches!(result, Err(PrepareError::ScopeMismatch) if mismatch)
-                || matches!(result, Err(PrepareError::UnboundScope) if !mismatch)
-        );
-    }
+    let binding = Binding::Plain(scratch.to_str().unwrap().into());
+    let result =
+        PreparedCommand::prepare_with(&search, argv("tool", &["./probe"]), &binding, |_| {
+            panic!("invalid scope reached native inputs")
+        });
+    assert!(matches!(result, Err(PrepareError::ScopeMismatch)));
 }
 
 #[test]

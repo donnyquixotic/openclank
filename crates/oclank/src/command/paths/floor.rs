@@ -26,7 +26,6 @@ impl GitLocations {
     ) -> Result<Self, PrepareError> {
         let (worktree, git) = match binding {
             Binding::Plain(_) => return Ok(Self::NoGit),
-            Binding::Unbound(_) => return Err(PrepareError::UnboundScope),
             Binding::Repository { worktree, git, .. } => (worktree, git),
         };
         let marker = Path::new(worktree).join(".git");

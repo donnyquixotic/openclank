@@ -3,12 +3,13 @@
 //! the description shown before the change is installed. Pure, so every
 //! platform's backend classifies and describes a change alike.
 
+use std::io;
 use std::time::Duration;
 
 use memchr::memmem;
 use similar::{ChangeTag, TextDiff};
 
-use super::{EditArgs, WriteCall, WriteFailure};
+use super::{EditArgs, Stopped, WriteCall};
 use crate::record::EditClass;
 
 /// Lines of unchanged context around each changed run in a description.
@@ -187,6 +188,29 @@ fn malformed(what: &str) -> WriteFailure {
 
 const fn edit_failure(class: EditClass, message: String) -> WriteFailure {
     WriteFailure::Edit { class, message }
+}
+
+/// Why an edit or a write cannot apply before its intent.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteFailure {
+    /// Classified for the edit's reliability: `no_match`, `ambiguous`,
+    /// `stale` or `malformed`, with the guidance the model receives.
+    #[error("{message}")]
+    Edit {
+        /// Never `applied` or `not_observed_absent`.
+        class: EditClass,
+        /// Names the class.
+        message: String,
+    },
+    /// A link, kind or size refusal, as fixed text without content.
+    #[error("{0}")]
+    Refused(String),
+    /// The model is told the error's kind.
+    #[error(transparent)]
+    Io(#[from] io::Error),
+    /// Cancelled, or past preparation's deadline.
+    #[error(transparent)]
+    Stopped(#[from] Stopped),
 }
 
 #[cfg(test)]

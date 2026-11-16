@@ -23,13 +23,11 @@ pub(crate) struct Stores<'a> {
 
 impl GrantStores for Stores<'_> {
     fn for_session(&self, root: &[Record], session: &[Record]) -> io::Result<Box<dyn Grants + '_>> {
-        let root_scope =
-            ResumedScope::discover(root, self.data, self.redactor).map_err(scope_error)?;
+        let root_scope = ResumedScope::discover(root, self.redactor).map_err(scope_error)?;
         let selected = if std::ptr::eq(root, session) {
             root_scope
         } else {
-            let child =
-                ResumedScope::discover(session, self.data, self.redactor).map_err(scope_error)?;
+            let child = ResumedScope::discover(session, self.redactor).map_err(scope_error)?;
             if !child.shares_repository(&root_scope) {
                 return Err(scope_error(ScopeFailure::Mismatch));
             }
@@ -67,10 +65,7 @@ struct Scoped<'a> {
 
 impl Grants for Scoped<'_> {
     fn store(&self, rule: &Rule) -> io::Result<Stored> {
-        let scope = self
-            .binding
-            .sources()
-            .ok_or_else(|| scope_error(ScopeFailure::Mismatch))?;
+        let scope = self.binding.sources();
         update::store_rule(
             self.data,
             &scope,
@@ -93,7 +88,3 @@ fn scope_error(error: ScopeFailure) -> io::Error {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;
-
-#[cfg(test)]
-#[cfg(not(unix))]
-mod unsupported;

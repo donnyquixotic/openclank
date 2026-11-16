@@ -29,10 +29,7 @@ impl Native {
             backend: Backend {
                 search: SearchPath::new(worktree, Some(std::ffi::OsStr::new("/usr/bin:/bin")))
                     .unwrap(),
-                binding: crate::repository::Selection::discover(worktree, data)
-                    .unwrap()
-                    .binding()
-                    .unwrap(),
+                binding: crate::repository::bind(worktree).unwrap(),
                 data: Arc::new(DataRoots::new(data, data).unwrap()),
                 environment: vec![].into(),
                 home: Some(data.to_owned()),

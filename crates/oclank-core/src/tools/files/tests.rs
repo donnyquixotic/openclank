@@ -1,0 +1,427 @@
+use std::fs;
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::permissions::SecretExclusions;
+use crate::record::{EditClass, JsonObject};
+use crate::scratch::Scratch;
+use crate::tools::{ReadCall, ReadTool, WriteCall, WriteFailure, WriteTool};
+
+fn tools(root: &Scratch) -> FileTools {
+    FileTools::new(
+        Workspace::open(root, &[]).unwrap(),
+        None,
+        &SecretExclusions::default(),
+    )
+}
+
+fn stop() -> Stop {
+    Stop::new(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_secs(30),
+    )
+}
+
+fn args(value: Value) -> JsonObject {
+    serde_json::from_value(value).unwrap()
+}
+
+fn read_call(tool: ReadTool, value: Value) -> ReadCall {
+    tool.validate(&args(value)).unwrap()
+}
+
+fn write_call(tool: WriteTool, value: Value) -> WriteCall {
+    tool.validate(&args(value)).unwrap()
+}
+
+/// Runs a read tool as the session does once it is allowed.
+fn run(tools: &FileTools, tool: ReadTool, value: Value) -> Result<String, ReadFailure> {
+    let call = read_call(tool, value);
+    let location = tools.workspace().locate(call.path()).unwrap();
+    let none = SecretExclusions::default();
+    match &call {
+        ReadCall::Read(args) => tools.read(args, &location, &none, &stop()),
+        ReadCall::List(_) => tools.list(&location, &none, &stop()),
+        ReadCall::Glob(args) => tools.glob(args, &location, &none, &stop()),
+        ReadCall::Grep(args) => tools.grep(args, &location, &none, &stop()),
+    }
+}
+
+/// Computes and saves a change as the session does once it is allowed.
+fn change(tools: &FileTools, tool: WriteTool, value: Value) -> Result<String, WriteFailure> {
+    let call = write_call(tool, value);
+    let location = tools.workspace().locate(call.path()).unwrap();
+    let change = tools.prepare(&call, &location)?;
+    Ok(tools.save(&change).unwrap())
+}
+
+fn edit_class(failure: WriteFailure) -> EditClass {
+    match failure {
+        WriteFailure::Edit { class, .. } => class,
+        other => panic!("not an edit failure: {other}"),
+    }
+}
+
+#[test]
+fn a_read_shows_numbered_lines_and_refuses_what_is_not_text() {
+    let root = Scratch::new();
+    root.file("src/lib.rs", "one\ntwo\nthree\n");
+    root.file("blob.bin", "abc\u{0}def\n");
+    let tools = tools(&root);
+    assert_eq!(
+        run(
+            &tools,
+            ReadTool::Read,
+            json!({"path": "src/lib.rs", "offset": 2, "limit": 1})
+        )
+        .unwrap(),
+        "     2\ttwo\n[Lines 2-2 of 3; read from line 3 for more.]\n"
+    );
+    for path in ["blob.bin", "src"] {
+        assert!(matches!(
+            run(&tools, ReadTool::Read, json!({"path": path})),
+            Err(ReadFailure::Failed(_))
+        ));
+    }
+    assert!(matches!(
+        run(&tools, ReadTool::Read, json!({"path": "missing.rs"})),
+        Err(ReadFailure::Io(_))
+    ));
+}
+
+#[test]
+fn guidance_comes_from_the_personal_file_and_the_repository_down_to_the_workspace() {
+    let root = Scratch::new();
+    fs::create_dir(root.join(".git")).unwrap();
+    root.file("AGENTS.md", "Top rules.");
+    root.file("crates/AGENTS.md", "Crate rules.\n");
+    root.file("crates/core/src/AGENTS.md", "Nested rules.");
+    let personal = root.file("personal/AGENTS.md", "Mine.");
+    let workspace = Workspace::open(&root.join("crates/core"), &[]).unwrap();
+    let tools = FileTools::new(workspace, Some(&personal), &SecretExclusions::default());
+    let guidance = tools.guidance();
+    let order: Vec<_> = ["Mine.", "Top rules.", "Crate rules."]
+        .into_iter()
+        .map(|text| guidance.find(text).unwrap())
+        .collect();
+    assert!(order.is_sorted(), "{guidance}");
+    assert!(guidance.contains("Repository guidance from crates/AGENTS.md (applies to crates/):"));
+    assert!(!guidance.contains("Nested rules."));
+
+    root.file("crates/core/src/lib.rs", "fn main() {}\n");
+    let first = run(&tools, ReadTool::Read, json!({"path": "src/lib.rs"})).unwrap();
+    assert!(
+        first.starts_with(
+            "Repository guidance from src/AGENTS.md (applies to src/):\nNested rules.\n"
+        )
+    );
+    let second = run(&tools, ReadTool::Read, json!({"path": "src/lib.rs"})).unwrap();
+    assert!(!second.contains("Nested rules."));
+}
+
+#[test]
+fn listings_and_searches_skip_ignored_excluded_and_git_entries() {
+    let root = Scratch::new();
+    fs::create_dir(root.join(".git")).unwrap();
+    root.file(".gitignore", "target/\ngenerated.rs\n");
+    root.file("src/generated.rs", "needle\n");
+    root.file("target/out.rs", "needle\n");
+    root.file(".env", "needle\n");
+    root.file("src/lib.rs", "a\nneedle here\n");
+    root.file("src/Main.rs", "NEEDLE\n");
+    root.file("README.md", "needle\n");
+    let tools = tools(&root);
+    assert_eq!(
+        run(&tools, ReadTool::List, json!({})).unwrap(),
+        ".gitignore\nREADME.md\nsrc/\n"
+    );
+    let found = run(&tools, ReadTool::Grep, json!({"pattern": "needle"})).unwrap();
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(
+        found,
+        format!("README.md:1: needle\nsrc{sep}lib.rs:2: needle here\n")
+    );
+    let narrowed = run(
+        &tools,
+        ReadTool::Grep,
+        json!({"pattern": "needle", "glob": "*.rs", "ignore_case": true}),
+    )
+    .unwrap();
+    assert_eq!(
+        narrowed,
+        format!("src{sep}Main.rs:1: NEEDLE\nsrc{sep}lib.rs:2: needle here\n")
+    );
+    let globbed = run(&tools, ReadTool::Glob, json!({"pattern": "*.rs"})).unwrap();
+    let mut paths: Vec<_> = globbed.lines().collect();
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [format!("src{sep}Main.rs"), format!("src{sep}lib.rs")]
+    );
+    assert_eq!(
+        run(&tools, ReadTool::Grep, json!({"pattern": "absent"})).unwrap(),
+        "No matches.\n"
+    );
+    assert!(matches!(
+        run(&tools, ReadTool::Grep, json!({"pattern": "("})),
+        Err(ReadFailure::Failed(_))
+    ));
+}
+
+#[test]
+fn a_search_that_is_cancelled_stops() {
+    let root = Scratch::new();
+    root.file("a.txt", "x\n");
+    let tools = tools(&root);
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let call = read_call(ReadTool::Grep, json!({"pattern": "x"}));
+    let ReadCall::Grep(args) = &call else {
+        unreachable!()
+    };
+    let location = tools.workspace().locate(".").unwrap();
+    let stopped = Stop::new(cancel, Instant::now() + Duration::from_secs(30));
+    assert!(matches!(
+        tools.grep(args, &location, &SecretExclusions::default(), &stopped),
+        Err(ReadFailure::Stopped(Stopped::Cancelled))
+    ));
+}
+
+#[test]
+fn an_edit_needs_a_read_and_applies_after_other_changes_when_still_unique() {
+    let root = Scratch::new();
+    let path = root.file("notes.txt", "alpha\nbeta\n");
+    let tools = tools(&root);
+    let edit = |old: &str, new: &str| {
+        change(
+            &tools,
+            WriteTool::Edit,
+            json!({"path": "notes.txt", "old_string": old, "new_string": new}),
+        )
+    };
+    assert_eq!(
+        edit_class(edit("alpha", "ALPHA").unwrap_err()),
+        EditClass::Stale
+    );
+    run(&tools, ReadTool::Read, json!({"path": "notes.txt"})).unwrap();
+    assert_eq!(
+        edit("alpha", "ALPHA").unwrap(),
+        "Wrote notes.txt (11 bytes)."
+    );
+    fs::write(&path, "ALPHA\nbeta\ngamma\n").unwrap();
+    let noted = edit("beta", "BETA").unwrap();
+    assert!(
+        noted.contains("other changes since it was last read"),
+        "{noted}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "ALPHA\nBETA\ngamma\n");
+    fs::write(&path, "rewritten\n").unwrap();
+    assert_eq!(
+        edit_class(edit("gamma", "G").unwrap_err()),
+        EditClass::Stale
+    );
+}
+
+#[test]
+fn an_unchanged_file_reports_why_an_edit_cannot_apply() {
+    let root = Scratch::new();
+    root.file("notes.txt", "same same\n");
+    let tools = tools(&root);
+    run(&tools, ReadTool::Read, json!({"path": "notes.txt"})).unwrap();
+    let edit = |old: &str| {
+        change(
+            &tools,
+            WriteTool::Edit,
+            json!({"path": "notes.txt", "old_string": old, "new_string": "x"}),
+        )
+        .unwrap_err()
+    };
+    assert_eq!(edit_class(edit("absent")), EditClass::NoMatch);
+    assert_eq!(edit_class(edit("same")), EditClass::Ambiguous);
+    assert_eq!(edit_class(edit("")), EditClass::Malformed);
+}
+
+#[test]
+fn a_write_creates_directories_and_replaces_only_an_up_to_date_file() {
+    let root = Scratch::new();
+    let tools = tools(&root);
+    let write = |path: &str, content: &str| {
+        change(
+            &tools,
+            WriteTool::Write,
+            json!({"path": path, "content": content}),
+        )
+    };
+    assert_eq!(
+        write("a/b/new.txt", "hi").unwrap(),
+        "Created a/b/new.txt (2 bytes).".replace('/', std::path::MAIN_SEPARATOR_STR)
+    );
+    assert_eq!(fs::read_to_string(root.join("a/b/new.txt")).unwrap(), "hi");
+    assert_eq!(
+        write("a/b/new.txt", "again").unwrap().split(' ').next(),
+        Some("Wrote")
+    );
+    let existing = root.file("old.txt", "before");
+    assert_eq!(
+        edit_class(write("old.txt", "after").unwrap_err()),
+        EditClass::Stale
+    );
+    run(&tools, ReadTool::Read, json!({"path": "old.txt"})).unwrap();
+    fs::write(&existing, "changed").unwrap();
+    assert_eq!(
+        edit_class(write("old.txt", "after").unwrap_err()),
+        EditClass::Stale
+    );
+    run(&tools, ReadTool::Read, json!({"path": "old.txt"})).unwrap();
+    write("old.txt", "after").unwrap();
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "after");
+    let leftovers: Vec<_> = fs::read_dir(&*root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().contains(".oclank-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+#[test]
+fn a_save_keeps_the_file_permissions() {
+    let root = Scratch::new();
+    let path = root.file("script.sh", "old");
+    let mut permissions = fs::metadata(&path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&path, permissions).unwrap();
+    let tools = tools(&root);
+    run(&tools, ReadTool::Read, json!({"path": "script.sh"})).unwrap();
+    // Windows refuses to rename over a read-only file, so the check runs
+    // where rename replaces it.
+    if std::env::consts::FAMILY == "unix" {
+        change(
+            &tools,
+            WriteTool::Write,
+            json!({"path": "script.sh", "content": "new"}),
+        )
+        .unwrap();
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+    }
+    let mut writable = fs::metadata(&path).unwrap().permissions();
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "lets the scratch directory be removed"
+    )]
+    writable.set_readonly(false);
+    fs::set_permissions(&path, writable).unwrap();
+}
+
+/// The speed budgets hold in release builds, which the nightly run checks.
+mod budgets {
+    use super::*;
+
+    #[test]
+    #[ignore = "a release-mode budget the nightly run checks"]
+    fn budget_grep_over_ten_thousand_files_takes_under_a_second() {
+        let root = Scratch::new();
+        for index in 0..10_000 {
+            root.file(
+                &format!("dir{}/file{index}.rs", index % 100),
+                &format!("fn f{index}() {{}}\nconst X: u32 = {index};\n"),
+            );
+        }
+        let tools = tools(&root);
+        run(&tools, ReadTool::Grep, json!({"pattern": "absent"})).unwrap();
+        let began = Instant::now();
+        let found = run(&tools, ReadTool::Grep, json!({"pattern": r"f9999\("})).unwrap();
+        let elapsed = began.elapsed();
+        assert!(found.contains("file9999.rs"), "{found}");
+        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    }
+
+    #[test]
+    #[ignore = "a release-mode budget the nightly run checks"]
+    fn budget_a_read_takes_under_50_ms_and_an_edit_under_100_ms() {
+        let root = Scratch::new();
+        let lines = "line of the file\n".repeat(1999) + "the last line\n";
+        root.file("large.txt", &lines);
+        let tools = tools(&root);
+        let began = Instant::now();
+        run(&tools, ReadTool::Read, json!({"path": "large.txt"})).unwrap();
+        let read = began.elapsed();
+        let began = Instant::now();
+        change(
+            &tools,
+            WriteTool::Edit,
+            json!({"path": "large.txt", "old_string": "the last line", "new_string": "the final line"}),
+        )
+        .unwrap();
+        let edit = began.elapsed();
+        assert!(read < Duration::from_millis(50), "{read:?}");
+        assert!(edit < Duration::from_millis(100), "{edit:?}");
+    }
+}
+
+#[test]
+fn a_search_of_a_missing_path_fails_instead_of_finding_nothing() {
+    let root = Scratch::new();
+    let tools = tools(&root);
+    for (tool, value) in [
+        (ReadTool::Grep, json!({"pattern": "x", "path": "missing"})),
+        (
+            ReadTool::Glob,
+            json!({"pattern": "*.rs", "path": "missing"}),
+        ),
+    ] {
+        assert!(matches!(run(&tools, tool, value), Err(ReadFailure::Io(_))));
+    }
+}
+
+#[test]
+fn a_change_from_a_nested_workspace_records_its_path_from_the_working_tree() {
+    let root = Scratch::new();
+    fs::create_dir(root.join(".git")).unwrap();
+    fs::create_dir(root.join("sub")).unwrap();
+    let tools = FileTools::new(
+        Workspace::open(&root.join("sub"), &[]).unwrap(),
+        None,
+        &SecretExclusions::default(),
+    );
+    let call = write_call(WriteTool::Write, json!({"path": "new.txt", "content": "x"}));
+    let location = tools.workspace().locate(call.path()).unwrap();
+    let change = tools.prepare(&call, &location).unwrap();
+    let recorded = Path::new("sub").join("new.txt").display().to_string();
+    assert_eq!(change.path(), "new.txt");
+    assert_eq!(change.recorded(), recorded);
+    assert_eq!(change.observed_absent(), [recorded]);
+}
+
+#[test]
+fn globs_narrow_a_single_file_search_and_negated_globs_drop_only_their_matches() {
+    let root = Scratch::new();
+    root.file("src/lib.rs", "needle\n");
+    root.file("README.md", "needle\n");
+    let tools = tools(&root);
+    let single = run(
+        &tools,
+        ReadTool::Grep,
+        json!({"pattern": "needle", "path": "src/lib.rs", "glob": "*.rs"}),
+    )
+    .unwrap();
+    assert!(single.contains("lib.rs:1: needle"), "{single}");
+    let negated = run(
+        &tools,
+        ReadTool::Grep,
+        json!({"pattern": "needle", "glob": "!*.md"}),
+    )
+    .unwrap();
+    assert!(
+        negated.contains("lib.rs") && !negated.contains("README"),
+        "{negated}"
+    );
+    let globbed = run(&tools, ReadTool::Glob, json!({"pattern": "!*.md"})).unwrap();
+    assert!(
+        globbed.contains("lib.rs") && !globbed.contains("README"),
+        "{globbed}"
+    );
+}

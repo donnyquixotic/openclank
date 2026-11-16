@@ -225,7 +225,7 @@ fn command_prompt() -> App {
     })));
     let word = format!("{}sk-{}", "x".repeat(39), "a".repeat(20));
     app.apply(&crate::testing::record(RecordBody::ApprovalRequested(ApprovalRequested {
-        op:Seq(5),intent_hash:ContentHash::of(b"intent"),display:format!("shell: \"native\" \"{word}\"\nruns: \"/native\"\nin: \"/work\"\nNot sandboxed: runs with your access to files and the network."),
+        op:Seq(5),intent_hash:ContentHash::of(b"intent"),display:format!("shell: \"native\" \"{word}\"\nruns: \"/native\"\nin: \"/work\"\nNot sandboxed: runs with your access to files and the network."),for_session:None,
     })));
     app
 }

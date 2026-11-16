@@ -53,6 +53,7 @@ pub async fn prepare(
         op,
         intent_hash: hash.clone(),
         display: "private grant fixture".into(),
+        for_session: None,
     }))?;
     let answer = session.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
         op,

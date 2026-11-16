@@ -8,26 +8,7 @@ use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, OpenOptions};
 
-#[cfg_attr(
-    any(not(test), not(any(target_os = "linux", target_os = "macos"))),
-    expect(
-        dead_code,
-        reason = "Unbound or unsupported native identity cannot establish session authority"
-    )
-)]
-pub(crate) mod identity;
-
 pub(crate) mod recovery;
-
-#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The private macOS read operation awaits root context, guidance and alias integration"
-    )
-)]
-mod macos_read;
 
 /// Creates a missing data directory privately without changing existing permissions.
 pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
@@ -50,6 +31,14 @@ impl Directory {
         Dir::open_ambient_dir(path, ambient_authority()).map(Self)
     }
 
+    /// Opens the directory `name` directly beneath this one, refusing a link.
+    #[cfg(unix)]
+    pub(crate) fn child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
+        use cap_fs_ext::DirExt;
+
+        self.0.open_dir_nofollow(name).map(Self)
+    }
+
     /// Opens a regular file for reading beneath this root, refusing a final symlink.
     pub(crate) fn open_regular(&self, relative: &Path) -> io::Result<File> {
         let mut options = OpenOptions::new();
@@ -61,8 +50,6 @@ impl Directory {
             // A FIFO must not wait for a writer before its kind is checked.
             options.custom_flags(libc::O_NONBLOCK);
         }
-        #[cfg(all(test, target_os = "linux"))]
-        identity::directory_open::counter::record_cap_std_name();
         let file = self.0.open_with(relative, &options)?;
         if !file.metadata()?.is_file() {
             return Err(io::Error::new(

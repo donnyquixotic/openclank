@@ -367,6 +367,7 @@ fn tool_bodies() -> Vec<RecordBody> {
             op: Seq(7),
             intent_hash: hash('d'),
             display: "cargo test".to_owned(),
+            for_session: None,
         }),
         RecordBody::ApprovalAnswered(ApprovalAnswered {
             op: Seq(7),

@@ -20,9 +20,15 @@ const YES: Choice = (Answer::Edit(PromptAnswer::Yes), 'y', "Yes");
 const NO: Choice = (Answer::Edit(PromptAnswer::No), 'n', "No");
 /// Relaxes edit prompts for the session, subject to the Project cap.
 const ALLOW: Choice = (
-    Answer::Edit(PromptAnswer::AllowEdits),
+    Answer::Edit(PromptAnswer::ForSession),
     'a',
     "Yes, and allow edits for the rest of this session",
+);
+/// Approves reads beneath the prompt's directory outside the workspace for the session.
+const READS: Choice = (
+    Answer::Edit(PromptAnswer::ForSession),
+    'a',
+    "Yes, and allow reads in this directory for the rest of this session",
 );
 /// Approves this command once.
 const RUN: Choice = (Answer::Shell(ShellAnswer::Yes), 'y', "Yes");
@@ -46,6 +52,11 @@ const BACK: Choice = (Answer::Shell(ShellAnswer::Back), 'b', "Back");
 /// One edit cap or stage-bound command display whose completeness controls acceptance.
 enum Kind {
     Edit(PermissionMode),
+    /// A file tool reaching outside the workspace: a read may be allowed for
+    /// the session, an edit only once.
+    Outside {
+        read: bool,
+    },
     Command {
         id: ShellPromptId,
         always: bool,
@@ -73,6 +84,16 @@ pub(crate) struct Prompt {
     pending: Option<NextStage>,
 }
 impl Prompt {
+    /// A menu for a file tool reaching outside the workspace.
+    pub(crate) const fn outside(op: Op, read: bool) -> Self {
+        Self {
+            op,
+            kind: Kind::Outside { read },
+            selected: 0,
+            pending: None,
+        }
+    }
+
     /// An edit menu bounded by its current Project cap.
     pub(crate) const fn new(op: Op, max_mode: PermissionMode) -> Self {
         Self {
@@ -163,14 +184,14 @@ impl Prompt {
     /// The retained shell stage, including while its requested transition is pending.
     const fn stage_id(&self) -> Option<ShellPromptId> {
         match self.kind {
-            Kind::Edit(_) => None,
+            Kind::Edit(_) | Kind::Outside { .. } => None,
             Kind::Command { id, .. } | Kind::Rule { id, .. } => Some(id),
         }
     }
     /// Takes completeness only from this menu's actual scrollback rendering pass.
     pub(crate) const fn display_rendered(&mut self, complete: bool) {
         match &mut self.kind {
-            Kind::Edit(_) => (),
+            Kind::Edit(_) | Kind::Outside { .. } => (),
             Kind::Command {
                 complete: shown, ..
             }
@@ -183,8 +204,10 @@ impl Prompt {
     /// Offers acceptance only when this menu has its required complete display.
     const fn choices(&self) -> &'static [Choice] {
         match self.kind {
-            Kind::Edit(PermissionMode::ReadOnly | PermissionMode::Ask) => &[YES, NO],
+            Kind::Edit(PermissionMode::ReadOnly | PermissionMode::Ask)
+            | Kind::Outside { read: false } => &[YES, NO],
             Kind::Edit(PermissionMode::AutoEdit | PermissionMode::FullAuto) => &[YES, ALLOW, NO],
+            Kind::Outside { read: true } => &[YES, READS, NO],
             Kind::Command {
                 complete: false, ..
             } => &[DENY],
@@ -270,7 +293,8 @@ impl Prompt {
             return Vec::new();
         }
         let heading = match self.kind {
-            Kind::Edit(_) => "Make this change?",
+            Kind::Edit(_) | Kind::Outside { read: false } => "Make this change?",
+            Kind::Outside { read: true } => "Read outside the workspace?",
             Kind::Command { complete: true, .. } => "Run this command?",
             Kind::Command {
                 complete: false, ..
@@ -322,7 +346,7 @@ mod tests {
     fn each_key_takes_its_answer() {
         for (code, expected) in [
             (KeyCode::Char('y'), PromptAnswer::Yes),
-            (KeyCode::Char('A'), PromptAnswer::AllowEdits),
+            (KeyCode::Char('A'), PromptAnswer::ForSession),
             (KeyCode::Char('n'), PromptAnswer::No),
             (KeyCode::Esc, PromptAnswer::No),
             (KeyCode::Enter, PromptAnswer::Yes),
@@ -372,6 +396,28 @@ mod tests {
             assert_eq!(answer(&mut prompt, KeyCode::Up), None);
             assert_eq!(answer(&mut prompt, KeyCode::Enter), Some(PromptAnswer::Yes));
         }
+    }
+
+    #[test]
+    fn outside_reads_offer_the_directory_for_the_session_and_outside_edits_do_not() {
+        let mut read = Prompt::outside(Seq(7), true);
+        let rows: Vec<_> = read.rows().iter().map(Row::text).collect();
+        assert_eq!(rows[0], "Read outside the workspace?");
+        assert!(
+            rows[2].contains("allow reads in this directory"),
+            "{rows:?}"
+        );
+        assert_eq!(
+            answer(&mut read, KeyCode::Char('a')),
+            Some(PromptAnswer::ForSession)
+        );
+        let mut edit = Prompt::outside(Seq(7), false);
+        assert_eq!(edit.rows().len(), 3);
+        assert_eq!(answer(&mut edit, KeyCode::Char('a')), None);
+        assert_eq!(
+            answer(&mut edit, KeyCode::Char('y')),
+            Some(PromptAnswer::Yes)
+        );
     }
 
     #[test]
@@ -425,7 +471,7 @@ mod tests {
         prompt.set_mode_cap(PermissionMode::AutoEdit);
         assert_eq!(
             answer(&mut prompt, KeyCode::Char('a')),
-            Some(PromptAnswer::AllowEdits)
+            Some(PromptAnswer::ForSession)
         );
     }
 }

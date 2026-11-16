@@ -187,22 +187,6 @@ fn latest_durable_root_exclusions_participate_in_the_effective_budget() {
     assert_eq!(fs::read(f.rules()).unwrap(), original);
 }
 
-#[test]
-fn failed_current_scope_selects_no_store_or_rules_file() {
-    let f = Fixture::new();
-    let records = f.records();
-    fs::create_dir(f.work.join(".git")).unwrap();
-    let Err(error) = f.stores().for_session(&records, &records) else {
-        panic!("unusable marker selected sources")
-    };
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    assert!(matches!(
-        error.get_ref().unwrap().downcast_ref::<ScopeFailure>(),
-        Some(ScopeFailure::Mismatch)
-    ));
-    assert!(!f.data.join("rules").exists());
-}
-
 #[cfg(target_os = "linux")]
 mod children {
     use super::*;
@@ -345,8 +329,8 @@ fn independently_valid_incompatible_scopes_select_no_store() {
     let path = other.to_str().unwrap();
     let root = f.records();
     let child = [header(path, path, None)];
-    assert!(ResumedScope::discover(&root, &f.data, &f.redactor).is_ok());
-    assert!(ResumedScope::discover(&child, &f.data, &f.redactor).is_ok());
+    assert!(ResumedScope::discover(&root, &f.redactor).is_ok());
+    assert!(ResumedScope::discover(&child, &f.redactor).is_ok());
     let stores = f.stores();
     let Err(error) = stores.for_session(&root, &child) else {
         panic!("incompatible scopes selected a grant store")

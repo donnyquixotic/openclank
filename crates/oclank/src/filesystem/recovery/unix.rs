@@ -9,7 +9,7 @@ use cap_std::fs::{Metadata, MetadataExt};
 use oclank_core::record::{ContentHash, Inspected, Mode};
 use oclank_core::tools::MAX_EDIT_BYTES;
 
-use crate::filesystem::{Directory, identity::directory_open};
+use crate::filesystem::Directory;
 
 pub(super) fn inspect(worktree: &str, path: &str) -> io::Result<Inspected> {
     acquire(Path::new(worktree), Path::new(path), read)
@@ -53,7 +53,7 @@ fn directory(path: &Path) -> io::Result<Directory> {
         let Component::Normal(name) = part else {
             return Err(io::ErrorKind::InvalidInput.into());
         };
-        root = directory_open::child(&root, name)?;
+        root = root.child(name)?;
     }
     Ok(root)
 }
@@ -64,7 +64,7 @@ fn parent<'a>(root: &Directory, path: &'a Path) -> io::Result<(Directory, &'a Os
     if let Some(parent) = path.parent() {
         for part in parent.components() {
             match part {
-                Component::Normal(name) => directory = directory_open::child(&directory, name)?,
+                Component::Normal(name) => directory = directory.child(name)?,
                 Component::CurDir => {}
                 _ => return Err(io::ErrorKind::InvalidInput.into()),
             }

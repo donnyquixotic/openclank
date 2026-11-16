@@ -10,7 +10,7 @@ use crate::record::{
 use crate::tools::command::{
     CommandBackend, CommandFacts, CommandFailure, PreparedCommand, ReleasedCommand,
 };
-use crate::tools::{ShellCall, Stop};
+use crate::tools::{ShellCall, Stop, Stopped};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -203,6 +203,7 @@ fn approve(session: &mut Session, op: Seq) {
             op,
             intent_hash: hash.clone(),
             display: "shell: native".into(),
+            for_session: None,
         }))
         .unwrap();
     session

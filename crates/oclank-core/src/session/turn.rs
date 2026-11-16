@@ -39,9 +39,7 @@ impl Session {
     ///
     /// Returns [`SessionError::NoInput`], [`SessionError::TurnOpen`] or
     /// [`SessionError::OwnershipAcknowledgement`] or [`SessionError::GrantPending`]
-    /// with nothing written, and
-    /// [`SessionError::Guidance`] after its error record with no turn started
-    /// and the input still queued for a later attempt. Source-boundary
+    /// with nothing written. Source-boundary
     /// failures can precede turn admission or follow
     /// its finished record. Execution errors may leave the turn open. No
     /// further turn is dispatched after these failures; the caller ends the
@@ -66,9 +64,7 @@ impl Session {
             return Err(SessionError::NoInput);
         }
         self.source_boundary(true, cancel).await?;
-        // A model switched while guidance loads still applies to this turn,
-        // its requests and its recorded bindings alike.
-        self.load_guidance(cancel).await?;
+        self.load_guidance();
         self.take_next_model();
         let turn = replay.turn + 1;
         self.start_turn(turn, inputs)?;
@@ -129,8 +125,7 @@ impl Session {
         self.touched_this_turn.clear();
         self.offering = if self.capabilities().tools {
             Offering::of(
-                self.reads.as_ref(),
-                self.writes.as_ref(),
+                self.files.as_ref(),
                 self.shell.as_ref(),
                 self.snapshot.policy.mode,
             )

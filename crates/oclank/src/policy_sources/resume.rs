@@ -64,7 +64,7 @@ pub(crate) struct Recovered {
 
 /// A checked writer handoff still leaves conversation restoration to the recovery interface.
 #[cfg_attr(
-    not(test),
+    any(not(test), not(unix)),
     expect(
         dead_code,
         reason = "Continuing a recovered conversation is unavailable in this build"
@@ -119,7 +119,7 @@ fn establish(
     redactor: &Redactor,
     confirm: impl FnMut(&Question) -> io::Result<Consent>,
 ) -> Result<Authority, Failure> {
-    let scope = ResumedScope::discover(session.records(), data, redactor)?;
+    let scope = ResumedScope::discover(session.records(), redactor)?;
     if !session.pending_grants.is_empty() {
         return Err(Failure::PendingGrants);
     }
@@ -147,7 +147,7 @@ fn establish(
     };
     let result = load::complete(
         data,
-        scope.binding.sources().as_ref(),
+        Some(&scope.binding.sources()),
         &context,
         redactor,
         None,
@@ -252,7 +252,7 @@ impl Recovered {
         };
         let ready = match load::complete(
             data,
-            authority.binding.sources().as_ref(),
+            Some(&authority.binding.sources()),
             &context,
             redactor,
             Some(&deferred),
@@ -285,7 +285,7 @@ impl Recovered {
 
     /// Refuses handoff until fresh authority, reconciliation and deferred completion all succeed.
     #[cfg_attr(
-        not(test),
+        any(not(test), not(unix)),
         expect(
             dead_code,
             reason = "Continuing a recovered conversation is unavailable in this build"
@@ -319,7 +319,3 @@ fn safe(session: &ResumedSession) -> bool {
 #[cfg(test)]
 #[cfg(unix)]
 mod tests;
-
-#[cfg(test)]
-#[cfg(not(unix))]
-mod unsupported;

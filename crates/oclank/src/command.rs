@@ -39,8 +39,6 @@ pub(crate) enum PrepareError {
     CanonicalNameTooLong,
     #[error("a required command path is invalid")]
     InvalidPath,
-    #[error("commands require a bound scope")]
-    UnboundScope,
     #[error("the command scope differs from its search path")]
     ScopeMismatch,
 }

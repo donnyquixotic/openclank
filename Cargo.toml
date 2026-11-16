@@ -51,11 +51,9 @@ similar = { version = "2.7.0", default-features = false, features = ["text"] }
 # The search pattern of `grep`, with bounded compiled size and linear-time
 # matching.
 regex = { version = "1.13.1", default-features = false, features = ["std", "unicode"] }
-# Gitignore semantics for listings and searches, matched against rules the
-# confined reader loads; its directory walker is not used.
+# The file tools' parallel directory walk, with gitignore semantics: the
+# walker ripgrep uses.
 ignore = { version = "0.4.34", default-features = false }
-# Fallible OS entropy for exclusive pending names.
-getrandom = { version = "0.4.3", default-features = false, features = ["std"] }
 # Exact decimal money, as the provider contract requires.
 rust_decimal = { version = "1.43.0", default-features = false, features = ["std"] }
 # The durable record is JSON lines.

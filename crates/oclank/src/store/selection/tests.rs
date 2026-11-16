@@ -120,14 +120,6 @@ fn continue_uses_uuid_order_and_only_first_headers_of_matching_roots() {
     let before = fs::read(newest.segment(1)).unwrap();
     assert_eq!(f.latest().unwrap(), newest);
     assert_eq!(fs::read(newest.segment(1)).unwrap(), before);
-    let unbound = match &f.binding {
-        Binding::Plain(path) => Binding::Unbound(path.clone()),
-        _ => unreachable!("plain fixture"),
-    };
-    assert_eq!(
-        latest(f.effects.as_ref(), &f.data, &unbound).unwrap(),
-        newest
-    );
 }
 
 #[test]

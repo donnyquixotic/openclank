@@ -126,7 +126,7 @@ fn shell_answer(op: crate::record::Op, answer: PromptAnswer) -> Command {
             id: ShellPromptId::initial(op),
             answer: ShellAnswer::No,
         },
-        PromptAnswer::Always | PromptAnswer::AllowEdits => Command::Answer { op, answer },
+        PromptAnswer::Always | PromptAnswer::ForSession => Command::Answer { op, answer },
     }
 }
 
@@ -150,7 +150,7 @@ fn respond(
         front.try_send(command).unwrap();
         if !matches!(
             answer,
-            Response::Answer(PromptAnswer::Always | PromptAnswer::AllowEdits)
+            Response::Answer(PromptAnswer::Always | PromptAnswer::ForSession)
         ) {
             settled = true;
             break;
@@ -287,7 +287,7 @@ fn unversioned_answers_cannot_relax_edit_mode_or_create_an_always_grant() {
         PermissionMode::Ask,
         Ending::Interactive,
         vec![
-            PromptAnswer::AllowEdits,
+            PromptAnswer::ForSession,
             PromptAnswer::Always,
             PromptAnswer::Yes,
             PromptAnswer::Yes,

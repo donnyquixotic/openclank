@@ -21,7 +21,7 @@ fn interrupted_edit(f: &Fixture) {
                 }));
                 intent.after = Some(AfterImage {
                     hash: ContentHash::of(b"after"),
-                    mode: Mode::Regular,
+                    mode: Some(Mode::Regular),
                 });
             }
             _ => {}

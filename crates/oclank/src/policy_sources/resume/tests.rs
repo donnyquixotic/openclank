@@ -46,7 +46,7 @@ fn unchanged_resume_publishes_once_and_without_deferred_work_loads_once() {
         Seq(u64::try_from(resumed_count).unwrap() + 1)
     );
     assert_eq!(
-        continuation.binding.sources().unwrap().worktree,
+        continuation.binding.sources().worktree,
         f.work.to_str().unwrap()
     );
     assert_eq!(continuation.max_mode, PermissionMode::FullAuto);

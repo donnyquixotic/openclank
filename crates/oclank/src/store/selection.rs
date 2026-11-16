@@ -70,7 +70,7 @@ pub(crate) fn latest(
             worktree,
             ..
         } => (repository, worktree),
-        Binding::Plain(root) | Binding::Unbound(root) => (root, root),
+        Binding::Plain(root) => (root, root),
     };
     let mut winner = None;
     for name in names {

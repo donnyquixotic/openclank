@@ -5,7 +5,7 @@ use std::path::Path;
 use oclank_core::record::{GitDirectories, Header, Record, RecordBody};
 use oclank_core::redact::Redactor;
 
-use crate::repository::{Binding, ScopeError, Selection};
+use crate::repository::{self, Binding, ScopeError};
 
 /// A failed current binding leaves recovery records usable without selecting fresh sources.
 #[derive(Debug, thiserror::Error)]
@@ -26,22 +26,11 @@ pub(crate) struct ResumedScope {
 
 impl ResumedScope {
     /// Discovers from the first recorded worktree, independently of the invocation directory.
-    pub(crate) fn discover(
-        records: &[Record],
-        data: &Path,
-        redactor: &Redactor,
-    ) -> Result<Self, ScopeFailure> {
+    pub(crate) fn discover(records: &[Record], redactor: &Redactor) -> Result<Self, ScopeFailure> {
         let first = first(records)?;
         screen_header(first, redactor)?;
-        let selected = Selection::discover(Path::new(&first.worktree), data)?;
-        if selected.credential_in_locators(redactor)? {
-            return Err(ScopeFailure::Credential);
-        }
-        Self::validate(
-            records,
-            selected.binding().map_err(ScopeError::from)?,
-            redactor,
-        )
+        let binding = repository::bind(Path::new(&first.worktree))?;
+        Self::validate(records, binding, redactor)
     }
 
     fn validate(
@@ -50,9 +39,7 @@ impl ResumedScope {
         redactor: &Redactor,
     ) -> Result<Self, ScopeFailure> {
         let recorded = first(records)?;
-        let Some(scope) = binding.sources() else {
-            return Err(ScopeFailure::Mismatch);
-        };
+        let scope = binding.sources();
         if binding
             .identities()
             .into_iter()
@@ -66,7 +53,6 @@ impl ResumedScope {
         let git = match &binding {
             Binding::Repository { git, .. } => Some(git),
             Binding::Plain(_) => None,
-            Binding::Unbound(_) => return Err(ScopeFailure::Mismatch),
         };
         let mut legacy = true;
         for record in records {

@@ -90,16 +90,8 @@ impl Session {
         self.ending = ending;
         let mut last = None;
         loop {
-            while !self.quitting && !self.held && self.ready()? {
-                match self.run_turn(&quit.child_token()).await {
-                    Ok(finished) => last = Some(finished.reason),
-                    // Interactively the input waits for the user to fix the
-                    // guidance; headless, nobody can, so the run fails.
-                    Err(SessionError::Guidance(_)) if self.ending == Ending::Interactive => {
-                        self.held = true;
-                    }
-                    Err(error) => return Err(error),
-                }
+            while !self.quitting && self.ready()? {
+                last = Some(self.run_turn(&quit.child_token()).await?.reason);
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
             }
@@ -118,7 +110,7 @@ impl Session {
             if self.quitting {
                 break;
             }
-            if !self.held && self.ready()? {
+            if self.ready()? {
                 continue;
             }
             match self.next_command(&quit).await? {
@@ -197,8 +189,6 @@ impl Session {
             Inbound::Closed if self.ending == Ending::Exec => return Ok(()),
             Inbound::Closed => Command::Quit,
         };
-        // Any command is the user acting after a refused turn.
-        self.held = false;
         let permission_command = matches!(
             command,
             Command::ReloadPermissions | Command::AnswerPermissions { .. }

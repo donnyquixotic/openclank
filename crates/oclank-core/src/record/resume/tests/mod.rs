@@ -306,6 +306,7 @@ impl Builder {
             op,
             intent_hash: hash(),
             display: "run?".to_owned(),
+            for_session: None,
         }));
     }
 
@@ -347,7 +348,7 @@ impl Builder {
         self.append(RecordBody::ToolIntent(ToolIntent {
             after: Some(AfterImage {
                 hash: ContentHash::of(b"after"),
-                mode: Mode::Regular,
+                mode: Some(Mode::Regular),
             }),
             read_execution: None,
             op,

@@ -35,10 +35,8 @@ pub(crate) fn open(
     recorded_data: &Path,
     canonical_data: &Path,
 ) -> Result<Option<std::sync::Arc<dyn CommandBackend>>, PrepareError> {
-    let worktree = match binding {
-        Binding::Repository { worktree, .. } | Binding::Plain(worktree) => Path::new(worktree),
-        Binding::Unbound(_) => return Ok(None),
-    };
+    let (Binding::Repository { worktree, .. } | Binding::Plain(worktree)) = binding;
+    let worktree = Path::new(worktree);
     Ok(Some(std::sync::Arc::new(Backend {
         search: SearchPath::new(worktree, std::env::var_os("PATH").as_deref())?,
         binding: binding.clone(),

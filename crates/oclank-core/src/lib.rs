@@ -14,8 +14,11 @@ pub mod permissions;
 pub mod provider;
 pub mod record;
 pub mod redact;
+#[cfg(test)]
+mod scratch;
 pub mod session;
 pub mod tools;
+pub mod workspace;
 
 /// The engine version, which is the workspace version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

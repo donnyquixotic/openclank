@@ -89,7 +89,7 @@ pub(crate) fn main() -> ExitCode {
         keychain.as_ref(),
         &variable,
     );
-    let report = with_file_tools(report, paths::data_dir().as_deref());
+    let report = with_file_tools(report);
     let failed = matches!(report, Report::Unscreenable)
         || report
             .checks()
@@ -102,47 +102,32 @@ pub(crate) fn main() -> ExitCode {
     }
 }
 
-fn with_file_tools(mut report: Report, data: Option<&Path>) -> Report {
+fn with_file_tools(mut report: Report) -> Report {
     if let Report::Checks { checks, redactor } = &mut report {
-        checks.push(file_tools(data, redactor));
+        checks.push(file_tools(redactor));
     }
     report
 }
 
-fn file_tools(data: Option<&Path>, redactor: &Redactor) -> Check {
-    let Some(data) = data else {
-        return Check::new(Status::Note, "file tools", "no data directory");
-    };
-    let result = env::current_dir()
+fn file_tools(redactor: &Redactor) -> Check {
+    let bound = env::current_dir()
         .map_err(crate::repository::ScopeError::from)
-        .and_then(|cwd| crate::repository::Selection::discover(&cwd, data));
-    let selection = match result {
-        Ok(selection) => selection,
-        Err(error) => return Check::new(Status::Note, "file tools", error.to_string()),
-    };
-    let screened = selection.binding().map(|binding| {
-        binding
-            .identities()
-            .into_iter()
-            .any(|path| redactor.finds_credential(path))
-    });
-    if !matches!(screened, Ok(false))
-        || !matches!(selection.credential_in_locators(redactor), Ok(false))
-    {
-        return Check::new(
-            Status::Note,
-            "file tools",
-            "session paths cannot be recorded",
-        );
-    }
-    let opened = crate::repository::open(&selection, data);
-    match opened.unavailable {
-        Some(reason) => Check::new(
-            Status::Note,
-            "file tools",
-            format!("off: {}", reason.notice(redactor)),
-        ),
-        None => Check::new(Status::Ok, "file tools", "available"),
+        .and_then(|cwd| crate::repository::bind(&cwd));
+    match bound {
+        Ok(binding)
+            if binding
+                .identities()
+                .into_iter()
+                .any(|path| redactor.finds_credential(path)) =>
+        {
+            Check::new(
+                Status::Note,
+                "file tools",
+                "session paths cannot be recorded",
+            )
+        }
+        Ok(_) => Check::new(Status::Ok, "file tools", "available"),
+        Err(error) => Check::new(Status::Note, "file tools", error.to_string()),
     }
 }
 

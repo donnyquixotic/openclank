@@ -21,7 +21,7 @@ use crate::record::{
 };
 use crate::tools::command::CommandBackend;
 use crate::tools::shell::request::ShellInput;
-use crate::tools::{ReadBackend, ReadTool, WriteBackend, WriteTool};
+use crate::tools::{FileTools, ReadTool, WriteTool};
 
 /// The engine's name for the user's own `!command`, which a model can never
 /// call.
@@ -45,28 +45,6 @@ impl Registry {
         }
     }
 
-    /// This registry with the read tools `backend` performs.
-    pub(super) fn with_reads(mut self, backend: &dyn ReadBackend) -> Self {
-        self.names.extend(
-            ReadTool::ALL
-                .into_iter()
-                .filter(|tool| backend.implements(*tool))
-                .map(|tool| tool.name().to_owned()),
-        );
-        self
-    }
-
-    /// This registry with the edit tools `backend` performs.
-    pub(super) fn with_writes(mut self, backend: &dyn WriteBackend) -> Self {
-        self.names.extend(
-            WriteTool::ALL
-                .into_iter()
-                .filter(|tool| backend.implements(*tool))
-                .map(|tool| tool.name().to_owned()),
-        );
-        self
-    }
-
     /// What the model is told about a call naming `name`, which the turn
     /// did not offer.
     pub(super) fn not_offered(&self, name: &str) -> String {
@@ -80,22 +58,16 @@ impl Registry {
     }
 }
 
-/// `tools` with the operations the configured backends perform.
-pub(super) fn registry(
-    tools: Registry,
-    reads: Option<&dyn ReadBackend>,
-    writes: Option<&dyn WriteBackend>,
-    shell: Option<&dyn CommandBackend>,
-) -> Registry {
-    let tools = match reads {
-        Some(backend) => tools.with_reads(backend),
-        None => tools,
-    };
-    let mut tools = match writes {
-        Some(backend) => tools.with_writes(backend),
-        None => tools,
-    };
-    if shell.is_some() {
+/// `tools` with the file tools when `files` is set and the shell when `shell` is.
+pub(super) fn registry(mut tools: Registry, files: bool, shell: bool) -> Registry {
+    if files {
+        let names = ReadTool::ALL
+            .map(ReadTool::name)
+            .into_iter()
+            .chain(WriteTool::ALL.map(WriteTool::name));
+        tools.names.extend(names.map(str::to_owned));
+    }
+    if shell {
         tools.names.insert("shell".into());
     }
     tools
@@ -140,8 +112,7 @@ impl Tool {
 /// The tools a turn offers, frozen with their definitions when it starts;
 /// a turn that offers none has no offering.
 pub(super) struct Offering {
-    reads: Option<Arc<dyn ReadBackend>>,
-    writes: Option<Arc<dyn WriteBackend>>,
+    files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn CommandBackend>>,
     /// Never empty, by the UTF-8 bytes of their names.
     tools: Vec<Tool>,
@@ -149,38 +120,25 @@ pub(super) struct Offering {
 }
 
 impl Offering {
-    /// The tools the backends perform that `mode` offers, or `None` when
-    /// there are none. Read-only offers no edit tool, so no offered call is
-    /// ever denied by its mode.
+    /// The tools `mode` offers, or `None` when there are none. Read-only
+    /// offers no edit tool, so no offered call is ever denied by its mode.
     pub(super) fn of(
-        reads: Option<&Arc<dyn ReadBackend>>,
-        writes: Option<&Arc<dyn WriteBackend>>,
+        files: Option<&Arc<FileTools>>,
         shell: Option<&Arc<dyn CommandBackend>>,
         mode: PermissionMode,
     ) -> Option<Self> {
         let shell =
             shell.filter(|_| matches!(mode, PermissionMode::Ask | PermissionMode::AutoEdit));
-        let writes = writes.filter(|_| offers_edits(mode));
-        let mut tools: Vec<Tool> = reads
-            .into_iter()
-            .flat_map(|backend| {
-                ReadTool::ALL
-                    .into_iter()
-                    .filter(|tool| backend.implements(*tool))
-                    .map(Tool::Read)
-            })
-            .chain(writes.into_iter().flat_map(|backend| {
-                WriteTool::ALL
-                    .into_iter()
-                    .filter(|tool| backend.implements(*tool))
-                    .map(Tool::Write)
-            }))
-            .collect();
+        let reads = files.map(|_| ReadTool::ALL.map(Tool::Read));
+        let writes = files
+            .filter(|_| offers_edits(mode))
+            .map(|_| WriteTool::ALL.map(Tool::Write));
+        let mut tools: Vec<Tool> = reads.into_iter().flatten().collect();
+        tools.extend(writes.into_iter().flatten());
         tools.extend(shell.map(|_| Tool::Shell));
         tools.sort_by_key(|tool| tool.name().as_bytes());
         (!tools.is_empty()).then(|| Self {
-            reads: reads.cloned(),
-            writes: writes.cloned(),
+            files: files.cloned(),
             shell: shell.cloned(),
             specs: tools.iter().map(|tool| tool.spec()).collect(),
             tools,
@@ -209,14 +167,8 @@ impl Offering {
             .find(|tool| tool.name() == name)?;
         match tool {
             Tool::Shell => self.shell.clone().map(Offered::Shell),
-            Tool::Read(tool) => self
-                .reads
-                .clone()
-                .map(|backend| Offered::Read(tool, backend)),
-            Tool::Write(tool) => self
-                .writes
-                .clone()
-                .map(|backend| Offered::Write(tool, backend)),
+            Tool::Read(tool) => self.files.clone().map(|files| Offered::Read(tool, files)),
+            Tool::Write(tool) => self.files.clone().map(|files| Offered::Write(tool, files)),
         }
     }
 }
@@ -224,8 +176,8 @@ impl Offering {
 /// An offered tool and the backend that performs it.
 enum Offered {
     Shell(Arc<dyn CommandBackend>),
-    Read(ReadTool, Arc<dyn ReadBackend>),
-    Write(WriteTool, Arc<dyn WriteBackend>),
+    Read(ReadTool, Arc<FileTools>),
+    Write(WriteTool, Arc<FileTools>),
 }
 
 /// Whether `mode` offers the edit tools.
@@ -318,8 +270,8 @@ enum Route {
     NotOffered(String),
     /// The turn is stopping, so the offered call does not run.
     Stopping,
-    Read(ReadTool, Arc<dyn ReadBackend>, JsonObject),
-    Write(WriteTool, Arc<dyn WriteBackend>, JsonObject),
+    Read(ReadTool, Arc<FileTools>, JsonObject),
+    Write(WriteTool, Arc<FileTools>, JsonObject),
 }
 
 impl Session {

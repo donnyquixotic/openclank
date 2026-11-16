@@ -107,16 +107,11 @@ pub(crate) fn run(
             if redactor.finds_credential(&cwd.to_string_lossy()) {
                 return Err(LaunchError::KeyInPath.into());
             }
-            let selected =
-                repository::Selection::discover(&cwd, data).map_err(LaunchError::from)?;
-            let binding = selected.binding().map_err(LaunchError::from)?;
-            if selected
-                .credential_in_locators(redactor)
-                .map_err(LaunchError::from)?
-                || binding
-                    .identities()
-                    .into_iter()
-                    .any(|path| redactor.finds_credential(path))
+            let binding = repository::bind(&cwd).map_err(LaunchError::from)?;
+            if binding
+                .identities()
+                .into_iter()
+                .any(|path| redactor.finds_credential(path))
             {
                 return Err(LaunchError::KeyInPath.into());
             }

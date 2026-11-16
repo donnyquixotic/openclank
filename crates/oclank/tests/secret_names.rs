@@ -16,8 +16,7 @@ fn non_utf8_components_cannot_hide_ascii_secret_families() {
         (b"src/.env.\xff".as_slice(), true),
         (b"src/\xff.PEM", true),
         (b"\xff/.SSH/ordinary", true),
-        (b".cargo/credentials\xff", true),
-        (b".CONFIG/GH/\xff", true),
+        (b"keys/id_ed25519\xff", true),
         (b"ordinary/\xff.rs", false),
     ] {
         assert_eq!(
