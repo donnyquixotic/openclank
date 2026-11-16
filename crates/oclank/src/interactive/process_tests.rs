@@ -129,13 +129,13 @@ pub(super) fn before_diagnostic(location: &str) {
     }
 }
 
-pub(super) fn interface_returned(succeeded: bool) {
+/// Tells the test how the interface returned, with its error when it failed.
+pub(super) fn interface_returned(error: Option<String>) {
     if let Some(injection) = INJECTION.get().filter(|injection| injection.resize) {
         until(|| injection.hook_announced.get().is_some());
         let mut notification = &injection.notification;
-        notification
-            .write_all(if succeeded { b"U:ok\n" } else { b"U:error\n" })
-            .unwrap();
+        let line = error.map_or_else(|| "U:ok\n".to_owned(), |error| format!("U:error:{error}\n"));
+        notification.write_all(line.as_bytes()).unwrap();
     }
 }
 
@@ -274,13 +274,22 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
         terminal.resize();
         let returned = line(&mut control);
         if returned != "U:ok\n" {
+            // The terminal's state as the failure left it, for diagnosis.
+            let state = format!(
+                "cooked {}, flags {:#x} (baseline {:#x}), output tail {:?}",
+                terminal.cooked(),
+                terminal.flags(),
+                terminal.baseline(),
+                String::from_utf8_lossy(
+                    &terminal.output()[terminal.output().len().saturating_sub(400)..]
+                ),
+            );
             control.get_mut().write_all(b"R").unwrap();
             assert_eq!(terminal.wait(), EXPECTED_EXIT);
+            panic!(
+                "the interface must stop successfully before joining the engine: {returned:?}; {state}"
+            );
         }
-        assert_eq!(
-            returned, "U:ok\n",
-            "the interface must stop successfully before joining the engine"
-        );
     }
     terminal.wait_for_after(b"\x1b[?25h", restore_start);
     assert!(terminal.cooked(), "the hook must restore before writing");
