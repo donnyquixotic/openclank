@@ -19,13 +19,9 @@ mod edit;
 mod error;
 mod inbox;
 mod model;
-mod ownership;
 mod permissions;
 mod shell;
-mod shell_launch;
-mod shell_worker;
 mod step;
-mod supervisor;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod turn;
@@ -51,7 +47,7 @@ use crate::redact::Redactor;
 use crate::tools::FileTools;
 pub use calls::Registry;
 use calls::{Offering, registry};
-pub use commands::{Ending, RunCompletion};
+pub use commands::Ending;
 use error::{error_message, recorded_len};
 use model::Active;
 pub use model::{ModelUnavailable, Models, Opened};
@@ -142,30 +138,14 @@ pub enum SessionError {
     /// The session model's binding names no model this build can use.
     #[error("the session model: {0}")]
     Binding(#[from] IdError),
-    /// A completed root operation may still own a running process.
-    #[error("operation {} needs process ownership acknowledgement", .0.0)]
-    OwnershipAcknowledgement(Seq),
     /// A tool's worker ended without its message; the operation stays
     /// open for resume to settle.
     #[error("a tool's worker stopped without reporting")]
     ToolWorker,
-    /// The supervisor could not be reaped; its synced error leaves the command unsettled.
-    /// The process stops without an outcome, turn finish or shutdown.
-    #[error("the command's supervisor could not be confirmed stopped; reopen session {0}")]
-    SupervisorHalt(crate::record::SessionId),
     /// No thread could be started for a tool; its call stays open for
     /// resume to settle.
     #[error("a tool's worker could not start: {0}")]
     ToolThread(#[source] std::io::Error),
-    /// Capture provenance or result framing failed after supervisor release.
-    #[error(transparent)]
-    CapturePublication(#[from] crate::record::CapturePublishError),
-    /// A released captured outcome could not be appended.
-    #[error(transparent)]
-    CapturedOutcome(#[from] crate::record::CaptureOutcomeError),
-    /// A failed stream could not be represented for capture publication.
-    #[error(transparent)]
-    Capture(#[from] crate::capture::CaptureError),
     /// The turn's offered tool names cannot be recorded.
     #[error("the offered tools: {0}")]
     Offering(#[from] OfferedToolsError),
@@ -182,8 +162,6 @@ impl From<LedgerOverflow> for SessionError {
 
 /// One session, driven by its engine task.
 pub struct Session {
-    #[cfg(feature = "test-support")]
-    command_fixture: Option<test_support::CommandFixture>,
     writer: Writer,
     /// Every record this process wrote, which the fold reads.
     records: Vec<Record>,
@@ -279,8 +257,6 @@ impl Session {
             });
         }
         let mut session = Self {
-            #[cfg(feature = "test-support")]
-            command_fixture: None,
             redactor: Arc::clone(writer.redactor()),
             writer,
             records: Vec::new(),

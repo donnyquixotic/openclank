@@ -17,6 +17,7 @@ impl<R: Read> Read for RetryRead<R> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn read(reader: impl Read) -> Result<Option<(u8, Vec<u8>)>, TransportError> {
     let mut reader = RetryRead(reader);
     let mut header = [0; 4];
@@ -58,6 +59,7 @@ pub(super) fn write(mut writer: impl Write, tag: u8, payload: &[u8]) -> Result<(
         .map_err(|error| TransportError::io(&error))
 }
 
+#[cfg(test)]
 fn truncated(error: &io::Error, at: TransportError) -> TransportError {
     if error.kind() == io::ErrorKind::UnexpectedEof {
         at

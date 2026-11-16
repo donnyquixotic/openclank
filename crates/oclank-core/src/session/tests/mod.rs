@@ -20,11 +20,9 @@ mod bound;
 mod commands;
 mod fake;
 mod files;
-pub(in crate::session) mod ownership;
 mod retry;
 mod shell;
 mod spend;
-mod supervisor;
 mod tools;
 
 const KNOWN: &str = "canary-9f8e7d6c5b4a";

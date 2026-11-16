@@ -267,18 +267,6 @@ fn interrupted_outcome() -> RecordBody {
         exit: Some(Exit::Code(101)),
         duration_ms: 1500,
         result: Spill::Spilled(payload("9-result")),
-        capture: Some(Capture {
-            stdout: CaptureStream {
-                state: CaptureState::Sampled,
-                bytes_total: 100,
-                bytes_retained: 50,
-            },
-            stderr: CaptureStream {
-                state: CaptureState::Complete,
-                bytes_total: 0,
-                bytes_retained: 0,
-            },
-        }),
         touched: Some(vec![Touched {
             path: "src/lib.rs".to_owned(),
             before: Some(hash('a')),
@@ -315,7 +303,6 @@ fn plain_outcome() -> RecordBody {
         exit: Some(Exit::Signal(9)),
         duration_ms: 0,
         result: Spill::Inline("ok".to_owned()),
-        capture: None,
         touched: None,
         process: None,
         edit: None,
@@ -385,15 +372,6 @@ fn tool_bodies() -> Vec<RecordBody> {
             policy: Seq(3),
             child: Some(Some(session())),
             child_budget_usd: Some(Some(money("1.5"))),
-        }),
-        RecordBody::ProcessStarted(ProcessStarted {
-            op: Seq(7),
-            supervisor: ProcessIdentity {
-                pid: 4242,
-                start_time: 987_654,
-                boot_id: "boot".to_owned(),
-            },
-            pgid: 4243,
         }),
         interrupted_outcome(),
         plain_outcome(),

@@ -11,15 +11,12 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use oclank_core::frontend::{Command, Event, EventKind};
-use oclank_core::record::{self, Appended, Layout, Record, RecordBody, Replay, Seq};
+use oclank_core::record::{self, Layout, RecordBody, Replay};
 use oclank_core::redact::Redactor;
-use serde_json::{Value, json};
 
 use crate::fixture::{KEY, Scratch};
 use crate::store::FileSystem;
 
-mod ownership;
-mod supervisor;
 mod terminal;
 
 use terminal::{Terminal, until};
@@ -30,24 +27,6 @@ const CHILD_SOCKET: &str = "OCLANK_UNIT_SOCKET";
 const CHILD_KEY: &str = "OCLANK_UNIT_KEY";
 const PREVIOUS: &str = "EARLIER-HOOK";
 const EXPECTED_EXIT: u32 = 77;
-
-fn event(body: Value) -> Event {
-    let record = Record {
-        seq: Seq(7),
-        at: String::new(),
-        body: serde_json::from_value(body).unwrap(),
-        redacted: false,
-    };
-    Event {
-        session: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
-        depth: 0,
-        kind: EventKind::Record(Box::new(Appended {
-            seq: record.seq,
-            line: String::new(),
-            record,
-        })),
-    }
-}
 
 /// Where the real interactive invocation is interrupted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,12 +153,6 @@ fn child() {
     let Ok(selected) = std::env::var(CHILD_CASE) else {
         return;
     };
-    if selected.starts_with("ownership") {
-        ownership::child(selected == "ownership-delayed");
-    }
-    if selected == "supervisor" {
-        supervisor::child();
-    }
     let resize = selected == "engine-resize";
     let selected = if resize { "engine" } else { &selected };
     let point = [

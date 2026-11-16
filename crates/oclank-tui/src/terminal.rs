@@ -20,7 +20,7 @@ use ratatui::crossterm::{cursor, execute, terminal};
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::app::{AnswerContext, App};
+use crate::app::App;
 
 mod activity;
 mod guarded;
@@ -104,7 +104,7 @@ fn tick(
     screen: &mut Screen<CrosstermBackend<Stdout>>,
     events: &Receiver<Event>,
     changed: &mut bool,
-    displayed: &mut Option<AnswerContext>,
+    displayed: &mut Option<oclank_core::record::Op>,
 ) -> io::Result<Step> {
     let ended = loop {
         match events.try_recv() {

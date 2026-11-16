@@ -1,24 +1,13 @@
 //! Actual terminal actions drive file edits, native tests, cancellation and same-files recovery.
 
+use super::terminal::{Terminal, binary};
 use super::*;
 use crate::fixture::Scratch;
-use crate::native_fatal::terminal::Terminal;
 use portable_pty::CommandBuilder;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 mod script;
-
-/// Locates the production helper built beside the unit-test directory.
-fn binary() -> PathBuf {
-    std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("oclank")
-}
 
 /// Retains explicitly requested local artifacts before the owned scratch directory is removed.
 struct Evidence {
@@ -179,9 +168,12 @@ pub(super) fn exercise(case: &str) {
             terminal.keys("\x04");
             assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
             let records = records(&root);
-            assert!(records.iter().any(|record| record["type"] == "tool_outcome"
-                && record["status"] == "cancelled"
-                && record["process"]["reaped"] == true));
+            assert!(
+                records
+                    .iter()
+                    .any(|record| record["type"] == "tool_outcome"
+                        && record["status"] == "cancelled")
+            );
         } else {
             terminal.keys("queued before crash\r");
             terminal.until(|_| {
@@ -229,7 +221,7 @@ fn verify_fix(root: &Path, case: &str, prompts: usize) {
     let records = records(root);
     let processes = records
         .iter()
-        .filter(|r| r["type"] == "tool_outcome" && !r["process"].is_null())
+        .filter(|r| r["type"] == "tool_outcome" && !r["exit"].is_null())
         .collect::<Vec<_>>();
     assert_eq!(processes.len(), 3);
     assert_eq!(
@@ -239,7 +231,6 @@ fn verify_fix(root: &Path, case: &str, prompts: usize) {
             .collect::<Vec<_>>(),
         vec![json!({"code":1}), json!({"code":1}), json!({"code":0})]
     );
-    assert!(processes.iter().all(|r| r["process"]["reaped"] == true));
     assert_eq!(prompts, if case == "fix-ask" { 3 } else { 1 });
 }
 /// Distinguishes an original fixture process from a later reuse of its numeric pid.
@@ -275,7 +266,6 @@ fn reopen(root: &Path) {
     let tree = fs::read(root.join("work/tree.json")).unwrap();
     let before = records(root);
     assert!(!before.iter().any(|r| r["type"] == "tool_outcome"));
-    assert!(before.iter().any(|r| r["type"] == "process_started"));
     let queued = before
         .iter()
         .find(|record| record["type"] == "user_input" && record["text"] == "queued before crash")
@@ -322,17 +312,10 @@ fn reopen(root: &Path) {
             .filter(|r| r["type"] == "tool_outcome")
             .collect::<Vec<_>>();
         assert_eq!(outcomes.len(), 1);
-        for field in ["process", "exit", "capture"] {
+        for field in ["process", "exit"] {
             assert!(outcomes[0][field].is_null());
         }
         assert_eq!(outcomes[0]["status"], "reconciled");
-        assert_eq!(
-            records
-                .iter()
-                .filter(|r| r["type"] == "process_started")
-                .count(),
-            1
-        );
         assert!(records.iter().any(|r| r["type"] == "user_input"
             && r["text"] == "queued before crash"
             && r["state"] == "queued"));

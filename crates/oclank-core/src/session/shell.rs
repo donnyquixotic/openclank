@@ -1,21 +1,26 @@
-//! Admitting a `shell` call: the mode and the rules decide whether the
-//! command runs, asks or is refused, and an approved command is launched.
-//! When it asks, the prompt offers "always" with the rules that would let it
-//! run from now on.
+//! A `shell` call: the mode and the rules decide whether the command runs,
+//! asks or is refused; an approved command's intent is synced, it runs on a
+//! worker thread while the session keeps serving input, and its exit status
+//! and output are recorded. When it asks, the prompt offers "always" with
+//! the rules that would let it run from now on.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
 
 use super::admit::{Ran, intent_hash};
 use super::approval::Offer;
 use super::change_display::change_display;
-use super::{Session, SessionError};
+use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
 use crate::permissions::decide;
-use crate::record::{Decision, DenyReason, JsonObject, Op, PolicyDenial, ToolStatus};
-use crate::tools::command::CommandBackend;
-use crate::tools::{FileTools, ShellCall};
+use crate::record::{
+    AppliedSandbox, Decision, DenyReason, ErrorClass, ErrorInfo, Exit, JsonObject, Op,
+    PolicyDenial, RecordBody, SandboxKind, Spill, ToolIntent, ToolOutcome, ToolStatus,
+};
+use crate::tools::command::{CommandBackend, CommandError};
+use crate::tools::{CommandOutput, FileTools, OutputCollector, ShellCall, Stop, Stopped};
 
 impl Session {
     /// Decides and runs `call` in `files`' workspace, writing its decision,
@@ -57,6 +62,151 @@ impl Session {
                 }
             }
         }
-        self.launch_shell(op, backend, args, &call, cancel).await
+        self.run_command(op, backend, args, call, cancel).await
+    }
+
+    /// Syncs the command's intent, runs it, and records how it ended.
+    async fn run_command(
+        &mut self,
+        op: Op,
+        backend: Arc<dyn CommandBackend>,
+        args: JsonObject,
+        call: ShellCall,
+        cancel: &CancellationToken,
+    ) -> Result<Ran, SessionError> {
+        let cwd = self.writer.worktree().to_owned();
+        self.append(RecordBody::ToolIntent(ToolIntent {
+            op,
+            tool: "shell".into(),
+            intent_hash: intent_hash("shell", &args, &cwd, None, &[]),
+            args: Spill::Inline(args),
+            cwd,
+            preimage: Some(None),
+            after: None,
+            observed_absent: vec![],
+            sandbox: AppliedSandbox {
+                applied: SandboxKind::None,
+                network: true,
+                signals_scoped: Some(false),
+            },
+            read_execution: None,
+            env_policy: backend.environment().clone(),
+            timeout_ms: u64::try_from(call.timeout().as_millis()).unwrap_or(u64::MAX),
+            policy: self.policy_seq,
+            child: Some(None),
+            child_budget_usd: Some(None),
+        }))?;
+        self.writer.sync_pending()?;
+        let began = Instant::now();
+        let stop = Stop::new(cancel.clone(), began + call.timeout());
+        let redactor = Arc::clone(&self.redactor);
+        let (ended, output) = self
+            .on_worker(cancel, move || {
+                let mut output = OutputCollector::new(&redactor);
+                let ended = backend.run(&call, &stop, &mut |bytes| output.push(bytes));
+                (ended, output.finish())
+            })
+            .await?;
+        let duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.record_command(op, ended, &output, duration_ms)
+    }
+
+    /// Writes the outcome of a command that ran: how it ended, then its
+    /// output, saving the whole of output too long to show.
+    fn record_command(
+        &mut self,
+        op: Op,
+        ended: Result<Exit, CommandError>,
+        output: &CommandOutput,
+        duration_ms: u64,
+    ) -> Result<Ran, SessionError> {
+        let (status, exit, class, mut heading) = ending(ended);
+        if let Some(saved) = &output.saved
+            && let Err(failure) = self.writer.save_output(op, saved)
+        {
+            heading = format!("{heading} The full output could not be saved: {failure}.");
+        }
+        let error = class.map(|class| ErrorInfo {
+            class,
+            message: error_message(&self.redactor, &heading),
+        });
+        let text = if output.shown.is_empty() {
+            format!("{heading} No output.")
+        } else {
+            format!("{heading}\n{}", output.shown)
+        };
+        self.append(RecordBody::ToolOutcome(ToolOutcome {
+            op,
+            status,
+            reason: None,
+            error,
+            exit,
+            duration_ms,
+            result: Spill::Inline(text),
+            touched: None,
+            process: None,
+            edit: None,
+            envelope: None,
+        }))?;
+        Ok(
+            if matches!(status, ToolStatus::Cancelled | ToolStatus::Timeout) {
+                Ran::Stopped
+            } else {
+                Ran::Finished
+            },
+        )
+    }
+}
+
+/// How a command's end is recorded: its status, its exit, the class of its
+/// error, and the sentence its result starts with.
+fn ending(
+    ended: Result<Exit, CommandError>,
+) -> (ToolStatus, Option<Exit>, Option<ErrorClass>, String) {
+    match ended {
+        Ok(Exit::Code(0)) => (
+            ToolStatus::Ok,
+            Some(Exit::Code(0)),
+            None,
+            "Exit code 0.".into(),
+        ),
+        Ok(exit @ Exit::Code(code)) => (
+            ToolStatus::Error,
+            Some(exit),
+            Some(ErrorClass::Execution),
+            format!("Exit code {code}."),
+        ),
+        Ok(exit @ Exit::Signal(signal)) => (
+            ToolStatus::Error,
+            Some(exit),
+            Some(ErrorClass::Execution),
+            format!("Stopped by signal {signal}."),
+        ),
+        Err(CommandError::Stopped(Stopped::Cancelled)) => (
+            ToolStatus::Cancelled,
+            None,
+            Some(ErrorClass::Cancelled),
+            "The command was cancelled and stopped.".into(),
+        ),
+        Err(CommandError::Stopped(Stopped::TimedOut)) => (
+            ToolStatus::Timeout,
+            None,
+            Some(ErrorClass::Timeout),
+            "The command timed out and was stopped.".into(),
+        ),
+        Err(CommandError::Start(error)) => (
+            ToolStatus::Error,
+            None,
+            Some(ErrorClass::Io),
+            format!("The command could not start: {error}."),
+        ),
+        Err(CommandError::Unconfirmed(cause)) => (
+            ToolStatus::Error,
+            None,
+            Some(ErrorClass::Execution),
+            format!(
+                "The command's end could not be confirmed ({cause}); a process it started may still be running."
+            ),
+        ),
     }
 }

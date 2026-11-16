@@ -28,15 +28,6 @@ pub(super) fn command(builder: &mut Builder, word: &str, args: Spill<JsonObject>
         child: Some(None),
         child_budget_usd: Some(None),
     }));
-    builder.append(RecordBody::ProcessStarted(ProcessStarted {
-        op,
-        supervisor: ProcessIdentity {
-            pid: 40,
-            start_time: 7,
-            boot_id: "boot".into(),
-        },
-        pgid: if word == "/child" { 91 } else { 41 },
-    }));
     op
 }
 

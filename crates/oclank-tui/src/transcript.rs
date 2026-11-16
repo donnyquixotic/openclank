@@ -176,7 +176,6 @@ impl Transcript {
             | RecordBody::PermissionDecided(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
-            | RecordBody::ProcessStarted(_)
             | RecordBody::Reconciled(_)
             | RecordBody::Checkpoint(_)
             | RecordBody::UndoIntent(_)

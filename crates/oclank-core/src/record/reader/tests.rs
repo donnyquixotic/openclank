@@ -8,7 +8,6 @@ use crate::record::sim::{Fault, SimFs};
 use crate::record::*;
 use crate::redact::Redactor;
 
-mod capture;
 mod failures;
 mod git_identity;
 mod read_identity;

@@ -9,8 +9,8 @@ use super::read_state::OriginalReadState;
 
 use super::super::{
     Answer, CompactionStarted, ContentHash, Decision, Op, Origin, Ownership, PermissionDecided,
-    ProcessStarted, Reconciled, RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq,
-    SessionId, StoredBlock, ToolCall, ToolIntent, ToolOutcome, UndoIntent, UndoOutcome,
+    Reconciled, RecordBody, RequestOutcome, RequestReserved, SandboxKind, Seq, SessionId,
+    StoredBlock, ToolCall, ToolIntent, ToolOutcome, UndoIntent, UndoOutcome,
 };
 
 /// The tools whose effects stay inside the worktree and the session's own
@@ -30,7 +30,6 @@ pub struct ToolOperation {
     pub prompted: Option<ContentHash>,
     pub answer: Option<Answer>,
     pub intent: Option<ToolIntent>,
-    pub process: Option<ProcessStarted>,
     /// The `reconciled` that counts: the first with a verdict, else the
     /// first.
     pub reconciled: Option<Reconciled>,
@@ -76,7 +75,6 @@ impl ToolOperation {
             prompted: None,
             answer: None,
             intent: None,
-            process: None,
             reconciled: None,
             outcome: None,
         }
@@ -168,11 +166,9 @@ impl ToolOperation {
     /// Whether the operation ran, or was about to run, a command.
     #[must_use]
     pub fn runs_command(&self) -> bool {
-        self.process.is_some()
-            || self
-                .intent
-                .as_ref()
-                .is_some_and(|intent| COMMAND_TOOLS.contains(&intent.tool.as_str()))
+        self.intent
+            .as_ref()
+            .is_some_and(|intent| COMMAND_TOOLS.contains(&intent.tool.as_str()))
     }
 
     /// The child session a `delegate` intent spawned.
@@ -261,9 +257,6 @@ impl Operations {
             }
             RecordBody::ToolIntent(intent) => {
                 self.with_tool(intent.op, |tool| tool.intent = Some(intent.clone()));
-            }
-            RecordBody::ProcessStarted(started) => {
-                self.with_tool(started.op, |tool| tool.process = Some(started.clone()));
             }
             RecordBody::Reconciled(reconciled) => {
                 self.with_tool(reconciled.op, |tool| tool.reconcile(reconciled));

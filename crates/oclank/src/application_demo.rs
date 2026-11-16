@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 mod driver;
 mod provider;
 mod script_support;
+mod terminal;
 
 const ROOT: &str = "OCLANK_M1_ROOT";
 const CASE: &str = "OCLANK_M1_CASE";
@@ -105,7 +106,7 @@ fn child() {
     });
     oclank_tui::test_support::clear();
     drop(sender);
-    let ended = engine.join().unwrap();
-    let code = crate::interactive::finish_native_fixture(ended, shown, &redactor);
-    std::process::exit(i32::from(code));
+    shown.unwrap();
+    engine.join().unwrap().unwrap();
+    std::process::exit(0);
 }

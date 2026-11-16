@@ -238,7 +238,8 @@ printf diagnostics >&2
         process.send_cancel().unwrap();
         matches!(process.cancel, Cancel::Sent)
     });
-    process.abandon();
+    process.input = None;
+    process.close_control();
     process.owner.terminal(Instant::now());
     until(|| process.owner.poll(Instant::now()).unwrap() == Poll::Ready(()));
     assert_eq!(fs::read(root.join("spec")).unwrap(), expected);

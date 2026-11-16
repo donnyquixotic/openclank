@@ -116,7 +116,6 @@ fn a_confined_interrupted_command_settles_with_a_note_and_no_prompt() {
     let (settled, reconcile) = settle(|b, op| {
         b.decide(op, Decision::Allow, None);
         b.intent(op, "shell", sandboxed(false));
-        b.process(op);
     });
     let outcome = only_outcome(&settled);
     assert_eq!(
@@ -133,7 +132,7 @@ fn a_confined_interrupted_command_settles_with_a_note_and_no_prompt() {
     assert_eq!(
         outcome.process,
         Some(ProcessOutcome {
-            pgid: Some(41),
+            pgid: None,
             reaped: false,
             ownership: Ownership::Unknown,
         })

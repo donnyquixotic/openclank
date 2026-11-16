@@ -1,20 +1,20 @@
 use nix::sys::wait::{Id, WaitStatus, waitid};
 
 use super::*;
+use crate::command::transport::Completion;
 
 pub(super) fn cancelled_after_exit(root: &Path, executable: &Path) {
-    let (writer, layout) = writer(root);
-    let context = writer.capture_context();
     let stop = stop(10000);
-    let mut started = 0;
-    let result = run(
+    let process = launch::spawn(
         executable,
         &spec(root, "printf out; printf err >&2; exit 7", 10000),
-        &context,
         &stop,
-        |supervisor, _| {
-            started += 1;
-            let pid = Pid::from_raw(i32::try_from(supervisor.pid).unwrap());
+    )
+    .unwrap();
+    let pid = Pid::from_raw(i32::try_from(process.pid).unwrap());
+    let mut printed = Vec::new();
+    let mut output = |bytes: &[u8]| {
+        if printed.is_empty() {
             let deadline = Instant::now() + Duration::from_secs(3);
             loop {
                 match waitid(
@@ -32,13 +32,11 @@ pub(super) fn cancelled_after_exit(root: &Path, executable: &Path) {
                 std::thread::sleep(Duration::from_millis(1));
             }
             stop.cancel().cancel();
-            true
-        },
-    )
-    .unwrap();
-    assert_eq!(started, 1);
-    let (account, stdout, stderr, _) = result.into_parts();
-    let Account::Report { report, .. } = account else {
+        }
+        printed.extend_from_slice(bytes);
+    };
+    let account = pump::Pump::new(process, &mut output).drive(&stop).unwrap();
+    let Account::Report(report) = account else {
         panic!("buffered terminal account was discarded");
     };
     assert_eq!(report.exit, Exit::Code(7));
@@ -47,11 +45,5 @@ pub(super) fn cancelled_after_exit(root: &Path, executable: &Path) {
     assert_eq!(report.stdout.bytes, 3);
     assert_eq!(report.stderr.bytes, 3);
     assert!(!report.stdout.input_failed && !report.stderr.input_failed);
-    let stdout = stdout.unwrap();
-    let stderr = stderr.unwrap();
-    assert!(stdout.matches_context(&context) && stderr.matches_context(&context));
-    assert_eq!(stdout.info().inline.text, "out");
-    assert_eq!(stderr.info().inline.text, "err");
-    assert!(!stdout.info().failed && !stderr.info().failed);
-    assert_eq!(fs::read_dir(layout.payloads()).unwrap().count(), 0);
+    assert!(printed == b"outerr" || printed == b"errout");
 }

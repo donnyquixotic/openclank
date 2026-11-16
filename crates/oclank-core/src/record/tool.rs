@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use super::session::SandboxKind;
 use super::types::{
-    Capture, ContentHash, Envelope, ErrorInfo, JsonObject, Mode, Money, Op, PathRef,
-    ProcessIdentity, Seq, SessionId, Spill, Touched,
+    ContentHash, Envelope, ErrorInfo, JsonObject, Mode, Money, Op, PathRef, Seq, SessionId, Spill,
+    Touched,
 };
 
 /// Where a tool call came from.
@@ -248,15 +248,6 @@ pub struct ToolIntent {
     pub child_budget_usd: Option<Option<Money>>,
 }
 
-/// The supervisor reported its spawn.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProcessStarted {
-    pub op: Op,
-    pub supervisor: ProcessIdentity,
-    /// The command's group, not the supervisor's.
-    pub pgid: u32,
-}
-
 /// How a tool operation ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -333,7 +324,6 @@ pub struct ToolOutcome {
     pub duration_ms: u64,
     /// The bounded text the model receives.
     pub result: Spill<String>,
-    pub capture: Option<Capture>,
     pub touched: Option<Vec<Touched>>,
     pub process: Option<ProcessOutcome>,
     pub edit: Option<EditOutcome>,

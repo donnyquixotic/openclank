@@ -101,7 +101,6 @@ fn outcome_with_ownership(session: &mut Session, op: Seq, ownership: Ownership) 
         exit: None,
         duration_ms: 0,
         result: Spill::Inline(String::new()),
-        capture: None,
         touched: None,
         process: Some(ProcessOutcome {
             pgid: Some(7),
@@ -342,26 +341,6 @@ fn a_reconciliation_keeps_its_verdict_and_note_until_the_outcome() {
         let kept = tool.reconciled.as_ref().unwrap();
         assert_eq!((kept.verdict, kept.note.as_str()), (Some(verdict), note));
     }
-}
-
-#[test]
-fn a_started_process_keeps_its_supervisor_and_its_group_apart() {
-    let mut session = Session::new();
-    let op = shell_call(&mut session);
-    intent(&mut session, op, "user_shell", unsandboxed());
-    let supervisor = ProcessIdentity {
-        pid: 41,
-        start_time: 7,
-        boot_id: "boot".to_owned(),
-    };
-    session.append(RecordBody::ProcessStarted(ProcessStarted {
-        op,
-        supervisor: supervisor.clone(),
-        pgid: 42,
-    }));
-    let tool = &session.replay().operations.tools[&op];
-    let started = tool.process.as_ref().unwrap();
-    assert_eq!((started.supervisor.clone(), started.pgid), (supervisor, 42));
 }
 
 #[test]

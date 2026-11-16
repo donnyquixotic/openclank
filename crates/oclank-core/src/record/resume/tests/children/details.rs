@@ -39,10 +39,6 @@ fn colliding_operations_and_payload_keys_use_their_owning_session() {
         let details = recovered.reconcile_details(entry).unwrap();
         assert_eq!(details.operation.intent.as_ref().unwrap().cwd, expected);
         assert_eq!(details.arguments.unwrap()["argv"], json!([expected]));
-        assert_eq!(
-            details.operation.process.as_ref().unwrap().pgid,
-            if expected == "/root" { 41 } else { 91 }
-        );
     }
     assert_eq!(recovered.automatic_closures(), 0);
     recovered.reconcile_all(Verdict::Failed).unwrap();

@@ -1,4 +1,3 @@
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -12,9 +11,9 @@ use crate::redact::Redactor;
 mod children;
 mod details;
 mod edits;
+mod headless;
 mod reconcile;
 mod sizes;
-mod stop;
 mod sweeps;
 mod table;
 mod upgrade;
@@ -326,18 +325,6 @@ impl Builder {
         }));
     }
 
-    fn process(&mut self, op: Seq) {
-        self.append(RecordBody::ProcessStarted(ProcessStarted {
-            op,
-            supervisor: ProcessIdentity {
-                pid: 40,
-                start_time: 7,
-                boot_id: "boot".to_owned(),
-            },
-            pgid: 41,
-        }));
-    }
-
     fn reconcile(&mut self, op: Seq, note: &str) {
         self.append(RecordBody::Reconciled(Reconciled {
             op,
@@ -357,7 +344,6 @@ impl Builder {
             exit: Some(Exit::Code(0)),
             duration_ms: 3,
             result: Spill::Inline("ok".to_owned()),
-            capture: None,
             touched: None,
             process: ownership.map(|ownership| ProcessOutcome {
                 pgid: Some(41),

@@ -25,8 +25,6 @@ pub enum Command {
     /// Yes to the command prompt for `op`, saving the allow rules `rules`
     /// lists, separated by `;`: the ones the prompt showed, or as edited.
     AnswerAlways { op: Op, rules: String },
-    /// Acknowledges unresolved process ownership for a root-session operation.
-    Acknowledge { op: Op },
     /// Cancels the current step and ends the turn.
     Cancel,
     /// Binds the session model from the next turn on.

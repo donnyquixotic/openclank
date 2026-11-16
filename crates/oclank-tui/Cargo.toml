@@ -17,8 +17,6 @@ oclank-core = { workspace = true }
 pulldown-cmark = { workspace = true }
 ratatui = { workspace = true }
 parking_lot = { workspace = true }
-# Quotes recorded command words consistently with the session records.
-serde_json = { workspace = true }
 unicode-segmentation = { workspace = true }
 
 [dev-dependencies]

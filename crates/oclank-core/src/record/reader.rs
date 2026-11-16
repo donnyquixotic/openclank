@@ -88,15 +88,6 @@ fn collect_garbage(
         if let RecordBody::ToolIntent(_) = &record.body {
             referenced.insert(Cow::Owned(PayloadKey::baseline(record.seq).into()));
         }
-        if let RecordBody::ToolOutcome(outcome) = &record.body
-            && let Some(capture) = outcome.capture
-        {
-            for (name, stream) in [("stdout", capture.stdout), ("stderr", capture.stderr)] {
-                if stream.bytes_retained > 0 {
-                    referenced.insert(Cow::Owned(format!("{}-{name}", outcome.op.0)));
-                }
-            }
-        }
     }
     let payloads = layout.payloads();
     let names = match effects.list(&payloads) {
@@ -291,18 +282,15 @@ pub fn open(
     let header = current_header(&validated.records).ok_or(OpenError::NoSession)?;
     let upgrade = header.schema < SCHEMA;
     let next_seq = validated.next_seq();
-    let mut writer = Writer::resume(
-        ResumedWriter {
-            effects,
-            redactor,
-            layout,
-            lock,
-            header,
-            next_seq,
-            segment_bytes,
-        },
-        &validated.records,
-    )?;
+    let mut writer = Writer::resume(ResumedWriter {
+        effects,
+        redactor,
+        layout,
+        lock,
+        header,
+        next_seq,
+        segment_bytes,
+    })?;
     if upgrade {
         validated.records.extend(writer.rotate_records()?);
     }

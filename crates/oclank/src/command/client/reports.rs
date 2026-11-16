@@ -2,9 +2,7 @@
 
 use std::borrow::Cow;
 
-use oclank_core::record::ProcessIdentity;
-
-use crate::command::transport::{LaunchError, ReportFrame, RunReport, Started};
+use crate::command::transport::{LaunchError, ReportFrame, RunReport};
 
 /// A protocol refusal carries no untrusted metadata or stream bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -30,10 +28,7 @@ pub(super) enum Terminal {
 /// Validated events contain only data permitted at their position in the protocol.
 pub(super) enum Event<'a> {
     Identity,
-    Started {
-        supervisor: ProcessIdentity,
-        command: Started,
-    },
+    Started,
     Stdout(Cow<'a, [u8]>),
     Stderr(Cow<'a, [u8]>),
     Terminal(Terminal),
@@ -41,7 +36,7 @@ pub(super) enum Event<'a> {
 
 enum Phase {
     Identity,
-    Launch(ProcessIdentity),
+    Launch,
     Running,
     Terminal,
     Failed,
@@ -90,23 +85,19 @@ impl Reports {
                 if identity.pid == 0 || identity.pid != self.supervisor {
                     return Err(Protocol::Identity);
                 }
-                self.phase = Phase::Launch(identity);
+                self.phase = Phase::Launch;
                 Ok(Event::Identity)
             }
             ReportFrame::Started(command) => {
-                let Phase::Launch(supervisor) = std::mem::replace(&mut self.phase, Phase::Failed)
-                else {
+                if !matches!(self.phase, Phase::Launch) {
                     return Err(Protocol::Sequence);
-                };
+                }
                 if command.pid == 0 || command.pid == self.supervisor || command.pgid != command.pid
                 {
                     return Err(Protocol::Started);
                 }
                 self.phase = Phase::Running;
-                Ok(Event::Started {
-                    supervisor,
-                    command,
-                })
+                Ok(Event::Started)
             }
             ReportFrame::Stdout(bytes) => {
                 self.count(0, bytes.len())?;
@@ -117,7 +108,7 @@ impl Reports {
                 Ok(Event::Stderr(bytes))
             }
             ReportFrame::LaunchError(error) => {
-                if !matches!(self.phase, Phase::Launch(_)) {
+                if !matches!(self.phase, Phase::Launch) {
                     return Err(Protocol::Sequence);
                 }
                 if !(1..=10).contains(&error.step) || error.errno <= 0 {

@@ -3,10 +3,10 @@ use std::io::Write as _;
 use std::os::fd::AsRawFd as _;
 use std::os::unix::process::CommandExt as _;
 
-use oclank_core::record::ProcessIdentity;
-
 use super::*;
-use crate::command::transport::{self, ReportFrame, StreamReport};
+use crate::command::transport::{
+    self, Completion, ProcessIdentity, ReportFrame, Started, StreamReport,
+};
 
 fn frame(frame: &ReportFrame<'_>) {
     let mut output = std::io::stdout().lock();
@@ -125,8 +125,8 @@ fn payloads(mode: &str) -> [u64; 2] {
         diagnostic.join().unwrap();
         counts = [1024 * 1024; 2];
     } else if mode == "stream-failure" {
-        for byte in format!("before{KEY}after").bytes() {
-            frame(&ReportFrame::Stdout(vec![byte].into()));
+        for byte in b"before-after" {
+            frame(&ReportFrame::Stdout(vec![*byte].into()));
             counts[0] += 1;
         }
         frame(&ReportFrame::Stderr(b"side".as_slice().into()));
@@ -139,8 +139,6 @@ fn payloads(mode: &str) -> [u64; 2] {
 }
 
 pub(super) fn case(root: &Path, mode: &str) {
-    let (writer, layout) = writer(root);
-    let context = writer.capture_context();
     let process = launch::synthetic(root, mode, &spec(root, "unused", 10000));
     let stop = stop(if mode == "missing-timeout" {
         100
@@ -148,41 +146,28 @@ pub(super) fn case(root: &Path, mode: &str) {
         30000
     });
     let mut cancel_at = None;
-    let result = pump::Pump::new(process, capture::Streams::new(&context).unwrap())
-        .drive(&stop, |_, _| {
-            if mode == "missing-cancel" {
-                stop.cancel().cancel();
-                cancel_at = Some(Instant::now());
-            }
-            true
-        })
-        .unwrap();
-    let (account, stdout, stderr, duration) = result.into_parts();
-    let stdout = stdout.unwrap();
-    let stderr = stderr.unwrap();
+    let mut printed = Vec::new();
+    let began = Instant::now();
+    let mut output = |bytes: &[u8]| {
+        if mode == "missing-cancel" && cancel_at.is_none() {
+            stop.cancel().cancel();
+            cancel_at = Some(Instant::now());
+        }
+        printed.extend_from_slice(bytes);
+    };
+    let account = pump::Pump::new(process, &mut output).drive(&stop).unwrap();
+    let duration = began.elapsed();
     if matches!(
         mode,
         "truncated" | "duplicate" | "trailing" | "missing-timeout" | "missing-cancel"
     ) {
-        let expected = match mode {
-            "missing-timeout" => Completion::TimedOut,
-            "missing-cancel" => Completion::Cancelled,
-            _ => Completion::Exited,
-        };
-        assert!(matches!(
-            account,
-            Account::Lost {
-                pgid: Some(_),
-                completion,
-            } if completion == expected
-        ));
-        assert_eq!(stdout.info().inline.text, "prefix");
-        assert!(stdout.info().failed && stderr.info().failed);
+        assert!(matches!(account, Account::Lost));
+        assert_eq!(printed, b"prefix");
     } else {
-        let Account::Report { report, .. } = account else {
+        let Account::Report(report) = account else {
             panic!("synthetic report missing");
         };
-        verify(root, mode, &report, &stdout, &stderr);
+        verify(root, mode, &report, &printed);
     }
     if mode == "missing-timeout" {
         assert!(
@@ -194,36 +179,20 @@ pub(super) fn case(root: &Path, mode: &str) {
         assert!(cancel_at.elapsed() >= Duration::from_secs(10));
         assert!(duration < Duration::from_secs(14));
     }
-    assert_eq!(fs::read_dir(layout.payloads()).unwrap().count(), 0);
 }
 
-fn verify(
-    root: &Path,
-    mode: &str,
-    report: &RunReport,
-    stdout: &PreparedCapture,
-    stderr: &PreparedCapture,
-) {
+fn verify(root: &Path, mode: &str, report: &RunReport, printed: &[u8]) {
     if mode == "terminal-delay" {
         assert!(root.join("terminal").exists());
         assert!(root.join("exiting").exists());
     }
     if mode == "diagnostics" {
-        assert_eq!(stdout.info().bytes_total, 1024 * 1024);
-        assert_eq!(stderr.info().bytes_total, 1024 * 1024);
-        assert!(stdout.info().inline.text.starts_with("oooo"));
-        assert!(stderr.info().inline.text.starts_with("eeee"));
-        assert!(
-            !stdout.info().inline.text.contains("dddd")
-                && !stderr.info().inline.text.contains("dddd")
-        );
+        assert_eq!(printed.len(), 2 * 1024 * 1024);
+        assert!(printed.iter().all(|byte| matches!(byte, b'o' | b'e')));
     }
     if mode == "stream-failure" {
         assert_eq!(report.exit, Exit::Code(7));
-        assert!(stdout.info().failed);
-        assert!(!stderr.info().failed);
-        assert!(!stdout.info().inline.text.contains(KEY));
-        assert!(!stdout.info().retained.text.contains(KEY));
-        assert_eq!(stderr.info().inline.text, "side");
+        assert!(report.stdout.input_failed && !report.stderr.input_failed);
+        assert_eq!(printed, b"before-afterside");
     }
 }

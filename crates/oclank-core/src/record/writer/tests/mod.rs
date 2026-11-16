@@ -9,13 +9,9 @@ use crate::provider::{Disposition, Protocol};
 use crate::record::sim::{Fault, SimFs};
 use crate::record::*;
 
-mod capture;
 mod content;
 mod offering;
-mod outcome;
-mod output;
 mod read_intent;
-mod result;
 
 const KNOWN: &str = "canary-9f8e7d6c5b4a";
 

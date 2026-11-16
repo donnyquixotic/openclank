@@ -133,7 +133,6 @@ fn a_child_budget_counts_until_its_envelope_settles_it() {
         exit: None,
         duration_ms: 0,
         result: Spill::Inline(String::new()),
-        capture: None,
         touched: None,
         process: None,
         edit: None,

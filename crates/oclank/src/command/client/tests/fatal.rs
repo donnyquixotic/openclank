@@ -5,10 +5,7 @@ use nix::sys::wait::WaitStatus;
 use super::*;
 
 pub(super) fn case(root: &Path, executable: &Path, mode: &str) {
-    let (writer, layout) = writer(root);
-    let context = writer.capture_context();
-    fs::write(root.join("secret"), KEY).unwrap();
-    let mut spec = spec(root, "cat secret; printf side >&2; exit 7", 10000);
+    let mut spec = spec(root, "printf out; printf side >&2; exit 7", 10000);
     if mode == "unreaped-launch" {
         spec.lookup = "/missing-native-client-target".into();
     }
@@ -34,14 +31,7 @@ pub(super) fn case(root: &Path, executable: &Path, mode: &str) {
         }
     }
     // An independent waiter consumed the real exit; Child::try_wait must now obtain kernel ECHILD.
-    let mut started = 0;
-    let result =
-        pump::Pump::new(process, capture::Streams::new(&context).unwrap()).drive(&stop, |_, _| {
-            started += 1;
-            true
-        });
+    let result = pump::Pump::new(process, &mut |_| {}).drive(&stop);
     let expected = io::Error::from(Errno::ECHILD).kind();
     assert!(matches!(result, Err(Failure::Wait(kind)) if kind == expected));
-    assert_eq!(started, u8::from(mode == "unreaped-report"));
-    assert_eq!(fs::read_dir(layout.payloads()).unwrap().count(), 0);
 }

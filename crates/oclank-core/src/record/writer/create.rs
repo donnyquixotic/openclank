@@ -9,7 +9,7 @@ use super::super::durable::{
 use super::super::{
     Effects, Header, Layout, MAX_LINE_BYTES, ParentRef, Record, RecordBody, SCHEMA, Seq, SessionId,
 };
-use super::{WriteError, Writer, capture};
+use super::{WriteError, Writer};
 use crate::redact::Redactor;
 
 /// The longest header line, leaving room for the closing record that
@@ -120,7 +120,6 @@ impl Writer {
             segment_bytes: line.len() as u64,
             unsynced: false,
             damage: None,
-            captures: capture::Publications::default(),
             _lock: lock,
         })
     }

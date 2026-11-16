@@ -20,22 +20,9 @@ use super::{
 };
 use crate::redact::Redactor;
 
-mod capture;
 mod create;
-mod outcome;
-mod output;
-mod result;
 mod rotation;
-pub use capture::{
-    CapturePublicationFailure, CapturePublicationStage, CapturePublishError, OutputStream,
-    PublishedCapture, PublishedInfo, ReservedCapture,
-};
 pub use create::NewSession;
-pub use outcome::{
-    CaptureFailures, CaptureOutcomeError, CaptureOutcomeErrorKind, CapturedAppended,
-};
-pub use output::{OutputInfo, OutputReadError, OutputReader, OutputView};
-pub use result::CaptureResultError;
 
 /// Why a record was not written.
 #[derive(Debug, thiserror::Error)]
@@ -102,7 +89,6 @@ pub struct Writer {
     segment_bytes: u64,
     unsynced: bool,
     damage: Option<String>,
-    captures: capture::Publications,
     _lock: LockGuard,
 }
 
@@ -112,7 +98,7 @@ fn io_damage(what: &str, error: &io::Error) -> String {
 
 impl Writer {
     /// Continues a session the reader has validated and repaired.
-    pub(super) fn resume(parts: ResumedWriter, records: &[Record]) -> io::Result<Self> {
+    pub(super) fn resume(parts: ResumedWriter) -> io::Result<Self> {
         let file = parts
             .effects
             .open_append(&parts.layout.segment(parts.header.segment))?;
@@ -126,7 +112,6 @@ impl Writer {
             segment_bytes: parts.segment_bytes,
             unsynced: false,
             damage: None,
-            captures: capture::Publications::resumed(records),
             _lock: parts.lock,
         })
     }
@@ -209,19 +194,33 @@ impl Writer {
             .encode(seq, body, redacted)
             .map_err(|reason| self.damaged(reason))?;
         self.write_line(&line, synced)?;
-        if let RecordBody::ToolOutcome(outcome) = &record.body {
-            self.captures.settle(outcome.op, outcome.capture);
-        }
         self.next_seq = Seq(seq.0 + 1);
         line.pop();
         Ok(Appended { seq, line, record })
     }
 
+    /// Saves the whole output of the command `op` ran beside the records,
+    /// for `read_output`; it is not synced, and a failure leaves the writer
+    /// usable.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] that kept the file from being written.
+    pub fn save_output(&self, op: Seq, text: &str) -> io::Result<()> {
+        match self.effects.create_dir(&self.layout.outputs()) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
+        }
+        self.effects
+            .create(&self.layout.output(op))?
+            .write_all(text.as_bytes())
+    }
+
     /// Publishes bytes as a payload before the record referencing them.
     ///
     /// The bytes are stored as given, unredacted and unchecked, so this is
-    /// for image bytes and other opaque content. Captured output uses
-    /// [`ReservedCapture::publish`]; presentation text belongs in a record field.
+    /// for image bytes and other opaque content; presentation text belongs in
+    /// a record field.
     ///
     /// # Errors
     ///

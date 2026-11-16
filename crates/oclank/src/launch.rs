@@ -84,7 +84,7 @@ pub(crate) enum LaunchError {
     Write(#[from] WriteError),
     #[error(transparent)]
     Session(#[from] SessionError),
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[error("commands: {0}")]
     Commands(io::Error),
 }
@@ -187,7 +187,7 @@ pub(crate) fn start(
 
 /// The process adapter commands run through, without the variables
 /// `excluded` names.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn commands(
     workspace: &Path,
     excluded: &[String],
@@ -197,8 +197,8 @@ fn commands(
         .map_err(LaunchError::Commands)
 }
 
-/// No process adapter: commands run only on Linux in this build.
-#[cfg(not(target_os = "linux"))]
+/// No process adapter: commands wait for the Windows beta.
+#[cfg(not(unix))]
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the same signature as the Linux adapter's"

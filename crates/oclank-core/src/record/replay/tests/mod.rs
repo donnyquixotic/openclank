@@ -8,11 +8,9 @@ use crate::record::sim::SimFs;
 use crate::record::*;
 use crate::redact::Redactor;
 
-mod captures;
 mod ledger;
 mod operations;
 mod payloads;
-mod traversal;
 
 const OVER_INLINE: usize = MAX_INLINE_BYTES + 1;
 
@@ -146,7 +144,6 @@ impl Session {
             exit: None,
             duration_ms: 0,
             result: Spill::Inline(result.to_owned()),
-            capture: None,
             touched: None,
             process: None,
             edit: None,

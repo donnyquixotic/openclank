@@ -14,9 +14,7 @@ use tokio_util::sync::CancellationToken;
 use super::inbox::{Inbound, Woke};
 use super::{Session, SessionError, error_message};
 use crate::frontend::{Command, Submission};
-use crate::record::{
-    EngineError, InputState, RecordBody, SessionId, Shutdown, ShutdownReason, TurnEnd,
-};
+use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
 
 /// What a closed command channel means to a running session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,15 +26,6 @@ pub enum Ending {
     /// cancels nothing, every queued input is still delivered, and the
     /// session ends with `shutdown {exec_done}`; only a quit cancels.
     Exec,
-}
-
-/// How the driver ended after its shutdown record was synced.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunCompletion {
-    /// The last turn's result, or `None` when no turn ran.
-    Completed(Option<TurnEnd>),
-    /// Durable unresolved work must be settled at a terminal.
-    NeedsReopen(SessionId),
 }
 
 /// What a refusal is about, as the `error` record's class names it.
@@ -75,9 +64,8 @@ const DRAIN_LIMIT: usize = 64;
 impl Session {
     /// Runs the session on `commands` until a quit, sent on the channel or
     /// signalled through `quit`, or until the channel closes as `ending`
-    /// says, then syncs `shutdown` and returns the completion state. Headless
-    /// unresolved ownership returns `NeedsReopen` without waiting for input.
-    /// `quit` stays usable after the channel closes, so a headless
+    /// says, then writes `shutdown` and returns the last turn's result, or
+    /// `None` when no turn ran. `quit` stays usable after the channel closes, so a headless
     /// run can still be stopped once its input has ended. Input still queued
     /// after a quit stays queued, for resume to deliver.
     ///
@@ -90,7 +78,7 @@ impl Session {
         commands: Receiver<Command>,
         ending: Ending,
         quit: CancellationToken,
-    ) -> Result<RunCompletion, SessionError> {
+    ) -> Result<Option<TurnEnd>, SessionError> {
         self.inbox = Some(commands);
         self.quit = Some(quit.clone());
         self.ending = ending;
@@ -100,12 +88,6 @@ impl Session {
                 last = Some(self.run_turn(&quit.child_token()).await?.reason);
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
-            }
-            if self.ending == Ending::Exec && super::ownership::pending(&self.fold()?).is_some() {
-                self.append(RecordBody::Shutdown(Shutdown {
-                    reason: ShutdownReason::ExecDone,
-                }))?;
-                return Ok(RunCompletion::NeedsReopen(self.writer.session()));
             }
             if self.quitting || self.inbox.is_none() {
                 break;
@@ -125,7 +107,12 @@ impl Session {
             ShutdownReason::ExecDone
         };
         self.append(RecordBody::Shutdown(Shutdown { reason }))?;
-        Ok(RunCompletion::Completed(last))
+        Ok(last)
+    }
+
+    /// Whether input is waiting for a turn.
+    fn ready(&self) -> Result<bool, SessionError> {
+        Ok(!self.fold()?.queued_inputs.is_empty())
     }
 
     /// The next command or the end of the channel, or `None` when `quit`
@@ -211,7 +198,6 @@ impl Session {
             }
             Command::Answer { op, answer } => self.answer_prompt(op, answer),
             Command::AnswerAlways { op, rules } => self.answer_always(op, &rules),
-            Command::Acknowledge { op } => self.acknowledge(op),
             Command::SetModel(binding) => self.set_model(binding),
             Command::SetMode(mode) => self.set_mode(mode),
             Command::ShowPermissions => {

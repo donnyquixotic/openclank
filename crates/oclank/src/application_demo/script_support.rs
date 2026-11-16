@@ -43,20 +43,33 @@ pub(super) fn controls(root: PathBuf, sender: tokio::sync::mpsc::Sender<Command>
     });
 }
 
+pub(super) fn event(root: &Path, case: &str, event: &Event) {
+    let intent = matches!(&event.kind, EventKind::Record(appended)
+        if matches!(appended.record.body, RecordBody::ToolIntent(_)));
+    match case {
+        "script-crash-intent" if intent => crash(root),
+        // The command starts once the engine is past this event, so the cut
+        // waits for it on its own thread.
+        "script-crash-started" if intent => {
+            let root = root.to_owned();
+            std::thread::spawn(move || {
+                wait(&root.join("work/tree.json"));
+                crash(&root);
+            });
+        }
+        _ => {}
+    }
+}
+
 #[expect(
     clippy::exit,
     reason = "The isolated script fixture cuts the actual application at one record event"
 )]
-pub(super) fn event(root: &Path, case: &str, event: &Event) {
-    let cut = matches!(&event.kind,EventKind::Record(appended) if
-        (case=="script-crash-intent" && matches!(appended.record.body,RecordBody::ToolIntent(_)))
-        || (case=="script-crash-started" && matches!(appended.record.body,RecordBody::ProcessStarted(_))));
-    if cut {
-        scope_snapshot(root, "crash");
-        fs::write(root.join("crash-point"), b"ready").unwrap();
-        wait(&root.join("crash-go"));
-        std::process::exit(86);
-    }
+fn crash(root: &Path) -> ! {
+    scope_snapshot(root, "crash");
+    fs::write(root.join("crash-point"), b"ready").unwrap();
+    wait(&root.join("crash-go"));
+    std::process::exit(86);
 }
 
 fn wait(path: &Path) {

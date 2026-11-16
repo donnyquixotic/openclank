@@ -64,13 +64,11 @@ pub(super) fn intent_hash(
     ContentHash::of(canonical.to_string().as_bytes())
 }
 
-/// Whether later calls of the output may run, retaining an ownership stop
-/// until the turn's cancellation state is final.
+/// Whether later calls of the output may run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Ran {
     Finished,
     Stopped,
-    Ownership,
 }
 
 /// What a read's decision is.
@@ -320,7 +318,7 @@ impl Session {
         self.settle(op, ToolStatus::NotExecuted, reason, None, 0, text)
     }
 
-    /// Writes an outcome that names no process, capture or edit.
+    /// Writes an outcome that names no process or edit.
     pub(super) fn settle(
         &mut self,
         op: Op,
@@ -338,7 +336,6 @@ impl Session {
             exit: None,
             duration_ms,
             result: Spill::Inline(text.to_owned()),
-            capture: None,
             touched: None,
             process: None,
             edit: None,

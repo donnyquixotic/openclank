@@ -2,11 +2,7 @@
 //! Text visits remain provisional until exact-length and strict UTF-8
 //! validation completes; callers discard pending text on any failure.
 
-use crate::capture::Utf8Decoder;
-use crate::record::{
-    CaptureState, CaptureStream, ContentHash, Effects, JsonObject, Layout, PayloadKey, PayloadRef,
-    Spill,
-};
+use crate::record::{ContentHash, Effects, JsonObject, Layout, PayloadKey, PayloadRef, Spill};
 use std::borrow::Cow;
 use std::io::{self, ErrorKind, Read};
 
@@ -52,41 +48,6 @@ impl<'a> Payloads<'a> {
             )
             .ok()?;
         (valid && ContentHash::of(&bytes) == reference.hash).then_some(bytes)
-    }
-
-    /// Empty complete capture needs no file; positive capture must be exact
-    /// UTF-8. Invalid stored bytes are unavailable, never lossy presentation.
-    pub(super) fn capture_available(&self, key: &PayloadKey, capture: CaptureStream) -> bool {
-        self.scan_capture::<io::Error>(key, capture, || Ok(()), |_| Ok(()))
-            .unwrap_or(false)
-    }
-
-    /// Feeds provisional text, retaining typed I/O/control errors. `false`
-    /// means unretained or invalid bytes; visitor text commits only after
-    /// `true`. Earlier visits are not rolled back on an error. A native fatal
-    /// error precedes later checkpoints; post-success checkpoints precede
-    /// visits. Only native interrupted reads retry, never callback errors.
-    pub(crate) fn scan_capture<E: From<io::Error>>(
-        &self,
-        key: &PayloadKey,
-        capture: CaptureStream,
-        mut checkpoint: impl FnMut() -> Result<(), E>,
-        mut visit: impl FnMut(&str) -> Result<(), E>,
-    ) -> Result<bool, E> {
-        checkpoint()?;
-        if capture.bytes_retained == 0 {
-            return Ok(capture.state == CaptureState::Complete);
-        }
-        let mut decoder = Utf8Decoder::new();
-        if !self.walk(key, capture.bytes_retained, &mut checkpoint, |chunk| {
-            decoder.push(chunk, &mut visit)
-        })? {
-            return Ok(false);
-        }
-        checkpoint()?;
-        let replaced = decoder.finish(&mut visit)?;
-        checkpoint()?;
-        Ok(!replaced)
     }
 
     /// Visits at most one extra byte in fixed chunks, with checkpoints on

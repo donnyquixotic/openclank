@@ -376,35 +376,6 @@ pub struct Touched {
     pub mode_after: Option<Mode>,
 }
 
-/// Retention of screened presentation, independent of the operation's status.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CaptureState {
-    /// All screened presentation was retained.
-    Complete,
-    /// The first and last parts were retained and the middle dropped.
-    Sampled,
-    /// An input or publication failure; safely published text may remain.
-    Failed,
-}
-
-/// The capture of one output stream.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CaptureStream {
-    pub state: CaptureState,
-    /// Raw source bytes accepted before UTF-8 conversion and screening.
-    pub bytes_total: u64,
-    /// Committed UTF-8 payload bytes, including any omission marker.
-    pub bytes_retained: u64,
-}
-
-/// The capture of a command's output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Capture {
-    pub stdout: CaptureStream,
-    pub stderr: CaptureStream,
-}
-
 /// How a delegated child ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -457,15 +428,6 @@ pub enum Accounting {
     Uncertain,
     /// Resume wrote the outcome; the reservation stays uncertain.
     Interrupted,
-}
-
-/// The identity of a process, stable across pid reuse.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProcessIdentity {
-    pub pid: u32,
-    /// In the platform's clock ticks since boot.
-    pub start_time: u64,
-    pub boot_id: String,
 }
 
 /// A record in some session, used where a reference crosses sessions.

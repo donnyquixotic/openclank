@@ -123,32 +123,4 @@ impl<P: Process> Owner<P> {
 }
 
 #[cfg(test)]
-impl<P> Owner<P> {
-    /// Exercises this route's real release deadlines with unavailable observations and a virtual clock.
-    pub(super) fn bounded_no_exit(&self) -> Result<Poll<()>, Unreaped> {
-        struct Pending;
-        impl Process for Pending {
-            fn try_wait(&mut self) -> io::Result<bool> {
-                Ok(false)
-            }
-            fn kill(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let start = Instant::now();
-        let mut owner = Owner::new(Pending);
-        if matches!(self.state, State::KillRequested) {
-            owner.lost();
-            assert_eq!(owner.poll(start)?, Poll::Pending);
-            owner.poll(start + WINDOW)
-        } else {
-            assert!(matches!(self.state, State::Waiting(_)));
-            owner.terminal(start);
-            assert_eq!(owner.poll(start + WINDOW)?, Poll::Pending);
-            owner.poll(start + WINDOW * 2)
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests;

@@ -1,86 +1,60 @@
 //! The shell in a session: how the mode and the rules decide a command,
 //! what its prompt offers, and what "always" saves.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
-use std::time::Duration;
 
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::capture::CaptureContext;
 use crate::frontend::{Command, Permissions, PromptAnswer};
 use crate::permissions::RuleFiles;
 use crate::record::{
-    ContentHash, Decision, DenyReason, Exit, Ownership, ProcessIdentity, ProcessOutcome,
-    ToolOutcome, ToolStatus,
+    ContentHash, Decision, DenyReason, Effects, Exit, Layout, Spill, ToolIntent, ToolOutcome,
+    ToolStatus,
 };
 use crate::scratch::Scratch;
-use crate::tools::command::{CommandBackend, CommandFailure, PreparedCommand, ReleasedCommand};
-use crate::tools::{FileTools, ShellCall, Stop};
+use crate::tools::command::{CommandBackend, CommandError};
+use crate::tools::{FileTools, ShellCall, Stop, Stopped};
 use crate::workspace::Workspace;
 
-/// Runs nothing, and remembers each command it was asked to run.
-#[derive(Default)]
+/// Runs nothing: remembers each command it was asked to run, prints
+/// `output` and ends as `end` says.
 struct Backend {
     ran: Arc<Mutex<Vec<String>>>,
+    environment: ContentHash,
+    output: Vec<u8>,
+    end: fn() -> Result<Exit, CommandError>,
 }
 
-struct Prepared {
-    command: String,
-    ran: Arc<Mutex<Vec<String>>>,
-    environment: ContentHash,
+impl Default for Backend {
+    fn default() -> Self {
+        Self {
+            ran: Arc::default(),
+            environment: ContentHash::of(b"environment"),
+            output: Vec::new(),
+            end: || Ok(Exit::Code(0)),
+        }
+    }
 }
 
 impl CommandBackend for Backend {
-    fn prepare(
-        &self,
-        call: &ShellCall,
-        _: &Stop,
-    ) -> Result<Box<dyn PreparedCommand>, CommandFailure> {
-        Ok(Box::new(Prepared {
-            command: call.command().to_owned(),
-            ran: Arc::clone(&self.ran),
-            environment: ContentHash::of(b"{}"),
-        }))
-    }
-}
-
-impl PreparedCommand for Prepared {
-    fn timeout(&self) -> Duration {
-        Duration::from_secs(5)
-    }
-
-    fn env_policy(&self) -> &ContentHash {
+    fn environment(&self) -> &ContentHash {
         &self.environment
     }
 
     fn run(
-        self: Box<Self>,
-        context: &CaptureContext,
+        &self,
+        call: &ShellCall,
         _: &Stop,
-        _: &mut dyn FnMut(ProcessIdentity, u32) -> bool,
-    ) -> Result<ReleasedCommand, CommandFailure> {
-        self.ran.lock().unwrap().push(self.command);
-        let empty = || {
-            context
-                .collector()
-                .and_then(crate::capture::CaptureCollector::finish)
-        };
-        Ok(ReleasedCommand {
-            status: ToolStatus::Ok,
-            error: None,
-            message: "Command exited with code 0.".to_owned(),
-            exit: Some(Exit::Code(0)),
-            process: ProcessOutcome {
-                pgid: None,
-                reaped: true,
-                ownership: Ownership::Known,
-            },
-            duration: Duration::ZERO,
-            stdout: empty(),
-            stderr: empty(),
-        })
+        output: &mut dyn FnMut(&[u8]),
+    ) -> Result<Exit, CommandError> {
+        self.ran.lock().unwrap().push(call.command().to_owned());
+        for chunk in self.output.chunks(4096) {
+            output(chunk);
+        }
+        (self.end)()
     }
 }
 
@@ -128,17 +102,27 @@ const NO: Reply = Reply::Answer(PromptAnswer::No);
 /// each shell call of `commands` before it answers, and each prompt is
 /// answered with the next of `answers`.
 struct Ran {
+    fs: SimFs,
     bodies: Vec<RecordBody>,
     commands: Vec<String>,
     events: Vec<Event>,
 }
 
 fn turn(project: &Project, mode: PermissionMode, commands: &[&str], answers: Vec<Reply>) -> Ran {
-    turn_with(project, mode, commands, answers, &[], &|| {})
+    turn_with(
+        project,
+        mode,
+        commands,
+        answers,
+        &[],
+        &|| {},
+        Backend::default(),
+    )
 }
 
-/// As [`turn`], with `before` waiting for the session as it starts, and
-/// `started` run once the session has read its first rules.
+/// As [`turn`], with `before` waiting for the session as it starts,
+/// `started` run once the session has read its first rules, and `backend`
+/// running the commands.
 fn turn_with(
     project: &Project,
     mode: PermissionMode,
@@ -146,6 +130,7 @@ fn turn_with(
     answers: Vec<Reply>,
     before: &[Command],
     started: &dyn Fn(),
+    backend: Backend,
 ) -> Ran {
     let args: Vec<String> = commands
         .iter()
@@ -162,7 +147,6 @@ fn turn_with(
         .collect();
     let fs = SimFs::new();
     let provider = Arc::new(FakeProvider::new(vec![fake::calls(&calls), reply("done")]));
-    let backend = Backend::default();
     let ran = Arc::clone(&backend.ran);
     let mut setup = setup(provider, &PLAIN);
     setup.policy = Policy { mode, ..policy() };
@@ -220,6 +204,7 @@ fn turn_with(
     let events = events.lock().unwrap().clone();
     Ran {
         bodies: files::bodies_of(&fs),
+        fs,
         commands,
         events,
     }
@@ -399,6 +384,7 @@ fn the_rules_are_read_again_as_the_turn_starts() {
         &|| {
             fs::write(&rules, "allow = [\"make\"]\n").unwrap();
         },
+        Backend::default(),
     );
     assert_eq!(ran.commands, ["make all"]);
 }
@@ -433,6 +419,7 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
             Command::ShowPermissions,
         ],
         &|| {},
+        Backend::default(),
     );
     let [shown] = ran.permissions()[..] else {
         panic!("{:?}", ran.permissions());
@@ -457,4 +444,145 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
         RecordBody::Policy(policy) if policy.mode == PermissionMode::AutoEdit
             && policy.source == ConfigSource::Command
     )));
+}
+
+/// The one command `backend` runs, allowed by a rule: its intent and outcome.
+fn ran_alone(backend: Backend) -> (Ran, ToolIntent, ToolOutcome) {
+    let project = Project::new("allow = [\"make\"]\n");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        &["make"],
+        Vec::new(),
+        &[],
+        &|| {},
+        backend,
+    );
+    let intent = ran.bodies.iter().find_map(|body| match body {
+        RecordBody::ToolIntent(intent) => Some(intent.clone()),
+        _ => None,
+    });
+    let outcome = ran.outcomes()[0].clone();
+    (ran, intent.unwrap(), outcome)
+}
+
+#[test]
+fn a_command_reports_its_exit_status_then_its_output() {
+    let (ran, intent, outcome) = ran_alone(Backend {
+        output: b"warning: unused\nerror: failed\n".to_vec(),
+        end: || Ok(Exit::Code(2)),
+        ..Backend::default()
+    });
+    assert_eq!(intent.env_policy, ContentHash::of(b"environment"));
+    assert_eq!(
+        (outcome.status, outcome.exit),
+        (ToolStatus::Error, Some(Exit::Code(2)))
+    );
+    assert_eq!(
+        outcome.result,
+        Spill::Inline("Exit code 2.\nwarning: unused\nerror: failed\n".to_owned())
+    );
+    assert!(
+        ran.fs
+            .read(&Layout::new("/data/sessions/s".into()).outputs())
+            .is_err()
+    );
+    let (_, _, quiet) = ran_alone(Backend::default());
+    assert_eq!(quiet.status, ToolStatus::Ok);
+    assert_eq!(
+        quiet.result,
+        Spill::Inline("Exit code 0. No output.".to_owned())
+    );
+}
+
+#[test]
+fn long_output_is_shown_cut_and_saved_whole_beside_the_records() {
+    let whole = (0..20_000).fold(String::new(), |mut whole, n| {
+        writeln!(whole, "line {n}").unwrap();
+        whole
+    });
+    let (ran, _, outcome) = ran_alone(Backend {
+        output: whole.clone().into_bytes(),
+        ..Backend::default()
+    });
+    let shown = match &outcome.result {
+        Spill::Inline(text) => text.clone(),
+        Spill::Spilled(reference) => String::from_utf8(
+            ran.fs
+                .read(&Layout::new("/data/sessions/s".into()).payload(&reference.payload))
+                .unwrap(),
+        )
+        .unwrap(),
+    };
+    assert!(
+        shown.starts_with("Exit code 0.\nline 0\n"),
+        "{}",
+        &shown[..40]
+    );
+    assert!(shown.ends_with("line 19999\n"));
+    assert!(shown.contains(" bytes of output omitted]\n"));
+    let saved = ran
+        .fs
+        .read(&Layout::new("/data/sessions/s".into()).output(outcome.op))
+        .unwrap();
+    assert_eq!(saved, whole.into_bytes());
+}
+
+#[test]
+fn a_stopped_command_says_so_and_keeps_its_output() {
+    for (end, status, heading) in [
+        (
+            (|| Err(Stopped::TimedOut.into())) as fn() -> Result<Exit, CommandError>,
+            ToolStatus::Timeout,
+            "The command timed out and was stopped.",
+        ),
+        (
+            || Err(Stopped::Cancelled.into()),
+            ToolStatus::Cancelled,
+            "The command was cancelled and stopped.",
+        ),
+    ] {
+        let (_, _, outcome) = ran_alone(Backend {
+            output: b"building\n".to_vec(),
+            end,
+            ..Backend::default()
+        });
+        assert_eq!((outcome.status, outcome.exit), (status, None));
+        assert_eq!(
+            outcome.result,
+            Spill::Inline(format!("{heading}\nbuilding\n"))
+        );
+    }
+}
+
+#[test]
+fn a_command_whose_end_is_unconfirmed_warns_and_the_turn_goes_on() {
+    let project = Project::new("allow = [\"make\"]\n");
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        &["make", "make check"],
+        Vec::new(),
+        &[],
+        &|| {},
+        Backend {
+            output: b"partial\n".to_vec(),
+            end: || {
+                Err(CommandError::Unconfirmed(
+                    "its supervisor stopped".to_owned(),
+                ))
+            },
+            ..Backend::default()
+        },
+    );
+    assert_eq!(ran.commands, ["make", "make check"]);
+    let outcome = ran.outcomes()[0];
+    assert_eq!((outcome.status, outcome.exit), (ToolStatus::Error, None));
+    assert_eq!(
+        outcome.result,
+        Spill::Inline(
+            "The command's end could not be confirmed (its supervisor stopped); a process it started may still be running.\npartial\n"
+                .to_owned()
+        )
+    );
 }

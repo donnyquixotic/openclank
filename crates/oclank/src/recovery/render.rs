@@ -34,24 +34,8 @@ pub(crate) fn present(
                         &format!("in: {}", value(&intent.cwd, redactor)),
                     )?;
                 }
-                if let Some(process) = &details.operation.process {
-                    line(
-                        output,
-                        redactor,
-                        &format!("Process group {} was started. {CANNOT_STOP}", process.pgid),
-                    )?;
-                }
                 line(output, redactor, "Did it take effect? done, failed or quit")
             } else {
-                let group = details
-                    .operation
-                    .process
-                    .as_ref()
-                    .map(|process| process.pgid)
-                    .or_else(|| details.operation.outcome.as_ref()?.process.as_ref()?.pgid);
-                if let Some(group) = group {
-                    line(output, redactor, &format!("Process group {group}."))?;
-                }
                 line(output, redactor, CANNOT_STOP)?;
                 line(output, redactor, "acknowledge or quit")
             }

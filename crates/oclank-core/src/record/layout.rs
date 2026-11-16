@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::types::{PayloadKey, SessionId};
+use super::types::{PayloadKey, Seq, SessionId};
 
 /// The files of one session directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +78,18 @@ impl Layout {
     #[must_use]
     pub fn payload(&self, key: &PayloadKey) -> PathBuf {
         self.payloads().join(key.as_str())
+    }
+
+    /// The directory holding the saved output of commands.
+    #[must_use]
+    pub fn outputs(&self) -> PathBuf {
+        self.dir.join("output")
+    }
+
+    /// The saved output of the command `op` ran.
+    #[must_use]
+    pub fn output(&self, op: Seq) -> PathBuf {
+        self.outputs().join(format!("{}.txt", op.0))
     }
 
     /// The file name of the marker that survives a crash during a tail

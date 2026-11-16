@@ -1,11 +1,11 @@
-//! The supervisor exchanges one JSON spec and bounded report/control frames; process ownership,
-//! sequencing and capture publication belong to its native callers.
+//! The supervisor exchanges one JSON spec and bounded report/control frames; process ownership
+//! and sequencing belong to its native callers.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 
-use oclank_core::record::{Exit, Ownership, ProcessIdentity};
+use oclank_core::record::{Exit, Ownership};
 use serde::{Deserialize, Serialize};
 
 pub(super) mod decoder;
@@ -31,13 +31,13 @@ pub(crate) struct SandboxSpec<'a> {
     pub(crate) engine_pid: u32,
 }
 
-/// Raw command-stream accounting, independent of screened or published capture metadata.
+/// Raw command-stream accounting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct StreamReport {
     /// Raw bytes read from the command's stream.
     pub(crate) bytes: u64,
-    /// Reading the source pipe failed; this is not a publication failure.
+    /// Reading the source pipe failed.
     pub(crate) input_failed: bool,
 }
 
@@ -59,6 +59,15 @@ pub(crate) struct RunReport {
     pub(crate) ownership: Ownership,
     pub(crate) stdout: StreamReport,
     pub(crate) stderr: StreamReport,
+}
+
+/// The supervisor's identity, stable across pid reuse.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ProcessIdentity {
+    pub(crate) pid: u32,
+    /// In the platform's clock ticks since boot.
+    pub(crate) start_time: u64,
+    pub(crate) boot_id: String,
 }
 
 /// The command child's identity after the target launch pipe closes successfully.
@@ -89,6 +98,7 @@ pub(crate) enum ReportFrame<'a> {
 }
 
 /// EOF on the control channel separately means the engine is gone.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Control {
     Cancel,
@@ -109,6 +119,7 @@ pub(crate) enum TransportError {
     Header,
     #[error("supervisor frame body is truncated")]
     Body,
+    #[cfg(test)]
     #[error("supervisor control payload is invalid")]
     Control,
 }
@@ -146,6 +157,7 @@ pub(crate) fn write_spec(writer: impl Write, spec: &SandboxSpec<'_>) -> Result<(
 /// # Errors
 ///
 /// Refuses invalid lengths/tags, malformed metadata, truncated frames and I/O failures.
+#[cfg(test)]
 pub(crate) fn read_report(
     reader: impl Read,
 ) -> Result<Option<ReportFrame<'static>>, TransportError> {
@@ -192,6 +204,7 @@ pub(crate) fn write_report(
 /// # Errors
 ///
 /// Refuses malformed, nonempty or unknown control frames and I/O failures.
+#[cfg(test)]
 pub(crate) fn read_control(reader: impl Read) -> Result<Option<Control>, TransportError> {
     let Some((tag, payload)) = wire::read(reader)? else {
         return Ok(None);
@@ -210,6 +223,7 @@ pub(crate) fn read_control(reader: impl Read) -> Result<Option<Control>, Transpo
 /// # Errors
 ///
 /// Returns an I/O failure after any partial write.
+#[cfg(test)]
 pub(crate) fn write_control(writer: impl Write, control: Control) -> Result<(), TransportError> {
     match control {
         Control::Cancel => wire::write(writer, 1, &[]),
