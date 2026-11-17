@@ -1,19 +1,17 @@
-//! The outcome a saved edit or write records: applied with what it touched,
-//! or the error that left the file unchanged, with the note a result adds
-//! when undo is unavailable for the path.
+//! The outcome a saved edit or write records: applied, or the error that
+//! left the file unchanged, with the note a result adds when undo is
+//! unavailable for the path.
 
 use std::io;
 
 use super::super::error_message;
 use super::outcome as plain;
-use crate::record::{
-    EditClass, EditOutcome, ErrorClass, ErrorInfo, Op, ToolOutcome, ToolStatus, Touched,
-};
+use crate::record::{EditClass, ErrorClass, ErrorInfo, Op, ToolOutcome, ToolStatus};
 use crate::redact::Redactor;
 use crate::tools::Change;
 
 /// The outcome of saving `change`. An error's message is bounded as every
-/// error record's is, since it cannot spill.
+/// error record's is.
 pub(super) fn saved_outcome(
     redactor: &Redactor,
     op: Op,
@@ -25,16 +23,7 @@ pub(super) fn saved_outcome(
     match saved {
         Ok(result) => ToolOutcome {
             duration_ms,
-            touched: Some(vec![Touched {
-                path: change.recorded().to_owned(),
-                before: change.preimage().map(|preimage| preimage.hash),
-                after: Some(change.after().hash),
-                mode_before: None,
-                mode_after: None,
-            }]),
-            edit: Some(EditOutcome {
-                class: EditClass::Applied,
-            }),
+            edit: Some(EditClass::Applied),
             ..plain(
                 op,
                 match undo {

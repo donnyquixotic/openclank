@@ -260,11 +260,6 @@ fn wire_messages<'a>(
     for block in &message.content {
         match block {
             ContentBlock::Text { text } => texts.push(text.as_str()),
-            ContentBlock::Image { .. } => {
-                return Err(RequestError::Unsupported(
-                    "images in the openai_compatible adapter",
-                ));
-            }
             ContentBlock::ToolUse { id, name, args, .. } => calls.push(WireCall {
                 id,
                 kind: "function",

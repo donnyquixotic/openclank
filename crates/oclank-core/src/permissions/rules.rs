@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use toml_edit::{Array, DocumentMut};
 
+use super::Decision;
 use super::Exclusions;
 use super::command::{Part, Word, join, word_lists, words};
-use crate::record::{ContentHash, Decision};
+use crate::hash::ContentHash;
 use crate::workspace::Workspace;
 
 /// How many characters of the project's path name its rules file, beside

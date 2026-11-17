@@ -5,12 +5,9 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use oclank_core::record::ContentHash;
-
-/// The variables a command gets, and the hash its intent records.
+/// The variables a command gets.
 pub(super) struct Environment {
     variables: BTreeMap<String, String>,
-    hash: ContentHash,
 }
 
 impl Environment {
@@ -26,20 +23,11 @@ impl Environment {
             .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
             .filter(|(name, _)| !name.starts_with("OCLANK_") && !excluded.contains(name))
             .collect();
-        let encoded: Vec<u8> = variables
-            .iter()
-            .flat_map(|(name, value)| [name.as_bytes(), b"=", value.as_bytes(), b"\0"].concat())
-            .collect();
-        let hash = ContentHash::of(&encoded);
-        Self { variables, hash }
+        Self { variables }
     }
 
     pub(super) const fn variables(&self) -> &BTreeMap<String, String> {
         &self.variables
-    }
-
-    pub(super) const fn hash(&self) -> &ContentHash {
-        &self.hash
     }
 }
 

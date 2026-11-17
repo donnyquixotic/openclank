@@ -5,7 +5,7 @@
 use std::iter;
 
 use oclank_core::provider::ModelRef;
-use oclank_core::record::PermissionMode;
+use oclank_core::record::{Listed, PermissionMode};
 
 /// What a submitted line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -14,7 +14,25 @@ pub(crate) enum Typed {
     Input(String),
     Model(ModelCommand),
     Permissions(PermissionCommand),
+    Resume(ResumeCommand),
 }
+
+/// What `/resume` asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ResumeCommand {
+    /// `/resume` alone: the sessions it can switch to.
+    List,
+    /// `/resume` and a number from that list, from 1.
+    Pick(usize),
+    /// `/resume` followed by something that is no number.
+    Usage,
+}
+
+/// How `/resume` is used, for the notes that teach it.
+pub(crate) const RESUME_USAGE: &str = "resume one with /resume and its number";
+
+/// The most characters of a session's first input the list shows.
+const FIRST_INPUT_CHARS: usize = 60;
 
 /// What `/permissions` asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -50,6 +68,7 @@ pub(crate) fn parse(text: String) -> Typed {
     match command(&text) {
         Some(("model", rest)) => Typed::Model(model(rest)),
         Some(("permissions", rest)) => Typed::Permissions(permissions(rest)),
+        Some(("resume", rest)) => Typed::Resume(resume(rest)),
         _ => Typed::Input(text),
     }
 }
@@ -70,6 +89,45 @@ fn permissions(rest: &str) -> PermissionCommand {
         "full-auto" => PermissionCommand::Switch(PermissionMode::FullAuto),
         _ => PermissionCommand::Usage,
     }
+}
+
+fn resume(rest: &str) -> ResumeCommand {
+    match rest.trim() {
+        "" => ResumeCommand::List,
+        number => match number.parse() {
+            Ok(picked) if picked > 0 => ResumeCommand::Pick(picked),
+            _ => ResumeCommand::Usage,
+        },
+    }
+}
+
+/// The note `/resume` alone shows: `sessions`, newest first and numbered as
+/// `/resume` picks them, each with when it started and how it began, then
+/// how to pick one.
+pub(crate) fn session_list(sessions: &[Listed]) -> Vec<String> {
+    if sessions.is_empty() {
+        return vec!["no other session in this folder".to_owned()];
+    }
+    let listed = sessions.iter().rev().enumerate().map(|(index, session)| {
+        // RFC 3339 down to the minute, with the `T` as a space.
+        let started = session.started_at.get(..16).unwrap_or(&session.started_at);
+        let began = session.first_input.as_deref().map_or_else(
+            || "(no input)".to_owned(),
+            |text| {
+                let line = text.lines().next().unwrap_or_default();
+                line.chars().take(FIRST_INPUT_CHARS).collect()
+            },
+        );
+        format!(
+            "  {}  {}  {began}",
+            index + 1,
+            started.replacen('T', " ", 1)
+        )
+    });
+    iter::once("sessions in this folder, newest first:".to_owned())
+        .chain(listed)
+        .chain(iter::once(RESUME_USAGE.to_owned()))
+        .collect()
 }
 
 fn model(rest: &str) -> ModelCommand {
@@ -167,6 +225,57 @@ mod tests {
             model_list(&[]),
             ["no model to switch to is configured", MODEL_USAGE]
         );
+    }
+
+    #[test]
+    fn resume_lists_or_picks_by_number() {
+        assert_eq!(
+            parse("/resume".to_owned()),
+            Typed::Resume(ResumeCommand::List)
+        );
+        assert_eq!(
+            parse("/resume 2".to_owned()),
+            Typed::Resume(ResumeCommand::Pick(2))
+        );
+        for text in ["/resume 0", "/resume two", "/resume 1 2"] {
+            assert_eq!(
+                parse(text.to_owned()),
+                Typed::Resume(ResumeCommand::Usage),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_session_list_numbers_the_newest_first_by_how_each_began() {
+        let session = |id: &str, at: &str, input: Option<&str>| Listed {
+            id: id.parse().unwrap(),
+            workspace: "/work".to_owned(),
+            started_at: at.to_owned(),
+            first_input: input.map(str::to_owned),
+        };
+        let sessions = [
+            session(
+                "019a6d0e-7c00-7000-8000-000000000001",
+                "2026-11-15T09:30:12.000Z",
+                Some("fix the parser\nand its tests"),
+            ),
+            session(
+                "019a6d0e-7c00-7000-8000-000000000002",
+                "2026-11-16T10:42:00.500Z",
+                None,
+            ),
+        ];
+        assert_eq!(
+            session_list(&sessions),
+            [
+                "sessions in this folder, newest first:",
+                "  1  2026-11-16 10:42  (no input)",
+                "  2  2026-11-15 09:30  fix the parser",
+                RESUME_USAGE,
+            ]
+        );
+        assert_eq!(session_list(&[]), ["no other session in this folder"]);
     }
 
     #[test]

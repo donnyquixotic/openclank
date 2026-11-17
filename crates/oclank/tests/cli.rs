@@ -80,7 +80,7 @@ fn exec_bytes(data: &Path, args: &[&str], stdin: &[u8]) -> Output {
     child.wait_with_output().unwrap()
 }
 
-/// The lines of the one session's first segment.
+/// The lines of the one session's file.
 fn session_lines(data: &Path) -> Vec<String> {
     let sessions: Vec<PathBuf> = std::fs::read_dir(data.join("sessions"))
         .unwrap()
@@ -89,7 +89,7 @@ fn session_lines(data: &Path) -> Vec<String> {
     let [session] = &sessions[..] else {
         panic!("expected one session, found {}", sessions.len());
     };
-    std::fs::read_to_string(session.join("records-000001.jsonl"))
+    std::fs::read_to_string(session.join("session.jsonl"))
         .unwrap()
         .lines()
         .map(str::to_owned)
@@ -126,14 +126,12 @@ fn exec_json_prints_every_record_exactly_as_the_file_holds_it() {
         .lines()
         .map(str::to_owned)
         .collect();
-    let file = session_lines(&data);
-    // The header is written before the session exists.
-    assert_eq!(printed, file[1..]);
+    assert_eq!(printed, session_lines(&data));
     assert_eq!(
         kinds(&printed),
         [
-            "policy",
-            "bindings",
+            "header",
+            "mode",
             "user_input",
             "turn_started",
             "request_reserved",
@@ -184,41 +182,64 @@ fn exec_stream_adds_the_transient_events() {
     assert!(kinds.iter().any(|kind| kind == "meter"));
 }
 
-#[test]
-fn exec_takes_every_later_line_of_standard_input_as_queued_input() {
-    let data = data_dir("exec-stdin");
-    let output = exec(&data, &["--json"], "one\n\ntwo\nthree\n");
-    assert!(output.status.success(), "{output:?}");
-    let records: Vec<Value> = session_lines(&data)
+/// The text and source of each input the one session in `data` recorded.
+fn inputs(data: &Path) -> Vec<(String, String)> {
+    session_lines(data)
         .iter()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let inputs: Vec<(u64, &str, &str, &str)> = records
-        .iter()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .filter(|record| record["type"] == "user_input")
         .map(|record| {
             (
-                record["seq"].as_u64().unwrap(),
-                record["text"].as_str().unwrap(),
-                record["source"].as_str().unwrap(),
-                record["state"].as_str().unwrap(),
+                record["text"].as_str().unwrap().to_owned(),
+                record["source"].as_str().unwrap().to_owned(),
             )
         })
-        .collect();
-    let texts: Vec<&str> = inputs.iter().map(|input| input.1).collect();
-    assert_eq!(texts, ["one", "two", "three"], "a blank line is no input");
-    let states: Vec<&str> = inputs.iter().map(|input| input.3).collect();
-    assert_eq!(states, ["immediate", "queued", "queued"]);
-    assert!(inputs.iter().all(|input| input.2 == "stdin"));
-    // Every input delivered once, in order, over however many turns.
-    let delivered: Vec<u64> = records
-        .iter()
-        .filter(|record| record["type"] == "turn_started")
-        .flat_map(|record| record["inputs"].as_array().unwrap().clone())
-        .map(|seq| seq.as_u64().unwrap())
-        .collect();
-    let recorded: Vec<u64> = inputs.iter().map(|input| input.0).collect();
-    assert_eq!(delivered, recorded);
+        .collect()
+}
+
+#[test]
+fn exec_attaches_piped_input_to_the_prompt_or_takes_it_as_the_prompt() {
+    let data = data_dir("exec-stdin-attached");
+    let output = exec(&data, &["Summarize this."], "line one\nline two\n");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        inputs(&data),
+        [(
+            "Summarize this.\n\nline one\nline two\n".to_owned(),
+            "exec_arg".to_owned()
+        )]
+    );
+    let data = data_dir("exec-stdin-prompt");
+    let output = exec(&data, &[], "Fix the build.\n");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        inputs(&data),
+        [("Fix the build.\n".to_owned(), "stdin".to_owned())]
+    );
+}
+
+#[test]
+fn exec_continue_goes_on_with_the_newest_session_of_this_directory() {
+    let data = data_dir("exec-continue");
+    let none = exec(&data, &["--continue", "Anything?"], "");
+    assert_eq!(none.status.code(), Some(1));
+    assert!(
+        String::from_utf8(none.stderr)
+            .unwrap()
+            .contains("no earlier session in"),
+    );
+    assert!(exec(&data, &["First."], "").status.success());
+    let output = exec(&data, &["--continue", "Second."], "");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Second.\n");
+    let texts: Vec<String> = inputs(&data).into_iter().map(|(text, _)| text).collect();
+    assert_eq!(texts, ["First.", "Second."]);
+    let kinds = kinds(&session_lines(&data));
+    assert_eq!(kinds.iter().filter(|kind| *kind == "resumed").count(), 1);
+    assert_eq!(
+        kinds.iter().filter(|kind| *kind == "turn_started").count(),
+        2
+    );
 }
 
 #[test]
@@ -234,9 +255,9 @@ fn exec_without_a_prompt_fails_with_a_message() {
 }
 
 #[test]
-fn exec_reports_a_line_of_standard_input_it_cannot_read() {
+fn exec_refuses_standard_input_it_cannot_read_before_starting_a_session() {
     let data = data_dir("exec-unreadable");
-    let output = exec_bytes(&data, &["--json"], b"one\n\xff\ntwo\n");
+    let output = exec_bytes(&data, &["--json", "Go."], b"one\n\xff\ntwo\n");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
@@ -245,9 +266,8 @@ fn exec_reports_a_line_of_standard_input_it_cannot_read() {
             .any(|line| line.starts_with("oclank: reading standard input: ")),
         "{stderr}"
     );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains(r#""text":"one""#));
-    assert!(!stdout.contains(r#""text":"two""#));
+    assert_eq!(output.stdout, Vec::<u8>::new());
+    assert!(!data.join("sessions").exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -344,7 +364,7 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
 }
 
 #[test]
-fn a_plain_subdirectory_with_a_project_configuration_is_the_recorded_worktree() {
+fn a_session_records_the_directory_it_started_in_as_its_workspace() {
     let data = data_dir("exec-nested-project");
     let worktree = data.join("work");
     let nested = worktree.join("src");
@@ -363,7 +383,7 @@ fn a_plain_subdirectory_with_a_project_configuration_is_the_recorded_worktree() 
     assert!(output.status.success(), "{output:?}");
     let header: Value = serde_json::from_str(&session_lines(&data.join("data"))[0]).unwrap();
     assert_eq!(
-        header["worktree"],
+        header["workspace"],
         std::fs::canonicalize(nested).unwrap().to_str().unwrap()
     );
 }

@@ -17,8 +17,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 pub use change::Change;
 
 use super::{MAX_EDIT_BYTES, ReadArgs, Stop, Stopped};
+use crate::hash::ContentHash;
 use crate::permissions::Exclusions;
-use crate::record::ContentHash;
 use crate::workspace::{Location, Workspace};
 
 /// The file tools of one session, with what the session has seen of each

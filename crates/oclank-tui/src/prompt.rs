@@ -7,8 +7,9 @@ use std::path::Path;
 
 use crate::row::Row;
 use oclank_core::frontend::{Command, PromptAnswer};
+use oclank_core::permissions::Decision;
 use oclank_core::permissions::{MAX_ALWAYS_RULES, Rule};
-use oclank_core::record::{Decision, Op};
+use oclank_core::record::Op;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 

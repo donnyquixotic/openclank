@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::ModelRef;
-use oclank_core::record::{Binding, ForSession, InputSource, RecordBody};
+use oclank_core::record::{
+    Binding, ForSession, InputSource, Listed, Record, RecordBody, SessionId,
+};
 use oclank_core::redact::Redactor;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -15,7 +17,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use crate::command::{self, MODEL_USAGE, ModelCommand, PermissionCommand, Typed};
+use crate::command::{
+    self, MODEL_USAGE, ModelCommand, PermissionCommand, RESUME_USAGE, ResumeCommand, Typed,
+};
 use crate::input::{Edit, Input};
 use crate::prompt::{Kind, Prompt};
 use crate::screen;
@@ -30,6 +34,12 @@ pub struct App {
     status: Status,
     /// What `/model` lists.
     models: Vec<ModelRef>,
+    /// The other sessions in this folder, oldest first, which `/resume`
+    /// lists newest first.
+    sessions: Vec<Listed>,
+    /// The session `/resume` picked, which the program opens once this one
+    /// has ended.
+    resume: Option<SessionId>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
     /// The terminal alone clears this barrier after showing the display and draining old input.
@@ -60,6 +70,8 @@ impl App {
             input: Input::default(),
             status: Status::default(),
             models: Vec::new(),
+            sessions: Vec::new(),
+            resume: None,
             prompt: None,
             answers_blocked: false,
         }
@@ -70,6 +82,29 @@ impl App {
     pub fn with_models(mut self, models: Vec<ModelRef>) -> Self {
         self.models = models;
         self
+    }
+
+    /// The interface with `sessions`, oldest first, as what `/resume` can
+    /// switch to.
+    #[must_use]
+    pub fn with_sessions(mut self, sessions: Vec<Listed>) -> Self {
+        self.sessions = sessions;
+        self
+    }
+
+    /// The session `/resume` picked, which the program opens next.
+    #[must_use]
+    pub const fn resume_picked(&self) -> Option<SessionId> {
+        self.resume
+    }
+
+    /// Shows the records a resumed session already held, as the transcript
+    /// and the status line saw them then; no prompt among them opens again.
+    pub fn history(&mut self, records: &[Record]) {
+        for record in records {
+            self.transcript.history(&record.body);
+            self.status.record(&record.body);
+        }
     }
 
     /// Takes in one event from the engine.
@@ -128,7 +163,7 @@ impl App {
     /// Applies one key, and returns the command it sends, if any. Esc stops
     /// the running turn; Ctrl+C stops it, or else clears the input, or else
     /// quits; Ctrl+D quits when the input is empty. A submitted line is
-    /// input for the model, except `/model` and `/permissions`.
+    /// input for the model, except `/model`, `/permissions` and `/resume`.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
@@ -182,10 +217,27 @@ impl App {
             }
             Typed::Input(text) => Some(Command::Submit(Submission {
                 text,
-                attachments: Vec::new(),
-                images: Vec::new(),
                 source: InputSource::Tui,
             })),
+            Typed::Resume(ResumeCommand::List) => {
+                self.transcript
+                    .notice(&command::session_list(&self.sessions));
+                None
+            }
+            Typed::Resume(ResumeCommand::Pick(number)) => {
+                let newest_first = self.sessions.iter().rev();
+                if let Some(picked) = newest_first.map(|session| session.id).nth(number - 1) {
+                    self.resume = Some(picked);
+                    Some(Command::Quit)
+                } else {
+                    self.transcript.notice(&[RESUME_USAGE]);
+                    None
+                }
+            }
+            Typed::Resume(ResumeCommand::Usage) => {
+                self.transcript.notice(&[RESUME_USAGE]);
+                None
+            }
             Typed::Model(ModelCommand::Switch(model)) => Some(Command::SetModel(Binding {
                 endpoint: model.endpoint.into(),
                 model: model.model.into(),

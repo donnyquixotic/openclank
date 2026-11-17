@@ -16,8 +16,8 @@ use super::edit::AdmittedWrite;
 use super::{Session, SessionError};
 use crate::provider::{ContentBlock, Disposition, RejectReason, ToolSpec};
 use crate::record::{
-    DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, Origin, PermissionMode, RecordBody, Seq,
-    ToolCall, ToolStatus,
+    DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, PermissionMode, RecordBody, ToolCall,
+    ToolStatus,
 };
 use crate::tools::command::CommandBackend;
 use crate::tools::{FileTools, ReadTool, ShellCall, WriteTool};
@@ -144,14 +144,6 @@ impl Offering {
         })
     }
 
-    /// The offered names, in offering order.
-    pub(super) fn names(&self) -> Vec<String> {
-        self.tools
-            .iter()
-            .map(|tool| tool.name().to_owned())
-            .collect()
-    }
-
     /// The definitions every request of the turn carries.
     pub(super) fn specs(&self) -> &[ToolSpec] {
         &self.specs
@@ -191,17 +183,8 @@ const fn offers_edits(mode: PermissionMode) -> bool {
     }
 }
 
-/// The tool uses of one `model_output`, which a step answers.
-pub(super) struct Called {
-    /// The `model_output` record.
-    pub(super) output: Seq,
-    pub(super) uses: Vec<ToolUse>,
-}
-
 /// A tool use of a model output, as its call records it.
 pub(super) struct ToolUse {
-    /// The block's index in the output.
-    index: u32,
     id: String,
     name: String,
     call: Call,
@@ -230,8 +213,7 @@ pub(super) fn tool_uses(
 ) -> Vec<ToolUse> {
     content
         .iter()
-        .enumerate()
-        .filter_map(|(index, block)| match block {
+        .filter_map(|block| match block {
             ContentBlock::ToolUse {
                 id,
                 name,
@@ -239,7 +221,6 @@ pub(super) fn tool_uses(
                 args,
                 display,
             } => Some(ToolUse {
-                index: u32::try_from(index).unwrap_or(u32::MAX),
                 id: id.clone(),
                 name: name.clone(),
                 call: match (
@@ -274,21 +255,20 @@ enum Route {
 }
 
 impl Session {
-    /// Records a call and answers it for every tool use `called` holds, in
-    /// block order, and says whether a read stopped. In a `stopping` turn,
-    /// once `cancel` fires, or after a read stopped, no further call runs.
+    /// Records a call and answers it for each of `uses`, in block order, and
+    /// says whether a read stopped. In a `stopping` turn, once `cancel`
+    /// fires, or after a read stopped, no further call runs.
     pub(super) async fn answer(
         &mut self,
-        called: Called,
+        uses: Vec<ToolUse>,
         stopping: bool,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
-        let Called { output, uses } = called;
         let mut ran = Ran::Finished;
         for tool_use in uses {
             let op = self.writer.next_seq();
             let stopping = stopping || ran != Ran::Finished || cancel.is_cancelled();
-            let (call, route) = self.route(op, output, tool_use, stopping);
+            let (call, route) = self.route(op, tool_use, stopping);
             self.append(RecordBody::ToolCall(call))?;
             match route {
                 Route::Shell(backend, files, args) => match ShellCall::validate(&args) {
@@ -331,13 +311,8 @@ impl Session {
     }
 
     /// The call `tool_use` opens as `op`, and how it is answered.
-    fn route(&self, op: Op, output: Seq, tool_use: ToolUse, stopping: bool) -> (ToolCall, Route) {
-        let ToolUse {
-            index,
-            id,
-            name,
-            call,
-        } = tool_use;
+    fn route(&self, op: Op, tool_use: ToolUse, stopping: bool) -> (ToolCall, Route) {
+        let ToolUse { id, name, call } = tool_use;
         let (args_display, route) = match call {
             Call::Rejected(reason, display) => (display, Route::Rejected(reason)),
             Call::NotOffered => (
@@ -361,7 +336,6 @@ impl Session {
             call_id: id,
             tool: name,
             args_display,
-            origin: Origin::Model { output, index },
         };
         (call, route)
     }
@@ -374,6 +348,6 @@ impl Session {
             class: ErrorClass::PreExecution,
             message: text.clone(),
         };
-        self.settle(op, ToolStatus::Error, None, Some(error), 0, &text)
+        self.finish_call(op, ToolStatus::Error, None, Some(error), 0, &text)
     }
 }

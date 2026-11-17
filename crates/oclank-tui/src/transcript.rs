@@ -19,7 +19,8 @@ use std::sync::Arc;
 use std::{iter, mem};
 
 use oclank_core::frontend::{Event, EventKind};
-use oclank_core::record::{ConfigSource, InputState, Op, RecordBody, TurnEnd, UserInput};
+use oclank_core::provider::ContentBlock;
+use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, UserInput};
 use oclank_core::redact::Redactor;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
@@ -113,7 +114,21 @@ impl Transcript {
         units
     }
 
-    fn record(&mut self, body: &RecordBody) {
+    /// Takes in one record of a resumed session's history, whose replies
+    /// were never streamed: a reply is shown from its recorded text.
+    pub(crate) fn history(&mut self, body: &RecordBody) {
+        if let RecordBody::ModelOutput(output) = body {
+            for block in &output.content {
+                if let ContentBlock::Text { text } = block {
+                    self.stream(output.op, output.attempt, text);
+                }
+            }
+        }
+        self.record(body);
+    }
+
+    /// Takes in one record.
+    pub(crate) fn record(&mut self, body: &RecordBody) {
         match body {
             RecordBody::UserInput(input) => {
                 let rows = self.composed(input_rows(input));
@@ -143,10 +158,11 @@ impl Transcript {
                 let rows = self.composed(vec![error_row(&error.message)]);
                 self.show(rows);
             }
-            RecordBody::Bindings(bindings) if bindings.source == ConfigSource::Command => {
-                let model = &bindings.session_model;
-                self.notice(&[format!("switched to {model}, from the next turn")]);
+            RecordBody::Model(set) => {
+                self.notice(&[format!("switched to {}, from the next turn", set.model)]);
             }
+            RecordBody::Resumed => self.note("resumed; nothing that was interrupted runs again"),
+            RecordBody::Repair(_) => self.note("a torn last record was cut off"),
             RecordBody::ToolCall(call) => self.tool_call(call),
             RecordBody::ApprovalRequested(requested) => {
                 self.change(requested.op, &requested.display);
@@ -164,25 +180,11 @@ impl Transcript {
                 }
             }
             RecordBody::Header(_)
-            | RecordBody::SegmentClosed(_)
-            | RecordBody::Repair(_)
-            | RecordBody::Resumed(_)
             | RecordBody::Shutdown(_)
-            | RecordBody::Title(_)
-            | RecordBody::Policy(_)
-            | RecordBody::Bindings(_)
-            | RecordBody::Command(_)
+            | RecordBody::Mode(_)
             | RecordBody::RequestReserved(_)
-            | RecordBody::PermissionDecided(_)
             | RecordBody::ApprovalAnswered(_)
-            | RecordBody::ToolIntent(_)
-            | RecordBody::Reconciled(_)
-            | RecordBody::Checkpoint(_)
-            | RecordBody::UndoIntent(_)
-            | RecordBody::UndoOutcome(_)
-            | RecordBody::CompactionStarted(_)
-            | RecordBody::Compaction(_)
-            | RecordBody::CompactionFailed(_) => {}
+            | RecordBody::ToolIntent(_) => {}
         }
     }
 

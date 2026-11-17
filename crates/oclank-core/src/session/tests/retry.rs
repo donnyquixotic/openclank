@@ -159,7 +159,7 @@ fn the_budget_is_checked_again_before_every_attempt() {
 
 #[test]
 fn a_cancel_during_the_backoff_ends_the_turn_without_another_attempt() {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![failing(status(503, None))]));
     let waits = Arc::new(Waits {
         forever: true,
@@ -169,8 +169,6 @@ fn a_cancel_during_the_backoff_ends_the_turn_without_another_attempt() {
     sender
         .try_send(Command::Submit(crate::frontend::Submission {
             text: "Go.".to_owned(),
-            attachments: Vec::new(),
-            images: Vec::new(),
             source: InputSource::Tui,
         }))
         .unwrap();
@@ -183,7 +181,7 @@ fn a_cancel_during_the_backoff_ends_the_turn_without_another_attempt() {
         }
     });
     let setup = setup_with(Arc::clone(&provider), &PLAIN, Arc::clone(&waits));
-    let session = Session::start(writer(&fs), setup, sink).unwrap();
+    let session = Session::start(writer(&store), setup, sink).unwrap();
     let last = block_on(session.run(commands, Ending::Interactive, CancellationToken::new()));
     assert_eq!(last.unwrap(), Some(TurnEnd::Cancelled));
     assert_eq!(provider.requests().len(), 1);

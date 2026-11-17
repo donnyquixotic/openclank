@@ -378,25 +378,6 @@ fn a_search_of_a_missing_path_fails_instead_of_finding_nothing() {
 }
 
 #[test]
-fn a_change_from_a_nested_workspace_records_its_path_from_the_working_tree() {
-    let root = Scratch::new();
-    fs::create_dir(root.join(".git")).unwrap();
-    fs::create_dir(root.join("sub")).unwrap();
-    let tools = FileTools::new(
-        Workspace::open(&root.join("sub"), &[]).unwrap(),
-        None,
-        &Exclusions::default(),
-    );
-    let call = write_call(WriteTool::Write, json!({"path": "new.txt", "content": "x"}));
-    let location = tools.workspace().locate(call.path()).unwrap();
-    let change = tools.prepare(&call, &location).unwrap();
-    let recorded = Path::new("sub").join("new.txt").display().to_string();
-    assert_eq!(change.path(), "new.txt");
-    assert_eq!(change.recorded(), recorded);
-    assert_eq!(change.observed_absent(), [recorded]);
-}
-
-#[test]
 fn globs_narrow_a_single_file_search_and_negated_globs_drop_only_their_matches() {
     let root = Scratch::new();
     root.file("src/lib.rs", "needle\n");

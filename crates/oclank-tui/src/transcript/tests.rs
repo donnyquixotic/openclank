@@ -27,8 +27,6 @@ fn output(attempt: u32) -> Event {
 fn input(text: &str, state: InputState) -> Event {
     record(RecordBody::UserInput(UserInput {
         text: text.to_owned(),
-        attachments: Vec::new(),
-        images: Vec::new(),
         source: InputSource::Tui,
         state,
     }))
@@ -180,7 +178,6 @@ fn shows_a_failed_request_and_an_engine_error() {
     transcript.apply(&record(RecordBody::Error(EngineError {
         class: "io".to_owned(),
         message: "the disk is full".to_owned(),
-        op: None,
     })));
     assert_eq!(
         finished(&mut transcript),
@@ -263,7 +260,6 @@ fn screens_each_shown_unit_with_its_fixed_wording() {
     transcript.apply(&record(RecordBody::Error(EngineError {
         class: "io".to_owned(),
         message: format!("saw {KEY}"),
-        op: None,
     })));
     transcript.apply(&input(&format!("my {KEY}"), InputState::Immediate));
     assert_eq!(
@@ -292,7 +288,6 @@ fn an_engine_error_during_a_turn_leaves_the_reply_whole_and_follows_it() {
             transcript.apply(&record(RecordBody::Error(EngineError {
                 class: "model".to_owned(),
                 message: "`local/x` is not in the catalog".to_owned(),
-                op: None,
             })));
         }
         transcript.apply(&delta(1, "let b = 2;\n```\n"));

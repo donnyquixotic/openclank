@@ -9,11 +9,9 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::frontend::{Command, Permissions, PromptAnswer};
+use crate::permissions::Decision;
 use crate::permissions::RuleFiles;
-use crate::record::{
-    ContentHash, Decision, DenyReason, Effects, Exit, Layout, Spill, ToolIntent, ToolOutcome,
-    ToolStatus,
-};
+use crate::record::{DenyReason, Exit, ToolIntent, ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
 use crate::tools::command::{CommandBackend, CommandError};
 use crate::tools::{FileTools, ShellCall, Stop, Stopped};
@@ -23,7 +21,6 @@ use crate::workspace::Workspace;
 /// `output` and ends as `end` says.
 struct Backend {
     ran: Arc<Mutex<Vec<String>>>,
-    environment: ContentHash,
     output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
 }
@@ -32,7 +29,6 @@ impl Default for Backend {
     fn default() -> Self {
         Self {
             ran: Arc::default(),
-            environment: ContentHash::of(b"environment"),
             output: Vec::new(),
             end: || Ok(Exit::Code(0)),
         }
@@ -40,10 +36,6 @@ impl Default for Backend {
 }
 
 impl CommandBackend for Backend {
-    fn environment(&self) -> &ContentHash {
-        &self.environment
-    }
-
     fn run(
         &self,
         call: &ShellCall,
@@ -102,7 +94,8 @@ const NO: Reply = Reply::Answer(PromptAnswer::No);
 /// each shell call of `commands` before it answers, and each prompt is
 /// answered with the next of `answers`.
 struct Ran {
-    fs: SimFs,
+    store: Store,
+    provider: Arc<FakeProvider>,
     bodies: Vec<RecordBody>,
     commands: Vec<String>,
     events: Vec<Event>,
@@ -145,11 +138,11 @@ fn turn_with(
         .iter()
         .map(|(id, name, args)| (id.as_str(), *name, *args))
         .collect();
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![fake::calls(&calls), reply("done")]));
     let ran = Arc::clone(&backend.ran);
-    let mut setup = setup(provider, &PLAIN);
-    setup.policy = Policy { mode, ..policy() };
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.mode = mode;
     setup.rules = project.files.load();
     setup.rule_files = Some(project.files.clone());
     setup.files = Some(Arc::new(FileTools::new(
@@ -196,15 +189,16 @@ fn turn_with(
         };
         sender.try_send(command).unwrap();
     };
-    let mut session = Session::start(writer(&fs), setup, Box::new(sink)).unwrap();
+    let mut session = Session::start(writer(&store), setup, Box::new(sink)).unwrap();
     started();
     session.submit("go".to_owned(), InputSource::Tui).unwrap();
     block_on(session.run(receiver, Ending::Interactive, CancellationToken::new())).unwrap();
     let commands = ran.lock().unwrap().clone();
     let events = events.lock().unwrap().clone();
     Ran {
-        bodies: files::bodies_of(&fs),
-        fs,
+        bodies: files::bodies_of(&store),
+        store,
+        provider,
         commands,
         events,
     }
@@ -217,16 +211,6 @@ impl Ran {
             .iter()
             .filter_map(|body| match body {
                 RecordBody::ApprovalRequested(requested) => Some(requested.always.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn decisions(&self) -> Vec<Decision> {
-        self.bodies
-            .iter()
-            .filter_map(|body| match body {
-                RecordBody::PermissionDecided(decided) => Some(decided.decision),
                 _ => None,
             })
             .collect()
@@ -262,12 +246,9 @@ fn every_mode_offers_the_shell() {
         PermissionMode::AutoEdit,
     ] {
         let ran = turn(&project, mode, &[], Vec::new());
-        let offered = ran.bodies.iter().find_map(|body| match body {
-            RecordBody::TurnStarted(started) => started.tools.clone(),
-            _ => None,
-        });
+        let requests = ran.provider.requests();
         assert!(
-            offered.unwrap().as_slice().contains(&"shell".to_owned()),
+            requests[0].tools.iter().any(|tool| tool.name == "shell"),
             "{mode:?}"
         );
     }
@@ -282,7 +263,6 @@ fn a_read_only_command_runs_at_once_and_another_asks() {
         &["git status && ls src", "cargo build --release"],
         vec![NO],
     );
-    assert_eq!(ran.decisions(), [Decision::Allow, Decision::Ask]);
     assert_eq!(ran.prompts(), [vec!["cargo build".to_owned()]]);
     assert_eq!(ran.commands, ["git status && ls src"]);
     let denied = ran.outcomes()[1];
@@ -362,7 +342,7 @@ fn a_deny_rule_refuses_without_asking() {
         &["ls && make clean"],
         Vec::new(),
     );
-    assert_eq!(ran.decisions(), [Decision::Deny]);
+    assert_eq!(ran.prompts(), Vec::<Vec<String>>::new());
     assert_eq!(ran.commands, Vec::<String>::new());
     let refused = ran.outcomes()[0];
     assert_eq!(
@@ -441,8 +421,7 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
     );
     assert!(ran.bodies.iter().any(|body| matches!(
         body,
-        RecordBody::Policy(policy) if policy.mode == PermissionMode::AutoEdit
-            && policy.source == ConfigSource::Command
+        RecordBody::Mode(set) if set.mode == PermissionMode::AutoEdit
     )));
 }
 
@@ -473,26 +452,19 @@ fn a_command_reports_its_exit_status_then_its_output() {
         end: || Ok(Exit::Code(2)),
         ..Backend::default()
     });
-    assert_eq!(intent.env_policy, ContentHash::of(b"environment"));
+    assert_eq!(intent.args["command"], "make");
     assert_eq!(
         (outcome.status, outcome.exit),
         (ToolStatus::Error, Some(Exit::Code(2)))
     );
     assert_eq!(
         outcome.result,
-        Spill::Inline("Exit code 2.\nwarning: unused\nerror: failed\n".to_owned())
+        "Exit code 2.\nwarning: unused\nerror: failed\n"
     );
-    assert!(
-        ran.fs
-            .read(&Layout::new("/data/sessions/s".into()).outputs())
-            .is_err()
-    );
+    assert!(!ran.store.session_dir().join("output").exists());
     let (_, _, quiet) = ran_alone(Backend::default());
     assert_eq!(quiet.status, ToolStatus::Ok);
-    assert_eq!(
-        quiet.result,
-        Spill::Inline("Exit code 0. No output.".to_owned())
-    );
+    assert_eq!(quiet.result, "Exit code 0. No output.");
 }
 
 #[test]
@@ -505,15 +477,7 @@ fn long_output_is_shown_cut_and_saved_whole_beside_the_records() {
         output: whole.clone().into_bytes(),
         ..Backend::default()
     });
-    let shown = match &outcome.result {
-        Spill::Inline(text) => text.clone(),
-        Spill::Spilled(reference) => String::from_utf8(
-            ran.fs
-                .read(&Layout::new("/data/sessions/s".into()).payload(&reference.payload))
-                .unwrap(),
-        )
-        .unwrap(),
-    };
+    let shown = &outcome.result;
     assert!(
         shown.starts_with("Exit code 0.\nline 0\n"),
         "{}",
@@ -521,11 +485,14 @@ fn long_output_is_shown_cut_and_saved_whole_beside_the_records() {
     );
     assert!(shown.ends_with("line 19999\n"));
     assert!(shown.contains(" bytes of output omitted]\n"));
-    let saved = ran
-        .fs
-        .read(&Layout::new("/data/sessions/s".into()).output(outcome.op))
-        .unwrap();
-    assert_eq!(saved, whole.into_bytes());
+    let saved = fs::read_to_string(
+        ran.store
+            .session_dir()
+            .join("output")
+            .join(format!("{}.txt", outcome.op)),
+    )
+    .unwrap();
+    assert_eq!(saved, whole);
 }
 
 #[test]
@@ -548,10 +515,7 @@ fn a_stopped_command_says_so_and_keeps_its_output() {
             ..Backend::default()
         });
         assert_eq!((outcome.status, outcome.exit), (status, None));
-        assert_eq!(
-            outcome.result,
-            Spill::Inline(format!("{heading}\nbuilding\n"))
-        );
+        assert_eq!(outcome.result, format!("{heading}\nbuilding\n"));
     }
 }
 
@@ -580,9 +544,6 @@ fn a_command_whose_end_is_unconfirmed_warns_and_the_turn_goes_on() {
     assert_eq!((outcome.status, outcome.exit), (ToolStatus::Error, None));
     assert_eq!(
         outcome.result,
-        Spill::Inline(
-            "The command's end could not be confirmed (its supervisor stopped); a process it started may still be running.\npartial\n"
-                .to_owned()
-        )
+        "The command's end could not be confirmed (its supervisor stopped); a process it started may still be running.\npartial\n"
     );
 }

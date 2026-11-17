@@ -1,18 +1,15 @@
-//! Directory handles anchor relative file opens while names can change.
+//! Files OpenClank keeps for itself: the private data directory, and files
+//! replaced whole, such as the configuration and the key file.
 
-use std::fs::File;
-use std::io;
-use std::path::Path;
-
-use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::ambient_authority;
-use cap_std::fs::{Dir, OpenOptions};
-
-pub(crate) mod recovery;
+#[cfg(windows)]
+use std::fs::OpenOptions;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 /// Creates a missing data directory privately without changing existing permissions.
 pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
+    let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     {
@@ -22,152 +19,108 @@ pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-/// A caller-selected root; obtaining a handle does not grant tool permission.
-pub(crate) struct Directory(Dir);
-
-impl Directory {
-    /// Opens the selected root once; later operations use its held handle.
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        Dir::open_ambient_dir(path, ambient_authority()).map(Self)
+/// Replaces the file at `path` with `bytes`, whole: they are written to a
+/// file beside it that this process alone owns, made by `create`, which
+/// must fail if the file exists, then synced and renamed over `path`. An
+/// error can come after the rename, from the directory's sync, so a caller
+/// that must leave the old file on failure puts it back itself.
+pub(crate) fn replace_whole(
+    path: &Path,
+    bytes: &[u8],
+    create: impl Fn(&Path) -> io::Result<File>,
+) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("the file has no directory"))?;
+    let (staged, mut file) = staged(path, create)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&staged, path));
+    if let Err(error) = written {
+        // The staged file is this process's alone, and a failure to remove
+        // it leaves only an unused file; the write's error is the one to
+        // report.
+        let _ = fs::remove_file(&staged);
+        return Err(error);
     }
-
-    /// Opens the directory `name` directly beneath this one, refusing a link.
-    #[cfg(unix)]
-    pub(crate) fn child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
-        use cap_fs_ext::DirExt;
-
-        self.0.open_dir_nofollow(name).map(Self)
-    }
-
-    /// Opens a regular file for reading beneath this root, refusing a final symlink.
-    pub(crate) fn open_regular(&self, relative: &Path) -> io::Result<File> {
-        let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
-        #[cfg(unix)]
-        {
-            use cap_std::fs::OpenOptionsExt;
-
-            // A FIFO must not wait for a writer before its kind is checked.
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let file = self.0.open_with(relative, &options)?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a regular file",
-            ));
-        }
-        Ok(file.into_std())
-    }
+    sync_dir(dir)
 }
 
+/// A new file beside `path`, named for this process and an attempt, made
+/// by `create`; a name another writer holds is passed over, never reused.
+fn staged(path: &Path, create: impl Fn(&Path) -> io::Result<File>) -> io::Result<(PathBuf, File)> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("the file has no name"))?
+        .to_string_lossy();
+    let process = std::process::id();
+    for attempt in 0..u16::MAX {
+        let candidate = path.with_file_name(format!("{name}.{process}-{attempt}.new"));
+        match create(&candidate) {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::other("no name beside the file is free"))
+}
+
+/// Makes `dir`'s entries durable.
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if faults::sync_fails() {
+        return Err(io::Error::other("an injected directory sync failure"));
+    }
+    sync_dir_entries(dir)
+}
+
+#[cfg(unix)]
+fn sync_dir_entries(dir: &Path) -> io::Result<()> {
+    File::open(dir)?.sync_all()
+}
+
+/// A directory opens on Windows only with backup semantics, and its entries
+/// are flushed like a file's contents.
+#[cfg(windows)]
+fn sync_dir_entries(dir: &Path) -> io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // `FILE_FLAG_BACKUP_SEMANTICS` from the Windows API.
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    OpenOptions::new()
+        .write(true)
+        .custom_flags(BACKUP_SEMANTICS)
+        .open(dir)?
+        .sync_all()
+}
+
+/// A fault point for tests: the directory syncs that are to fail.
 #[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::io::{Read, Write};
+pub(crate) mod faults {
+    use std::cell::Cell;
 
-    use super::*;
-    use crate::fixture::Scratch;
-
-    fn contents(directory: &Directory, path: &Path) -> String {
-        let mut text = String::new();
-        directory
-            .open_regular(path)
-            .unwrap()
-            .read_to_string(&mut text)
-            .unwrap();
-        text
+    thread_local! {
+        static SYNCS_BEFORE_FAILURE: Cell<Option<u32>> = const { Cell::new(None) };
     }
 
-    #[test]
-    fn confined_file_handles_refuse_parent_and_absolute_escape() {
-        let fixture = Scratch::created("confined-files");
-        let root = fixture.join("root");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("inside"), "inside").unwrap();
-        fs::write(fixture.join("outside"), "outside").unwrap();
-        let directory = Directory::open(&root).unwrap();
-        assert_eq!(contents(&directory, Path::new("inside")), "inside");
-        let mut file = directory.open_regular(Path::new("inside")).unwrap();
-        assert!(file.write_all(b"changed").is_err());
-        assert_eq!(contents(&directory, Path::new("inside")), "inside");
-        for path in [
-            Path::new("../outside"),
-            fixture.as_ref(),
-            fixture.join("outside").as_path(),
-        ] {
-            assert!(directory.open_regular(path).is_err());
-        }
-        assert!(directory.open_regular(Path::new(".")).is_err());
-        assert!(directory.open_regular(Path::new("missing")).is_err());
+    /// Lets `succeed` more directory syncs pass on this thread, then fails
+    /// the next one, once.
+    pub(crate) fn fail_sync_after(succeed: u32) {
+        SYNCS_BEFORE_FAILURE.set(Some(succeed));
     }
 
-    #[test]
-    fn confined_file_handles_keep_the_opened_root_when_its_name_changes() {
-        let fixture = Scratch::created("confined-root");
-        let root = fixture.join("root");
-        let moved = fixture.join("moved");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("file"), "original").unwrap();
-        let directory = Directory::open(&root).unwrap();
-        match fs::rename(&root, &moved) {
-            Ok(()) => {
-                fs::create_dir(&root).unwrap();
-                fs::write(root.join("file"), "replacement").unwrap();
-                assert_eq!(contents(&directory, Path::new("file")), "original");
-                fs::write(moved.join("file"), "changed").unwrap();
-                assert_eq!(contents(&directory, Path::new("file")), "changed");
+    /// Whether this sync is the one to fail.
+    pub(super) fn sync_fails() -> bool {
+        match SYNCS_BEFORE_FAILURE.get() {
+            Some(0) => {
+                SYNCS_BEFORE_FAILURE.set(None);
+                true
             }
-            Err(error) => {
-                #[cfg(windows)]
-                assert!(matches!(error.raw_os_error(), Some(5 | 32)), "{error}");
-                #[cfg(not(windows))]
-                panic!("root rename unexpectedly failed: {error}");
-                #[cfg(windows)]
-                {
-                    assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "original");
-                    assert!(!moved.exists());
-                    assert_eq!(contents(&directory, Path::new("file")), "original");
-                }
+            Some(left) => {
+                SYNCS_BEFORE_FAILURE.set(Some(left - 1));
+                false
             }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn confined_file_handles_preserve_non_unicode_component_bytes() {
-        use std::ffi::OsString;
-        use std::os::unix::ffi::OsStringExt;
-
-        let fixture = Scratch::created("confined-native-name");
-        let name = OsString::from_vec(b"file-\xff".to_vec());
-        fs::write(fixture.join("file-�"), "must not be substituted").unwrap();
-        let directory = Directory::open(&fixture).unwrap();
-        match fs::write(fixture.join(&name), "opaque name") {
-            Ok(()) => assert_eq!(contents(&directory, Path::new(&name)), "opaque name"),
-            Err(error) => {
-                assert_eq!(error.raw_os_error(), Some(libc::EILSEQ), "{error}");
-                assert!(directory.open_regular(Path::new(&name)).is_err());
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn confined_file_handles_refuse_final_links_and_intermediate_escape() {
-        use std::os::unix::fs::symlink;
-
-        let fixture = Scratch::created("confined-links");
-        let root = fixture.join("root");
-        fs::create_dir(&root).unwrap();
-        fs::write(root.join("inside"), "inside").unwrap();
-        fs::write(fixture.join("outside"), "outside").unwrap();
-        symlink("inside", root.join("final")).unwrap();
-        symlink("missing", root.join("dangling")).unwrap();
-        symlink(&fixture, root.join("escape")).unwrap();
-        let directory = Directory::open(&root).unwrap();
-        for path in ["final", "dangling", "escape/outside"] {
-            assert!(directory.open_regular(Path::new(path)).is_err());
+            None => false,
         }
     }
 }

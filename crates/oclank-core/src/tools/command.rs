@@ -3,13 +3,10 @@
 //! its combined output on as it arrives.
 
 use super::{ShellCall, Stop, Stopped};
-use crate::record::{ContentHash, Exit};
+use crate::record::Exit;
 
 /// Runs commands for a session, configured when it starts.
 pub trait CommandBackend: Send + Sync {
-    /// The hash of the environment commands get, which each intent records.
-    fn environment(&self) -> &ContentHash;
-
     /// Runs `call` in the workspace and returns how it exited, passing its
     /// standard output and error, interleaved as they arrive, to `output`.
     ///

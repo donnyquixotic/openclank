@@ -28,8 +28,8 @@ const ROWS: u16 = 30;
 /// The cursor-position query a terminal answers.
 const QUERY: &[u8] = b"\x1b[6n";
 
-#[path = "pty/recovery.rs"]
-mod recovery;
+#[path = "pty/resume.rs"]
+mod resume;
 
 /// A fresh directory for one test, under the system's temporary one.
 fn scratch(name: &str) -> PathBuf {
@@ -254,7 +254,7 @@ fn records(dir: &Path) -> Vec<Value> {
     for session in sessions {
         for file in fs::read_dir(session.unwrap().path()).unwrap() {
             let file = file.unwrap();
-            if file.file_name().to_string_lossy().starts_with("records-") {
+            if file.file_name() == "session.jsonl" {
                 let text = fs::read_to_string(file.path()).unwrap();
                 // The last line may still be being written.
                 records.extend(
@@ -360,11 +360,7 @@ fn the_first_oclank_sets_up_and_then_opens_the_session_it_set_up() {
     terminal.wait_for("Trust this folder? [y/N]");
     terminal.answer("y");
     until(
-        || {
-            records(&dir)
-                .iter()
-                .any(|record| record["type"] == "bindings")
-        },
+        || records(&dir).iter().any(|record| record["type"] == "mode"),
         "the session to start",
         || terminal.shown(),
     );

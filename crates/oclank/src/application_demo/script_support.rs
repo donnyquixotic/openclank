@@ -35,8 +35,6 @@ pub(super) fn controls(root: PathBuf, sender: tokio::sync::mpsc::Sender<Command>
         sender
             .blocking_send(Command::Submit(Submission {
                 text: "queued before crash".into(),
-                attachments: vec![],
-                images: vec![],
                 source: InputSource::Tui,
             }))
             .unwrap();

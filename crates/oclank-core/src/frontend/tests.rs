@@ -1,12 +1,11 @@
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::json;
 
 use super::*;
-use crate::record::sim::SimFs;
-use crate::record::{Layout, Money, NewSession, RecordBody, Seq, Title, Writer};
+use crate::record::{Money, RecordBody, Seq, Writer};
 use crate::redact::Redactor;
+use crate::scratch::Scratch;
 
 fn session() -> SessionId {
     serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap()
@@ -15,33 +14,14 @@ fn session() -> SessionId {
 fn event(kind: EventKind) -> Event {
     Event {
         session: session(),
-        depth: 1,
         kind,
     }
 }
 
 fn appended() -> Appended {
-    let fs = SimFs::new();
-    fs.put_dir(Path::new("/data/sessions"));
-    let mut writer = Writer::create(
-        Arc::new(fs),
-        Arc::new(Redactor::new()),
-        Layout::new(PathBuf::from("/data/sessions/s")),
-        NewSession {
-            id: session(),
-            repository: "/work/proj".to_owned(),
-            worktree: "/work/proj".to_owned(),
-            git: None,
-            branch: None,
-            parent: None,
-        },
-    )
-    .unwrap();
-    writer
-        .append(RecordBody::Title(Title {
-            text: "Fix the parser".to_owned(),
-        }))
-        .unwrap()
+    let sessions = Scratch::new();
+    let mut writer = Writer::create(&sessions, Arc::new(Redactor::new())).unwrap();
+    writer.append(RecordBody::Resumed).unwrap()
 }
 
 #[test]
@@ -112,7 +92,7 @@ fn the_permissions_listing_is_transient() {
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert_eq!(
         value,
-        json!({"type": "permissions", "session": session(), "depth": 1,
+        json!({"type": "permissions", "session": session(),
         "permissions": {"mode": "ask", "problems": [], "rules": [{"decision": "allow",
         "rule": "cargo test", "source": "/work/config/rules.toml"}]}})
     );

@@ -85,8 +85,7 @@ fn a_command_runs_in_the_workspace_without_provider_keys_and_reports_how_it_ende
 #[cfg(target_os = "linux")]
 #[test]
 fn a_report_with_unknown_cleanup_is_unconfirmed_however_the_command_ended() {
-    use super::super::transport::{Completion, RunReport, StreamReport};
-    use oclank_core::record::Ownership;
+    use super::super::transport::{Completion, Ownership, RunReport, StreamReport};
 
     let report = |completion, ownership| {
         Ok(Account::Report(RunReport {

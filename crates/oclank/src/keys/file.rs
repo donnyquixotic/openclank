@@ -9,7 +9,7 @@ use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
 
-use crate::store;
+use crate::filesystem;
 
 /// The largest key file read, in bytes: a key and a line ending.
 const MAX_FILE_BYTES: u64 = 8 * 1024;
@@ -123,7 +123,7 @@ pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), FileError> {
     create_private_dir(dir)?;
     private_dir(&fs::symlink_metadata(dir)?)?;
     // An endpoint identifier has no `.`, so a staged file shadows no key.
-    store::replace_whole(path, bytes, create_private)?;
+    filesystem::replace_whole(path, bytes, create_private)?;
     Ok(())
 }
 

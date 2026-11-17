@@ -1,8 +1,10 @@
 use std::collections::VecDeque;
 
 use super::*;
-use crate::command::transport::{self, Completion, LaunchError, RunReport, Started, StreamReport};
-use oclank_core::record::{Exit, Ownership};
+use crate::command::transport::{
+    self, Completion, LaunchError, Ownership, RunReport, Started, StreamReport,
+};
+use oclank_core::record::Exit;
 
 use crate::command::transport::ProcessIdentity;
 

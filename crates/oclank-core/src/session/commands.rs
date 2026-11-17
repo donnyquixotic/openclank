@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::inbox::{Inbound, Woke};
 use super::{Session, SessionError, error_message};
-use crate::frontend::{Command, Submission};
+use crate::frontend::Command;
 use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
 
 /// What a closed command channel means to a running session.
@@ -22,17 +22,15 @@ pub enum Ending {
     /// The front-end went away: the running turn is cancelled and the
     /// session ends with `shutdown {quit}`.
     Interactive,
-    /// Headless: every input after the first is queued, the input ending
-    /// cancels nothing, every queued input is still delivered, and the
-    /// session ends with `shutdown {exec_done}`; only a quit cancels.
+    /// Headless: the end of the input cancels nothing, the input waiting is
+    /// still delivered, and the session ends with `shutdown {exec_done}`;
+    /// only a quit cancels.
     Exec,
 }
 
 /// What a refusal is about, as the `error` record's class names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
-    /// Input the session could not record.
-    Input,
     /// A model switch.
     Model,
     /// A command or a request this build does not support.
@@ -48,7 +46,6 @@ pub(super) enum Refusal {
 impl Refusal {
     pub(super) const fn as_str(self) -> &'static str {
         match self {
-            Self::Input => "input",
             Self::Model => "model",
             Self::Unsupported => "unsupported",
             Self::Answer => "answer",
@@ -65,9 +62,10 @@ impl Session {
     /// Runs the session on `commands` until a quit, sent on the channel or
     /// signalled through `quit`, or until the channel closes as `ending`
     /// says, then writes `shutdown` and returns the last turn's result, or
-    /// `None` when no turn ran. `quit` stays usable after the channel closes, so a headless
-    /// run can still be stopped once its input has ended. Input still queued
-    /// after a quit stays queued, for resume to deliver.
+    /// `None` when no turn ran. `quit` stays usable after the channel
+    /// closes, so a headless run can still be stopped once its input has
+    /// ended. Input still queued after a quit stays queued, for resume to
+    /// deliver.
     ///
     /// # Errors
     ///
@@ -82,6 +80,9 @@ impl Session {
         self.inbox = Some(commands);
         self.quit = Some(quit.clone());
         self.ending = ending;
+        // What was sent before the session ran, such as `exec`'s prompt,
+        // joins the input waiting from before, so the first turn has it.
+        self.drain_inbox(None)?;
         let mut last = None;
         loop {
             while !self.quitting && self.ready()? {
@@ -112,7 +113,7 @@ impl Session {
 
     /// Whether input is waiting for a turn.
     fn ready(&self) -> Result<bool, SessionError> {
-        Ok(!self.fold()?.queued_inputs.is_empty())
+        Ok(!self.fold()?.queued.is_empty())
     }
 
     /// The next command or the end of the channel, or `None` when `quit`
@@ -175,13 +176,13 @@ impl Session {
         };
         match command {
             Command::Submit(submission) => {
-                let headless_later = self.ending == Ending::Exec && self.received_input;
-                let state = if turn.is_some() || headless_later {
+                let state = if turn.is_some() {
                     InputState::Queued
                 } else {
                     InputState::Immediate
                 };
-                self.accept(submission, state)
+                self.record_input(submission.text, submission.source, state)?;
+                Ok(())
             }
             Command::Cancel => {
                 if let Some(turn) = turn {
@@ -211,27 +212,6 @@ impl Session {
         }
     }
 
-    /// Records a submission, or tells the user why it was not; input too
-    /// large for its record is refused with nothing of it written.
-    fn accept(&mut self, submission: Submission, state: InputState) -> Result<(), SessionError> {
-        if !submission.attachments.is_empty() || !submission.images.is_empty() {
-            return self.refuse(
-                Refusal::Input,
-                "attachments and images are not available in this build",
-            );
-        }
-        match self.record_input(submission.text, submission.source, state) {
-            Ok(_) => {
-                self.received_input = true;
-                Ok(())
-            }
-            Err(error @ SessionError::InputTooLarge { .. }) => {
-                self.refuse(Refusal::Input, &error.to_string())
-            }
-            Err(error) => Err(error),
-        }
-    }
-
     /// Tells the user, through an `error` record, why a command did nothing,
     /// in a message bounded as every error record's is.
     pub(super) fn refuse(&mut self, class: Refusal, message: &str) -> Result<(), SessionError> {
@@ -239,7 +219,6 @@ impl Session {
         self.append(RecordBody::Error(EngineError {
             class: class.as_str().to_owned(),
             message,
-            op: None,
         }))?;
         Ok(())
     }

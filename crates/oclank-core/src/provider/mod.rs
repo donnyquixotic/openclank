@@ -22,7 +22,6 @@ pub use assembler::{
     Assembler, MAX_ARGS_BYTES, MAX_BLOCKS, MAX_CALLS, MAX_OPAQUE_BYTES, MAX_TEXT_BYTES, Outcome,
     Shown,
 };
-pub(crate) use assembler::{MAX_IDENTITY_BYTES, encoded_len};
 pub use contract::{
     BoxStream, Cache, Capabilities, InvalidReason, MAX_ATTEMPTS, Provider, ProviderError,
     Reasoning, RefusedReason, TokenEstimate,
@@ -36,7 +35,7 @@ pub use request::{
 pub use stream::{Completion, StopReason, StreamEvent};
 pub use usage::{PendingUsage, Prices, UsageSeen};
 
-use crate::record::{ContentHash, JsonObject, PayloadRef};
+use crate::record::JsonObject;
 
 /// The wire protocol of an endpoint.
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
@@ -80,12 +79,6 @@ pub enum Disposition {
 pub enum ContentBlock {
     Text {
         text: String,
-    },
-    Image {
-        media_type: String,
-        payload: PayloadRef,
-        hash: ContentHash,
-        bytes: u64,
     },
     ToolUse {
         /// The provider's call id.

@@ -44,11 +44,11 @@ fn drive_switching(
 }
 
 impl Ran {
-    fn bindings(&self) -> Vec<(Seq, Bindings)> {
+    fn switches(&self) -> Vec<(Seq, Binding)> {
         self.records()
             .into_iter()
             .filter_map(|record| match record.body {
-                RecordBody::Bindings(bindings) => Some((record.seq, bindings)),
+                RecordBody::Model(set) => Some((record.seq, set.model)),
                 _ => None,
             })
             .collect()
@@ -64,11 +64,11 @@ impl Ran {
             .collect()
     }
 
-    fn started_on(&self) -> Vec<Seq> {
+    fn started_on(&self) -> Vec<Binding> {
         self.bodies()
             .into_iter()
             .filter_map(|body| match body {
-                RecordBody::TurnStarted(started) => Some(started.bindings),
+                RecordBody::TurnStarted(started) => Some(started.model),
                 _ => None,
             })
             .collect()
@@ -94,21 +94,12 @@ fn a_switch_between_turns_is_recorded_and_the_next_turn_runs_on_the_new_model() 
             }
         })),
     );
-    let bindings = ran.bindings();
-    let [(first, initial), (second, switched)] = &bindings[..] else {
-        panic!("expected two bindings records");
+    let recorded = ran.switches();
+    let [(_, switched)] = &recorded[..] else {
+        panic!("expected one switch");
     };
-    assert_eq!(switched.source, ConfigSource::Command);
-    assert_eq!(switched.session_model.model, "vendor/other");
-    assert_eq!(
-        Bindings {
-            session_model: initial.session_model.clone(),
-            source: ConfigSource::Initial,
-            ..switched.clone()
-        },
-        *initial
-    );
-    assert_eq!(ran.started_on(), [*first, *second]);
+    assert_eq!(switched.model, "vendor/other");
+    assert_eq!(ran.started_on(), [binding("fake"), switched.clone()]);
     let reserved = ran.reservations();
     let models: Vec<&str> = reserved
         .iter()
@@ -154,7 +145,7 @@ fn a_switch_during_a_turn_is_recorded_at_once_and_leaves_that_turn_on_its_model(
             }
         })),
     );
-    let switched = ran.bindings()[1].0;
+    let (switched, model) = ran.switches().remove(0);
     let output = ran
         .records()
         .into_iter()
@@ -169,7 +160,7 @@ fn a_switch_during_a_turn_is_recorded_at_once_and_leaves_that_turn_on_its_model(
     assert_eq!(models, ["vendor/model", "vendor/model", "vendor/other"]);
     assert_eq!(ran.provider.requests().len(), 2);
     assert_eq!(other.requests().len(), 1);
-    assert_eq!(ran.started_on()[1], switched);
+    assert_eq!(ran.started_on()[1], model);
 }
 
 #[test]
@@ -198,13 +189,14 @@ fn a_model_that_cannot_be_used_is_refused_and_the_session_goes_on() {
         errors[1].1,
         "the provider serves fake, and the session model is on elsewhere"
     );
-    for (_, message) in &errors[2..] {
-        assert_eq!(
-            message,
-            "the model's name holds a key or a credential's shape"
-        );
-    }
-    assert_eq!(ran.bindings().len(), 1);
+    // A name holding a key is refused like any other unknown model, and
+    // the key never reaches the record.
+    assert_eq!(
+        errors[2].1,
+        "`vendor/[REDACTED:credential]` is not in the catalog"
+    );
+    assert!(!errors[3].1.contains("abcdefghijklmnop"), "{}", errors[3].1);
+    assert_eq!(ran.switches(), []);
     assert_eq!(ran.provider.requests().len(), 1);
     assert_eq!(other.requests().len(), 0);
     assert_eq!(ran.turns()[0].1, TurnEnd::Completed);
@@ -272,7 +264,7 @@ fn an_oversized_switch_is_refused_and_every_turn_completes() {
         )
     };
     assert_eq!(errors, [refused(huge.len()), refused(long.len())]);
-    assert_eq!(ran.bindings().len(), 1);
+    assert_eq!(ran.switches(), []);
     let ends: Vec<TurnEnd> = ran.turns().into_iter().map(|(_, end)| end).collect();
     assert_eq!(ends, [TurnEnd::Completed, TurnEnd::Completed]);
     assert!(ran.ends_with_shutdown());
@@ -341,37 +333,4 @@ fn a_refusal_redacted_before_the_writer_is_recorded_as_the_writer_left_it() {
         body.message,
         "the endpoint said [REDACTED:credential] was wrong"
     );
-    // The flag reports the writer's own pass, which found nothing left.
-    assert!(!error.redacted);
-}
-
-#[test]
-fn a_switch_whose_bindings_would_pass_the_bound_is_refused_and_the_session_goes_on() {
-    let other = Arc::new(FakeProvider::new(Vec::new()));
-    let provider = Arc::new(FakeProvider::new(vec![reply("Still here.")]));
-    let mut setup = setup(Arc::clone(&provider), &PLAIN);
-    // Under the line bound as the session starts, over the inline bound
-    // with any switch.
-    setup.bindings.style = "s".repeat(MAX_INLINE_BYTES);
-    setup.models = Arc::new(FakeModels {
-        models: vec![("vendor/other".to_owned(), Arc::clone(&other))],
-        prices: Some(other_prices()),
-        refusal: None,
-    });
-    let ran = drive_on(
-        setup,
-        provider,
-        vec![switch_to("fake", "vendor/other"), say("One.")],
-        Some(Box::new(quit_after(1))),
-    );
-    assert_eq!(
-        ran.errors(),
-        [(
-            "model".to_owned(),
-            "the bindings would be too long to record".to_owned()
-        )]
-    );
-    assert_eq!(ran.bindings().len(), 1);
-    assert_eq!(other.requests().len(), 0);
-    assert_eq!(ran.turns()[0].1, TurnEnd::Completed);
 }

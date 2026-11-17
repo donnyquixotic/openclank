@@ -108,7 +108,7 @@ fn a_key_file_save_that_fails_after_its_rename_saves_nothing() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&keys, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    crate::store::faults::fail_sync_after(0);
+    crate::filesystem::faults::fail_sync_after(0);
     let run = run_in(dir, &["1", KEY, ""], &FakeKeychain::unreachable(), &Ok(()));
     assert!(
         matches!(run.result, Err(SetupError::Key(KeyError::File { .. }))),
@@ -131,7 +131,7 @@ fn a_configuration_write_that_fails_after_its_rename_leaves_both_as_they_were() 
     ] {
         let dir = Scratch::created("setup");
         fs::write(dir.join(config::FILE), before).unwrap();
-        crate::store::faults::fail_sync_after(syncs_before);
+        crate::filesystem::faults::fail_sync_after(syncs_before);
         let run = run_in(dir, &["1", KEY, ""], &keychain, &Ok(()));
         assert!(
             matches!(

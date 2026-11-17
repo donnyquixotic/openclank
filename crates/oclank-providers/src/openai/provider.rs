@@ -30,9 +30,6 @@ use crate::sse::{Framer, MAX_CHUNK_BYTES};
 /// 20 percent margin on top: twelve tokens per twenty-five bytes.
 const TOKENS_PER_25_BYTES: u64 = 12;
 
-/// What an image adds to the estimate.
-const TOKENS_PER_IMAGE: u64 = 1600;
-
 /// An `openai_compatible` endpoint, as setup describes it.
 #[derive(Clone, Debug)]
 pub struct Endpoint {
@@ -125,7 +122,6 @@ impl Provider for OpenAiCompatible {
             let schema = serde_json::to_string(&tool.parameters).map_or(0, |json| json.len());
             bytes += (tool.name.len() + tool.description.len() + schema) as u64;
         }
-        let mut images = 0;
         for block in request.messages.iter().flat_map(|message| &message.content) {
             bytes += match block {
                 ContentBlock::Text { text }
@@ -134,15 +130,11 @@ impl Provider for OpenAiCompatible {
                 ContentBlock::ToolUse { name, args, .. } => {
                     (name.len() + serde_json::to_string(args).map_or(0, |json| json.len())) as u64
                 }
-                ContentBlock::Image { .. } => {
-                    images += 1;
-                    0
-                }
                 ContentBlock::Opaque { .. } => 0,
             };
         }
         TokenEstimate {
-            tokens: (bytes * TOKENS_PER_25_BYTES).div_ceil(25) + images * TOKENS_PER_IMAGE,
+            tokens: (bytes * TOKENS_PER_25_BYTES).div_ceil(25),
             exact: false,
         }
     }

@@ -51,7 +51,8 @@ fn child() {
     if case.starts_with("script-") {
         script_support::scope_snapshot(&root, "before-startup");
     }
-    let started = crate::launch::start(connection,
+    let place = crate::launch::place(crate::launch::Opening::New).unwrap();
+    let started = crate::launch::start(place, connection,
         if matches!(case.as_str(), "fix-auto-edit" | "script-auto-edit") {PermissionMode::AutoEdit} else {PermissionMode::Ask},
         Box::new(move |event| {
             if !identified {
@@ -74,7 +75,11 @@ fn child() {
     }
     let runtime = crate::launch::runtime().unwrap();
     let engine = std::thread::spawn(move || {
-        runtime.block_on(started.run(commands, Ending::Interactive, CancellationToken::new()))
+        runtime.block_on(started.session.run(
+            commands,
+            Ending::Interactive,
+            CancellationToken::new(),
+        ))
     });
     let frame_root = root.clone();
     let mut frame = 0;

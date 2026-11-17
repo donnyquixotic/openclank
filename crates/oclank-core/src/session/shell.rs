@@ -9,22 +9,22 @@ use std::time::Instant;
 
 use tokio_util::sync::CancellationToken;
 
-use super::admit::{Ran, intent_hash};
+use super::admit::Ran;
 use super::approval::Offer;
 use super::change_display::change_display;
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
-use crate::permissions::decide;
+use crate::permissions::{Decision, decide};
 use crate::record::{
-    AppliedSandbox, Decision, DenyReason, ErrorClass, ErrorInfo, Exit, JsonObject, Op,
-    PolicyDenial, RecordBody, SandboxKind, Spill, ToolIntent, ToolOutcome, ToolStatus,
+    DenyReason, ErrorClass, ErrorInfo, Exit, JsonObject, Op, RecordBody, ToolIntent, ToolOutcome,
+    ToolStatus,
 };
 use crate::tools::command::{CommandBackend, CommandError};
 use crate::tools::{CommandOutput, FileTools, OutputCollector, ShellCall, Stop, Stopped};
 
 impl Session {
-    /// Decides and runs `call` in `files`' workspace, writing its decision,
-    /// intent and outcome.
+    /// Decides and runs `call` in `files`' workspace, writing its intent and
+    /// outcome.
     pub(super) async fn run_shell(
         &mut self,
         op: Op,
@@ -35,8 +35,6 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
         let verdict = decide(call.command(), &self.context(files.workspace()));
-        let denial = (verdict.decision == Decision::Deny).then_some(PolicyDenial::Rule);
-        self.record_decision(op, verdict.decision, &verdict.reason, denial)?;
         let display = if verdict.decision == Decision::Ask && !verdict.reason.is_empty() {
             format!("$ {}\n{}", call.command(), verdict.reason)
         } else {
@@ -46,7 +44,7 @@ impl Session {
         match verdict.decision {
             Decision::Deny => {
                 let reason = Some(DenyReason::Rule);
-                self.settle(op, ToolStatus::Denied, reason, None, 0, &verdict.reason)?;
+                self.finish_call(op, ToolStatus::Denied, reason, None, 0, &verdict.reason)?;
                 return Ok(Ran::Finished);
             }
             Decision::Allow => self.emit(EventKind::Change { op, display }),
@@ -56,8 +54,7 @@ impl Session {
                 } else {
                     Offer::Always(verdict.always)
                 };
-                let hash = intent_hash("shell", &args, self.writer.worktree(), None, &[]);
-                if let Err(settled) = self.approve(op, &hash, display, offer, cancel).await? {
+                if let Err(settled) = self.approve(op, display, offer, cancel).await? {
                     return Ok(settled.into());
                 }
             }
@@ -74,29 +71,11 @@ impl Session {
         call: ShellCall,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
-        let cwd = self.writer.worktree().to_owned();
-        self.append(RecordBody::ToolIntent(ToolIntent {
+        self.append_synced(RecordBody::ToolIntent(ToolIntent {
             op,
             tool: "shell".into(),
-            intent_hash: intent_hash("shell", &args, &cwd, None, &[]),
-            args: Spill::Inline(args),
-            cwd,
-            preimage: Some(None),
-            after: None,
-            observed_absent: vec![],
-            sandbox: AppliedSandbox {
-                applied: SandboxKind::None,
-                network: true,
-                signals_scoped: Some(false),
-            },
-            read_execution: None,
-            env_policy: backend.environment().clone(),
-            timeout_ms: u64::try_from(call.timeout().as_millis()).unwrap_or(u64::MAX),
-            policy: self.policy_seq,
-            child: Some(None),
-            child_budget_usd: Some(None),
+            args,
         }))?;
-        self.writer.sync_pending()?;
         let began = Instant::now();
         let stop = Stop::new(cancel.clone(), began + call.timeout());
         let redactor = Arc::clone(&self.redactor);
@@ -142,11 +121,8 @@ impl Session {
             error,
             exit,
             duration_ms,
-            result: Spill::Inline(text),
-            touched: None,
-            process: None,
+            result: text,
             edit: None,
-            envelope: None,
         }))?;
         Ok(
             if matches!(status, ToolStatus::Cancelled | ToolStatus::Timeout) {

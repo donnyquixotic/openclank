@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use super::admit::Ran;
-use super::calls::{Called, tool_uses};
+use super::calls::{ToolUse, tool_uses};
 use super::commands::Refusal;
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
@@ -21,9 +21,8 @@ use crate::provider::{
     ProviderError, Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
 };
 use crate::record::{
-    Accounting, Cost, EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, Purpose,
-    RecordBody, RequestOutcome, RequestReserved, RequestStatus, Role, Seq, StopReason, TurnEnd,
-    Usage,
+    Accounting, Cost, EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody,
+    RequestOutcome, RequestReserved, RequestStatus, StopReason, TurnEnd, Usage,
 };
 use crate::redact::Redactor;
 
@@ -217,7 +216,7 @@ impl Session {
         }
         let caps = self.capabilities();
         let op = self.writer.next_seq();
-        let mut request = self.request(self.fold()?.conversation, &caps, op);
+        let mut request = self.request(self.fold()?.messages, &caps, op);
         let output_limit = self.active.provider.output_limit(&request);
         if output_limit > caps.max_output {
             // Engine text, bounded by construction: written as it is, so the
@@ -228,7 +227,6 @@ impl Session {
                     "the output limit of {output_limit} tokens passes the model's {}",
                     caps.max_output
                 ),
-                op: None,
             }))?;
             return Ok(Next::End(TurnEnd::Error));
         }
@@ -246,7 +244,6 @@ impl Session {
                 self.append(RecordBody::Error(EngineError {
                     class: Refusal::Unsupported.as_str().to_owned(),
                     message: "the model no longer takes the tools this turn offers".to_owned(),
-                    op: None,
                 }))?;
                 return Ok(Next::End(TurnEnd::Error));
             }
@@ -263,9 +260,9 @@ impl Session {
             let (next, calls) =
                 self.record_outcome(op, attempt, settled, reservation, totals, spent)?;
             let ran = match calls {
-                Some(called) => {
+                Some(uses) => {
                     let stopping = !matches!(next, Next::Continue);
-                    self.answer(called, stopping, cancel).await?
+                    self.answer(uses, stopping, cancel).await?
                 }
                 None => Ran::Finished,
             };
@@ -290,8 +287,8 @@ impl Session {
         reservation: Money,
         output_limit: u32,
     ) -> Result<Option<Cost>, SessionError> {
-        let ledger = self.fold()?.ledger;
-        let committed = ledger.committed().ok_or(SessionError::Money)?;
+        let spent = self.fold()?.spent;
+        let committed = spent.committed().ok_or(SessionError::Money)?;
         let remaining = match self.budget {
             Some(limit) => Some(
                 limit
@@ -307,16 +304,13 @@ impl Session {
         self.append(RecordBody::RequestReserved(RequestReserved {
             op,
             attempt,
-            purpose: Purpose::Turn,
-            role: Role::Implementer,
             endpoint: self.active.model.endpoint.to_string(),
             model: self.active.model.model.to_string(),
             reservation_usd: reservation,
             budget_remaining_usd: remaining,
-            prefix_hash: self.prefix_hash(),
             output_limit,
         }))?;
-        Ok(Some(ledger.into()))
+        Ok(Some(spent))
     }
 
     /// Waits `delay` before a retry, acting on commands meanwhile; says
@@ -384,8 +378,8 @@ impl Session {
     }
 
     /// Writes the attempt's output and outcome, and says where the turn goes
-    /// and which calls, of which output, it answers. `spent` is the
-    /// session's spending before this attempt.
+    /// and which calls it answers. `spent` is the session's spending before
+    /// this attempt.
     fn record_outcome(
         &mut self,
         op: Op,
@@ -394,15 +388,16 @@ impl Session {
         reservation: Money,
         totals: &mut Totals,
         spent: Cost,
-    ) -> Result<(Next, Option<Called>), SessionError> {
+    ) -> Result<(Next, Option<Vec<ToolUse>>), SessionError> {
         let cost = self.cost(settled.accounting, &settled.usage, reservation)?;
-        let (uses, output) = match settled.completion {
+        let uses = match settled.completion {
             Some(completion) if !completion.content.is_empty() => {
                 let stopping = settled.end.is_some();
                 let uses = tool_uses(&completion.content, self.offering.as_ref(), stopping);
-                (uses, Some(self.write_output(op, attempt, completion)?))
+                self.write_output(op, attempt, completion)?;
+                uses
             }
-            _ => (Vec::new(), None),
+            _ => Vec::new(),
         };
         self.append(RecordBody::RequestOutcome(RequestOutcome {
             op,
@@ -424,10 +419,7 @@ impl Session {
             None if called => Next::Continue,
             None => Next::End(TurnEnd::Completed),
         };
-        let calls = output
-            .filter(|_| called)
-            .map(|output| Called { output, uses });
-        Ok((next, calls))
+        Ok((next, called.then_some(uses)))
     }
 
     /// What an attempt costs: nothing when it never left the host, its usage
@@ -445,7 +437,7 @@ impl Session {
                 charged: self.active.prices.cost(usage).ok_or(SessionError::Money)?,
                 uncertain: Money::ZERO,
             },
-            Accounting::Uncertain | Accounting::Interrupted => Cost {
+            Accounting::Uncertain => Cost {
                 charged: Money::ZERO,
                 uncertain: reservation,
             },
@@ -457,13 +449,14 @@ impl Session {
         op: Op,
         attempt: u32,
         completion: Completion,
-    ) -> Result<Seq, SessionError> {
+    ) -> Result<(), SessionError> {
         self.append(RecordBody::ModelOutput(ModelOutput {
             op,
             attempt,
             truncated_output: completion.stop == Some(WireStop::MaxTokens),
             partial: completion.partial,
-            content: completion.content.into_iter().map(Into::into).collect(),
-        }))
+            content: completion.content,
+        }))?;
+        Ok(())
     }
 }

@@ -1,0 +1,279 @@
+//! Resuming a session that ended mid-turn: what it left open is closed,
+//! nothing runs again, the model is told, and the conversation goes on.
+
+use super::*;
+use crate::provider::Disposition;
+use crate::record::{
+    ApprovalRequested, Header, InputState, JsonObject, ModelOutput, ModelSet, SCHEMA, ToolCall,
+    ToolIntent, ToolOutcome, ToolStatus, TurnStarted, UserInput,
+};
+
+fn input(text: &str, state: InputState) -> RecordBody {
+    RecordBody::UserInput(UserInput {
+        text: text.to_owned(),
+        source: InputSource::Tui,
+        state,
+    })
+}
+
+fn shell_use(id: &str) -> ContentBlock {
+    let mut args = JsonObject::new();
+    args.insert("command".to_owned(), json!("make deploy"));
+    ContentBlock::ToolUse {
+        id: id.to_owned(),
+        name: "shell".to_owned(),
+        disposition: Disposition::Executable,
+        args,
+        display: None,
+    }
+}
+
+/// A session that ended during its first turn: the model asked for the
+/// shell calls `ids`, then `after` was written, and nothing more.
+fn crashed(store: &Store, ids: &[&str], after: Vec<RecordBody>) {
+    let mut writer = writer(store);
+    let mut append = |body| writer.append(body).unwrap().record.seq;
+    append(RecordBody::Header(Header {
+        schema: SCHEMA,
+        workspace: "/work/proj".to_owned(),
+        model: binding("fake"),
+        oclank: "0.0.0".to_owned(),
+    }));
+    let first = append(input("Deploy it.", InputState::Immediate));
+    append(RecordBody::TurnStarted(TurnStarted {
+        turn: 1,
+        inputs: vec![first],
+        mode: PermissionMode::Ask,
+        model: binding("fake"),
+    }));
+    append(RecordBody::ModelOutput(ModelOutput {
+        op: Seq(4),
+        attempt: 1,
+        content: ids.iter().map(|id| shell_use(id)).collect(),
+        partial: false,
+        truncated_output: false,
+    }));
+    for body in after {
+        append(body);
+    }
+}
+
+fn call(op: u64, id: &str) -> RecordBody {
+    RecordBody::ToolCall(ToolCall {
+        op: Seq(op),
+        call_id: id.to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })
+}
+
+fn intent(op: u64) -> RecordBody {
+    let mut args = JsonObject::new();
+    args.insert("command".to_owned(), json!("make deploy"));
+    RecordBody::ToolIntent(ToolIntent {
+        op: Seq(op),
+        tool: "shell".to_owned(),
+        args,
+    })
+}
+
+/// The session in `store` resumed on a model that answers with
+/// `responses`, with what it emitted.
+fn resume(store: &Store, responses: Vec<Vec<Scripted>>) -> Harness {
+    let id = store
+        .session_dir()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    let provider = Arc::new(FakeProvider::new(responses));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let waits = Arc::new(Waits::default());
+    let session = Session::resume(
+        opened,
+        setup_with(Arc::clone(&provider), &PLAIN, Arc::clone(&waits)),
+        Box::new(move |event| sink.lock().unwrap().push(event)),
+    )
+    .unwrap();
+    Harness {
+        store: store.clone(),
+        provider,
+        events,
+        waits,
+        session,
+    }
+}
+
+fn outcomes(h: &Harness) -> Vec<ToolOutcome> {
+    h.bodies()
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::ToolOutcome(outcome) => Some(outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_call_cut_after_its_intent_is_interrupted_and_the_model_is_told() {
+    let store = Store::new();
+    crashed(&store, &["c1"], vec![call(5, "c1"), intent(5)]);
+    let mut h = resume(&store, vec![reply("I will check the deploy first.")]);
+    let [outcome] = &outcomes(&h)[..] else {
+        panic!("expected one outcome");
+    };
+    assert_eq!(
+        (outcome.op, outcome.status),
+        (Seq(5), ToolStatus::Interrupted)
+    );
+    assert!(outcome.result.contains("may have completed"));
+    let bodies = h.bodies();
+    let resumed = bodies
+        .iter()
+        .position(|body| matches!(body, RecordBody::Resumed))
+        .unwrap();
+    assert!(matches!(
+        &bodies[resumed + 2],
+        RecordBody::TurnFinished(finished)
+            if finished.turn == 1 && finished.reason == TurnEnd::Interrupted
+    ));
+    assert_eq!(h.say("Go on.").reason, TurnEnd::Completed);
+    let sent = &h.provider.requests()[0].messages;
+    assert_eq!(sent[0], text(MessageRole::User, "Deploy it."));
+    assert_eq!(sent[1].content, [shell_use("c1")]);
+    assert_eq!(
+        sent[2].content,
+        [ContentBlock::ToolResult {
+            tool_use_id: "c1".to_owned(),
+            text: outcome.result.clone(),
+            is_error: true,
+        }]
+    );
+    assert_eq!(sent[3], text(MessageRole::User, "Go on."));
+    let turns: Vec<u32> = h
+        .bodies()
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::TurnStarted(started) => Some(started.turn),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(turns, [1, 2]);
+}
+
+#[test]
+fn calls_that_never_reached_their_intent_are_answered_as_not_run() {
+    let store = Store::new();
+    // The first call waited on its prompt; the second never reached the
+    // engine at all.
+    let asked = RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(5),
+        display: "$ make deploy".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+    });
+    crashed(&store, &["c1", "c2"], vec![call(5, "c1"), asked]);
+    let h = resume(&store, Vec::new());
+    let outcomes = outcomes(&h);
+    let statuses: Vec<ToolStatus> = outcomes.iter().map(|outcome| outcome.status).collect();
+    assert_eq!(statuses, [ToolStatus::NotExecuted; 2]);
+    assert_eq!(outcomes[0].op, Seq(5));
+    let opened = h.bodies().into_iter().find_map(|body| match body {
+        RecordBody::ToolCall(call) if call.call_id == "c2" => Some(call),
+        _ => None,
+    });
+    assert_eq!(opened.unwrap().op, outcomes[1].op);
+    assert_eq!(h.conversation().open_calls, []);
+}
+
+#[test]
+fn input_queued_before_the_end_is_delivered_by_the_next_turn() {
+    let store = Store::new();
+    crashed(
+        &store,
+        &[],
+        vec![input("Also update the changelog.", InputState::Queued)],
+    );
+    let mut h = resume(&store, vec![reply("Both done.")]);
+    assert_eq!(h.conversation().queued.len(), 1);
+    block_on(h.session.run_turn(&CancellationToken::new())).unwrap();
+    assert_eq!(
+        h.provider.requests()[0].messages.last(),
+        Some(&text(MessageRole::User, "Also update the changelog."))
+    );
+    assert_eq!(h.conversation().queued, []);
+}
+
+#[test]
+fn a_prompt_sent_before_the_session_runs_joins_the_input_saved_from_before() {
+    let store = Store::new();
+    crashed(&store, &[], vec![input("Then deploy.", InputState::Queued)]);
+    let h = resume(&store, vec![reply("Not deploying.")]);
+    let (sender, commands) = tokio::sync::mpsc::channel(4);
+    sender
+        .try_send(Command::Submit(crate::frontend::Submission {
+            text: "Do not deploy.".to_owned(),
+            source: InputSource::ExecArg,
+        }))
+        .unwrap();
+    drop(sender);
+    block_on(
+        h.session
+            .run(commands, Ending::Exec, CancellationToken::new()),
+    )
+    .unwrap();
+    let started: Vec<usize> = records_of(&store)
+        .into_iter()
+        .filter_map(|record| match record.body {
+            RecordBody::TurnStarted(started) if started.turn > 1 => Some(started.inputs.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started, [2], "one turn delivers both");
+    let sent = &h.provider.requests()[0].messages;
+    assert_eq!(
+        sent[sent.len() - 2..],
+        [
+            text(MessageRole::User, "Then deploy."),
+            text(MessageRole::User, "Do not deploy."),
+        ]
+    );
+}
+
+#[test]
+fn a_resumed_session_runs_in_the_current_mode_and_records_a_changed_model() {
+    let store = Store::new();
+    crashed(&store, &[], Vec::new());
+    let h = resume(&store, Vec::new());
+    let tail: Vec<RecordBody> = h.bodies().into_iter().rev().take(2).collect();
+    // The recorded model is the current one, so only the mode is set.
+    assert!(matches!(
+        &tail[0],
+        RecordBody::Mode(set) if set.mode == PermissionMode::Ask
+    ));
+    let store = Store::new();
+    {
+        let mut used = writer(&store);
+        used.append(RecordBody::Header(Header {
+            schema: SCHEMA,
+            workspace: "/work/proj".to_owned(),
+            model: Binding {
+                model: "vendor/retired".to_owned(),
+                ..binding("fake")
+            },
+            oclank: "0.0.0".to_owned(),
+        }))
+        .unwrap();
+    }
+    let h = resume(&store, Vec::new());
+    assert_eq!(
+        h.bodies().last(),
+        Some(&RecordBody::Model(ModelSet {
+            model: binding("fake")
+        }))
+    );
+}

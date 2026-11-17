@@ -1,6 +1,6 @@
 use super::*;
-use crate::command::transport::{Completion, ProcessIdentity, Started, StreamReport};
-use oclank_core::record::{Exit, Ownership};
+use crate::command::transport::{Completion, Ownership, ProcessIdentity, Started, StreamReport};
+use oclank_core::record::Exit;
 
 fn identity(pid: u32) -> ReportFrame<'static> {
     ReportFrame::Identity(ProcessIdentity {

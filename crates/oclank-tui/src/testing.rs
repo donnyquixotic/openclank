@@ -3,8 +3,8 @@
 
 use oclank_core::frontend::{Event, EventKind};
 use oclank_core::record::{
-    Appended, Binding, Bindings, Budgets, ConfigSource, ContentHash, ContextSummary, Cost, Op,
-    Record, RecordBody, Seq, SessionId, TurnEnd, TurnFinished, TurnStarted, Usage,
+    Appended, Binding, Cost, Header, ModelSet, Op, PermissionMode, Record, RecordBody, SCHEMA, Seq,
+    SessionId, TurnEnd, TurnFinished, TurnStarted, Usage,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -37,7 +37,6 @@ pub(crate) const OP: Op = Seq(7);
 pub(crate) fn event(kind: EventKind) -> Event {
     Event {
         session: SessionId::generate(),
-        depth: 0,
         kind,
     }
 }
@@ -46,12 +45,11 @@ pub(crate) fn event(kind: EventKind) -> Event {
 pub(crate) fn record(body: RecordBody) -> Event {
     let record = Record {
         seq: Seq(1),
+        session: SessionId::generate(),
         at: String::new(),
         body,
-        redacted: false,
     };
     event(EventKind::Record(Box::new(Appended {
-        seq: record.seq,
         line: String::new(),
         record,
     })))
@@ -69,16 +67,10 @@ pub(crate) fn delta(attempt: u32, text: &str) -> Event {
 /// The first turn starting.
 pub(crate) fn turn_started() -> Event {
     record(RecordBody::TurnStarted(TurnStarted {
-        tools: None,
         turn: 1,
         inputs: Vec::new(),
-        policy: Seq(1),
-        bindings: Seq(2),
-        depth: 0,
-        context: ContextSummary {
-            prefix_hash: ContentHash::of(b""),
-            estimated_tokens: 0,
-        },
+        mode: PermissionMode::Ask,
+        model: on_openrouter("vendor/model"),
     }))
 }
 
@@ -93,23 +85,28 @@ pub(crate) fn turn_finished(reason: TurnEnd) -> Event {
     }))
 }
 
-/// Bindings from `source` with every role on `model` at `openrouter`.
-pub(crate) fn bindings(source: ConfigSource, model: &str) -> RecordBody {
-    let binding = Binding {
+/// `model` at `openrouter`.
+fn on_openrouter(model: &str) -> Binding {
+    Binding {
         endpoint: "openrouter".to_owned(),
         model: model.to_owned(),
         effort: None,
-    };
-    RecordBody::Bindings(Bindings {
-        planner: binding.clone(),
-        implementer: binding.clone(),
-        reviewer: binding.clone(),
-        session_model: binding,
-        budgets: Budgets {
-            session_usd: None,
-            task_usd: None,
-        },
-        style: "default".to_owned(),
-        source,
+    }
+}
+
+/// The header of a session that starts on `model` at `openrouter`.
+pub(crate) fn header(model: &str) -> RecordBody {
+    RecordBody::Header(Header {
+        schema: SCHEMA,
+        workspace: "/work".to_owned(),
+        model: on_openrouter(model),
+        oclank: "0.0.0".to_owned(),
+    })
+}
+
+/// A switch to `model` at `openrouter`.
+pub(crate) fn switched(model: &str) -> RecordBody {
+    RecordBody::Model(ModelSet {
+        model: on_openrouter(model),
     })
 }
