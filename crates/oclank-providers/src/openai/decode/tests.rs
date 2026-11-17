@@ -380,7 +380,7 @@ fn a_response_without_a_finish_reason_closes_its_calls_before_it_stops() {
 }
 
 #[test]
-fn malformed_chunks_errors_and_frames_after_done_break_the_stream() {
+fn malformed_chunks_error_chunks_and_an_end_before_done_break_the_stream() {
     assert_eq!(
         decode(vec![Frame::Data("{not json".to_owned())]),
         Err(InvalidReason::Protocol)
