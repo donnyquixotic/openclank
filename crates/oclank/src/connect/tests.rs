@@ -17,7 +17,6 @@ key = "keychain"
 [endpoints.local]
 protocol = "openai_compatible"
 base_url = "http://127.0.0.1:8080/v1"
-allow_local = true
 
 [endpoints.native]
 protocol = "anthropic_messages"

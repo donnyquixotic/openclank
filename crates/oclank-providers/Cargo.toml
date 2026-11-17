@@ -20,8 +20,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
-# Resolving an endpoint's host once per request.
-tokio = { workspace = true, features = ["net", "time"] }
+# The deadline every wait runs under.
+tokio = { workspace = true, features = ["time"] }
 tokio-util = { workspace = true }
 
 [dev-dependencies]

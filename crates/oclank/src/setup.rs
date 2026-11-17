@@ -185,7 +185,6 @@ pub(crate) fn run(cx: &mut Context<'_>) -> Result<(), SetupError> {
         protocol: preset.protocol,
         base_url,
         key: None,
-        allow_local: preset.allow_local,
         dialect: preset.dialect,
     };
     endpoint.key = match &answer {
@@ -281,7 +280,7 @@ fn endpoint_id(cx: &mut Context<'_>, preset: &Preset) -> Result<EndpointId, Setu
 fn base_url(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<String, SetupError> {
     loop {
         let prompt = match &preset.base_url {
-            Some(url) if preset.allow_local => format!("Base URL [{url}]: "),
+            Some(url) if preset.confirm_base_url => format!("Base URL [{url}]: "),
             Some(url) => return Ok(url.clone()),
             None => "Base URL, such as https://llm.example.com/v1: ".to_owned(),
         };
@@ -295,7 +294,6 @@ fn base_url(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<St
             id: id.clone(),
             base_url: url,
             credential: None,
-            allow_local: preset.allow_local,
             dialect: preset.dialect,
         };
         match candidate.check() {

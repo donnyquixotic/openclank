@@ -247,7 +247,6 @@ fn configure(scratch: &Path) {
 [endpoints.fixture]
 protocol = "openai_compatible"
 base_url = "http://127.0.0.1:9/v1"
-allow_local = true
 key = { env = "OCLANK_UNIT_KEY" }
 
 [[models]]
