@@ -17,7 +17,7 @@ impl Activity {
         let stopped = self.0.lock();
         let done = if stopped.get() { None } else { Some(work()) };
         // The interface loop locks again at once, so a waiting restoration
-        // would starve under an unfair release.
+        // can starve under an unfair release.
         ReentrantMutexGuard::unlock_fair(stopped);
         done
     }
