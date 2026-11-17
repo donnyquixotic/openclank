@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use parking_lot::ReentrantMutex;
+use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
 
 static ACTIVITY: Activity = Activity::new();
 
@@ -15,7 +15,11 @@ impl Activity {
 
     fn run<T>(&self, work: impl FnOnce() -> T) -> Option<T> {
         let stopped = self.0.lock();
-        if stopped.get() { None } else { Some(work()) }
+        let done = if stopped.get() { None } else { Some(work()) };
+        // The interface loop locks again at once, so a waiting restoration
+        // would starve under an unfair release.
+        ReentrantMutexGuard::unlock_fair(stopped);
+        done
     }
 
     fn stop(&self, restore: impl FnOnce()) {

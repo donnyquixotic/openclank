@@ -42,7 +42,7 @@ blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 # Substring search whose cost does not grow with the needle.
 memchr = "2.8.3"
 # The line diff an edit's approval prompt and transcript show.
-similar = { version = "2.7.0", default-features = false, features = ["text"] }
+similar = { version = "3.2.1", default-features = false, features = ["text"] }
 # The search pattern of `grep`, with bounded compiled size and linear-time
 # matching.
 regex = { version = "1.13.1", default-features = false, features = ["std", "unicode"] }
@@ -73,7 +73,7 @@ rpassword = "7.5.4"
 # crossterm backend.
 ratatui = { version = "0.30.2", default-features = false, features = ["std", "crossterm"] }
 # Serialize terminal activity with panic restoration, including a panic on its owning thread.
-parking_lot = "0.12.5"
+parking_lot = "0.13.0"
 # Markdown in replies, parsed into the styled lines the interface draws.
 pulldown-cmark = { version = "0.13.6", default-features = false }
 # Graphemes, the units the interface wraps and ratatui draws.
@@ -90,7 +90,7 @@ nix = { version = "0.28.0", default-features = false, features = ["fs"] }
 # Safe descriptor mappings for native command processes.
 command-fds = { version = "=0.3.3", default-features = false }
 # A caught SIGPIPE handler lets exec restore normal target behavior.
-signal-hook = { version = "=0.3.18", default-features = false }
+signal-hook = { version = "=0.4.6", default-features = false }
 # Test-only.
 insta = "1.49.0"
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
