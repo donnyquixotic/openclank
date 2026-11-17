@@ -219,6 +219,41 @@ fn exec_attaches_piped_input_to_the_prompt_or_takes_it_as_the_prompt() {
 }
 
 #[test]
+fn exec_continue_says_it_sets_queued_input_aside() {
+    let data = data_dir("exec-continue-queued");
+    assert!(exec(&data, &["First."], "").status.success());
+    let lines = session_lines(&data);
+    let last: Value = serde_json::from_str(lines.last().unwrap()).unwrap();
+    let queued = serde_json::json!({
+        "at": last["at"],
+        "seq": last["seq"].as_u64().unwrap() + 1,
+        "session": last["session"],
+        "type": "user_input",
+        "text": "Later.",
+        "source": "tui",
+        "state": "queued",
+    });
+    let session = std::fs::read_dir(data.join("sessions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(session.join("session.jsonl"))
+        .unwrap();
+    file.write_all(format!("{queued}\n").as_bytes()).unwrap();
+    let output = exec(&data, &["--continue", "Second."], "");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Second.\n");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "oclank: input queued before the session ended was set aside and does not run\n"
+    );
+}
+
+#[test]
 fn exec_continue_goes_on_with_the_newest_session_of_this_directory() {
     let data = data_dir("exec-continue");
     let none = exec(&data, &["--continue", "Anything?"], "");
