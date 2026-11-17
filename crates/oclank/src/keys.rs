@@ -15,9 +15,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use oclank_core::provider::EndpointId;
-use oclank_core::redact::{
-    MARKERS, MAX_KNOWN_VALUE_BYTES, MIN_KNOWN_VALUE_BYTES, RedactError, Redactor,
-};
+use oclank_core::redact::{MARKER, MAX_KEY_BYTES, MIN_KEY_BYTES, RedactError, Redactor};
 use oclank_providers::http::Credential;
 
 use crate::config::KeySource;
@@ -52,91 +50,43 @@ impl Key {
     ///
     /// # Errors
     ///
-    /// Returns [`Refused`] when what remains is empty, shorter or longer
-    /// than the redactor can hold, has a byte outside the key alphabet, or
-    /// is part of a redaction marker, which a replacement could recreate.
-    pub(crate) fn new(mut raw: String) -> Result<Self, Refused> {
+    /// Returns the [`KeyProblem`] when what remains is empty, shorter or
+    /// longer than the redactor can hold, has a byte outside the key
+    /// alphabet, or is part of the redaction marker, which a replacement
+    /// could recreate.
+    pub(crate) fn new(mut raw: String) -> Result<Self, KeyProblem> {
         let end = raw.trim_end_matches(TRAILING).len();
         let candidate = &raw[..end];
         let problem = if candidate.is_empty() {
             KeyProblem::Empty
-        } else if candidate.len() < MIN_KNOWN_VALUE_BYTES {
+        } else if candidate.len() < MIN_KEY_BYTES {
             KeyProblem::TooShort
-        } else if candidate.len() > MAX_KNOWN_VALUE_BYTES {
+        } else if candidate.len() > MAX_KEY_BYTES {
             KeyProblem::TooLong
         } else if !candidate.bytes().all(is_key_byte) {
             KeyProblem::Alphabet
-        } else if MARKERS.iter().any(|marker| marker.contains(candidate)) {
+        } else if MARKER.contains(candidate) {
             KeyProblem::MarkerCollision
         } else {
             raw.truncate(end);
             return Ok(Self(raw));
         };
-        Err(Refused {
-            problem,
-            value: Rejected(raw),
-        })
+        Err(problem)
     }
 
-    /// Adds the key to `redactor`, which then withholds it wherever it
+    /// Adds the key to `redactor`, which then replaces it wherever it
     /// appears.
     ///
     /// # Errors
     ///
     /// None for a checked key; the redactor's bounds are the key's.
     pub(crate) fn register(&self, redactor: &mut Redactor) -> Result<(), RedactError> {
-        redactor.add_known_spelling(&self.0)
+        redactor.add_key(&self.0)
     }
 
     /// The key as the adapter sends it, once it is registered.
     pub(crate) fn into_credential(self) -> Credential {
         Credential::new(self.0)
-    }
-}
-
-/// A value refused as a key, and why.
-#[derive(Debug)]
-pub(crate) struct Refused {
-    pub(crate) problem: KeyProblem,
-    pub(crate) value: Rejected,
-}
-
-/// A value read where a key belongs and refused as one, kept only so that
-/// it can be withheld from what is shown afterwards, and never shown.
-pub(crate) struct Rejected(String);
-
-impl fmt::Debug for Rejected {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Rejected([withheld])")
-    }
-}
-
-impl Rejected {
-    /// Adds each spelling of the value to `redactor` exactly: as read,
-    /// without its trailing whitespace, and without whitespace at either
-    /// end. A spelling shorter or longer than the redactor can hold is left
-    /// out, since one so short would rewrite ordinary text; the others are
-    /// held all the same.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`RedactError`] only if the redactor refuses a spelling
-    /// within its bounds.
-    pub(crate) fn withhold(&self, redactor: &mut Redactor) -> Result<(), RedactError> {
-        let raw = self.0.as_str();
-        let spellings = [
-            raw,
-            raw.trim_end_matches(TRAILING),
-            raw.trim_matches(TRAILING),
-        ];
-        for (index, spelling) in spellings.iter().enumerate() {
-            let eligible =
-                (MIN_KNOWN_VALUE_BYTES..=MAX_KNOWN_VALUE_BYTES).contains(&spelling.len());
-            if eligible && !spellings[..index].contains(spelling) {
-                redactor.add_known_spelling(spelling)?;
-            }
-        }
-        Ok(())
     }
 }
 
@@ -147,13 +97,13 @@ pub(crate) enum KeyProblem {
     Empty,
     #[error("it is not text")]
     NotText,
-    #[error("it is shorter than {MIN_KNOWN_VALUE_BYTES} bytes")]
+    #[error("it is shorter than {MIN_KEY_BYTES} bytes")]
     TooShort,
-    #[error("it is longer than {MAX_KNOWN_VALUE_BYTES} bytes")]
+    #[error("it is longer than {MAX_KEY_BYTES} bytes")]
     TooLong,
     #[error("it holds a character other than ASCII letters, digits and . _ ~ + / = -")]
     Alphabet,
-    #[error("it is part of a redaction marker, so a redaction could recreate it")]
+    #[error("it is part of the redaction marker, so a redaction could recreate it")]
     MarkerCollision,
 }
 
@@ -186,8 +136,6 @@ pub(crate) enum KeyError {
         endpoint: EndpointId,
         place: Place,
         problem: KeyProblem,
-        /// `None` for a value that is not text.
-        value: Option<Rejected>,
     },
     #[error("endpoint `{endpoint}`: the keychain: {source}")]
     Keychain {
@@ -200,8 +148,6 @@ pub(crate) enum KeyError {
         path: PathBuf,
         source: file::FileError,
     },
-    #[error("a value read could not be withheld: {0}")]
-    Redact(#[from] RedactError),
     #[error(
         "endpoint `{endpoint}`: {}: {source}; and what it held could not be put back: {restore}",
         path.display()
@@ -212,23 +158,6 @@ pub(crate) enum KeyError {
         source: file::FileError,
         restore: file::FileError,
     },
-}
-
-impl KeyError {
-    /// Joins `redactor` with the value this error refused as a key, if it
-    /// holds one, so whatever shows the error later is screened by it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Rejected::withhold`].
-    pub(crate) fn withhold_value(&self, redactor: &mut Redactor) -> Result<(), RedactError> {
-        match self {
-            Self::Unusable {
-                value: Some(value), ..
-            } => value.withhold(redactor),
-            _ => Ok(()),
-        }
-    }
 }
 
 /// Where a saved key went, and how to take it back.
@@ -301,11 +230,10 @@ impl<'a> KeyStore<'a> {
     /// cannot be used.
     pub(crate) fn read(&self, endpoint: &EndpointId, source: &KeySource) -> Result<Key, KeyError> {
         let place = self.place(endpoint, source);
-        let unusable = |problem, value| KeyError::Unusable {
+        let unusable = |problem| KeyError::Unusable {
             endpoint: endpoint.clone(),
             place: place.clone(),
             problem,
-            value,
         };
         let text = match source {
             KeySource::Keychain => {
@@ -326,39 +254,31 @@ impl<'a> KeyStore<'a> {
                     })?
                     .map(String::from_utf8)
                     .transpose()
-                    .map_err(|_| unusable(KeyProblem::NotText, None))?
+                    .map_err(|_| unusable(KeyProblem::NotText))?
             }
             KeySource::Env(name) => (self.variable)(name)
                 .map(OsString::into_string)
                 .transpose()
-                .map_err(|_| unusable(KeyProblem::NotText, None))?,
+                .map_err(|_| unusable(KeyProblem::NotText))?,
         };
         let text = text.ok_or_else(|| KeyError::Missing {
             endpoint: endpoint.clone(),
             place: place.clone(),
         })?;
-        Key::new(text).map_err(|refused| unusable(refused.problem, Some(refused.value)))
+        Key::new(text).map_err(unusable)
     }
 
     /// Saves `key` for `endpoint` in the keychain, read back to be sure, or
-    /// in the private file when the keychain cannot take it. What the store
-    /// held before, and what the keychain gives back, joins `redactor`: they
-    /// are read, so they are withheld like any key. The returned [`Undo`]
-    /// puts back what was there.
+    /// in the private file when the keychain cannot take it. The returned
+    /// [`Undo`] puts back what was there.
     ///
     /// # Errors
     ///
     /// Returns [`KeyError::File`] when the keychain failed and the private
-    /// file could not be read or written either, [`KeyError::Keychain`]
-    /// when the keychain kept something else and could not be put back,
-    /// and [`KeyError::Redact`] when a value read could not be held.
-    pub(crate) fn save(
-        &self,
-        endpoint: &EndpointId,
-        key: &Key,
-        redactor: &mut Redactor,
-    ) -> Result<Saved, KeyError> {
-        let keychain_error = match self.save_in_keychain(endpoint, key, redactor)? {
+    /// file could not be read or written either, and [`KeyError::Keychain`]
+    /// when the keychain kept something else and could not be put back.
+    pub(crate) fn save(&self, endpoint: &EndpointId, key: &Key) -> Result<Saved, KeyError> {
+        let keychain_error = match self.save_in_keychain(endpoint, key)? {
             Ok(undo) => {
                 return Ok(Saved {
                     kept: Kept::Keychain,
@@ -374,12 +294,6 @@ impl<'a> KeyStore<'a> {
             source,
         };
         let previous = file::read(&path).map_err(failed)?;
-        if let Some(text) = previous
-            .as_deref()
-            .and_then(|bytes| str::from_utf8(bytes).ok())
-        {
-            hold(text, redactor)?;
-        }
         if let Err(source) = file::write(&path, format!("{}\n", key.0).as_bytes()) {
             // The write may have replaced the file before it failed, so what
             // the file held goes back.
@@ -409,16 +323,12 @@ impl<'a> KeyStore<'a> {
         &self,
         endpoint: &EndpointId,
         key: &Key,
-        redactor: &mut Redactor,
     ) -> Result<Result<Undo, KeychainError>, KeyError> {
         let account = endpoint.as_str();
         let previous = match self.keychain.read(account) {
             Ok(previous) => previous,
             Err(error) => return Ok(Err(error)),
         };
-        if let Some(previous) = &previous {
-            hold(previous, redactor)?;
-        }
         let undo = Undo::Keychain(previous);
         if let Err(error) = self.keychain.write(account, &key.0) {
             // A write can take effect and still fail; what the keychain held
@@ -428,11 +338,7 @@ impl<'a> KeyStore<'a> {
         }
         let error = match self.keychain.read(account) {
             Ok(Some(back)) if back == key.0 => return Ok(Ok(undo)),
-            Ok(Some(back)) => {
-                hold(&back, redactor)?;
-                KeychainError::Lost
-            }
-            Ok(None) => KeychainError::Lost,
+            Ok(Some(_) | None) => KeychainError::Lost,
             Err(error) => error,
         };
         // The keychain holds something it was not given; what it had goes
@@ -468,15 +374,6 @@ impl<'a> KeyStore<'a> {
             Undo::File(Some(previous)) => file::write(&path, &previous).map_err(file_failed),
             Undo::File(None) => file::remove(&path).map_err(file_failed),
         }
-    }
-}
-
-/// Holds `text`, read where a key belongs, in `redactor`: as a key, or as
-/// each spelling of a value refused as one.
-pub(crate) fn hold(text: &str, redactor: &mut Redactor) -> Result<(), RedactError> {
-    match Key::new(text.to_owned()) {
-        Ok(key) => key.register(redactor),
-        Err(refused) => refused.value.withhold(redactor),
     }
 }
 

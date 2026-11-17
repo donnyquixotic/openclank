@@ -1,12 +1,10 @@
 //! The display of what an edit, a write or a command is about to do, as a
-//! prompt shows it and the front-end receives it: redacted, bounded at a line
-//! boundary with a final line saying how many lines were left out, and then
-//! screened whole, so neither a replacement's edge nor the closing line can
-//! leave a credential in it.
+//! prompt shows it and the front-end receives it: redacted, then bounded at
+//! a line boundary with a final line saying how many lines were left out.
 
 use std::borrow::Cow;
 
-use crate::redact::{Redactor, presentable};
+use crate::redact::Redactor;
 
 /// The longest display, in UTF-8 bytes, its closing line included.
 pub(super) const MAX_DISPLAY_BYTES: usize = 16 * 1024;
@@ -14,11 +12,11 @@ pub(super) const MAX_DISPLAY_BYTES: usize = 16 * 1024;
 /// Room kept for the closing line, which a line count of any size fits.
 const NOTE_RESERVE: usize = 64;
 
-/// `raw` redacted, cut when longer than [`MAX_DISPLAY_BYTES`], and withheld
-/// whole when what is left still carries a credential.
+/// `raw` redacted, then cut when longer than [`MAX_DISPLAY_BYTES`].
+/// Redacting first matters: a cut through a key would leave a part of it
+/// that redaction no longer recognizes.
 pub(super) fn change_display(redactor: &Redactor, raw: &str) -> String {
-    let redacted = redactor.redact(raw);
-    presentable(redactor, &bounded(&redacted))
+    bounded(&redactor.redact(raw)).into_owned()
 }
 
 /// `text` whole when it fits, and otherwise its lines up to the last one
@@ -49,9 +47,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_display_within_the_bound_is_only_screened() {
+    fn a_display_within_the_bound_is_only_redacted() {
         let mut redactor = Redactor::new();
-        redactor.add_known_value("sk-known-value-1234").unwrap();
+        redactor.add_key("sk-known-value-1234").unwrap();
         let display = change_display(&redactor, "edit a\n+sk-known-value-1234\n");
         assert!(!display.contains("sk-known-value-1234"));
         assert!(display.starts_with("edit a\n+"));
@@ -68,27 +66,6 @@ mod tests {
         assert!(shown.lines().all(|kept| format!("{kept}\n") == line));
         assert_eq!(note, format!("[… {} more lines not shown]", 400 - kept));
         assert_eq!(kept, (MAX_DISPLAY_BYTES - NOTE_RESERVE) / line.len());
-    }
-
-    #[test]
-    fn a_credential_left_by_a_replacements_edge_withholds_the_display() {
-        let mut redactor = Redactor::new();
-        redactor.add_known_value("hunter2-hunter2").unwrap();
-        redactor.add_known_spelling("ntial] tail").unwrap();
-        let display = change_display(&redactor, "edit a\n+hunter2-hunter2 tail\n");
-        assert_eq!(display, crate::redact::WITHHELD);
-    }
-
-    #[test]
-    fn a_credential_spanning_the_cut_and_the_note_withholds_the_display() {
-        let mut redactor = Redactor::new();
-        redactor.add_known_spelling("zzzz\n[… 1 more").unwrap();
-        let mut raw = format!("{}zzzz\n", "y".repeat(MAX_DISPLAY_BYTES - NOTE_RESERVE - 5));
-        raw.push_str(&"x".repeat(NOTE_RESERVE + 10));
-        let display = change_display(&redactor, &raw);
-        assert_eq!(display, crate::redact::WITHHELD);
-        let clean = change_display(&Redactor::new(), &raw);
-        assert!(clean.ends_with("zzzz\n[… 1 more lines not shown]"));
     }
 
     #[test]

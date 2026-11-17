@@ -2,13 +2,11 @@
 //! submits; Alt+Enter, Ctrl+J or a trailing backslash starts a new line,
 //! since a terminal without the kitty keyboard protocol sends Shift+Enter as
 //! Enter. Up and Down move between lines, and past the first or the last
-//! one recall earlier submissions. The input is the program's own output in
-//! raw mode, so it is screened like every other line it draws.
+//! one recall earlier submissions.
 
 use std::mem;
 use std::ops::Range;
 
-use oclank_core::redact::Redactor;
 use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
@@ -40,9 +38,6 @@ pub(crate) enum Edit {
     /// The key means nothing to the input.
     Ignored,
 }
-
-/// What a character of a masked input is shown as.
-const MASK: char = '•';
 
 impl Input {
     /// Whether nothing is written.
@@ -218,16 +213,9 @@ impl Input {
 
     /// The input drawn at `width` columns, wrapped by grapheme, and where
     /// the cursor sits among those lines, if anywhere. It is shown as typed,
-    /// with what a terminal would act on stood in for, unless the screen of
-    /// `redactor` would change it, read whole or as drawn: then every
-    /// character but a line feed is shown as `•`. What is submitted is the
-    /// text as typed.
+    /// with what a terminal would act on stood in for.
     #[must_use]
-    pub(crate) fn layout(
-        &self,
-        width: u16,
-        redactor: &Redactor,
-    ) -> (Vec<Line<'static>>, Option<Position>) {
+    pub(crate) fn layout(&self, width: u16) -> (Vec<Line<'static>>, Option<Position>) {
         if width == 0 {
             return (Vec::new(), None);
         }
@@ -236,20 +224,7 @@ impl Input {
         let hang = screen::fitting_prefix(HANG, width - 1);
         let cursor = self.text[..self.cursor].chars().count();
         let shown: String = self.text.chars().map(row::shown).collect();
-        let visible = Laid::out(&shown, cursor, width, prompt, hang);
-        if visible.passes(redactor) {
-            return visible.into_parts();
-        }
-        let masked: String = shown
-            .chars()
-            .map(|c| if c == '\n' { c } else { MASK })
-            .collect();
-        let masked = Laid::out(&masked, cursor, width, prompt, hang);
-        if masked.passes(redactor) {
-            masked.into_parts()
-        } else {
-            (screen::withheld(width), None)
-        }
+        Laid::out(&shown, cursor, width, prompt, hang).into_parts()
     }
 }
 
@@ -259,9 +234,6 @@ impl Input {
 struct Laid {
     /// Each line's graphemes, after its prompt or hang.
     lines: Vec<Vec<String>>,
-    /// The text as drawn with only its own line feeds, for the screen to
-    /// read whole.
-    whole: String,
     prompt: &'static str,
     hang: &'static str,
     cursor: Option<Position>,
@@ -280,7 +252,6 @@ impl Laid {
         let room = usize::from(width) - usize::from(prompt.cell_width());
         let mut laid = Self {
             lines: vec![Vec::new()],
-            whole: String::new(),
             prompt,
             hang,
             cursor: None,
@@ -290,7 +261,6 @@ impl Laid {
         for (index, logical) in text.split('\n').enumerate() {
             if index > 0 {
                 laid.lines.push(Vec::new());
-                laid.whole.push('\n');
                 used = 0;
                 at += 1;
             }
@@ -310,9 +280,6 @@ impl Laid {
                     laid.place(used);
                 }
                 if wide > 0 {
-                    // Read whole, the input is the graphemes ratatui draws,
-                    // before any stand-in a width needs.
-                    laid.whole.push_str(grapheme);
                     if let Some(line) = laid.lines.last_mut() {
                         line.push(drawn.to_owned());
                     }
@@ -339,27 +306,6 @@ impl Laid {
             u16::try_from(usize::from(lead.cell_width()) + used).unwrap_or(u16::MAX),
             u16::try_from(row).unwrap_or(u16::MAX),
         ));
-    }
-
-    /// Whether the screen leaves the input unchanged, read whole with its
-    /// prompts, and read as drawn.
-    fn passes(&self, redactor: &Redactor) -> bool {
-        let whole = format!(
-            "{}{}",
-            self.prompt,
-            self.whole.replace('\n', &format!("\n{}", self.hang))
-        );
-        let drawn = self
-            .lines
-            .iter()
-            .enumerate()
-            .map(|(row, graphemes)| {
-                let lead = if row == 0 { self.prompt } else { self.hang };
-                format!("{lead}{}", graphemes.concat())
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        redactor.screen(&whole) == whole && redactor.screen(&drawn) == drawn
     }
 
     fn into_parts(self) -> (Vec<Line<'static>>, Option<Position>) {

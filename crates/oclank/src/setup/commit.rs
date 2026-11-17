@@ -21,7 +21,7 @@ pub(super) struct Committed {
 /// the configuration cannot be written, the key the endpoint had before
 /// goes back, so that nothing is half saved.
 pub(super) fn commit(
-    cx: &mut Context<'_>,
+    cx: &Context<'_>,
     id: &EndpointId,
     answer: KeyAnswer,
     model: &ModelRef,
@@ -31,7 +31,7 @@ pub(super) fn commit(
     let _lock = config::lock(cx.dir)?;
     let store = cx.keys();
     let saved = match answer {
-        KeyAnswer::Pasted(key) => Some(store.save(id, &key, &mut cx.redactor)?),
+        KeyAnswer::Pasted(key) => Some(store.save(id, &key)?),
         KeyAnswer::Variable(_) | KeyAnswer::None => None,
     };
     if let Some(saved) = &saved {

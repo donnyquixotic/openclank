@@ -1,15 +1,15 @@
-//! Bounded diagnostics are screened before truncation so a cut cannot expose part of a credential.
+//! Error messages as records hold them: redacted, then bounded.
 
-use crate::redact::{Redactor, bounded, screened_cut};
+use crate::redact::Redactor;
 
 /// The longest error message a record holds, in bytes.
 pub(super) const MAX_ERROR_BYTES: usize = 4 * 1024;
 
-/// `message` as an error record holds it: redacted whole, cut to
-/// [`MAX_ERROR_BYTES`], and withheld when the cut leaves a credential's
-/// shape. Redacting first matters, since a cut through a known value leaves
-/// a part of it that no redaction recognizes.
+/// `message` as an error record holds it: redacted whole, then cut to
+/// [`MAX_ERROR_BYTES`] at a character boundary. Redacting first matters,
+/// since a cut through a key leaves a part of it that redaction no longer
+/// recognizes.
 pub(super) fn error_message(redactor: &Redactor, message: &str) -> String {
     let redacted = redactor.redact(message);
-    screened_cut(redactor, &redacted, bounded(&redacted, MAX_ERROR_BYTES))
+    redacted[..redacted.floor_char_boundary(MAX_ERROR_BYTES)].to_owned()
 }

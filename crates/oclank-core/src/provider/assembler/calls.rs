@@ -8,8 +8,6 @@ use serde_json::Value;
 
 use super::{encoded_len, encoded_prefix};
 use crate::record::JsonObject;
-use crate::redact::Redactor;
-use crate::redact::{carries_credential, hides_credential, presentable, screened_cut};
 
 /// The most calls one completion may hold, every occurrence counted.
 pub const MAX_CALLS: usize = 32;
@@ -56,40 +54,34 @@ pub(super) struct Calls {
 }
 
 impl Calls {
-    /// Starts a call and returns its position. Its id and name are screened
-    /// first: one that carries a credential, or is too long, is replaced so
-    /// that no record ever holds it, and the call is rejected. A call sharing
-    /// an index or an id with another rejects every call involved.
+    /// Starts a call and returns its position. One whose id or name is too
+    /// long is renamed, so that no record holds it, and rejected. A call
+    /// sharing an index or an id with another rejects every call involved.
     pub(super) fn start(
         &mut self,
         index: u32,
         id: String,
         name: String,
-        redactor: &Redactor,
     ) -> Result<usize, InvalidReason> {
         if self.started.len() == MAX_CALLS {
             return Err(InvalidReason::Oversized);
         }
-        let screened = if hides_credential(redactor, &id) || hides_credential(redactor, &name) {
-            Some(RejectReason::Credential)
-        } else if encoded_len(&id) > MAX_IDENTITY_BYTES || encoded_len(&name) > MAX_IDENTITY_BYTES {
-            Some(RejectReason::Unparsed)
-        } else {
-            None
-        };
+        let oversized =
+            encoded_len(&id) > MAX_IDENTITY_BYTES || encoded_len(&name) > MAX_IDENTITY_BYTES;
         let duplicate =
             self.newest.contains_key(&index) || self.started.iter().any(|other| other.raw_id == id);
-        let mut call = match screened {
-            Some(reason) => Call {
+        let mut call = if oversized {
+            Call {
                 index,
                 raw_id: id,
                 id: format!("rejected-{index}"),
                 name: "rejected".to_owned(),
                 args: String::new(),
                 parsed: None,
-                disposition: Disposition::NotExecutable(reason),
-            },
-            None => Call {
+                disposition: Disposition::NotExecutable(RejectReason::Unparsed),
+            }
+        } else {
+            Call {
                 index,
                 raw_id: id.clone(),
                 id,
@@ -97,7 +89,7 @@ impl Calls {
                 args: String::new(),
                 parsed: None,
                 disposition: Disposition::Executable,
-            },
+            }
         };
         if duplicate {
             for other in &mut self.started {
@@ -125,22 +117,13 @@ impl Calls {
     }
 
     /// Ends the call at `index`: arguments that do not parse to a JSON
-    /// object, or that carry a credential, reject it.
-    pub(super) fn end(&mut self, index: u32, redactor: &Redactor) -> Result<(), InvalidReason> {
+    /// object reject it.
+    pub(super) fn end(&mut self, index: u32) -> Result<(), InvalidReason> {
         let call = self.newest_open(index)?;
         if call.disposition == Disposition::Executable {
-            // Screened before the shape is judged, so a credential takes
-            // precedence over arguments that are not an object.
-            let parsed = serde_json::from_str::<Value>(&call.args).ok();
-            let nested = parsed
-                .as_ref()
-                .is_some_and(|value| carries_credential(redactor, value));
-            if nested || hides_credential(redactor, &call.args) {
-                call.reject(RejectReason::Credential);
-            } else if let Some(Value::Object(args)) = parsed {
-                call.parsed = Some(args);
-            } else {
-                call.reject(RejectReason::Unparsed);
+            match serde_json::from_str::<Value>(&call.args) {
+                Ok(Value::Object(args)) => call.parsed = Some(args),
+                _ => call.reject(RejectReason::Unparsed),
             }
         }
         self.open.remove(&index);
@@ -163,9 +146,9 @@ impl Calls {
 
     /// Every call, in the order they started, as the content block every
     /// record and request carries: an executable call with its parsed
-    /// arguments, a rejected one with `{}` and a redacted, bounded copy of
-    /// what arrived.
-    pub(super) fn into_blocks(self, redactor: &Redactor) -> Vec<ContentBlock> {
+    /// arguments, a rejected one with `{}` and a bounded copy of what
+    /// arrived.
+    pub(super) fn into_blocks(self) -> Vec<ContentBlock> {
         self.started
             .into_iter()
             .map(|call| {
@@ -180,7 +163,7 @@ impl Calls {
                             }
                             rejected @ Disposition::NotExecutable(_) => rejected,
                         };
-                        let display = display(redactor, &call.args);
+                        let display = encoded_prefix(&call.args, MAX_DISPLAY_BYTES).to_owned();
                         (disposition, JsonObject::new(), Some(display))
                     }
                 };
@@ -202,12 +185,4 @@ impl Calls {
         let position = *self.newest.get(&index).ok_or(InvalidReason::Protocol)?;
         Ok(&mut self.started[position])
     }
-}
-
-/// The presentation copy of a rejected call's arguments: withheld whole when
-/// any form of them carries a credential, and otherwise cut to its encoded
-/// bound, the cut screened again.
-fn display(redactor: &Redactor, raw: &str) -> String {
-    let shown = presentable(redactor, raw);
-    screened_cut(redactor, &shown, encoded_prefix(&shown, MAX_DISPLAY_BYTES))
 }

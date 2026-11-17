@@ -58,10 +58,7 @@ fn report(text: Option<&str>, model_variable: Option<&str>) -> Vec<Check> {
 }
 
 fn checks_of(report: Report) -> Vec<Check> {
-    let Report::Checks { checks, .. } = report else {
-        panic!("the report is unscreenable");
-    };
-    checks
+    report.checks
 }
 
 fn printed(report: &Report) -> String {
@@ -204,42 +201,6 @@ fn the_data_directory_must_be_a_directory_or_nothing_yet() {
 }
 
 #[test]
-fn an_unscreenable_report_prints_only_the_withheld_message() {
-    assert_eq!(
-        printed(&Report::Unscreenable),
-        format!("{WITHHELD_MESSAGE}\n")
-    );
-}
-
-#[test]
-fn printed_lines_are_screened() {
-    let key = concat!("sk-", "0123456789abcdefghijklmnop");
-    let text = format!(
-        "{ENDPOINTS}\n[endpoints.leaky]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1?key={key}\"\n"
-    );
-    let malformed_variable = checks(
-        Some(&config_dir(Some(&text))),
-        None,
-        Err(ConfigError::ModelVariable(
-            key.parse::<ModelRef>().unwrap_err(),
-        )),
-        &FakeKeychain::default(),
-        &no_variables,
-    );
-    for report in [full_report(Some(&text), None), malformed_variable] {
-        let all: Vec<_> = report
-            .checks()
-            .iter()
-            .map(|check| check.detail.as_str())
-            .collect();
-        assert!(all.iter().any(|detail| detail.contains(key)), "{all:?}");
-        let shown = printed(&report);
-        assert!(!shown.contains(key), "{shown}");
-        assert!(shown.contains("[REDACTED:api-key]"), "{shown}");
-    }
-}
-
-#[test]
 fn a_key_is_read_before_a_check_that_could_quote_it() {
     let text = format!(
         "{ENDPOINTS}\n[endpoints.scheme]\nprotocol = \"openai_compatible\"\nbase_url = \"{KEY}://host\"\nkey = {{ env = \"SCHEME_KEY\" }}\n"
@@ -253,81 +214,11 @@ fn a_key_is_read_before_a_check_that_could_quote_it() {
         &FakeKeychain::default(),
         &variable,
     );
-    let scheme = line(report.checks(), "endpoint scheme");
+    let scheme = line(&report.checks, "endpoint scheme");
     assert_eq!(scheme.status, Status::Fail);
     assert!(scheme.detail.contains(KEY), "{scheme:?}");
     let shown = printed(&report);
     assert!(!shown.contains(KEY), "{shown}");
-}
-
-#[test]
-fn a_value_refused_as_a_key_is_withheld_too() {
-    let text = format!(
-        "{ENDPOINTS}\n[endpoints.refused]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1\"\nkey = {{ env = \"REFUSED_KEY\" }}\n\n[endpoints.mirror]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/{KEY}/v1\"\n"
-    );
-    let dir = config_dir(Some(&text));
-    let variable = |name: &str| (name == "REFUSED_KEY").then(|| OsString::from(format!("\t{KEY}")));
-    let report = checks(
-        Some(&dir),
-        None,
-        Ok(None),
-        &FakeKeychain::default(),
-        &variable,
-    );
-    assert_eq!(
-        line(report.checks(), "endpoint refused").status,
-        Status::Fail
-    );
-    let mirror = line(report.checks(), "endpoint mirror");
-    assert!(mirror.detail.contains(KEY), "{mirror:?}");
-    let shown = printed(&report);
-    assert!(!shown.contains(KEY), "{shown}");
-}
-
-#[test]
-fn a_line_redaction_cannot_clear_is_withheld_whole() {
-    // A refused value shaped like the marker that would replace it.
-    let marker = "[REDACTED:credential]";
-    let text = format!(
-        "model = \"gw/{marker}\"\n\n[endpoints.gw]\nprotocol = \"openai_compatible\"\nbase_url = \"https://gw.example/v1\"\nkey = {{ env = \"GW_KEY\" }}\n"
-    );
-    let dir = config_dir(Some(&text));
-    let variable = |name: &str| (name == "GW_KEY").then(|| OsString::from(marker));
-    let report = checks(
-        Some(&dir),
-        None,
-        Ok(None),
-        &FakeKeychain::default(),
-        &variable,
-    );
-    let model = line(report.checks(), "model");
-    assert!(model.detail.contains(marker), "{model:?}");
-    let shown = printed(&report);
-    assert!(
-        shown.lines().any(|line| line == WITHHELD_MESSAGE),
-        "{shown}"
-    );
-    assert!(!shown.contains(marker), "{shown}");
-}
-
-#[test]
-fn a_refused_spelling_ending_in_a_line_feed_is_not_recreated_by_one() {
-    let text = format!(
-        "{ENDPOINTS}\n[endpoints.short]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1\"\nkey = {{ env = \"SHORT_KEY\" }}\n"
-    );
-    let dir = config_dir(Some(&text));
-    let variable = |name: &str| (name == "SHORT_KEY").then(|| OsString::from("8 bytes\n"));
-    let report = checks(
-        Some(&dir),
-        None,
-        Ok(None),
-        &FakeKeychain::default(),
-        &variable,
-    );
-    let short = line(report.checks(), "endpoint short");
-    assert!(short.detail.ends_with("shorter than 8 bytes"), "{short:?}");
-    let shown = printed(&report);
-    assert!(!shown.contains("8 bytes\n"), "{shown}");
 }
 
 #[test]
@@ -338,7 +229,7 @@ fn a_key_read_is_withheld_from_every_printed_line() {
         "{ENDPOINTS}\n[endpoints.mirror]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/{KEY}/v1\"\n"
     );
     let report = full_report(Some(&text), None);
-    let mirror = line(report.checks(), "endpoint mirror");
+    let mirror = line(&report.checks, "endpoint mirror");
     assert!(mirror.detail.contains(KEY), "{mirror:?}");
     let shown = printed(&report);
     assert!(!shown.contains(KEY), "{shown}");

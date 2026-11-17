@@ -119,8 +119,6 @@ pub enum RefusedReason {
     Destination,
     /// The request body passes its 4 MiB bound.
     RequestTooLarge,
-    /// The request carried a known credential value or pattern.
-    CredentialInRequest,
 }
 
 /// How a stream broke its contract.
@@ -159,6 +157,28 @@ impl ProviderError {
             | Self::Transport { usage, .. }
             | Self::InvalidDelivery { usage, .. }
             | Self::Cancelled { usage } => *usage,
+        }
+    }
+
+    /// This error with `usage` in place of the usage it carries.
+    #[must_use]
+    pub(crate) fn with_usage(self, usage: UsageSeen) -> Self {
+        match self {
+            Self::Status {
+                code,
+                retry_after,
+                body_excerpt,
+                ..
+            } => Self::Status {
+                code,
+                retry_after,
+                body_excerpt,
+                usage,
+            },
+            Self::Transport { reason, .. } => Self::Transport { reason, usage },
+            Self::InvalidDelivery { reason, .. } => Self::InvalidDelivery { reason, usage },
+            Self::Cancelled { .. } => Self::Cancelled { usage },
+            unsent @ (Self::Refused { .. } | Self::Unsupported { .. }) => unsent,
         }
     }
 

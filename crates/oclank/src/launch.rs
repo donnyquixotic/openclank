@@ -58,8 +58,6 @@ pub(crate) enum LaunchError {
     NoModel(PathBuf),
     #[error("--model: {0}")]
     ModelArg(ModelRefError),
-    #[error("the working directory holds a key or a credential's shape")]
-    KeyInPath,
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
@@ -87,14 +85,6 @@ pub(crate) enum LaunchError {
     #[cfg(unix)]
     #[error("commands: {0}")]
     Commands(io::Error),
-}
-
-impl LaunchError {
-    /// Whether the failure is that a value read could not be withheld, which
-    /// nothing may quote.
-    pub(crate) const fn unscreenable(&self) -> bool {
-        matches!(self, Self::Connect(ConnectError::Redact(_)))
-    }
 }
 
 /// Which session a launch opens.
@@ -283,9 +273,6 @@ pub(crate) fn start(
         ..
     } = place;
     let root = recorded(&workspace);
-    if connection.redactor.finds_credential(&root) {
-        return Err(LaunchError::KeyInPath);
-    }
     let folder = workspace
         .git()
         .map_or_else(|| workspace.root(), |git| &git.root);

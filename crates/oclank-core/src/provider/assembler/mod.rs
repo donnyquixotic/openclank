@@ -1,19 +1,17 @@
 //! The `Assembler`: the stream state machine every adapter's events pass
 //! through. It enforces the order and the semantic bounds, redacts text and
-//! reasoning as they arrive, screens provider-controlled identities, decides
-//! each tool call's disposition, and ends in exactly one outcome: a final
-//! completion, a failure with the content accepted before it, or a failure
-//! alone. It never retries; that is the engine's.
+//! reasoning as they arrive, decides each tool call's disposition, and ends
+//! in exactly one outcome: a final completion, a failure with the content
+//! accepted before it, or a failure alone. It never retries; that is the
+//! engine's.
 
+mod bound;
 mod calls;
-mod screen;
 
 use super::stream::{Completion, StopReason, StreamEvent};
 use super::usage::UsageSeen;
 use super::{ContentBlock, InvalidReason, ProviderError};
-use crate::redact::{
-    Redactor, StreamRedactor, WITHHELD, bounded, carries_credential, hides_credential, screened_cut,
-};
+use crate::redact::{Redactor, StreamRedactor};
 use calls::Calls;
 pub use calls::{MAX_ARGS_BYTES, MAX_CALLS};
 
@@ -46,9 +44,6 @@ pub enum Outcome {
     /// The stream reached `Done`: the completion and its usage are final.
     Done {
         completion: Completion,
-        /// Set when an opaque block carried a credential and was dropped;
-        /// the engine ends the turn with an error naming it.
-        opaque_refused: bool,
         /// Set when anything arrived after `Done`; it changed nothing.
         after_done: Option<InvalidReason>,
     },
@@ -57,8 +52,6 @@ pub enum Outcome {
     Failed {
         partial: Option<Completion>,
         error: ProviderError,
-        /// As for `Done`: the turn ends whatever else failed.
-        opaque_refused: bool,
     },
 }
 
@@ -99,7 +92,6 @@ pub struct Assembler<'r> {
     usage: UsageSeen,
     stop: Option<StopReason>,
     response_id: Option<String>,
-    opaque_refused: bool,
     after_done: Option<InvalidReason>,
 }
 
@@ -117,7 +109,6 @@ impl<'r> Assembler<'r> {
             usage: UsageSeen::default(),
             stop: None,
             response_id: None,
-            opaque_refused: false,
             after_done: None,
         }
     }
@@ -139,10 +130,9 @@ impl<'r> Assembler<'r> {
                 self.after_done = Some(InvalidReason::DataAfterDone);
                 Vec::new()
             }
-            (Err(error), _) => {
-                let error = screen::screened_error(self.redactor, error, self.usage);
-                self.fail(error)
-            }
+            // The usage is what this stream accepted, whatever the adapter
+            // says it saw.
+            (Err(error), _) => self.fail(error.with_usage(self.usage)),
             (Ok(event), _) => self.event(event),
         }
     }
@@ -173,21 +163,15 @@ impl<'r> Assembler<'r> {
         drop(self.end());
         match std::mem::replace(&mut self.phase, Phase::Idle) {
             Phase::Done => {
-                let (opaque_refused, after_done) = (self.opaque_refused, self.after_done);
+                let after_done = self.after_done;
                 Outcome::Done {
                     completion: self.into_completion(false),
-                    opaque_refused,
                     after_done,
                 }
             }
             Phase::Failed(error) => {
-                let opaque_refused = self.opaque_refused;
                 let partial = (!self.parts.is_empty()).then(|| self.into_completion(true));
-                Outcome::Failed {
-                    partial,
-                    error,
-                    opaque_refused,
-                }
+                Outcome::Failed { partial, error }
             }
             // `end` leaves only those two.
             Phase::Idle | Phase::Streaming | Phase::Stopped | Phase::Finalizing => {
@@ -197,7 +181,6 @@ impl<'r> Assembler<'r> {
                         reason: InvalidReason::EofBeforeDone,
                         usage: self.usage,
                     },
-                    opaque_refused: self.opaque_refused,
                 }
             }
         }
@@ -206,7 +189,7 @@ impl<'r> Assembler<'r> {
     fn event(&mut self, event: StreamEvent) -> Vec<Shown> {
         match (&self.phase, event) {
             (Phase::Idle, StreamEvent::Started { response_id }) => {
-                self.response_id = response_id.filter(|id| self.acceptable_label(id));
+                self.response_id = response_id.filter(|id| id.len() <= MAX_LABEL_BYTES);
                 self.phase = Phase::Streaming;
                 Vec::new()
             }
@@ -239,7 +222,7 @@ impl<'r> Assembler<'r> {
             }
             StreamEvent::ToolCallStart { index, id, name } => {
                 let mut shown = self.close_run();
-                match self.calls.start(index, id, name, self.redactor) {
+                match self.calls.start(index, id, name) {
                     Ok(position) => self.parts.push(Part::Call(position)),
                     Err(reason) => shown.extend(self.invalid(reason)),
                 }
@@ -251,7 +234,7 @@ impl<'r> Assembler<'r> {
                     Err(reason) => self.invalid(reason),
                 }
             }
-            StreamEvent::ToolCallEnd { index } => match self.calls.end(index, self.redactor) {
+            StreamEvent::ToolCallEnd { index } => match self.calls.end(index) {
                 Ok(()) => Vec::new(),
                 Err(reason) => self.invalid(reason),
             },
@@ -268,7 +251,7 @@ impl<'r> Assembler<'r> {
                     return self.invalid(InvalidReason::Protocol);
                 }
                 let shown = self.close_run();
-                self.stop = Some(self.screened(reason));
+                self.stop = Some(bounded(reason));
                 self.phase = Phase::Stopped;
                 shown
             }
@@ -334,49 +317,17 @@ impl<'r> Assembler<'r> {
         }
     }
 
-    /// Keeps an opaque block within its bound, or drops one that carries a
-    /// credential: provider state is never altered, so it cannot be
-    /// redacted, only refused.
+    /// Keeps an opaque block within its bound.
     fn opaque(&mut self, block: ContentBlock) -> Vec<Shown> {
         if !matches!(block, ContentBlock::Opaque { .. }) {
             return self.invalid(InvalidReason::Protocol);
         }
-        let Some(serialized) = screen::serialized_within(&block, MAX_OPAQUE_BYTES) else {
+        if bound::serialized_within(&block, MAX_OPAQUE_BYTES).is_none() {
             return self.invalid(InvalidReason::Oversized);
-        };
+        }
         let shown = self.close_run();
-        let hidden = match &block {
-            ContentBlock::Opaque { payload, .. } => carries_credential(self.redactor, payload),
-            _ => false,
-        };
-        if hidden || hides_credential(self.redactor, &serialized) {
-            self.opaque_refused = true;
-        } else {
-            self.parts.push(Part::Block(block));
-        }
+        self.parts.push(Part::Block(block));
         shown
-    }
-
-    /// A named stop reason screened in both its forms and cut to its bound,
-    /// so no provider string reaches a record unscreened.
-    fn screened(&self, reason: StopReason) -> StopReason {
-        match reason {
-            // A label is checked as delivered and decoded once, and never
-            // parsed: the bound for it stops there.
-            StopReason::Other(named) if hides_credential(self.redactor, &named) => {
-                StopReason::Other(WITHHELD.to_owned())
-            }
-            StopReason::Other(named) => StopReason::Other(screened_cut(
-                self.redactor,
-                &named,
-                bounded(&named, MAX_LABEL_BYTES),
-            )),
-            known => known,
-        }
-    }
-
-    fn acceptable_label(&self, label: &str) -> bool {
-        label.len() <= MAX_LABEL_BYTES && !hides_credential(self.redactor, label)
     }
 
     fn invalid(&mut self, reason: InvalidReason) -> Vec<Shown> {
@@ -396,12 +347,8 @@ impl<'r> Assembler<'r> {
     }
 
     fn into_completion(self, partial: bool) -> Completion {
-        let mut calls: Vec<Option<ContentBlock>> = self
-            .calls
-            .into_blocks(self.redactor)
-            .into_iter()
-            .map(Some)
-            .collect();
+        let mut calls: Vec<Option<ContentBlock>> =
+            self.calls.into_blocks().into_iter().map(Some).collect();
         let content = self
             .parts
             .into_iter()
@@ -425,6 +372,17 @@ const fn shown_as(reasoning: bool, text: String) -> Shown {
         Shown::Reasoning(text)
     } else {
         Shown::Text(text)
+    }
+}
+
+/// `reason`, a named one cut to its bound at a character boundary.
+fn bounded(reason: StopReason) -> StopReason {
+    match reason {
+        StopReason::Other(mut named) => {
+            named.truncate(named.floor_char_boundary(MAX_LABEL_BYTES));
+            StopReason::Other(named)
+        }
+        known => known,
     }
 }
 

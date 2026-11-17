@@ -1,17 +1,12 @@
-use std::sync::Arc;
-
 use oclank_core::frontend::Event;
 use oclank_core::record::{
     EngineError, ErrorClass, ErrorInfo, InputSource, InputState, ModelOutput, RecordBody,
     RequestOutcome, RequestStatus, TurnEnd, Usage, UserInput,
 };
-use oclank_core::redact::Redactor;
-use ratatui::buffer::Cell;
 
 use super::Transcript;
-use crate::testing::{OP, delta, draw, record, texts, turn_finished, turn_started};
+use crate::testing::{OP, delta, record, texts, turn_finished, turn_started};
 
-const KEY: &str = "abcdefgh-1234";
 const NONE: [&str; 0] = [];
 
 fn output(attempt: u32) -> Event {
@@ -33,9 +28,7 @@ fn input(text: &str, state: InputState) -> Event {
 }
 
 fn transcript() -> Transcript {
-    let mut redactor = Redactor::new();
-    assert_eq!(redactor.add_known_value(KEY), Ok(()));
-    Transcript::new(Arc::new(redactor))
+    Transcript::default()
 }
 
 fn finished(transcript: &mut Transcript) -> Vec<String> {
@@ -206,65 +199,14 @@ fn notes_how_a_turn_stopped_early() {
 }
 
 #[test]
-fn shows_the_source_when_rendering_would_spell_a_known_value() {
-    for source in [
-        "abcdefgh&#45;1234 here",
-        "abcdefgh\\-1234 here",
-        "abcd~~efgh~~-1234 here",
-        "abcdefgh&#x2D;1234 here",
-    ] {
-        let rows = streamed([source]);
-        assert_eq!(rows, [source], "{source}");
-        assert!(rows.iter().all(|row| !row.contains(KEY)));
-    }
-}
-
-#[test]
-fn draws_no_known_value_that_ratatui_would_join() {
-    for source in ["abcdefgh\u{200B}-1234 here", "abcdefgh*\u{301}-1234* here"] {
-        let mut transcript = transcript();
-        transcript.apply(&delta(1, source));
-        transcript.apply(&output(1));
-        let drawn = draw(
-            &transcript
-                .take_finished()
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>(),
-            80,
-        );
-        let text: String = drawn.content.iter().map(Cell::symbol).collect();
-        assert!(!text.contains(KEY), "{source:?} drew {text:?}");
-    }
-}
-
-#[test]
 fn a_grapheme_wider_than_any_terminal_stands_in_and_the_transcript_goes_on() {
     let wide = format!("- a{}\n\nafter", "\u{FF9E}".repeat(65_534));
     assert_eq!(streamed([wide.as_str()]), ["• \u{FFFD}", "", "after"]);
 }
 
 #[test]
-fn renders_markdown_when_the_rendered_text_is_clean() {
+fn renders_markdown() {
     assert_eq!(streamed(["a &amp; *b*"]), ["a & b"]);
-}
-
-#[test]
-fn screens_each_shown_unit_with_its_fixed_wording() {
-    let mut transcript = transcript();
-    transcript.apply(&record(RecordBody::Error(EngineError {
-        class: "io".to_owned(),
-        message: format!("saw {KEY}"),
-    })));
-    transcript.apply(&input(&format!("my {KEY}"), InputState::Immediate));
-    assert_eq!(
-        finished(&mut transcript),
-        [
-            "error: saw [REDACTED:credential]",
-            "",
-            "› my [REDACTED:credential]"
-        ]
-    );
 }
 
 #[test]

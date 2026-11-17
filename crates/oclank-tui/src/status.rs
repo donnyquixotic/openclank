@@ -4,7 +4,6 @@
 
 use oclank_core::frontend::{Event, EventKind};
 use oclank_core::record::{Money, PermissionMode, RecordBody, Spending};
-use oclank_core::redact::Redactor;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -62,11 +61,9 @@ impl Status {
         self.working
     }
 
-    /// The line at `width`: screened by `redactor` as one unit, then cut to
-    /// the start of it that fits, which is withheld when the screen would
-    /// change it.
+    /// The line at `width`, cut to the start of it that fits.
     #[must_use]
-    pub(crate) fn line(&self, redactor: &Redactor, width: u16) -> Line<'static> {
+    pub(crate) fn line(&self, width: u16) -> Line<'static> {
         let spent = spent(self.spent);
         let mut parts = Vec::new();
         if let Some(model) = &self.model {
@@ -79,14 +76,10 @@ impl Status {
         if self.working {
             parts.push("working, Esc to stop");
         }
-        // Screened as ratatui will draw it, which drops what it cannot show
+        // Fitted as ratatui will draw it, which drops what it cannot show
         // and would skip a grapheme wider than the line.
         let text = row::sanitize(&parts.join(" · ")).into_owned();
-        let screened = redactor.screen(&text);
-        let fitting = screen::fitting_prefix(&screened, width);
-        if redactor.screen(fitting) != fitting {
-            return screen::withheld_line(width);
-        }
+        let fitting = screen::fitting_prefix(&text, width);
         Line::from(Span::styled(
             fitting.to_owned(),
             Style::new().add_modifier(Modifier::DIM),

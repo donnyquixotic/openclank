@@ -9,7 +9,7 @@ use oclank_core::provider::{
     ContentBlock, Message, MessageRole, ModelRequest, ProviderError, RefusedReason, ToolChoice,
 };
 use oclank_core::record::{Effort, JsonObject};
-use oclank_core::redact::{Redactor, hides_credential};
+use oclank_core::redact::Redactor;
 use serde::Serialize;
 
 use super::{Dialect, ReasoningParam};
@@ -140,14 +140,14 @@ impl From<RequestError> for ProviderError {
     }
 }
 
-/// The body of `request` in `dialect`.
+/// The body of `request` in `dialect`, with every key `redactor` holds
+/// replaced.
 ///
 /// # Errors
 ///
 /// Returns [`RequestError::Unsupported`] for an image, which this adapter
 /// does not send, and [`RequestError::Refused`] for a body past
-/// [`MAX_REQUEST_BYTES`] or one that carries a known credential value or a
-/// credential pattern in either checked form.
+/// [`MAX_REQUEST_BYTES`].
 pub fn body(
     request: &ModelRequest,
     dialect: Dialect,
@@ -173,7 +173,7 @@ pub fn body(
         });
     }
     for message in &request.messages {
-        wire_messages(message, &mut messages, &mut budget, redactor)?;
+        wire_messages(message, &mut messages, &mut budget)?;
     }
     let effort = request.effort.map(effort_name);
     let tools = request.tools.iter().map(|tool| WireTool {
@@ -208,22 +208,21 @@ pub fn body(
     // Borrowed strings and maps serialize without fail; the writer's bound is
     // the one failure left.
     serde_json::to_writer(&mut writer, &body).map_err(|_| TOO_LARGE)?;
-    let text = std::str::from_utf8(&writer.bytes).map_err(|_| TOO_LARGE)?;
-    screen(redactor, text)?;
-    Ok(writer.bytes)
+    let text = String::from_utf8(writer.bytes).map_err(|_| TOO_LARGE)?;
+    // A key's characters serialize as they are and the marker needs no
+    // escape, so the replaced body is still the same JSON.
+    let redacted = match redactor.redact(&text) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(redacted) => redacted,
+    };
+    if redacted.len() > MAX_REQUEST_BYTES {
+        return Err(TOO_LARGE);
+    }
+    Ok(redacted.into_bytes())
 }
 
 /// A body past the bound, or one the bound cut short.
 const TOO_LARGE: RequestError = RequestError::Refused(RefusedReason::RequestTooLarge);
-
-/// Refuses `text`, the whole body or a part of it, when it carries a known
-/// credential value or a credential pattern in either checked form.
-fn screen(redactor: &Redactor, text: &str) -> Result<(), RequestError> {
-    if hides_credential(redactor, text) {
-        return Err(RequestError::Refused(RefusedReason::CredentialInRequest));
-    }
-    Ok(())
-}
 
 /// `Max` asks for the most the protocol names.
 const fn effort_name(effort: Effort) -> &'static str {
@@ -254,7 +253,6 @@ fn wire_messages<'a>(
     message: &'a Message,
     out: &mut Vec<WireMessage<'a>>,
     budget: &mut Budget,
-    redactor: &Redactor,
 ) -> Result<(), RequestError> {
     let mut texts = Vec::new();
     let mut calls = Vec::new();
@@ -266,7 +264,7 @@ fn wire_messages<'a>(
                 kind: "function",
                 function: WireFunctionCall {
                     name,
-                    arguments: screened_arguments(budget.arguments(args)?, redactor)?,
+                    arguments: budget.arguments(args)?,
                 },
             }),
             ContentBlock::ToolResult {
@@ -309,14 +307,6 @@ fn wire_messages<'a>(
         tool_call_id: None,
     });
     Ok(())
-}
-
-/// A call's arguments as they are embedded, checked in both forms first: the
-/// body escapes them once more, which can hide a known value from a check of
-/// the whole body.
-fn screened_arguments(arguments: String, redactor: &Redactor) -> Result<String, RequestError> {
-    screen(redactor, &arguments)?;
-    Ok(arguments)
 }
 
 /// What the strings a body is built from may still allocate, so preparing a

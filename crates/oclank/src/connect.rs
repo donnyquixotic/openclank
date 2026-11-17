@@ -56,7 +56,7 @@ pub(crate) enum ConnectError {
     Key(#[from] KeyError),
     #[error(transparent)]
     Endpoint(EndpointError),
-    #[error("the key cannot be withheld: {0}")]
+    #[error("the key cannot be redacted: {0}")]
     Redact(#[from] RedactError),
 }
 
@@ -66,9 +66,8 @@ pub(crate) fn is_echo(model: &ModelRef) -> bool {
 }
 
 /// The connection to `model`, configured by `config` with keys from `keys`.
-/// The key, or a value refused as one, joins `redactor` before anything
-/// else can fail, and every later error is screened by it, so the caller
-/// can screen what it shows of a failure with the same redactor.
+/// The key joins `redactor` before anything else can fail, so the caller
+/// can redact what it shows of a failure with the same redactor.
 ///
 /// # Errors
 ///
@@ -137,22 +136,16 @@ pub(crate) fn connect_with(
     })
 }
 
-/// Registers a selected key or withholds its rejected value before returning the error.
+/// Registers the selected key, if any, with `redactor`.
 ///
 /// # Errors
 ///
-/// Returns the selected-key or redaction failure before provider admission.
+/// Returns the failure to read the key, or to register it.
 pub(crate) fn register_key(
     key: Result<Option<Key>, KeyError>,
     redactor: &mut Redactor,
 ) -> Result<Option<Key>, ConnectError> {
-    let key = match key {
-        Ok(key) => key,
-        Err(error) => {
-            error.withhold_value(redactor)?;
-            return Err(error.into());
-        }
-    };
+    let key = key?;
     if let Some(key) = &key {
         key.register(redactor)?;
     }
@@ -183,8 +176,7 @@ impl Switchable {
         if is_echo(model) {
             return echo_opened(model);
         }
-        let screen = |text: &str| self.redactor.redact(text).into_owned();
-        let not_configured = || ConnectError::NotConfigured(screen(model.endpoint.as_str()));
+        let not_configured = || ConnectError::NotConfigured(model.endpoint.to_string());
         let catalog = self.catalog.as_ref().ok_or_else(not_configured)?;
         let endpoint = self
             .endpoints
@@ -195,18 +187,18 @@ impl Switchable {
         } else if endpoint.key.is_none() {
             None
         } else {
-            return Err(ConnectError::KeyAtStart(screen(model.endpoint.as_str())));
+            return Err(ConnectError::KeyAtStart(model.endpoint.to_string()));
         };
         if endpoint.protocol == Protocol::AnthropicMessages {
-            return Err(ConnectError::Protocol(screen(model.endpoint.as_str())));
+            return Err(ConnectError::Protocol(model.endpoint.to_string()));
         }
         let entry = catalog
             .entry(model)
-            .ok_or_else(|| ConnectError::NotInCatalog(screen(&model.to_string())))?;
+            .ok_or_else(|| ConnectError::NotInCatalog(model.to_string()))?;
         let described = endpoint.endpoint(model.endpoint.clone(), key.map(Key::into_credential));
         let provider =
             OpenAiCompatible::new(described, entry.capabilities(), Arc::clone(&self.redactor))
-                .map_err(|error| ConnectError::Endpoint(screened(error, &self.redactor)))?;
+                .map_err(ConnectError::Endpoint)?;
         Ok(Opened {
             provider: Arc::new(provider),
             prices: entry.prices,
@@ -242,14 +234,6 @@ impl Models for Switchable {
     fn open(&self, model: &ModelRef) -> Result<Opened, ModelUnavailable> {
         self.opened(model)
             .map_err(|error| ModelUnavailable(error.to_string()))
-    }
-}
-
-/// `error` with its text screened by `redactor`.
-fn screened(error: EndpointError, redactor: &Redactor) -> EndpointError {
-    match error {
-        EndpointError::Url(text) => EndpointError::Url(redactor.redact(&text).into_owned()),
-        EndpointError::Scheme(text) => EndpointError::Scheme(redactor.redact(&text).into_owned()),
     }
 }
 

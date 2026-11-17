@@ -111,7 +111,7 @@ fn only_failures_the_policy_allows_are_retried() {
         // A wait longer than the policy honours makes the failure final.
         status(429, Some(Duration::from_secs(40))),
         ProviderError::Refused {
-            reason: RefusedReason::CredentialInRequest,
+            reason: RefusedReason::RequestTooLarge,
         },
     ] {
         let mut h = harness(vec![failing(error)]);

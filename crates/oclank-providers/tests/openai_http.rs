@@ -7,7 +7,6 @@
 
 mod fixture;
 
-use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,13 +18,13 @@ use oclank_core::provider::{
     StreamEvent, Tags, ToolChoice,
 };
 use oclank_core::record::{Seq, SessionId};
-use oclank_core::redact::{Redactor, WITHHELD};
+use oclank_core::redact::Redactor;
 use oclank_providers::http::{Credential, EndpointError};
 use oclank_providers::openai::{Dialect, Endpoint, OpenAiCompatible};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-/// A key the redactor knows as a value; it matches no credential pattern.
+/// The endpoint's key, which the redactor holds.
 const KEY: &str = "fixture-key-0123456789";
 
 const OK_STREAM: &str = concat!(
@@ -48,7 +47,7 @@ fn capabilities() -> Capabilities {
 
 fn adapter_for(base_url: String, allow_local: bool) -> Result<OpenAiCompatible, EndpointError> {
     let mut redactor = Redactor::new();
-    redactor.add_known_value(KEY).unwrap();
+    redactor.add_key(KEY).unwrap();
     OpenAiCompatible::new(
         Endpoint {
             id: "fixture".parse::<EndpointId>().unwrap(),
@@ -250,30 +249,17 @@ fn whole(body: String) -> String {
     )
 }
 
-/// `text` with every character spelled as a JSON `\u` escape.
-fn escaped(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        write!(out, "\\u{:04x}", u32::from(c)).unwrap();
-    }
-    out
-}
-
 const NOT_READ_WHOLE: &str = "[excerpt withheld: the body was not read whole]";
 
 #[test]
-fn an_excerpt_is_cut_only_from_a_body_read_whole_and_checked() {
-    // The key starts six bytes before the 4 KiB cut, as it is and escaped,
-    // so the cut alone would keep a part of it that nothing recognizes.
+fn an_excerpt_is_redacted_before_it_is_cut() {
+    // The key starts six bytes before the 4 KiB cut, so the cut alone would
+    // keep a part of it that redaction no longer recognizes.
     let pad = ".".repeat(4090);
-    assert_eq!(whole(format!("{pad}{KEY} is not a valid key")), WITHHELD);
     assert_eq!(
-        whole(format!("{pad}{} is not valid", escaped(KEY))),
-        WITHHELD
+        whole(format!("{pad}{KEY} is not a valid key")),
+        format!("{pad}[REDAC")
     );
-    // Escaped inside a JSON string, so only the parsed string decodes to it.
-    let nested = serde_json::json!({ "message": format!("{}{}", ".".repeat(4032), escaped(KEY)) });
-    assert_eq!(whole(nested.to_string()), WITHHELD);
     assert_eq!(
         whole(format!("{} then more", ".".repeat(5000))),
         ".".repeat(4096)
@@ -352,19 +338,8 @@ fn a_local_destination_without_allow_local_is_refused_before_any_connection() {
 }
 
 #[test]
-fn a_request_refused_by_its_body_opens_no_connection() {
+fn a_request_too_large_opens_no_connection() {
     let fixture = Fixture::serve(Reply::stream(OK_STREAM));
-    let items = run(
-        &adapter(&fixture),
-        request(KEY, Duration::from_secs(5)),
-        None,
-    );
-    assert_eq!(
-        last_error(&items),
-        &ProviderError::Refused {
-            reason: RefusedReason::CredentialInRequest
-        }
-    );
     let huge = "x".repeat(4 * 1024 * 1024);
     let items = run(
         &adapter(&fixture),
@@ -378,6 +353,22 @@ fn a_request_refused_by_its_body_opens_no_connection() {
         }
     );
     assert_eq!(fixture.connections(), 0);
+}
+
+#[test]
+fn a_key_in_a_request_is_sent_as_the_marker() {
+    let fixture = Fixture::serve(Reply::stream(OK_STREAM));
+    let items = run(
+        &adapter(&fixture),
+        request(&format!("say {KEY}"), Duration::from_secs(5)),
+        None,
+    );
+    assert!(items.iter().all(Result::is_ok), "{items:?}");
+    let [received] = &fixture.received()[..] else {
+        panic!("expected one request");
+    };
+    let body: Value = serde_json::from_slice(&received.body).unwrap();
+    assert_eq!(body["messages"][0]["content"], "say [REDACTED:credential]");
 }
 
 #[test]

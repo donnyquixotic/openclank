@@ -33,10 +33,6 @@ const PROTECTED: &str =
 /// exclusion discloses nothing.
 const EXCLUDED: &str = "The requested path is excluded from file tools.";
 
-/// What a result adds when the path's contents could not be kept for undo.
-const UNDO_UNAVAILABLE: &str =
-    "Undo is unavailable for this path: it holds a credential, which is never stored.";
-
 /// An admitted edit or write, with the arguments its intent records verbatim.
 pub(super) struct AdmittedWrite {
     pub(super) op: Op,
@@ -138,10 +134,9 @@ impl Session {
             }
             None => self.emit(EventKind::Change { op, display }),
         }
-        let undo = match self.keep_preimage(op, &call, &change, began)? {
-            Ok(undo) => undo,
-            Err(settled) => return Ok(settled.into()),
-        };
+        if let Err(settled) = self.keep_preimage(op, &call, &change, began)? {
+            return Ok(settled.into());
+        }
         self.append_synced(RecordBody::ToolIntent(ToolIntent {
             op,
             tool: tool.name().to_owned(),
@@ -159,7 +154,7 @@ impl Session {
             })
             .await?;
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let outcome = saved_outcome(&self.redactor, op, &change, saved, elapsed, undo);
+        let outcome = saved_outcome(&self.redactor, op, &change, saved, elapsed);
         if outcome.status == ToolStatus::Ok {
             self.touched_this_turn.insert(
                 change.location().path().to_owned(),
@@ -172,26 +167,22 @@ impl Session {
 
     /// Keeps what `change`'s existing file holds, for undo, before its
     /// intent, unless the file is as this turn's own last write left it.
-    /// Returns the note a result adds when undo is unavailable for the path;
-    /// content that cannot be kept refuses the call before its intent.
+    /// Content that cannot be kept refuses the call before its intent.
     fn keep_preimage(
         &mut self,
         op: Op,
         call: &WriteCall,
         change: &Change,
         began: Instant,
-    ) -> Result<Result<Option<&'static str>, Settled>, SessionError> {
+    ) -> Result<Result<(), Settled>, SessionError> {
         let Some(before) = change.before() else {
-            return Ok(Ok(None));
+            return Ok(Ok(()));
         };
         if self.touched_this_turn.get(change.location().path()) == Some(&ContentHash::of(before)) {
-            return Ok(Ok(None));
-        }
-        if self.redactor.finds_credential_bytes(before) {
-            return Ok(Ok(Some(UNDO_UNAVAILABLE)));
+            return Ok(Ok(()));
         }
         match self.writer.save_preimage(op, before) {
-            Ok(()) => Ok(Ok(None)),
+            Ok(()) => Ok(Ok(())),
             Err(error) => {
                 let failure = WriteFailure::Refused(format!(
                     "Could not keep {}'s content for undo: {}; nothing was written.",

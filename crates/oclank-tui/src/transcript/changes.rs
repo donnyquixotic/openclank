@@ -47,7 +47,7 @@ impl Transcript {
         if std::mem::replace(&mut operation.shown, true) {
             return;
         }
-        let rows = self.composed(change_rows(display));
+        let rows = change_rows(display);
         self.end_reply();
         self.finish(rows);
     }
@@ -93,7 +93,6 @@ impl Transcript {
                 }
             })
             .collect();
-        let rows = self.composed(rows);
         self.end_reply();
         self.finish(rows);
     }

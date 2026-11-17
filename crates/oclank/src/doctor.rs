@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use oclank_core::provider::{EndpointId, ModelRef, Protocol};
-use oclank_core::redact::{RedactError, Redactor, WITHHELD_MESSAGE};
+use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::workspace::Workspace;
 use oclank_providers::catalog::Catalog;
 
@@ -28,26 +28,11 @@ enum Status {
     Note,
 }
 
-/// What doctor found.
-enum Report {
-    /// The checks, and the redactor that screens them: the patterns, and
-    /// every key a check read.
-    Checks {
-        checks: Vec<Check>,
-        redactor: Redactor,
-    },
-    /// A value read could not be held, so nothing may be printed.
-    Unscreenable,
-}
-
-impl Report {
-    /// The checks made, none when nothing may be printed.
-    fn checks(&self) -> &[Check] {
-        match self {
-            Self::Checks { checks, .. } => checks,
-            Self::Unscreenable => &[],
-        }
-    }
+/// What doctor found: the checks, and the redactor that holds every key a
+/// check read.
+struct Report {
+    checks: Vec<Check>,
+    redactor: Redactor,
 }
 
 /// One line of the report.
@@ -91,11 +76,10 @@ pub(crate) fn main() -> ExitCode {
         &variable,
     );
     let report = with_file_tools(report);
-    let failed = matches!(report, Report::Unscreenable)
-        || report
-            .checks()
-            .iter()
-            .any(|check| check.status == Status::Fail);
+    let failed = report
+        .checks
+        .iter()
+        .any(|check| check.status == Status::Fail);
     if print(&mut io::stdout().lock(), &report).is_err() || failed {
         ExitCode::FAILURE
     } else {
@@ -104,36 +88,24 @@ pub(crate) fn main() -> ExitCode {
 }
 
 fn with_file_tools(mut report: Report) -> Report {
-    if let Report::Checks { checks, redactor } = &mut report {
-        checks.push(file_tools(redactor));
-    }
+    report.checks.push(file_tools());
     report
 }
 
-fn file_tools(redactor: &Redactor) -> Check {
+fn file_tools() -> Check {
     let opened = env::current_dir().and_then(|cwd| Workspace::open(&cwd, &[]));
     match opened {
-        Ok(workspace) if redactor.finds_credential(&workspace.root().to_string_lossy()) => {
-            Check::new(
-                Status::Note,
-                "file tools",
-                "the working directory holds a key or a credential's shape",
-            )
-        }
         Ok(_) => Check::new(Status::Ok, "file tools", "available"),
         Err(error) => Check::new(Status::Note, "file tools", error.to_string()),
     }
 }
 
-/// Writes the report's checks to `out`, one line each, screened by its
+/// Writes the report's checks to `out`, one line each, redacted by its
 /// redactor, since a line can quote a URL or a value from the
 /// configuration, and any of those can hold a key.
 fn print(out: &mut impl Write, report: &Report) -> io::Result<()> {
-    let Report::Checks { checks, redactor } = report else {
-        return writeln!(out, "{WITHHELD_MESSAGE}");
-    };
-    for check in checks {
-        out.write_all(redactor.screen_line(&check.to_string()).as_bytes())?;
+    for check in &report.checks {
+        writeln!(out, "{}", report.redactor.redact(&check.to_string()))?;
     }
     Ok(())
 }
@@ -161,9 +133,8 @@ fn checks(
             error.to_string(),
         )]),
     };
-    let Ok(mut checks) = configured else {
-        return Report::Unscreenable;
-    };
+    let mut checks = configured
+        .unwrap_or_else(|error| vec![Check::new(Status::Fail, "configuration", error.to_string())]);
     checks.push(match keychain.unavailable() {
         None => Check::new(Status::Note, "keychain", "available"),
         Some(error) => Check::new(Status::Note, "keychain", error.to_string()),
@@ -174,7 +145,7 @@ fn checks(
         "sandbox",
         format!("unavailable: {}", launch::NO_SANDBOX_PROBE),
     ));
-    Report::Checks { checks, redactor }
+    Report { checks, redactor }
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,
@@ -310,9 +281,8 @@ fn model(config: Config) -> Check {
 }
 
 /// Whether an endpoint's key can be read and used, and its description by
-/// its adapter. The key, or each spelling of a value refused as one, joins
-/// `redactor` first, so that it is withheld from whatever any line quotes;
-/// the error is a value that could not be held, which stops the report.
+/// its adapter. The key joins `redactor` first, so that it is redacted from
+/// whatever any line quotes.
 fn endpoint(
     id: &EndpointId,
     endpoint: &EndpointConfig,
@@ -326,10 +296,7 @@ fn endpoint(
                 key.register(redactor)?;
                 format!("key in {}", keys.place(id, source))
             }
-            Err(error) => {
-                error.withhold_value(redactor)?;
-                return Ok(Check::new(Status::Fail, subject, error.to_string()));
-            }
+            Err(error) => return Ok(Check::new(Status::Fail, subject, error.to_string())),
         },
         None => "no key".to_owned(),
     };

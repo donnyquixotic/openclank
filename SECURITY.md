@@ -23,7 +23,7 @@ OpenClank runs model-directed actions against a repository on your machine. Four
 
 - Permission modes (read-only, ask, auto-edit, full-auto) and structured rules decide what the model may do. Every tool call passes through the same policy, and nothing in a repository, a skill or an instruction file can widen it.
 - Shell commands run inside an operating-system sandbox when the platform provides one: Landlock and seccomp on Linux, Seatbelt on macOS, none on Windows. Full-auto requires the sandbox unless `--no-sandbox` is passed for one invocation, which is recorded in the session.
-- Secrets are excluded from reads, stripped from the shell environment, bound to their endpoints, and redacted before persistence, display and outbound requests.
+- Secret files are excluded from the file tools. OpenClank's own provider keys are kept out of the shell environment, bound to their endpoints, and replaced by a marker in session records, on screen, in `exec` output and in requests; nothing else is rewritten.
 - Pushes, force operations and branch deletion ask below full-auto; a force push is never issued.
 - A visible meter shows the spend, computed from the usage each provider reports; a model without a known price shows its spend as unknown.
 

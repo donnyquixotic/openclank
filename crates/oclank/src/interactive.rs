@@ -12,7 +12,7 @@ use std::thread;
 
 use oclank_core::frontend::Command;
 use oclank_core::record::{PermissionMode, SessionId};
-use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
+use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
 use oclank_tui::App;
 use tokio::sync::mpsc;
@@ -36,14 +36,14 @@ enum InteractiveError {
     Session(#[from] SessionError),
 }
 
-/// The values the panic hook screens with, once a session holds them.
+/// The keys the panic hook redacts with, once a session holds them.
 type Known = RwLock<Option<Redactor>>;
 
 /// Runs the interactive session `opening` names, then each one `/resume`
 /// picks, and returns the exit code.
 pub(crate) fn main(opening: Opening) -> ExitCode {
     // As in `exec`: every key read joins this redactor, and a failure is
-    // screened with what was known when it happened.
+    // redacted with what was known when it happened.
     let mut redactor = Redactor::new();
     let known = Arc::new(RwLock::new(None));
     install_panic_hook(Arc::clone(&known));
@@ -53,9 +53,7 @@ pub(crate) fn main(opening: Opening) -> ExitCode {
             Ok(None) => return ExitCode::SUCCESS,
             Ok(Some(picked)) => opening = Opening::Resume(picked),
             Err(error) => {
-                let unscreenable =
-                    matches!(&error, InteractiveError::Launch(launch) if launch.unscreenable());
-                report::failure(&error, unscreenable, &redactor);
+                report::failure(&error, &redactor);
                 return ExitCode::FAILURE;
             }
         }
@@ -64,10 +62,9 @@ pub(crate) fn main(opening: Opening) -> ExitCode {
 
 /// Installs, for the rest of the process and every thread, the hook that
 /// restores the terminal on a panic and then writes one line: the panic's
-/// location and message, screened whole by `known` once it holds the
-/// session's known values, and `[!]` alone before, since a panic while a key
-/// is being read could quote it. No earlier hook runs and no backtrace is
-/// printed.
+/// location and message, redacted by `known` once it holds the session's
+/// keys, and the location alone before, since a panic while a key is being
+/// read could quote it. No earlier hook runs and no backtrace is printed.
 fn install_panic_hook(known: Arc<Known>) {
     panic::set_hook(Box::new(move |info| {
         oclank_tui::restore();
@@ -75,8 +72,8 @@ fn install_panic_hook(known: Arc<Known>) {
             .location()
             .map_or_else(String::new, ToString::to_string);
         let message = info.payload_as_str().unwrap_or("a panic without a message");
-        // A panic while the values are being replaced finds them busy, and
-        // writes the withheld line.
+        // A panic while the keys are being replaced finds them busy, and
+        // writes the location alone.
         let held = known.try_read().ok();
         let line = panic_line(
             held.as_ref().and_then(|held| held.as_ref()),
@@ -90,11 +87,15 @@ fn install_panic_hook(known: Arc<Known>) {
     }));
 }
 
-/// The one line a panic writes, screened by `known` when there is one.
+/// The one line a panic writes: redacted by `known`, or without the message
+/// when no redactor holds the keys.
 fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String {
     known.map_or_else(
-        || format!("{WITHHELD_MESSAGE}\n"),
-        |redactor| redactor.screen_line(&format!("oclank: panicked at {location}: {message}")),
+        || format!("oclank: panicked at {location}\n"),
+        |redactor| {
+            let line = format!("oclank: panicked at {location}: {message}");
+            format!("{}\n", redactor.redact(&line))
+        },
     )
 }
 
@@ -116,7 +117,7 @@ fn run(
     }
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Published);
-    let mut app = App::new(Arc::clone(&connection.redactor))
+    let mut app = App::new()
         .with_models(connection.models.names())
         .with_sessions(std::mem::take(&mut place.others));
     let (sink, events) = std_mpsc::channel();
@@ -167,16 +168,19 @@ mod tests {
     use super::panic_line;
 
     #[test]
-    fn a_panic_is_one_screened_line_once_the_known_values_are_held() {
-        assert_eq!(panic_line(None, "src/a.rs:1:2", "boom"), "[!]\n");
+    fn a_panic_is_one_redacted_line_once_the_keys_are_held() {
+        assert_eq!(
+            panic_line(None, "src/a.rs:1:2", "saw abcdefgh-1234"),
+            "oclank: panicked at src/a.rs:1:2\n"
+        );
         let mut known = Redactor::new();
-        assert_eq!(known.add_known_value("abcdefgh-1234"), Ok(()));
+        assert_eq!(known.add_key("abcdefgh-1234"), Ok(()));
         assert_eq!(
             panic_line(Some(&known), "src/a.rs:1:2", "saw abcdefgh-1234"),
             "oclank: panicked at src/a.rs:1:2: saw [REDACTED:credential]\n"
         );
         let mut colliding = Redactor::new();
-        assert_eq!(colliding.add_known_value("panicked"), Ok(()));
+        assert_eq!(colliding.add_key("panicked"), Ok(()));
         assert_eq!(
             panic_line(Some(&colliding), "src/a.rs:1:2", "boom"),
             "oclank: [REDACTED:credential] at src/a.rs:1:2: boom\n"

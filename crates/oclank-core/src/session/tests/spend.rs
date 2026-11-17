@@ -116,62 +116,13 @@ fn a_failed_request_ends_the_turn_by_its_class() {
     );
 
     let unsent = ProviderError::Refused {
-        reason: RefusedReason::CredentialInRequest,
+        reason: RefusedReason::RequestTooLarge,
     };
     let mut h = harness(vec![failing(unsent)]);
     h.say("Go.");
     let [outcome] = outcomes(&h).try_into().unwrap();
     assert_eq!(outcome.error.unwrap().class, ErrorClass::Final);
     assert_eq!(outcome.cost_usd, Some(Money::ZERO));
-}
-
-#[test]
-fn provider_state_carrying_a_credential_ends_the_turn() {
-    let opaque = ContentBlock::Opaque {
-        protocol: crate::provider::Protocol::OpenAiCompatible,
-        payload: json!({ "state": KNOWN }),
-    };
-    let mut script = reply("Fine.");
-    script.insert(1, Scripted::Yield(Ok(StreamEvent::Opaque(opaque))));
-    let mut h = harness(vec![script]);
-    let finished = h.say("Go.");
-    assert_eq!(finished.reason, TurnEnd::Error);
-    let [outcome] = outcomes(&h).try_into().unwrap();
-    assert_eq!(outcome.status, RequestStatus::Error);
-    assert_eq!(outcome.error.unwrap().class, ErrorClass::Final);
-    // The usage was reported, so the attempt is charged.
-    assert_eq!(outcome.cost_usd, Some(money("0.0033")));
-    assert!(h.lines().iter().all(|line| !line.contains(KNOWN)));
-}
-
-/// A response whose provider state carries a credential, then `ending`.
-fn refused_state_then(ending: Scripted) -> Vec<Scripted> {
-    let opaque = ContentBlock::Opaque {
-        protocol: crate::provider::Protocol::OpenAiCompatible,
-        payload: json!({ "state": KNOWN }),
-    };
-    let mut script = reply("Fine.");
-    script.truncate(2);
-    script.push(Scripted::Yield(Ok(StreamEvent::Opaque(opaque))));
-    script.push(ending);
-    script
-}
-
-#[test]
-fn provider_state_carrying_a_credential_ends_the_turn_however_the_stream_ends() {
-    let transport = ProviderError::Transport {
-        reason: "reset".to_owned(),
-        usage: UsageSeen::default(),
-    };
-    for ending in [Scripted::Yield(Err(transport)), Scripted::Cancel] {
-        let mut h = harness(vec![refused_state_then(ending)]);
-        let finished = h.say("Go.");
-        assert_eq!(finished.reason, TurnEnd::Error);
-        let [outcome] = outcomes(&h).try_into().unwrap();
-        assert_eq!(outcome.status, RequestStatus::Error);
-        assert_eq!(outcome.error.unwrap().class, ErrorClass::Final);
-        assert!(h.lines().iter().all(|line| !line.contains(KNOWN)));
-    }
 }
 
 #[test]

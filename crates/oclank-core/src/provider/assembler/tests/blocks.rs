@@ -132,19 +132,6 @@ fn a_display_is_cut_to_its_encoded_bound_at_a_character_boundary() {
 }
 
 #[test]
-fn a_cut_that_reads_as_a_credential_is_withheld_whole() {
-    let redactor = Redactor::new();
-    // Whole, the quoted value holds a space, so it is no assignment; cut
-    // before its closing quote, it reads as a bare one.
-    let raw = format!("password=\"{} {}\"", "k".repeat(20), "y".repeat(5 * 1024));
-    assert!(!redactor.finds_credential(&raw));
-    assert_eq!(
-        display_of(&redactor, &raw),
-        "[withheld: it carried a credential]"
-    );
-}
-
-#[test]
 fn the_encoded_length_is_what_the_record_encoder_writes() {
     let mut every: String = (0_u8..=0x7f).map(char::from).collect();
     every.push_str("é€😀\u{2028}\u{feff}");
@@ -157,24 +144,4 @@ fn the_encoded_length_is_what_the_record_encoder_writes() {
         encoded_len(&every),
         serde_json::to_string(&every).unwrap().len() - 2
     );
-}
-
-#[test]
-fn a_stop_label_whose_cut_reads_as_a_credential_is_withheld_whole() {
-    let redactor = Redactor::new();
-    for key in ["password", "api\\u005fkey"] {
-        // Whole, the quoted value holds a space and closes; cut to 256
-        // bytes before its closing quote, it reads as a bare assignment.
-        let label = format!("{key}=\"{} {}\"", "k".repeat(20), "y".repeat(300));
-        assert!(!redactor.finds_credential(&label));
-        let mut events = vec![started(), text("x")];
-        events.extend(tail(StopReason::Other(label)));
-        let completion = done(run(&redactor, events).1);
-        assert_eq!(
-            completion.stop,
-            Some(StopReason::Other(
-                "[withheld: it carried a credential]".to_owned()
-            ))
-        );
-    }
 }

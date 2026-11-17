@@ -200,20 +200,13 @@ fn inconsistent_model_entries_are_refused() {
 }
 
 #[test]
-fn malformed_files_report_a_line_and_screen_a_pasted_key() {
-    let key = concat!("sk-", "or-v1-0123456789abcdef0123456789abcdef");
-    let text = format!(
-        "model = \"gw/m\"\n\n[endpoints.gw]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1\"\nkey = \"{key}\"\n"
-    );
-    let error = load_text(&text, None).unwrap_err();
+fn malformed_files_report_a_line() {
+    let text = "model = \"gw/m\"\n\n[endpoints.gw]\nprotocol = \"openai_compatible\"\nbase_url = \"https://a.example/v1\"\nkey = \"pasted\"\n";
+    let error = load_text(text, None).unwrap_err();
     assert!(
         matches!(error, ConfigError::Parse { line: 6, .. }),
         "{error:?}"
     );
-    for shown in [error.to_string(), format!("{error:?}")] {
-        assert!(!shown.contains(key), "{shown}");
-        assert!(!shown.contains("0123456789abcdef"), "{shown}");
-    }
     for bad in [
         "surprise = 1\n",
         "model = 3\n",

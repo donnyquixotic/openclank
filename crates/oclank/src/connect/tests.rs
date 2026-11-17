@@ -189,40 +189,16 @@ fn the_echo_is_built_in() {
 }
 
 #[test]
-fn an_error_after_the_key_is_read_withholds_it() {
+fn the_callers_redactor_holds_the_key_after_a_failure_that_quotes_it() {
     let keychain = FakeKeychain::with("leaky", KEY);
-    let errors = [
-        attempt(&keychain, "leaky", "m"),
-        attempt(&keychain, "leaky", "fixture-key-0123456789"),
-    ];
-    for result in errors {
-        let Err(error) = result else {
+    for model in ["m", "fixture-key-0123456789"] {
+        let mut redactor = Redactor::new();
+        let Err(error) = attempt_with(&keychain, "leaky", model, &mut redactor) else {
             panic!("connected");
         };
-        for shown in [error.to_string(), format!("{error:?}")] {
-            assert!(!shown.contains(KEY), "{shown}");
-            assert!(shown.contains("[REDACTED:credential]"), "{shown}");
-        }
+        let shown = redactor.redact(&error.to_string()).into_owned();
+        assert!(!shown.contains(KEY), "{shown}");
     }
-}
-
-#[test]
-fn the_callers_redactor_holds_the_key_or_the_refused_value_after_a_failure() {
-    let mut redactor = Redactor::new();
-    let keychain = FakeKeychain::with("leaky", KEY);
-    assert!(attempt_with(&keychain, "leaky", "m", &mut redactor).is_err());
-    assert_eq!(redactor.redact(KEY), "[REDACTED:credential]");
-    let refused = format!("\t{KEY}");
-    let mut redactor = Redactor::new();
-    let keychain = FakeKeychain::with("leaky", &refused);
-    let Err(error) = attempt_with(&keychain, "leaky", "m", &mut redactor) else {
-        panic!("connected with a refused key");
-    };
-    assert!(
-        matches!(error, ConnectError::Key(KeyError::Unusable { .. })),
-        "{error:?}"
-    );
-    assert_eq!(redactor.redact(KEY), "[REDACTED:credential]");
 }
 
 #[test]

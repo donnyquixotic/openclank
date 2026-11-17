@@ -77,7 +77,6 @@ const fn rejected(reason: RejectReason) -> &'static str {
     match reason {
         RejectReason::Unparsed => "arguments were not valid JSON",
         RejectReason::Incomplete => "arguments were incomplete when the stream ended",
-        RejectReason::Credential => "arguments contained a credential and were refused",
         RejectReason::Duplicate => "duplicate call",
     }
 }

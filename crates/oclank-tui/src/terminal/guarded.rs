@@ -3,8 +3,8 @@
 //! ratatui then holds as the terminal's size, so the screen knows what
 //! ratatui believes after a draw that resized it. And it never reports a
 //! failure to show the cursor to ratatui, whose terminal prints such a
-//! failure itself when dropped, unscreened; the failure is kept for the
-//! interface to report through its own screened path.
+//! failure itself when dropped; the failure is kept for the interface to
+//! report itself.
 
 use std::cell::Cell;
 

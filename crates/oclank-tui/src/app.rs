@@ -2,14 +2,11 @@
 //! input and the status line, and the viewport they are drawn in, from top
 //! to bottom the live rows, a rule, the input and the status line.
 
-use std::sync::Arc;
-
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{
     Binding, ForSession, InputSource, Listed, Record, RecordBody, SessionId,
 };
-use oclank_core::redact::Redactor;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position};
@@ -27,8 +24,8 @@ use crate::status::Status;
 use crate::transcript::Transcript;
 
 /// One session's interface.
+#[derive(Default)]
 pub struct App {
-    redactor: Arc<Redactor>,
     transcript: Transcript,
     input: Input,
     status: Status,
@@ -60,21 +57,10 @@ struct View {
 const FIXED_ROWS: usize = 2;
 
 impl App {
-    /// The interface of a session whose output is screened by `redactor`,
-    /// the session's.
+    /// The interface of a new session.
     #[must_use]
-    pub fn new(redactor: Arc<Redactor>) -> Self {
-        Self {
-            transcript: Transcript::new(Arc::clone(&redactor)),
-            redactor,
-            input: Input::default(),
-            status: Status::default(),
-            models: Vec::new(),
-            sessions: Vec::new(),
-            resume: None,
-            prompt: None,
-            answers_blocked: false,
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// The interface with `models` listed as what `/model` can switch to.
@@ -268,10 +254,7 @@ impl App {
         self.transcript
             .take_finished()
             .iter()
-            .flat_map(|unit| {
-                screen::fit_unit(unit, width, &self.redactor)
-                    .unwrap_or_else(|| screen::withheld(width))
-            })
+            .flat_map(|unit| screen::fit_unit(unit, width))
             .collect()
     }
 
@@ -283,7 +266,7 @@ impl App {
     }
 
     fn view(&self, width: u16) -> View {
-        let (input, cursor) = self.input.layout(width, &self.redactor);
+        let (input, cursor) = self.input.layout(width);
         let prompt = if self.answers_blocked && self.answer_context().is_some() {
             Some(vec![crate::row::Row::plain("Review the display above.")])
         } else {
@@ -295,14 +278,11 @@ impl App {
                 .live()
                 .iter()
                 .chain(prompt.as_ref())
-                .flat_map(|unit| {
-                    screen::fit_unit(unit, width, &self.redactor)
-                        .unwrap_or_else(|| screen::withheld(width))
-                })
+                .flat_map(|unit| screen::fit_unit(unit, width))
                 .collect(),
             input,
             cursor,
-            status: self.status.line(&self.redactor, width),
+            status: self.status.line(width),
         }
     }
 
