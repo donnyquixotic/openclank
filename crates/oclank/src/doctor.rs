@@ -272,8 +272,8 @@ fn configuration(
     Ok(checks)
 }
 
-/// Whether the session's model can be used: chosen, in the catalog, and
-/// priced or explicitly unmetered.
+/// Whether the session's model can be used: chosen and in the catalog, with
+/// its price when the catalog has one.
 fn model(config: Config) -> Check {
     let fail = |detail: String| Check::new(Status::Fail, "model", detail);
     let Some(model) = config.model else {
@@ -297,22 +297,16 @@ fn model(config: Config) -> Check {
     let Some(entry) = catalog.entry(&model) else {
         return fail(ConnectError::NotInCatalog(name).to_string());
     };
-    match (connect::prices(entry), entry.prices) {
-        (Some(prices), Some(_)) => Check::new(
-            Status::Ok,
-            "model",
+    let detail = entry.prices.map_or_else(
+        || format!("{name}, price unknown: its cost is not counted"),
+        |prices| {
             format!(
                 "{name}, ${} in and ${} out per million tokens",
                 prices.input, prices.output
-            ),
-        ),
-        (Some(_), None) => Check::new(
-            Status::Ok,
-            "model",
-            format!("{name}, unmetered: its spending is not counted"),
-        ),
-        (None, _) => fail(ConnectError::Unpriced(name).to_string()),
-    }
+            )
+        },
+    );
+    Check::new(Status::Ok, "model", detail)
 }
 
 /// Whether an endpoint's key can be read and used, and its description by

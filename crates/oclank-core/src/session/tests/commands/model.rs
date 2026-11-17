@@ -4,10 +4,10 @@
 use super::fake::MAX_OUTPUT;
 use super::*;
 use crate::provider::ModelId;
-use crate::record::{Money, RequestReserved};
+use crate::record::{Money, RequestStarted};
 
-/// A dollar a million input tokens and five a million output, so a request
-/// reserves 1000 × 1 + 4096 × 5 millionths: $0.02148.
+/// A dollar a million input tokens and five a million output, so a reply
+/// costs 1000 × 1 + 20 × 5 millionths: $0.0011.
 fn other_prices() -> Prices {
     Prices {
         input: "1".parse().unwrap(),
@@ -54,11 +54,21 @@ impl Ran {
             .collect()
     }
 
-    fn reservations(&self) -> Vec<RequestReserved> {
+    fn requests_started(&self) -> Vec<RequestStarted> {
         self.bodies()
             .into_iter()
             .filter_map(|body| match body {
-                RecordBody::RequestReserved(reserved) => Some(reserved),
+                RecordBody::RequestStarted(started) => Some(started),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn costs(&self) -> Vec<Option<Money>> {
+        self.bodies()
+            .into_iter()
+            .filter_map(|body| match body {
+                RecordBody::RequestOutcome(outcome) => Some(outcome.cost_usd),
                 _ => None,
             })
             .collect()
@@ -100,13 +110,13 @@ fn a_switch_between_turns_is_recorded_and_the_next_turn_runs_on_the_new_model() 
     };
     assert_eq!(switched.model, "vendor/other");
     assert_eq!(ran.started_on(), [binding("fake"), switched.clone()]);
-    let reserved = ran.reservations();
-    let models: Vec<&str> = reserved
+    let started = ran.requests_started();
+    let models: Vec<&str> = started
         .iter()
-        .map(|reserved| reserved.model.as_str())
+        .map(|started| started.model.as_str())
         .collect();
     assert_eq!(models, ["vendor/model", "vendor/other"]);
-    assert_eq!(reserved[1].reservation_usd, "0.02148".parse().unwrap());
+    assert_eq!(ran.costs()[1], Some("0.0011".parse().unwrap()));
     assert_eq!(ran.provider.requests().len(), 1);
     let sent = other.requests();
     assert_eq!(
@@ -138,7 +148,7 @@ fn a_switch_during_a_turn_is_recorded_at_once_and_leaves_that_turn_on_its_model(
             let mut next = Some(vec![switch_to("fake", "vendor/other"), say("Two.")]);
             move |event| {
                 let quitting = quit(event);
-                if is(event, "request_reserved") {
+                if is(event, "request_started") {
                     return next.take().unwrap_or(quitting);
                 }
                 quitting
@@ -153,9 +163,9 @@ fn a_switch_during_a_turn_is_recorded_at_once_and_leaves_that_turn_on_its_model(
         .unwrap();
     assert!(switched < output, "recorded while the first step streamed");
     let models: Vec<String> = ran
-        .reservations()
+        .requests_started()
         .into_iter()
-        .map(|reserved| reserved.model)
+        .map(|started| started.model)
         .collect();
     assert_eq!(models, ["vendor/model", "vendor/model", "vendor/other"]);
     assert_eq!(ran.provider.requests().len(), 2);
@@ -202,17 +212,9 @@ fn a_model_that_cannot_be_used_is_refused_and_the_session_goes_on() {
     assert_eq!(ran.turns()[0].1, TurnEnd::Completed);
 }
 
-/// The output limit and reservation of each request the session made.
-fn limits(ran: &Ran) -> Vec<(u32, Money)> {
-    ran.reservations()
-        .into_iter()
-        .map(|reserved| (reserved.output_limit, reserved.reservation_usd))
-        .collect()
-}
-
 #[test]
 fn the_next_turn_asks_for_what_the_new_model_can_produce() {
-    for (cap, limit, reservation) in [(2048, 2048, "0.01124"), (100_000, 8192, "0.04196")] {
+    for (cap, limit) in [(2048, 2048), (100_000, 8192)] {
         let other = Arc::new(FakeProvider::with_max_output(
             vec![reply("From the other.")],
             cap,
@@ -227,14 +229,14 @@ fn the_next_turn_asks_for_what_the_new_model_can_produce() {
             )),
         );
         assert_eq!(
-            limits(&ran),
-            [
-                (MAX_OUTPUT, "0.06444".parse().unwrap()),
-                (limit, reservation.parse().unwrap()),
-            ],
+            ran.provider.requests()[0].limits.max_output_tokens,
+            MAX_OUTPUT
+        );
+        assert_eq!(
+            other.requests()[0].limits.max_output_tokens,
+            limit,
             "a model that produces {cap}"
         );
-        assert_eq!(other.requests()[0].limits.max_output_tokens, limit);
     }
 }
 

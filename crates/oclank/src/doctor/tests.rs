@@ -103,16 +103,12 @@ fn a_priced_model_on_usable_endpoints_passes() {
 }
 
 #[test]
-fn an_unpriced_model_passes_only_when_unmetered() {
+fn an_unpriced_model_passes_with_its_price_unknown() {
     let text = format!("model = \"local/qwen3-coder\"\n{ENDPOINTS}{LOCAL_MODEL}");
-    let refused = report(Some(&text), None);
-    let model = line(&refused, "model");
-    assert_eq!(model.status, Status::Fail);
-    assert!(model.detail.contains("unmetered = true"), "{model:?}");
-    let unmetered = format!("{text}unmetered = true\n");
-    let checks = report(Some(&unmetered), None);
-    assert_eq!(line(&checks, "model").status, Status::Ok);
-    assert!(line(&checks, "model").detail.contains("unmetered"));
+    let checks = report(Some(&text), None);
+    let model = line(&checks, "model");
+    assert_eq!(model.status, Status::Ok);
+    assert!(model.detail.contains("price unknown"), "{model:?}");
 }
 
 #[test]

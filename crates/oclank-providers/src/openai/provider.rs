@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oclank_core::provider::{
-    BoxStream, Capabilities, ContentBlock, EndpointId, InvalidReason, ModelId, ModelRequest,
-    Protocol, Provider, ProviderError, RefusedReason, StreamEvent, TokenEstimate, UsageSeen,
+    BoxStream, Capabilities, EndpointId, InvalidReason, ModelId, ModelRequest, Protocol, Provider,
+    ProviderError, RefusedReason, StreamEvent, UsageSeen,
 };
 use oclank_core::redact::Redactor;
 use reqwest::Response;
@@ -25,10 +25,6 @@ use crate::http::{
     transport,
 };
 use crate::sse::{Framer, MAX_CHUNK_BYTES};
-
-/// Text bytes a token stands for in the estimate, as a ratio of 2.5, with a
-/// 20 percent margin on top: twelve tokens per twenty-five bytes.
-const TOKENS_PER_25_BYTES: u64 = 12;
 
 /// An `openai_compatible` endpoint, as setup describes it.
 #[derive(Clone, Debug)]
@@ -112,38 +108,6 @@ impl Provider for OpenAiCompatible {
         self.capabilities
     }
 
-    fn estimate_input_tokens(&self, request: &ModelRequest) -> TokenEstimate {
-        let mut bytes: u64 = request
-            .system
-            .iter()
-            .map(|block| block.text.len() as u64)
-            .sum();
-        for tool in &request.tools {
-            let schema = serde_json::to_string(&tool.parameters).map_or(0, |json| json.len());
-            bytes += (tool.name.len() + tool.description.len() + schema) as u64;
-        }
-        for block in request.messages.iter().flat_map(|message| &message.content) {
-            bytes += match block {
-                ContentBlock::Text { text }
-                | ContentBlock::ReasoningSummary { text }
-                | ContentBlock::ToolResult { text, .. } => text.len() as u64,
-                ContentBlock::ToolUse { name, args, .. } => {
-                    (name.len() + serde_json::to_string(args).map_or(0, |json| json.len())) as u64
-                }
-                ContentBlock::Opaque { .. } => 0,
-            };
-        }
-        TokenEstimate {
-            tokens: (bytes * TOKENS_PER_25_BYTES).div_ceil(25),
-            exact: false,
-        }
-    }
-
-    fn output_limit(&self, request: &ModelRequest) -> u32 {
-        // Reasoning tokens count within the completion tokens.
-        request.limits.max_output_tokens
-    }
-
     fn stream(
         &self,
         request: ModelRequest,
@@ -207,8 +171,7 @@ impl Exchange<'_> {
     /// it is a success.
     async fn open(&self, request: ModelRequest) -> Result<Reading, Failed> {
         let adapter = self.adapter;
-        let output_limit = adapter.output_limit(&request);
-        let body = body(&request, adapter.dialect, output_limit, &adapter.redactor)
+        let body = body(&request, adapter.dialect, &adapter.redactor)
             .map_err(|error| Box::new(error.into()))?;
         let (idle, deadline) = (
             request.limits.idle_timeout,

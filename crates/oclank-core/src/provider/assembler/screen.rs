@@ -42,7 +42,7 @@ pub(super) fn serialized_within<T: Serialize>(value: &T, cap: usize) -> Option<S
 }
 
 /// An adapter's error with its text screened and the usage replaced by
-/// `usage`, the assembler's own, which alone follows the finality rule. Text
+/// `usage`, what the assembler accepted from the stream. Text
 /// that carries a credential in any form is withheld whole: redacting first
 /// could cut a match short and hide what the rest still shows.
 pub(super) fn screened_error(

@@ -75,8 +75,6 @@ struct WireUsage {
     #[serde(default)]
     completion_tokens: Option<u64>,
     #[serde(default)]
-    total_tokens: Option<u64>,
-    #[serde(default)]
     prompt_tokens_details: Option<PromptDetails>,
 }
 
@@ -99,7 +97,6 @@ impl WireUsage {
         Self {
             prompt_tokens: later.prompt_tokens.or(self.prompt_tokens),
             completion_tokens: later.completion_tokens.or(self.completion_tokens),
-            total_tokens: later.total_tokens.or(self.total_tokens),
             prompt_tokens_details: later.cached_tokens().or_else(|| self.cached_tokens()).map(
                 |cached_tokens| PromptDetails {
                     cached_tokens: Some(cached_tokens),
@@ -108,27 +105,16 @@ impl WireUsage {
         }
     }
 
-    /// The counts as fresh input, output, cache reads and cache writes.
-    /// Input and output are left unknown when
-    /// a reported total disagrees with them, or the cached part exceeds the
-    /// prompt, so such usage settles nothing.
+    /// The counts as fresh input, output, cache reads and cache writes,
+    /// each as far as the chunks reported it; the prompt count includes the
+    /// cached tokens.
     fn pending(self) -> PendingUsage {
         let cached = self.cached_tokens().unwrap_or(0);
-        let consistent = match (self.prompt_tokens, self.completion_tokens) {
-            (Some(prompt), Some(completion)) => {
-                cached <= prompt
-                    && self
-                        .total_tokens
-                        .is_none_or(|total| prompt.checked_add(completion) == Some(total))
-            }
-            _ => false,
-        };
         PendingUsage {
             input: self
                 .prompt_tokens
-                .filter(|_| consistent)
-                .map(|prompt| prompt - cached),
-            output: self.completion_tokens.filter(|_| consistent),
+                .map(|prompt| prompt.saturating_sub(cached)),
+            output: self.completion_tokens,
             cache_read: Some(cached),
             cache_write: Some(0),
         }
@@ -187,14 +173,10 @@ impl Decoder {
         }
     }
 
-    /// The usage seen so far, as progress: what a failure of the stream
-    /// carries.
+    /// The usage seen so far: what a failure of the stream carries.
     #[must_use]
     pub fn usage_seen(&self) -> UsageSeen {
-        UsageSeen {
-            final_usage: None,
-            progress: self.usage.map(WireUsage::pending),
-        }
+        UsageSeen(self.usage.map(WireUsage::pending))
     }
 
     /// The events one frame stands for.

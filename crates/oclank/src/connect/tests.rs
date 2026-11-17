@@ -34,17 +34,6 @@ base_url = "ftp://files.example"
 
 [[models]]
 endpoint = "local"
-model = "free"
-name = "Free"
-context = 32768
-max_output = 4096
-images = false
-tools = true
-reasoning = "none"
-unmetered = true
-
-[[models]]
-endpoint = "local"
 model = "unpriced"
 name = "Unpriced"
 context = 32768
@@ -137,8 +126,9 @@ fn a_catalog_model_connects_with_its_key_withheld() {
     let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
     assert_eq!(connection.binding.endpoint, "openrouter");
     assert_eq!(connection.binding.model, "anthropic/claude-sonnet-5.5");
-    assert_eq!(connection.prices.input, "2".parse().unwrap());
-    assert_eq!(connection.prices.output, "10".parse().unwrap());
+    let prices = connection.prices.unwrap();
+    assert_eq!(prices.input, "2".parse().unwrap());
+    assert_eq!(prices.output, "10".parse().unwrap());
     assert_eq!(
         connection.redactor.redact(&format!("key {KEY}")),
         "key [REDACTED:credential]"
@@ -147,19 +137,14 @@ fn a_catalog_model_connects_with_its_key_withheld() {
 }
 
 #[test]
-fn an_unmetered_model_costs_nothing_and_a_keyless_endpoint_needs_no_key() {
-    let connection = attempt(&FakeKeychain::default(), "local", "free").unwrap();
-    assert_eq!(connection.prices.input, Money::ZERO);
-    assert_eq!(connection.prices.output, Money::ZERO);
+fn an_unpriced_model_connects_without_a_price_and_a_keyless_endpoint_needs_no_key() {
+    let connection = attempt(&FakeKeychain::default(), "local", "unpriced").unwrap();
+    assert_eq!(connection.prices, None);
     assert_eq!(connection.redactor.redact(KEY), KEY);
 }
 
 #[test]
 fn what_cannot_be_used_is_refused() {
-    assert!(matches!(
-        failure("local", "unpriced"),
-        ConnectError::Unpriced(name) if name == "local/unpriced"
-    ));
     assert!(matches!(
         failure("openrouter", "no/such-model"),
         ConnectError::NotInCatalog(name) if name == "openrouter/no/such-model"
@@ -194,7 +179,7 @@ fn a_missing_key_fails_the_connection() {
 fn the_echo_is_built_in() {
     let connection = echo(&model("echo", "echo")).unwrap();
     assert_eq!(connection.binding.endpoint, "echo");
-    assert_eq!(connection.prices, Echo::prices());
+    assert_eq!(connection.prices, Some(Echo::prices()));
     assert!(matches!(
         echo(&model("echo", "other")),
         Err(ConnectError::Echo)
@@ -250,20 +235,16 @@ fn a_session_switches_on_its_endpoint_with_its_key_and_to_endpoints_without_one(
         .unwrap();
     assert_eq!(haiku.provider.endpoint().as_str(), "openrouter");
     assert_ne!(haiku.prices, connection.prices);
-    let free = models.opened(&model("local", "free")).unwrap();
-    assert_eq!(free.prices.output, Money::ZERO);
+    let unpriced = models.opened(&model("local", "unpriced")).unwrap();
+    assert_eq!(unpriced.prices, None);
     assert_eq!(
         models.opened(&model("echo", "echo")).unwrap().prices,
-        Echo::prices()
+        Some(Echo::prices())
     );
     // Its key would be read by a new session only.
     assert!(matches!(
         models.opened(&model("leaky", "m")),
         Err(ConnectError::KeyAtStart(name)) if name == "leaky"
-    ));
-    assert!(matches!(
-        models.opened(&model("local", "unpriced")),
-        Err(ConnectError::Unpriced(name)) if name == "local/unpriced"
     ));
     assert!(matches!(
         models.opened(&model("native", "m")),
@@ -294,7 +275,7 @@ fn the_models_a_switch_can_name_start_on_the_sessions_endpoint() {
         .map(String::as_str)
         .filter(|name| !name.starts_with("openrouter/"))
         .collect();
-    assert_eq!(elsewhere, ["broken/m", "local/free", "echo/echo"]);
+    assert_eq!(elsewhere, ["broken/m", "local/unpriced", "echo/echo"]);
 }
 
 #[test]

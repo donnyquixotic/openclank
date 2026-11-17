@@ -182,7 +182,7 @@ impl Transcript {
             RecordBody::Header(_)
             | RecordBody::Shutdown(_)
             | RecordBody::Mode(_)
-            | RecordBody::RequestReserved(_)
+            | RecordBody::RequestStarted(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_) => {}
         }
@@ -355,7 +355,6 @@ const fn turn_note(reason: TurnEnd) -> Option<&'static str> {
     match reason {
         TurnEnd::Completed | TurnEnd::Error => None,
         TurnEnd::Cancelled => Some("cancelled"),
-        TurnEnd::Budget => Some("stopped: the session budget is spent"),
         TurnEnd::MaxSteps => Some("stopped: the turn reached its step limit"),
         TurnEnd::Interrupted => Some("interrupted"),
     }

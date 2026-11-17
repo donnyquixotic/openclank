@@ -385,42 +385,37 @@ fn the_fold_delivers_inputs_at_their_turn_and_answers_calls_in_order() {
 }
 
 #[test]
-fn the_fold_counts_costs_and_keeps_an_open_reservation_uncertain() {
-    let money = |text: &str| -> Money { text.parse().unwrap() };
-    let reserved = |op, attempt| {
-        RecordBody::RequestReserved(RequestReserved {
+fn the_fold_adds_every_outcomes_cost_and_notes_a_price_unknown() {
+    let outcome = |op, cost_usd| {
+        RecordBody::RequestOutcome(RequestOutcome {
             op: Seq(op),
-            attempt,
-            endpoint: "local".to_owned(),
-            model: "qwen".to_owned(),
-            reservation_usd: money("0.5"),
-            budget_remaining_usd: None,
-            output_limit: 100,
+            attempt: 1,
+            status: RequestStatus::Completed,
+            error: None,
+            usage: Usage::default(),
+            cost_usd,
+            stop_reason: Some(StopReason::End),
         })
     };
+    let started = RecordBody::RequestStarted(RequestStarted {
+        op: Seq(5),
+        attempt: 1,
+        endpoint: "local".to_owned(),
+        model: "qwen".to_owned(),
+    });
     let records = [
-        record(1, reserved(1, 1)),
-        record(
-            2,
-            RecordBody::RequestOutcome(RequestOutcome {
-                op: Seq(1),
-                attempt: 1,
-                status: RequestStatus::Completed,
-                error: None,
-                usage: Usage::default(),
-                accounting: Accounting::Settled,
-                cost_usd: Cost {
-                    charged: money("0.01"),
-                    uncertain: Money::ZERO,
-                },
-                stop_reason: Some(StopReason::End),
-            }),
-        ),
-        record(3, reserved(3, 1)),
+        record(1, outcome(1, Some("0.01".parse().unwrap()))),
+        record(2, outcome(2, Some("0.02".parse().unwrap()))),
+        record(3, outcome(3, None)),
+        record(5, started),
     ];
-    let spent = Conversation::of(&records).unwrap().spent;
-    assert_eq!(spent.charged, money("0.01"));
-    assert_eq!(spent.uncertain, money("0.5"));
+    assert_eq!(
+        Conversation::of(&records).unwrap().spent,
+        Spending {
+            usd: "0.03".parse().unwrap(),
+            unpriced: true,
+        }
+    );
 }
 
 #[test]

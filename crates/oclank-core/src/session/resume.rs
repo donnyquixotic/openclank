@@ -7,7 +7,7 @@
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
 use crate::record::{
-    Cost, ModeSet, ModelSet, OpenCall, Opened, RecordBody, ToolCall, ToolOutcome, ToolStatus,
+    ModeSet, ModelSet, OpenCall, Opened, RecordBody, Spending, ToolCall, ToolOutcome, ToolStatus,
     TurnEnd, TurnFinished, Usage,
 };
 
@@ -39,7 +39,7 @@ impl Session {
                 reason: TurnEnd::Interrupted,
                 steps: 0,
                 usage: Usage::default(),
-                cost_usd: Cost::default(),
+                cost_usd: Spending::default(),
             }))?;
         }
         session.append(RecordBody::Mode(ModeSet { mode: session.mode }))?;

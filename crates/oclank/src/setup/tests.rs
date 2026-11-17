@@ -261,7 +261,7 @@ fn a_keychain_that_cannot_take_the_key_leaves_it_in_a_private_file() {
 }
 
 #[test]
-fn a_local_server_takes_a_model_by_name_unmetered_and_no_key() {
+fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
     let keychain = FakeKeychain::default();
     let run = run_with(&["3", "", "", "", "qwen3-coder"], &keychain);
     run.result.as_ref().unwrap();
@@ -272,7 +272,7 @@ fn a_local_server_takes_a_model_by_name_unmetered_and_no_key() {
     assert_eq!(endpoint.base_url, "http://127.0.0.1:8080/v1");
     let entry = &config.models[0];
     assert_eq!(entry.model.to_string(), "local/qwen3-coder");
-    assert!(entry.unmetered);
+    assert_eq!(entry.prices, None);
     assert_eq!(
         (entry.context, entry.max_output),
         (NEW_CONTEXT, NEW_MAX_OUTPUT)

@@ -53,7 +53,6 @@ fn the_seed_is_consistent() {
                 entry.model.model.as_str()
             );
             assert!(entry.max_output > 0 && entry.context > 0);
-            assert!(!entry.unmetered, "the user alone waives metering");
         }
     }
 }
@@ -251,19 +250,16 @@ fn user_entries_replace_the_seed_and_extend_it() {
     let catalog = Catalog::parse(&text).unwrap();
     let user = Catalog::parse(&format!(
         "{PRESET}{}{}",
-        entry("gateway", "b", "unmetered = true").replace("context = 1000", "context = 5"),
+        entry("gateway", "b", "").replace("context = 1000", "context = 5"),
         entry("gateway", "c", "")
     ))
     .unwrap();
     let merged = catalog.with_entries(user.models);
     let names: Vec<_> = merged
         .shortlist(&"gateway".parse::<EndpointId>().unwrap())
-        .map(|entry| (entry.model.model.as_str(), entry.context, entry.unmetered))
+        .map(|entry| (entry.model.model.as_str(), entry.context))
         .collect();
-    assert_eq!(
-        names,
-        [("a", 1000, false), ("b", 5, true), ("c", 1000, false)]
-    );
+    assert_eq!(names, [("a", 1000), ("b", 5), ("c", 1000)]);
 }
 
 #[test]

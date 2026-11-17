@@ -1,5 +1,5 @@
 use oclank_core::provider::{
-    Assembler, ContentBlock, Disposition, Outcome, ProviderError, RejectReason,
+    Assembler, ContentBlock, Disposition, Outcome, Prices, ProviderError, RejectReason,
 };
 use oclank_core::redact::Redactor;
 use serde_json::{Value, json};
@@ -406,7 +406,7 @@ fn malformed_chunks_errors_and_frames_after_done_break_the_stream() {
 }
 
 #[test]
-fn usage_settles_only_when_its_counts_agree() {
+fn usage_keeps_each_count_reported() {
     let last_usage = |usage_json: Value| {
         let events = decode(vec![finish("stop"), usage(&usage_json), Frame::Done]).unwrap();
         match &events[events.len() - 2] {
@@ -420,14 +420,12 @@ fn usage_settles_only_when_its_counts_agree() {
     let cached = json!({"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105,
         "prompt_tokens_details": {"cached_tokens": 60}});
     assert_eq!(last_usage(cached), reported(40, 5, 60));
-    let disagreeing = json!({"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 99});
-    assert_eq!(last_usage(disagreeing).input, None);
+    let partial = last_usage(json!({"prompt_tokens": 10}));
+    assert_eq!((partial.input, partial.output), (Some(10), None));
     let too_cached = json!({"prompt_tokens": 10, "completion_tokens": 5,
         "prompt_tokens_details": {"cached_tokens": 11}});
-    assert_eq!(last_usage(too_cached).output, None);
-    let partial = json!({"prompt_tokens": 10});
-    assert_eq!(last_usage(partial).input, None);
-    // No usage at all: the final event carries nothing to settle.
+    assert_eq!(last_usage(too_cached), reported(0, 5, 11));
+    // No usage at all: the final event carries no counts.
     let events = decode(vec![finish("stop"), Frame::Done]).unwrap();
     assert_eq!(
         events[2],
@@ -439,14 +437,33 @@ fn usage_settles_only_when_its_counts_agree() {
 }
 
 #[test]
-fn a_failure_carries_the_usage_seen_so_far_as_progress() {
+fn a_failure_carries_the_usage_seen_so_far() {
     let mut decoder = Decoder::new(ReasoningField::None);
     decoder
         .frame(usage(&json!({"prompt_tokens": 7, "completion_tokens": 2})))
         .unwrap();
     let seen = decoder.usage_seen();
-    assert_eq!(seen.final_usage, None);
-    assert_eq!(seen.progress, Some(reported(7, 2, 0)));
+    assert_eq!(seen, UsageSeen(Some(reported(7, 2, 0))));
+}
+
+#[test]
+fn a_stream_cut_after_a_prompt_count_keeps_it_and_its_cost() {
+    let frames = vec![
+        delta(&json!({"content": "Half"})),
+        usage(&json!({"prompt_tokens": 1000})),
+    ];
+    let Outcome::Failed { error, .. } = assembled(frames) else {
+        panic!("the stream ended before `[DONE]`");
+    };
+    let usage = error.usage().usage();
+    assert_eq!((usage.input, usage.output), (1000, 0));
+    let prices = Prices {
+        input: "3".parse().unwrap(),
+        output: "15".parse().unwrap(),
+        cache_read: None,
+        cache_write: None,
+    };
+    assert_eq!(prices.cost(&usage), Some("0.003".parse().unwrap()));
 }
 
 #[test]
@@ -515,7 +532,6 @@ fn a_whole_stream_through_the_framer_and_the_assembler_settles() {
             text: "héllo wörld".to_owned()
         }]
     );
-    assert!(completion.usage().reported);
     assert_eq!(
         (completion.usage().input, completion.usage().output),
         (4, 2)

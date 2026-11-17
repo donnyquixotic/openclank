@@ -24,7 +24,7 @@ pub use assembler::{
 };
 pub use contract::{
     BoxStream, Cache, Capabilities, InvalidReason, MAX_ATTEMPTS, Provider, ProviderError,
-    Reasoning, RefusedReason, TokenEstimate,
+    Reasoning, RefusedReason,
 };
 pub use id::{
     ENDPOINT_ID_RULE, EndpointId, IdError, MAX_ENDPOINT_ID_BYTES, MAX_MODEL_ID_BYTES, ModelId,

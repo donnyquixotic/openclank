@@ -31,8 +31,8 @@ pub struct ModelUnavailable(pub String);
 pub struct Opened {
     /// Serves the model's endpoint.
     pub provider: Arc<dyn Provider>,
-    /// A local model's are zero.
-    pub prices: Prices,
+    /// `None` when the model has no price.
+    pub prices: Option<Prices>,
 }
 
 /// The model a turn runs on, with its adapter and what it costs.
@@ -40,7 +40,7 @@ pub(super) struct Active {
     pub(super) model: ModelRef,
     pub(super) effort: Option<Effort>,
     pub(super) provider: Arc<dyn Provider>,
-    pub(super) prices: Prices,
+    pub(super) prices: Option<Prices>,
 }
 
 impl Active {

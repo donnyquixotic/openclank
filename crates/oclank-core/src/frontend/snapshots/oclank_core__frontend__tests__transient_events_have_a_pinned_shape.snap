@@ -4,5 +4,5 @@ expression: "lines.join(\"\\n\")"
 ---
 {"type":"text_delta","session":"019a6d0e-7c00-7000-8000-000000000001","op":4,"attempt":1,"text":"Hello, "}
 {"type":"reasoning_delta","session":"019a6d0e-7c00-7000-8000-000000000001","op":4,"attempt":2,"text":"thinking"}
-{"type":"meter","session":"019a6d0e-7c00-7000-8000-000000000001","cost_usd":{"charged":"0.0125","uncertain":"0"}}
+{"type":"meter","session":"019a6d0e-7c00-7000-8000-000000000001","cost_usd":{"usd":"0.0125","unpriced":false}}
 {"type":"change","session":"019a6d0e-7c00-7000-8000-000000000001","op":9,"display":"edit src/lib.rs\n-a\n+b\n"}

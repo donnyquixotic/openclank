@@ -13,13 +13,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::provider::{
     BoxStream, Cache, Capabilities, EndpointId, ModelId, ModelRef, ModelRequest, PendingUsage,
-    Prices, Protocol, Provider, ProviderError, Reasoning, StopReason, StreamEvent, TokenEstimate,
+    Prices, Protocol, Provider, ProviderError, Reasoning, StopReason, StreamEvent,
 };
-use crate::record::Money;
 use crate::session::{ModelUnavailable, Models, Opened};
 
-/// The input tokens every request is estimated at.
-pub(super) const ESTIMATE: u64 = 1000;
+/// The input tokens every response reports.
+pub(super) const INPUT: u64 = 1000;
 
 /// The most output the fake model produces unless it is given another.
 pub(super) const MAX_OUTPUT: u32 = 4096;
@@ -36,9 +35,6 @@ pub(super) enum Scripted {
 pub(super) struct FakeProvider {
     endpoint: EndpointId,
     max_output: u32,
-    /// Added to the requested output in the limit the request is sent
-    /// with, as an adapter that reserves room for reasoning does.
-    limit_extra: u32,
     responses: Mutex<VecDeque<Vec<Scripted>>>,
     pub(super) requests: Mutex<Vec<ModelRequest>>,
     /// Whether the model takes tools, which a test may change at any time.
@@ -50,7 +46,6 @@ impl FakeProvider {
         Self {
             endpoint: "fake".parse::<EndpointId>().unwrap(),
             max_output: MAX_OUTPUT,
-            limit_extra: 0,
             responses: Mutex::new(responses.into()),
             requests: Mutex::new(Vec::new()),
             tools: std::sync::atomic::AtomicBool::new(true),
@@ -61,15 +56,6 @@ impl FakeProvider {
     pub(super) fn with_max_output(responses: Vec<Vec<Scripted>>, max_output: u32) -> Self {
         Self {
             max_output,
-            ..Self::new(responses)
-        }
-    }
-
-    /// A provider that sends `extra` tokens more than requested as the
-    /// output limit.
-    pub(super) fn with_limit_extra(responses: Vec<Vec<Scripted>>, extra: u32) -> Self {
-        Self {
-            limit_extra: extra,
             ..Self::new(responses)
         }
     }
@@ -97,17 +83,6 @@ impl Provider for FakeProvider {
             max_context: 128_000,
             max_output: self.max_output,
         }
-    }
-
-    fn estimate_input_tokens(&self, _: &ModelRequest) -> TokenEstimate {
-        TokenEstimate {
-            tokens: ESTIMATE,
-            exact: false,
-        }
-    }
-
-    fn output_limit(&self, request: &ModelRequest) -> u32 {
-        request.limits.max_output_tokens + self.limit_extra
     }
 
     fn stream(
@@ -150,11 +125,11 @@ fn event(event: StreamEvent) -> Scripted {
     Scripted::Yield(Ok(event))
 }
 
-/// The final usage of a response that read the estimate and wrote `output`.
+/// The final usage of a response that read [`INPUT`] and wrote `output`.
 pub(super) fn final_usage(output: u64) -> Scripted {
     event(StreamEvent::Usage {
         usage: PendingUsage {
-            input: Some(ESTIMATE),
+            input: Some(INPUT),
             output: Some(output),
             cache_read: None,
             cache_write: None,
@@ -276,12 +251,7 @@ impl Models for FakeModels {
             })?;
         Ok(Opened {
             provider: Arc::clone(provider) as Arc<dyn Provider>,
-            prices: self.prices.unwrap_or(Prices {
-                input: Money::ZERO,
-                output: Money::ZERO,
-                cache_read: None,
-                cache_write: None,
-            }),
+            prices: self.prices,
         })
     }
 }

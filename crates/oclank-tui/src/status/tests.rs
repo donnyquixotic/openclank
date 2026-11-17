@@ -1,5 +1,5 @@
 use oclank_core::frontend::EventKind;
-use oclank_core::record::{Cost, Money, TurnEnd};
+use oclank_core::record::{Money, Spending, TurnEnd};
 use oclank_core::redact::Redactor;
 
 use ratatui::buffer::{Buffer, Cell};
@@ -23,9 +23,9 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     let mut status = Status::default();
     assert_eq!(shown(&status, &redactor), "$0");
     status.apply(&record(header("anthropic/claude-haiku-5.5")));
-    status.apply(&event(EventKind::Meter(Cost {
-        charged: money("0.0000038"),
-        uncertain: Money::ZERO,
+    status.apply(&event(EventKind::Meter(Spending {
+        usd: money("0.0000038"),
+        unpriced: false,
     })));
     assert_eq!(
         shown(&status, &redactor),
@@ -33,16 +33,26 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     );
     status.apply(&turn_started());
     assert!(status.working());
-    status.apply(&event(EventKind::Meter(Cost {
-        charged: money("0.01"),
-        uncertain: money("0.02"),
+    status.apply(&event(EventKind::Meter(Spending {
+        usd: money("0.01"),
+        unpriced: true,
     })));
     assert_eq!(
         shown(&status, &redactor),
-        "openrouter/anthropic/claude-haiku-5.5 · $0.01 (+$0.02 uncertain) · working, Esc to stop"
+        "openrouter/anthropic/claude-haiku-5.5 · $0.01 + price unknown · working, Esc to stop"
     );
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(!status.working());
+}
+
+#[test]
+fn a_model_without_a_price_shows_its_spending_as_unknown() {
+    let mut status = Status::default();
+    status.apply(&event(EventKind::Meter(Spending {
+        usd: Money::ZERO,
+        unpriced: true,
+    })));
+    assert_eq!(shown(&status, &Redactor::new()), "price unknown");
 }
 
 #[test]

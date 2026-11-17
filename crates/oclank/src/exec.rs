@@ -32,9 +32,6 @@ const ERROR: u8 = 1;
 /// headless run refuses.
 const REFUSED: u8 = 3;
 
-/// Headless mode's exit code when the budget stopped the turn.
-const BUDGET: u8 = 4;
-
 /// Headless mode's exit code when the turn was cancelled, as a shell
 /// reports an interrupt.
 const CANCELLED: u8 = 130;
@@ -285,7 +282,7 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::Model(_)
             | RecordBody::TurnStarted(_)
             | RecordBody::UserInput(_)
-            | RecordBody::RequestReserved(_)
+            | RecordBody::RequestStarted(_)
             | RecordBody::ModelOutput(_)
             | RecordBody::ToolCall(_)
             | RecordBody::ApprovalRequested(_)

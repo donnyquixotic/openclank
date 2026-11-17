@@ -1,11 +1,11 @@
 //! A request that fails before anything of it is accepted is retried as
-//! the retry policy allows, each attempt reserved and recorded under one op.
+//! the retry policy allows, each attempt recorded under one op.
 
 use std::time::Duration;
 
 use super::*;
 use crate::provider::{ProviderError, RefusedReason, UsageSeen};
-use crate::record::{Accounting, ErrorClass, RequestOutcome, RequestReserved, RequestStatus};
+use crate::record::{ErrorClass, RequestOutcome, RequestStarted, RequestStatus};
 use fake::failing;
 
 fn status(code: u16, retry_after: Option<Duration>) -> ProviderError {
@@ -17,24 +17,24 @@ fn status(code: u16, retry_after: Option<Duration>) -> ProviderError {
     }
 }
 
-fn attempts(h: &Harness) -> Vec<(RequestReserved, Option<RequestOutcome>)> {
+fn attempts(h: &Harness) -> Vec<(RequestStarted, Option<RequestOutcome>)> {
     let bodies = h.bodies();
     bodies
         .iter()
         .filter_map(|body| match body {
-            RecordBody::RequestReserved(reserved) => Some(reserved.clone()),
+            RecordBody::RequestStarted(started) => Some(started.clone()),
             _ => None,
         })
-        .map(|reserved| {
+        .map(|started| {
             let outcome = bodies.iter().find_map(|body| match body {
                 RecordBody::RequestOutcome(outcome)
-                    if outcome.op == reserved.op && outcome.attempt == reserved.attempt =>
+                    if outcome.op == started.op && outcome.attempt == started.attempt =>
                 {
                     Some(outcome.clone())
                 }
                 _ => None,
             });
-            (reserved, outcome)
+            (started, outcome)
         })
         .collect()
 }
@@ -60,13 +60,10 @@ fn a_transmitted_failure_is_retried_under_the_same_op_and_succeeds() {
         first_outcome.error.as_ref().unwrap().class,
         ErrorClass::Retryable
     );
-    assert_eq!(first_outcome.accounting, Accounting::Uncertain);
     assert_eq!(
         second_outcome.as_ref().unwrap().status,
         RequestStatus::Completed
     );
-    // The first attempt's uncertain spending counts against what is left.
-    assert_eq!(finished.cost_usd.uncertain, first.reservation_usd);
     assert_eq!(waited(&h), [Duration::from_secs(1)]);
     assert_eq!(h.provider.requests().len(), 2);
     assert_eq!(h.provider.requests()[1].tags.attempt, 2);
@@ -89,7 +86,7 @@ fn attempts_stop_at_three_with_backoff_doubling() {
     assert_eq!((finished.reason, finished.steps), (TurnEnd::Error, 1));
     let numbers: Vec<u32> = attempts(&h)
         .iter()
-        .map(|(reserved, _)| reserved.attempt)
+        .map(|(started, _)| started.attempt)
         .collect();
     assert_eq!(numbers, [1, 2, 3]);
     assert_eq!(waited(&h), [Duration::from_secs(1), Duration::from_secs(2)]);
@@ -104,7 +101,10 @@ fn only_failures_the_policy_allows_are_retried() {
     assert_eq!(h.say("Go.").reason, TurnEnd::Completed);
     let made = attempts(&h);
     assert_eq!(made.len(), 2);
-    assert_eq!(made[0].1.as_ref().unwrap().accounting, Accounting::Released);
+    assert_eq!(
+        made[0].1.as_ref().unwrap().error.as_ref().unwrap().class,
+        ErrorClass::Retryable
+    );
 
     for error in [
         status(400, None),
@@ -139,22 +139,6 @@ fn a_failure_after_accepted_content_is_never_retried() {
     assert_eq!(h.say("Go.").reason, TurnEnd::Error);
     assert_eq!(attempts(&h).len(), 1);
     assert_eq!(h.provider.requests().len(), 1);
-}
-
-#[test]
-fn the_budget_is_checked_again_before_every_attempt() {
-    // One reservation fits; after it is kept as uncertain, a second does not.
-    let options = Options {
-        budget: Some("0.1"),
-        ..PLAIN
-    };
-    let mut h = harness_with(
-        vec![failing(status(503, None)), reply("unreachable")],
-        &options,
-    );
-    let finished = h.say("Go.");
-    assert_eq!((finished.reason, finished.steps), (TurnEnd::Budget, 1));
-    assert_eq!(attempts(&h).len(), 1);
 }
 
 #[test]

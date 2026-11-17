@@ -140,8 +140,7 @@ impl From<RequestError> for ProviderError {
     }
 }
 
-/// The body of `request`, with `output_limit` as its output bound, in
-/// `dialect`.
+/// The body of `request` in `dialect`.
 ///
 /// # Errors
 ///
@@ -152,7 +151,6 @@ impl From<RequestError> for ProviderError {
 pub fn body(
     request: &ModelRequest,
     dialect: Dialect,
-    output_limit: u32,
     redactor: &Redactor,
 ) -> Result<Vec<u8>, RequestError> {
     let mut budget = Budget {
@@ -195,8 +193,11 @@ pub fn body(
         stream_options: dialect.usage_include.then_some(StreamOptions {
             include_usage: true,
         }),
-        max_tokens: (!dialect.max_completion_tokens).then_some(output_limit),
-        max_completion_tokens: dialect.max_completion_tokens.then_some(output_limit),
+        // Reasoning tokens count within the completion tokens.
+        max_tokens: (!dialect.max_completion_tokens).then_some(request.limits.max_output_tokens),
+        max_completion_tokens: dialect
+            .max_completion_tokens
+            .then_some(request.limits.max_output_tokens),
         reasoning_effort: effort
             .filter(|_| dialect.reasoning_param == ReasoningParam::ReasoningEffort),
         reasoning: effort

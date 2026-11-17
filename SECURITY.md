@@ -25,7 +25,7 @@ OpenClank runs model-directed actions against a repository on your machine. Four
 - Shell commands run inside an operating-system sandbox when the platform provides one: Landlock and seccomp on Linux, Seatbelt on macOS, none on Windows. Full-auto requires the sandbox unless `--no-sandbox` is passed for one invocation, which is recorded in the session.
 - Secrets are excluded from reads, stripped from the shell environment, bound to their endpoints, and redacted before persistence, display and outbound requests.
 - Pushes, force operations and branch deletion ask below full-auto; a force push is never issued.
-- Every provider request is reserved against a budget before it is sent, and a visible meter shows the spend.
+- A visible meter shows the spend, computed from the usage each provider reports; a model without a known price shows its spend as unknown.
 
 ## Not covered
 

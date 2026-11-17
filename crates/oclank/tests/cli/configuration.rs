@@ -411,7 +411,7 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
         "{written}"
     );
     assert!(written.contains("allow_local = true"), "{written}");
-    assert!(written.contains("unmetered = true"), "{written}");
+    assert!(!written.contains("prices"), "{written}");
 }
 
 /// The configuration of an unreachable `fixture/small`, whose key comes

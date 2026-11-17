@@ -13,8 +13,8 @@ fn a_session_failure_is_returned_before_interrupt_handling() {
 fn an_interrupt_comes_before_how_the_last_turn_ended() {
     let code = run(Ok(Some(TurnEnd::Completed)), true, &Output::default());
     assert_eq!(code.unwrap(), CANCELLED);
-    let code = run(Ok(Some(TurnEnd::Budget)), false, &Output::default());
-    assert_eq!(code.unwrap(), BUDGET);
+    let code = run(Ok(Some(TurnEnd::Cancelled)), false, &Output::default());
+    assert_eq!(code.unwrap(), CANCELLED);
 }
 
 #[test]

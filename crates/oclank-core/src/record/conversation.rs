@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Binding, Cost, Money, Op, PermissionMode, Record, RecordBody, Seq, ToolStatus};
+use super::{Binding, Op, PermissionMode, Record, RecordBody, Seq, Spending, ToolStatus};
 use crate::provider::{ContentBlock, Message, MessageRole};
 
 /// What the records describe.
@@ -25,9 +25,8 @@ pub struct Conversation {
     pub mode: Option<PermissionMode>,
     /// The session model the records name last.
     pub model: Option<Binding>,
-    /// Every attempt's cost, and the whole reservation of one without an
-    /// outcome.
-    pub spent: Cost,
+    /// The cost of every attempt with an outcome.
+    pub spent: Spending,
 }
 
 /// A tool use of the model's that has no outcome.
@@ -59,8 +58,6 @@ impl Conversation {
     pub fn of(records: &[Record]) -> Result<Self, SpendingOverflow> {
         let mut state = Self::default();
         let mut inputs = BTreeMap::new();
-        // Each attempt's reservation, and its cost once it has an outcome.
-        let mut attempts = BTreeMap::new();
         for record in records {
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
@@ -84,16 +81,11 @@ impl Conversation {
                     state.open_turn = Some(started.turn);
                 }
                 RecordBody::TurnFinished(_) => state.open_turn = None,
-                RecordBody::RequestReserved(reserved) => {
-                    attempts.insert(
-                        (reserved.op, reserved.attempt),
-                        (reserved.reservation_usd, None),
-                    );
-                }
                 RecordBody::RequestOutcome(outcome) => {
-                    if let Some((_, cost)) = attempts.get_mut(&(outcome.op, outcome.attempt)) {
-                        *cost = Some(outcome.cost_usd);
-                    }
+                    state.spent = state
+                        .spent
+                        .checked_add(outcome.cost_usd)
+                        .ok_or(SpendingOverflow)?;
                 }
                 RecordBody::ModelOutput(output) => state.model_output(&output.content),
                 RecordBody::ToolCall(call) => {
@@ -112,21 +104,13 @@ impl Conversation {
                 RecordBody::Repair(_)
                 | RecordBody::Resumed
                 | RecordBody::Shutdown(_)
+                | RecordBody::RequestStarted(_)
                 | RecordBody::Error(_)
                 | RecordBody::ApprovalRequested(_)
                 | RecordBody::ApprovalAnswered(_) => {}
             }
         }
         state.queued = inputs.into_keys().collect();
-        for (reservation, cost) in attempts.into_values() {
-            let cost = cost.unwrap_or(Cost {
-                charged: Money::ZERO,
-                uncertain: reservation,
-            });
-            state.spent = state.spent.checked_add(cost).ok_or(SpendingOverflow)?;
-        }
-        // A budget check adds the two, so their sum has to fit as well.
-        state.spent.committed().ok_or(SpendingOverflow)?;
         Ok(state)
     }
 

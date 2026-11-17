@@ -134,7 +134,7 @@ fn exec_json_prints_every_record_exactly_as_the_file_holds_it() {
             "mode",
             "user_input",
             "turn_started",
-            "request_reserved",
+            "request_started",
             "model_output",
             "request_outcome",
             "turn_finished",

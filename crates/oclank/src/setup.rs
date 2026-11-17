@@ -393,7 +393,7 @@ fn choose_model(
             }
         };
         cx.say(&format!(
-            "OpenClank does not know its price or limits: it is set up unmetered, with {NEW_CONTEXT} tokens of context and {NEW_MAX_OUTPUT} of output, which you can change in the configuration."
+            "OpenClank does not know its price or limits: its cost shows as price unknown, with {NEW_CONTEXT} tokens of context and {NEW_MAX_OUTPUT} of output, which you can change in the configuration."
         ))?;
         let model = ModelRef {
             endpoint: id.clone(),
@@ -422,7 +422,7 @@ fn choose_model(
 /// One line of the shortlist.
 fn describe(entry: &CatalogEntry) -> String {
     let price = entry.prices.map_or_else(
-        || "unpriced".to_owned(),
+        || "price unknown".to_owned(),
         |prices| format!("${} in, ${} out", prices.input, prices.output),
     );
     let recommended = if entry.recommended {

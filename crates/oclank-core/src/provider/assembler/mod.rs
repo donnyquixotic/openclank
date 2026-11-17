@@ -3,7 +3,7 @@
 //! reasoning as they arrive, screens provider-controlled identities, decides
 //! each tool call's disposition, and ends in exactly one outcome: a final
 //! completion, a failure with the content accepted before it, or a failure
-//! alone. It never retries or reserves; that is the engine's.
+//! alone. It never retries; that is the engine's.
 
 mod calls;
 mod screen;
@@ -218,7 +218,7 @@ impl<'r> Assembler<'r> {
                     is_final: true,
                 },
             ) => {
-                self.usage.final_usage = Some(usage);
+                self.usage = UsageSeen(Some(usage));
                 self.phase = Phase::Finalizing;
                 Vec::new()
             }
@@ -260,7 +260,7 @@ impl<'r> Assembler<'r> {
                 usage,
                 is_final: false,
             } => {
-                self.usage.progress = Some(usage);
+                self.usage = UsageSeen(Some(usage));
                 Vec::new()
             }
             StreamEvent::Stop(reason) => {

@@ -52,7 +52,7 @@ fn text(text: &str) -> ContentBlock {
 }
 
 fn json_body(request: &ModelRequest, dialect: Dialect) -> Value {
-    let bytes = body(request, dialect, 1000, &Redactor::new()).unwrap();
+    let bytes = body(request, dialect, &Redactor::new()).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -189,11 +189,11 @@ fn the_dialect_decides_the_limit_usage_and_reasoning_fields() {
 fn a_body_past_its_bound_is_refused_before_it_is_whole() {
     let fits = "x".repeat(MAX_REQUEST_BYTES - 400);
     let request_fits = request(vec![message(MessageRole::User, vec![text(&fits)])]);
-    assert!(body(&request_fits, Dialect::default(), 1000, &Redactor::new()).is_ok());
+    assert!(body(&request_fits, Dialect::default(), &Redactor::new()).is_ok());
     let over = "x".repeat(MAX_REQUEST_BYTES);
     let request_over = request(vec![message(MessageRole::User, vec![text(&over)])]);
     assert_eq!(
-        body(&request_over, Dialect::default(), 1000, &Redactor::new()),
+        body(&request_over, Dialect::default(), &Redactor::new()),
         Err(RequestError::Refused(RefusedReason::RequestTooLarge))
     );
 }
@@ -207,7 +207,7 @@ fn a_body_carrying_a_credential_in_either_form_is_refused() {
         MessageRole::User,
         vec![text("hunter2-hunter2")],
     )]);
-    assert_eq!(body(&plain, Dialect::default(), 1000, &redactor), refused);
+    assert_eq!(body(&plain, Dialect::default(), &redactor), refused);
     // A quote inside the value is escaped on the wire, which splits it as
     // held; the decoded form still shows it.
     redactor.add_known_value("quote\"d-secret-value").unwrap();
@@ -215,7 +215,7 @@ fn a_body_carrying_a_credential_in_either_form_is_refused() {
         MessageRole::User,
         vec![text("quote\"d-secret-value")],
     )]);
-    assert_eq!(body(&escaped, Dialect::default(), 1000, &redactor), refused);
+    assert_eq!(body(&escaped, Dialect::default(), &redactor), refused);
     // Inside a call's arguments the value is escaped twice in the body.
     let call = ContentBlock::ToolUse {
         id: "c1".to_owned(),
@@ -225,12 +225,9 @@ fn a_body_carrying_a_credential_in_either_form_is_refused() {
         display: None,
     };
     let in_arguments = request(vec![message(MessageRole::Assistant, vec![call])]);
-    assert_eq!(
-        body(&in_arguments, Dialect::default(), 1000, &redactor),
-        refused
-    );
+    assert_eq!(body(&in_arguments, Dialect::default(), &redactor), refused);
     let clean = request(vec![message(MessageRole::User, vec![text("hello")])]);
-    assert!(body(&clean, Dialect::default(), 1000, &redactor).is_ok());
+    assert!(body(&clean, Dialect::default(), &redactor).is_ok());
 }
 
 #[test]
@@ -249,7 +246,7 @@ fn parts_too_large_for_any_body_are_refused_before_they_are_built() {
         vec![call("a"), call("b")],
     )]);
     assert_eq!(
-        body(&two_calls, Dialect::default(), 1000, &Redactor::new()),
+        body(&two_calls, Dialect::default(), &Redactor::new()),
         too_large
     );
     let two_texts = request(vec![message(
@@ -257,13 +254,13 @@ fn parts_too_large_for_any_body_are_refused_before_they_are_built() {
         vec![text(&half), text(&half)],
     )]);
     assert_eq!(
-        body(&two_texts, Dialect::default(), 1000, &Redactor::new()),
+        body(&two_texts, Dialect::default(), &Redactor::new()),
         too_large
     );
     let mut long_system = request(Vec::new());
     long_system.system[0].text = "x".repeat(MAX_REQUEST_BYTES + 1);
     assert_eq!(
-        body(&long_system, Dialect::default(), 1000, &Redactor::new()),
+        body(&long_system, Dialect::default(), &Redactor::new()),
         too_large
     );
 }

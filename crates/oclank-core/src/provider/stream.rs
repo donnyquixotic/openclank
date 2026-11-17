@@ -34,7 +34,7 @@ pub enum StreamEvent {
     /// The counts seen so far; exactly one is final.
     Usage {
         usage: PendingUsage,
-        /// Set once, at the end of the stream; only this one settles.
+        /// Set once, after `Stop`.
         is_final: bool,
     },
     Stop(StopReason),
@@ -70,9 +70,9 @@ pub struct Completion {
 }
 
 impl Completion {
-    /// What the record settles by, from what the stream saw alone.
+    /// The usage the record keeps, as the stream reported it.
     #[must_use]
     pub fn usage(&self) -> Usage {
-        self.usage_seen.settled()
+        self.usage_seen.usage()
     }
 }

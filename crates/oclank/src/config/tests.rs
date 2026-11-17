@@ -39,7 +39,6 @@ max_output = 4096
 images = false
 tools = true
 reasoning = "none"
-unmetered = true
 "#;
 
 /// A fresh directory under the system's temporary directory, holding `text`
@@ -106,7 +105,6 @@ fn a_full_configuration_reads_as_written() {
     assert!(config.endpoints[&"local".parse::<EndpointId>().unwrap()].allow_local);
     assert_eq!(config.models.len(), 1);
     assert_eq!(config.models[0].model, model("local", "qwen3-coder"));
-    assert!(config.models[0].unmetered);
     assert_eq!(config.models[0].prices, None);
 }
 
