@@ -111,12 +111,9 @@ pub enum ProviderError {
 /// Why a request was refused before it left the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefusedReason {
-    /// The connection was refused; retryable.
+    /// The connection never opened: refused, or the host did not resolve;
+    /// retryable.
     ConnectionRefused,
-    /// The host name did not resolve; retryable.
-    Resolution,
-    /// The destination policy forbids the address.
-    Destination,
     /// The request body passes its 4 MiB bound.
     RequestTooLarge,
 }
@@ -186,10 +183,7 @@ impl ProviderError {
     #[must_use]
     pub fn retryable(&self, accepted: bool) -> bool {
         match self {
-            Self::Refused { reason } => matches!(
-                reason,
-                RefusedReason::ConnectionRefused | RefusedReason::Resolution
-            ),
+            Self::Refused { reason } => *reason == RefusedReason::ConnectionRefused,
             Self::Status { code, .. } => !accepted && RETRYABLE_STATUS.contains(code),
             Self::Transport { .. } => !accepted,
             Self::Unsupported { .. } | Self::InvalidDelivery { .. } | Self::Cancelled { .. } => {

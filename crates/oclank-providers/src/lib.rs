@@ -7,7 +7,6 @@
 
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 pub mod catalog;
-pub mod destination;
 mod echo;
 pub mod http;
 pub mod openai;

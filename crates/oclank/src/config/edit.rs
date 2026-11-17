@@ -169,9 +169,6 @@ fn endpoint(endpoint: &EndpointConfig) -> Table {
         }
         None => {}
     }
-    if endpoint.allow_local {
-        table["allow_local"] = value(true);
-    }
     let dialect = dialect(endpoint.dialect);
     if !dialect.is_empty() {
         table["dialect"] = value(dialect);

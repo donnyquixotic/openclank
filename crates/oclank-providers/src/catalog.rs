@@ -37,8 +37,10 @@ pub struct Preset {
     pub key: KeyNeed,
     /// The environment variable setup suggests for the key.
     pub key_env: Option<String>,
+    /// Setup offers the base URL to confirm or change, as for a local
+    /// server, rather than using it as it is.
     #[serde(default)]
-    pub allow_local: bool,
+    pub confirm_base_url: bool,
     #[serde(default)]
     pub dialect: Dialect,
 }

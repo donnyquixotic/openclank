@@ -58,16 +58,16 @@ fn the_seed_is_consistent() {
 }
 
 #[test]
-fn a_local_preset_alone_admits_local_destinations_and_needs_no_key() {
+fn the_local_preset_alone_confirms_its_url_and_needs_no_key() {
     let catalog = Catalog::seed().unwrap();
     for preset in catalog.presets() {
-        assert_eq!(preset.allow_local, preset.key == KeyNeed::Optional);
+        assert_eq!(preset.confirm_base_url, preset.key == KeyNeed::Optional);
         let https = preset
             .base_url
             .as_deref()
             .is_none_or(|url| url.starts_with("https://"));
         assert!(
-            https || preset.allow_local,
+            https || preset.confirm_base_url,
             "`{}` is plaintext",
             preset.id.as_str()
         );
