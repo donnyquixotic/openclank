@@ -6,15 +6,15 @@ The conventions every contributor and every agent follows in this repository. Th
 
 | Path | Holds |
 | --- | --- |
-| `crates/oclank-core` | The engine: commands and events, the session loop, durable session records, context assembly, tools, permissions, skills, delegation, and the provider contract |
-| `crates/oclank-providers` | Provider adapters (OpenAI-compatible, Anthropic) and the model catalog |
+| `crates/oclank-core` | The engine: commands and events, the session loop, session records, the system prompt, the workspace and its tools, permissions, redaction, and the provider contract |
+| `crates/oclank-providers` | Provider adapters (OpenAI-compatible, and the built-in echo) and the model catalog |
 | `crates/oclank-tui` | The terminal user interface |
-| `crates/oclank` | The `oclank` binary: argument parsing, setup, headless mode, process entry points |
+| `crates/oclank` | The `oclank` binary: argument parsing, setup, keys, configuration, `doctor`, headless mode, the command launchers and process entry points |
 | `ci/` | Scripts the CI workflows run; each one also runs locally |
 | `.config/` | The nextest configuration |
 | `.github/` | Workflows, templates, Dependabot, code owners |
 
-Dependencies point inward: the binary depends on everything, the providers and the interface depend on the core, and the core depends on no other workspace crate. Platform-specific code sits behind small adapters in the crate that owns the boundary; `cfg(unix)` and `cfg(windows)` never appear in the engine, the providers, the skills or the session store.
+Dependencies point inward: the binary depends on everything, the providers and the interface depend on the core, and the core depends on no other workspace crate. Platform-specific code sits behind small adapters in the crate that owns the boundary; `cfg(unix)` and `cfg(windows)` never appear in the engine, the providers or the session store.
 
 ## Commands
 
