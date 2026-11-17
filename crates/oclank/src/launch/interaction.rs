@@ -37,6 +37,16 @@ pub(super) fn problems(problems: &[String], redactor: &Redactor) -> io::Result<(
     Ok(())
 }
 
+/// Says on standard error that the repository around the workspace could
+/// not be read for `reason`, so the session works without one.
+pub(super) fn unreadable_git(reason: &str, redactor: &Redactor) -> io::Result<()> {
+    writeln!(
+        io::stderr().lock(),
+        "oclank: the repository here cannot be read ({}); working without it",
+        escaped(&redactor.redact(reason))
+    )
+}
+
 /// `text` with every control character written as its escape, so a file's
 /// contents cannot move the cursor or change the terminal.
 fn escaped(text: &str) -> String {

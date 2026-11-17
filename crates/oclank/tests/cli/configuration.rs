@@ -414,3 +414,78 @@ fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
     );
     assert!(!data.join("sessions").exists());
 }
+
+#[test]
+fn exec_starts_in_the_configured_mode_unless_the_flag_names_one() {
+    let mode_record = |output: &Output| {
+        String::from_utf8(output.stdout.clone())
+            .unwrap()
+            .lines()
+            .find(|line| line.contains(r#""type":"mode""#))
+            .map(str::to_owned)
+            .unwrap()
+    };
+    let text = "model = \"echo/echo\"\nmode = \"read-only\"\n";
+    let configured = exec_configured("exec-mode-configured", text, &["--json"], None);
+    assert!(configured.status.success(), "{configured:?}");
+    assert!(mode_record(&configured).contains(r#""mode":"read-only""#));
+    let flagged = exec_configured("exec-mode-flag", text, &["--json", "--mode", "ask"], None);
+    assert!(flagged.status.success(), "{flagged:?}");
+    assert!(mode_record(&flagged).contains(r#""mode":"ask""#));
+}
+
+#[test]
+fn exec_refuses_to_start_in_full_auto() {
+    let refused = exec_configured(
+        "exec-mode-full-auto",
+        "model = \"echo/echo\"\n",
+        &["--mode", "full-auto"],
+        None,
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(refused.stderr).unwrap().trim_end(),
+        "oclank: full-auto runs commands in the sandbox, which is not available here"
+    );
+}
+
+#[test]
+fn a_continued_session_starts_in_the_configured_mode_too() {
+    let data = data_dir("exec-mode-continue");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "model = \"echo/echo\"\nmode = \"read-only\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_oclank"))
+            .current_dir(worktree())
+            .arg("exec")
+            .args(args)
+            .env("OCLANK_DATA_DIR", &data)
+            .env("OCLANK_CONFIG_DIR", &config)
+            .env("OCLANK_NO_KEYCHAIN", "1")
+            .env_remove("OCLANK_MODEL")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["Hello."]).status.success());
+    let continued = run(&["--continue", "--json", "Again."]);
+    assert!(continued.status.success(), "{continued:?}");
+    let modes: Vec<String> = String::from_utf8(continued.stdout)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains(r#""type":"mode""#))
+        .map(str::to_owned)
+        .collect();
+    assert_ne!(modes, Vec::<String>::new());
+    assert!(
+        modes
+            .iter()
+            .all(|line| line.contains(r#""mode":"read-only""#)),
+        "{modes:?}"
+    );
+}

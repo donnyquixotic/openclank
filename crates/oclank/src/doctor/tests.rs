@@ -97,6 +97,7 @@ fn a_priced_model_on_usable_endpoints_passes() {
     assert_eq!(line(&checks, "keychain").detail, "available");
     assert!(line(&checks, "data").detail.ends_with("data"));
     assert_eq!(line(&checks, "sandbox").status, Status::Note);
+    assert_eq!(line(&checks, "commands").detail, launch::COMMANDS);
 }
 
 #[test]

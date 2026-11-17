@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
-use oclank_core::record::{Binding, InputSource, InputState, RecordBody, TurnEnd, UserInput};
+use oclank_core::record::{
+    Binding, InputReturned, InputSource, InputState, Record, RecordBody, Seq, SessionId, TurnEnd,
+    UserInput,
+};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -37,6 +40,31 @@ fn drawn(app: &App, width: u16, height: u16) -> (TestBackend, Position) {
     terminal.draw(|frame| app.draw(frame)).unwrap();
     let cursor = terminal.get_cursor_position().unwrap();
     (terminal.backend().clone(), cursor)
+}
+
+fn returned(text: &str) -> RecordBody {
+    RecordBody::InputReturned(InputReturned {
+        inputs: vec![Seq(5)],
+        text: text.to_owned(),
+    })
+}
+
+#[test]
+fn input_given_back_on_resume_waits_in_the_input_box_unsent() {
+    let mut app = app();
+    app.history(&[Record {
+        seq: Seq(9),
+        session: SessionId::generate(),
+        at: String::new(),
+        body: returned("Given back before."),
+    }]);
+    assert_eq!(app.key(key(KeyCode::Enter)), None, "history fills nothing");
+    app.apply(&record(returned("Also this.")));
+    let sent = app.key(key(KeyCode::Enter));
+    assert!(
+        matches!(sent, Some(Command::Submit(Submission { ref text, .. })) if text == "Also this."),
+        "{sent:?}"
+    );
 }
 
 #[test]

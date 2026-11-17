@@ -140,6 +140,7 @@ fn checks(
         Some(error) => Check::new(Status::Note, "keychain", error.to_string()),
     });
     checks.push(data(data_dir));
+    checks.push(Check::new(Status::Note, "commands", launch::COMMANDS));
     checks.push(Check::new(
         Status::Note,
         "sandbox",

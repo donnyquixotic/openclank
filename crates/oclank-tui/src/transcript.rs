@@ -139,6 +139,9 @@ impl Transcript {
                 self.notice(&[format!("switched to {}, from the next turn", set.model)]);
             }
             RecordBody::Resumed => self.note("resumed; nothing that was interrupted runs again"),
+            RecordBody::InputReturned(_) => {
+                self.note("input queued before the session ended is back in the input box, unsent");
+            }
             RecordBody::Repair(_) => self.note("a torn last record was cut off"),
             RecordBody::ToolCall(call) => self.tool_call(call),
             RecordBody::ApprovalRequested(requested) => {

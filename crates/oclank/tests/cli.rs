@@ -357,6 +357,7 @@ fn doctor_reports_each_check_and_fails_on_any_failure() {
             "ok endpoint",
             "note keychain",
             "ok data",
+            "note commands",
             "note sandbox",
             "ok file"
         ]
@@ -386,6 +387,31 @@ fn a_session_records_the_directory_it_started_in_as_its_workspace() {
         header["workspace"],
         std::fs::canonicalize(nested).unwrap().to_str().unwrap()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_repository_is_a_warning_and_the_session_still_starts() {
+    let data = data_dir("exec-unreadable-git");
+    let worktree = data.join("work");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::os::unix::fs::symlink(".git", worktree.join(".git")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .current_dir(&worktree)
+        .env("OCLANK_DATA_DIR", data.join("data"))
+        .env("OCLANK_CONFIG_DIR", data.join("no-config"))
+        .env("OCLANK_MODEL", "echo/echo")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("the repository here cannot be read"),
+        "{stderr}"
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hello.\n");
 }
 
 #[test]

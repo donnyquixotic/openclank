@@ -191,25 +191,41 @@ fn calls_that_never_reached_their_intent_are_answered_as_not_run() {
 }
 
 #[test]
-fn input_queued_before_the_end_is_delivered_by_the_next_turn() {
+fn input_queued_before_the_end_is_given_back_unsent() {
     let store = Store::new();
     crashed(
         &store,
         &[],
-        vec![input("Also update the changelog.", InputState::Queued)],
+        vec![
+            input("Also update the changelog.", InputState::Queued),
+            input("And bump the version.", InputState::Queued),
+        ],
     );
-    let mut h = resume(&store, vec![reply("Both done.")]);
-    assert_eq!(h.conversation().queued.len(), 1);
-    block_on(h.session.run_turn(&CancellationToken::new())).unwrap();
-    assert_eq!(
-        h.provider.requests()[0].messages.last(),
-        Some(&text(MessageRole::User, "Also update the changelog."))
-    );
+    let h = resume(&store, Vec::new());
     assert_eq!(h.conversation().queued, []);
+    let returned = h.bodies().into_iter().find_map(|body| match body {
+        RecordBody::InputReturned(returned) => Some(returned),
+        _ => None,
+    });
+    let returned = returned.unwrap();
+    assert_eq!(returned.inputs, [Seq(5), Seq(6)]);
+    assert_eq!(
+        returned.text,
+        "Also update the changelog.\n\nAnd bump the version."
+    );
+    // Opened again, nothing is given back twice.
+    drop(h);
+    let h = resume(&store, Vec::new());
+    let given: usize = h
+        .bodies()
+        .iter()
+        .filter(|body| matches!(body, RecordBody::InputReturned(_)))
+        .count();
+    assert_eq!(given, 1);
 }
 
 #[test]
-fn a_prompt_sent_before_the_session_runs_joins_the_input_saved_from_before() {
+fn a_prompt_sent_before_the_session_runs_goes_alone() {
     let store = Store::new();
     crashed(&store, &[], vec![input("Then deploy.", InputState::Queued)]);
     let h = resume(&store, vec![reply("Not deploying.")]);
@@ -226,22 +242,12 @@ fn a_prompt_sent_before_the_session_runs_joins_the_input_saved_from_before() {
             .run(commands, Ending::Exec, CancellationToken::new()),
     )
     .unwrap();
-    let started: Vec<usize> = records_of(&store)
-        .into_iter()
-        .filter_map(|record| match record.body {
-            RecordBody::TurnStarted(started) if started.turn > 1 => Some(started.inputs.len()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(started, [2], "one turn delivers both");
     let sent = &h.provider.requests()[0].messages;
     assert_eq!(
-        sent[sent.len() - 2..],
-        [
-            text(MessageRole::User, "Then deploy."),
-            text(MessageRole::User, "Do not deploy."),
-        ]
+        sent.last(),
+        Some(&text(MessageRole::User, "Do not deploy."))
     );
+    assert!(!sent.contains(&text(MessageRole::User, "Then deploy.")));
 }
 
 #[test]

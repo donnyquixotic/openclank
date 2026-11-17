@@ -11,14 +11,14 @@ use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
 
 use oclank_core::frontend::Command;
-use oclank_core::record::{PermissionMode, SessionId};
+use oclank_core::record::SessionId;
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
 use oclank_tui::App;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::launch::{self, LaunchError, Opening};
+use crate::launch::{self, LaunchError, Mode, Opening};
 use crate::report;
 
 /// Why the interactive session could not run.
@@ -40,8 +40,9 @@ enum InteractiveError {
 type Known = RwLock<Option<Redactor>>;
 
 /// Runs the interactive session `opening` names, then each one `/resume`
-/// picks, and returns the exit code.
-pub(crate) fn main(opening: Opening) -> ExitCode {
+/// picks, each starting in the mode `mode` names or the configuration's,
+/// and returns the exit code.
+pub(crate) fn main(opening: Opening, mode: Option<Mode>) -> ExitCode {
     // As in `exec`: every key read joins this redactor, and a failure is
     // redacted with what was known when it happened.
     let mut redactor = Redactor::new();
@@ -49,7 +50,7 @@ pub(crate) fn main(opening: Opening) -> ExitCode {
     install_panic_hook(Arc::clone(&known));
     let mut opening = opening;
     loop {
-        match run(opening, &mut redactor, &known) {
+        match run(opening, mode, &mut redactor, &known) {
             Ok(None) => return ExitCode::SUCCESS,
             Ok(Some(picked)) => opening = Opening::Resume(picked),
             Err(error) => {
@@ -103,11 +104,13 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 /// to open next, if any.
 fn run(
     opening: Opening,
+    mode: Option<Mode>,
     redactor: &mut Redactor,
     known: &Known,
 ) -> Result<Option<SessionId>, InteractiveError> {
     let mut place = launch::place(opening)?;
     let connection = launch::connection_at(&place, None, redactor)?;
+    let mode = launch::mode(mode, connection.mode)?;
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
     // No key is read after this until the next session, so the hook's copy
@@ -130,7 +133,7 @@ fn run(
     let started = launch::start(
         place,
         connection,
-        PermissionMode::Ask,
+        mode,
         events_sink,
         launch::Interaction::Terminal,
     )?;

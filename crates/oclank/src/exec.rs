@@ -13,13 +13,13 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
-use oclank_core::record::{InputSource, PermissionMode, RecordBody};
+use oclank_core::record::{InputSource, RecordBody};
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::launch::{self, LaunchError, Opening};
+use crate::launch::{self, LaunchError, Mode, Opening};
 use crate::report;
 
 mod finish;
@@ -56,27 +56,11 @@ pub(crate) struct Args {
     /// configured model.
     #[arg(long, value_name = "ENDPOINT/MODEL")]
     model: Option<String>,
-    /// How calls are decided: in `ask` anything that would ask is refused,
-    /// since nobody can answer here, and the exit code is 3; `auto-edit`
-    /// also allows edits.
-    #[arg(long, value_enum, default_value_t = Mode::Ask)]
-    mode: Mode,
-}
-
-/// The permission modes a headless session can start in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-enum Mode {
-    Ask,
-    AutoEdit,
-}
-
-impl From<Mode> for PermissionMode {
-    fn from(mode: Mode) -> Self {
-        match mode {
-            Mode::Ask => Self::Ask,
-            Mode::AutoEdit => Self::AutoEdit,
-        }
-    }
+    /// How calls are decided, over the configured `mode`: in `ask`, the
+    /// default, anything that would ask is refused, since nobody can answer
+    /// here, and the exit code is 3; `auto-edit` also allows edits.
+    #[arg(long, value_enum)]
+    mode: Option<Mode>,
 }
 
 /// Why `exec` could not run its session.
@@ -131,12 +115,13 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     };
     let place = launch::place(opening)?;
     let connection = launch::connection_at(&place, args.model.as_deref(), redactor)?;
+    let mode = launch::mode(args.mode, connection.mode)?;
     let output = Output::default();
     let lines = Arc::clone(&connection.redactor);
     let started = launch::start(
         place,
         connection,
-        args.mode.into(),
+        mode,
         printer(args.json, args.stream, output.clone(), lines),
         launch::Interaction::Headless,
     )?;
@@ -281,6 +266,7 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::Model(_)
             | RecordBody::TurnStarted(_)
             | RecordBody::UserInput(_)
+            | RecordBody::InputReturned(_)
             | RecordBody::RequestStarted(_)
             | RecordBody::ModelOutput(_)
             | RecordBody::ToolCall(_)

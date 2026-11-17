@@ -16,5 +16,6 @@ Commands:
 Options:
       --resume <SESSION_ID>  Continues a session of this directory, by its id
       --continue             Continues the newest session of this directory
+      --mode <MODE>          The permission mode to start in, over the configured `mode`; ask by default [possible values: read-only, ask, auto-edit, full-auto]
   -h, --help                 Print help
   -V, --version              Print version

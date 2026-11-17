@@ -277,8 +277,9 @@ fn reopen(root: &Path) {
 
 /// Resumes the crashed session twice, each terminal from `start`: the
 /// first resume asks the one-time trust question, closes the cut command
-/// as interrupted and answers the input queued before the crash. Neither
-/// runs the command again, which `unchanged` checks.
+/// as interrupted and puts the input queued before the crash back in the
+/// input box, unsent, where Enter sends it. Neither resume runs the command
+/// again, which `unchanged` checks, and the second gives nothing back.
 pub(super) fn resume_twice(root: &Path, start: impl Fn(usize) -> Terminal, unchanged: impl Fn()) {
     let before = records(root);
     assert!(!before.iter().any(|r| r["type"] == "tool_outcome"));
@@ -294,11 +295,15 @@ pub(super) fn resume_twice(root: &Path, start: impl Fn(usize) -> Terminal, uncha
             terminal.answer("y");
         }
         terminal.wait_for("nothing that was interrupted runs again");
-        terminal.until(|_| {
-            records(root)
-                .iter()
-                .any(|record| record["type"] == "turn_finished" && record["turn"] == 2)
-        });
+        if pass == 0 {
+            terminal.wait_for("back in the input box, unsent");
+            terminal.keys("\r");
+            terminal.until(|_| {
+                records(root)
+                    .iter()
+                    .any(|record| record["type"] == "turn_finished" && record["turn"] == 2)
+            });
+        }
         terminal.keys("\x04");
         assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
         assert!(terminal.cooked());
@@ -307,19 +312,22 @@ pub(super) fn resume_twice(root: &Path, start: impl Fn(usize) -> Terminal, uncha
         let count = |kind: &str| all.iter().filter(|record| record["type"] == kind).count();
         assert_eq!(count("resumed"), pass + 1);
         assert_eq!(count("tool_intent"), 1);
+        assert_eq!(count("input_returned"), 1);
         let outcomes = all
             .iter()
             .filter(|record| record["type"] == "tool_outcome")
             .collect::<Vec<_>>();
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0]["status"], "interrupted");
-        assert_eq!(
-            all.iter()
-                .filter(|record| record["type"] == "turn_started"
-                    && record["inputs"].as_array().unwrap().contains(&queued))
-                .count(),
-            1
-        );
+        assert!(!all.iter().any(|record| record["type"] == "turn_started"
+            && record["inputs"].as_array().unwrap().contains(&queued)));
+        let sent = all
+            .iter()
+            .filter(|record| {
+                record["type"] == "user_input" && record["text"] == "queued before crash"
+            })
+            .count();
+        assert_eq!(sent, 2, "the queued input, then the same text sent again");
         fs::write(root.join(format!("resume-{pass}.log")), terminal.shown()).unwrap();
     }
 }

@@ -42,6 +42,20 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 /// The most model requests one turn makes.
 const MAX_STEPS: u32 = 32;
 
+/// What commands can do on this platform, as doctor says it.
+#[cfg(target_os = "linux")]
+pub(crate) const COMMANDS: &str =
+    "available; Ctrl-C and a timeout stop every process a command started";
+
+/// What commands can do on this platform, as doctor says it.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) const COMMANDS: &str =
+    "available; Ctrl-C and a timeout stop the command's process group";
+
+/// What commands can do on this platform, as doctor says it.
+#[cfg(not(unix))]
+pub(crate) const COMMANDS: &str = "not in this build; the Windows beta adds them";
+
 /// Why the sandbox is unavailable in this build, as doctor says it.
 pub(crate) const NO_SANDBOX_PROBE: &str = "this build does not probe the sandbox";
 
@@ -64,6 +78,8 @@ pub(crate) enum LaunchError {
     Connect(#[from] ConnectError),
     #[error("the working directory: {0}")]
     WorkingDir(io::Error),
+    #[error("full-auto runs commands in the sandbox, which is not available here")]
+    FullAuto,
     #[error("the working directory's path holds a configured key; nothing was started")]
     KeyInPath,
     #[error("{} is not trusted; nothing was started", .0.display())]
@@ -87,6 +103,42 @@ pub(crate) enum LaunchError {
     #[cfg(unix)]
     #[error("commands: {0}")]
     Commands(io::Error),
+}
+
+/// The permission modes a session can start in, as `--mode` spells them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum Mode {
+    ReadOnly,
+    Ask,
+    AutoEdit,
+    FullAuto,
+}
+
+impl From<Mode> for PermissionMode {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::ReadOnly => Self::ReadOnly,
+            Mode::Ask => Self::Ask,
+            Mode::AutoEdit => Self::AutoEdit,
+            Mode::FullAuto => Self::FullAuto,
+        }
+    }
+}
+
+/// The mode a session starts in: the one `flag` names, or else the
+/// configuration's, or else ask.
+///
+/// # Errors
+///
+/// Returns [`LaunchError::FullAuto`] for full-auto, which needs the sandbox.
+pub(crate) fn mode(
+    flag: Option<Mode>,
+    configured: Option<PermissionMode>,
+) -> Result<PermissionMode, LaunchError> {
+    match flag.map_or(configured, |flag| Some(flag.into())) {
+        Some(PermissionMode::FullAuto) => Err(LaunchError::FullAuto),
+        mode => Ok(mode.unwrap_or(PermissionMode::Ask)),
+    }
 }
 
 /// Which session a launch opens.
@@ -196,8 +248,8 @@ fn recorded(workspace: &Workspace) -> String {
 }
 
 /// The connection to the model `flag` names, or else `OCLANK_MODEL`, or
-/// else the configuration. The built-in echo is chosen without reading the
-/// configuration at all.
+/// else the configuration. The built-in echo needs no configuration; when
+/// there is one, its mode still applies.
 pub(crate) fn connection(
     flag: Option<&str>,
     redactor: &mut Redactor,
@@ -207,7 +259,14 @@ pub(crate) fn connection(
         None => config::model_variable()?,
     };
     if let Some(model) = chosen.as_ref().filter(|model| connect::is_echo(model)) {
-        return Ok(connect::echo(model)?);
+        // The echo needs no configuration, but one there still sets the
+        // mode, a resumed echo session's included.
+        let mut echo = connect::echo(model)?;
+        echo.mode = match paths::config_dir() {
+            Some(dir) => config::load(&dir, chosen)?.and_then(|config| config.mode),
+            None => None,
+        };
+        return Ok(echo);
     }
     let dir = paths::config_dir().ok_or(LaunchError::NoConfigDir)?;
     let file = dir.join(config::FILE);
@@ -215,7 +274,9 @@ pub(crate) fn connection(
         config::load(&dir, chosen)?.ok_or_else(|| LaunchError::NotConfigured(file.clone()))?;
     let model = config.model.take().ok_or(LaunchError::NoModel(file))?;
     if connect::is_echo(&model) {
-        return Ok(connect::echo(&model)?);
+        let mut echo = connect::echo(&model)?;
+        echo.mode = config.mode;
+        return Ok(echo);
     }
     let variable = |name: &str| env::var_os(name);
     let keychain = keys::os_keychain();
@@ -286,6 +347,9 @@ pub(crate) fn start(
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
     interaction::problems(rules.problems(), &connection.redactor).map_err(LaunchError::Output)?;
+    if let Some(reason) = workspace.unreadable_git() {
+        interaction::unreadable_git(reason, &connection.redactor).map_err(LaunchError::Output)?;
+    }
     let shell = commands(workspace.root(), &connection.excluded_variables)?;
     let personal = config.map(|dir| dir.join("AGENTS.md"));
     let files = Arc::new(FileTools::new(
@@ -422,6 +486,25 @@ mod tests {
             LaunchError::NoConfigDir,
         ];
         assert!(!unreachable.iter().any(no_longer_configured));
+    }
+
+    #[test]
+    fn the_flag_wins_over_the_configured_mode_and_full_auto_is_refused() {
+        assert_eq!(mode(None, None).unwrap(), PermissionMode::Ask);
+        let configured = Some(PermissionMode::ReadOnly);
+        assert_eq!(mode(None, configured).unwrap(), PermissionMode::ReadOnly);
+        assert_eq!(
+            mode(Some(Mode::AutoEdit), configured).unwrap(),
+            PermissionMode::AutoEdit
+        );
+        assert!(matches!(
+            mode(Some(Mode::FullAuto), None),
+            Err(LaunchError::FullAuto)
+        ));
+        assert!(matches!(
+            mode(None, Some(PermissionMode::FullAuto)),
+            Err(LaunchError::FullAuto)
+        ));
     }
 
     #[test]

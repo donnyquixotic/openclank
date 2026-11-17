@@ -1,14 +1,15 @@
 //! Resuming a session: the conversation is rebuilt from its records, and
 //! whatever the session ended in the middle of is closed. A call whose
 //! intent was written may have completed, and the model is told so; one
-//! that never reached its intent is answered as not run. Nothing reruns.
-//! The session then goes on in the current mode, on the current model.
+//! that never reached its intent is answered as not run. Nothing reruns,
+//! and input queued before the end is given back, unsent. The session then
+//! goes on in the current mode, on the current model.
 
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
 use crate::record::{
-    ModeSet, ModelSet, OpenCall, Opened, RecordBody, Spending, ToolCall, ToolOutcome, ToolStatus,
-    TurnEnd, TurnFinished, Usage,
+    InputReturned, ModeSet, ModelSet, OpenCall, Opened, RecordBody, Seq, Spending, ToolCall,
+    ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 
 /// What the model is told of a call that may have run.
@@ -42,6 +43,13 @@ impl Session {
                 cost_usd: Spending::default(),
             }))?;
         }
+        if !left.queued.is_empty() {
+            let text = session.texts(&left.queued);
+            session.append(RecordBody::InputReturned(InputReturned {
+                inputs: left.queued,
+                text,
+            }))?;
+        }
         session.append(RecordBody::Mode(ModeSet { mode: session.mode }))?;
         session.emit(EventKind::Meter(left.spent));
         let model = session.active.binding();
@@ -49,6 +57,20 @@ impl Session {
             session.append(RecordBody::Model(ModelSet { model }))?;
         }
         Ok(session)
+    }
+
+    /// The texts of the `user_input` records `inputs` names, a blank line
+    /// between each.
+    fn texts(&self, inputs: &[Seq]) -> String {
+        self.records
+            .iter()
+            .filter(|record| inputs.contains(&record.seq))
+            .filter_map(|record| match &record.body {
+                RecordBody::UserInput(input) => Some(input.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     /// Answers a call the session ended without answering.

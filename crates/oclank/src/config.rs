@@ -13,6 +13,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use oclank_core::provider::{EndpointId, IdError, ModelRef, ModelRefError, Protocol};
+use oclank_core::record::PermissionMode;
 use oclank_providers::Echo;
 use oclank_providers::catalog::{CatalogEntry, CatalogError};
 use oclank_providers::http::Credential;
@@ -34,6 +35,9 @@ const MAX_BYTES: u64 = 256 * 1024;
 pub(crate) struct Config {
     /// `None` until setup picks one.
     pub(crate) model: Option<ModelRef>,
+    /// The mode a session starts in when `--mode` names none; `None` for
+    /// ask.
+    pub(crate) mode: Option<PermissionMode>,
     pub(crate) endpoints: BTreeMap<EndpointId, EndpointConfig>,
     /// Entries that replace or extend the catalog's.
     pub(crate) models: Vec<CatalogEntry>,
@@ -142,6 +146,7 @@ pub(crate) enum Problem {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     model: Option<String>,
+    mode: Option<PermissionMode>,
     #[serde(default)]
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
@@ -324,6 +329,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         .map_err(Problem::Model)?;
     Ok(Config {
         model,
+        mode: raw.mode,
         endpoints,
         models: raw.models,
         env_exclude: raw.env_exclude,

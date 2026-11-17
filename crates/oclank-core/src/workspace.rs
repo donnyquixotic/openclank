@@ -15,18 +15,17 @@ use crate::permissions::Exclusions;
 pub struct Workspace {
     root: PathBuf,
     git: Option<GitLayout>,
+    /// Why a `.git` around the workspace could not be read, which leaves
+    /// the workspace without a repository.
+    unreadable_git: Option<String>,
     own: Vec<PathBuf>,
 }
 
-/// Where Git keeps a repository's working tree and metadata.
+/// The Git repository a workspace lies in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitLayout {
     /// The top of the working tree, the directory holding `.git`.
     pub root: PathBuf,
-    /// This working tree's own metadata directory.
-    pub git_dir: PathBuf,
-    /// The metadata linked worktrees share; the same as `git_dir` otherwise.
-    pub common_dir: PathBuf,
 }
 
 /// A path a tool call names, resolved.
@@ -39,22 +38,38 @@ pub struct Location {
 }
 
 impl Workspace {
-    /// Opens the workspace at `start`, finding the Git repository around it.
-    /// `own` lists OpenClank's configuration and data directories, which the
-    /// tools never write.
+    /// Opens the workspace at `start`, finding the Git repository around it;
+    /// a `.git` that cannot be read leaves it without one, which
+    /// [`Workspace::unreadable_git`] says. `own` lists OpenClank's
+    /// configuration and data directories, which the tools never write.
     ///
     /// # Errors
     ///
-    /// Returns the error of a `start` that cannot be resolved, or of a `.git`
-    /// entry that cannot be read.
+    /// Returns the error of a `start` or an `own` directory that cannot be
+    /// resolved.
     pub fn open(start: &Path, own: &[PathBuf]) -> io::Result<Self> {
         let root = fs::canonicalize(start)?;
-        let git = GitLayout::find(&root)?;
+        let (git, unreadable_git) = match GitLayout::find(&root) {
+            Ok(git) => (git, None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         let own = own
             .iter()
             .map(|dir| resolve(dir))
             .collect::<io::Result<_>>()?;
-        Ok(Self { root, git, own })
+        Ok(Self {
+            root,
+            git,
+            unreadable_git,
+            own,
+        })
+    }
+
+    /// Why a `.git` around the workspace could not be read, so that the
+    /// session works without a repository.
+    #[must_use]
+    pub fn unreadable_git(&self) -> Option<&str> {
+        self.unreadable_git.as_deref()
     }
 
     /// The directory the session started in, with links resolved.
@@ -145,33 +160,19 @@ impl Location {
 }
 
 impl GitLayout {
-    /// Finds the nearest `.git` at or above `start`, as Git does: a directory,
-    /// or a file naming one with `gitdir:`.
+    /// Finds the nearest directory at or above `start` that holds a `.git`,
+    /// a directory or a file as a linked worktree has.
     fn find(start: &Path) -> io::Result<Option<Self>> {
         for dir in start.ancestors() {
-            let marker = dir.join(".git");
-            let git_dir = match fs::metadata(&marker) {
-                Ok(metadata) if metadata.is_dir() => marker,
+            match fs::metadata(dir.join(".git")) {
                 Ok(_) => {
-                    let text = fs::read_to_string(&marker)?;
-                    let target = text.strip_prefix("gitdir:").map(str::trim).ok_or_else(|| {
-                        io::Error::other(format!("{} names no gitdir", marker.display()))
-                    })?;
-                    fs::canonicalize(dir.join(target))?
+                    return Ok(Some(Self {
+                        root: dir.to_owned(),
+                    }));
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
-            };
-            let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
-                Ok(text) => fs::canonicalize(git_dir.join(text.trim()))?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => git_dir.clone(),
-                Err(error) => return Err(error),
-            };
-            return Ok(Some(Self {
-                root: dir.to_owned(),
-                git_dir,
-                common_dir,
-            }));
+            }
         }
         Ok(None)
     }
