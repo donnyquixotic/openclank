@@ -1,6 +1,5 @@
 //! The `openai_compatible` adapter: one chat-completions request per
-//! attempt, sent to an admitted, pinned destination over TLS unless the
-//! endpoint allows a local plaintext service, its credential in the
+//! attempt, sent to the configured base URL, its credential in the
 //! `Authorization` header and nowhere else, and its response read in bounded
 //! chunks through the framer and the decoder. The adapter never retries:
 //! every failure is reported as the variant that says what it proves.
