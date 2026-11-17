@@ -97,7 +97,6 @@ fn every_failure() -> Vec<ProviderError> {
             InvalidReason::OversizedStream,
             InvalidReason::OversizedFrame,
             InvalidReason::EofBeforeDone,
-            InvalidReason::DataAfterDone,
         ]
         .map(|reason| ProviderError::InvalidDelivery { reason, usage }),
     );

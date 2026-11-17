@@ -87,9 +87,7 @@ impl Session {
             Ok(location) => location,
             Err(error) => return self.failed(op, &call, error.into(), began).map(Into::into),
         };
-        let denial = if self.mode == PermissionMode::ReadOnly {
-            Some((DenyReason::Rule, READ_ONLY))
-        } else if files.workspace().is_protected(&location) {
+        let denial = if files.workspace().is_protected(&location) {
             Some((DenyReason::ProtectedPath, PROTECTED))
         } else if files
             .workspace()
@@ -119,6 +117,16 @@ impl Session {
         if cancel.is_cancelled() {
             self.not_executed(op, None, STOPPING)?;
             return Ok(Ran::Stopped);
+        }
+        // Decided once preparation is over, since a switch to read-only can
+        // arrive while it runs.
+        if self.mode == PermissionMode::ReadOnly {
+            self.write_outcome(ToolOutcome {
+                status: ToolStatus::Denied,
+                reason: Some(DenyReason::Rule),
+                ..outcome(op, READ_ONLY.to_owned())
+            })?;
+            return Ok(Ran::Finished);
         }
         let display = change_display(&self.redactor, change.display());
         let verdict = if location.inside() {
@@ -170,7 +178,8 @@ impl Session {
     }
 
     /// Keeps what `change`'s existing file holds, for undo, before its
-    /// intent, unless the file is as this turn's own last write left it.
+    /// intent, once per path in a turn: a path this turn already changed
+    /// has its content before the turn kept.
     /// Content that cannot be kept refuses the call before its intent.
     fn keep_preimage(
         &mut self,

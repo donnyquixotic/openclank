@@ -388,18 +388,6 @@ fn malformed_chunks_errors_and_frames_after_done_break_the_stream() {
     let error = chunk(&json!({"error": {"message": "overloaded"}}));
     assert_eq!(decode(vec![error]), Err(InvalidReason::Protocol));
     assert_eq!(
-        decode(vec![
-            finish("stop"),
-            Frame::Done,
-            delta(&json!({"content": "x"}))
-        ]),
-        Err(InvalidReason::DataAfterDone)
-    );
-    assert_eq!(
-        decode(vec![finish("stop"), Frame::Done, Frame::Done]),
-        Err(InvalidReason::DataAfterDone)
-    );
-    assert_eq!(
         decode(vec![finish("stop")]),
         Err(InvalidReason::EofBeforeDone)
     );

@@ -274,7 +274,8 @@ fn an_edit_in_read_only_is_a_tool_not_offered_this_turn() {
 #[test]
 fn an_edit_after_a_switch_to_read_only_is_refused_without_a_prompt() {
     let root = Scratch::new();
-    // The switch is taken while the first edit's prompt waits.
+    // The switch arrives once the calls are recorded and is taken while the
+    // first edit is prepared.
     let (bodies, _) = turn_switching(
         &root,
         PermissionMode::Ask,
@@ -282,14 +283,17 @@ fn an_edit_after_a_switch_to_read_only_is_refused_without_a_prompt() {
             ("a", "write", r#"{"path":"a.txt","content":"x"}"#),
             ("b", "write", r#"{"path":"b.txt","content":"x"}"#),
         ],
-        vec![PromptAnswer::Yes],
+        Vec::new(),
         Some(PermissionMode::ReadOnly),
     );
-    assert_eq!(prompts(&bodies).len(), 1, "only the first edit asks");
-    let last = outcomes(&bodies).pop().unwrap();
-    assert_eq!(last.status, ToolStatus::Denied);
-    assert_eq!(last.reason, Some(DenyReason::Rule));
-    assert!(!root.join("b.txt").exists());
+    assert_eq!(prompts(&bodies), []);
+    let refused = outcomes(&bodies);
+    assert_eq!(refused.len(), 2);
+    for outcome in refused {
+        assert_eq!(outcome.status, ToolStatus::Denied);
+        assert_eq!(outcome.reason, Some(DenyReason::Rule));
+    }
+    assert!(!root.join("a.txt").exists() && !root.join("b.txt").exists());
 }
 
 #[test]

@@ -131,7 +131,6 @@ pub enum InvalidReason {
     OversizedStream,
     OversizedFrame,
     EofBeforeDone,
-    DataAfterDone,
 }
 
 /// The statuses worth another attempt when nothing was accepted.

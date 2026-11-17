@@ -72,4 +72,23 @@ mod tests {
             .collect();
         assert_eq!(names, ["GITHUB_TOKEN", "PATH", "SSH_AUTH_SOCK"]);
     }
+
+    #[test]
+    fn variables_that_are_not_text_pass_the_runner_but_not_the_supervisor() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+        let environment = Environment::new(
+            [
+                (raw(b"LANG_\xff"), raw(b"x")),
+                (raw(b"DATA"), raw(b"\xfe\xff")),
+                (raw(b"PATH"), raw(b"/usr/bin")),
+                (raw(b"SECRET_EXTRA"), raw(b"\xff")),
+            ],
+            &["SECRET_EXTRA".to_owned()],
+        );
+        let names: Vec<&OsString> = environment.variables().keys().collect();
+        assert_eq!(names, [&raw(b"DATA"), &raw(b"LANG_\xff"), &raw(b"PATH")]);
+        #[cfg(target_os = "linux")]
+        assert_eq!(environment.text().into_keys().collect::<Vec<_>>(), ["PATH"]);
+    }
 }
