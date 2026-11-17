@@ -28,7 +28,6 @@ key = { env = "CI_LLM_KEY" }
 [endpoints.local]
 protocol = "openai_compatible"
 base_url = "http://127.0.0.1:8080/v1"
-allow_local = true
 
 [[models]]
 endpoint = "local"
@@ -89,7 +88,6 @@ fn a_full_configuration_reads_as_written() {
     let openrouter = &config.endpoints[&"openrouter".parse::<EndpointId>().unwrap()];
     assert_eq!(openrouter.protocol, Protocol::OpenAiCompatible);
     assert_eq!(openrouter.key, Some(KeySource::Keychain));
-    assert!(!openrouter.allow_local);
     assert_eq!(
         openrouter.dialect.reasoning_param,
         ReasoningParam::ReasoningObject
@@ -102,7 +100,6 @@ fn a_full_configuration_reads_as_written() {
     assert_eq!(key("work"), &Some(KeySource::File));
     assert_eq!(key("ci"), &Some(KeySource::Env("CI_LLM_KEY".to_owned())));
     assert_eq!(key("local"), &None);
-    assert!(config.endpoints[&"local".parse::<EndpointId>().unwrap()].allow_local);
     assert_eq!(config.models.len(), 1);
     assert_eq!(config.models[0].model, model("local", "qwen3-coder"));
     assert_eq!(config.models[0].prices, None);

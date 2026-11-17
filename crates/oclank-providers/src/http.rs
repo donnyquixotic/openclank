@@ -1,8 +1,7 @@
 //! What every HTTP adapter shares, whatever its wire protocol: the
-//! endpoint's credential, where its requests go and the client that reaches
-//! only that place, the deadline every wait runs under, the admission of
-//! what the host resolves to, and the failure a non-success status stands
-//! for, with a redacted excerpt of its body.
+//! endpoint's credential, where its requests go and the client that sends
+//! them, the deadline every wait runs under, and the failure a non-success
+//! status stands for, with a redacted excerpt of its body.
 
 use std::fmt;
 use std::future::poll_fn;
@@ -17,8 +16,6 @@ use reqwest::header::RETRY_AFTER;
 use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
-
-use crate::destination::{self, Destination, Reach, Refusal};
 
 /// The most of an error response's body kept as its excerpt, in bytes.
 const MAX_EXCERPT_BYTES: usize = 4 * 1024;
@@ -55,90 +52,44 @@ pub enum EndpointError {
     /// The base URL does not parse, or has no host.
     #[error("the endpoint's base URL is not a usable URL: {0}")]
     Url(String),
-    /// The scheme is neither `https` nor, for a local endpoint, `http`.
-    #[error("the endpoint's scheme `{0}` is not https, or http for a local server")]
+    /// The scheme is neither `https` nor `http`.
+    #[error("the endpoint's scheme `{0}` is not https or http")]
     Scheme(String),
 }
 
-/// Where an endpoint's requests go, and what it may reach.
+/// Where an endpoint's requests go.
 pub(crate) struct Target {
     pub(crate) url: Url,
-    host: String,
-    port: u16,
-    reach: Reach,
 }
 
 impl Target {
-    /// Requests to `path` under `base_url`, over `https`, or plaintext `http`
-    /// when `allow_local` admits a local server.
-    pub(crate) fn new(
-        base_url: &str,
-        path: &str,
-        allow_local: bool,
-    ) -> Result<Self, EndpointError> {
+    /// Requests to `path` under `base_url`, over `https` or `http`.
+    pub(crate) fn new(base_url: &str, path: &str) -> Result<Self, EndpointError> {
         let joined = format!("{}/{path}", base_url.trim_end_matches('/'));
         let url = Url::parse(&joined).map_err(|error| EndpointError::Url(error.to_string()))?;
-        let reach = match url.scheme() {
-            "https" if allow_local => Reach::Local,
-            "https" => Reach::Public,
-            "http" if allow_local => Reach::LocalPlaintext,
+        match url.scheme() {
+            "https" | "http" => {}
             other => return Err(EndpointError::Scheme(other.to_owned())),
-        };
-        let host = url
-            .host_str()
-            .ok_or_else(|| EndpointError::Url("it has no host".to_owned()))?
-            .to_owned();
-        let port = url
-            .port_or_known_default()
-            .ok_or_else(|| EndpointError::Url("it has no port".to_owned()))?;
-        Ok(Self {
-            url,
-            host,
-            port,
-            reach,
-        })
-    }
-
-    /// Resolves the host once and admits what it resolves to.
-    pub(crate) async fn admit(
-        &self,
-        cancel: &CancellationToken,
-        idle: Duration,
-        deadline: Instant,
-    ) -> Result<Destination, Failed> {
-        let resolved = destination::resolve(&self.host, self.port, self.reach);
-        match race(resolved, cancel, idle, deadline).await {
-            Raced::Done(Ok(destination)) => Ok(destination),
-            Raced::Done(Err(Refusal::Unresolved { .. })) | Raced::TimedOut => {
-                Err(Box::new(refused(RefusedReason::Resolution)))
-            }
-            Raced::Done(Err(Refusal::NotGlobal { .. } | Refusal::Plaintext { .. })) => {
-                Err(Box::new(refused(RefusedReason::Destination)))
-            }
-            Raced::Cancelled => Err(Box::new(cancelled(UsageSeen::default()))),
         }
+        if url.host_str().is_none() {
+            return Err(EndpointError::Url("it has no host".to_owned()));
+        }
+        Ok(Self { url })
     }
 
-    /// A client that reaches only `destination`: pinned addresses, no proxy,
-    /// no redirects, no transport retries and no pooled connections.
-    pub(crate) fn client(
-        &self,
-        destination: &Destination,
-        connect_timeout: Duration,
-    ) -> Result<Client, Failed> {
+    /// The client requests to the target go through. It follows no redirect,
+    /// so the key goes to no other host, and it neither retries nor pools.
+    pub(crate) fn client(connect_timeout: Duration) -> Result<Client, Failed> {
         install_crypto_provider();
         Client::builder()
             .user_agent(concat!("oclank/", env!("CARGO_PKG_VERSION")))
-            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             // A resend the transport makes on its own is a second request
             // the endpoint may bill; every attempt is the engine's.
             .retry(reqwest::retry::never())
-            .https_only(self.reach.https())
             .connect_timeout(connect_timeout)
             .pool_max_idle_per_host(0)
             .tls_backend_rustls()
-            .resolve_to_addrs(destination.host(), destination.addresses())
             .build()
             .map_err(|_| {
                 Box::new(ProviderError::Unsupported {
@@ -267,23 +218,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_target_reaches_as_far_as_its_scheme_and_allow_local_say() {
-        let reach = |url: &str, allow_local| Target::new(url, "p", allow_local).map(|t| t.reach);
-        assert_eq!(reach("https://api.example/v1", false), Ok(Reach::Public));
-        assert_eq!(reach("https://gpu.lan/v1", true), Ok(Reach::Local));
-        assert_eq!(
-            reach("http://127.0.0.1:8080/v1", true),
-            Ok(Reach::LocalPlaintext)
-        );
-        assert_eq!(
-            reach("http://127.0.0.1:8080/v1", false),
-            Err(EndpointError::Scheme("http".to_owned()))
-        );
-        let target = Target::new("https://api.example/v1/", "chat/completions", false).unwrap();
+    fn a_target_is_any_http_or_https_url_with_a_host() {
+        let target = Target::new("https://api.example/v1/", "chat/completions").unwrap();
         assert_eq!(
             target.url.as_str(),
             "https://api.example/v1/chat/completions"
         );
-        assert_eq!((target.host.as_str(), target.port), ("api.example", 443));
+        assert!(Target::new("http://127.0.0.1:8080/v1", "p").is_ok());
+        assert!(matches!(
+            Target::new("ftp://files.example", "p"),
+            Err(EndpointError::Scheme(scheme)) if scheme == "ftp"
+        ));
+        assert!(matches!(
+            Target::new("not a url", "p"),
+            Err(EndpointError::Url(_))
+        ));
     }
 }

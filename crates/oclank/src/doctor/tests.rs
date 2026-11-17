@@ -17,7 +17,6 @@ key = "keychain"
 [endpoints.local]
 protocol = "openai_compatible"
 base_url = "http://127.0.0.1:8080/v1"
-allow_local = true
 "#;
 
 const LOCAL_MODEL: &str = r#"
@@ -147,7 +146,7 @@ fn an_unusable_endpoint_fails_on_its_own_line() {
     let text = r#"
 [endpoints.plain]
 protocol = "openai_compatible"
-base_url = "http://llm.example/v1"
+base_url = "ftp://llm.example/v1"
 
 [endpoints.native]
 protocol = "anthropic_messages"
@@ -156,7 +155,7 @@ base_url = "https://api.anthropic.com"
     let checks = report(Some(text), None);
     let plain = line(&checks, "endpoint plain");
     assert_eq!(plain.status, Status::Fail);
-    assert!(plain.detail.contains("`http`"), "{plain:?}");
+    assert!(plain.detail.contains("`ftp`"), "{plain:?}");
     let native = line(&checks, "endpoint native");
     assert_eq!(native.status, Status::Fail);
     assert!(native.detail.contains("anthropic_messages"), "{native:?}");

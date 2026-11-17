@@ -13,8 +13,6 @@ fn status(code: u16, retry_after: Option<Duration>) -> ProviderError {
 fn retries_follow_the_table_and_never_after_accepted_content() {
     let refused = |reason| ProviderError::Refused { reason };
     assert!(refused(RefusedReason::ConnectionRefused).retryable(false));
-    assert!(refused(RefusedReason::Resolution).retryable(false));
-    assert!(!refused(RefusedReason::Destination).retryable(false));
     for code in [408, 429, 500, 502, 503, 504, 529] {
         assert!(status(code, None).retryable(false), "{code}");
         assert!(!status(code, None).retryable(true), "{code} after content");
@@ -74,8 +72,6 @@ fn every_failure() -> Vec<ProviderError> {
     let usage = UsageSeen::default();
     let mut failures: Vec<ProviderError> = [
         RefusedReason::ConnectionRefused,
-        RefusedReason::Resolution,
-        RefusedReason::Destination,
         RefusedReason::RequestTooLarge,
     ]
     .into_iter()
@@ -107,10 +103,7 @@ fn every_failure() -> Vec<ProviderError> {
 /// Whether the retry table allows another attempt.
 fn table_allows(error: &ProviderError, accepted: bool) -> bool {
     match error {
-        ProviderError::Refused { reason } => matches!(
-            reason,
-            RefusedReason::ConnectionRefused | RefusedReason::Resolution
-        ),
+        ProviderError::Refused { reason } => *reason == RefusedReason::ConnectionRefused,
         ProviderError::Status { code, .. } => {
             !accepted && [408, 429, 500, 502, 503, 504, 529].contains(code)
         }

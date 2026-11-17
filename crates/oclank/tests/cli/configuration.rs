@@ -59,7 +59,6 @@ fn exec_talks_to_the_configured_endpoint_with_its_key_in_one_header() {
 [endpoints.fixture]
 protocol = "openai_compatible"
 base_url = "http://127.0.0.1:{port}/v1"
-allow_local = true
 key = {{ env = "OCLANK_TEST_KEY" }}
 dialect = {{ usage_include = true }}
 
@@ -323,13 +322,12 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
         written.contains("model = \"local/small-coder\""),
         "{written}"
     );
-    assert!(written.contains("allow_local = true"), "{written}");
     assert!(!written.contains("prices"), "{written}");
 }
 
 /// The configuration of an unreachable `fixture/small`, whose key comes
 /// from `OCLANK_TEST_KEY`.
-const UNREACHABLE: &str = "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nallow_local = true\nkey = { env = \"OCLANK_TEST_KEY\" }\n\n[[models]]\nendpoint = \"fixture\"\nmodel = \"small\"\nname = \"Small\"\ncontext = 8192\nmax_output = 1024\nprices = { input = \"1\", output = \"2\" }\nimages = false\ntools = true\nreasoning = \"none\"\n";
+const UNREACHABLE: &str = "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nkey = { env = \"OCLANK_TEST_KEY\" }\n\n[[models]]\nendpoint = \"fixture\"\nmodel = \"small\"\nname = \"Small\"\ncontext = 8192\nmax_output = 1024\nprices = { input = \"1\", output = \"2\" }\nimages = false\ntools = true\nreasoning = \"none\"\n";
 
 /// Runs `oclank exec` with `args` on the configuration in `data`, the key
 /// variable set to `key` when there is one.
@@ -392,7 +390,7 @@ fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
     std::fs::create_dir_all(&inside).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nallow_local = true\nkey = { env = \"OCLANK_TEST_KEY\" }\n\n[[models]]\nendpoint = \"fixture\"\nmodel = \"small\"\nname = \"Small\"\ncontext = 8192\nmax_output = 1024\nprices = { input = \"1\", output = \"2\" }\nimages = false\ntools = true\nreasoning = \"none\"\n",
+        "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nkey = { env = \"OCLANK_TEST_KEY\" }\n\n[[models]]\nendpoint = \"fixture\"\nmodel = \"small\"\nname = \"Small\"\ncontext = 8192\nmax_output = 1024\nprices = { input = \"1\", output = \"2\" }\nimages = false\ntools = true\nreasoning = \"none\"\n",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
