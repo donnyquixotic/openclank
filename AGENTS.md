@@ -6,15 +6,15 @@ The conventions every contributor and every agent follows in this repository. Th
 
 | Path | Holds |
 | --- | --- |
-| `crates/oclank-core` | The engine: commands and events, the session loop, durable session records, context assembly, tools, permissions, skills, delegation, and the provider contract |
-| `crates/oclank-providers` | Provider adapters (OpenAI-compatible, Anthropic) and the model catalog |
+| `crates/oclank-core` | The engine: commands and events, the session loop, session records, the system prompt, the workspace and its tools, permissions, redaction, and the provider contract |
+| `crates/oclank-providers` | Provider adapters (OpenAI-compatible, and the built-in echo) and the model catalog |
 | `crates/oclank-tui` | The terminal user interface |
-| `crates/oclank` | The `oclank` binary: argument parsing, setup, headless mode, process entry points |
+| `crates/oclank` | The `oclank` binary: argument parsing, setup, keys, configuration, `doctor`, headless mode, the command launchers and process entry points |
 | `ci/` | Scripts the CI workflows run; each one also runs locally |
 | `.config/` | The nextest configuration |
 | `.github/` | Workflows, templates, Dependabot, code owners |
 
-Dependencies point inward: the binary depends on everything, the providers and the interface depend on the core, and the core depends on no other workspace crate. Platform-specific code sits behind small adapters in the crate that owns the boundary; `cfg(unix)` and `cfg(windows)` never appear in the engine, the providers, the skills or the session store.
+Dependencies point inward: the binary depends on everything, the providers and the interface depend on the core, and the core depends on no other workspace crate. Platform-specific code sits behind small adapters in the crate that owns the boundary; `cfg(unix)` and `cfg(windows)` never appear in the engine, the providers or the session store.
 
 ## Commands
 
@@ -34,7 +34,7 @@ The applicable local checks pass before a pull request is opened; CONTRIBUTING.m
 
 ## Lints and size
 
-The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the listed `nursery` and `restriction` lints are errors. `unwrap`, `expect` and `panic` are denied outside tests. `print!`, `println!` and `eprintln!` are denied everywhere, tests included; output goes through a locked `io::Write` handle. `#[allow]` is denied; the one exception mechanism is `#[expect(lint, reason = "...")]`, which fails the build when the reason stops being true. `clippy.toml` sets the function limit at 100 lines and the cognitive-complexity ceiling at 20; a function that needs more is split, or earns its `expect`. Files normally stay under about 500 lines. A cohesive operation may exceed that guideline with a scoped rationale accepted in review; do not introduce interfaces solely to meet a line count. `unsafe_code` is denied in every crate; the one exception is the sandbox supervisor module, which carries `#[expect(unsafe_code, reason = "...")]` per platform for process creation and the sandbox syscalls, and nothing else in the workspace may carry one.
+The lint table in `Cargo.toml` is the rule. Clippy `all` and `pedantic` plus the listed `nursery` and `restriction` lints are errors. `unwrap`, `expect` and `panic` are denied outside tests. `print!`, `println!` and `eprintln!` are denied everywhere, tests included; output goes through a locked `io::Write` handle. `#[allow]` is denied; the one exception mechanism is `#[expect(lint, reason = "...")]`, which fails the build when the reason stops being true. `clippy.toml` sets the function limit at 100 lines and the cognitive-complexity ceiling at 20; a function that needs more is split, or earns its `expect`. Files normally stay under about 500 lines. A cohesive operation may exceed that guideline with a scoped rationale accepted in review; do not introduce interfaces solely to meet a line count. `unsafe_code` is denied in every crate. The one exception today is a test of the command supervisor, which carries `#[expect(unsafe_code, reason = "...")]` for the signal handler it installs; the sandbox may carry one per platform for its syscalls, and nothing else in the workspace may carry one.
 
 ## Code style
 

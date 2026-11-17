@@ -183,15 +183,11 @@ impl Decoder {
     ///
     /// # Errors
     ///
-    /// Returns why the stream broke the protocol: a frame after `[DONE]`, a
-    /// chunk that is not JSON or carries an error, content after the finish
-    /// reason, a second finish reason that differs from the first, a call
-    /// that never named itself, or
-    /// argument text past its bound before its call could start.
+    /// Returns why the stream broke the protocol: a chunk that is not JSON
+    /// or carries an error, content after the finish reason, a second finish
+    /// reason that differs from the first, a call that never named itself,
+    /// or argument text past its bound before its call could start.
     pub fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, InvalidReason> {
-        if self.done {
-            return Err(InvalidReason::DataAfterDone);
-        }
         let mut events = Vec::new();
         match frame {
             Frame::Data(text) => {

@@ -28,7 +28,7 @@ pub mod test_support;
 mod turn;
 mod worker;
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -38,7 +38,6 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
-use crate::hash::ContentHash;
 use crate::permissions::{RuleFiles, Rules};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
@@ -47,8 +46,7 @@ use crate::record::{
 };
 use crate::redact::Redactor;
 use crate::tools::FileTools;
-pub use calls::Registry;
-use calls::{Offering, registry};
+use calls::{Offering, Registry, registry};
 pub use commands::Ending;
 use error::error_message;
 use model::Active;
@@ -95,8 +93,6 @@ pub struct Setup {
     pub limits: Limits,
     /// The most model requests one turn makes.
     pub max_steps: u32,
-    /// The tools this build has, which a call's answer names.
-    pub tools: Registry,
     /// The file tools; without them, a turn offers none.
     pub files: Option<Arc<FileTools>>,
     /// The process adapter; without it, a turn offers no shell.
@@ -180,13 +176,13 @@ pub struct Session {
     /// Shared with the read workers, which skip what the exclusions name.
     rules: Arc<Rules>,
     rule_files: Option<RuleFiles>,
-    /// What this turn's own writes left each path holding, so a later
-    /// edit of the same path in the turn keeps no second undo copy.
-    touched_this_turn: HashMap<PathBuf, ContentHash>,
+    /// The paths this turn's own writes changed, whose content before the
+    /// turn is already kept for undo.
+    touched_this_turn: HashSet<PathBuf>,
     /// Directories outside the workspace the user allowed reads beneath for
     /// the rest of the session.
     outside_reads: Vec<PathBuf>,
-    /// Set while an edit waits for its answer, and cleared once the prompt
+    /// Set while a call waits for its answer, and cleared once the prompt
     /// is answered or left.
     prompt: Option<approval::OpenPrompt>,
     /// What the front-end sends, once [`Session::run`] drives the session;
@@ -275,7 +271,7 @@ impl Session {
             system: setup.system,
             limits: setup.limits,
             max_steps: setup.max_steps,
-            tools: registry(setup.tools, setup.files.is_some(), setup.shell.is_some()),
+            tools: registry(setup.files.is_some(), setup.shell.is_some()),
             files: setup.files,
             shell: setup.shell,
             offering: None,
@@ -284,7 +280,7 @@ impl Session {
             mode: setup.mode,
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
-            touched_this_turn: HashMap::new(),
+            touched_this_turn: HashSet::new(),
             prompt: None,
             inbox: None,
             quitting: false,

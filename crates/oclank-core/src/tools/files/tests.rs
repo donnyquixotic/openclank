@@ -56,7 +56,7 @@ fn change(tools: &FileTools, tool: WriteTool, value: Value) -> Result<String, Wr
     let call = write_call(tool, value);
     let location = tools.workspace().locate(call.path()).unwrap();
     let change = tools.prepare(&call, &location)?;
-    Ok(tools.save(&change).unwrap())
+    Ok(tools.save(&change, &Exclusions::default()).unwrap())
 }
 
 fn edit_class(failure: WriteFailure) -> EditClass {
@@ -164,6 +164,29 @@ fn a_key_across_a_grep_or_guidance_cut_is_redacted_before_it() {
     let read = run(&tools, ReadTool::Read, json!({"path": "src/lib.rs"})).unwrap();
     assert!(!read.contains("hunter"), "{read}");
     assert!(read.contains(&padding));
+}
+
+#[test]
+fn a_write_beneath_nested_guidance_adds_it_once() {
+    let root = Scratch::new();
+    fs::create_dir(root.join(".git")).unwrap();
+    root.file("src/AGENTS.md", "Nested rules.");
+    let tools = tools(&root);
+    let first = change(
+        &tools,
+        WriteTool::Write,
+        json!({"path": "src/new.rs", "content": "fn f() {}\n"}),
+    )
+    .unwrap();
+    assert!(
+        first.starts_with(
+            "Repository guidance from src/AGENTS.md (applies to src/):\nNested rules.\n"
+        ),
+        "{first}"
+    );
+    assert!(first.ends_with("new.rs (10 bytes)."), "{first}");
+    let read = run(&tools, ReadTool::Read, json!({"path": "src/new.rs"})).unwrap();
+    assert!(!read.contains("Nested rules."));
 }
 
 #[test]

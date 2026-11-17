@@ -16,13 +16,7 @@ fn recorded_exclusions_do_not_enable_tools_in_the_empty_offering_path() {
         ]),
         reply("done"),
     ]));
-    let setup = setup(
-        Arc::clone(&provider),
-        &Options {
-            registered: &["read", "list", "grep", "read_output"],
-            ..PLAIN
-        },
-    );
+    let setup = setup(Arc::clone(&provider), &PLAIN);
     let mut session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
     session
         .submit("go".to_owned(), InputSource::ExecArg)
@@ -123,10 +117,6 @@ fn assert_model_sees_each_call_once(messages: &[Message], expected: &[(&str, &st
 
 #[test]
 fn a_call_naming_a_tool_the_turn_did_not_offer_is_answered_and_never_evaluated() {
-    let options = Options {
-        registered: &["read"],
-        ..PLAIN
-    };
     let mut h = harness_with(
         vec![
             calls(&[
@@ -141,7 +131,7 @@ fn a_call_naming_a_tool_the_turn_did_not_offer_is_answered_and_never_evaluated()
             ]),
             reply("Understood."),
         ],
-        &options,
+        &PLAIN,
     );
     let finished = h.say("Look around.");
     assert_eq!(finished.reason, TurnEnd::Completed);
@@ -158,7 +148,7 @@ fn a_call_naming_a_tool_the_turn_did_not_offer_is_answered_and_never_evaluated()
         (
             "c1",
             "read",
-            r#"The tool "read" is not available this turn; use only the tools offered in this request."#,
+            r#"No tool named "read" exists; use only the tools offered in this request."#,
         ),
         (
             "c2",
@@ -234,14 +224,5 @@ fn a_rejected_call_is_answered_by_its_disposition_even_when_not_offered() {
     assert_eq!(
         rejected,
         [Disposition::NotExecutable(RejectReason::Unparsed)]
-    );
-}
-
-#[test]
-fn the_users_own_command_is_never_a_registered_tool() {
-    let tools = Registry::new(["user_shell".to_owned(), "read".to_owned()]);
-    assert_eq!(
-        tools.not_offered("user_shell"),
-        r#"No tool named "user_shell" exists; use only the tools offered in this request."#
     );
 }

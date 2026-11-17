@@ -29,6 +29,17 @@ fn turn(
     calls: &[(&str, &str, &str)],
     answers: Vec<PromptAnswer>,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>) {
+    turn_switching(root, mode, calls, answers, None)
+}
+
+/// As [`turn`], switching to `switch` once the model's calls are recorded.
+fn turn_switching(
+    root: &Path,
+    mode: PermissionMode,
+    calls: &[(&str, &str, &str)],
+    answers: Vec<PromptAnswer>,
+    switch: Option<PermissionMode>,
+) -> (Vec<RecordBody>, Arc<FakeProvider>) {
     let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![fake::calls(calls), reply("done")]));
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
@@ -56,6 +67,10 @@ fn turn(
                     .expect("an unexpected prompt"),
             },
             RecordBody::TurnFinished(_) => Command::Quit,
+            RecordBody::ModelOutput(_) => match switch {
+                Some(mode) => Command::SetMode(mode),
+                None => return,
+            },
             _ => return,
         };
         sender.try_send(command).unwrap();
@@ -235,6 +250,50 @@ fn an_edit_outside_asks_every_time_even_in_auto_edit() {
     assert_eq!(prompts(&bodies), [None, None]);
     assert!(outside.join("a.txt").exists());
     assert!(!outside.join("b.txt").exists());
+}
+
+#[test]
+fn an_edit_in_read_only_is_a_tool_not_offered_this_turn() {
+    let root = Scratch::new();
+    let (bodies, _) = turn(
+        &root,
+        PermissionMode::ReadOnly,
+        &[("a", "write", r#"{"path":"new.txt","content":"x"}"#)],
+        Vec::new(),
+    );
+    let [outcome] = outcomes(&bodies)[..] else {
+        panic!("one outcome");
+    };
+    assert_eq!(outcome.reason, Some(DenyReason::NotOffered));
+    assert_eq!(
+        text(outcome),
+        r#"The tool "write" is not available this turn; use only the tools offered in this request."#
+    );
+}
+
+#[test]
+fn an_edit_after_a_switch_to_read_only_is_refused_without_a_prompt() {
+    let root = Scratch::new();
+    // The switch arrives once the calls are recorded and is taken while the
+    // first edit is prepared.
+    let (bodies, _) = turn_switching(
+        &root,
+        PermissionMode::Ask,
+        &[
+            ("a", "write", r#"{"path":"a.txt","content":"x"}"#),
+            ("b", "write", r#"{"path":"b.txt","content":"x"}"#),
+        ],
+        Vec::new(),
+        Some(PermissionMode::ReadOnly),
+    );
+    assert_eq!(prompts(&bodies), []);
+    let refused = outcomes(&bodies);
+    assert_eq!(refused.len(), 2);
+    for outcome in refused {
+        assert_eq!(outcome.status, ToolStatus::Denied);
+        assert_eq!(outcome.reason, Some(DenyReason::Rule));
+    }
+    assert!(!root.join("a.txt").exists() && !root.join("b.txt").exists());
 }
 
 #[test]

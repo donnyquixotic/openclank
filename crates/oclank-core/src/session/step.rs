@@ -12,7 +12,6 @@ use tokio_util::sync::CancellationToken;
 
 use super::admit::Ran;
 use super::calls::{ToolUse, tool_uses};
-use super::commands::Refusal;
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
 use crate::frontend::EventKind;
@@ -21,8 +20,8 @@ use crate::provider::{
     Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
 };
 use crate::record::{
-    EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody, RequestOutcome,
-    RequestStarted, RequestStatus, StopReason, TurnEnd, Usage,
+    ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody, RequestOutcome, RequestStarted,
+    RequestStatus, StopReason, TurnEnd, Usage,
 };
 use crate::redact::Redactor;
 
@@ -64,9 +63,7 @@ impl Ended {
     /// and `jitter` the uniform value in −1 to 1 its backoff moves by.
     fn of(outcome: Outcome, redactor: &Redactor, next: u32, jitter: f64) -> Self {
         match outcome {
-            // Nothing after `Done` reaches the assembler from here, since
-            // the stream is not read past it, so `after_done` is empty.
-            Outcome::Done { completion, .. } => Self::done(completion),
+            Outcome::Done { completion } => Self::done(completion),
             Outcome::Failed { partial, error } => {
                 Self::failed(partial, &error, redactor, next, jitter)
             }
@@ -189,13 +186,6 @@ impl Session {
         // this loop.
         let mut attempt = 1;
         loop {
-            if self.offering.is_some() && !self.capabilities().tools {
-                self.append(RecordBody::Error(EngineError {
-                    class: Refusal::Unsupported.as_str().to_owned(),
-                    message: "the model no longer takes the tools this turn offers".to_owned(),
-                }))?;
-                return Ok(Next::End(TurnEnd::Error));
-            }
             self.append(RecordBody::RequestStarted(RequestStarted {
                 op,
                 attempt,
@@ -253,7 +243,7 @@ impl Session {
     /// Streams `request` through the assembler, showing redacted text as it
     /// arrives and acting on commands, until the stream settles, ends or
     /// `cancel` fires. A command whose record cannot be written stops the
-    /// session with the request open, for resume to settle.
+    /// session with the request open, for resume to close.
     async fn stream(
         &mut self,
         request: ModelRequest,

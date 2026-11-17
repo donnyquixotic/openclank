@@ -15,12 +15,11 @@ use super::approval::Offer;
 use super::change_display::change_display;
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
-use crate::hash::ContentHash;
 use crate::record::{
     DenyReason, EditClass, ErrorClass, ErrorInfo, ForSession, JsonObject, Op, PermissionMode,
     RecordBody, ToolIntent, ToolOutcome, ToolStatus,
 };
-use crate::tools::{Change, FileTools, Stopped, WriteCall, WriteFailure};
+use crate::tools::{Change, FileTools, WriteCall, WriteFailure};
 use outcome::saved_outcome;
 
 const CANCELLED: &str = "Edit cancelled.";
@@ -32,6 +31,10 @@ const PROTECTED: &str =
 /// What the model is told of an excluded path; it names no path, so an
 /// exclusion discloses nothing.
 const EXCLUDED: &str = "The requested path is excluded from file tools.";
+
+/// What the model is told of an edit in read-only mode, which a switch
+/// during a turn can leave it to make.
+const READ_ONLY: &str = "The session is in read-only mode, so nothing is written.";
 
 /// An admitted edit or write, with the arguments its intent records verbatim.
 pub(super) struct AdmittedWrite {
@@ -115,6 +118,16 @@ impl Session {
             self.not_executed(op, None, STOPPING)?;
             return Ok(Ran::Stopped);
         }
+        // Decided once preparation is over, since a switch to read-only can
+        // arrive while it runs.
+        if self.mode == PermissionMode::ReadOnly {
+            self.write_outcome(ToolOutcome {
+                status: ToolStatus::Denied,
+                reason: Some(DenyReason::Rule),
+                ..outcome(op, READ_ONLY.to_owned())
+            })?;
+            return Ok(Ran::Finished);
+        }
         let display = change_display(&self.redactor, change.display());
         let verdict = if location.inside() {
             self.edit_verdict()
@@ -147,26 +160,26 @@ impl Session {
             return Ok(Ran::Stopped);
         }
         let started = Instant::now();
+        let rules = Arc::clone(&self.rules);
         let (change, saved) = self
             .on_worker(cancel, move || {
-                let saved = files.save(&change);
+                let saved = files.save(&change, rules.exclusions());
                 (change, saved)
             })
             .await?;
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let outcome = saved_outcome(&self.redactor, op, &change, saved, elapsed);
         if outcome.status == ToolStatus::Ok {
-            self.touched_this_turn.insert(
-                change.location().path().to_owned(),
-                ContentHash::of(change.after()),
-            );
+            self.touched_this_turn
+                .insert(change.location().path().to_owned());
         }
         self.write_outcome(outcome)?;
         Ok(Ran::Finished)
     }
 
     /// Keeps what `change`'s existing file holds, for undo, before its
-    /// intent, unless the file is as this turn's own last write left it.
+    /// intent, once per path in a turn: a path this turn already changed
+    /// has its content before the turn kept.
     /// Content that cannot be kept refuses the call before its intent.
     fn keep_preimage(
         &mut self,
@@ -178,7 +191,7 @@ impl Session {
         let Some(before) = change.before() else {
             return Ok(Ok(()));
         };
-        if self.touched_this_turn.get(change.location().path()) == Some(&ContentHash::of(before)) {
+        if self.touched_this_turn.contains(change.location().path()) {
             return Ok(Ok(()));
         }
         match self.writer.save_preimage(op, before) {
@@ -195,8 +208,8 @@ impl Session {
     }
 
     /// What the mode decides about an edit inside the workspace: allowed
-    /// under auto-edit and full-auto, asked about otherwise. Read-only
-    /// offers no edit tool, so it decides one only after a switch mid-turn.
+    /// under auto-edit and full-auto, asked about in ask. Read-only refuses
+    /// an edit before it is decided.
     const fn edit_verdict(&self) -> Verdict {
         match self.mode {
             PermissionMode::AutoEdit | PermissionMode::FullAuto => Verdict::Allowed,
@@ -214,14 +227,6 @@ impl Session {
         began: Instant,
     ) -> Result<Settled, SessionError> {
         let (message, class) = match failure {
-            WriteFailure::Stopped(Stopped::Cancelled) => {
-                self.not_executed(op, None, STOPPING)?;
-                return Ok(Settled::Stopped);
-            }
-            WriteFailure::Stopped(Stopped::TimedOut) => (
-                "The edit timed out before it could run; nothing was written.".to_owned(),
-                None,
-            ),
             WriteFailure::Edit { class, message } => (message, Some(class)),
             WriteFailure::Refused(message) => (message, None),
             WriteFailure::Io(error) => (

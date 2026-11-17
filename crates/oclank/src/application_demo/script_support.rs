@@ -1,4 +1,4 @@
-//! Test-only controls and scope snapshots retain evidence from the actual application child.
+//! Test-only controls the application child obeys, and the scope snapshots it records.
 
 use super::*;
 use oclank_core::frontend::{Command, Event, Submission};

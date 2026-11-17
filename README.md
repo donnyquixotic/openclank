@@ -6,7 +6,7 @@ OpenClank runs an agentic coding session in your terminal: plan, implement, revi
 
 ## Status
 
-Pre-release. The first release, v0.1.0, targets Linux, with macOS verified in CI and a Windows build to follow. Until then, build from source:
+Pre-release. The first release, v0.1.0, targets Linux and macOS; Windows builds and passes its tests in CI, with a beta to follow. Until then, build from source:
 
 ```sh
 cargo install --locked --path crates/oclank

@@ -28,7 +28,7 @@ pub fn matches_builtin_secret_name(path: &Path) -> bool {
 /// Whether one complete component is a built-in secret name, folding ASCII
 /// case only.
 #[must_use]
-pub fn matches_builtin_secret_component(name: &[u8]) -> bool {
+fn matches_builtin_secret_component(name: &[u8]) -> bool {
     EXACT_NAMES
         .iter()
         .any(|exact| name.eq_ignore_ascii_case(exact))

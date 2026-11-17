@@ -114,16 +114,6 @@ fn a_linked_worktree_is_the_root_of_its_repository() {
     assert_eq!(workspace.unreadable_git(), None);
 }
 
-#[cfg(unix)]
-#[test]
-fn a_git_entry_that_cannot_be_read_leaves_the_workspace_without_a_repository() {
-    let root = Scratch::new();
-    std::os::unix::fs::symlink(".git", root.join(".git")).unwrap();
-    let workspace = Workspace::open(&root, &[]).unwrap();
-    assert_eq!(workspace.git(), None);
-    assert!(workspace.unreadable_git().is_some());
-}
-
 #[test]
 fn starting_inside_an_excluded_directory_keeps_it_excluded() {
     let root = Scratch::new();

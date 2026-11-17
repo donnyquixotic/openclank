@@ -143,11 +143,6 @@ fn tools_and_the_choice_are_sent_only_with_tools() {
     for (choice, wire) in [
         (ToolChoice::Auto, json!("auto")),
         (ToolChoice::None, json!("none")),
-        (ToolChoice::Required, json!("required")),
-        (
-            ToolChoice::Named("read".to_owned()),
-            json!({"type": "function", "function": {"name": "read"}}),
-        ),
     ] {
         request.tool_choice = choice;
         let body = json_body(&request, Dialect::default());

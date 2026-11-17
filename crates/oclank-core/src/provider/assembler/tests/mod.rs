@@ -366,15 +366,9 @@ fn data_and_cancellation_after_done_keep_the_completion_final() {
     }
     drop(assembler.push(Ok(text("late"))));
     drop(assembler.cancel());
-    let Outcome::Done {
-        completion,
-        after_done,
-        ..
-    } = assembler.finish()
-    else {
+    let Outcome::Done { completion } = assembler.finish() else {
         panic!("still done");
     };
-    assert_eq!(after_done, Some(InvalidReason::DataAfterDone));
     assert!(completion.usage().input == 10 && !completion.partial);
     assert_eq!(completion.content.len(), 1);
 }

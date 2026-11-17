@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::super::{ContentBlock, Disposition, InvalidReason, RejectReason};
 use serde_json::Value;
 
-use super::{encoded_len, encoded_prefix};
 use crate::record::JsonObject;
 use crate::redact::Redactor;
 
@@ -16,11 +15,10 @@ pub const MAX_CALLS: usize = 32;
 /// The most bytes one call's argument text may reach.
 pub const MAX_ARGS_BYTES: usize = 256 * 1024;
 
-/// The longest id or name a call may carry, encoded on the line.
-pub(crate) const MAX_IDENTITY_BYTES: usize = 256;
+/// The longest id or name a call may carry, in bytes.
+const MAX_IDENTITY_BYTES: usize = 256;
 
-/// The longest presentation copy of a rejected call's arguments, encoded on
-/// the line.
+/// The longest presentation copy of a rejected call's arguments, in bytes.
 const MAX_DISPLAY_BYTES: usize = 4 * 1024;
 
 /// One occurrence of a call.
@@ -67,8 +65,7 @@ impl Calls {
         if self.started.len() == MAX_CALLS {
             return Err(InvalidReason::Oversized);
         }
-        let oversized =
-            encoded_len(&id) > MAX_IDENTITY_BYTES || encoded_len(&name) > MAX_IDENTITY_BYTES;
+        let oversized = id.len() > MAX_IDENTITY_BYTES || name.len() > MAX_IDENTITY_BYTES;
         let duplicate =
             self.newest.contains_key(&index) || self.started.iter().any(|other| other.raw_id == id);
         let mut call = if oversized {
@@ -166,7 +163,8 @@ impl Calls {
                             rejected @ Disposition::NotExecutable(_) => rejected,
                         };
                         let redacted = redactor.redact(&call.args);
-                        let display = encoded_prefix(&redacted, MAX_DISPLAY_BYTES).to_owned();
+                        let display =
+                            redacted[..redacted.floor_char_boundary(MAX_DISPLAY_BYTES)].to_owned();
                         (disposition, JsonObject::new(), Some(display))
                     }
                 };

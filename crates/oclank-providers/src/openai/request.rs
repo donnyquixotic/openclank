@@ -1,6 +1,6 @@
 //! The chat-completions request body: written through a bounded writer, so
-//! a body past its cap is refused before it exists in full, then screened
-//! for credentials as held and with its escapes decoded once.
+//! a body past its cap is refused before it exists in full, then with the
+//! configured keys replaced.
 
 use std::borrow::Cow;
 use std::io;
@@ -24,7 +24,7 @@ struct Body<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tools: Vec<WireTool<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    tool_choice: Option<WireChoice<'a>>,
+    tool_choice: Option<&'static str>,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     stream_options: Option<StreamOptions>,
@@ -102,22 +102,6 @@ struct WireFunction<'a> {
     parameters: &'a JsonObject,
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
-enum WireChoice<'a> {
-    Mode(&'static str),
-    Named {
-        #[serde(rename = "type")]
-        kind: &'static str,
-        function: NamedFunction<'a>,
-    },
-}
-
-#[derive(Serialize)]
-struct NamedFunction<'a> {
-    name: &'a str,
-}
-
 /// Why a request was not built; nothing was sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RequestError {
@@ -187,7 +171,7 @@ pub fn body(
     let body = Body {
         model: request.model.model.as_str(),
         messages,
-        tool_choice: (!request.tools.is_empty()).then(|| choice(&request.tool_choice)),
+        tool_choice: (!request.tools.is_empty()).then(|| choice(request.tool_choice)),
         tools: tools.collect(),
         stream: true,
         stream_options: dialect.usage_include.then_some(StreamOptions {
@@ -233,15 +217,10 @@ const fn effort_name(effort: Effort) -> &'static str {
     }
 }
 
-fn choice(choice: &ToolChoice) -> WireChoice<'_> {
+const fn choice(choice: ToolChoice) -> &'static str {
     match choice {
-        ToolChoice::Auto => WireChoice::Mode("auto"),
-        ToolChoice::None => WireChoice::Mode("none"),
-        ToolChoice::Required => WireChoice::Mode("required"),
-        ToolChoice::Named(name) => WireChoice::Named {
-            kind: "function",
-            function: NamedFunction { name },
-        },
+        ToolChoice::Auto => "auto",
+        ToolChoice::None => "none",
     }
 }
 

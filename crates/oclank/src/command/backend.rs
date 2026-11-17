@@ -99,7 +99,7 @@ impl Backend {
             lookup: Cow::Borrowed(&self.shell),
             argv: Cow::Borrowed(&argv),
             cwd: Cow::Borrowed(&self.workspace),
-            environment: Cow::Borrowed(self.environment.variables()),
+            environment: Cow::Owned(self.environment.text()),
             timeout_ms: u64::try_from(call.timeout().as_millis()).unwrap_or(u64::MAX),
             engine_pid: std::process::id(),
         };

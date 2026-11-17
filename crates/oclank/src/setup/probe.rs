@@ -17,7 +17,7 @@ use crate::connect::Connection;
 const OUTPUT_TOKENS: u32 = 16;
 
 /// Sends one short request to `model` through `connection` and reads the
-/// whole answer; the failure, screened, when there is one.
+/// whole answer; the failure, redacted, when there is one.
 pub(crate) fn probe(model: &ModelRef, connection: &Connection) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

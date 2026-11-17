@@ -9,8 +9,8 @@ pub enum Point {
     Enter,
     /// Input handling and any resulting engine send have completed.
     Tick,
-    /// The operation whose prompt owns the keys once its display and input
-    /// barrier is past; `None` for other input.
+    /// The operation whose prompt owns the keys once its display is shown
+    /// and older input drained; `None` for other input.
     Displayed(Option<oclank_core::record::Op>),
 }
 
@@ -42,7 +42,7 @@ pub(crate) fn at(point: Point) {
     });
 }
 
-/// Reports which prompt owns the keys, once the terminal's barrier completes.
+/// Reports which prompt owns the keys, once the terminal lets keys answer it.
 pub(crate) fn displayed(app: &crate::app::App) {
     if OBSERVER.with_borrow(Option::is_none) {
         return;

@@ -17,9 +17,9 @@ mod provider;
 mod script_support;
 mod terminal;
 
-const ROOT: &str = "OCLANK_M1_ROOT";
-const CASE: &str = "OCLANK_M1_CASE";
-const DRIVER_CASE: &str = "OCLANK_M1_DRIVER_CASE";
+const ROOT: &str = "OCLANK_DEMO_ROOT";
+const CASE: &str = "OCLANK_DEMO_CASE";
+const DRIVER_CASE: &str = "OCLANK_DEMO_DRIVER_CASE";
 
 #[expect(
     clippy::exit,

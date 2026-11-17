@@ -23,7 +23,7 @@ pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 pub const MAX_OPAQUE_BYTES: usize = 256 * 1024;
 
 /// The most content blocks one completion may hold: text and reasoning runs,
-/// opaque blocks and call occurrences, so that its record fits its line.
+/// opaque blocks and call occurrences.
 pub const MAX_BLOCKS: usize = 256;
 
 /// The longest response id or named stop reason kept, in bytes.
@@ -41,12 +41,9 @@ pub enum Shown {
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
 #[derive(Debug)]
 pub enum Outcome {
-    /// The stream reached `Done`: the completion and its usage are final.
-    Done {
-        completion: Completion,
-        /// Set when anything arrived after `Done`; it changed nothing.
-        after_done: Option<InvalidReason>,
-    },
+    /// The stream reached `Done`: the completion and its usage are final,
+    /// whatever arrives after it.
+    Done { completion: Completion },
     /// The stream failed. `partial` holds what was accepted before it,
     /// rejected calls in their safe shape, and is absent when nothing was.
     Failed {
@@ -92,7 +89,6 @@ pub struct Assembler<'r> {
     usage: UsageSeen,
     stop: Option<StopReason>,
     response_id: Option<String>,
-    after_done: Option<InvalidReason>,
 }
 
 impl<'r> Assembler<'r> {
@@ -109,7 +105,6 @@ impl<'r> Assembler<'r> {
             usage: UsageSeen::default(),
             stop: None,
             response_id: None,
-            after_done: None,
         }
     }
 
@@ -125,11 +120,7 @@ impl<'r> Assembler<'r> {
     /// Takes what the adapter yielded and returns the text now safe to show.
     pub fn push(&mut self, item: Result<StreamEvent, ProviderError>) -> Vec<Shown> {
         match (item, &self.phase) {
-            (_, Phase::Failed(_)) => Vec::new(),
-            (_, Phase::Done) => {
-                self.after_done = Some(InvalidReason::DataAfterDone);
-                Vec::new()
-            }
+            (_, Phase::Failed(_) | Phase::Done) => Vec::new(),
             // The usage is what this stream accepted, whatever the adapter
             // says it saw.
             (Err(error), _) => self.fail(error.with_usage(self.usage)),
@@ -140,11 +131,7 @@ impl<'r> Assembler<'r> {
     /// The cancellation token fired.
     pub fn cancel(&mut self) -> Vec<Shown> {
         match self.phase {
-            Phase::Failed(_) => Vec::new(),
-            Phase::Done => {
-                self.after_done = Some(InvalidReason::DataAfterDone);
-                Vec::new()
-            }
+            Phase::Failed(_) | Phase::Done => Vec::new(),
             _ => self.fail(ProviderError::Cancelled { usage: self.usage }),
         }
     }
@@ -162,13 +149,9 @@ impl<'r> Assembler<'r> {
     pub fn finish(mut self) -> Outcome {
         drop(self.end());
         match std::mem::replace(&mut self.phase, Phase::Idle) {
-            Phase::Done => {
-                let after_done = self.after_done;
-                Outcome::Done {
-                    completion: self.into_completion(false),
-                    after_done,
-                }
-            }
+            Phase::Done => Outcome::Done {
+                completion: self.into_completion(false),
+            },
             Phase::Failed(error) => {
                 let partial = (!self.parts.is_empty()).then(|| self.into_completion(true));
                 Outcome::Failed { partial, error }
@@ -391,34 +374,6 @@ fn bounded(reason: StopReason, redactor: &Redactor) -> StopReason {
         }
         known => known,
     }
-}
-
-/// How many bytes `text` takes between its quotes as JSON on a record's
-/// line: a quote, a backslash and the five short escapes take two, any other
-/// control character six, and every other byte one.
-pub(crate) fn encoded_len(text: &str) -> usize {
-    text.chars().map(encoded_char_len).sum()
-}
-
-const fn encoded_char_len(c: char) -> usize {
-    match c {
-        '"' | '\\' | '\u{8}' | '\t' | '\n' | '\u{c}' | '\r' => 2,
-        '\0'..='\u{1f}' => 6,
-        _ => c.len_utf8(),
-    }
-}
-
-/// The longest prefix of `text`, ending at a character boundary, whose
-/// encoded length is at most `max`.
-fn encoded_prefix(text: &str, max: usize) -> &str {
-    let mut used = 0;
-    for (at, c) in text.char_indices() {
-        used += encoded_char_len(c);
-        if used > max {
-            return &text[..at];
-        }
-    }
-    text
 }
 
 #[cfg(test)]

@@ -23,7 +23,7 @@ pub enum StreamEvent {
     },
     ToolCallArgsDelta {
         index: u32,
-        /// Raw, not yet checked for credentials.
+        /// As the wire sent it, not yet parsed.
         text: String,
     },
     ToolCallEnd {

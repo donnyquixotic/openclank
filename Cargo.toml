@@ -61,8 +61,8 @@ keyring = "4.2.0"
 # The open flags that keep a key file read from following a link or
 # blocking on a FIFO.
 libc = "0.2.191"
-# Native metadata and handle-derived names; the exact pin fixes the Linux backend representation.
-rustix = { version = "=1.1.6", default-features = false, features = ["fs", "std"] }
+# Process groups, signals and descriptors for the command adapters.
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 # The catalog's data and the configuration files.
 toml = { version = "1.1.8", default-features = false, features = ["std", "serde", "parse"] }
 # Edits that keep a file's comments: setup's to the configuration, and the
@@ -100,9 +100,9 @@ proptest = { version = "1.11.0", default-features = false, features = ["std"] }
 # errors, `expect` with a reason is the only exception mechanism, and
 # `clippy.toml` holds the size thresholds.
 [workspace.lints.rust]
-# Denied rather than forbidden so that the sandbox supervisor module can carry
-# one audited `expect` per platform for process creation and the sandbox
-# syscalls; nothing else in the workspace may.
+# Denied rather than forbidden so that a test of the command supervisor can
+# carry one audited `expect` for the signal handler it installs; the sandbox
+# may need the same for its syscalls, and nothing else in the workspace may.
 unsafe_code = "deny"
 missing_docs = "deny"
 unreachable_pub = "deny"
@@ -147,8 +147,7 @@ unwrap_used = "deny"
 # Pedantic lints that cost more than they return.
 module_name_repetitions = "allow"
 
-# The tests spend their time in exhaustive crash, durability and bound sweeps,
-# which run several times faster with light optimization; debug assertions and
-# overflow checks stay on.
+# The suite runs several times faster with light optimization; debug
+# assertions and overflow checks stay on.
 [profile.test]
 opt-level = 1

@@ -110,13 +110,11 @@ struct Options {
     /// The session model has no price.
     unpriced: bool,
     max_steps: u32,
-    registered: &'static [&'static str],
 }
 
 const PLAIN: Options = Options {
     unpriced: false,
     max_steps: 8,
-    registered: &[],
 };
 
 fn writer(store: &Store) -> Writer {
@@ -156,7 +154,6 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
             total_timeout: Duration::from_secs(600),
         },
         max_steps: options.max_steps,
-        tools: Registry::new(options.registered.iter().map(|&name| name.to_owned())),
         files: None,
         shell: None,
         pause: waits,

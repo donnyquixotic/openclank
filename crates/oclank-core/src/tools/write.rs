@@ -3,8 +3,6 @@
 //! applies is preparation's to find, so an empty or unchanged replacement
 //! passes the schema and is classified there.
 
-use std::time::Duration;
-
 use serde_json::{Value, json};
 
 use super::arguments::{only, path};
@@ -20,8 +18,8 @@ pub const MAX_EDIT_STRING_BYTES: usize = 64 * 1024;
 /// no longer content can reach the validator.
 pub const MAX_WRITE_CONTENT_BYTES: usize = MAX_ARGS_BYTES;
 
-/// The largest file an edit or a write replaces, in bytes; a read of a
-/// larger file records no observation.
+/// The largest file an edit or a write replaces, in bytes, and the largest
+/// a read takes.
 pub const MAX_EDIT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// An edit tool this build defines.
@@ -95,12 +93,6 @@ impl WriteTool {
         schema
     }
 
-    /// The longest one call may run.
-    #[must_use]
-    pub const fn timeout(self) -> Duration {
-        Duration::from_secs(30)
-    }
-
     /// The definition a request carries.
     #[must_use]
     pub fn spec(self) -> ToolSpec {
@@ -144,7 +136,7 @@ fn path_schema() -> Value {
         "type": "string",
         "minLength": 1,
         "maxLength": MAX_PATH_CHARS,
-        "description": "A file relative to the working directory.",
+        "description": "A file relative to the workspace.",
     })
 }
 
@@ -193,7 +185,7 @@ pub struct EditArgs {
 }
 
 impl EditArgs {
-    /// As the model wrote it, relative to the working directory.
+    /// As the model wrote it, relative to the workspace.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path
@@ -221,7 +213,7 @@ pub struct WriteArgs {
 }
 
 impl WriteArgs {
-    /// As the model wrote it, relative to the working directory.
+    /// As the model wrote it, relative to the workspace.
     #[must_use]
     pub fn path(&self) -> &str {
         &self.path

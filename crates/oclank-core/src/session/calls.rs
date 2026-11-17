@@ -22,28 +22,14 @@ use crate::record::{
 use crate::tools::command::CommandBackend;
 use crate::tools::{FileTools, ReadTool, ShellCall, WriteTool};
 
-/// The engine's name for the user's own `!command`, which a model can never
-/// call.
-const USER_SHELL: &str = "user_shell";
-
-/// The tools this build can offer a model, by name, which tells a call
+/// The tools a session can offer a model, by name, which tells a call
 /// naming a tool left out of the turn from one naming no tool at all.
 #[derive(Clone, Debug, Default)]
-pub struct Registry {
+pub(super) struct Registry {
     names: BTreeSet<String>,
 }
 
 impl Registry {
-    /// A registry of `names`; `user_shell` is never registered.
-    pub fn new<I: IntoIterator<Item = String>>(names: I) -> Self {
-        Self {
-            names: names
-                .into_iter()
-                .filter(|name| name != USER_SHELL)
-                .collect(),
-        }
-    }
-
     /// What the model is told about a call naming `name`, which the turn
     /// did not offer.
     pub(super) fn not_offered(&self, name: &str) -> String {
@@ -57,8 +43,9 @@ impl Registry {
     }
 }
 
-/// `tools` with the file tools when `files` is set and the shell when `shell` is.
-pub(super) fn registry(mut tools: Registry, files: bool, shell: bool) -> Registry {
+/// The file tools when `files` is set, and the shell when `shell` is.
+pub(super) fn registry(files: bool, shell: bool) -> Registry {
+    let mut tools = Registry::default();
     if files {
         let names = ReadTool::ALL
             .map(ReadTool::name)

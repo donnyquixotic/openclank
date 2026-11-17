@@ -39,12 +39,8 @@ fn read_descriptions_match_runtime() {
         assert_eq!(spec.name, tool.name());
         assert_eq!(spec.description, tool.description());
         assert_eq!(spec.parameters, tool.parameters());
-        assert_eq!(ReadTool::named(tool.name()), Some(tool));
-        assert!(tool.timeout() > Duration::ZERO);
         assert_eq!(spec.parameters["additionalProperties"], json!(false));
     }
-    assert_eq!(ReadTool::named("Read"), None);
-    assert_eq!(ReadTool::named("read_output"), None);
 }
 
 #[test]
@@ -192,7 +188,6 @@ fn edit_messages_match_descriptions() {
         );
         assert_eq!(spec.parameters, tool.parameters());
         assert_eq!(spec.parameters["additionalProperties"], json!(false));
-        assert!(tool.timeout() > Duration::ZERO);
     }
     assert_eq!(
         WriteTool::Edit.parameters()["required"],

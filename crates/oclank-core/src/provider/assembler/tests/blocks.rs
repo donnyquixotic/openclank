@@ -83,7 +83,7 @@ fn opaque_blocks_and_calls_count_toward_the_cap() {
 }
 
 #[test]
-fn an_id_or_name_is_bounded_as_encoded_on_the_line() {
+fn an_id_or_name_is_bounded_in_bytes() {
     let quotes = |n: usize| "\"".repeat(n);
     let named = |id: String, name: String| {
         let mut events = vec![
@@ -96,13 +96,13 @@ fn an_id_or_name_is_bounded_as_encoded_on_the_line() {
         calls(&done(run(&Redactor::new(), events).1))[0].1
     };
     assert_eq!(
-        named(quotes(128), "read".to_owned()),
+        named(quotes(256), "read".to_owned()),
         Disposition::Executable
     );
-    assert_eq!(named("a".to_owned(), quotes(128)), Disposition::Executable);
+    assert_eq!(named("a".to_owned(), quotes(256)), Disposition::Executable);
     let unparsed = Disposition::NotExecutable(RejectReason::Unparsed);
-    assert_eq!(named(quotes(129), "read".to_owned()), unparsed);
-    assert_eq!(named("a".to_owned(), quotes(129)), unparsed);
+    assert_eq!(named(quotes(257), "read".to_owned()), unparsed);
+    assert_eq!(named("a".to_owned(), quotes(257)), unparsed);
 }
 
 fn display_of(redactor: &Redactor, raw: &str) -> String {
@@ -136,10 +136,8 @@ fn a_key_across_a_cut_is_redacted_before_it() {
 }
 
 #[test]
-fn a_display_is_cut_to_its_encoded_bound_at_a_character_boundary() {
+fn a_display_is_cut_to_its_bound_at_a_character_boundary() {
     let redactor = Redactor::new();
-    let control = "\u{1}".repeat(683);
-    assert_eq!(display_of(&redactor, &control), "\u{1}".repeat(682));
     let plain = "y".repeat(4097);
     assert_eq!(display_of(&redactor, &plain), "y".repeat(4096));
     // A three-byte character that would straddle the bound is left out.
@@ -147,22 +145,5 @@ fn a_display_is_cut_to_its_encoded_bound_at_a_character_boundary() {
     assert_eq!(
         display_of(&redactor, &straddling),
         format!("{}é", "y".repeat(4093))
-    );
-    let quotes = "\"".repeat(4096);
-    assert_eq!(display_of(&redactor, &quotes), "\"".repeat(2048));
-}
-
-#[test]
-fn the_encoded_length_is_what_the_record_encoder_writes() {
-    let mut every: String = (0_u8..=0x7f).map(char::from).collect();
-    every.push_str("é€😀\u{2028}\u{feff}");
-    for c in every.chars() {
-        let text = c.to_string();
-        let written = serde_json::to_string(&text).unwrap().len() - 2;
-        assert_eq!(encoded_len(&text), written, "{c:?}");
-    }
-    assert_eq!(
-        encoded_len(&every),
-        serde_json::to_string(&every).unwrap().len() - 2
     );
 }

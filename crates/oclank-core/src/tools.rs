@@ -17,9 +17,8 @@ use serde_json::{Value, json};
 
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
-pub use apply::{
-    Described, WriteFailure, apply_edit, changed_since_read, describe, not_read, too_large_to_edit,
-};
+pub use apply::WriteFailure;
+pub(crate) use apply::{apply_edit, changed_since_read, describe, not_read, too_large_to_edit};
 pub use arguments::{
     GlobArgs, GrepArgs, InvalidArguments, ListArgs, MAX_LINES, MAX_PATH_CHARS, MAX_PATTERN_CHARS,
     ReadArgs, ReadCall,
@@ -57,12 +56,6 @@ impl ReadTool {
             Self::List => "list",
             Self::Read => "read",
         }
-    }
-
-    /// The tool whose name is exactly `name`.
-    #[must_use]
-    pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|tool| tool.name() == name)
     }
 
     /// What the model is told the tool does.
