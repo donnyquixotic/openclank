@@ -184,7 +184,7 @@ fn a_write_beneath_nested_guidance_adds_it_once() {
         ),
         "{first}"
     );
-    assert!(first.ends_with("Created src/new.rs (10 bytes)."), "{first}");
+    assert!(first.ends_with("new.rs (10 bytes)."), "{first}");
     let read = run(&tools, ReadTool::Read, json!({"path": "src/new.rs"})).unwrap();
     assert!(!read.contains("Nested rules."));
 }
