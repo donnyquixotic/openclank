@@ -427,7 +427,7 @@ fn usage_settles_only_when_its_counts_agree() {
     assert_eq!(last_usage(too_cached).output, None);
     let partial = json!({"prompt_tokens": 10});
     assert_eq!(last_usage(partial).input, None);
-    // No usage at all: the final event carries nothing to settle.
+    // No usage at all: the final event carries no counts.
     let events = decode(vec![finish("stop"), Frame::Done]).unwrap();
     assert_eq!(
         events[2],
@@ -439,14 +439,13 @@ fn usage_settles_only_when_its_counts_agree() {
 }
 
 #[test]
-fn a_failure_carries_the_usage_seen_so_far_as_progress() {
+fn a_failure_carries_the_usage_seen_so_far() {
     let mut decoder = Decoder::new(ReasoningField::None);
     decoder
         .frame(usage(&json!({"prompt_tokens": 7, "completion_tokens": 2})))
         .unwrap();
     let seen = decoder.usage_seen();
-    assert_eq!(seen.final_usage, None);
-    assert_eq!(seen.progress, Some(reported(7, 2, 0)));
+    assert_eq!(seen, UsageSeen(Some(reported(7, 2, 0))));
 }
 
 #[test]
@@ -515,7 +514,6 @@ fn a_whole_stream_through_the_framer_and_the_assembler_settles() {
             text: "héllo wörld".to_owned()
         }]
     );
-    assert!(completion.usage().reported);
     assert_eq!(
         (completion.usage().input, completion.usage().output),
         (4, 2)

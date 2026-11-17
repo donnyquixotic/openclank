@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use serde::Serialize;
 
 use crate::permissions::Decision;
-use crate::record::{Appended, Binding, Cost, InputSource, Op, PermissionMode, SessionId};
+use crate::record::{Appended, Binding, InputSource, Op, PermissionMode, SessionId, Spending};
 
 /// What a front-end asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,8 +70,8 @@ pub enum EventKind {
     TextDelta { op: Op, attempt: u32, text: String },
     /// Reasoning summary text as it streams, already redacted.
     ReasoningDelta { op: Op, attempt: u32, text: String },
-    /// The session's spending so far, charged and uncertain.
-    Meter(Cost),
+    /// The session's spending so far.
+    Meter(Spending),
     /// What an edit or a command allowed without a prompt is about to do:
     /// screened and bounded as a prompt's display is, shown once the
     /// decision is recorded and before it runs.
@@ -121,7 +121,7 @@ enum Transient<'a> {
     },
     Meter {
         session: SessionId,
-        cost_usd: Cost,
+        cost_usd: Spending,
     },
     Permissions {
         session: SessionId,

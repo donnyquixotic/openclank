@@ -242,7 +242,7 @@ fn a_quit_during_a_turn_cancels_it_and_keeps_queued_input_queued() {
 }
 
 #[test]
-fn a_cancel_sent_before_a_step_reserves_nothing() {
+fn a_cancel_sent_before_a_step_sends_nothing() {
     let mut sent = false;
     let ran = drive(
         Vec::new(),
@@ -262,7 +262,7 @@ fn a_cancel_sent_before_a_step_reserves_nothing() {
     assert!(
         !ran.bodies()
             .iter()
-            .any(|body| matches!(body, RecordBody::RequestReserved(_)))
+            .any(|body| matches!(body, RecordBody::RequestStarted(_)))
     );
     assert_eq!(ran.provider.requests().len(), 0);
 }

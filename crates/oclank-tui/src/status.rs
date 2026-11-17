@@ -3,7 +3,7 @@
 //! from the records and the meter as they arrive.
 
 use oclank_core::frontend::{Event, EventKind};
-use oclank_core::record::{Cost, Money, PermissionMode, RecordBody};
+use oclank_core::record::{Money, PermissionMode, RecordBody, Spending};
 use oclank_core::redact::Redactor;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -16,7 +16,7 @@ pub(crate) struct Status {
     /// As `endpoint/model`, from the header or the latest switch.
     model: Option<String>,
     mode: Option<PermissionMode>,
-    spent: Cost,
+    spent: Spending,
     working: bool,
 }
 
@@ -45,7 +45,7 @@ impl Status {
             | RecordBody::Resumed
             | RecordBody::Error(_)
             | RecordBody::UserInput(_)
-            | RecordBody::RequestReserved(_)
+            | RecordBody::RequestStarted(_)
             | RecordBody::RequestOutcome(_)
             | RecordBody::ModelOutput(_)
             | RecordBody::ToolCall(_)
@@ -104,12 +104,21 @@ pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
     }
 }
 
-/// The amount spent, with what is still uncertain beside it.
-fn spent(cost: Cost) -> String {
-    if cost.uncertain == Money::ZERO {
-        format!("${}", cost.charged)
-    } else {
-        format!("${} (+${} uncertain)", cost.charged, cost.uncertain)
+/// The amount spent, and whether some of it has no price.
+fn spent(spent: Spending) -> String {
+    match spent {
+        Spending {
+            unpriced: false,
+            usd,
+        } => format!("${usd}"),
+        Spending {
+            unpriced: true,
+            usd,
+        } if usd == Money::ZERO => "price unknown".to_owned(),
+        Spending {
+            unpriced: true,
+            usd,
+        } => format!("${usd} + price unknown"),
     }
 }
 

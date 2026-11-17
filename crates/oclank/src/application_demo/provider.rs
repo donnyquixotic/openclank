@@ -3,7 +3,7 @@
 use super::*;
 use oclank_core::provider::{
     BoxStream, Capabilities, ContentBlock, EndpointId, ModelId, ModelRequest, PendingUsage,
-    Protocol, Provider, ProviderError, StopReason, StreamEvent, TokenEstimate,
+    Protocol, Provider, ProviderError, StopReason, StreamEvent,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 mod script;
@@ -27,12 +27,6 @@ impl Provider for Model {
         let mut result = self.inner.capabilities(model);
         result.tools = true;
         result
-    }
-    fn estimate_input_tokens(&self, request: &ModelRequest) -> TokenEstimate {
-        self.inner.estimate_input_tokens(request)
-    }
-    fn output_limit(&self, request: &ModelRequest) -> u32 {
-        self.inner.output_limit(request)
     }
     fn stream(
         &self,

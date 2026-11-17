@@ -1,24 +1,20 @@
-//! Records of model requests: each attempt's reservation and outcome, and
-//! the content it produced.
+//! Records of model requests: each attempt's start and outcome, and the
+//! content it produced.
 
 use serde::{Deserialize, Serialize};
 
-use super::types::{Cost, ErrorInfo, Money, Op, Usage};
+use super::types::{ErrorInfo, Money, Op, Usage};
 use crate::provider::{self, ContentBlock};
 
-/// A request attempt's reservation, written before it leaves the host.
+/// A request attempt, written before it leaves the host; the first
+/// attempt's record opens the operation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RequestReserved {
+pub struct RequestStarted {
     pub op: Op,
     /// From 1.
     pub attempt: u32,
     pub endpoint: String,
     pub model: String,
-    pub reservation_usd: Money,
-    /// Null when no budget is set.
-    pub budget_remaining_usd: Option<Money>,
-    /// The effective billable output limit.
-    pub output_limit: u32,
 }
 
 /// How a request attempt ended.
@@ -55,18 +51,6 @@ impl From<&provider::StopReason> for StopReason {
     }
 }
 
-/// What happened to an attempt's reservation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Accounting {
-    /// Usage was reported and the charge is the computed cost.
-    Settled,
-    /// The attempt provably never left the host; both amounts are zero.
-    Released,
-    /// The attempt was transmitted without reported usage.
-    Uncertain,
-}
-
 /// What a request attempt came to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestOutcome {
@@ -74,9 +58,10 @@ pub struct RequestOutcome {
     pub attempt: u32,
     pub status: RequestStatus,
     pub error: Option<ErrorInfo>,
+    /// As far as the stream reported it.
     pub usage: Usage,
-    pub accounting: Accounting,
-    pub cost_usd: Cost,
+    /// The usage at the model's prices; null when the model has none.
+    pub cost_usd: Option<Money>,
     pub stop_reason: Option<StopReason>,
 }
 

@@ -1,7 +1,7 @@
 //! The trait an adapter implements, what it declares it can do, how it
-//! fails, and the engine's rules for what each failure does to a
-//! reservation and whether it is retried. An adapter never retries,
-//! reserves or decides; it translates one wire protocol and reports.
+//! fails, and the engine's rules for whether a failure is retried. An
+//! adapter never retries or decides; it translates one wire protocol and
+//! reports.
 
 use std::pin::Pin;
 use std::time::Duration;
@@ -15,7 +15,6 @@ use super::id::{EndpointId, ModelId};
 use super::request::ModelRequest;
 use super::stream::StreamEvent;
 use super::usage::UsageSeen;
-use crate::record::Accounting;
 
 /// A boxed stream an adapter returns.
 pub type BoxStream<'a, T> = Pin<Box<dyn Stream<Item = T> + Send + 'a>>;
@@ -31,14 +30,6 @@ pub trait Provider: Send + Sync {
     /// What the protocol supports for `model`; the engine uses the
     /// intersection with what the catalog says the model supports.
     fn capabilities(&self, model: &ModelId) -> Capabilities;
-
-    /// The input tokens `request` will take.
-    fn estimate_input_tokens(&self, request: &ModelRequest) -> TokenEstimate;
-
-    /// The billable output limit the adapter will serialize for `request`:
-    /// the output tokens plus any thinking budget that counts against them.
-    /// It never serializes more.
-    fn output_limit(&self, request: &ModelRequest) -> u32;
 
     /// Sends `request` and streams the response in wire order, honoring
     /// `cancel` at every await.
@@ -81,14 +72,6 @@ pub enum Cache {
     Automatic,
     /// At the breakpoints the request marks.
     Breakpoints,
-}
-
-/// An estimate of a request's input tokens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TokenEstimate {
-    pub tokens: u64,
-    /// From a tokenizer rather than a byte heuristic.
-    pub exact: bool,
 }
 
 /// How a request failed.
@@ -176,27 +159,6 @@ impl ProviderError {
             | Self::Transport { usage, .. }
             | Self::InvalidDelivery { usage, .. }
             | Self::Cancelled { usage } => *usage,
-        }
-    }
-
-    /// What becomes of the reservation: released only for a request
-    /// proven never to have left the host, settled when the final usage is
-    /// reported, and otherwise uncertain, because no status proves that a
-    /// transmitted request was not billed.
-    #[must_use]
-    pub fn accounting(&self) -> Accounting {
-        match self {
-            Self::Refused { .. } | Self::Unsupported { .. } => Accounting::Released,
-            Self::Status { .. }
-            | Self::Transport { .. }
-            | Self::InvalidDelivery { .. }
-            | Self::Cancelled { .. } => {
-                if self.usage().settled().reported {
-                    Accounting::Settled
-                } else {
-                    Accounting::Uncertain
-                }
-            }
         }
     }
 

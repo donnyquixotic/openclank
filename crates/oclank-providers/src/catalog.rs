@@ -76,8 +76,6 @@ pub struct CatalogEntry {
     pub open_weight: bool,
     /// The one model setup marks for its endpoint.
     pub recommended: bool,
-    /// The user accepts an unpriced model's spending as unknown.
-    pub unmetered: bool,
 }
 
 /// Why the catalog cannot be read.
@@ -264,8 +262,6 @@ struct RawEntry {
     open_weight: bool,
     #[serde(default)]
     recommended: bool,
-    #[serde(default)]
-    unmetered: bool,
 }
 
 /// Prices as the data spells them, in dollars per million tokens.
@@ -299,7 +295,6 @@ impl From<RawEntry> for CatalogEntry {
             reasoning: raw.reasoning,
             open_weight: raw.open_weight,
             recommended: raw.recommended,
-            unmetered: raw.unmetered,
         }
     }
 }

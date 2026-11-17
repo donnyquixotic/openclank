@@ -158,13 +158,10 @@ pub struct Usage {
     pub output: u64,
     pub cache_read: u64,
     pub cache_write: u64,
-    /// Whether final usage was reported; when false every count is zero.
-    pub reported: bool,
 }
 
 impl Usage {
-    /// The sum of two usages, each count saturating; reported when either
-    /// was.
+    /// The sum of two usages, each count saturating.
     #[must_use]
     pub const fn saturating_add(self, more: Self) -> Self {
         Self {
@@ -172,36 +169,36 @@ impl Usage {
             output: self.output.saturating_add(more.output),
             cache_read: self.cache_read.saturating_add(more.cache_read),
             cache_write: self.cache_write.saturating_add(more.cache_write),
-            reported: self.reported || more.reported,
         }
     }
 }
 
-/// An amount spent, split by certainty.
+/// What a turn or a session has spent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cost {
-    /// Computed from reported usage.
-    pub charged: Money,
-    /// Kept on the books because usage is unknown.
-    pub uncertain: Money,
+pub struct Spending {
+    /// The cost of the usage whose price is known.
+    pub usd: Money,
+    /// Whether some usage was of a model without a price, so `usd` is not
+    /// all of it.
+    pub unpriced: bool,
 }
 
-impl Cost {
-    /// The sum of two costs, or `None` when either part passes the range of
-    /// money.
+impl Spending {
+    /// This spending with one request's `cost` added, a cost of `None`
+    /// meaning its price is unknown. Returns `None` when the sum passes the
+    /// range of money.
     #[must_use]
-    pub fn checked_add(self, more: Self) -> Option<Self> {
-        Some(Self {
-            charged: self.charged.checked_add(more.charged)?,
-            uncertain: self.uncertain.checked_add(more.uncertain)?,
+    pub fn checked_add(self, cost: Option<Money>) -> Option<Self> {
+        Some(match cost {
+            Some(usd) => Self {
+                usd: self.usd.checked_add(usd)?,
+                ..self
+            },
+            None => Self {
+                unpriced: true,
+                ..self
+            },
         })
-    }
-
-    /// What a budget check counts: everything charged and everything that
-    /// might have been.
-    #[must_use]
-    pub fn committed(&self) -> Option<Money> {
-        self.charged.checked_add(self.uncertain)
     }
 }
 

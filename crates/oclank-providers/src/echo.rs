@@ -10,7 +10,7 @@ use futures_core::Stream;
 use oclank_core::provider::{
     BoxStream, Cache, Capabilities, ContentBlock, EndpointId, IdError, MessageRole, ModelId,
     ModelRequest, PendingUsage, Prices, Protocol, Provider, ProviderError, Reasoning, StopReason,
-    StreamEvent, TokenEstimate, UsageSeen,
+    StreamEvent, UsageSeen,
 };
 use oclank_core::record::Money;
 use tokio_util::sync::CancellationToken;
@@ -58,6 +58,23 @@ impl Echo {
 /// The tokens `bytes` of text count as, rounded up.
 const fn tokens(bytes: usize) -> u64 {
     bytes.div_ceil(BYTES_PER_TOKEN) as u64
+}
+
+/// The tokens the request's text counts as.
+fn input_tokens(request: &ModelRequest) -> u64 {
+    let system: usize = request.system.iter().map(|block| block.text.len()).sum();
+    let messages: usize = request
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .map(|block| match block {
+            ContentBlock::Text { text }
+            | ContentBlock::ReasoningSummary { text }
+            | ContentBlock::ToolResult { text, .. } => text.len(),
+            ContentBlock::ToolUse { .. } | ContentBlock::Opaque { .. } => 0,
+        })
+        .sum();
+    tokens(system + messages)
 }
 
 /// The text of the request's last user message.
@@ -114,29 +131,6 @@ impl Provider for Echo {
         }
     }
 
-    fn estimate_input_tokens(&self, request: &ModelRequest) -> TokenEstimate {
-        let system: usize = request.system.iter().map(|block| block.text.len()).sum();
-        let messages: usize = request
-            .messages
-            .iter()
-            .flat_map(|message| &message.content)
-            .map(|block| match block {
-                ContentBlock::Text { text }
-                | ContentBlock::ReasoningSummary { text }
-                | ContentBlock::ToolResult { text, .. } => text.len(),
-                ContentBlock::ToolUse { .. } | ContentBlock::Opaque { .. } => 0,
-            })
-            .sum();
-        TokenEstimate {
-            tokens: tokens(system + messages),
-            exact: true,
-        }
-    }
-
-    fn output_limit(&self, request: &ModelRequest) -> u32 {
-        request.limits.max_output_tokens
-    }
-
     fn stream(
         &self,
         request: ModelRequest,
@@ -144,7 +138,7 @@ impl Provider for Echo {
     ) -> BoxStream<'_, Result<StreamEvent, ProviderError>> {
         let (text, stop) = within_limit(last_user_text(&request), request.limits.max_output_tokens);
         let usage = PendingUsage {
-            input: Some(self.estimate_input_tokens(&request).tokens),
+            input: Some(input_tokens(&request)),
             output: Some(tokens(text.len())),
             cache_read: None,
             cache_write: None,

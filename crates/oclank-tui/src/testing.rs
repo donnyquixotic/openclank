@@ -3,8 +3,8 @@
 
 use oclank_core::frontend::{Event, EventKind};
 use oclank_core::record::{
-    Appended, Binding, Cost, Header, ModelSet, Op, PermissionMode, Record, RecordBody, SCHEMA, Seq,
-    SessionId, TurnEnd, TurnFinished, TurnStarted, Usage,
+    Appended, Binding, Header, ModelSet, Op, PermissionMode, Record, RecordBody, SCHEMA, Seq,
+    SessionId, Spending, TurnEnd, TurnFinished, TurnStarted, Usage,
 };
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -81,7 +81,7 @@ pub(crate) fn turn_finished(reason: TurnEnd) -> Event {
         reason,
         steps: 1,
         usage: Usage::default(),
-        cost_usd: Cost::default(),
+        cost_usd: Spending::default(),
     }))
 }
 

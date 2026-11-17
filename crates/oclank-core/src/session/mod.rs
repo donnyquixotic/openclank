@@ -1,8 +1,8 @@
 //! The session loop: the engine task that turns user input into turns.
 //!
 //! A turn delivers the waiting inputs, then runs model steps until the model
-//! answers without calling a tool, a step fails, the budget or the step limit
-//! trips, or the user cancels. Every record goes through the session's one
+//! answers without calling a tool, a step fails, the step limit trips, or
+//! the user cancels. Every record goes through the session's one
 //! writer and out as an event, and the conversation each request carries is
 //! the fold of those records, so a live model sees exactly what a resumed
 //! one would. A turn reloads the permission rules and offers the tools its
@@ -42,8 +42,8 @@ use crate::hash::ContentHash;
 use crate::permissions::{RuleFiles, Rules};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
-    Binding, Conversation, Cost, Header, InputSource, InputState, ModeSet, Money, PermissionMode,
-    Record, RecordBody, SCHEMA, Seq, SpendingOverflow, StoreError, Usage, UserInput, Writer,
+    Binding, Conversation, Header, InputSource, InputState, ModeSet, Money, PermissionMode, Record,
+    RecordBody, SCHEMA, Seq, Spending, SpendingOverflow, StoreError, Usage, UserInput, Writer,
 };
 use crate::redact::Redactor;
 use crate::tools::FileTools;
@@ -81,12 +81,10 @@ pub struct Setup {
     pub rule_files: Option<RuleFiles>,
     /// The session model, which every turn uses until a switch.
     pub model: Binding,
-    /// The spending the session stops at; `None` for no limit.
-    pub budget: Option<Money>,
     /// The adapter for the session model's endpoint.
     pub provider: Arc<dyn Provider>,
-    /// The session model's prices; a local model's are zero.
-    pub prices: Prices,
+    /// The session model's prices; `None` when it has none.
+    pub prices: Option<Prices>,
     /// Opens the models the session can switch to.
     pub models: Arc<dyn Models>,
     /// The system prompt every request starts with; a turn's repository
@@ -143,8 +141,7 @@ pub enum SessionError {
     /// resume records it as not run.
     #[error("a tool's worker could not start: {0}")]
     ToolThread(#[source] std::io::Error),
-    /// A cost, a reservation or the session's spending passes the range of
-    /// money.
+    /// A cost or the session's spending passes the range of money.
     #[error("the amount exceeds the range of money")]
     Money,
 }
@@ -167,7 +164,6 @@ pub struct Session {
     models: Arc<dyn Models>,
     /// Set by a switch, and taken by the next turn.
     next: Option<Active>,
-    budget: Option<Money>,
     system: Vec<SystemBlock>,
     /// The running turn's prefix: the system prompt with its guidance.
     prefix: Vec<SystemBlock>,
@@ -209,11 +205,11 @@ pub struct Session {
 struct Totals {
     steps: u32,
     usage: Usage,
-    cost: Cost,
+    cost: Spending,
 }
 
 impl Totals {
-    fn add(&mut self, usage: Usage, cost: Cost) -> Result<(), SessionError> {
+    fn add(&mut self, usage: Usage, cost: Option<Money>) -> Result<(), SessionError> {
         self.usage = self.usage.saturating_add(usage);
         self.cost = self.cost.checked_add(cost).ok_or(SessionError::Money)?;
         Ok(())
@@ -273,7 +269,6 @@ impl Session {
                 provider: setup.provider,
                 prices: setup.prices,
             },
-            budget: setup.budget,
             models: setup.models,
             next: None,
             prefix: setup.system.clone(),

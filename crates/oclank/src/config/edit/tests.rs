@@ -117,7 +117,6 @@ max_output = 10
 images = false
 tools = true
 reasoning = "none"
-unmetered = true
 "#;
     let dir = scratch(Some(before));
     let chosen = model("gw", "m");
@@ -167,7 +166,6 @@ max_output = 1
 images = false
 tools = true
 reasoning = "none"
-unmetered = true
 
 [[models]]
 endpoint = "local"
@@ -178,7 +176,6 @@ max_output = 1
 images = false
 tools = true
 reasoning = "none"
-unmetered = true
 "#;
     let dir = scratch(Some(before));
     let chosen = model("local", "a");
@@ -217,7 +214,7 @@ unmetered = true
         .collect();
     assert_eq!(entries, [("b", "B", 1), ("a", "A", 32_768)]);
     let added = &config.models[1];
-    assert!(added.unmetered && added.tools && !added.images);
+    assert!(added.tools && !added.images);
     assert_eq!(added.prices, None);
     assert_eq!(added.max_output, 4096);
 }

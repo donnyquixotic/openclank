@@ -109,9 +109,8 @@ impl WireUsage {
     }
 
     /// The counts as fresh input, output, cache reads and cache writes.
-    /// Input and output are left unknown when
-    /// a reported total disagrees with them, or the cached part exceeds the
-    /// prompt, so such usage settles nothing.
+    /// Input and output are left unknown when a reported total disagrees
+    /// with them, or the cached part exceeds the prompt.
     fn pending(self) -> PendingUsage {
         let cached = self.cached_tokens().unwrap_or(0);
         let consistent = match (self.prompt_tokens, self.completion_tokens) {
@@ -187,14 +186,10 @@ impl Decoder {
         }
     }
 
-    /// The usage seen so far, as progress: what a failure of the stream
-    /// carries.
+    /// The usage seen so far: what a failure of the stream carries.
     #[must_use]
     pub fn usage_seen(&self) -> UsageSeen {
-        UsageSeen {
-            final_usage: None,
-            progress: self.usage.map(WireUsage::pending),
-        }
+        UsageSeen(self.usage.map(WireUsage::pending))
     }
 
     /// The events one frame stands for.

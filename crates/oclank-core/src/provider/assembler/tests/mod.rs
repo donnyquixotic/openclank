@@ -161,7 +161,7 @@ fn text_reasoning_and_interleaved_calls_assemble_in_stream_order() {
         ]
     );
     assert_eq!(completion.stop, Some(StopReason::ToolUse));
-    assert!(completion.usage().reported && !completion.partial);
+    assert!(completion.usage().input == 10 && !completion.partial);
     let streamed: String = shown
         .iter()
         .filter_map(|s| match s {
@@ -347,7 +347,7 @@ fn out_of_order_events_fail_and_keep_what_was_accepted() {
 }
 
 #[test]
-fn a_stop_then_done_without_final_usage_leaves_usage_unreported() {
+fn a_stop_then_done_without_final_usage_fails_and_keeps_the_counts_seen() {
     let redactor = Redactor::new();
     let progress = StreamEvent::Usage {
         usage: usage(10, 2),
@@ -362,11 +362,8 @@ fn a_stop_then_done_without_final_usage_leaves_usage_unreported() {
     ];
     let (partial, error) = failed(run(&redactor, no_final).1);
     assert_eq!(invalid(&error), InvalidReason::Protocol);
-    assert!(!error.usage().settled().reported);
-    assert!(
-        !partial.unwrap().usage().reported,
-        "progress settles nothing"
-    );
+    assert_eq!(error.usage().usage().input, 10);
+    assert_eq!(partial.unwrap().usage().input, 10, "the usage known so far");
 }
 
 #[test]
@@ -380,7 +377,7 @@ fn a_repeated_final_usage_fails_and_the_first_counts() {
     });
     let (_, error) = failed(run(&redactor, events).1);
     assert_eq!(invalid(&error), InvalidReason::Protocol);
-    assert_eq!(error.usage().settled().input, 10);
+    assert_eq!(error.usage().usage().input, 10);
 }
 
 #[test]
@@ -414,7 +411,7 @@ fn data_and_cancellation_after_done_keep_the_completion_final() {
         panic!("still done");
     };
     assert_eq!(after_done, Some(InvalidReason::DataAfterDone));
-    assert!(completion.usage().reported && !completion.partial);
+    assert!(completion.usage().input == 10 && !completion.partial);
     assert_eq!(completion.content.len(), 1);
 }
 

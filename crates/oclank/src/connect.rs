@@ -9,11 +9,11 @@ use std::iter;
 use std::sync::Arc;
 
 use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Protocol, Provider};
-use oclank_core::record::{Binding, Money};
+use oclank_core::record::Binding;
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened};
 use oclank_providers::Echo;
-use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
+use oclank_providers::catalog::{Catalog, CatalogError};
 use oclank_providers::http::EndpointError;
 use oclank_providers::openai::OpenAiCompatible;
 
@@ -24,7 +24,8 @@ use crate::keys::{Key, KeyError, KeyStore};
 pub(crate) struct Connection {
     pub(crate) binding: Binding,
     pub(crate) provider: Arc<dyn Provider>,
-    pub(crate) prices: Prices,
+    /// `None` for a model without a price.
+    pub(crate) prices: Option<Prices>,
     /// Holds the endpoint's key; the session's writer must use this one.
     pub(crate) redactor: Arc<Redactor>,
     pub(crate) models: Switchable,
@@ -39,8 +40,6 @@ pub(crate) enum ConnectError {
     Catalog(#[from] CatalogError),
     #[error("`{0}` is not in the catalog: add a [[models]] entry for it")]
     NotInCatalog(String),
-    #[error("`{0}` has no price: set `unmetered = true` on its entry to use it unmetered")]
-    Unpriced(String),
     #[error("`{0}` is not configured")]
     NotConfigured(String),
     #[error("endpoint `{0}` speaks anthropic_messages, which is not in this build")]
@@ -73,9 +72,9 @@ pub(crate) fn is_echo(model: &ModelRef) -> bool {
 ///
 /// # Errors
 ///
-/// Returns [`ConnectError`] when the model is not in the catalog, is
-/// unpriced and not unmetered, or its endpoint is not configured, speaks a
-/// protocol this build lacks, has no usable key, or has an unusable URL.
+/// Returns [`ConnectError`] when the model is not in the catalog, or its
+/// endpoint is not configured, speaks a protocol this build lacks, has no
+/// usable key, or has an unusable URL.
 pub(crate) fn connect(
     model: &ModelRef,
     config: Config,
@@ -204,15 +203,13 @@ impl Switchable {
         let entry = catalog
             .entry(model)
             .ok_or_else(|| ConnectError::NotInCatalog(screen(&model.to_string())))?;
-        let prices =
-            prices(entry).ok_or_else(|| ConnectError::Unpriced(screen(&model.to_string())))?;
         let described = endpoint.endpoint(model.endpoint.clone(), key.map(Key::into_credential));
         let provider =
             OpenAiCompatible::new(described, entry.capabilities(), Arc::clone(&self.redactor))
                 .map_err(|error| ConnectError::Endpoint(screened(error, &self.redactor)))?;
         Ok(Opened {
             provider: Arc::new(provider),
-            prices,
+            prices: entry.prices,
         })
     }
 
@@ -235,7 +232,6 @@ impl Switchable {
         iter::once(&self.endpoint)
             .chain(others)
             .flat_map(|endpoint| catalog.shortlist(endpoint))
-            .filter(|entry| prices(entry).is_some())
             .map(|entry| entry.model.clone())
             .chain(iter::once(self.echo.clone()))
             .collect()
@@ -255,19 +251,6 @@ fn screened(error: EndpointError, redactor: &Redactor) -> EndpointError {
         EndpointError::Url(text) => EndpointError::Url(redactor.redact(&text).into_owned()),
         EndpointError::Scheme(text) => EndpointError::Scheme(redactor.redact(&text).into_owned()),
     }
-}
-
-/// What `entry` charges: its prices, nothing when the user made it
-/// unmetered, and `None` for an unpriced entry, which cannot be used.
-pub(crate) fn prices(entry: &CatalogEntry) -> Option<Prices> {
-    entry.prices.or_else(|| {
-        entry.unmetered.then_some(Prices {
-            input: Money::ZERO,
-            output: Money::ZERO,
-            cache_read: None,
-            cache_write: None,
-        })
-    })
 }
 
 /// The connection to the built-in echo, which needs no configuration.
@@ -309,7 +292,7 @@ fn echo_opened(model: &ModelRef) -> Result<Opened, ConnectError> {
     }
     Ok(Opened {
         provider: Arc::new(Echo::new()?),
-        prices: Echo::prices(),
+        prices: Some(Echo::prices()),
     })
 }
 

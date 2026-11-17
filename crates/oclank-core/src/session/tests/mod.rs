@@ -25,7 +25,7 @@ mod tools;
 const KNOWN: &str = "canary-9f8e7d6c5b4a";
 
 /// Three dollars a million input tokens and fifteen a million output, so a
-/// request reserves 1000 × 3 + 4096 × 15 millionths: $0.06444.
+/// reply costs 1000 × 3 + 20 × 15 millionths: $0.0033.
 fn prices() -> Prices {
     Prices {
         input: "3".parse().unwrap(),
@@ -107,13 +107,14 @@ struct Harness {
 
 /// How a harness differs from the plain one.
 struct Options {
-    budget: Option<&'static str>,
+    /// The session model has no price.
+    unpriced: bool,
     max_steps: u32,
     registered: &'static [&'static str],
 }
 
 const PLAIN: Options = Options {
-    budget: None,
+    unpriced: false,
     max_steps: 8,
     registered: &[],
 };
@@ -142,9 +143,8 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         rules: Rules::default(),
         rule_files: None,
         model: binding("fake"),
-        budget: options.budget.map(|amount| amount.parse().unwrap()),
         provider,
-        prices: prices(),
+        prices: (!options.unpriced).then(prices),
         models: Arc::new(FakeModels::default()),
         system: vec![SystemBlock {
             text: "You are a careful engineer.".to_owned(),

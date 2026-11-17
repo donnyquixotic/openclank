@@ -1,6 +1,6 @@
-//! One model step: the request a turn sends, each attempt's reservation
-//! against the budget, the stream through the assembler, and the records of
-//! what came back. A failed attempt that accepted nothing is retried as the
+//! One model step: the request a turn sends, the stream of each attempt
+//! through the assembler, and the records of what came back and what it
+//! cost. A failed attempt that accepted nothing is retried as the
 //! provider contract's policy allows, up to three attempts under one op; any
 //! other failure ends the turn.
 
@@ -17,12 +17,12 @@ use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
 use crate::frontend::EventKind;
 use crate::provider::{
-    Assembler, Cache, Capabilities, Completion, Limits, Message, ModelRequest, Outcome,
-    ProviderError, Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
+    Assembler, Capabilities, Completion, Limits, Message, ModelRequest, Outcome, ProviderError,
+    Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
 };
 use crate::record::{
-    Accounting, Cost, EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody,
-    RequestOutcome, RequestReserved, RequestStatus, StopReason, TurnEnd, Usage,
+    EngineError, ErrorClass, ErrorInfo, ModelOutput, Money, Op, RecordBody, RequestOutcome,
+    RequestStarted, RequestStatus, StopReason, TurnEnd, Usage,
 };
 use crate::redact::Redactor;
 
@@ -49,11 +49,10 @@ impl Session {
 }
 
 /// How an attempt ended, as its `request_outcome` records it.
-struct Settled {
+struct Ended {
     status: RequestStatus,
     error: Option<ErrorInfo>,
     usage: Usage,
-    accounting: Accounting,
     stop: Option<WireStop>,
     /// What was accepted, complete or partial.
     completion: Option<Completion>,
@@ -64,11 +63,11 @@ struct Settled {
     retry: Option<Duration>,
 }
 
-impl Settled {
+impl Ended {
     /// How `outcome` settles, `next` being the attempt a retry would make
     /// and `jitter` the uniform value in −1 to 1 its backoff moves by.
     fn of(outcome: Outcome, redactor: &Redactor, next: u32, jitter: f64) -> Self {
-        let (mut settled, opaque_refused) = match outcome {
+        let (mut ended, opaque_refused) = match outcome {
             // Nothing after `Done` reaches the assembler from here, since
             // the stream is not read past it, so `after_done` is empty.
             Outcome::Done {
@@ -88,15 +87,15 @@ impl Settled {
         if opaque_refused {
             // However the stream ended, the refusal is what the turn ends
             // on; what the attempt cost stands.
-            settled.status = RequestStatus::Error;
-            settled.error = Some(ErrorInfo {
+            ended.status = RequestStatus::Error;
+            ended.error = Some(ErrorInfo {
                 class: ErrorClass::Final,
                 message: OPAQUE_REFUSED.to_owned(),
             });
-            settled.end = Some(TurnEnd::Error);
-            settled.retry = None;
+            ended.end = Some(TurnEnd::Error);
+            ended.retry = None;
         }
-        settled
+        ended
     }
 
     fn done(completion: Completion) -> Self {
@@ -104,11 +103,6 @@ impl Settled {
             status: RequestStatus::Completed,
             error: None,
             usage: completion.usage(),
-            accounting: if completion.usage().reported {
-                Accounting::Settled
-            } else {
-                Accounting::Uncertain
-            },
             stop: completion.stop.clone(),
             end: None,
             retry: None,
@@ -143,8 +137,7 @@ impl Settled {
                 let message = error_message(redactor, &error.to_string());
                 ErrorInfo { class, message }
             }),
-            usage: error.usage().settled(),
-            accounting: error.accounting(),
+            usage: error.usage().usage(),
             stop: partial
                 .as_ref()
                 .and_then(|completion| completion.stop.clone()),
@@ -209,7 +202,7 @@ impl Session {
         cancel: &CancellationToken,
         totals: &mut Totals,
     ) -> Result<Next, SessionError> {
-        // A cancel already sent ends the turn before anything is reserved.
+        // A cancel already sent ends the turn before anything is sent.
         self.drain_inbox(Some(cancel))?;
         if cancel.is_cancelled() {
             return Ok(Next::End(TurnEnd::Cancelled));
@@ -217,25 +210,6 @@ impl Session {
         let caps = self.capabilities();
         let op = self.writer.next_seq();
         let mut request = self.request(self.fold()?.messages, &caps, op);
-        let output_limit = self.active.provider.output_limit(&request);
-        if output_limit > caps.max_output {
-            // Engine text, bounded by construction: written as it is, so the
-            // writer's own pass is the only redaction it gets.
-            self.append(RecordBody::Error(EngineError {
-                class: Refusal::Unsupported.as_str().to_owned(),
-                message: format!(
-                    "the output limit of {output_limit} tokens passes the model's {}",
-                    caps.max_output
-                ),
-            }))?;
-            return Ok(Next::End(TurnEnd::Error));
-        }
-        let estimate = self.active.provider.estimate_input_tokens(&request).tokens;
-        let reservation = self
-            .active
-            .prices
-            .reservation(estimate, output_limit, caps.cache == Cache::Breakpoints)
-            .ok_or(SessionError::Money)?;
         // The policy's delay is `None` past the last attempt, which bounds
         // this loop.
         let mut attempt = 1;
@@ -247,18 +221,20 @@ impl Session {
                 }))?;
                 return Ok(Next::End(TurnEnd::Error));
             }
-            let Some(spent) = self.reserve(op, attempt, reservation, output_limit)? else {
-                return Ok(Next::End(TurnEnd::Budget));
-            };
+            self.append(RecordBody::RequestStarted(RequestStarted {
+                op,
+                attempt,
+                endpoint: self.active.model.endpoint.to_string(),
+                model: self.active.model.model.to_string(),
+            }))?;
             if attempt == 1 {
                 totals.steps += 1;
             }
             request.tags.attempt = attempt;
             let outcome = self.stream(request.clone(), cancel).await?;
-            let settled = Settled::of(outcome, &self.redactor, attempt + 1, self.pause.jitter());
-            let retry = settled.retry;
-            let (next, calls) =
-                self.record_outcome(op, attempt, settled, reservation, totals, spent)?;
+            let ended = Ended::of(outcome, &self.redactor, attempt + 1, self.pause.jitter());
+            let retry = ended.retry;
+            let (next, calls) = self.record_outcome(op, attempt, ended, totals)?;
             let ran = match calls {
                 Some(uses) => {
                     let stopping = !matches!(next, Next::Continue);
@@ -275,42 +251,6 @@ impl Session {
             }
             attempt += 1;
         }
-    }
-
-    /// Writes the reservation of one attempt and returns what the session
-    /// had spent before it, or `None` when the budget cannot cover it,
-    /// counting charged and uncertain spending as recorded so far.
-    fn reserve(
-        &mut self,
-        op: Op,
-        attempt: u32,
-        reservation: Money,
-        output_limit: u32,
-    ) -> Result<Option<Cost>, SessionError> {
-        let spent = self.fold()?.spent;
-        let committed = spent.committed().ok_or(SessionError::Money)?;
-        let remaining = match self.budget {
-            Some(limit) => Some(
-                limit
-                    .checked_sub(committed)
-                    .ok_or(SessionError::Money)?
-                    .max(Money::ZERO),
-            ),
-            None => None,
-        };
-        if remaining.is_some_and(|left| reservation > left) {
-            return Ok(None);
-        }
-        self.append(RecordBody::RequestReserved(RequestReserved {
-            op,
-            attempt,
-            endpoint: self.active.model.endpoint.to_string(),
-            model: self.active.model.model.to_string(),
-            reservation_usd: reservation,
-            budget_remaining_usd: remaining,
-            output_limit,
-        }))?;
-        Ok(Some(spent))
     }
 
     /// Waits `delay` before a retry, acting on commands meanwhile; says
@@ -378,21 +318,18 @@ impl Session {
     }
 
     /// Writes the attempt's output and outcome, and says where the turn goes
-    /// and which calls it answers. `spent` is the session's spending before
-    /// this attempt.
+    /// and which calls it answers.
     fn record_outcome(
         &mut self,
         op: Op,
         attempt: u32,
-        settled: Settled,
-        reservation: Money,
+        ended: Ended,
         totals: &mut Totals,
-        spent: Cost,
     ) -> Result<(Next, Option<Vec<ToolUse>>), SessionError> {
-        let cost = self.cost(settled.accounting, &settled.usage, reservation)?;
-        let uses = match settled.completion {
+        let cost = self.cost(&ended.usage)?;
+        let uses = match ended.completion {
             Some(completion) if !completion.content.is_empty() => {
-                let stopping = settled.end.is_some();
+                let stopping = ended.end.is_some();
                 let uses = tool_uses(&completion.content, self.offering.as_ref(), stopping);
                 self.write_output(op, attempt, completion)?;
                 uses
@@ -402,19 +339,16 @@ impl Session {
         self.append(RecordBody::RequestOutcome(RequestOutcome {
             op,
             attempt,
-            status: settled.status,
-            error: settled.error,
-            usage: settled.usage,
-            accounting: settled.accounting,
+            status: ended.status,
+            error: ended.error,
+            usage: ended.usage,
             cost_usd: cost,
-            stop_reason: settled.stop.as_ref().map(StopReason::from),
+            stop_reason: ended.stop.as_ref().map(StopReason::from),
         }))?;
-        totals.add(settled.usage, cost)?;
-        self.emit(EventKind::Meter(
-            spent.checked_add(cost).ok_or(SessionError::Money)?,
-        ));
+        totals.add(ended.usage, cost)?;
+        self.emit(EventKind::Meter(self.fold()?.spent));
         let called = !uses.is_empty();
-        let next = match settled.end {
+        let next = match ended.end {
             Some(end) => Next::End(end),
             None if called => Next::Continue,
             None => Next::End(TurnEnd::Completed),
@@ -422,26 +356,13 @@ impl Session {
         Ok((next, called.then_some(uses)))
     }
 
-    /// What an attempt costs: nothing when it never left the host, its usage
-    /// at the model's prices when that was reported, and otherwise its whole
-    /// reservation, kept as uncertain.
-    fn cost(
-        &self,
-        accounting: Accounting,
-        usage: &Usage,
-        reservation: Money,
-    ) -> Result<Cost, SessionError> {
-        Ok(match accounting {
-            Accounting::Released => Cost::default(),
-            Accounting::Settled => Cost {
-                charged: self.active.prices.cost(usage).ok_or(SessionError::Money)?,
-                uncertain: Money::ZERO,
-            },
-            Accounting::Uncertain => Cost {
-                charged: Money::ZERO,
-                uncertain: reservation,
-            },
-        })
+    /// What `usage` costs at the session model's prices; `None` when the
+    /// model has none.
+    fn cost(&self, usage: &Usage) -> Result<Option<Money>, SessionError> {
+        self.active
+            .prices
+            .map(|prices| prices.cost(usage).ok_or(SessionError::Money))
+            .transpose()
     }
 
     fn write_output(

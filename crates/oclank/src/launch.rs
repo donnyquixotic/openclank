@@ -371,7 +371,6 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         rules,
         rule_files: None,
         model: connection.binding,
-        budget: None,
         provider: connection.provider,
         prices: connection.prices,
         models: Arc::new(connection.models),

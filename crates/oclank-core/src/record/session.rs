@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::types::{Cost, Seq, Usage};
+use super::types::{Seq, Spending, Usage};
 
 /// The first record of a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,7 +145,6 @@ pub struct TurnStarted {
 pub enum TurnEnd {
     Completed,
     Cancelled,
-    Budget,
     Error,
     MaxSteps,
     /// The session ended during the turn; written on resume.
@@ -160,5 +159,5 @@ pub struct TurnFinished {
     /// How many model steps it took.
     pub steps: u32,
     pub usage: Usage,
-    pub cost_usd: Cost,
+    pub cost_usd: Spending,
 }

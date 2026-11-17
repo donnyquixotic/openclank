@@ -1,6 +1,6 @@
-//! Usage and money: the counts a stream reports, the one conversion that
-//! settles them into the record's `Usage`, and the cost and reservation of a
-//! request, computed exactly and rounded once at the end.
+//! Usage and money: the counts a stream reports, the one conversion into the
+//! record's `Usage`, and what a request costs, computed exactly and rounded
+//! once at the end.
 
 use crate::record::{Money, Usage};
 
@@ -18,36 +18,21 @@ pub struct PendingUsage {
     pub cache_write: Option<u64>,
 }
 
-/// The usage a response or a failed request saw.
+/// The latest counts a response or a failed request reported, final or
+/// not: the usage known so far.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UsageSeen {
-    /// Set only when the final usage was accepted after the stop and passed
-    /// validation; the only counts that settle anything.
-    pub final_usage: Option<PendingUsage>,
-    /// The last progress counts, for display only.
-    pub progress: Option<PendingUsage>,
-}
+pub struct UsageSeen(pub Option<PendingUsage>);
 
 impl UsageSeen {
-    /// The usage the record settles by, from the final counts alone: it is
-    /// reported only when they hold both `input` and `output`, absent cache
-    /// counts are zero, and otherwise every count is zero. Progress counts
-    /// never settle anything, so an attempt cut after complete-looking
-    /// progress keeps its whole reservation as uncertain.
+    /// The usage the record keeps, an absent count being zero.
     #[must_use]
-    pub fn settled(&self) -> Usage {
-        let Some(counts) = self.final_usage else {
-            return Usage::default();
-        };
-        let (Some(input), Some(output)) = (counts.input, counts.output) else {
-            return Usage::default();
-        };
+    pub fn usage(&self) -> Usage {
+        let counts = self.0.unwrap_or_default();
         Usage {
-            input,
-            output,
+            input: counts.input.unwrap_or(0),
+            output: counts.output.unwrap_or(0),
             cache_read: counts.cache_read.unwrap_or(0),
             cache_write: counts.cache_write.unwrap_or(0),
-            reported: true,
         }
     }
 }
@@ -72,25 +57,6 @@ impl Prices {
             (usage.output, self.output),
             (usage.cache_read, self.cache_read.unwrap_or(self.input)),
             (usage.cache_write, self.cache_write.unwrap_or(self.input)),
-        ];
-        sum(&terms)
-    }
-
-    /// What a request reserves before it leaves: its estimated input and its
-    /// whole output limit, plus the estimate again as cache writes where the
-    /// endpoint takes explicit breakpoints; rounded once like a cost.
-    #[must_use]
-    pub fn reservation(
-        &self,
-        estimated_input: u64,
-        output_limit: u32,
-        breakpoints: bool,
-    ) -> Option<Money> {
-        let cache_write = if breakpoints { estimated_input } else { 0 };
-        let terms = [
-            (estimated_input, self.input),
-            (u64::from(output_limit), self.output),
-            (cache_write, self.cache_write.unwrap_or(self.input)),
         ];
         sum(&terms)
     }

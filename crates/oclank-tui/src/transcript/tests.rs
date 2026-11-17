@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use oclank_core::frontend::Event;
 use oclank_core::record::{
-    Accounting, Cost, EngineError, ErrorClass, ErrorInfo, InputSource, InputState, ModelOutput,
-    RecordBody, RequestOutcome, RequestStatus, TurnEnd, Usage, UserInput,
+    EngineError, ErrorClass, ErrorInfo, InputSource, InputState, ModelOutput, RecordBody,
+    RequestOutcome, RequestStatus, TurnEnd, Usage, UserInput,
 };
 use oclank_core::redact::Redactor;
 use ratatui::buffer::Cell;
@@ -171,8 +171,7 @@ fn shows_a_failed_request_and_an_engine_error() {
             message: "the endpoint said no".to_owned(),
         }),
         usage: Usage::default(),
-        accounting: Accounting::Released,
-        cost_usd: Cost::default(),
+        cost_usd: None,
         stop_reason: None,
     })));
     transcript.apply(&record(RecordBody::Error(EngineError {
@@ -188,10 +187,6 @@ fn shows_a_failed_request_and_an_engine_error() {
 #[test]
 fn notes_how_a_turn_stopped_early() {
     for (reason, note) in [
-        (
-            TurnEnd::Budget,
-            Some("stopped: the session budget is spent"),
-        ),
         (
             TurnEnd::MaxSteps,
             Some("stopped: the turn reached its step limit"),

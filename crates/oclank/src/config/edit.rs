@@ -24,8 +24,8 @@ pub(crate) struct Change<'a> {
     pub(crate) entry: Option<&'a NewEntry>,
 }
 
-/// A model the catalog lacks, as setup describes it: unmetered, since setup
-/// cannot know its price, with limits the user can raise in the file.
+/// A model the catalog lacks, as setup describes it: without a price, since
+/// setup cannot know one, and with limits the user can raise in the file.
 pub(crate) struct NewEntry {
     pub(crate) name: String,
     /// In tokens.
@@ -48,7 +48,6 @@ impl NewEntry {
             reasoning: Reasoning::None,
             open_weight: false,
             recommended: false,
-            unmetered: true,
         }
     }
 }
@@ -225,7 +224,6 @@ fn new_entry(model: &ModelRef, entry: &NewEntry) -> Table {
         images,
         tools,
         reasoning,
-        unmetered,
         ..
     } = entry.entry(model);
     let mut table = Table::new();
@@ -241,7 +239,6 @@ fn new_entry(model: &ModelRef, entry: &NewEntry) -> Table {
         Reasoning::Effort => "effort",
         Reasoning::Budget => "budget",
     });
-    table["unmetered"] = value(unmetered);
     table
 }
 

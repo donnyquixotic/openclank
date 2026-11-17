@@ -45,9 +45,9 @@ fn transients() -> [Event; 4] {
             attempt: 2,
             text: "thinking".to_owned(),
         }),
-        event(EventKind::Meter(Cost {
-            charged: "0.0125".parse::<Money>().unwrap(),
-            uncertain: Money::ZERO,
+        event(EventKind::Meter(Spending {
+            usd: "0.0125".parse::<Money>().unwrap(),
+            unpriced: false,
         })),
         event(EventKind::Change {
             op: Seq(9),

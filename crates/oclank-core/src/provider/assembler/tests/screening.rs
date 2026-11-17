@@ -133,10 +133,7 @@ fn an_opaque_refusal_survives_a_later_failure() {
 #[test]
 fn an_adapter_error_takes_the_assemblers_usage_and_loses_its_secrets() {
     let redactor = knowing(SECRET);
-    let claimed = UsageSeen {
-        final_usage: Some(usage(99, 99)),
-        progress: None,
-    };
+    let claimed = UsageSeen(Some(usage(99, 99)));
     let mut assembler = Assembler::new(&redactor);
     drop(assembler.push(Ok(started())));
     drop(assembler.push(Err(ProviderError::Transport {
@@ -144,10 +141,7 @@ fn an_adapter_error_takes_the_assemblers_usage_and_loses_its_secrets() {
         usage: claimed,
     })));
     let (_, error) = failed(assembler.finish());
-    assert!(
-        !error.usage().settled().reported,
-        "no final usage was accepted"
-    );
+    assert_eq!(error.usage(), UsageSeen::default(), "no usage was accepted");
     let shown = format!("{error} {error:?}");
     assert!(!shown.contains(SECRET), "{shown}");
 
@@ -164,11 +158,7 @@ fn an_adapter_error_takes_the_assemblers_usage_and_loses_its_secrets() {
         usage: UsageSeen::default(),
     })));
     let (_, error) = failed(assembler.finish());
-    assert_eq!(
-        error.usage().settled().input,
-        10,
-        "the accepted final usage counts"
-    );
+    assert_eq!(error.usage().usage().input, 10, "the accepted usage counts");
     assert!(!format!("{error:?}").contains(SECRET));
 }
 
