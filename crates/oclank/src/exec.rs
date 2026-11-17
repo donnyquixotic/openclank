@@ -32,6 +32,11 @@ const ERROR: u8 = 1;
 /// headless run refuses.
 const REFUSED: u8 = 3;
 
+/// What `exec` says when a resumed session sets input queued before it ended
+/// aside.
+const SET_ASIDE: &str =
+    "oclank: input queued before the session ended was set aside and does not run";
+
 /// Headless mode's exit code when the turn was cancelled, as a shell
 /// reports an interrupt.
 const CANCELLED: u8 = 130;
@@ -211,7 +216,9 @@ impl Output {
 /// Prints what the session emits: every record, and the transient events
 /// with `stream`, as JSON lines, exactly as the session file holds them;
 /// otherwise the answers as text and the errors on standard error, each
-/// error line redacted by `redactor`, the session's.
+/// error line redacted by `redactor`, the session's. Either way, input a
+/// resumed session sets aside is said on standard error, since there is no
+/// input box to give it back to.
 fn printer(json: bool, stream: bool, output: Output, redactor: Arc<Redactor>) -> EventSink {
     Box::new(move |event: Event| {
         if let EventKind::Record(appended) = &event.kind
@@ -221,7 +228,17 @@ fn printer(json: bool, stream: bool, output: Output, redactor: Arc<Redactor>) ->
         }
         // The screen is a view of the session file: a failed print stops no
         // record, and `exec` reports it once the session ends.
-        let printed = if json {
+        let printed = if let EventKind::Record(appended) = &event.kind
+            && matches!(appended.record.body, RecordBody::InputReturned(_))
+        {
+            writeln!(io::stderr().lock(), "{SET_ASIDE}").and_then(|()| {
+                if json {
+                    print_json(&event, stream)
+                } else {
+                    Ok(())
+                }
+            })
+        } else if json {
             print_json(&event, stream)
         } else {
             print_text(&event, &redactor)
