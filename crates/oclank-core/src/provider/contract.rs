@@ -182,7 +182,7 @@ impl ProviderError {
         }
     }
 
-    /// Whether the table allows another attempt, given whether anything of
+    /// Whether the retry policy allows another attempt, given whether anything of
     /// the response was accepted; the attempt count is the caller's.
     #[must_use]
     pub fn retryable(&self, accepted: bool) -> bool {

@@ -1,9 +1,9 @@
 //! The names of endpoints and models, valid by construction: an endpoint
 //! identifier is safe as a file name and a keychain entry on every
-//! platform, and a model name is bounded so a `bindings` record that holds
-//! one per role stays well under its line bound. Records keep these names as
-//! plain strings, since a record written by another build is history; a name
-//! from a record becomes one of these only when it is put to use.
+//! platform, and a model name is bounded so a record holding one stays
+//! small. Records keep these names as plain strings, since a record written
+//! by another build is history; a name from a record becomes one of these
+//! only when it is put to use.
 
 use std::fmt;
 use std::str::FromStr;

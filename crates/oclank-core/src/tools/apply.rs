@@ -1,15 +1,14 @@
 //! What an edit or a write changes, computed from the target's bytes alone:
 //! the edit's one exact replacement, classified when it cannot apply, and
-//! the description shown before the change is installed. Pure, so every
-//! platform's backend classifies and describes a change alike.
+//! the description shown before the change is saved.
 
 use std::io;
 use std::time::Duration;
 
 use memchr::memmem;
-use similar::{ChangeTag, TextDiff};
+use similar::TextDiff;
 
-use super::{EditArgs, Stopped, WriteCall};
+use super::{EditArgs, WriteCall};
 use crate::record::EditClass;
 
 /// Lines of unchanged context around each changed run in a description.
@@ -28,7 +27,7 @@ const DIFF_TIME: Duration = Duration::from_millis(500);
 /// `old_string` is empty or equals `new_string`, `no_match` when it does
 /// not occur in `before`, and `ambiguous` when it occurs more than once,
 /// overlapping occurrences included.
-pub fn apply_edit(args: &EditArgs, before: &[u8]) -> Result<Vec<u8>, WriteFailure> {
+pub(crate) fn apply_edit(args: &EditArgs, before: &[u8]) -> Result<Vec<u8>, WriteFailure> {
     let (old, new) = (args.old_string(), args.new_string());
     if old.is_empty() {
         return Err(malformed("old_string is empty"));
@@ -93,10 +92,10 @@ fn occurrences(needle: &[u8], haystack: &[u8]) -> usize {
     count
 }
 
-/// The failure of a change to `path`, as the model wrote it, that has no
-/// observation from a read in this session.
+/// The failure of a change to `path`, as the model wrote it, that this
+/// session has not read.
 #[must_use]
-pub fn not_read(path: &str) -> WriteFailure {
+pub(crate) fn not_read(path: &str) -> WriteFailure {
     edit_failure(
         EditClass::Stale,
         format!("{path} was not read in this session; read it before editing (edit class: stale)."),
@@ -106,7 +105,7 @@ pub fn not_read(path: &str) -> WriteFailure {
 /// The failure of a change to `path`, as the model wrote it, whose file no
 /// longer matches its last read.
 #[must_use]
-pub fn changed_since_read(path: &str) -> WriteFailure {
+pub(crate) fn changed_since_read(path: &str) -> WriteFailure {
     edit_failure(
         EditClass::Stale,
         format!(
@@ -117,20 +116,8 @@ pub fn changed_since_read(path: &str) -> WriteFailure {
 
 /// The failure of a change to a file larger than an edit replaces.
 #[must_use]
-pub fn too_large_to_edit() -> WriteFailure {
+pub(crate) fn too_large_to_edit() -> WriteFailure {
     WriteFailure::Refused("File is too large to edit.".to_owned())
-}
-
-/// A change as it is shown before it is installed, and how many lines it
-/// removes and adds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Described {
-    /// A header naming the tool and the path, then the unified diff.
-    pub display: String,
-    /// Lines of the old contents the diff removes.
-    pub removed: usize,
-    /// Lines of the new contents the diff adds.
-    pub added: usize,
 }
 
 /// The description of `call`'s change from `before`, `None` for a new
@@ -139,7 +126,7 @@ pub struct Described {
 /// context. Lines are compared after lossy UTF-8 decoding, which only the
 /// description sees.
 #[must_use]
-pub fn describe(call: &WriteCall, before: Option<&[u8]>, after: &[u8]) -> Described {
+pub(crate) fn describe(call: &WriteCall, before: Option<&[u8]>, after: &[u8]) -> String {
     let path = call.path();
     let mut description = match (call, before) {
         (WriteCall::Edit(_), _) => format!("edit {path}\n"),
@@ -161,16 +148,7 @@ pub fn describe(call: &WriteCall, before: Option<&[u8]>, after: &[u8]) -> Descri
             .missing_newline_hint(true)
             .to_string(),
     );
-    let tagged = |tag| {
-        diff.iter_all_changes()
-            .filter(|change| change.tag() == tag)
-            .count()
-    };
-    Described {
-        removed: tagged(ChangeTag::Delete),
-        added: tagged(ChangeTag::Insert),
-        display: description,
-    }
+    description
 }
 
 /// The lines of `bytes`, a last one without a newline included.
@@ -197,20 +175,17 @@ pub enum WriteFailure {
     /// `stale` or `malformed`, with the guidance the model receives.
     #[error("{message}")]
     Edit {
-        /// Never `applied` or `not_observed_absent`.
+        /// Never `applied`.
         class: EditClass,
         /// Names the class.
         message: String,
     },
-    /// A link, kind or size refusal, as fixed text without content.
+    /// A refusal of the file's kind or size, as fixed text without content.
     #[error("{0}")]
     Refused(String),
     /// The model is told the error's kind.
     #[error(transparent)]
     Io(#[from] io::Error),
-    /// Cancelled, or past preparation's deadline.
-    #[error(transparent)]
-    Stopped(#[from] Stopped),
 }
 
 #[cfg(test)]

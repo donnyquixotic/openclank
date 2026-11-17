@@ -37,8 +37,6 @@ pub(super) struct FakeProvider {
     max_output: u32,
     responses: Mutex<VecDeque<Vec<Scripted>>>,
     pub(super) requests: Mutex<Vec<ModelRequest>>,
-    /// Whether the model takes tools, which a test may change at any time.
-    pub(super) tools: std::sync::atomic::AtomicBool,
 }
 
 impl FakeProvider {
@@ -48,7 +46,6 @@ impl FakeProvider {
             max_output: MAX_OUTPUT,
             responses: Mutex::new(responses.into()),
             requests: Mutex::new(Vec::new()),
-            tools: std::sync::atomic::AtomicBool::new(true),
         }
     }
 
@@ -76,7 +73,7 @@ impl Provider for FakeProvider {
 
     fn capabilities(&self, _: &ModelId) -> Capabilities {
         Capabilities {
-            tools: self.tools.load(std::sync::atomic::Ordering::SeqCst),
+            tools: true,
             images: false,
             reasoning: Reasoning::None,
             cache: Cache::Automatic,

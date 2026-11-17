@@ -5,37 +5,9 @@ use super::*;
 use crate::fixture::Scratch;
 use portable_pty::CommandBuilder;
 use std::collections::BTreeSet;
-use std::io::{self, Write};
 use std::process::{Command, Stdio};
 mod script;
 
-/// Retains explicitly requested local artifacts before the owned scratch directory is removed.
-struct Evidence {
-    root: PathBuf,
-    destination: Option<PathBuf>,
-}
-impl Drop for Evidence {
-    fn drop(&mut self) {
-        if let Some(destination) = &self.destination
-            && let Err(error) = copy_tree(&self.root, destination)
-        {
-            writeln!(io::stderr().lock(), "fixture evidence copy failed: {error}").unwrap();
-        }
-    }
-}
-/// Preserves the isolated fixture, records and payloads for local inspection.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
-        } else {
-            fs::copy(entry.path(), to.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
-}
 /// Creates a sample Git repository without consulting user configuration.
 fn configure(root: &Path) {
     for path in ["work", "config", "data"] {
@@ -126,17 +98,8 @@ pub(super) fn exercise(case: &str) {
         script::exercise(case);
         return;
     }
-    let scratch = Scratch::created("m1-application");
+    let scratch = Scratch::created("application");
     let root = fs::canonicalize(&scratch).unwrap();
-    let _evidence = Evidence {
-        destination: std::env::var_os("OCLANK_DEMO_EVIDENCE").map(|path| {
-            PathBuf::from(path).join(format!(
-                "{case}-{}",
-                root.file_name().unwrap().to_str().unwrap()
-            ))
-        }),
-        root: root.clone(),
-    };
     configure(&root);
     nix::sys::prctl::set_child_subreaper(true).unwrap();
     let _cleanup = crate::command::fixture_process::Cleanup;
@@ -182,17 +145,6 @@ pub(super) fn exercise(case: &str) {
             assert_eq!(terminal.wait(), 86, "{}", terminal.shown());
         }
         if case == "crash" {
-            let identities: Vec<Value> =
-                serde_json::from_slice(&fs::read(root.join("work/tree.json")).unwrap()).unwrap();
-            let survivors = identities
-                .iter()
-                .filter(|identity| original_process_alive(identity))
-                .collect::<Vec<_>>();
-            fs::write(root.join("crash-survivors.json"), serde_json::to_vec_pretty(&json!({
-                "product_claim":"uncertain ownership; the tree may outlive the engine",
-                "fixture_cleanup":"owned subreaper children are terminated separately before verdict",
-                "identities":identities,"observed_survivors":survivors
-            })).unwrap()).unwrap();
             drop(crate::command::fixture_process::Cleanup);
             verify_tree_gone(&root);
             reopen(&root);
@@ -203,9 +155,6 @@ pub(super) fn exercise(case: &str) {
     if case != "crash" {
         assert!(terminal.cooked());
     }
-    fs::write(root.join("terminal.log"), terminal.shown()).unwrap();
-    let all = records(&root);
-    fs::write(root.join("summary.json"),serde_json::to_vec_pretty(&json!({"case":case,"prompts":answered.len(),"records":all.len(),"commands":all.iter().filter(|r|r["type"]=="tool_intent" && r["tool"]=="shell").map(|r|r["args"].clone()).collect::<Vec<_>>()})).unwrap()).unwrap();
 }
 /// Pins two native failures followed by successful verification, and the
 /// prompts: once for the test command, which "always" then allows, and once
@@ -328,7 +277,6 @@ pub(super) fn resume_twice(root: &Path, start: impl Fn(usize) -> Terminal, uncha
             })
             .count();
         assert_eq!(sent, 2, "the queued input, then the same text sent again");
-        fs::write(root.join(format!("resume-{pass}.log")), terminal.shown()).unwrap();
     }
 }
 
@@ -362,9 +310,6 @@ fn isolated(case: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
-    if let Some(evidence) = std::env::var_os("OCLANK_DEMO_EVIDENCE") {
-        command.env("OCLANK_DEMO_EVIDENCE", evidence);
-    }
     let mut child = crate::command::fixture_process::Guard(command.spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {

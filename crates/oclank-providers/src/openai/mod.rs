@@ -1,8 +1,8 @@
 //! The `openai_compatible` adapter's wire format: chat completions as
 //! OpenRouter, OpenAI and local servers speak it, with the dialect flags
-//! that tell them apart. Requests are serialized within their bound and
-//! screened for credentials; responses are decoded frame by frame into the
-//! engine's stream events, in wire order.
+//! that tell them apart. Requests are serialized within their bound with
+//! the configured keys replaced; responses are decoded frame by frame into
+//! the engine's stream events, in wire order.
 
 mod decode;
 mod provider;

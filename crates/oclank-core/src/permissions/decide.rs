@@ -311,14 +311,17 @@ impl Context<'_> {
             .flatten();
         let allowed =
             |rule: &Rule| format!("Rule `{rule}` in {} allows it.", rule.source().display());
+        // A rule never matches past an unsafe assignment, so "always"
+        // offers none for it.
+        let unsafe_assignment = || Need::Asks {
+            reason: Some("It sets a variable that can change what runs.".to_owned()),
+            rule: None,
+        };
         if part.words().is_empty() {
             return if safe || self.mode == PermissionMode::FullAuto {
                 Need::Runs("It sets only safe variables.".to_owned())
             } else {
-                Need::Asks {
-                    reason: Some("It sets a variable that can change what runs.".to_owned()),
-                    rule: None,
-                }
+                unsafe_assignment()
             };
         }
         let secrets: Vec<(usize, &Word)> = part
@@ -347,19 +350,22 @@ impl Context<'_> {
         if basename(part.program()) == "git"
             && matches!(git_subcommand(part.arguments()), Some(("push", _)))
         {
-            return self.asks(part, Some("Pushing asks unless a rule allows it."));
+            return if safe {
+                self.asks(part, Some("Pushing asks unless a rule allows it."))
+            } else {
+                unsafe_assignment()
+            };
         }
         if self.mode == PermissionMode::FullAuto {
             return Need::Runs("Full-auto runs commands without asking.".to_owned());
         }
-        if safe && self.read_only(part, changes_directory) {
+        if !safe {
+            return unsafe_assignment();
+        }
+        if self.read_only(part, changes_directory) {
             return Need::Runs("A built-in read-only command.".to_owned());
         }
-        if safe
-            && self.mode == PermissionMode::AutoEdit
-            && !changes_directory
-            && self.file_command(part)
-        {
+        if self.mode == PermissionMode::AutoEdit && !changes_directory && self.file_command(part) {
             return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
         }
         self.asks(part, None)

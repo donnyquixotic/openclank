@@ -16,7 +16,7 @@ use oclank_core::record::{
     Conversation, Listed, OpenError, PermissionMode, Record, SessionId, StoreError, Writer,
 };
 use oclank_core::redact::Redactor;
-use oclank_core::session::{EventSink, Pause, Registry, Session, SessionError, Setup};
+use oclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
 use oclank_core::tools::FileTools;
 use oclank_core::tools::command::CommandBackend;
 use oclank_core::workspace::Workspace;
@@ -439,7 +439,6 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
             total_timeout: TOTAL_TIMEOUT,
         },
         max_steps: MAX_STEPS,
-        tools: Registry::default(),
         files: None,
         shell: None,
         pause: Arc::new(Clock),

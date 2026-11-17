@@ -112,16 +112,12 @@ pub struct ToolSpec {
 }
 
 /// Whether and how the model must call a tool.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolChoice {
     /// The model decides.
     Auto,
     /// The model calls no tool.
     None,
-    /// The model calls some tool.
-    Required,
-    /// The model calls the tool of this name.
-    Named(String),
 }
 
 /// The bounds a request runs under.

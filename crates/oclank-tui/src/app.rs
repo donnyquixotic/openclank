@@ -46,7 +46,7 @@ pub struct App {
     resume: Option<SessionId>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
-    /// The terminal alone clears this barrier after showing the display and draining old input.
+    /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
 
@@ -154,7 +154,7 @@ impl App {
         self.answers_blocked = blocked;
     }
 
-    /// Whether the terminal still owes this display an input activation barrier.
+    /// Whether keys are still kept from answering this display's prompt.
     pub(crate) const fn answers_blocked(&self) -> bool {
         self.answers_blocked
     }

@@ -392,6 +392,23 @@ fn assignments_alone_ask_unless_they_set_safe_variables() {
 }
 
 #[test]
+fn an_unsafe_assignment_asks_with_its_reason_and_offers_no_rule() {
+    let fixture = fixture(RULES, None);
+    for command in ["PYTHONPATH=. pytest", "LD_PRELOAD=x git push"] {
+        let verdict = fixture.verdict(AskMode, command);
+        assert_eq!(verdict.decision, Ask, "{command}");
+        assert_eq!(fixture.always(AskMode, command), Vec::<String>::new());
+        assert!(
+            verdict
+                .reason
+                .contains("It sets a variable that can change what runs."),
+            "{command}: {}",
+            verdict.reason
+        );
+    }
+}
+
+#[test]
 fn a_wrapper_whose_words_expand_is_not_set_aside() {
     fixture(RULES, None).check(&[
         (AskMode, "timeout ${DURATION:-1 ./evil} ls", Ask),

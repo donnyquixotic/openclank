@@ -35,7 +35,7 @@ impl Stop {
         self.deadline
     }
 
-    /// The turn's cancellation, which a bounded native step observes.
+    /// The turn's cancellation, which a process adapter observes.
     #[must_use]
     pub const fn cancel(&self) -> &CancellationToken {
         &self.cancel

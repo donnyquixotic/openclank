@@ -6,11 +6,6 @@ use super::*;
 pub(super) fn exercise(case: &str) {
     let scratch = Scratch::created("script-application");
     let root = fs::canonicalize(&scratch).unwrap();
-    let _evidence = Evidence {
-        root: root.clone(),
-        destination: std::env::var_os("OCLANK_DEMO_EVIDENCE")
-            .map(|path| PathBuf::from(path).join(case)),
-    };
     configure(&root);
     nix::sys::prctl::set_child_subreaper(true).unwrap();
     let _cleanup = crate::command::fixture_process::Cleanup;
@@ -68,7 +63,6 @@ pub(super) fn exercise(case: &str) {
         verify_tree_gone(&root);
         assert!(!root.join("work/out").exists());
     }
-    fs::write(root.join("terminal.log"), terminal.shown()).unwrap();
 }
 
 fn refuse(root: &Path, case: &str, first: u64, terminal: &mut Terminal) {

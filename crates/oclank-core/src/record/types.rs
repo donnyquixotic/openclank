@@ -108,13 +108,6 @@ impl Money {
         let sum = self.0.checked_add(other.0)?;
         Self::in_range(sum).then_some(Self(sum))
     }
-
-    /// The exact difference of two amounts, or `None` beyond the range.
-    #[must_use]
-    pub fn checked_sub(self, other: Self) -> Option<Self> {
-        let difference = self.0.checked_sub(other.0)?;
-        Self::in_range(difference).then_some(Self(difference))
-    }
 }
 
 impl FromStr for Money {

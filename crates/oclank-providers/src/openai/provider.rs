@@ -72,7 +72,8 @@ pub struct OpenAiCompatible {
 
 impl OpenAiCompatible {
     /// The adapter for `endpoint`, whose models can do what `capabilities`
-    /// says, screening requests with `redactor`.
+    /// says, replacing the keys `redactor` holds in its requests and error
+    /// excerpts.
     ///
     /// # Errors
     ///

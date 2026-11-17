@@ -7,27 +7,43 @@ use std::ffi::OsString;
 
 /// The variables a command gets.
 pub(super) struct Environment {
-    variables: BTreeMap<String, String>,
+    variables: BTreeMap<OsString, OsString>,
 }
 
 impl Environment {
     /// `variables` without the names `excluded` lists and the `OCLANK_*`
-    /// ones. A variable whose name or value is not UTF-8 is left out, since
-    /// the supervisor passes text.
+    /// ones.
     pub(super) fn new(
         variables: impl IntoIterator<Item = (OsString, OsString)>,
         excluded: &[String],
     ) -> Self {
-        let variables: BTreeMap<String, String> = variables
+        let variables = variables
             .into_iter()
-            .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-            .filter(|(name, _)| !name.starts_with("OCLANK_") && !excluded.contains(name))
+            .filter(|(name, _)| {
+                name.to_str().is_none_or(|name| {
+                    !name.starts_with("OCLANK_") && !excluded.iter().any(|out| out == name)
+                })
+            })
             .collect();
         Self { variables }
     }
 
-    pub(super) const fn variables(&self) -> &BTreeMap<String, String> {
+    /// The variables as the portable runner passes them.
+    #[cfg(any(not(target_os = "linux"), test))]
+    pub(super) const fn variables(&self) -> &BTreeMap<OsString, OsString> {
         &self.variables
+    }
+
+    /// The variables whose names and values are text, which is what the
+    /// command supervisor passes.
+    #[cfg(target_os = "linux")]
+    pub(super) fn text(&self) -> BTreeMap<String, String> {
+        self.variables
+            .iter()
+            .filter_map(|(name, value)| {
+                Some((name.to_str()?.to_owned(), value.to_str()?.to_owned()))
+            })
+            .collect()
     }
 }
 
@@ -49,7 +65,11 @@ mod tests {
             .map(|(name, value)| (name.into(), value.into())),
             &["OPENROUTER_API_KEY".to_owned(), "SECRET_EXTRA".to_owned()],
         );
-        let names: Vec<&str> = environment.variables().keys().map(String::as_str).collect();
+        let names: Vec<&str> = environment
+            .variables()
+            .keys()
+            .filter_map(|name| name.to_str())
+            .collect();
         assert_eq!(names, ["GITHUB_TOKEN", "PATH", "SSH_AUTH_SOCK"]);
     }
 }

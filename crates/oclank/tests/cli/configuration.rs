@@ -1,6 +1,6 @@
 use super::*;
 
-/// A key the redactor knows as a value; it matches no credential pattern.
+/// The fixture endpoint's key.
 const KEY: &str = "fixture-key-0123456789";
 
 /// Serves one chat completion on a loopback port and hands back the request

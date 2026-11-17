@@ -276,11 +276,10 @@ fn a_front_end_that_goes_away_ends_the_session_with_its_input_kept() {
 }
 
 #[test]
-fn a_command_this_build_cannot_act_on_is_answered_with_an_error() {
+fn a_switch_to_full_auto_is_answered_with_an_error() {
     let ran = drive(
         Vec::new(),
         vec![
-            Command::Compact,
             Command::SetMode(PermissionMode::FullAuto),
             Command::Cancel,
             Command::Quit,
@@ -289,10 +288,9 @@ fn a_command_this_build_cannot_act_on_is_answered_with_an_error() {
     );
     let errors = ran.errors();
     let classes: Vec<&str> = errors.iter().map(|(class, _)| class.as_str()).collect();
-    assert_eq!(classes, ["unsupported", "mode"]);
-    assert_eq!(errors[0].1, "compaction is not available in this build");
+    assert_eq!(classes, ["mode"]);
     assert_eq!(
-        errors[1].1,
+        errors[0].1,
         "full-auto runs commands in the sandbox, which is not available here"
     );
     assert_eq!(ran.inputs(), []);

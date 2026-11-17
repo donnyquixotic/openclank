@@ -31,8 +31,6 @@ pub enum Command {
     SetMode(PermissionMode),
     /// Asks for the mode and the rules in force.
     ShowPermissions,
-    /// Compacts the conversation.
-    Compact,
     /// Ends the session cleanly.
     Quit,
 }
@@ -44,7 +42,7 @@ pub struct Submission {
     pub source: InputSource,
 }
 
-/// What a user can answer at an approval prompt; expiry is the engine's.
+/// What a user can answer at an approval prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptAnswer {
     Yes,
@@ -73,7 +71,7 @@ pub enum EventKind {
     /// The session's spending so far.
     Meter(Spending),
     /// What an edit or a command allowed without a prompt is about to do:
-    /// screened and bounded as a prompt's display is, shown once the
+    /// redacted and bounded as a prompt's display is, shown once the
     /// decision is recorded and before it runs.
     Change { op: Op, display: String },
     /// The mode and the rules in force, as `/permissions` asked.

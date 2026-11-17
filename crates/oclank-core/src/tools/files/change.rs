@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::FileTools;
 use crate::hash::ContentHash;
+use crate::permissions::Exclusions;
 use crate::record::EditClass;
 use crate::tools::{
     MAX_EDIT_BYTES, WriteCall, WriteFailure, apply_edit, changed_since_read, describe, not_read,
@@ -110,7 +111,7 @@ impl FileTools {
             (WriteCall::Write(_), Some(_)) if changed => return Err(changed_since_read(path)),
             (WriteCall::Write(args), _) => args.content().as_bytes().to_vec(),
         };
-        let display = describe(call, before.as_deref(), &after).display;
+        let display = describe(call, before.as_deref(), &after);
         Ok(Change {
             location: location.clone(),
             before,
@@ -121,13 +122,15 @@ impl FileTools {
     }
 
     /// Saves `change`, keeping an existing file's permissions, and returns
-    /// the result the model receives.
+    /// the result the model receives, preceded by any nested `AGENTS.md`
+    /// above the file, not named by `exclusions`, that the conversation does
+    /// not have yet.
     ///
     /// # Errors
     ///
     /// Returns the error of a directory, temporary file or rename that failed;
     /// the file is then unchanged.
-    pub fn save(&self, change: &Change) -> io::Result<String> {
+    pub fn save(&self, change: &Change, exclusions: &Exclusions) -> io::Result<String> {
         let target = change.location.path();
         save(target, &change.after)?;
         self.seen()
@@ -138,11 +141,12 @@ impl FileTools {
             bytes => format!("{bytes} bytes"),
         };
         let path = change.path();
-        Ok(match (&change.before, change.changed_since_read) {
+        let result = match (&change.before, change.changed_since_read) {
             (None, _) => format!("Created {path} ({size})."),
             (Some(_), false) => format!("Wrote {path} ({size})."),
             (Some(_), true) => format!("Wrote {path} ({size}).{CHANGED}"),
-        })
+        };
+        Ok(self.with_nested_guidance(&change.location, exclusions, result))
     }
 }
 

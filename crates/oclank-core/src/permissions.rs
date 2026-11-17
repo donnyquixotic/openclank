@@ -22,4 +22,4 @@ pub use command::{CommandLine, Part, Word};
 pub use decide::{BUILT_IN_RULES, Context, Decision, MAX_ALWAYS_RULES, Verdict, decide};
 pub use exclusions::Exclusions;
 pub use rules::{InvalidRule, Rule, RuleFiles, Rules, SaveError};
-pub use secret_names::{matches_builtin_secret_component, matches_builtin_secret_name};
+pub use secret_names::matches_builtin_secret_name;

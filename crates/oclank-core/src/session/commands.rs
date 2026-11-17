@@ -33,8 +33,6 @@ pub enum Ending {
 pub(super) enum Refusal {
     /// A model switch.
     Model,
-    /// A command or a request this build does not support.
-    Unsupported,
     /// An answer no open prompt takes.
     Answer,
     /// A permission mode that cannot be switched to.
@@ -47,7 +45,6 @@ impl Refusal {
     pub(super) const fn as_str(self) -> &'static str {
         match self {
             Self::Model => "model",
-            Self::Unsupported => "unsupported",
             Self::Answer => "answer",
             Self::Mode => "mode",
             Self::Rules => "rules",
@@ -65,7 +62,7 @@ impl Session {
     /// `None` when no turn ran. `quit` stays usable after the channel
     /// closes, so a headless run can still be stopped once its input has
     /// ended. Input still queued after a quit stays queued, for resume to
-    /// deliver.
+    /// give back to the input box.
     ///
     /// # Errors
     ///
@@ -205,10 +202,6 @@ impl Session {
                 self.show_permissions();
                 Ok(())
             }
-            Command::Compact => self.refuse(
-                Refusal::Unsupported,
-                "compaction is not available in this build",
-            ),
         }
     }
 
