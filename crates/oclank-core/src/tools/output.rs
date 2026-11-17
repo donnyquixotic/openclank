@@ -168,7 +168,7 @@ mod tests {
     fn a_provider_key_is_redacted_even_across_chunks_and_the_cut() {
         let key = "canary-provider-value-7d3e";
         let mut redactor = Redactor::new();
-        redactor.add_known_value(key).unwrap();
+        redactor.add_key(key).unwrap();
         let filler = "y".repeat(SHOWN_BYTES / 2 - 10);
         let text = format!("{filler}{key}{}{key}\n", "z".repeat(SHOWN_BYTES));
         let mut output = OutputCollector::new(&redactor);

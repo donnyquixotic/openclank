@@ -15,7 +15,6 @@ fn retries_follow_the_table_and_never_after_accepted_content() {
     assert!(refused(RefusedReason::ConnectionRefused).retryable(false));
     assert!(refused(RefusedReason::Resolution).retryable(false));
     assert!(!refused(RefusedReason::Destination).retryable(false));
-    assert!(!refused(RefusedReason::CredentialInRequest).retryable(false));
     for code in [408, 429, 500, 502, 503, 504, 529] {
         assert!(status(code, None).retryable(false), "{code}");
         assert!(!status(code, None).retryable(true), "{code} after content");
@@ -78,7 +77,6 @@ fn every_failure() -> Vec<ProviderError> {
         RefusedReason::Resolution,
         RefusedReason::Destination,
         RefusedReason::RequestTooLarge,
-        RefusedReason::CredentialInRequest,
     ]
     .into_iter()
     .map(|reason| ProviderError::Refused { reason })

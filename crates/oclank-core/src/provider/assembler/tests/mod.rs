@@ -7,9 +7,6 @@ use crate::record::JsonObject;
 mod blocks;
 mod bound;
 mod limits;
-mod screening;
-
-const KEY: &str = concat!("-----BEGIN ", "PRIVATE KEY-----\nabc");
 
 fn usage(input: u64, output: u64) -> PendingUsage {
     PendingUsage {
@@ -178,7 +175,7 @@ fn text_reasoning_and_interleaved_calls_assemble_in_stream_order() {
 #[test]
 fn a_secret_split_across_chunks_is_redacted_in_what_is_shown_and_kept() {
     let mut redactor = Redactor::new();
-    redactor.add_known_value("hunter2-hunter2").unwrap();
+    redactor.add_key("hunter2-hunter2").unwrap();
     let mut events = vec![started(), text("the key is hunter2-"), text("hunter2 ok")];
     events.extend(tail(StopReason::End));
     let (shown, outcome) = run(&redactor, events);
@@ -196,9 +193,8 @@ fn a_secret_split_across_chunks_is_redacted_in_what_is_shown_and_kept() {
 }
 
 #[test]
-fn arguments_that_are_not_an_object_or_carry_a_credential_are_rejected() {
+fn arguments_that_are_not_an_object_are_rejected() {
     let redactor = Redactor::new();
-    let key = serde_json::to_string(KEY).unwrap();
     let mut events = vec![
         started(),
         call(0, "a"),
@@ -207,9 +203,6 @@ fn arguments_that_are_not_an_object_or_carry_a_credential_are_rejected() {
         call(1, "b"),
         args(1, "[1, 2]"),
         end(1),
-        call(2, "c"),
-        args(2, &format!("{{\"k\":{key}}}")),
-        end(2),
     ];
     events.extend(tail(StopReason::ToolUse));
     let completion = done(run(&redactor, events).1);
@@ -219,13 +212,7 @@ fn arguments_that_are_not_an_object_or_carry_a_credential_are_rejected() {
         [
             Disposition::NotExecutable(RejectReason::Unparsed),
             Disposition::NotExecutable(RejectReason::Unparsed),
-            Disposition::NotExecutable(RejectReason::Credential),
         ]
-    );
-    let line = serde_json::to_string(&completion.content).unwrap();
-    assert!(
-        !line.contains("abc"),
-        "the credential never persists: {line}"
     );
     assert!(calls(&completion).iter().all(|c| c.2.is_empty()));
 }
@@ -266,29 +253,6 @@ fn duplicates_by_index_and_by_id_reject_every_call_involved() {
             ("d".to_owned(), Disposition::Executable),
         ]
     );
-}
-
-#[test]
-fn an_opaque_block_with_a_credential_is_dropped_and_flagged() {
-    let redactor = Redactor::new();
-    let mut events = vec![
-        started(),
-        StreamEvent::Opaque(ContentBlock::Opaque {
-            protocol: Protocol::AnthropicMessages,
-            payload: json!({"signature": KEY}),
-        }),
-    ];
-    events.extend(tail(StopReason::End));
-    let Outcome::Done {
-        completion,
-        opaque_refused,
-        ..
-    } = run(&redactor, events).1
-    else {
-        panic!("done");
-    };
-    assert!(opaque_refused);
-    assert_eq!(completion.content, []);
 }
 
 #[test]

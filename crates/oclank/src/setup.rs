@@ -52,7 +52,7 @@ pub(crate) enum SetupError {
     Connect(#[from] ConnectError),
     #[error(transparent)]
     Key(#[from] KeyError),
-    #[error("the key cannot be withheld: {0}")]
+    #[error("the key cannot be redacted: {0}")]
     Redact(#[from] RedactError),
     #[error("nothing was saved")]
     NotSaved,
@@ -72,10 +72,10 @@ pub(crate) struct Context<'a> {
     pub(crate) dir: &'a Path,
     pub(crate) keychain: &'a dyn Keychain,
     pub(crate) variable: &'a dyn Fn(&str) -> Option<OsString>,
-    /// Tries the model; the screened failure when it does not answer.
+    /// Tries the model; the redacted failure when it does not answer.
     pub(crate) probe: &'a dyn Fn(&ModelRef, &Connection) -> Result<(), String>,
-    /// Holds the key, or a value refused as one, from the moment it is
-    /// given, and screens everything setup shows after.
+    /// Holds the key from the moment it is accepted, and redacts
+    /// everything setup shows after.
     pub(crate) redactor: Redactor,
 }
 
@@ -87,32 +87,24 @@ impl<'a> Context<'a> {
 }
 
 impl Context<'_> {
-    /// Shows `text`, screened.
+    /// Shows `text` as a line, redacted.
     fn say(&mut self, text: &str) -> io::Result<()> {
-        let line = self.redactor.screen_line(text);
+        let line = format!("{}\n", self.redactor.redact(text));
         self.console.say(&line)
     }
 
-    /// The answer to `prompt`, shown screened; the input ending is an
+    /// The answer to `prompt`, shown redacted; the input ending is an
     /// error.
     fn ask(&mut self, prompt: &str) -> Result<String, SetupError> {
-        let screened = self.redactor.screen(prompt).into_owned();
-        self.console.ask(&screened)?.ok_or(SetupError::Ended)
+        let shown = self.redactor.redact(prompt).into_owned();
+        self.console.ask(&shown)?.ok_or(SetupError::Ended)
     }
 
-    /// As [`Context::ask`], for an answer that may be a key. The prompt is
-    /// screened with the line ending written after the answer, since that
-    /// is the line the terminal shows; and an answer that may be a key is
-    /// held before anything more is written, so that nothing written
-    /// afterwards, a failure included, can carry it. `$NAME` names a
-    /// variable, whose key is held when it is read.
+    /// As [`Context::ask`], for an answer that may be a key, which the
+    /// console does not echo.
     fn ask_secret(&mut self, prompt: &str) -> Result<String, SetupError> {
-        let line = self.redactor.screen_line(prompt);
-        let shown = line.strip_suffix('\n').unwrap_or(&line);
-        let answer = self.console.ask_secret(shown)?.ok_or(SetupError::Ended)?;
-        if !answer.is_empty() && !answer.starts_with('$') {
-            keys::hold(&answer, &mut self.redactor)?;
-        }
+        let shown = self.redactor.redact(prompt).into_owned();
+        let answer = self.console.ask_secret(&shown)?.ok_or(SetupError::Ended)?;
         self.console.say("\n")?;
         Ok(answer)
     }
@@ -166,14 +158,10 @@ pub(crate) enum Then {
     OpenSession,
 }
 
-/// Reports `error`, screened by `redactor`, and returns the exit code. It
+/// Reports `error`, redacted by `redactor`, and returns the exit code. It
 /// is best effort, since stderr may be closed.
 fn failed(error: &SetupError, redactor: &Redactor) -> ExitCode {
-    let unscreenable = matches!(
-        error,
-        SetupError::Redact(_) | SetupError::Key(KeyError::Redact(_))
-    );
-    report::failure(&format_args!("setup: {error}"), unscreenable, redactor);
+    report::failure(&format_args!("setup: {error}"), redactor);
     ExitCode::FAILURE
 }
 
@@ -331,7 +319,7 @@ fn key(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<KeyAnsw
     };
     loop {
         // A key is taken as typed, only its line ending gone: an answer of
-        // whitespace is a value to refuse and withhold, not an empty one.
+        // whitespace is a value to refuse, not an empty one.
         let raw = cx.ask_secret(&prompt)?;
         let variable = if let Some(name) = raw.strip_prefix('$') {
             name.trim().to_owned()
@@ -350,9 +338,8 @@ fn key(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<KeyAnsw
                     key.register(&mut cx.redactor)?;
                     return Ok(KeyAnswer::Pasted(key));
                 }
-                Err(refused) => {
-                    refused.value.withhold(&mut cx.redactor)?;
-                    cx.say(&format!("That key cannot be used: {}.", refused.problem))?;
+                Err(problem) => {
+                    cx.say(&format!("That key cannot be used: {problem}."))?;
                     continue;
                 }
             }
@@ -363,10 +350,7 @@ fn key(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<KeyAnsw
                 key.register(&mut cx.redactor)?;
                 return Ok(KeyAnswer::Variable(variable));
             }
-            Err(error) => {
-                error.withhold_value(&mut cx.redactor)?;
-                cx.say(&format!("{error}."))?;
-            }
+            Err(error) => cx.say(&format!("{error}."))?,
         }
     }
 }

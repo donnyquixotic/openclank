@@ -184,7 +184,6 @@ fn a_model_that_cannot_be_used_is_refused_and_the_session_goes_on() {
             // Served by the fake endpoint, not the one named.
             switch_to("elsewhere", "vendor/other"),
             switch_to("fake", &format!("vendor/{KNOWN}")),
-            switch_to("fake", concat!("sk-", "abcdefghijklmnopqrstuvwxyz0123")),
             // The model already bound.
             switch_to("fake", "vendor/model"),
             say("One."),
@@ -193,7 +192,7 @@ fn a_model_that_cannot_be_used_is_refused_and_the_session_goes_on() {
     );
     let errors = ran.errors();
     let classes: Vec<&str> = errors.iter().map(|(class, _)| class.as_str()).collect();
-    assert_eq!(classes, ["model"; 4]);
+    assert_eq!(classes, ["model"; 3]);
     assert_eq!(errors[0].1, "`vendor/missing` is not in the catalog");
     assert_eq!(
         errors[1].1,
@@ -205,7 +204,6 @@ fn a_model_that_cannot_be_used_is_refused_and_the_session_goes_on() {
         errors[2].1,
         "`vendor/[REDACTED:credential]` is not in the catalog"
     );
-    assert!(!errors[3].1.contains("abcdefghijklmnop"), "{}", errors[3].1);
     assert_eq!(ran.switches(), []);
     assert_eq!(ran.provider.requests().len(), 1);
     assert_eq!(other.requests().len(), 0);

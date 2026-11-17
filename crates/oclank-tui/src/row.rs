@@ -2,7 +2,7 @@
 //! width. Every piece of text enters a row through [`Row::push`], which
 //! replaces what a terminal would act on instead of showing, so a reply
 //! cannot move the cursor, change colors or reorder what is drawn, and what
-//! ratatui would drop, so the text a row is screened as is the text drawn.
+//! ratatui would drop, so the text a row holds is the text drawn.
 
 use std::borrow::Cow;
 use std::mem;
@@ -62,15 +62,6 @@ impl Row {
             self.body
                 .push(Span::styled(sanitize(text).into_owned(), style));
         }
-    }
-
-    /// The row as it reads on its first line: lead, then text.
-    pub(crate) fn text(&self) -> String {
-        self.lead
-            .iter()
-            .chain(&self.body)
-            .map(|span| span.content.as_ref())
-            .collect()
     }
 
     /// The row wrapped to `width` columns: broken at the last space that
@@ -227,8 +218,8 @@ fn spans_width(spans: &[Span<'_>]) -> usize {
 
 /// `text` as ratatui will draw it, grapheme for grapheme: tabs as spaces,
 /// and every other grapheme it would not draw as it is replaced by U+FFFD.
-/// A stand-in rather than a deletion, so that what is drawn is what was
-/// screened, and no two pieces of text are joined that were apart.
+/// A stand-in rather than a deletion, so that no two pieces of text are
+/// joined that were apart.
 pub(crate) fn sanitize(text: &str) -> Cow<'_, str> {
     if text.graphemes(true).all(is_drawn) {
         return Cow::Borrowed(text);
@@ -269,6 +260,18 @@ pub(crate) const fn shown(c: char) -> char {
 const fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+#[cfg(test)]
+impl Row {
+    /// The row as it reads on its first line: lead, then text.
+    pub(crate) fn text(&self) -> String {
+        self.lead
+            .iter()
+            .chain(&self.body)
+            .map(|span| span.content.as_ref())
+            .collect()
+    }
 }
 
 #[cfg(test)]

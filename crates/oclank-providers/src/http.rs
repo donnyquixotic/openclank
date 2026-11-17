@@ -2,7 +2,7 @@
 //! endpoint's credential, where its requests go and the client that reaches
 //! only that place, the deadline every wait runs under, the admission of
 //! what the host resolves to, and the failure a non-success status stands
-//! for, with an excerpt of its body cut only from text checked whole.
+//! for, with a redacted excerpt of its body.
 
 use std::fmt;
 use std::future::poll_fn;
@@ -12,7 +12,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use oclank_core::provider::{ProviderError, RefusedReason, UsageSeen};
-use oclank_core::redact::{Redactor, WITHHELD, presentation_withheld};
+use oclank_core::redact::Redactor;
 use reqwest::header::RETRY_AFTER;
 use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
@@ -23,9 +23,8 @@ use crate::destination::{self, Destination, Reach, Refusal};
 /// The most of an error response's body kept as its excerpt, in bytes.
 const MAX_EXCERPT_BYTES: usize = 4 * 1024;
 
-/// The most of an error response's body read to check it whole before an
-/// excerpt is cut from it: room for the longest known value with every
-/// character spelled as a six-byte JSON escape, and to spare.
+/// The most of an error response's body read before an excerpt is cut from
+/// it: room for the excerpt and the longest key, and to spare.
 const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// The excerpt of an error body that was not read to its end.
@@ -249,23 +248,18 @@ pub(crate) async fn status_failure(
     }
 }
 
-/// The excerpt of an error body read whole: its first
-/// [`MAX_EXCERPT_BYTES`], or [`WITHHELD`] when a body longer than that is
-/// one the engine's presentation screen would withhold; and [`NOT_READ_WHOLE`]
-/// for a body that broke off, went silent or ran past
-/// [`MAX_ERROR_BODY_BYTES`] (`None`). A cut is made only in text checked
-/// whole, since a cut through a known value, or a body that stops inside
-/// one, leaves a part of it that no redaction recognizes.
+/// The excerpt of an error body read whole: redacted, then cut to its first
+/// [`MAX_EXCERPT_BYTES`]; and [`NOT_READ_WHOLE`] for a body that broke off,
+/// went silent or ran past [`MAX_ERROR_BODY_BYTES`] (`None`), which could
+/// end inside a key. Redacting first matters, since a cut through a key
+/// leaves a part of it that redaction no longer recognizes.
 fn excerpt(redactor: &Redactor, body: Option<&[u8]>) -> String {
     let Some(body) = body else {
         return NOT_READ_WHOLE.to_owned();
     };
-    if body.len() > MAX_EXCERPT_BYTES
-        && presentation_withheld(redactor, &String::from_utf8_lossy(body))
-    {
-        return WITHHELD.to_owned();
-    }
-    String::from_utf8_lossy(&body[..body.len().min(MAX_EXCERPT_BYTES)]).into_owned()
+    let text = String::from_utf8_lossy(body);
+    let redacted = redactor.redact(&text);
+    redacted[..redacted.floor_char_boundary(MAX_EXCERPT_BYTES)].to_owned()
 }
 
 #[cfg(test)]

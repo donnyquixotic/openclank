@@ -31,7 +31,7 @@ pub(super) fn problems(problems: &[String], redactor: &Redactor) -> io::Result<(
         writeln!(
             out,
             "oclank: {}; every command asks until it is fixed",
-            escaped(&redactor.screen(problem))
+            escaped(&redactor.redact(problem))
         )?;
     }
     Ok(())

@@ -7,21 +7,13 @@
 //! a fenced code block, before a line that starts in its first column. Each
 //! piece is rendered on its own, so the rows a reply ends with depend only on
 //! its text, never on how the text was split into deltas.
-//!
-//! Every row reaches the screen screened by the session's redactor as one
-//! unit with its fixed wording. Rendering Markdown decodes entities and
-//! escapes, which can spell what the engine's redactor never saw; a reply
-//! piece whose rendered text the screen would change is shown as its source
-//! text instead, which the engine already redacted.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::{iter, mem};
 
 use oclank_core::frontend::{Event, EventKind};
 use oclank_core::provider::ContentBlock;
 use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, UserInput};
-use oclank_core::redact::Redactor;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
@@ -29,8 +21,8 @@ use crate::markdown;
 use crate::row::{self, Row};
 
 /// The transcript of one session, fed its events in order.
+#[derive(Default)]
 pub(crate) struct Transcript {
-    redactor: Arc<Redactor>,
     /// Units ready for the scrollback, oldest first: each entry, or each
     /// piece of a reply, with the blank row before it.
     finished: Vec<Vec<Row>>,
@@ -57,21 +49,6 @@ struct Reply {
 }
 
 impl Transcript {
-    /// An empty transcript whose rows are screened by `redactor`, the
-    /// session's.
-    #[must_use]
-    pub(crate) const fn new(redactor: Arc<Redactor>) -> Self {
-        Self {
-            redactor,
-            finished: Vec::new(),
-            started: false,
-            reply: None,
-            queued: Vec::new(),
-            running: false,
-            operations: BTreeMap::new(),
-        }
-    }
-
     /// Takes in one event.
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
@@ -97,7 +74,7 @@ impl Transcript {
         let tail = self
             .reply
             .as_ref()
-            .map(|reply| self.rendered(&reply.source[reply.finished..]))
+            .map(|reply| markdown::render(&reply.source[reply.finished..]))
             .unwrap_or_default();
         for entry in iter::once(&tail).chain(&self.queued) {
             if entry.is_empty() {
@@ -131,7 +108,7 @@ impl Transcript {
     pub(crate) fn record(&mut self, body: &RecordBody) {
         match body {
             RecordBody::UserInput(input) => {
-                let rows = self.composed(input_rows(input));
+                let rows = input_rows(input);
                 match input.state {
                     InputState::Immediate => {
                         self.end_reply();
@@ -155,7 +132,7 @@ impl Transcript {
             // An engine error names a command it refused, or a step that
             // ends the turn; either way the reply is left whole.
             RecordBody::Error(error) => {
-                let rows = self.composed(vec![error_row(&error.message)]);
+                let rows = vec![error_row(&error.message)];
                 self.show(rows);
             }
             RecordBody::Model(set) => {
@@ -206,7 +183,7 @@ impl Transcript {
         };
         reply.source.push_str(text);
         while let Some(cut) = reply.cuts.next(&reply.source) {
-            let rows = self.rendered(&reply.source[reply.finished..cut]);
+            let rows = markdown::render(&reply.source[reply.finished..cut]);
             self.finish(rows);
             reply.finished = cut;
         }
@@ -231,24 +208,24 @@ impl Transcript {
     }
 
     fn close(&mut self, reply: &Reply) {
-        let rows = self.rendered(&reply.source[reply.finished..]);
+        let rows = markdown::render(&reply.source[reply.finished..]);
         self.finish(rows);
     }
 
     fn error(&mut self, message: &str) {
-        let rows = self.composed(vec![error_row(message)]);
+        let rows = vec![error_row(message)];
         self.finish(rows);
     }
 
     fn note(&mut self, note: &str) {
-        let rows = self.composed(vec![note_row(note)]);
+        let rows = vec![note_row(note)];
         self.finish(rows);
     }
 
     /// Shows a note of `lines` made outside a turn's own course, placed as
     /// [`Self::show`] places it, so a reply is never split by it.
     pub(crate) fn notice(&mut self, lines: &[impl AsRef<str>]) {
-        let rows = self.composed(lines.iter().map(|line| note_row(line.as_ref())).collect());
+        let rows: Vec<Row> = lines.iter().map(|line| note_row(line.as_ref())).collect();
         self.show(rows);
     }
 
@@ -277,36 +254,6 @@ impl Transcript {
         self.finished.push(unit);
         self.started = true;
     }
-
-    /// A piece of a reply as rendered Markdown, or as its source text when
-    /// the screen would change the rendered text.
-    fn rendered(&self, source: &str) -> Vec<Row> {
-        let rows = markdown::render(source);
-        if self.passes(&rows) {
-            rows
-        } else {
-            self.composed(source.trim_end().lines().map(Row::plain).collect())
-        }
-    }
-
-    /// `rows` as they may be shown: unchanged when the screen leaves their
-    /// text alone, or else the screened text, unstyled.
-    pub(super) fn composed(&self, rows: Vec<Row>) -> Vec<Row> {
-        if self.passes(&rows) {
-            return rows;
-        }
-        self.redactor
-            .screen(&unit_text(&rows))
-            .lines()
-            .map(Row::plain)
-            .collect()
-    }
-
-    /// Whether the screen leaves `rows`, read as one unit, unchanged.
-    fn passes(&self, rows: &[Row]) -> bool {
-        let text = unit_text(rows);
-        self.redactor.screen(&text) == text
-    }
 }
 
 pub(super) fn error_row(message: &str) -> Row {
@@ -322,11 +269,6 @@ pub(super) fn note_row(text: &str) -> Row {
         Style::new().add_modifier(Modifier::DIM | Modifier::ITALIC),
     );
     row
-}
-
-/// `rows` as one text, a line for each.
-fn unit_text(rows: &[Row]) -> String {
-    rows.iter().map(Row::text).collect::<Vec<_>>().join("\n")
 }
 
 fn input_rows(input: &UserInput) -> Vec<Row> {

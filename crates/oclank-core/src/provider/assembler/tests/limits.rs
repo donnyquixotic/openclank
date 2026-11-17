@@ -1,4 +1,4 @@
-//! The semantic bounds and the screening of provider-controlled identities.
+//! The semantic bounds, provider-controlled identities included.
 
 use super::*;
 
@@ -59,45 +59,33 @@ fn every_semantic_bound_holds_at_its_edge_and_fails_one_byte_past_it() {
 }
 
 #[test]
-fn identities_with_a_credential_or_past_their_bound_are_replaced() {
+fn identities_past_their_bound_are_replaced() {
     let redactor = Redactor::new();
     let mut events = vec![
         StreamEvent::Started {
-            response_id: Some(KEY.to_owned()),
+            response_id: Some("r".repeat(257)),
         },
         StreamEvent::ToolCallStart {
             index: 0,
-            id: KEY.to_owned(),
-            name: "shell".to_owned(),
-        },
-        end(0),
-        StreamEvent::ToolCallStart {
-            index: 1,
             id: "i".repeat(257),
             name: "shell".to_owned(),
         },
-        end(1),
+        end(0),
     ];
-    events.extend(tail(StopReason::Other(format!("odd {KEY}"))));
+    events.extend(tail(StopReason::Other(format!("odd {}", "é".repeat(200)))));
     let completion = done(run(&redactor, events).1);
     assert_eq!(completion.response_id, None);
     let found: Vec<(String, Disposition)> =
         calls(&completion).into_iter().map(|c| (c.0, c.1)).collect();
     assert_eq!(
         found,
-        [
-            (
-                "rejected-0".to_owned(),
-                Disposition::NotExecutable(RejectReason::Credential)
-            ),
-            (
-                "rejected-1".to_owned(),
-                Disposition::NotExecutable(RejectReason::Unparsed)
-            ),
-        ]
+        [(
+            "rejected-0".to_owned(),
+            Disposition::NotExecutable(RejectReason::Unparsed)
+        )]
     );
     let Some(StopReason::Other(named)) = &completion.stop else {
         panic!("a named stop");
     };
-    assert!(!named.contains("abc") && named.len() <= 256, "{named}");
+    assert_eq!(named, &format!("odd {}", "é".repeat(126)));
 }

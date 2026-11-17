@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use oclank_core::record::SessionId;
 
-/// A key the redactor knows as a value; it matches no credential pattern.
+/// A key the tests configure.
 pub(crate) const KEY: &str = "fixture-key-0123456789";
 
 /// A directory under the system's temporary directory, unique to one test and

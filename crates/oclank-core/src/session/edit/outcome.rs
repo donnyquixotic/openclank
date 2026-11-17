@@ -1,6 +1,5 @@
 //! The outcome a saved edit or write records: applied, or the error that
-//! left the file unchanged, with the note a result adds when undo is
-//! unavailable for the path.
+//! left the file unchanged.
 
 use std::io;
 
@@ -18,19 +17,12 @@ pub(super) fn saved_outcome(
     change: &Change,
     saved: io::Result<String>,
     duration_ms: u64,
-    undo: Option<&str>,
 ) -> ToolOutcome {
     match saved {
         Ok(result) => ToolOutcome {
             duration_ms,
             edit: Some(EditClass::Applied),
-            ..plain(
-                op,
-                match undo {
-                    Some(note) => format!("{result} {note}"),
-                    None => result,
-                },
-            )
+            ..plain(op, result)
         },
         Err(error) => {
             let message = error_message(

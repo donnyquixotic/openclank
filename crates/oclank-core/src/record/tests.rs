@@ -14,7 +14,7 @@ const KEY: &str = "canary-9f8e7d6c5b4a";
 
 fn redactor() -> Arc<Redactor> {
     let mut redactor = Redactor::new();
-    redactor.add_known_value(KEY).unwrap();
+    redactor.add_key(KEY).unwrap();
     Arc::new(redactor)
 }
 
@@ -101,7 +101,7 @@ fn a_configured_key_never_reaches_the_file_in_any_field() {
 }
 
 #[test]
-fn text_shaped_like_a_credential_is_redacted_within_its_field() {
+fn text_shaped_like_a_credential_is_kept_as_written() {
     let sessions = Scratch::new();
     let mut writer = Writer::create(&sessions, redactor()).unwrap();
     writer.append(header("/work")).unwrap();
@@ -110,15 +110,7 @@ fn text_shaped_like_a_credential_is_redacted_within_its_field() {
     let RecordBody::UserInput(written) = &appended.record.body else {
         panic!("{appended:?}");
     };
-    assert!(written.text.starts_with("Explain "), "{}", written.text);
-    assert!(!written.text.contains(concat!("BEGIN ", "PRIVATE")));
-    // The session goes on, and reads back whole.
-    writer.append(input("next")).unwrap();
-    let id = writer.session();
-    drop(writer);
-    let opened = open(&sessions, id, redactor()).unwrap();
-    assert_eq!(opened.records.len(), 3);
-    assert_eq!(opened.records[1], appended.record);
+    assert_eq!(written.text, pem);
 }
 
 #[test]

@@ -56,8 +56,6 @@ pub enum RejectReason {
     Unparsed,
     /// The stream ended before the arguments did.
     Incomplete,
-    /// The call carried a known credential value or a credential pattern.
-    Credential,
     /// The call shared its index or its id with another call.
     Duplicate,
 }

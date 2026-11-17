@@ -26,10 +26,6 @@ use crate::record::{
 };
 use crate::redact::Redactor;
 
-/// The error an attempt records when the assembler dropped provider state
-/// that carried a credential.
-const OPAQUE_REFUSED: &str = "provider state carried a credential and was dropped";
-
 /// Where a turn goes after a step.
 pub(super) enum Next {
     /// The model's calls were answered, and it is asked again.
@@ -64,38 +60,17 @@ struct Ended {
 }
 
 impl Ended {
-    /// How `outcome` settles, `next` being the attempt a retry would make
+    /// How `outcome` ended, `next` being the attempt a retry would make
     /// and `jitter` the uniform value in −1 to 1 its backoff moves by.
     fn of(outcome: Outcome, redactor: &Redactor, next: u32, jitter: f64) -> Self {
-        let (mut ended, opaque_refused) = match outcome {
+        match outcome {
             // Nothing after `Done` reaches the assembler from here, since
             // the stream is not read past it, so `after_done` is empty.
-            Outcome::Done {
-                completion,
-                opaque_refused,
-                after_done: _,
-            } => (Self::done(completion), opaque_refused),
-            Outcome::Failed {
-                partial,
-                error,
-                opaque_refused,
-            } => (
-                Self::failed(partial, &error, redactor, next, jitter),
-                opaque_refused,
-            ),
-        };
-        if opaque_refused {
-            // However the stream ended, the refusal is what the turn ends
-            // on; what the attempt cost stands.
-            ended.status = RequestStatus::Error;
-            ended.error = Some(ErrorInfo {
-                class: ErrorClass::Final,
-                message: OPAQUE_REFUSED.to_owned(),
-            });
-            ended.end = Some(TurnEnd::Error);
-            ended.retry = None;
+            Outcome::Done { completion, .. } => Self::done(completion),
+            Outcome::Failed { partial, error } => {
+                Self::failed(partial, &error, redactor, next, jitter)
+            }
         }
-        ended
     }
 
     fn done(completion: Completion) -> Self {

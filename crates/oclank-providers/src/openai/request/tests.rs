@@ -199,35 +199,30 @@ fn a_body_past_its_bound_is_refused_before_it_is_whole() {
 }
 
 #[test]
-fn a_body_carrying_a_credential_in_either_form_is_refused() {
+fn a_key_in_a_body_is_sent_as_the_marker() {
     let mut redactor = Redactor::new();
-    redactor.add_known_value("hunter2-hunter2").unwrap();
-    let refused = Err(RequestError::Refused(RefusedReason::CredentialInRequest));
-    let plain = request(vec![message(
-        MessageRole::User,
-        vec![text("hunter2-hunter2")],
-    )]);
-    assert_eq!(body(&plain, Dialect::default(), &redactor), refused);
-    // A quote inside the value is escaped on the wire, which splits it as
-    // held; the decoded form still shows it.
-    redactor.add_known_value("quote\"d-secret-value").unwrap();
-    let escaped = request(vec![message(
-        MessageRole::User,
-        vec![text("quote\"d-secret-value")],
-    )]);
-    assert_eq!(body(&escaped, Dialect::default(), &redactor), refused);
-    // Inside a call's arguments the value is escaped twice in the body.
+    redactor.add_key("hunter2-hunter2").unwrap();
     let call = ContentBlock::ToolUse {
         id: "c1".to_owned(),
         name: "write".to_owned(),
         disposition: Disposition::Executable,
-        args: serde_json::from_value(json!({"x": "quote\"d-secret-value"})).unwrap(),
+        args: serde_json::from_value(json!({"x": "a hunter2-hunter2 b"})).unwrap(),
         display: None,
     };
-    let in_arguments = request(vec![message(MessageRole::Assistant, vec![call])]);
-    assert_eq!(body(&in_arguments, Dialect::default(), &redactor), refused);
-    let clean = request(vec![message(MessageRole::User, vec![text("hello")])]);
-    assert!(body(&clean, Dialect::default(), &redactor).is_ok());
+    let request = request(vec![
+        message(MessageRole::User, vec![text("the key is hunter2-hunter2")]),
+        message(MessageRole::Assistant, vec![call]),
+    ]);
+    let bytes = body(&request, Dialect::default(), &redactor).unwrap();
+    let sent: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        sent["messages"][1]["content"],
+        "the key is [REDACTED:credential]"
+    );
+    assert_eq!(
+        sent["messages"][2]["tool_calls"][0]["function"]["arguments"],
+        r#"{"x":"a [REDACTED:credential] b"}"#
+    );
 }
 
 #[test]

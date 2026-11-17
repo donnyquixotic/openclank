@@ -284,93 +284,6 @@ fn exec_screens_its_whole_error_with_the_key_it_read() {
 }
 
 #[test]
-fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
-    let data = data_dir("exec-key-path");
-    let config = data.join("config");
-    let inside = data.join(format!("work-{KEY}"));
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::create_dir_all(&inside).unwrap();
-    std::fs::write(
-        config.join("config.toml"),
-        "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nallow_local = true\nkey = { env = \"OCLANK_TEST_KEY\" }\n\n[[models]]\nendpoint = \"fixture\"\nmodel = \"small\"\nname = \"Small\"\ncontext = 8192\nmax_output = 1024\nprices = { input = \"1\", output = \"2\" }\nimages = false\ntools = true\nreasoning = \"none\"\n",
-    )
-    .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
-        .args(["exec", "Hello."])
-        .current_dir(&inside)
-        .env("OCLANK_DATA_DIR", &data)
-        .env("OCLANK_CONFIG_DIR", &config)
-        .env("OCLANK_NO_KEYCHAIN", "1")
-        .env("OCLANK_TEST_KEY", KEY)
-        .env_remove("OCLANK_MODEL")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(
-        stderr.trim_end(),
-        "oclank: the working directory holds a key or a credential's shape"
-    );
-    assert!(!data.join("sessions").exists());
-}
-
-#[test]
-fn exec_starts_no_session_in_a_directory_shaped_like_a_credential() {
-    let data = data_dir("exec-shaped-path");
-    // A space before the prefix makes it a token, as the pattern requires.
-    let inside = data.join(concat!("work sk-", "abcdefghijklmnopqrstuvwxyz0123"));
-    std::fs::create_dir_all(&inside).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
-        .args(["exec", "--model", "echo/echo", "Hello."])
-        .current_dir(&inside)
-        .env("OCLANK_DATA_DIR", &data)
-        .env("OCLANK_CONFIG_DIR", data.join("config"))
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.contains("holds a key or a credential's shape"),
-        "{stderr}"
-    );
-    assert!(
-        !stderr.contains("abcdefghijklmnopqrstuvwxyz0123"),
-        "{stderr}"
-    );
-    assert!(!data.join("sessions").exists());
-}
-
-#[test]
-fn exec_does_not_recreate_a_refused_spelling_with_its_line_ending() {
-    let text = "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"https://fixture.example/v1\"\nkey = { env = \"OCLANK_TEST_KEY\" }\n";
-    let data = data_dir("exec-line-feed");
-    let config = data.join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(config.join("config.toml"), text).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
-        .current_dir(worktree())
-        .args(["exec", "Hello."])
-        .env("OCLANK_DATA_DIR", &data)
-        .env("OCLANK_CONFIG_DIR", &config)
-        .env("OCLANK_NO_KEYCHAIN", "1")
-        .env("OCLANK_TEST_KEY", "8 bytes\n")
-        .env_remove("OCLANK_MODEL")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.contains("cannot be used: it is shorter than"),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("8 bytes\n"), "{stderr:?}");
-    assert!(stderr.ends_with('\n'), "{stderr:?}");
-}
-
-#[test]
 fn setup_tries_a_local_server_then_writes_the_configuration() {
     let (port, server) = serve_once(concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n",
@@ -468,4 +381,36 @@ fn a_resumed_session_keeps_its_model_unless_that_model_is_no_longer_configured()
         .collect();
     assert_eq!(switched.len(), 1);
     assert_eq!(switched[0]["model"]["endpoint"], "echo");
+}
+
+#[test]
+fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
+    let data = data_dir("exec-key-path");
+    let config = data.join("config");
+    let inside = data.join(format!("work-{KEY}"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nallow_local = true\nkey = { env = \"OCLANK_TEST_KEY\" }\n\n[[models]]\nendpoint = \"fixture\"\nmodel = \"small\"\nname = \"Small\"\ncontext = 8192\nmax_output = 1024\nprices = { input = \"1\", output = \"2\" }\nimages = false\ntools = true\nreasoning = \"none\"\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .args(["exec", "Hello."])
+        .current_dir(&inside)
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", &config)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .env("OCLANK_TEST_KEY", KEY)
+        .env_remove("OCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(
+        stderr.trim_end(),
+        "oclank: the working directory's path holds a configured key; nothing was started"
+    );
+    assert!(!data.join("sessions").exists());
 }

@@ -264,7 +264,7 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
     assert_eq!(terminal.flags(), terminal.baseline());
     let before = terminal.output();
     assert!(has(&before[restore_start..], b"\x1b[?2004l"));
-    assert!(!has(before, b"injected") && !has(before, b"[!]"));
+    assert!(!has(before, b"injected") && !has(before, b"oclank: panicked"));
     let diagnostic_start = before.len();
     control.get_mut().write_all(b"R").unwrap();
     assert_eq!(terminal.wait(), EXPECTED_EXIT);
@@ -289,7 +289,7 @@ fn has(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn check_output(output: &[u8], diagnostic_start: usize, point: Point, key: &str, location: &str) {
     let diagnostic = if point == Point::Unpublished {
-        "[!]\r\n".to_owned()
+        format!("oclank: panicked at {location}\r\n")
     } else {
         let verb = if key == "panicked" {
             "[REDACTED:credential]"
@@ -382,26 +382,26 @@ fn check_record(scratch: &std::path::Path, point: Point) {
 }
 
 #[test]
-fn unpublished_startup_withholds_the_diagnostic() {
+fn unpublished_startup_leaves_the_message_out_of_the_diagnostic() {
     exercise(Point::Unpublished, KEY);
 }
 
 #[test]
-fn published_startup_screens_the_diagnostic() {
+fn published_startup_redacts_the_diagnostic() {
     for key in [KEY, "panicked"] {
         exercise(Point::Published, key);
     }
 }
 
 #[test]
-fn foreground_restores_before_the_screened_diagnostic() {
+fn foreground_restores_before_the_redacted_diagnostic() {
     for key in [KEY, "panicked"] {
         exercise(Point::Foreground, key);
     }
 }
 
 #[test]
-fn engine_restores_before_the_screened_diagnostic() {
+fn engine_restores_before_the_redacted_diagnostic() {
     for key in [KEY, "panicked", "unexpectedly"] {
         exercise(Point::Engine, key);
     }

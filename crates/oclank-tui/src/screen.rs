@@ -1,53 +1,18 @@
 //! What may be drawn: a unit fitted to its width as ratatui will draw it,
-//! and checked once more in that form, since fitting can bring text together
-//! that the unit's screen saw apart. A unit whose drawn form the screen
-//! would change is withheld whole.
+//! and the start of a text that fits a number of cells.
 
 use ratatui::buffer::CellWidth;
 use ratatui::text::Line;
 use unicode_segmentation::UnicodeSegmentation;
 
-use oclank_core::redact::{Redactor, WITHHELD_MESSAGE};
-
 use crate::row::Row;
 
-/// The rows fitted to `width`, or none when no column fits or the screen
-/// would change what is drawn.
-pub(crate) fn fit_unit(
-    unit: &[Row],
-    width: u16,
-    redactor: &Redactor,
-) -> Option<Vec<Line<'static>>> {
+/// The rows of `unit` wrapped to `width`, or none when no column fits.
+pub(crate) fn fit_unit(unit: &[Row], width: u16) -> Vec<Line<'static>> {
     if width == 0 {
-        return None;
+        return Vec::new();
     }
-    let lines: Vec<Line<'static>> = unit.iter().flat_map(|row| row.wrap(width)).collect();
-    let drawn = lines
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    (redactor.screen(&drawn) == drawn).then_some(lines)
-}
-
-/// The whole of a withheld unit at `width`: `[!]`, or `!` where that does
-/// not fit, or nothing in no width at all.
-pub(crate) fn withheld(width: u16) -> Vec<Line<'static>> {
-    if width == 0 {
-        Vec::new()
-    } else {
-        vec![withheld_line(width)]
-    }
-}
-
-/// The one line a withheld unit is drawn as at `width`, empty when no cell
-/// can hold it.
-pub(crate) fn withheld_line(width: u16) -> Line<'static> {
-    match width {
-        0 => Line::default(),
-        1 | 2 => Line::raw("!"),
-        _ => Line::raw(WITHHELD_MESSAGE),
-    }
+    unit.iter().flat_map(|row| row.wrap(width)).collect()
 }
 
 /// The longest start of `text` that fits in `cells`, ending before the first
@@ -65,9 +30,7 @@ pub(crate) fn fitting_prefix(text: &str, cells: u16) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use oclank_core::redact::Redactor;
-
-    use super::{fit_unit, fitting_prefix, withheld};
+    use super::{fit_unit, fitting_prefix};
     use crate::row::Row;
 
     #[test]
@@ -78,19 +41,10 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_whose_wrapped_form_spells_a_value_is_withheld() {
-        let mut redactor = Redactor::new();
-        assert_eq!(redactor.add_known_value("abcdefgh"), Ok(()));
+    fn a_unit_is_wrapped_to_its_width_and_drawn_nowhere_in_none() {
         let unit = [Row::plain("ab cdefgh")];
-        assert_eq!(fit_unit(&unit, 20, &redactor).unwrap().len(), 1);
-        assert_eq!(
-            fit_unit(&unit, 20, &redactor).unwrap()[0].to_string(),
-            "ab cdefgh"
-        );
-        let mut known = Redactor::new();
-        assert_eq!(known.add_known_value("ab\ncdefgh"), Ok(()));
-        assert_eq!(fit_unit(&unit, 6, &known), None);
-        assert_eq!(withheld(2)[0].to_string(), "!");
-        assert_eq!(withheld(0).len(), 0);
+        assert_eq!(fit_unit(&unit, 20).len(), 1);
+        assert_eq!(fit_unit(&unit, 20)[0].to_string(), "ab cdefgh");
+        assert_eq!(fit_unit(&unit, 0), Vec::<ratatui::text::Line>::new());
     }
 }

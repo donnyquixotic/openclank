@@ -64,18 +64,6 @@ fn another_setup_holding_the_lock_stops_this_one_before_it_saves() {
 }
 
 #[test]
-fn what_the_keychain_gave_back_instead_is_withheld_from_the_report() {
-    let other = "keychain";
-    let keychain = FakeKeychain::tampering("openrouter", None, other);
-    let run = run_with(&["1", KEY, ""], &keychain);
-    run.result.as_ref().unwrap();
-    assert!(run.withholds(other));
-    let said = run.script.said.join("\n");
-    assert!(said.contains("could not take the key"), "{said}");
-    assert!(!said.contains(other), "{said}");
-}
-
-#[test]
 fn saving_leaves_no_staged_file_and_another_writers_untouched() {
     let dir = Scratch::created("setup");
     let foreign = dir.join("config.toml.1-0.new");

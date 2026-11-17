@@ -1,193 +1,86 @@
-//! Both sides of the bound of the credential claim: what one decoding of
-//! each held form catches, and what lies outside it and is not claimed.
+//! The bound on serialized provider state: a serialization stops at its cap.
 
 use super::*;
 
-const SECRET: &str = "hunter2-hunter2";
-
-fn knowing() -> Redactor {
-    let mut redactor = Redactor::new();
-    redactor.add_known_value(SECRET).unwrap();
-    redactor
-}
-
-fn disposition_of(redactor: &Redactor, raw: &str) -> Disposition {
-    let mut events = vec![started(), call(0, "a"), args(0, raw), end(0)];
-    events.extend(tail(StopReason::ToolUse));
-    calls(&done(run(redactor, events).1))[0].1
-}
-
 #[test]
-fn encodings_outside_the_bound_are_not_claimed() {
-    let redactor = knowing();
-    let outside = [
-        concat!("{\"x\":\"aHVudGVyMi1odW50ZXI", "y\"}"),
-        "{\"x\":\"%68unter2-hunter2\"}",
-        "{\"x\":\"68756e746572322d68756e74657232\"}",
-        "{\"x\":\"\\\\\\\\u0068unter2-hunter2\"}",
-    ];
-    for raw in outside {
-        assert_unchanged(&redactor, raw);
-    }
-}
-
-/// `raw` stays executable with exactly the arguments it parses to.
-fn assert_unchanged(redactor: &Redactor, raw: &str) {
-    let mut events = vec![started(), call(0, "a"), args(0, raw), end(0)];
-    events.extend(tail(StopReason::ToolUse));
-    let [(_, disposition, parsed)] = calls(&done(run(redactor, events).1)).try_into().unwrap();
-    assert_eq!(disposition, Disposition::Executable, "{raw}");
-    assert_eq!(
-        parsed,
-        serde_json::from_str::<JsonObject>(raw).unwrap(),
-        "{raw}"
-    );
-}
-
-#[test]
-fn a_lone_surrogate_is_kept_as_it_arrived_and_screening_reads_past_it() {
-    let redactor = knowing();
-    let lone = "\\ud83d";
-    assert!(!hides_credential(&redactor, lone));
-    assert!(hides_credential(&redactor, &format!("{lone}{SECRET}")));
-    let raw = format!("{{\"x\":\"{lone}\"}}");
-    let mut events = vec![started(), call(0, "a"), args(0, &raw), end(0)];
-    events.extend(tail(StopReason::ToolUse));
-    let completion = done(run(&redactor, events).1);
-    let display = completion.content.iter().find_map(|block| match block {
-        ContentBlock::ToolUse { display, .. } => display.clone(),
-        _ => None,
-    });
-    assert_eq!(display.as_deref(), Some(raw.as_str()), "kept as it arrived");
-}
-
-#[test]
-fn prose_is_redacted_as_it_reads_and_never_decoded() {
-    let redactor = knowing();
-    let escaped = "\\u0068unter2-hunter2";
-    let mut events = vec![started(), text(escaped)];
-    events.extend(tail(StopReason::End));
-    let completion = done(run(&redactor, events).1);
-    assert_eq!(
-        completion.content,
-        [ContentBlock::Text {
-            text: escaped.to_owned()
-        }]
-    );
-}
-
-#[test]
-fn backslashes_that_spell_no_escape_are_not_credentials() {
-    let redactor = knowing();
-    for raw in [
-        "{\"path\":\"C:\\\\users\\\\me\"}",
-        "{\"pattern\":\"\\\\d+\\\\s\"}",
-        "{\"x\":\"a\\\\u12\"}",
-    ] {
-        assert_unchanged(&redactor, raw);
-    }
-}
-
-#[test]
-fn a_known_value_written_as_a_json_number_is_caught_in_the_raw_text() {
-    let mut redactor = Redactor::new();
-    redactor.add_known_value("98765432109876").unwrap();
-    assert_eq!(
-        disposition_of(&redactor, "{\"x\":98765432109876}"),
-        Disposition::NotExecutable(RejectReason::Credential)
-    );
-}
-
-#[test]
-fn a_long_rejected_display_is_cut_and_one_carrying_a_credential_is_the_marker() {
-    let redactor = knowing();
-    let long = format!("{{\"x\":\"{}\"", "y".repeat(5 * 1024));
-    let withheld = format!("{{\"x\":\"{}{SECRET}\"", "y".repeat(5 * 1024));
-    let mut events = vec![
-        started(),
-        call(0, "a"),
-        args(0, &long),
-        end(0),
-        call(1, "b"),
-        args(1, &withheld),
-        end(1),
-    ];
-    events.extend(tail(StopReason::ToolUse));
-    let completion = done(run(&redactor, events).1);
-    let displays: Vec<&str> = completion
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::ToolUse { display, .. } => display.as_deref(),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(displays.len(), 2);
-    assert_eq!(
-        encoded_len(displays[0]),
-        4 * 1024,
-        "the bound is on the encoded length"
-    );
-    assert!(long.starts_with(displays[0]));
-    assert_eq!(displays[1], "[withheld: it carried a credential]");
-}
-
-#[test]
-fn a_json_round_trip_keeps_a_literal_escape_so_the_screening_decoding_is_the_engines_own() {
-    let literal = "\\u0068unter2-hunter2";
-    let serialized = serde_json::to_string(literal).unwrap();
-    assert_eq!(serialized, "\"\\\\u0068unter2-hunter2\"");
-    assert_eq!(
-        serde_json::from_str::<String>(&serialized).unwrap(),
-        literal
-    );
-    assert!(hides_credential(&knowing(), literal));
-}
-
-#[test]
-fn a_credential_in_arguments_that_are_not_an_object_takes_precedence() {
-    let redactor = knowing();
-    for raw in [
-        "[\"\\\\u0068unter2-hunter2\"]",
-        "\"\\\\u0068unter2-hunter2\"",
-    ] {
-        let mut events = vec![started(), call(0, "a"), args(0, raw), end(0)];
-        events.extend(tail(StopReason::ToolUse));
-        let completion = done(run(&redactor, events).1);
-        assert_eq!(
-            calls(&completion)[0].1,
-            Disposition::NotExecutable(RejectReason::Credential),
-            "{raw}"
-        );
-        let display = completion.content.iter().find_map(|block| match block {
-            ContentBlock::ToolUse { display, .. } => display.clone(),
-            _ => None,
-        });
-        assert_eq!(
-            display.as_deref(),
-            Some("[withheld: it carried a credential]")
-        );
-    }
-}
-
-#[test]
-fn a_stop_label_is_checked_as_delivered_and_decoded_once_and_never_parsed() {
-    let redactor = knowing();
-    let stop = |label: &str| {
-        let mut events = vec![started(), text("t")];
-        events.extend(tail(StopReason::Other(label.to_owned())));
-        done(run(&redactor, events).1).stop
+fn a_capped_serialization_stops_at_its_cap() {
+    let block = ContentBlock::Opaque {
+        protocol: Protocol::AnthropicMessages,
+        payload: json!("p".repeat(1000)),
     };
-    let parsed_only = "{\"x\":\"\\\\u0068unter2-hunter2\"}";
+    let full = serde_json::to_string(&block).unwrap();
     assert_eq!(
-        stop(parsed_only),
-        Some(StopReason::Other(parsed_only.to_owned())),
-        "finding it would take a parse and another decoding"
+        super::super::bound::serialized_within(&block, full.len()),
+        Some(full.clone())
     );
     assert_eq!(
-        stop("\\u0068unter2-hunter2"),
-        Some(StopReason::Other(
-            "[withheld: it carried a credential]".to_owned()
-        ))
+        super::super::bound::serialized_within(&block, full.len() - 1),
+        None
     );
+}
+
+/// Serializes as a long sequence and counts the items it produced.
+struct Counted(std::cell::Cell<usize>);
+
+impl serde::Serialize for Counted {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(10_000))?;
+        for _ in 0..10_000 {
+            self.0.set(self.0.get() + 1);
+            seq.serialize_element("item")?;
+        }
+        seq.end()
+    }
+}
+
+#[test]
+fn a_capped_serialization_stops_as_soon_as_it_passes_its_cap() {
+    let counted = Counted(std::cell::Cell::new(0));
+    assert_eq!(super::super::bound::serialized_within(&counted, 64), None);
+    assert!(
+        counted.0.get() < 20,
+        "stopped after {} items",
+        counted.0.get()
+    );
+}
+
+#[test]
+fn an_adapter_error_takes_the_assemblers_usage() {
+    let redactor = Redactor::new();
+    let mut assembler = Assembler::new(&redactor);
+    drop(assembler.push(Ok(started())));
+    drop(assembler.push(Err(ProviderError::Transport {
+        reason: "reset".to_owned(),
+        usage: UsageSeen(Some(usage(99, 99))),
+    })));
+    let (_, error) = failed(assembler.finish());
+    assert_eq!(error.usage(), UsageSeen::default(), "no usage was accepted");
+
+    let mut assembler = Assembler::new(&redactor);
+    let mut events = vec![started(), text("t")];
+    events.extend(tail(StopReason::End).into_iter().take(2));
+    for event in events {
+        drop(assembler.push(Ok(event)));
+    }
+    drop(assembler.push(Err(ProviderError::Status {
+        code: 500,
+        retry_after: None,
+        body_excerpt: String::new(),
+        usage: UsageSeen::default(),
+    })));
+    let (_, error) = failed(assembler.finish());
+    assert_eq!(error.usage().usage().input, 10, "the accepted usage counts");
+}
+
+#[test]
+fn provider_state_is_kept_as_it_arrived() {
+    let redactor = Redactor::new();
+    let state = ContentBlock::Opaque {
+        protocol: Protocol::OpenAiCompatible,
+        payload: json!({"signature": "abc\\u0064ef"}),
+    };
+    let mut events = vec![started(), StreamEvent::Opaque(state.clone())];
+    events.extend(tail(StopReason::End));
+    assert_eq!(done(run(&redactor, events).1).content, [state]);
 }

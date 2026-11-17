@@ -58,14 +58,14 @@ pub(crate) enum LaunchError {
     NoModel(PathBuf),
     #[error("--model: {0}")]
     ModelArg(ModelRefError),
-    #[error("the working directory holds a key or a credential's shape")]
-    KeyInPath,
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
     Connect(#[from] ConnectError),
     #[error("the working directory: {0}")]
     WorkingDir(io::Error),
+    #[error("the working directory's path holds a configured key; nothing was started")]
+    KeyInPath,
     #[error("{} is not trusted; nothing was started", .0.display())]
     Untrusted(PathBuf),
     #[error("the trusted folders: {0}")]
@@ -87,14 +87,6 @@ pub(crate) enum LaunchError {
     #[cfg(unix)]
     #[error("commands: {0}")]
     Commands(io::Error),
-}
-
-impl LaunchError {
-    /// Whether the failure is that a value read could not be withheld, which
-    /// nothing may quote.
-    pub(crate) const fn unscreenable(&self) -> bool {
-        matches!(self, Self::Connect(ConnectError::Redact(_)))
-    }
 }
 
 /// Which session a launch opens.
@@ -265,9 +257,10 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
     )
 }
 
-/// Starts the session at `place`: refuses a workspace whose path holds the
-/// connection's key, asks the trust question a new folder gets, reads the
-/// rules, and creates the session or resumes it.
+/// Starts the session at `place`: refuses a workspace whose path holds a
+/// configured key, which its records could name only redacted, asks the
+/// trust question a new folder gets, reads the rules, and creates the
+/// session or resumes it.
 pub(crate) fn start(
     place: Place,
     connection: Connection,
@@ -283,7 +276,7 @@ pub(crate) fn start(
         ..
     } = place;
     let root = recorded(&workspace);
-    if connection.redactor.finds_credential(&root) {
+    if connection.redactor.finds_key(&root) {
         return Err(LaunchError::KeyInPath);
     }
     let folder = workspace
@@ -299,6 +292,7 @@ pub(crate) fn start(
         workspace,
         personal.as_deref(),
         rules.exclusions(),
+        Arc::clone(&connection.redactor),
     ));
     let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);

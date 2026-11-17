@@ -149,6 +149,7 @@ fn turn_with(
         workspace(&project.scratch),
         None,
         &crate::permissions::Exclusions::default(),
+        Arc::default(),
     )));
     setup.shell = Some(Arc::new(backend));
     let (sender, receiver) = mpsc::channel(64);

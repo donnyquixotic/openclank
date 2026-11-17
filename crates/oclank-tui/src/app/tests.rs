@@ -3,7 +3,6 @@ use std::sync::Arc;
 use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
 use oclank_core::record::{Binding, InputSource, InputState, RecordBody, TurnEnd, UserInput};
-use oclank_core::redact::Redactor;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -13,7 +12,7 @@ use super::App;
 use crate::testing::{delta, header, record, switched, turn_finished, turn_started};
 
 fn app() -> App {
-    App::new(Arc::new(Redactor::new()))
+    App::new(Arc::default())
 }
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -120,49 +119,6 @@ fn ctrl_c_stops_a_turn_then_clears_the_input_then_quits() {
     assert_eq!(app.key(ctrl('c')), None);
     assert_eq!(app.key(ctrl('c')), Some(Command::Quit));
     assert_eq!(app.key(ctrl('d')), Some(Command::Quit));
-}
-
-#[test]
-fn the_drawn_input_never_shows_a_known_value() {
-    let value = "abcdefgh-1234";
-    let mut redactor = Redactor::new();
-    assert_eq!(redactor.add_known_value(value), Ok(()));
-    let mut app = App::new(Arc::new(redactor));
-    let drawn_text = |app: &App| {
-        let (backend, _) = drawn(app, 30, 3);
-        backend
-            .buffer()
-            .content
-            .iter()
-            .map(ratatui::buffer::Cell::symbol)
-            .collect::<String>()
-    };
-    app.paste(value);
-    assert!(!drawn_text(&app).contains(value));
-    let sent = app.key(key(KeyCode::Enter));
-    assert!(matches!(sent, Some(Command::Submit(Submission { ref text, .. })) if text == value));
-    app.key(key(KeyCode::Up));
-    assert!(!drawn_text(&app).contains(value));
-}
-
-#[test]
-fn the_drawn_input_never_joins_a_known_value() {
-    let value = "abcdefgh-1234";
-    let mut redactor = Redactor::new();
-    assert_eq!(redactor.add_known_value(value), Ok(()));
-    let mut app = App::new(Arc::new(redactor));
-    let pasted = "abcdefgh\u{200B}-1234";
-    app.paste(pasted);
-    let (backend, _) = drawn(&app, 30, 3);
-    let text: String = backend
-        .buffer()
-        .content
-        .iter()
-        .map(ratatui::buffer::Cell::symbol)
-        .collect();
-    assert!(!text.contains(value), "{text:?}");
-    let sent = app.key(key(KeyCode::Enter));
-    assert!(matches!(sent, Some(Command::Submit(Submission { ref text, .. })) if text == pasted));
 }
 
 #[test]
@@ -354,15 +310,14 @@ fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
 }
 
 #[test]
-fn a_listed_model_holding_a_known_value_is_screened() {
-    let value = "abcdefgh-1234";
-    let mut redactor = Redactor::new();
-    assert_eq!(redactor.add_known_value(value), Ok(()));
+fn a_listed_model_holding_a_key_is_drawn_redacted() {
+    let mut redactor = oclank_core::redact::Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
     let mut app =
-        App::new(Arc::new(redactor)).with_models(vec![format!("local/{value}").parse().unwrap()]);
+        App::new(Arc::new(redactor)).with_models(vec!["local/abcdefgh-1234".parse().unwrap()]);
     assert_eq!(submit(&mut app, "/model"), None);
     let shown = finished(&mut app).join("\n");
-    assert!(!shown.contains(value), "{shown}");
+    assert!(shown.contains("local/[REDACTED:credential]"), "{shown}");
 }
 
 mod prompt {

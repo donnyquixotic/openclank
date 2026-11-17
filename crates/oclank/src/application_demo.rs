@@ -37,13 +37,13 @@ fn child() {
     let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
     let mut connection =
         crate::launch::connection(Some("echo/echo"), &mut Redactor::new()).unwrap();
-    let redactor = Arc::clone(&connection.redactor);
     connection.provider = Arc::new(provider::Model {
         inner: Arc::clone(&connection.provider),
         root: root.clone(),
         case: case.clone(),
         step: std::sync::atomic::AtomicUsize::new(0),
     });
+    let redactor = Arc::clone(&connection.redactor);
     let (sink, events) = mpsc::channel();
     let event_root = root.clone();
     let event_case = case.clone();
@@ -105,7 +105,7 @@ fn child() {
             std::process::exit(86);
         });
     }
-    let mut app = oclank_tui::App::new(Arc::clone(&redactor));
+    let mut app = oclank_tui::App::new(redactor);
     let shown = oclank_tui::run(&mut app, &events, &mut |command| {
         sender.blocking_send(command).ok();
     });

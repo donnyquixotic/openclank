@@ -15,8 +15,6 @@ struct Script {
     said: Vec<String>,
     asked: Vec<String>,
     secret: Vec<String>,
-    /// Writing the line ending after a secret answer fails.
-    broken_line_end: bool,
 }
 
 impl Script {
@@ -39,9 +37,6 @@ impl Script {
 
 impl Console for Script {
     fn say(&mut self, line: &str) -> io::Result<()> {
-        if line == "\n" && self.broken_line_end {
-            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
-        }
         let text = line
             .strip_suffix('\n')
             .unwrap_or_else(|| panic!("no line feed: {line:?}"));
@@ -431,15 +426,6 @@ fn a_file_setup_cannot_change_stops_it_before_the_try() {
 }
 
 #[test]
-fn a_refused_paste_is_withheld_from_what_follows() {
-    let refused = "fixture key 0123456789";
-    let run = run_with(&["1", refused], &FakeKeychain::default());
-    assert!(matches!(run.result, Err(SetupError::Ended)));
-    assert!(run.withholds(refused));
-    assert!(!run.script.transcript().contains(refused));
-}
-
-#[test]
 fn a_pasted_key_is_taken_as_typed_but_for_its_line_ending() {
     let keychain = FakeKeychain::default();
     let run = run_with(
@@ -457,45 +443,17 @@ fn a_pasted_key_is_taken_as_typed_but_for_its_line_ending() {
 }
 
 #[test]
-fn a_secret_prompt_is_screened_with_its_line_ending() {
-    // Eight bytes as read; both trimmed spellings are too short to hold.
-    let run = run_with(&["3", "", "$BAD", "", "small"], &FakeKeychain::default());
-    run.result.as_ref().unwrap();
-    assert!(run.withholds(" none: \n"));
-    let emitted = format!("{}\n", run.script.secret[1]);
-    assert!(!emitted.contains(" none: \n"), "{emitted:?}");
-}
-
-#[test]
-fn a_pasted_answer_of_whitespace_is_refused_and_withheld() {
+fn a_pasted_answer_of_whitespace_is_refused() {
     let spaces = " ".repeat(8);
     let model = format!("a{spaces}b");
     let run = run_with(&["3", "", &spaces, "", &model], &FakeKeychain::default());
     run.result.as_ref().unwrap();
-    assert!(run.withholds(&spaces));
     let said = run.script.said.join("\n");
     assert!(
         said.contains("That key cannot be used: it is empty."),
         "{said}"
     );
     assert!(said.contains("Trying local/a"), "{said}");
-    assert!(!said.contains(&spaces), "{said}");
-}
-
-#[test]
-fn a_secret_answer_is_held_before_anything_more_is_written() {
-    let pasted = "Broken pipe";
-    let script = Script {
-        broken_line_end: true,
-        ..Script::new(&["1", pasted])
-    };
-    let run = run_scripted(scratch(), script, &FakeKeychain::default(), &|_| Ok(()));
-    assert!(
-        matches!(run.result, Err(SetupError::Terminal(_))),
-        "{:?}",
-        run.result
-    );
-    assert!(run.withholds(pasted));
 }
 
 #[test]

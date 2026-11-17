@@ -127,7 +127,7 @@ fn writer(store: &Store) -> Writer {
 fn writer_knowing(store: &Store, known: &[&str]) -> Writer {
     let mut redactor = Redactor::new();
     for value in std::iter::once(&KNOWN).chain(known) {
-        redactor.add_known_value(value).unwrap();
+        redactor.add_key(value).unwrap();
     }
     Writer::create(&store.0, Arc::new(redactor)).unwrap()
 }

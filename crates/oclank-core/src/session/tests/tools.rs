@@ -200,10 +200,7 @@ fn a_call_naming_a_tool_the_turn_did_not_offer_is_answered_and_never_evaluated()
 #[test]
 fn a_rejected_call_is_answered_by_its_disposition_even_when_not_offered() {
     let mut h = harness(vec![
-        calls(&[
-            ("c1", "frobnicate", "{not json"),
-            ("c2", "read", &format!(r#"{{"token":"{KNOWN}"}}"#)),
-        ]),
+        calls(&[("c1", "frobnicate", "{not json")]),
         reply("Sorry."),
     ]);
     h.say("Go.");
@@ -221,11 +218,6 @@ fn a_rejected_call_is_answered_by_its_disposition_even_when_not_offered() {
         .collect();
     assert_eq!(answers[0].1, Some(DenyReason::Disposition));
     assert_eq!(answers[0].2, "arguments were not valid JSON");
-    assert_eq!(answers[1].1, Some(DenyReason::Disposition));
-    assert_eq!(
-        answers[1].2,
-        "arguments contained a credential and were refused"
-    );
     let output = bodies.iter().find_map(|body| match body {
         RecordBody::ModelOutput(output) => Some(output),
         _ => None,
@@ -241,18 +233,8 @@ fn a_rejected_call_is_answered_by_its_disposition_even_when_not_offered() {
         .collect();
     assert_eq!(
         rejected,
-        [
-            Disposition::NotExecutable(RejectReason::Unparsed),
-            Disposition::NotExecutable(RejectReason::Credential),
-        ]
+        [Disposition::NotExecutable(RejectReason::Unparsed)]
     );
-    // The display of a rejected call is the assembler's, never the value.
-    assert!(
-        answers
-            .iter()
-            .all(|(display, _, _)| !display.contains(KNOWN))
-    );
-    assert!(h.lines().iter().all(|line| !line.contains(KNOWN)));
 }
 
 #[test]

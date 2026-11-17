@@ -13,7 +13,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use oclank_core::provider::{EndpointId, IdError, ModelRef, ModelRefError, Protocol};
-use oclank_core::redact::Redactor;
 use oclank_providers::Echo;
 use oclank_providers::catalog::{CatalogEntry, CatalogError};
 use oclank_providers::http::Credential;
@@ -279,9 +278,8 @@ fn read(path: &Path) -> Result<Option<String>, ConfigError> {
     Ok(Some(text))
 }
 
-/// The parse failure without the parser's quotation of the file, and with
-/// its message screened, because a key pasted where a key source belongs
-/// would otherwise be printed back.
+/// The parse failure with its line, without the parser's quotation of the
+/// file.
 fn parse_error(path: &Path, text: &str, message: &str, span: Option<Range<usize>>) -> ConfigError {
     let line = span.map_or(1, |span| {
         text.get(..span.start)
@@ -290,7 +288,7 @@ fn parse_error(path: &Path, text: &str, message: &str, span: Option<Range<usize>
     ConfigError::Parse {
         path: path.to_owned(),
         line,
-        message: Redactor::new().redact(message).into_owned(),
+        message: message.to_owned(),
     }
 }
 

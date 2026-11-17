@@ -100,14 +100,13 @@ enum ExecError {
 
 /// Runs `exec` and returns its exit code.
 pub(crate) fn main(args: &Args) -> ExitCode {
-    // Every key read, and every value refused as one, joins this redactor,
-    // so a failure is screened with what was known when it happened.
+    // Every key read joins this redactor, so a failure is redacted with what
+    // was known when it happened.
     let mut redactor = Redactor::new();
     match run(args, &mut redactor) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
-            let unscreenable = matches!(&error, ExecError::Launch(launch) if launch.unscreenable());
-            report::failure(&error, unscreenable, &redactor);
+            report::failure(&error, &redactor);
             ExitCode::from(ERROR)
         }
     }
@@ -227,7 +226,7 @@ impl Output {
 /// Prints what the session emits: every record, and the transient events
 /// with `stream`, as JSON lines, exactly as the session file holds them;
 /// otherwise the answers as text and the errors on standard error, each
-/// error line screened whole by `redactor`, the session's.
+/// error line redacted by `redactor`, the session's.
 fn printer(json: bool, stream: bool, output: Output, redactor: Arc<Redactor>) -> EventSink {
     Box::new(move |event: Event| {
         if let EventKind::Record(appended) = &event.kind
@@ -258,7 +257,7 @@ fn print_json(event: &Event, stream: bool) -> io::Result<()> {
 
 fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
     let error_line = |message: &str| {
-        let line = redactor.screen_line(&format!("oclank: {message}"));
+        let line = format!("{}\n", redactor.redact(&format!("oclank: {message}")));
         io::stderr().lock().write_all(line.as_bytes())
     };
     match &event.kind {

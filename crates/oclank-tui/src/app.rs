@@ -27,7 +27,11 @@ use crate::status::Status;
 use crate::transcript::Transcript;
 
 /// One session's interface.
+#[derive(Default)]
 pub struct App {
+    /// The session's: what the interface makes itself, the input and the
+    /// model list, is drawn redacted by it, while what the engine sends
+    /// arrives redacted.
     redactor: Arc<Redactor>,
     transcript: Transcript,
     input: Input,
@@ -60,20 +64,12 @@ struct View {
 const FIXED_ROWS: usize = 2;
 
 impl App {
-    /// The interface of a session whose output is screened by `redactor`,
-    /// the session's.
+    /// The interface of a session whose keys `redactor` holds.
     #[must_use]
     pub fn new(redactor: Arc<Redactor>) -> Self {
         Self {
-            transcript: Transcript::new(Arc::clone(&redactor)),
             redactor,
-            input: Input::default(),
-            status: Status::default(),
-            models: Vec::new(),
-            sessions: Vec::new(),
-            resume: None,
-            prompt: None,
-            answers_blocked: false,
+            ..Self::default()
         }
     }
 
@@ -244,7 +240,11 @@ impl App {
                 effort: None,
             })),
             Typed::Model(ModelCommand::List) => {
-                self.transcript.notice(&command::model_list(&self.models));
+                let listed: Vec<String> = command::model_list(&self.models)
+                    .iter()
+                    .map(|line| self.redactor.redact(line).into_owned())
+                    .collect();
+                self.transcript.notice(&listed);
                 None
             }
             Typed::Model(ModelCommand::Usage) => {
@@ -268,10 +268,7 @@ impl App {
         self.transcript
             .take_finished()
             .iter()
-            .flat_map(|unit| {
-                screen::fit_unit(unit, width, &self.redactor)
-                    .unwrap_or_else(|| screen::withheld(width))
-            })
+            .flat_map(|unit| screen::fit_unit(unit, width))
             .collect()
     }
 
@@ -295,14 +292,11 @@ impl App {
                 .live()
                 .iter()
                 .chain(prompt.as_ref())
-                .flat_map(|unit| {
-                    screen::fit_unit(unit, width, &self.redactor)
-                        .unwrap_or_else(|| screen::withheld(width))
-                })
+                .flat_map(|unit| screen::fit_unit(unit, width))
                 .collect(),
             input,
             cursor,
-            status: self.status.line(&self.redactor, width),
+            status: self.status.line(width),
         }
     }
 

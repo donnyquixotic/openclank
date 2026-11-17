@@ -185,113 +185,62 @@ fn shows_a_pasted_escape_without_sending_it() {
     );
 }
 
-const KEY: &str = "abcdefgh-1234";
-
-fn screened() -> Redactor {
-    let mut redactor = Redactor::new();
-    assert_eq!(redactor.add_known_value(KEY), Ok(()));
-    redactor
-}
-
-fn shown(input: &Input, redactor: &Redactor) -> Vec<String> {
-    input
-        .layout(40, redactor)
-        .0
-        .iter()
-        .map(ToString::to_string)
-        .collect()
-}
-
-#[test]
-fn masks_a_known_value_however_it_got_into_the_input() {
-    let redactor = screened();
-    let mut pasted = Input::default();
-    pasted.paste(&format!("use {KEY}\nplease"));
-    assert_eq!(
-        shown(&pasted, &redactor),
-        ["› •••••••••••••••••", "  ••••••"]
-    );
-    assert_eq!(pasted.layout(40, &redactor).1, Some(Position::new(8, 1)));
-    let mut typed = typed(&KEY[..KEY.len() - 1]);
-    assert_eq!(shown(&typed, &redactor), ["› abcdefgh-123"]);
-    typed.key(key(KeyCode::Char('4')));
-    assert_eq!(shown(&typed, &redactor), ["› •••••••••••••"]);
-    assert_eq!(submit(&mut typed), Edit::Submitted(KEY.to_owned()));
-    typed.key(key(KeyCode::Up));
-    assert_eq!(shown(&typed, &redactor), ["› •••••••••••••"]);
-}
-
-#[test]
-fn screens_the_input_as_drawn_without_masking_what_is_harmless() {
-    let redactor = screened();
-    let mut joined = Input::default();
-    joined.paste("abcdefgh\u{200B}-1234");
-    assert_eq!(shown(&joined, &redactor), ["› ••••••••••••••"]);
-    let mut accented = Input::default();
-    accented.paste("cafe\u{301} abcdefgh");
-    assert_eq!(shown(&accented, &redactor), ["› cafe\u{301} abcdefgh"]);
-}
-
 #[test]
 fn lays_out_graphemes_by_the_cells_ratatui_gives_them() {
-    let none = Redactor::new();
     let mut marks = Input::default();
     marks.paste("\u{FF8A}\u{FF9E}\u{FF8A}\u{FF9E}");
     assert_eq!(
         lines(&marks, 7),
         ["› \u{FF8A}\u{FF9E}", "  \u{FF8A}\u{FF9E}"]
     );
-    assert_eq!(marks.layout(7, &none).1, Some(Position::new(5, 1)));
+    assert_eq!(
+        marks.layout(7, &Redactor::new()).1,
+        Some(Position::new(5, 1))
+    );
     let mut accent = Input::default();
     accent.paste("e\u{301}x");
     accent.key(key(KeyCode::Home));
     accent.key(key(KeyCode::Right));
-    assert_eq!(accent.layout(20, &none).1, Some(Position::new(2, 0)));
+    assert_eq!(
+        accent.layout(20, &Redactor::new()).1,
+        Some(Position::new(2, 0))
+    );
     let mut hidden = Input::default();
     hidden.paste("a\u{200B}b");
     assert_eq!(lines(&hidden, 20), ["› ab"]);
     hidden.key(key(KeyCode::Left));
-    assert_eq!(hidden.layout(20, &none).1, Some(Position::new(3, 0)));
+    assert_eq!(
+        hidden.layout(20, &Redactor::new()).1,
+        Some(Position::new(3, 0))
+    );
 }
 
 #[test]
 fn a_narrow_input_cuts_its_prompt_and_stands_in_for_what_cannot_fit() {
-    let none = Redactor::new();
     let input = typed("\u{754C}a");
     // The last line is the cursor's, after a full one.
     assert_eq!(lines(&input, 2), ["›\u{FFFD}", " a", " "]);
     assert_eq!(lines(&input, 1), ["\u{FFFD}", "a", ""]);
-    assert_eq!(input.layout(0, &none), (Vec::new(), None));
+    assert_eq!(input.layout(0, &Redactor::new()), (Vec::new(), None));
 }
 
 #[test]
-fn masks_a_known_value_a_soft_wrap_splits() {
-    let redactor = screened();
-    let mut input = Input::default();
-    input.paste(KEY);
-    let shown: Vec<String> = input
-        .layout(8, &redactor)
-        .0
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(shown, ["› ••••••", "  ••••••", "  •"]);
-}
-
-#[test]
-fn reads_the_input_whole_before_a_narrow_width_stands_in_for_a_grapheme() {
+fn a_key_is_drawn_as_the_marker_and_submitted_as_typed() {
     let mut redactor = Redactor::new();
-    assert_eq!(redactor.add_known_value("abcdefgh"), Ok(()));
+    redactor.add_key("abcdefgh-1234").unwrap();
     let mut input = Input::default();
-    input.paste("abcdefgh\u{FF9E}");
-    for width in [3, 40] {
-        let (lines, cursor) = input.layout(width, &redactor);
-        let shown: String = lines.iter().map(ToString::to_string).collect();
-        assert_eq!(shown.matches('•').count(), 9, "at {width}: {shown:?}");
-        assert!(cursor.is_some());
+    input.paste("use abcdefgh-1234 now");
+    let (lines, cursor) = input.layout(60, &redactor);
+    let shown: Vec<String> = lines.iter().map(ToString::to_string).collect();
+    assert_eq!(shown, ["› use [REDACTED:credential] now"]);
+    assert_eq!(cursor, Some(Position::new(31, 0)));
+    for _ in 0..6 {
+        input.key(key(KeyCode::Left));
     }
+    // Inside the key, the cursor sits after its marker.
+    assert_eq!(input.layout(60, &redactor).1, Some(Position::new(27, 0)));
     assert_eq!(
         submit(&mut input),
-        Edit::Submitted("abcdefgh\u{FF9E}".to_owned())
+        Edit::Submitted("use abcdefgh-1234 now".to_owned())
     );
 }

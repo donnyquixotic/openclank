@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::permissions::Exclusions;
+use crate::redact::Redactor;
 use crate::workspace::{Location, Workspace};
 
 const FILE: &str = "AGENTS.md";
@@ -52,11 +53,13 @@ pub(super) fn at_start(
 }
 
 /// Each `AGENTS.md` strictly beneath the workspace on the way to `location`,
-/// outermost first, labeled as the model receives it.
+/// outermost first, labeled as the model receives it, and redacted by
+/// `redactor` before it is cut.
 pub(super) fn nested(
     workspace: &Workspace,
     location: &Location,
     exclusions: &Exclusions,
+    redactor: &Redactor,
 ) -> Vec<(PathBuf, String)> {
     if !location.inside() {
         return Vec::new();
@@ -72,7 +75,9 @@ pub(super) fn nested(
             let file = dir.join(FILE);
             let content = permitted(&file, Some(workspace.root()), exclusions)?;
             let scope = dir.strip_prefix(workspace.root()).unwrap_or(dir);
-            let mut entry = labeled(&shown(scope), Some(scope), &content);
+            let mut entry = redactor
+                .redact(&labeled(&shown(scope), Some(scope), &content))
+                .into_owned();
             if entry.len() > MAX_BYTES {
                 let cut = entry.floor_char_boundary(MAX_BYTES);
                 entry.truncate(cut);
