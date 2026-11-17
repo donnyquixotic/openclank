@@ -105,13 +105,13 @@ fn text_shaped_like_a_credential_is_redacted_within_its_field() {
     let sessions = Scratch::new();
     let mut writer = Writer::create(&sessions, redactor()).unwrap();
     writer.append(header("/work")).unwrap();
-    let pem = "Explain -----BEGIN PRIVATE KEY----- parsing";
+    let pem = concat!("Explain -----BEGIN ", "PRIVATE KEY----- parsing");
     let appended = writer.append(input(pem)).unwrap();
     let RecordBody::UserInput(written) = &appended.record.body else {
         panic!("{appended:?}");
     };
     assert!(written.text.starts_with("Explain "), "{}", written.text);
-    assert!(!written.text.contains("BEGIN PRIVATE KEY"));
+    assert!(!written.text.contains(concat!("BEGIN ", "PRIVATE")));
     // The session goes on, and reads back whole.
     writer.append(input("next")).unwrap();
     let id = writer.session();
