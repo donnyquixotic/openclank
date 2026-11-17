@@ -28,7 +28,7 @@ name = "A local server"
 protocol = "openai_compatible"
 base_url = "http://127.0.0.1:8080/v1"
 key = "optional"
-allow_local = true
+confirm_base_url = true
 dialect = { usage_include = true, reasoning_delta_field = "reasoning_content" }
 
 [[presets]]

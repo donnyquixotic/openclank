@@ -25,7 +25,6 @@ fn gateway(key: Option<KeySource>) -> EndpointConfig {
         protocol: Protocol::OpenAiCompatible,
         base_url: "https://gw.example/v1".to_owned(),
         key,
-        allow_local: false,
         dialect: Dialect::default(),
     }
 }
@@ -38,7 +37,6 @@ fn a_first_configuration_reads_back_as_chosen() {
         protocol: Protocol::OpenAiCompatible,
         base_url: "http://127.0.0.1:8080/v1".to_owned(),
         key: Some(KeySource::Env("GW_KEY".to_owned())),
-        allow_local: true,
         dialect: Dialect {
             reasoning_param: ReasoningParam::ReasoningObject,
             usage_include: true,
@@ -155,7 +153,6 @@ fn a_new_entry_replaces_one_with_the_same_key_only() {
 [endpoints.local]
 protocol = "openai_compatible"
 base_url = "http://127.0.0.1:8080/v1"
-allow_local = true
 
 [[models]]
 endpoint = "local"
@@ -183,7 +180,6 @@ reasoning = "none"
         protocol: Protocol::OpenAiCompatible,
         base_url: "http://127.0.0.1:8080/v1".to_owned(),
         key: None,
-        allow_local: true,
         dialect: Dialect::default(),
     };
     let entry = NewEntry {

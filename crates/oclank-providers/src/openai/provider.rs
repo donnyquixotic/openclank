@@ -1,6 +1,5 @@
 //! The `openai_compatible` adapter: one chat-completions request per
-//! attempt, sent to an admitted, pinned destination over TLS unless the
-//! endpoint allows a local plaintext service, its credential in the
+//! attempt, sent to the configured base URL, its credential in the
 //! `Authorization` header and nowhere else, and its response read in bounded
 //! chunks through the framer and the decoder. The adapter never retries:
 //! every failure is reported as the variant that says what it proves.
@@ -36,10 +35,6 @@ pub struct Endpoint {
     pub base_url: String,
     /// `None` for a local server that needs no key.
     pub credential: Option<Credential>,
-    /// Admits loopback, private, link-local and reserved destinations, and
-    /// plaintext `http` to them; false unless setup made the endpoint for a
-    /// local server.
-    pub allow_local: bool,
     /// How its chat completions differ from the reference.
     pub dialect: Dialect,
 }
@@ -56,7 +51,7 @@ impl Endpoint {
     }
 
     fn target(&self) -> Result<Target, EndpointError> {
-        Target::new(&self.base_url, "chat/completions", self.allow_local)
+        Target::new(&self.base_url, "chat/completions")
     }
 }
 
@@ -78,8 +73,7 @@ impl OpenAiCompatible {
     /// # Errors
     ///
     /// Returns [`EndpointError`] for a base URL that does not parse or has
-    /// no host, and for a scheme other than `https`, or `http` with
-    /// `allow_local`.
+    /// no host, and for a scheme other than `https` or `http`.
     pub fn new(
         endpoint: Endpoint,
         capabilities: Capabilities,
@@ -168,8 +162,8 @@ impl Exchange<'_> {
         }
     }
 
-    /// Builds, admits and sends the request, and returns its response once
-    /// it is a success.
+    /// Builds and sends the request, and returns its response once it is a
+    /// success.
     async fn open(&self, request: ModelRequest) -> Result<Reading, Failed> {
         let adapter = self.adapter;
         let body = body(&request, adapter.dialect, &adapter.redactor)
@@ -178,10 +172,7 @@ impl Exchange<'_> {
             request.limits.idle_timeout,
             Instant::now() + request.limits.total_timeout,
         );
-        let destination = adapter.target.admit(&self.cancel, idle, deadline).await?;
-        let mut post = adapter
-            .target
-            .client(&destination, idle)?
+        let mut post = Target::client(idle)?
             .post(adapter.target.url.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "text/event-stream")
@@ -191,7 +182,8 @@ impl Exchange<'_> {
         }
         let response = match race(post.send(), &self.cancel, idle, deadline).await {
             Raced::Done(Ok(response)) => response,
-            // A connection that never opened carried no byte of the request.
+            // A connection that never opened, refused or unresolved, carried
+            // no byte of the request.
             Raced::Done(Err(error)) if error.is_connect() => {
                 return Err(Box::new(refused(RefusedReason::ConnectionRefused)));
             }

@@ -55,8 +55,6 @@ pub(crate) struct EndpointConfig {
     /// `None` for a server that takes no key.
     pub(crate) key: Option<KeySource>,
     #[serde(default)]
-    pub(crate) allow_local: bool,
-    #[serde(default)]
     pub(crate) dialect: Dialect,
 }
 
@@ -68,7 +66,6 @@ impl EndpointConfig {
             id,
             base_url: self.base_url.clone(),
             credential,
-            allow_local: self.allow_local,
             dialect: self.dialect,
         }
     }

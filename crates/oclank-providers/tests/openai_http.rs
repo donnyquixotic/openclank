@@ -45,7 +45,7 @@ fn capabilities() -> Capabilities {
     }
 }
 
-fn adapter_for(base_url: String, allow_local: bool) -> Result<OpenAiCompatible, EndpointError> {
+fn adapter_for(base_url: String) -> Result<OpenAiCompatible, EndpointError> {
     let mut redactor = Redactor::new();
     redactor.add_key(KEY).unwrap();
     OpenAiCompatible::new(
@@ -53,7 +53,6 @@ fn adapter_for(base_url: String, allow_local: bool) -> Result<OpenAiCompatible, 
             id: "fixture".parse::<EndpointId>().unwrap(),
             base_url,
             credential: Some(Credential::new(KEY.to_owned())),
-            allow_local,
             dialect: Dialect {
                 usage_include: true,
                 ..Dialect::default()
@@ -65,7 +64,7 @@ fn adapter_for(base_url: String, allow_local: bool) -> Result<OpenAiCompatible, 
 }
 
 fn adapter(fixture: &Fixture) -> OpenAiCompatible {
-    adapter_for(fixture.base_url(), true).unwrap()
+    adapter_for(fixture.base_url()).unwrap()
 }
 
 fn request(text: &str, idle: Duration) -> ModelRequest {
@@ -305,7 +304,7 @@ fn a_refused_connection_proves_nothing_was_sent() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = closed.local_addr().unwrap();
     drop(closed);
-    let adapter = adapter_for(format!("http://{address}/v1"), true).unwrap();
+    let adapter = adapter_for(format!("http://{address}/v1")).unwrap();
     let items = run(&adapter, request("Hi.", Duration::from_secs(5)), None);
     assert_eq!(
         last_error(&items),
@@ -316,24 +315,10 @@ fn a_refused_connection_proves_nothing_was_sent() {
 }
 
 #[test]
-fn a_local_destination_without_allow_local_is_refused_before_any_connection() {
-    let fixture = Fixture::serve(Reply::stream(OK_STREAM));
-    let https = format!("https://{}/v1", fixture.address);
-    let items = run(
-        &adapter_for(https, false).unwrap(),
-        request("Hi.", Duration::from_secs(5)),
-        None,
-    );
-    assert_eq!(
-        last_error(&items),
-        &ProviderError::Refused {
-            reason: RefusedReason::Destination
-        }
-    );
-    assert_eq!(fixture.connections(), 0);
+fn a_base_url_that_is_not_http_or_https_is_refused() {
     assert!(matches!(
-        adapter_for(fixture.base_url(), false),
-        Err(EndpointError::Scheme(_))
+        adapter_for("ftp://files.example/v1".to_owned()),
+        Err(EndpointError::Scheme(scheme)) if scheme == "ftp"
     ));
 }
 

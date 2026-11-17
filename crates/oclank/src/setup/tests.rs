@@ -262,7 +262,6 @@ fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
     run.result.as_ref().unwrap();
     let config = run.config();
     let endpoint = &config.endpoints[&id("local")];
-    assert!(endpoint.allow_local);
     assert_eq!(endpoint.key, None);
     assert_eq!(endpoint.base_url, "http://127.0.0.1:8080/v1");
     let entry = &config.models[0];
@@ -302,7 +301,7 @@ fn another_endpoint_is_named_and_its_url_checked() {
             "echo",
             "corp",
             "",
-            "http://llm.corp.example/v1",
+            "ftp://llm.corp.example/v1",
             "https://llm.corp.example/v1",
             "",
             KEY,
@@ -314,7 +313,6 @@ fn another_endpoint_is_named_and_its_url_checked() {
     let config = run.config();
     let endpoint = &config.endpoints[&id("corp")];
     assert_eq!(endpoint.base_url, "https://llm.corp.example/v1");
-    assert!(!endpoint.allow_local);
     assert_eq!(keychain.held("corp").as_deref(), Some(KEY));
     let said = run.script.said.join("\n");
     assert!(said.contains("That URL cannot be used"), "{said}");
