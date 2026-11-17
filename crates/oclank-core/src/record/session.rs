@@ -128,6 +128,16 @@ pub struct UserInput {
     pub state: InputState,
 }
 
+/// Input queued before the session ended, given back unsent when it
+/// resumed, so that no turn delivers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputReturned {
+    /// The `user_input` records given back, in order.
+    pub inputs: Vec<Seq>,
+    /// Their texts, a blank line between each, as the input box takes them.
+    pub text: String,
+}
+
 /// A turn started; this record delivers its inputs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnStarted {

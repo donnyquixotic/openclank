@@ -252,3 +252,14 @@ fn a_chosen_model_passes_over_a_stale_configured_one() {
     let echo = load_text(stale, Some("echo/echo")).unwrap().unwrap();
     assert_eq!(echo.model, Some(model("echo", "echo")));
 }
+
+#[test]
+fn the_mode_is_read_as_the_command_line_spells_it() {
+    let config = load_text("mode = \"auto-edit\"\n", None).unwrap().unwrap();
+    assert_eq!(config.mode, Some(PermissionMode::AutoEdit));
+    assert_eq!(load_text("", None).unwrap().unwrap().mode, None);
+    assert!(matches!(
+        load_text("mode = \"yolo\"\n", None),
+        Err(ConfigError::Parse { line: 1, .. })
+    ));
+}

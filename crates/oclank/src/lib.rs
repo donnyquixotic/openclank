@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use oclank_core::record::SessionId;
 
-use crate::launch::Opening;
+use crate::launch::{Mode, Opening};
 
 /// OpenClank, a terminal coding harness.
 #[derive(Debug, Parser)]
@@ -44,6 +44,10 @@ struct Cli {
     /// Continues the newest session of this directory.
     #[arg(long = "continue", conflicts_with = "resume")]
     continue_session: bool,
+    /// The permission mode to start in, over the configured `mode`; ask by
+    /// default.
+    #[arg(long, value_enum)]
+    mode: Option<Mode>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -74,7 +78,7 @@ pub fn run() -> ExitCode {
         // A session to resume was set up already, so a missing
         // configuration is the error the launch reports, not a setup.
         return match bare(Streams::now(), true) {
-            Bare::Session => interactive::main(opening),
+            Bare::Session => interactive::main(opening, cli.mode),
             Bare::Setup | Bare::NeedsTerminal => needs_terminal(),
         };
     }
@@ -83,8 +87,8 @@ pub fn run() -> ExitCode {
         Some(Commands::Doctor) => doctor::main(),
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
         None => match bare(Streams::now(), configured()) {
-            Bare::Setup => first_run(),
-            Bare::Session => interactive::main(Opening::New),
+            Bare::Setup => first_run(cli.mode),
+            Bare::Session => interactive::main(Opening::New, cli.mode),
             Bare::NeedsTerminal => needs_terminal(),
         },
     }
@@ -146,12 +150,12 @@ const fn bare(streams: Streams, configured: bool) -> Bare {
 
 /// The first `oclank` at a terminal: setup, then the session it set up in
 /// this directory, as other coding assistants open one after their first
-/// sign-in.
-fn first_run() -> ExitCode {
+/// sign-in, in `mode` when one was named.
+fn first_run(mode: Option<Mode>) -> ExitCode {
     set_up_then_open(
         || setup::main(setup::Then::OpenSession),
         || bare(Streams::now(), configured()),
-        || interactive::main(Opening::New),
+        || interactive::main(Opening::New, mode),
     )
 }
 

@@ -44,6 +44,7 @@ impl Status {
             | RecordBody::Resumed
             | RecordBody::Error(_)
             | RecordBody::UserInput(_)
+            | RecordBody::InputReturned(_)
             | RecordBody::RequestStarted(_)
             | RecordBody::RequestOutcome(_)
             | RecordBody::ModelOutput(_)

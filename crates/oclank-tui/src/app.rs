@@ -109,6 +109,9 @@ impl App {
         self.status.apply(event);
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
+                // Live only: a session resumed again does not give it back
+                // twice.
+                RecordBody::InputReturned(returned) => self.input.paste(&returned.text),
                 RecordBody::ApprovalRequested(requested) => {
                     let op = requested.op;
                     let kind = match &requested.for_session {

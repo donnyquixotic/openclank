@@ -66,6 +66,11 @@ impl Conversation {
                 RecordBody::UserInput(input) => {
                     inputs.insert(record.seq, input.text.as_str());
                 }
+                RecordBody::InputReturned(returned) => {
+                    for seq in &returned.inputs {
+                        inputs.remove(seq);
+                    }
+                }
                 RecordBody::TurnStarted(started) => {
                     for seq in &started.inputs {
                         if let Some(text) = inputs.remove(seq) {

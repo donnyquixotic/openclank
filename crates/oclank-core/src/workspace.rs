@@ -15,6 +15,9 @@ use crate::permissions::Exclusions;
 pub struct Workspace {
     root: PathBuf,
     git: Option<GitLayout>,
+    /// Why a `.git` around the workspace could not be read, which leaves
+    /// the workspace without a repository.
+    unreadable_git: Option<String>,
     own: Vec<PathBuf>,
 }
 
@@ -39,22 +42,38 @@ pub struct Location {
 }
 
 impl Workspace {
-    /// Opens the workspace at `start`, finding the Git repository around it.
-    /// `own` lists OpenClank's configuration and data directories, which the
-    /// tools never write.
+    /// Opens the workspace at `start`, finding the Git repository around it;
+    /// a `.git` that cannot be read leaves it without one, which
+    /// [`Workspace::unreadable_git`] says. `own` lists OpenClank's
+    /// configuration and data directories, which the tools never write.
     ///
     /// # Errors
     ///
-    /// Returns the error of a `start` that cannot be resolved, or of a `.git`
-    /// entry that cannot be read.
+    /// Returns the error of a `start` or an `own` directory that cannot be
+    /// resolved.
     pub fn open(start: &Path, own: &[PathBuf]) -> io::Result<Self> {
         let root = fs::canonicalize(start)?;
-        let git = GitLayout::find(&root)?;
+        let (git, unreadable_git) = match GitLayout::find(&root) {
+            Ok(git) => (git, None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         let own = own
             .iter()
             .map(|dir| resolve(dir))
             .collect::<io::Result<_>>()?;
-        Ok(Self { root, git, own })
+        Ok(Self {
+            root,
+            git,
+            unreadable_git,
+            own,
+        })
+    }
+
+    /// Why a `.git` around the workspace could not be read, so that the
+    /// session works without a repository.
+    #[must_use]
+    pub fn unreadable_git(&self) -> Option<&str> {
+        self.unreadable_git.as_deref()
     }
 
     /// The directory the session started in, with links resolved.

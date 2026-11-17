@@ -9,7 +9,7 @@ use std::iter;
 use std::sync::Arc;
 
 use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Protocol, Provider};
-use oclank_core::record::Binding;
+use oclank_core::record::{Binding, PermissionMode};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened};
 use oclank_providers::Echo;
@@ -28,6 +28,8 @@ pub(crate) struct Connection {
     pub(crate) prices: Option<Prices>,
     /// Holds the endpoint's key; the session's writer must use this one.
     pub(crate) redactor: Arc<Redactor>,
+    /// The mode the configuration starts sessions in, if it names one.
+    pub(crate) mode: Option<PermissionMode>,
     pub(crate) models: Switchable,
     /// The variables commands are not given.
     pub(crate) excluded_variables: Vec<String>,
@@ -125,7 +127,10 @@ pub(crate) fn connect_with(
     let redactor = Arc::new(redactor.clone());
     let excluded_variables = config.excluded_variables();
     let Config {
-        endpoints, models, ..
+        mode,
+        endpoints,
+        models,
+        ..
     } = config;
     let models = Switchable {
         catalog: Some(Catalog::seed()?.with_entries(models)),
@@ -142,6 +147,7 @@ pub(crate) fn connect_with(
         prices: opened.prices,
         redactor: Arc::clone(&models.redactor),
         models,
+        mode,
         excluded_variables,
     })
 }
@@ -268,6 +274,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
             redactor,
             echo: echo_ref()?,
         },
+        mode: None,
         excluded_variables: Vec::new(),
     })
 }

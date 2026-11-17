@@ -60,6 +60,7 @@ pub enum RecordBody {
     Mode(ModeSet),
     Model(ModelSet),
     UserInput(UserInput),
+    InputReturned(InputReturned),
     TurnStarted(TurnStarted),
     TurnFinished(TurnFinished),
     RequestStarted(RequestStarted),

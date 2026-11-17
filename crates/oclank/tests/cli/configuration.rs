@@ -414,3 +414,37 @@ fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
     );
     assert!(!data.join("sessions").exists());
 }
+
+#[test]
+fn exec_starts_in_the_configured_mode_unless_the_flag_names_one() {
+    let mode_record = |output: &Output| {
+        String::from_utf8(output.stdout.clone())
+            .unwrap()
+            .lines()
+            .find(|line| line.contains(r#""type":"mode""#))
+            .map(str::to_owned)
+            .unwrap()
+    };
+    let text = "model = \"echo/echo\"\nmode = \"read-only\"\n";
+    let configured = exec_configured("exec-mode-configured", text, &["--json"], None);
+    assert!(configured.status.success(), "{configured:?}");
+    assert!(mode_record(&configured).contains(r#""mode":"read-only""#));
+    let flagged = exec_configured("exec-mode-flag", text, &["--json", "--mode", "ask"], None);
+    assert!(flagged.status.success(), "{flagged:?}");
+    assert!(mode_record(&flagged).contains(r#""mode":"ask""#));
+}
+
+#[test]
+fn exec_refuses_to_start_in_full_auto() {
+    let refused = exec_configured(
+        "exec-mode-full-auto",
+        "model = \"echo/echo\"\n",
+        &["--mode", "full-auto"],
+        None,
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(refused.stderr).unwrap().trim_end(),
+        "oclank: full-auto runs commands in the sandbox, which is not available here"
+    );
+}

@@ -432,6 +432,7 @@ fn try_model(
 ) -> Result<(), SetupError> {
     let config = Config {
         model: Some(model.clone()),
+        mode: None,
         endpoints: BTreeMap::from([(model.endpoint.clone(), endpoint.clone())]),
         models: entry.map(|entry| entry.entry(model)).into_iter().collect(),
         env_exclude: Vec::new(),
