@@ -263,7 +263,7 @@ pub(crate) fn connection(
         // mode, a resumed echo session's included.
         let mut echo = connect::echo(model)?;
         echo.mode = match paths::config_dir() {
-            Some(dir) => config::load(&dir, chosen.clone())?.and_then(|config| config.mode),
+            Some(dir) => config::load(&dir, chosen)?.and_then(|config| config.mode),
             None => None,
         };
         return Ok(echo);
