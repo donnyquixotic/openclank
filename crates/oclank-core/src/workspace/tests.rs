@@ -91,12 +91,11 @@ fn the_repository_is_found_above_the_workspace() {
     fs::create_dir_all(root.join(".git")).unwrap();
     fs::create_dir_all(root.join("crates/core")).unwrap();
     let workspace = Workspace::open(&root.join("crates/core"), &[]).unwrap();
-    let git = workspace.git().unwrap();
-    assert_eq!(git.root, *root);
+    assert_eq!(workspace.git_root(), Some(root.as_ref()));
     assert!(
         Workspace::open(&root.join("crates"), &[])
             .unwrap()
-            .git()
+            .git_root()
             .is_some()
     );
 }
@@ -110,7 +109,7 @@ fn a_linked_worktree_is_the_root_of_its_repository() {
     );
     fs::create_dir_all(root.join("feature/src")).unwrap();
     let workspace = Workspace::open(&root.join("feature/src"), &[]).unwrap();
-    assert_eq!(workspace.git().unwrap().root, root.join("feature"));
+    assert_eq!(workspace.git_root(), Some(root.join("feature").as_path()));
     assert_eq!(workspace.unreadable_git(), None);
 }
 

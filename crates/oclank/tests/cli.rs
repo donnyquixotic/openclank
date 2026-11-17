@@ -219,6 +219,19 @@ fn exec_attaches_piped_input_to_the_prompt_or_takes_it_as_the_prompt() {
 }
 
 #[test]
+fn a_headless_start_neither_reads_nor_writes_the_trust_list() {
+    let data = data_dir("exec-trust-list");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("trusted-folders.json"), "not json").unwrap();
+    let output = exec(&data, &["Hello."], "");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        std::fs::read_to_string(data.join("trusted-folders.json")).unwrap(),
+        "not json"
+    );
+}
+
+#[test]
 fn exec_continue_says_it_sets_queued_input_aside() {
     let data = data_dir("exec-continue-queued");
     assert!(exec(&data, &["First."], "").status.success());

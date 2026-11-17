@@ -220,9 +220,7 @@ impl RuleFiles {
     /// Git root or else the workspace, and the project configuration files.
     #[must_use]
     pub fn new(workspace: &Workspace, config: Option<&Path>, data: &Path) -> Self {
-        let top = workspace
-            .git()
-            .map_or_else(|| workspace.root(), |git| &git.root);
+        let top = workspace.project_root();
         // The readable name alone could be shared by two paths, so the hash
         // of the whole path keeps each project's file its own.
         // Kept short, so the name with its hash stays within a file name's

@@ -20,9 +20,7 @@ pub(super) fn at_start(
     personal: Option<&Path>,
     exclusions: &Exclusions,
 ) -> String {
-    let top = workspace
-        .git()
-        .map_or_else(|| workspace.root(), |git| git.root.as_path());
+    let top = workspace.project_root();
     let mut dirs: Vec<&Path> = workspace
         .root()
         .ancestors()
