@@ -1,15 +1,13 @@
 //! Admitting an offered read call and running it. The call's path is
 //! resolved and decided: an excluded path is denied, and one outside the
 //! workspace asks unless the user allowed its directory for the session. The
-//! intent is recorded, then the tool runs on its own thread. A denial or a
-//! stop before the intent leaves nothing to recover; after it, the outcome
+//! intent is recorded, then the tool runs on its own thread, and the outcome
 //! says how the read ended.
 
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Instant;
 
-use serde_json::json;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -18,18 +16,11 @@ use super::inbox::Woke;
 use super::{Session, SessionError, error_message};
 use crate::permissions::Rules;
 use crate::record::{
-    AppliedSandbox, ContentHash, Decision, DenyReason, ErrorClass, ErrorInfo, ForSession,
-    JsonObject, Op, PathRef, PermissionDecided, PolicyDenial, ReadExecution, RecordBody,
-    SandboxKind, Spill, ToolIntent, ToolOutcome, ToolStatus,
+    DenyReason, ErrorClass, ErrorInfo, ForSession, JsonObject, Op, RecordBody, ToolIntent,
+    ToolOutcome, ToolStatus,
 };
 use crate::tools::{FileTools, ReadCall, ReadFailure, ReadTool, Stop, Stopped};
 use crate::workspace::Location;
-
-/// The reason an allowed read's decision gives.
-const ALLOWED: &str = "Read-class tool allowed.";
-
-/// The reason a read outside the workspace asks.
-const OUTSIDE: &str = "Read outside the workspace asks.";
 
 /// What a read produced: its bounded result, or why it has none.
 type ReadResult = Result<String, ReadFailure>;
@@ -44,25 +35,6 @@ pub(super) const STOPPING: &str = "The turn ended before this call could run.";
 const CANCELLED: &str = "Read cancelled.";
 
 const TIMED_OUT: &str = "Read timed out.";
-
-/// D3's canonical hash of what an intent is about to do, which binds it to
-/// its approval.
-pub(super) fn intent_hash(
-    tool: &str,
-    args: &JsonObject,
-    cwd: &str,
-    preimage_hash: Option<&ContentHash>,
-    observed_absent: &[PathRef],
-) -> ContentHash {
-    let canonical = json!({
-        "args": args,
-        "cwd": cwd,
-        "observed_absent": observed_absent,
-        "preimage_hash": preimage_hash,
-        "tool": tool,
-    });
-    ContentHash::of(canonical.to_string().as_bytes())
-}
 
 /// Whether later calls of the output may run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,12 +104,10 @@ impl Session {
             }
             Ok(_) | Err(_) => ReadVerdict::Allowed,
         };
-        self.decide(op, verdict)?;
-        let intent = self.read_intent(op, tool, args);
         match (verdict, &located) {
             (ReadVerdict::Excluded, _) => {
                 let reason = Some(DenyReason::SecretExclusion);
-                self.settle(op, ToolStatus::Denied, reason, None, 0, EXCLUDED)?;
+                self.finish_call(op, ToolStatus::Denied, reason, None, 0, EXCLUDED)?;
                 return Ok(Ran::Finished);
             }
             (ReadVerdict::Outside, Ok(location)) => {
@@ -148,16 +118,17 @@ impl Session {
                 );
                 let directory = location.directory().display().to_string();
                 let scope = Offer::ForSession(ForSession::Reads { directory });
-                if let Err(settled) = self
-                    .approve(op, &intent.intent_hash, display, scope, cancel)
-                    .await?
-                {
+                if let Err(settled) = self.approve(op, display, scope, cancel).await? {
                     return Ok(settled.into());
                 }
             }
             _ => {}
         }
-        self.append(RecordBody::ToolIntent(intent))?;
+        self.append(RecordBody::ToolIntent(ToolIntent {
+            op,
+            tool: tool.name().to_owned(),
+            args,
+        }))?;
         if cancel.is_cancelled() {
             self.stopped(op, Stopped::Cancelled, 0)?;
             return Ok(Ran::Stopped);
@@ -172,7 +143,7 @@ impl Session {
             Err(error) => Err(ReadFailure::Io(error)),
         };
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.settle_read(op, result, elapsed)
+        self.finish_read(op, result, elapsed)
     }
 
     /// Whether the user allowed reads beneath `location`'s directory for the
@@ -202,66 +173,8 @@ impl Session {
         }
     }
 
-    /// The intent of an in-process read, bound to the session's worktree.
-    fn read_intent(&self, op: Op, tool: ReadTool, args: JsonObject) -> ToolIntent {
-        let cwd = self.writer.worktree().to_owned();
-        ToolIntent {
-            op,
-            tool: tool.name().to_owned(),
-            intent_hash: intent_hash(tool.name(), &args, &cwd, None, &[]),
-            args: Spill::Inline(args),
-            cwd,
-            preimage: Some(None),
-            after: None,
-            observed_absent: Vec::new(),
-            sandbox: AppliedSandbox {
-                applied: SandboxKind::None,
-                network: false,
-                signals_scoped: Some(false),
-            },
-            read_execution: Some(ReadExecution::InProcess),
-            env_policy: ContentHash::of(b"{}"),
-            timeout_ms: u64::try_from(tool.timeout().as_millis()).unwrap_or(u64::MAX),
-            policy: self.policy_seq,
-            child: Some(None),
-            child_budget_usd: Some(None),
-        }
-    }
-
-    /// Writes the call's one permission decision.
-    fn decide(&mut self, op: Op, verdict: ReadVerdict) -> Result<(), SessionError> {
-        let (decision, reason, denial) = match verdict {
-            ReadVerdict::Excluded => (
-                Decision::Deny,
-                EXCLUDED,
-                Some(PolicyDenial::SecretExclusion),
-            ),
-            ReadVerdict::Outside => (Decision::Ask, OUTSIDE, None),
-            ReadVerdict::Allowed => (Decision::Allow, ALLOWED, None),
-        };
-        self.record_decision(op, decision, reason, denial)
-    }
-
-    /// Writes a call's one permission decision.
-    pub(super) fn record_decision(
-        &mut self,
-        op: Op,
-        decision: Decision,
-        reason: &str,
-        deny_reason: Option<PolicyDenial>,
-    ) -> Result<(), SessionError> {
-        let reason = error_message(&self.redactor, reason);
-        self.append(RecordBody::PermissionDecided(PermissionDecided {
-            op,
-            decision,
-            reason,
-            deny_reason,
-        }))?;
-        Ok(())
-    }
-
     /// Writes the outcome of a read that ran.
-    fn settle_read(
+    fn finish_read(
         &mut self,
         op: Op,
         result: ReadResult,
@@ -269,7 +182,7 @@ impl Session {
     ) -> Result<Ran, SessionError> {
         let (class, message) = match result {
             Ok(text) => {
-                self.settle(op, ToolStatus::Ok, None, None, duration_ms, &text)?;
+                self.finish_call(op, ToolStatus::Ok, None, None, duration_ms, &text)?;
                 return Ok(Ran::Finished);
             }
             Err(ReadFailure::Stopped(stopped)) => {
@@ -284,7 +197,7 @@ impl Session {
             class,
             message: message.clone(),
         };
-        self.settle(
+        self.finish_call(
             op,
             ToolStatus::Error,
             None,
@@ -305,21 +218,21 @@ impl Session {
             class,
             message: text.to_owned(),
         };
-        self.settle(op, status, None, Some(error), duration_ms, text)
+        self.finish_call(op, status, None, Some(error), duration_ms, text)
     }
 
-    /// Writes the call's outcome that settles it without running it.
+    /// Writes the outcome of a call that does not run.
     pub(super) fn not_executed(
         &mut self,
         op: Op,
         reason: Option<DenyReason>,
         text: &str,
     ) -> Result<(), SessionError> {
-        self.settle(op, ToolStatus::NotExecuted, reason, None, 0, text)
+        self.finish_call(op, ToolStatus::NotExecuted, reason, None, 0, text)
     }
 
     /// Writes an outcome that names no process or edit.
-    pub(super) fn settle(
+    pub(super) fn finish_call(
         &mut self,
         op: Op,
         status: ToolStatus,
@@ -335,11 +248,8 @@ impl Session {
             error,
             exit: None,
             duration_ms,
-            result: Spill::Inline(text.to_owned()),
-            touched: None,
-            process: None,
+            result: text.to_owned(),
             edit: None,
-            envelope: None,
         }))?;
         Ok(())
     }

@@ -124,9 +124,7 @@ impl Provider for Echo {
                 ContentBlock::Text { text }
                 | ContentBlock::ReasoningSummary { text }
                 | ContentBlock::ToolResult { text, .. } => text.len(),
-                ContentBlock::Image { .. }
-                | ContentBlock::ToolUse { .. }
-                | ContentBlock::Opaque { .. } => 0,
+                ContentBlock::ToolUse { .. } | ContentBlock::Opaque { .. } => 0,
             })
             .sum();
         TokenEstimate {

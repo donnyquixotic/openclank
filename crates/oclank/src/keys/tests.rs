@@ -571,7 +571,7 @@ fn a_key_file_whose_save_fails_after_its_rename_keeps_what_it_held() {
         let keychain = FakeKeychain::unreachable();
         let store = store_with(&keychain, &dir);
         let key = Key::new(KEY.to_owned()).unwrap();
-        crate::store::faults::fail_sync_after(0);
+        crate::filesystem::faults::fail_sync_after(0);
         let error = store
             .save(&endpoint("gw"), &key, &mut Redactor::new())
             .unwrap_err();

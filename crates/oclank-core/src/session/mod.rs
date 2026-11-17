@@ -4,11 +4,11 @@
 //! answers without calling a tool, a step fails, the budget or the step limit
 //! trips, or the user cancels. Every record goes through the session's one
 //! writer and out as an event, and the conversation each request carries is
-//! the replay fold of those records, so a live model sees exactly what a
-//! resumed one would. A turn reloads the permission rules and offers the
-//! tools its backends perform and its mode allows, frozen when it starts; a
-//! call is admitted by its disposition, the exact offered name, its schema
-//! and its permission, in that order.
+//! the fold of those records, so a live model sees exactly what a resumed
+//! one would. A turn reloads the permission rules and offers the tools its
+//! backends perform and its mode allows, frozen when it starts; a call is
+//! admitted by its disposition, the exact offered name, its schema and its
+//! permission, in that order.
 
 mod admit;
 mod approval;
@@ -20,6 +20,7 @@ mod error;
 mod inbox;
 mod model;
 mod permissions;
+mod resume;
 mod shell;
 mod step;
 #[cfg(feature = "test-support")]
@@ -28,6 +29,7 @@ mod turn;
 mod worker;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,19 +38,19 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
+use crate::hash::ContentHash;
 use crate::permissions::{RuleFiles, Rules};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
-    Bindings, ContentHash, Cost, InputSource, InputState, LedgerOverflow, MAX_INLINE_BYTES, Money,
-    OfferedToolsError, PathRef, Policy, Record, RecordBody, Replay, Seq, Usage, UserInput,
-    WriteError, Writer,
+    Binding, Conversation, Cost, Header, InputSource, InputState, ModeSet, Money, PermissionMode,
+    Record, RecordBody, SCHEMA, Seq, SpendingOverflow, StoreError, Usage, UserInput, Writer,
 };
 use crate::redact::Redactor;
 use crate::tools::FileTools;
 pub use calls::Registry;
 use calls::{Offering, registry};
 pub use commands::Ending;
-use error::{error_message, recorded_len};
+use error::error_message;
 use model::Active;
 pub use model::{ModelUnavailable, Models, Opened};
 
@@ -66,18 +68,21 @@ pub trait Pause: Send + Sync {
     fn jitter(&self) -> f64;
 }
 
-/// What a session starts with.
+/// What a session starts or resumes with.
 pub struct Setup {
-    /// The first policy record: the mode and the sandbox.
-    pub policy: Policy,
+    /// The directory the session works in, as its header records it.
+    pub workspace: String,
+    /// The permission mode until the user switches it.
+    pub mode: PermissionMode,
     /// The rules in force until the first turn reloads them.
     pub rules: Rules,
     /// Where each turn reloads the rules from and "always" saves them;
     /// without it the rules stay as given and "always" is not offered.
     pub rule_files: Option<RuleFiles>,
-    /// The first model bindings; the session model is the one every turn
-    /// uses, and the session budget is checked before every request.
-    pub bindings: Bindings,
+    /// The session model, which every turn uses until a switch.
+    pub model: Binding,
+    /// The spending the session stops at; `None` for no limit.
+    pub budget: Option<Money>,
     /// The adapter for the session model's endpoint.
     pub provider: Arc<dyn Provider>,
     /// The session model's prices; a local model's are zero.
@@ -105,57 +110,47 @@ pub struct Setup {
 /// Why the session could not go on.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
-    /// The record could not be written; a damaged writer appends nothing
-    /// further, and the next open repairs the file.
+    /// A record could not be written; the session stops, and the next open
+    /// repairs the file.
     #[error(transparent)]
-    Write(#[from] WriteError),
-    /// The input's text, redacted and escaped, passes the inline bound;
-    /// nothing was written.
-    #[error("the input is {bytes} bytes as recorded, over the {MAX_INLINE_BYTES} byte limit")]
-    InputTooLarge {
-        /// As the record would hold it.
-        bytes: usize,
-    },
+    Write(#[from] StoreError),
     /// A turn started with no input waiting.
     #[error("no input is waiting for a turn")]
     NoInput,
     /// A turn is still open, because an earlier one ended in an error.
     #[error("turn {0} is still open")]
     TurnOpen(u32),
-    /// The writer already holds records past its header: a session starts
-    /// only on a new one.
+    /// A new session starts only on an empty file.
     #[error("the session already holds records")]
     NotFresh,
-    /// The provider serves a different endpoint than the bindings name.
+    /// The provider serves a different endpoint than the session model is
+    /// on.
     #[error("the provider serves {served}, and the session model is on {bound}")]
     WrongEndpoint {
         /// From [`Provider::endpoint`].
         served: EndpointId,
-        /// From the session model the bindings name, or would name after a
-        /// switch.
+        /// From the session model, or the one a switch would bind.
         bound: EndpointId,
     },
     /// The session model's binding names no model this build can use.
     #[error("the session model: {0}")]
     Binding(#[from] IdError),
     /// A tool's worker ended without its message; the operation stays
-    /// open for resume to settle.
+    /// open, and resume records it as interrupted.
     #[error("a tool's worker stopped without reporting")]
     ToolWorker,
-    /// No thread could be started for a tool; its call stays open for
-    /// resume to settle.
+    /// No thread could be started for a tool; its call stays open, and
+    /// resume records it as not run.
     #[error("a tool's worker could not start: {0}")]
     ToolThread(#[source] std::io::Error),
-    /// The turn's offered tool names cannot be recorded.
-    #[error("the offered tools: {0}")]
-    Offering(#[from] OfferedToolsError),
-    /// A cost, a reservation or the ledger passes the range of money.
+    /// A cost, a reservation or the session's spending passes the range of
+    /// money.
     #[error("the amount exceeds the range of money")]
     Money,
 }
 
-impl From<LedgerOverflow> for SessionError {
-    fn from(_: LedgerOverflow) -> Self {
+impl From<SpendingOverflow> for SessionError {
+    fn from(_: SpendingOverflow) -> Self {
         Self::Money
     }
 }
@@ -163,7 +158,7 @@ impl From<LedgerOverflow> for SessionError {
 /// One session, driven by its engine task.
 pub struct Session {
     writer: Writer,
-    /// Every record this process wrote, which the fold reads.
+    /// Every record of the session, which the fold reads.
     records: Vec<Record>,
     events: EventSink,
     redactor: Arc<Redactor>,
@@ -184,23 +179,20 @@ pub struct Session {
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
-    /// The latest `policy` record, whose mode decides from now on.
-    policy: Policy,
-    policy_seq: Seq,
+    /// The mode that decides from now on.
+    mode: PermissionMode,
     /// Shared with the read workers, which skip what the exclusions name.
     rules: Arc<Rules>,
     rule_files: Option<RuleFiles>,
     /// What this turn's own writes left each path holding, so a later
-    /// edit of the same path in the turn publishes no second baseline.
-    touched_this_turn: HashMap<PathRef, ContentHash>,
+    /// edit of the same path in the turn keeps no second undo copy.
+    touched_this_turn: HashMap<PathBuf, ContentHash>,
     /// Directories outside the workspace the user allowed reads beneath for
     /// the rest of the session.
-    outside_reads: Vec<std::path::PathBuf>,
+    outside_reads: Vec<PathBuf>,
     /// Set while an edit waits for its answer, and cleared once the prompt
     /// is answered or left.
     prompt: Option<approval::OpenPrompt>,
-    /// The `bindings` record every turn runs under.
-    bindings: Seq,
     /// What the front-end sends, once [`Session::run`] drives the session;
     /// `None` before, and after the front-end dropped its sender.
     inbox: Option<Receiver<Command>>,
@@ -210,8 +202,6 @@ pub struct Session {
     /// before the quit is seen between turns.
     quit: Option<CancellationToken>,
     ending: Ending,
-    /// Whether this run recorded any input yet.
-    received_input: bool,
 }
 
 /// What a turn spent, for its `turn_finished`.
@@ -231,24 +221,40 @@ impl Totals {
 }
 
 impl Session {
-    /// Starts a new session on `writer`, recording its first policy and
-    /// bindings.
+    /// Starts a new session on an empty `writer`, recording its header and
+    /// mode.
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::NotFresh`] for a writer that holds records past
-    /// its header, [`SessionError::Binding`] when the session model's names
-    /// are not identifiers, and [`SessionError::WrongEndpoint`] when the
-    /// provider is not the session model's, each with nothing written, and
+    /// Returns [`SessionError::NotFresh`] for a writer that holds records,
+    /// [`SessionError::Binding`] when the session model's names are not
+    /// identifiers, and [`SessionError::WrongEndpoint`] when the provider is
+    /// not the session model's, each with nothing written, and
     /// [`SessionError::Write`] when a record cannot be written.
     pub fn start(writer: Writer, setup: Setup, events: EventSink) -> Result<Self, SessionError> {
-        // Every decision folds the records this process wrote, so a session
-        // with earlier ones would lose its conversation and its spending.
-        if writer.next_seq() != Seq(2) {
+        if writer.next_seq() != Seq(1) {
             return Err(SessionError::NotFresh);
         }
-        let model = &setup.bindings.session_model;
-        let model_ref = ModelRef::try_from(model)?;
+        let header = Header {
+            schema: SCHEMA,
+            workspace: setup.workspace.clone(),
+            model: setup.model.clone(),
+            oclank: crate::VERSION.to_owned(),
+        };
+        let mut session = Self::new(writer, Vec::new(), setup, events)?;
+        session.append(RecordBody::Header(header))?;
+        session.append(RecordBody::Mode(ModeSet { mode: session.mode }))?;
+        Ok(session)
+    }
+
+    /// The session on `writer` and its `records`, writing nothing yet.
+    fn new(
+        writer: Writer,
+        records: Vec<Record>,
+        setup: Setup,
+        events: EventSink,
+    ) -> Result<Self, SessionError> {
+        let model_ref = ModelRef::try_from(&setup.model)?;
         let served = setup.provider.endpoint();
         if *served != model_ref.endpoint {
             return Err(SessionError::WrongEndpoint {
@@ -256,18 +262,18 @@ impl Session {
                 bound: model_ref.endpoint,
             });
         }
-        let mut session = Self {
+        Ok(Self {
             redactor: Arc::clone(writer.redactor()),
             writer,
-            records: Vec::new(),
+            records,
             events,
             active: Active {
                 model: model_ref,
-                effort: model.effort,
+                effort: setup.model.effort,
                 provider: setup.provider,
                 prices: setup.prices,
             },
-            budget: setup.bindings.budgets.session_usd,
+            budget: setup.budget,
             models: setup.models,
             next: None,
             prefix: setup.system.clone(),
@@ -280,31 +286,23 @@ impl Session {
             offering: None,
             outside_reads: Vec::new(),
             pause: setup.pause,
-            policy: setup.policy.clone(),
-            policy_seq: Seq(0),
+            mode: setup.mode,
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
             touched_this_turn: HashMap::new(),
             prompt: None,
-            bindings: Seq(0),
             inbox: None,
             quitting: false,
             quit: None,
             ending: Ending::Interactive,
-            received_input: false,
-        };
-        session.publish_policy(setup.policy)?;
-        session.bindings = session.append(RecordBody::Bindings(setup.bindings))?;
-        Ok(session)
+        })
     }
 
     /// Records input from the user, which the next turn delivers.
     ///
     /// # Errors
     ///
-    /// Returns [`SessionError::InputTooLarge`] with nothing written when the
-    /// text, as the record would hold it, passes the inline bound, and
-    /// [`SessionError::Write`] when the record cannot be written.
+    /// Returns [`SessionError::Write`] when the record cannot be written.
     pub fn submit(&mut self, text: String, source: InputSource) -> Result<Seq, SessionError> {
         self.record_input(text, source, InputState::Immediate)
     }
@@ -316,16 +314,8 @@ impl Session {
         source: InputSource,
         state: InputState,
     ) -> Result<Seq, SessionError> {
-        // A `user_input` text never spills, so the bound is checked on what
-        // the line will carry: redacted, then escaped.
-        let bytes = recorded_len(self.redactor.redact(&text).as_ref());
-        if bytes > MAX_INLINE_BYTES {
-            return Err(SessionError::InputTooLarge { bytes });
-        }
         self.append(RecordBody::UserInput(UserInput {
             text,
-            attachments: Vec::new(),
-            images: Vec::new(),
             source,
             state,
         }))
@@ -350,41 +340,34 @@ impl Session {
         }
     }
 
-    /// The hash of the stable prefix every request starts with.
-    fn prefix_hash(&self) -> ContentHash {
-        let prefix: String = self
-            .prefix
-            .iter()
-            .map(|block| block.text.as_str())
-            .collect();
-        ContentHash::of(prefix.as_bytes())
-    }
-
-    /// The state the records written so far describe.
-    fn fold(&self) -> Result<Replay, SessionError> {
-        Ok(Replay::fold(&self.records, &self.writer.payloads())?)
-    }
-
-    /// Records `policy`, whose mode decides from now on.
-    fn publish_policy(&mut self, policy: Policy) -> Result<(), SessionError> {
-        self.policy_seq = self.append(RecordBody::Policy(policy.clone()))?;
-        self.policy = policy;
-        Ok(())
+    /// The state the session's records describe.
+    fn fold(&self) -> Result<Conversation, SessionError> {
+        Ok(Conversation::of(&self.records)?)
     }
 
     /// Writes a record, keeps it for the fold, and emits it.
     fn append(&mut self, body: RecordBody) -> Result<Seq, SessionError> {
         let appended = self.writer.append(body)?;
-        let seq = appended.seq;
+        Ok(self.keep(appended))
+    }
+
+    /// As [`Session::append`], syncing the file before it returns: for the
+    /// intent of a command or an edit, which must survive a crash.
+    fn append_synced(&mut self, body: RecordBody) -> Result<Seq, SessionError> {
+        let appended = self.writer.append_synced(body)?;
+        Ok(self.keep(appended))
+    }
+
+    fn keep(&mut self, appended: crate::record::Appended) -> Seq {
+        let seq = appended.record.seq;
         self.records.push(appended.record.clone());
         self.emit(EventKind::Record(Box::new(appended)));
-        Ok(seq)
+        seq
     }
 
     fn emit(&mut self, kind: EventKind) {
         (self.events)(Event {
             session: self.writer.session(),
-            depth: 0,
             kind,
         });
     }

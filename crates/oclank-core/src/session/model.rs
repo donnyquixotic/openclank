@@ -1,14 +1,14 @@
 //! Switching the session model. The front-end names a model, the caller's
-//! [`Models`] makes it usable, and the engine records the new `bindings` at
-//! once; the running turn keeps the model it started with, and the next turn
+//! [`Models`] makes it usable, and the engine records the switch at once;
+//! the running turn keeps the model it started with, and the next turn
 //! starts on the new one.
 
 use std::sync::Arc;
 
 use super::commands::Refusal;
-use super::{Session, SessionError, recorded_len};
+use super::{Session, SessionError};
 use crate::provider::{ModelRef, Prices, Provider};
-use crate::record::{Binding, Bindings, ConfigSource, Effort, MAX_INLINE_BYTES, RecordBody};
+use crate::record::{Binding, Effort, ModelSet, RecordBody};
 
 /// Makes a model usable: the binary opens one from its catalog and
 /// configuration, and a test from its doubles.
@@ -43,28 +43,24 @@ pub(super) struct Active {
     pub(super) prices: Prices,
 }
 
+impl Active {
+    /// The model as records name it.
+    pub(super) fn binding(&self) -> Binding {
+        Binding {
+            endpoint: self.model.endpoint.to_string(),
+            model: self.model.model.to_string(),
+            effort: self.effort,
+        }
+    }
+}
+
 impl Session {
     /// Binds the session model to `binding` from the next turn on, or tells
     /// the user why it cannot be. Naming the model already bound does
     /// nothing.
     pub(super) fn set_model(&mut self, binding: Binding) -> Result<(), SessionError> {
-        let Some((_, current)) = self.fold()?.bindings else {
+        if self.fold()?.model.as_ref() == Some(&binding) {
             return Ok(());
-        };
-        if current.session_model == binding {
-            return Ok(());
-        }
-        // A binding is executable text, which the writer refuses outright
-        // when it holds a credential; refused here, the session goes on.
-        let names = [binding.endpoint.as_str(), binding.model.as_str()];
-        if names
-            .iter()
-            .any(|name| self.redactor.finds_credential(name))
-        {
-            return self.refuse(
-                Refusal::Model,
-                "the model's name holds a key or a credential's shape",
-            );
         }
         // A name past the identifier bounds is refused without being
         // quoted.
@@ -72,17 +68,6 @@ impl Session {
             Ok(model) => model,
             Err(error) => return self.refuse(Refusal::Model, &error.to_string()),
         };
-        let switched = Bindings {
-            session_model: binding,
-            source: ConfigSource::Command,
-            ..current
-        };
-        // The other roles and the style are copied as the session started
-        // with them, and a `bindings` record cannot spill, so the whole of it
-        // is checked against the inline bound before anything is opened.
-        if recorded_len(&switched) > MAX_INLINE_BYTES {
-            return self.refuse(Refusal::Model, "the bindings would be too long to record");
-        }
         let opened = match self.models.open(&model) {
             Ok(opened) => opened,
             Err(error) => return self.refuse(Refusal::Model, &error.to_string()),
@@ -95,8 +80,8 @@ impl Session {
             };
             return self.refuse(Refusal::Model, &wrong.to_string());
         }
-        let effort = switched.session_model.effort;
-        self.bindings = self.append(RecordBody::Bindings(switched))?;
+        let effort = binding.effort;
+        self.append(RecordBody::Model(ModelSet { model: binding }))?;
         self.next = Some(Active {
             model,
             effort,

@@ -1,0 +1,392 @@
+//! Session files in the data directory: `<id>/session.jsonl`, with the
+//! saved output of long commands and the files' contents kept for undo
+//! beside it.
+//!
+//! One process writes a session at a time, under an advisory lock that dies
+//! with the process. Opening a session again cuts off a torn final line,
+//! which is all a crash mid-append can leave, and refuses a file in any
+//! schema but this build's.
+
+use std::borrow::Cow;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use super::{Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, time};
+use crate::redact::Redactor;
+
+/// The records, inside a session's directory.
+const RECORDS: &str = "session.jsonl";
+
+/// The file whose lock marks the session as open.
+const LOCK: &str = "lock";
+
+/// Why a record could not be written. The session stops after one, and the
+/// next open repairs whatever the failed append left.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// The file could not be created, written or synced.
+    #[error("the session file: {0}")]
+    Io(#[from] io::Error),
+    /// The record could not be encoded, or its redacted line read back.
+    #[error("encoding a record: {0}")]
+    Encode(#[from] serde_json::Error),
+}
+
+/// Why a session could not be opened again.
+#[derive(Debug, thiserror::Error)]
+#[expect(missing_docs, reason = "each variant's message says what it is")]
+pub enum OpenError {
+    #[error("no session {0} in this data directory")]
+    NotFound(SessionId),
+    /// Another OpenClank process holds it.
+    #[error("session {0} is open in another terminal")]
+    InUse(SessionId),
+    #[error("session {id} is in record schema {schema}, and this build reads only schema {SCHEMA}")]
+    Schema { id: SessionId, schema: u64 },
+    #[error("session {id}, line {line}: {reason}")]
+    Corrupt {
+        id: SessionId,
+        /// From 1.
+        line: usize,
+        reason: String,
+    },
+    #[error("session {id}: {source}")]
+    Io {
+        id: SessionId,
+        #[source]
+        source: io::Error,
+    },
+}
+
+/// A record as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Appended {
+    /// Exactly as the file holds it, without its newline.
+    pub line: String,
+    /// The line as a reader parses it.
+    pub record: Record,
+}
+
+/// A session opened again, its records read and its file repaired.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+pub struct Opened {
+    pub writer: Writer,
+    /// Every record in the file, the repair included.
+    pub records: Vec<Record>,
+}
+
+/// A session in the data directory, as a list of sessions shows it.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub id: SessionId,
+    pub workspace: String,
+    /// When its header was written.
+    pub started_at: String,
+    /// The text of its first input, if it has one.
+    pub first_input: Option<String>,
+}
+
+/// The one writer of a session's file, holding its lock.
+pub struct Writer {
+    file: File,
+    dir: PathBuf,
+    session: SessionId,
+    next_seq: Seq,
+    redactor: Arc<Redactor>,
+    _lock: File,
+}
+
+impl Writer {
+    /// Creates a new, empty session under `sessions`; the engine writes its
+    /// header first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Io`] when its directory or file cannot be
+    /// created.
+    pub fn create(sessions: &Path, redactor: Arc<Redactor>) -> Result<Self, StoreError> {
+        let session = SessionId::generate();
+        let dir = sessions.join(session.to_string());
+        fs::create_dir_all(&dir)?;
+        let lock = lock(&dir)?.ok_or_else(|| io::Error::other("a new session was locked"))?;
+        let file = OpenOptions::new()
+            .append(true)
+            .create_new(true)
+            .open(dir.join(RECORDS))?;
+        Ok(Self {
+            file,
+            dir,
+            session,
+            next_seq: Seq(1),
+            redactor,
+            _lock: lock,
+        })
+    }
+
+    /// The session this writer appends to.
+    #[must_use]
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    /// The `seq` the next record takes.
+    #[must_use]
+    pub const fn next_seq(&self) -> Seq {
+        self.next_seq
+    }
+
+    /// The redactor every line passes through.
+    #[must_use]
+    pub const fn redactor(&self) -> &Arc<Redactor> {
+        &self.redactor
+    }
+
+    /// Appends a record, flushed to the operating system but not synced.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`StoreError`] that kept the record from being written.
+    pub fn append(&mut self, body: RecordBody) -> Result<Appended, StoreError> {
+        self.write(body, false)
+    }
+
+    /// Appends a record and syncs the file, so it survives a crash.
+    ///
+    /// # Errors
+    ///
+    /// As [`Writer::append`].
+    pub fn append_synced(&mut self, body: RecordBody) -> Result<Appended, StoreError> {
+        self.write(body, true)
+    }
+
+    /// Writes one line with the configured keys replaced. The whole line is
+    /// redacted, so a key cannot reach the file through any field.
+    fn write(&mut self, body: RecordBody, sync: bool) -> Result<Appended, StoreError> {
+        let record = Record {
+            seq: self.next_seq,
+            session: self.session,
+            at: time::now(),
+            body,
+        };
+        let encoded = serde_json::to_string(&record)?;
+        let (mut line, record) = if let Cow::Owned(line) = self.redactor.redact(&encoded) {
+            let record = serde_json::from_str(&line)?;
+            (line, record)
+        } else {
+            (encoded, record)
+        };
+        // One write per line, so a crash can tear only the last one.
+        line.push('\n');
+        self.file.write_all(line.as_bytes())?;
+        line.pop();
+        if sync {
+            self.file.sync_data()?;
+        }
+        self.next_seq = Seq(self.next_seq.0 + 1);
+        Ok(Appended { line, record })
+    }
+
+    /// Saves the whole output of the command `op` ran, for `read_output`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] that kept the file from being written.
+    pub fn save_output(&self, op: Op, text: &str) -> io::Result<()> {
+        let outputs = self.dir.join("output");
+        fs::create_dir_all(&outputs)?;
+        fs::write(outputs.join(format!("{op}.txt")), text)
+    }
+
+    /// Keeps what a file held before the edit `op`, for undo.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] that kept the file from being written.
+    pub fn save_preimage(&self, op: Op, bytes: &[u8]) -> io::Result<()> {
+        let undo = self.dir.join("undo");
+        fs::create_dir_all(&undo)?;
+        fs::write(undo.join(op.to_string()), bytes)
+    }
+}
+
+/// Takes the session's lock, or `None` when another process holds it.
+fn lock(dir: &Path) -> io::Result<Option<File>> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Opens the session `id` under `sessions` for appending: takes its lock,
+/// reads its records, and cuts off a torn final line, recording the repair.
+///
+/// # Errors
+///
+/// Returns [`OpenError`] for a session that is missing, open elsewhere, in
+/// another schema, or holds a line that is not a record.
+pub fn open(sessions: &Path, id: SessionId, redactor: Arc<Redactor>) -> Result<Opened, OpenError> {
+    let dir = sessions.join(id.to_string());
+    let path = dir.join(RECORDS);
+    let io = |source| OpenError::Io { id, source };
+    if !path.is_file() {
+        return Err(OpenError::NotFound(id));
+    }
+    let lock = lock(&dir).map_err(io)?.ok_or(OpenError::InUse(id))?;
+    let bytes = fs::read(&path).map_err(io)?;
+    let complete = complete_lines(&bytes);
+    let mut records = parse(id, &bytes[..complete])?;
+    let dropped = (bytes.len() - complete) as u64;
+    if dropped > 0 {
+        // Windows cannot move the end of a file through an append handle.
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_len(complete as u64))
+            .map_err(io)?;
+    }
+    let file = OpenOptions::new().append(true).open(&path).map_err(io)?;
+    let next_seq = records.last().map_or(Seq(1), |last| Seq(last.seq.0 + 1));
+    let mut writer = Writer {
+        file,
+        dir,
+        session: id,
+        next_seq,
+        redactor,
+        _lock: lock,
+    };
+    if dropped > 0 {
+        let repair = RecordBody::Repair(Repair {
+            dropped_bytes: dropped,
+        });
+        let appended = writer.append(repair).map_err(|error| match error {
+            StoreError::Io(source) => io(source),
+            StoreError::Encode(error) => io(io::Error::other(error)),
+        })?;
+        records.push(appended.record);
+    }
+    Ok(Opened { writer, records })
+}
+
+/// Reads the records of the session `id` under `sessions` without opening
+/// it for appending; a torn final line is left out.
+///
+/// # Errors
+///
+/// As [`open`], except that a session open elsewhere reads as well.
+pub fn read(sessions: &Path, id: SessionId) -> Result<Vec<Record>, OpenError> {
+    let path = sessions.join(id.to_string()).join(RECORDS);
+    let bytes = fs::read(&path).map_err(|source| match source.kind() {
+        io::ErrorKind::NotFound => OpenError::NotFound(id),
+        _ => OpenError::Io { id, source },
+    })?;
+    parse(id, &bytes[..complete_lines(&bytes)])
+}
+
+/// The length of `bytes` up to the end of its last complete line.
+fn complete_lines(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |at| at + 1)
+}
+
+/// The records of complete `lines`, refusing a file that does not start
+/// with a header in this build's schema.
+fn parse(id: SessionId, lines: &[u8]) -> Result<Vec<Record>, OpenError> {
+    let corrupt = |line: usize, reason: String| OpenError::Corrupt { id, line, reason };
+    let mut records = Vec::new();
+    for (index, line) in lines.split_inclusive(|&byte| byte == b'\n').enumerate() {
+        if index == 0 {
+            check_schema(id, line)?;
+        }
+        let record: Record =
+            serde_json::from_slice(line).map_err(|error| corrupt(index + 1, error.to_string()))?;
+        if index == 0 && !matches!(record.body, RecordBody::Header(_)) {
+            return Err(corrupt(1, "the first record is not a header".to_owned()));
+        }
+        records.push(record);
+    }
+    if records.is_empty() {
+        return Err(corrupt(1, "the session has no header".to_owned()));
+    }
+    Ok(records)
+}
+
+/// Refuses a header in another schema before its fields are read, since
+/// they may mean something else there.
+fn check_schema(id: SessionId, header: &[u8]) -> Result<(), OpenError> {
+    let schema = serde_json::from_slice::<Value>(header)
+        .ok()
+        .and_then(|value| value.get("schema").and_then(Value::as_u64));
+    match schema {
+        Some(schema) if schema != u64::from(SCHEMA) => Err(OpenError::Schema { id, schema }),
+        _ => Ok(()),
+    }
+}
+
+/// The sessions under `sessions` that this build can read, oldest first.
+/// A file it cannot read is left out; opening it says why.
+///
+/// # Errors
+///
+/// Returns the [`io::Error`] of a `sessions` directory that cannot be read;
+/// a missing one holds no sessions.
+pub fn list(sessions: &Path) -> io::Result<Vec<Listed>> {
+    let entries = match fs::read_dir(sessions) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut listed = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Some(id) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        if let Some(session) = summary(id, &entry.path().join(RECORDS)) {
+            listed.push(session);
+        }
+    }
+    listed.sort_by_key(|session| session.id);
+    Ok(listed)
+}
+
+/// What a list shows of the session in `path`, read up to its first input,
+/// or `None` when its header cannot be read in this build's schema.
+fn summary(id: SessionId, path: &Path) -> Option<Listed> {
+    let mut lines = BufReader::new(File::open(path).ok()?).lines();
+    let first = lines.next()?.ok()?;
+    check_schema(id, first.as_bytes()).ok()?;
+    let header: Record = serde_json::from_str(&first).ok()?;
+    let RecordBody::Header(start) = header.body else {
+        return None;
+    };
+    // A torn final line is skipped here, as opening would cut it off.
+    let first_input = lines.map_while(Result::ok).find_map(|line| {
+        match serde_json::from_str::<Record>(&line).ok()?.body {
+            RecordBody::UserInput(input) => Some(input.text),
+            _ => None,
+        }
+    });
+    Some(Listed {
+        id,
+        workspace: start.workspace,
+        started_at: header.at,
+        first_input,
+    })
+}

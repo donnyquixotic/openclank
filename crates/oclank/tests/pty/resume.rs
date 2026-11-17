@@ -1,0 +1,89 @@
+//! Resuming at the terminal: the recorded conversation is shown and goes on
+//! where it stopped, in the folder it belongs to.
+
+use super::*;
+use std::process::{Command, Stdio};
+
+/// Runs `oclank exec prompt` on the built-in echo model in `dir`'s `folder`.
+fn exec(dir: &Path, folder: &str, prompt: &str) {
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .env_clear()
+        .env("HOME", dir)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("OCLANK_CONFIG_DIR", dir.join("config"))
+        .env("OCLANK_DATA_DIR", dir.join("data"))
+        .env("OCLANK_MODEL", "echo/echo")
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .current_dir(dir.join(folder))
+        .args(["exec", prompt])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn continue_shows_the_newest_conversation_and_goes_on_with_it() {
+    let dir = scratch("resume-continue");
+    exec(&dir, "work", "the first question");
+    let mut terminal = Terminal::arguments(&dir, &["--continue"]);
+    terminal.wait_for("Trust this folder? [y/N]");
+    terminal.answer("y");
+    terminal.wait_for("the first question");
+    terminal.wait_for("nothing that was interrupted runs again");
+    terminal.submit("the second question");
+    until(
+        || {
+            records(&dir)
+                .iter()
+                .any(|record| record["type"] == "turn_finished" && record["turn"] == 2)
+        },
+        "the second turn",
+        || terminal.shown(),
+    );
+    assert!(terminal.quit(), "{}", terminal.shown());
+    assert!(terminal.cooked());
+    let records = records(&dir);
+    let headers: Vec<&Value> = records
+        .iter()
+        .filter(|record| record["type"] == "header")
+        .collect();
+    assert_eq!(headers.len(), 1, "the session was continued, not replaced");
+    assert!(
+        records
+            .iter()
+            .all(|record| record["session"] == headers[0]["session"])
+    );
+    let inputs: Vec<&Value> = records
+        .iter()
+        .filter(|record| record["type"] == "user_input")
+        .map(|record| &record["text"])
+        .collect();
+    assert_eq!(inputs, ["the first question", "the second question"]);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["type"] == "resumed")
+            .count(),
+        1
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_session_of_another_folder_is_not_resumed_here() {
+    let dir = scratch("resume-elsewhere");
+    fs::create_dir(dir.join("other")).unwrap();
+    exec(&dir, "other", "elsewhere");
+    let id = records(&dir)[0]["session"].as_str().unwrap().to_owned();
+    let before = records(&dir).len();
+    let mut terminal = Terminal::arguments(&dir, &["--resume", &id]);
+    terminal.wait_for("run oclank from there to resume it");
+    assert!(!terminal.quit());
+    assert!(terminal.cooked());
+    assert_eq!(records(&dir).len(), before);
+    let mut fresh = Terminal::arguments(&dir, &["--continue"]);
+    fresh.wait_for("no earlier session in");
+    assert!(!fresh.quit());
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -1,4 +1,4 @@
-//! Actual terminal actions drive file edits, native tests, cancellation and same-files recovery.
+//! Actual terminal actions drive file edits, native tests, cancellation, and a crash then resume of the same session.
 
 use super::terminal::{Terminal, binary};
 use super::*;
@@ -82,10 +82,7 @@ fn records(root: &Path) -> Vec<Value> {
     let Ok(id) = fs::read_to_string(root.join("id")) else {
         return vec![];
     };
-    let path = root
-        .join("data/sessions")
-        .join(id)
-        .join("records-000001.jsonl");
+    let path = root.join("data/sessions").join(id).join("session.jsonl");
     fs::read_to_string(path)
         .unwrap()
         .lines()
@@ -261,9 +258,28 @@ fn verify_tree_gone(root: &Path) {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
-/// Takes a verdict through the production entry and reopens the same files a second time.
+/// Resumes the crashed session twice through the production entry.
 fn reopen(root: &Path) {
     let tree = fs::read(root.join("work/tree.json")).unwrap();
+    let id = fs::read_to_string(root.join("id")).unwrap();
+    resume_twice(
+        root,
+        |_| Terminal::resume(root, &id),
+        || {
+            assert_eq!(
+                fs::read(root.join("work/tree.json")).unwrap(),
+                tree,
+                "resume reran the native command"
+            );
+        },
+    );
+}
+
+/// Resumes the crashed session twice, each terminal from `start`: the
+/// first resume asks the one-time trust question, closes the cut command
+/// as interrupted and answers the input queued before the crash. Neither
+/// runs the command again, which `unchanged` checks.
+pub(super) fn resume_twice(root: &Path, start: impl Fn(usize) -> Terminal, unchanged: impl Fn()) {
     let before = records(root);
     assert!(!before.iter().any(|r| r["type"] == "tool_outcome"));
     let queued = before
@@ -271,54 +287,40 @@ fn reopen(root: &Path) {
         .find(|record| record["type"] == "user_input" && record["text"] == "queued before crash")
         .unwrap()["seq"]
         .clone();
-    let id = fs::read_to_string(root.join("id")).unwrap();
     for pass in 0..2 {
-        let mut terminal = Terminal::resume(root, &id);
+        let mut terminal = start(pass);
         if pass == 0 {
-            terminal.wait_for("Did it take effect?");
-            terminal.answer("f");
+            terminal.wait_for("Trust this folder?");
+            terminal.answer("y");
         }
-        terminal.wait_for("Nothing needs you.");
+        terminal.wait_for("nothing that was interrupted runs again");
+        terminal.until(|_| {
+            records(root)
+                .iter()
+                .any(|record| record["type"] == "turn_finished" && record["turn"] == 2)
+        });
+        terminal.keys("\x04");
         assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
         assert!(terminal.cooked());
-        assert_eq!(
-            fs::read(root.join("work/tree.json")).unwrap(),
-            tree,
-            "reopen reran the native command"
-        );
-        fs::write(root.join(format!("resume-{pass}.log")), terminal.shown()).unwrap();
-        let records = records(root);
-        let resumed = records
+        unchanged();
+        let all = records(root);
+        let count = |kind: &str| all.iter().filter(|record| record["type"] == kind).count();
+        assert_eq!(count("resumed"), pass + 1);
+        assert_eq!(count("tool_intent"), 1);
+        let outcomes = all
             .iter()
-            .filter(|record| record["type"] == "resumed")
-            .collect::<Vec<_>>();
-        assert_eq!(resumed.len(), pass + 1);
-        assert!(
-            resumed.last().unwrap()["queued_inputs"]
-                .as_array()
-                .unwrap()
-                .contains(&queued)
-        );
-        assert!(
-            !records.iter().any(|record| record["type"] == "turn_started"
-                && record["inputs"].as_array().unwrap().contains(&queued))
-        );
-        assert_eq!(
-            records.iter().filter(|r| r["type"] == "reconciled").count(),
-            1
-        );
-        let outcomes = records
-            .iter()
-            .filter(|r| r["type"] == "tool_outcome")
+            .filter(|record| record["type"] == "tool_outcome")
             .collect::<Vec<_>>();
         assert_eq!(outcomes.len(), 1);
-        for field in ["process", "exit"] {
-            assert!(outcomes[0][field].is_null());
-        }
-        assert_eq!(outcomes[0]["status"], "reconciled");
-        assert!(records.iter().any(|r| r["type"] == "user_input"
-            && r["text"] == "queued before crash"
-            && r["state"] == "queued"));
+        assert_eq!(outcomes[0]["status"], "interrupted");
+        assert_eq!(
+            all.iter()
+                .filter(|record| record["type"] == "turn_started"
+                    && record["inputs"].as_array().unwrap().contains(&queued))
+                .count(),
+            1
+        );
+        fs::write(root.join(format!("resume-{pass}.log")), terminal.shown()).unwrap();
     }
 }
 

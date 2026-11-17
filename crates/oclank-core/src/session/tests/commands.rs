@@ -14,23 +14,20 @@ type Reaction = Box<dyn FnMut(&Event) -> Vec<Command> + Send>;
 
 /// What a driven session left behind.
 struct Ran {
-    fs: SimFs,
+    store: Store,
     provider: Arc<FakeProvider>,
 }
 
 impl Ran {
     fn bodies(&self) -> Vec<RecordBody> {
-        lines_of(&self.fs)
-            .iter()
-            .map(|line| serde_json::from_str::<Record>(line).unwrap().body)
+        self.records()
+            .into_iter()
+            .map(|record| record.body)
             .collect()
     }
 
     fn records(&self) -> Vec<Record> {
-        lines_of(&self.fs)
-            .iter()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
+        records_of(&self.store)
     }
 
     fn turns(&self) -> Vec<(Vec<Seq>, TurnEnd)> {
@@ -77,8 +74,6 @@ impl Ran {
 fn say(text: &str) -> Command {
     Command::Submit(Submission {
         text: text.to_owned(),
-        attachments: Vec::new(),
-        images: Vec::new(),
         source: InputSource::Tui,
     })
 }
@@ -112,7 +107,7 @@ fn drive_on(
     initial: Vec<Command>,
     react: Option<Reaction>,
 ) -> Ran {
-    let fs = SimFs::new();
+    let store = Store::new();
     let (sender, commands) = mpsc::channel(64);
     for command in initial {
         sender.try_send(command).unwrap();
@@ -125,9 +120,9 @@ fn drive_on(
             }
         }
     });
-    let session = Session::start(writer(&fs), setup, sink).unwrap();
+    let session = Session::start(writer(&store), setup, sink).unwrap();
     block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
-    Ran { fs, provider }
+    Ran { store, provider }
 }
 
 /// Quits once `turns` turns have finished.
@@ -242,12 +237,8 @@ fn a_quit_during_a_turn_cancels_it_and_keeps_queued_input_queued() {
     assert_eq!(ran.turns().len(), 1);
     assert_eq!(ran.turns()[0].1, TurnEnd::Cancelled);
     assert!(ran.ends_with_shutdown());
-    let replay = Replay::fold(
-        &ran.records(),
-        &crate::record::Payloads::new(&ran.fs, &Layout::new(PathBuf::from("/data/sessions/s"))),
-    )
-    .unwrap();
-    assert_eq!(replay.queued_inputs, [ran.inputs()[1].0]);
+    let conversation = Conversation::of(&ran.records()).unwrap();
+    assert_eq!(conversation.queued, [ran.inputs()[1].0]);
 }
 
 #[test]
@@ -286,20 +277,11 @@ fn a_front_end_that_goes_away_ends_the_session_with_its_input_kept() {
 
 #[test]
 fn a_command_this_build_cannot_act_on_is_answered_with_an_error() {
-    let attached = Submission {
-        text: "See this.".to_owned(),
-        attachments: vec![PathBuf::from("notes.txt")],
-        images: Vec::new(),
-        source: InputSource::Tui,
-    };
-    let oversized = say(&"a".repeat(MAX_INLINE_BYTES));
     let ran = drive(
         Vec::new(),
         vec![
             Command::Compact,
             Command::SetMode(PermissionMode::FullAuto),
-            Command::Submit(attached),
-            oversized,
             Command::Cancel,
             Command::Quit,
         ],
@@ -307,7 +289,7 @@ fn a_command_this_build_cannot_act_on_is_answered_with_an_error() {
     );
     let errors = ran.errors();
     let classes: Vec<&str> = errors.iter().map(|(class, _)| class.as_str()).collect();
-    assert_eq!(classes, ["unsupported", "mode", "input", "input"]);
+    assert_eq!(classes, ["unsupported", "mode"]);
     assert_eq!(errors[0].1, "compaction is not available in this build");
     assert_eq!(
         errors[1].1,
@@ -319,43 +301,8 @@ fn a_command_this_build_cannot_act_on_is_answered_with_an_error() {
 }
 
 #[test]
-fn input_whose_record_cannot_be_written_stops_the_session_with_its_request_open() {
-    let fs = SimFs::new();
-    let provider = Arc::new(FakeProvider::new(vec![reply("Never recorded.")]));
-    let (sender, commands) = mpsc::channel(64);
-    sender.try_send(say("One.")).unwrap();
-    let faults = fs.clone();
-    let mut planned = false;
-    let sink: EventSink = Box::new(move |event| {
-        if is_text(&event) && !planned {
-            planned = true;
-            // The queued input's write is the store's next step.
-            faults.plan(0, crate::record::sim::Fault::Stop);
-            sender.try_send(say("Two.")).unwrap();
-        }
-    });
-    let session = Session::start(writer(&fs), setup(provider, &PLAIN), sink).unwrap();
-    let error =
-        block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap_err();
-    assert!(matches!(error, SessionError::Write(_)));
-
-    let records: Vec<Record> = lines_of(&fs)
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert!(matches!(
-        records.last().map(|record| &record.body),
-        Some(RecordBody::RequestReserved(_))
-    ));
-    let layout = Layout::new(PathBuf::from("/data/sessions/s"));
-    let replay = Replay::fold(&records, &crate::record::Payloads::new(&fs, &layout)).unwrap();
-    assert_eq!(replay.open_turn, Some(1));
-    assert_eq!(replay.ledger.uncertain, "0.06444".parse().unwrap());
-}
-
-#[test]
 fn in_exec_the_end_of_input_cancels_nothing_and_delivers_every_queued_input() {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![reply("First."), reply("Second.")]));
     let (sender, commands) = mpsc::channel(64);
     sender.try_send(say("One.")).unwrap();
@@ -368,10 +315,11 @@ fn in_exec_the_end_of_input_cancels_nothing_and_delivers_every_queued_input() {
             sender.try_send(say("Two.")).unwrap();
         }
     });
-    let session = Session::start(writer(&fs), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
+    let session =
+        Session::start(writer(&store), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
     let last = block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
     assert_eq!(last, Some(TurnEnd::Completed));
-    let ran = Ran { fs, provider };
+    let ran = Ran { store, provider };
     let states: Vec<InputState> = ran.inputs().iter().map(|(_, input)| input.state).collect();
     assert_eq!(states, [InputState::Immediate, InputState::Queued]);
     let ends: Vec<TurnEnd> = ran.turns().into_iter().map(|(_, end)| end).collect();
@@ -384,7 +332,7 @@ fn in_exec_the_end_of_input_cancels_nothing_and_delivers_every_queued_input() {
 
 #[test]
 fn a_quit_signalled_after_the_input_ended_still_cancels_the_running_turn() {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![reply("Never finished.")]));
     let (sender, commands) = mpsc::channel(64);
     sender.try_send(say("One.")).unwrap();
@@ -396,22 +344,23 @@ fn a_quit_signalled_after_the_input_ended_still_cancels_the_running_turn() {
             signal.cancel();
         }
     });
-    let session = Session::start(writer(&fs), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
+    let session =
+        Session::start(writer(&store), setup(Arc::clone(&provider), &PLAIN), sink).unwrap();
     let last = block_on(session.run(commands, Ending::Exec, quit)).unwrap();
     assert_eq!(last, Some(TurnEnd::Cancelled));
-    let ran = Ran { fs, provider };
+    let ran = Ran { store, provider };
     assert!(ran.ends_with_shutdown());
 }
 
 #[test]
 fn a_quit_signalled_between_turns_ends_the_session() {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(Vec::new()));
     let (_sender, commands) = mpsc::channel(64);
     let quit = CancellationToken::new();
     quit.cancel();
     let session = Session::start(
-        writer(&fs),
+        writer(&store),
         setup(Arc::clone(&provider), &PLAIN),
         Box::new(|_| {}),
     )
@@ -420,5 +369,5 @@ fn a_quit_signalled_between_turns_ends_the_session() {
         block_on(session.run(commands, Ending::Interactive, quit)).unwrap(),
         None
     );
-    assert!(Ran { fs, provider }.ends_with_shutdown());
+    assert!(Ran { store, provider }.ends_with_shutdown());
 }

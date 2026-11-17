@@ -13,8 +13,6 @@ publish = false
 
 [workspace.dependencies]
 # Directory-relative opens retain their root across path replacement.
-cap-std = { version = "4.0.3", default-features = false }
-cap-fs-ext = { version = "4.0.3", default-features = false, features = ["std"] }
 # The engine, which every other crate builds on.
 oclank-core = { path = "crates/oclank-core" }
 # The model provider adapters.

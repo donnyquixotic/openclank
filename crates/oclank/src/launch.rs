@@ -1,6 +1,7 @@
-//! What every session starts from: the connection to the chosen model, the
-//! folder's trust, the permission rules, and a new session in the data
-//! directory on them. `exec` and the interactive session start the same way.
+//! What every session starts from: the session it opens, new or resumed,
+//! the connection to its model, the folder's trust, the permission rules,
+//! and the session in the data directory on them. `exec` and the
+//! interactive session start the same way.
 
 use std::env;
 use std::io;
@@ -12,20 +13,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use oclank_core::permissions::{RuleFiles, Rules};
 use oclank_core::provider::{Limits, ModelRefError};
 use oclank_core::record::{
-    Bindings, Budgets, ConfigSource, IdentityPathError, Layout, PermissionMode, Policy,
-    SandboxKind, SandboxState, SessionId, WriteError, Writer,
+    Conversation, Listed, OpenError, PermissionMode, Record, SessionId, StoreError, Writer,
 };
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Registry, Session, SessionError, Setup};
 use oclank_core::tools::FileTools;
 use oclank_core::tools::command::CommandBackend;
+use oclank_core::workspace::Workspace;
 
 use crate::config::{self, ConfigError};
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, KeyStore};
 use crate::paths;
-use crate::repository;
-use crate::store::FileSystem;
 
 mod interaction;
 pub(crate) mod trust;
@@ -43,8 +42,7 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 /// The most model requests one turn makes.
 const MAX_STEPS: u32 = 32;
 
-/// Why the sandbox is unavailable in this build, as the policy and doctor
-/// say it.
+/// Why the sandbox is unavailable in this build, as doctor says it.
 pub(crate) const NO_SANDBOX_PROBE: &str = "this build does not probe the sandbox";
 
 /// Why a session could not start.
@@ -60,7 +58,7 @@ pub(crate) enum LaunchError {
     NoModel(PathBuf),
     #[error("--model: {0}")]
     ModelArg(ModelRefError),
-    #[error("a session identity path holds a key or a credential's shape and cannot be recorded")]
+    #[error("the working directory holds a key or a credential's shape")]
     KeyInPath,
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -72,16 +70,18 @@ pub(crate) enum LaunchError {
     Untrusted(PathBuf),
     #[error("the trusted folders: {0}")]
     Trust(io::Error),
-    #[error(transparent)]
-    Scope(#[from] repository::ScopeError),
-    #[error(transparent)]
-    Identity(#[from] IdentityPathError),
     #[error("the data directory: {0}")]
     DataDirectory(io::Error),
+    #[error("no earlier session in {}", .0.display())]
+    NoSessionHere(PathBuf),
+    #[error("session {id} belongs to {workspace}; run oclank from there to resume it")]
+    OtherWorkspace { id: SessionId, workspace: String },
+    #[error(transparent)]
+    Open(#[from] OpenError),
     #[error("startup output: {0}")]
     Output(io::Error),
     #[error(transparent)]
-    Write(#[from] WriteError),
+    Store(#[from] StoreError),
     #[error(transparent)]
     Session(#[from] SessionError),
     #[cfg(unix)]
@@ -97,6 +97,47 @@ impl LaunchError {
     }
 }
 
+/// Which session a launch opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opening {
+    New,
+    /// The newest session in this workspace.
+    Continue,
+    /// A session of this workspace, by its id.
+    Resume(SessionId),
+}
+
+/// Where a session will run, and the earlier one it resumes, found before
+/// its model is connected.
+pub(crate) struct Place {
+    data: PathBuf,
+    config: Option<PathBuf>,
+    workspace: Workspace,
+    /// The session to resume; `None` for a new one.
+    resume: Option<SessionId>,
+    /// The workspace's other sessions, oldest first, for `/resume`.
+    pub(crate) others: Vec<Listed>,
+}
+
+impl Place {
+    /// The model the resumed session names last, when its records can be
+    /// read; opening it says why they cannot.
+    fn recorded_model(&self) -> Option<String> {
+        let id = self.resume?;
+        let records = oclank_core::record::read(&self.data.join("sessions"), id).ok()?;
+        let model = Conversation::of(&records).ok()?.model?;
+        Some(model.to_string())
+    }
+}
+
+/// A session started or resumed.
+pub(crate) struct Started {
+    pub(crate) session: Session,
+    /// The records a resumed session already held, for the interface to
+    /// show; empty for a new one.
+    pub(crate) history: Vec<Record>,
+}
+
 /// The runtime a session's engine runs on: one worker thread, with timers
 /// and I/O.
 pub(crate) fn runtime() -> io::Result<tokio::runtime::Runtime> {
@@ -104,6 +145,62 @@ pub(crate) fn runtime() -> io::Result<tokio::runtime::Runtime> {
         .worker_threads(1)
         .enable_all()
         .build()
+}
+
+/// Finds where `opening` runs: the data directory, the workspace at the
+/// working directory, and the session to resume, which must be this
+/// workspace's.
+pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
+    let data = paths::data_dir().ok_or(LaunchError::NoDataDir)?;
+    let cwd = env::current_dir().map_err(LaunchError::WorkingDir)?;
+    crate::filesystem::create_data_directory(&data).map_err(LaunchError::DataDirectory)?;
+    let data = std::fs::canonicalize(data).map_err(LaunchError::DataDirectory)?;
+    let config = paths::config_dir();
+    let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
+    let workspace = Workspace::open(&cwd, &own).map_err(LaunchError::WorkingDir)?;
+    let listed =
+        oclank_core::record::list(&data.join("sessions")).map_err(LaunchError::DataDirectory)?;
+    let root = recorded(&workspace);
+    let resume = match opening {
+        Opening::New => None,
+        Opening::Continue => {
+            let newest = listed
+                .iter()
+                .rev()
+                .find(|session| session.workspace == root);
+            let newest =
+                newest.ok_or_else(|| LaunchError::NoSessionHere(workspace.root().to_owned()))?;
+            Some(newest.id)
+        }
+        // A session the list cannot read is opened all the same, which
+        // says why it cannot be.
+        Opening::Resume(id) => {
+            let named = listed.iter().find(|session| session.id == id);
+            if let Some(other) = named.filter(|session| session.workspace != root) {
+                return Err(LaunchError::OtherWorkspace {
+                    id,
+                    workspace: other.workspace.clone(),
+                });
+            }
+            Some(id)
+        }
+    };
+    let others = listed
+        .into_iter()
+        .filter(|session| session.workspace == root && Some(session.id) != resume)
+        .collect();
+    Ok(Place {
+        data,
+        config,
+        workspace,
+        resume,
+        others,
+    })
+}
+
+/// The workspace as session headers name it.
+fn recorded(workspace: &Workspace) -> String {
+    workspace.root().display().to_string()
 }
 
 /// The connection to the model `flag` names, or else `OCLANK_MODEL`, or
@@ -134,29 +231,42 @@ pub(crate) fn connection(
     Ok(connect::connect(&model, config, &keys, redactor)?)
 }
 
-/// Starts a session in the working directory: asks the trust question a
-/// new folder gets, reads the rules, and records the session's start.
+/// The connection for a session at `place`: the model `flag` names, or
+/// else the one a resumed session names last while it is still configured,
+/// or else the configured one.
+pub(crate) fn connection_at(
+    place: &Place,
+    flag: Option<&str>,
+    redactor: &mut Redactor,
+) -> Result<Connection, LaunchError> {
+    if flag.is_none()
+        && let Some(recorded) = place.recorded_model()
+        && let Ok(connection) = connection(Some(&recorded), redactor)
+    {
+        return Ok(connection);
+    }
+    connection(flag, redactor)
+}
+
+/// Starts the session at `place`: refuses a workspace whose path holds the
+/// connection's key, asks the trust question a new folder gets, reads the
+/// rules, and creates the session or resumes it.
 pub(crate) fn start(
+    place: Place,
     connection: Connection,
     mode: PermissionMode,
     events: EventSink,
     interaction: Interaction,
-) -> Result<Session, LaunchError> {
-    let data = paths::data_dir().ok_or(LaunchError::NoDataDir)?;
-    let cwd = env::current_dir().map_err(LaunchError::WorkingDir)?;
-    if connection.redactor.finds_credential(&cwd.to_string_lossy()) {
-        return Err(LaunchError::KeyInPath);
-    }
-    crate::filesystem::create_data_directory(&data).map_err(LaunchError::DataDirectory)?;
-    let data = std::fs::canonicalize(data).map_err(LaunchError::DataDirectory)?;
-    let config = paths::config_dir();
-    let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
-    let (workspace, binding) = repository::open(&cwd, &own)?;
-    if binding
-        .identities()
-        .into_iter()
-        .any(|path| connection.redactor.finds_credential(path))
-    {
+) -> Result<Started, LaunchError> {
+    let Place {
+        data,
+        config,
+        workspace,
+        resume,
+        ..
+    } = place;
+    let root = recorded(&workspace);
+    if connection.redactor.finds_credential(&root) {
         return Err(LaunchError::KeyInPath);
     }
     let folder = workspace
@@ -173,16 +283,28 @@ pub(crate) fn start(
         personal.as_deref(),
         rules.exclusions(),
     ));
-    let id = SessionId::generate();
-    let layout = Layout::new(data.join("sessions").join(id.to_string()));
-    let new = binding.session(id);
+    let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);
-    let writer = Writer::create(Arc::new(FileSystem), redactor, layout, new)?;
-    let mut setup = setup(connection, mode, rules);
+    let mut setup = setup(connection, root, mode, rules);
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
     setup.shell = shell;
-    Ok(Session::start(writer, setup, events)?)
+    match resume {
+        None => {
+            let writer = Writer::create(&sessions, redactor)?;
+            let session = Session::start(writer, setup, events)?;
+            Ok(Started {
+                session,
+                history: Vec::new(),
+            })
+        }
+        Some(id) => {
+            let opened = oclank_core::record::open(&sessions, id, redactor)?;
+            let history = opened.records.clone();
+            let session = Session::resume(opened, setup, events)?;
+            Ok(Started { session, history })
+        }
+    }
 }
 
 /// The process adapter commands run through, without the variables
@@ -225,37 +347,14 @@ fn check_trust(interaction: Interaction, data: &Path, folder: &Path) -> Result<(
     }
 }
 
-pub(crate) fn sandbox() -> SandboxState {
-    SandboxState {
-        available: false,
-        kind: SandboxKind::None,
-        reason: Some(NO_SANDBOX_PROBE.to_owned()),
-    }
-}
-
-fn setup(connection: Connection, mode: PermissionMode, rules: Rules) -> Setup {
-    let model = connection.binding;
+fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules: Rules) -> Setup {
     Setup {
-        policy: Policy {
-            mode,
-            sandbox: sandbox(),
-            no_sandbox_flag: false,
-            source: ConfigSource::Initial,
-        },
+        workspace,
+        mode,
         rules,
         rule_files: None,
-        bindings: Bindings {
-            planner: model.clone(),
-            implementer: model.clone(),
-            reviewer: model.clone(),
-            session_model: model,
-            budgets: Budgets {
-                session_usd: None,
-                task_usd: None,
-            },
-            style: "normal".to_owned(),
-            source: ConfigSource::Initial,
-        },
+        model: connection.binding,
+        budget: None,
         provider: connection.provider,
         prices: connection.prices,
         models: Arc::new(connection.models),
@@ -296,12 +395,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shared_startup_supplies_the_literal_behavior_and_records_normal_style() {
+    fn shared_startup_supplies_the_literal_behavior_and_the_chosen_mode() {
         let connection = connect::echo(&"echo/echo".parse().unwrap()).unwrap();
-        let setup = setup(connection, PermissionMode::AutoEdit, Rules::default());
+        let setup = setup(
+            connection,
+            "/work".to_owned(),
+            PermissionMode::AutoEdit,
+            Rules::default(),
+        );
         assert_eq!(setup.system, oclank_core::behavior::implementer_prefix());
-        assert_eq!(setup.bindings.style, "normal");
-        assert_eq!(setup.policy.mode, PermissionMode::AutoEdit);
-        assert!(!setup.policy.sandbox.available);
+        assert_eq!(setup.mode, PermissionMode::AutoEdit);
+        assert_eq!(setup.workspace, "/work");
     }
 }

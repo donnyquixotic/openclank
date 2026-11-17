@@ -1,8 +1,9 @@
-//! Approval prompts bind a complete display to one intent hash. The engine
-//! serves input while waiting. An answer may allow the same for the rest of
-//! the session, or, for a command, save the rules the prompt shows so
-//! commands like it run from now on. Cancellation denies the call, quit
-//! leaves it for recovery, and a headless session denies at once.
+//! Approval prompts show what a call will do and wait for the user's
+//! answer, serving input meanwhile. An answer may allow the same for the
+//! rest of the session, or, for a command, save the rules the prompt shows
+//! so commands like it run from now on. Cancellation denies the call, a
+//! quit leaves it unanswered, which resume records as not run, and a
+//! headless session denies at once.
 
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -17,10 +18,10 @@ use super::edit::Settled;
 use super::inbox::Woke;
 use super::{Session, SessionError};
 use crate::frontend::PromptAnswer;
-use crate::permissions::{MAX_ALWAYS_RULES, Rule};
+use crate::permissions::{Decision, MAX_ALWAYS_RULES, Rule};
 use crate::record::{
-    Answer, ApprovalAnswered, ApprovalRequested, ConfigSource, ContentHash, Decision, DenyReason,
-    ForSession, Op, PermissionMode, RecordBody, ToolStatus,
+    Answer, ApprovalAnswered, ApprovalRequested, DenyReason, ForSession, Op, PermissionMode,
+    RecordBody, ToolStatus,
 };
 
 /// What the model is told when the user answers `no`.
@@ -64,7 +65,6 @@ impl Session {
     pub(super) async fn approve(
         &mut self,
         op: Op,
-        intent_hash: &ContentHash,
         display: String,
         offer: Offer,
         cancel: &CancellationToken,
@@ -76,7 +76,6 @@ impl Session {
         };
         self.append(RecordBody::ApprovalRequested(ApprovalRequested {
             op,
-            intent_hash: intent_hash.clone(),
             display,
             for_session: for_session.clone(),
             always: proposed.iter().map(ToString::to_string).collect(),
@@ -106,7 +105,6 @@ impl Session {
         };
         self.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
             op,
-            intent_hash: intent_hash.clone(),
             answer,
             always,
         }))?;
@@ -115,7 +113,7 @@ impl Session {
             Answered::ForSession => {
                 match for_session {
                     Some(ForSession::Edits) => {
-                        self.change_mode(PermissionMode::AutoEdit, ConfigSource::Command)?;
+                        self.change_mode(PermissionMode::AutoEdit)?;
                     }
                     Some(ForSession::Reads { directory }) => {
                         self.outside_reads.push(PathBuf::from(directory));
@@ -132,7 +130,7 @@ impl Session {
             Answered::Cancelled => Settled::Stopped,
         };
         let text = if can_ask { DENIED } else { HEADLESS };
-        self.settle(
+        self.finish_call(
             op,
             ToolStatus::Denied,
             Some(DenyReason::User),

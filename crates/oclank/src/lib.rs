@@ -15,17 +15,16 @@ mod interactive;
 mod keys;
 mod launch;
 mod paths;
-mod recovery;
 mod report;
-mod repository;
 mod setup;
-mod store;
 
-use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use oclank_core::record::SessionId;
+
+use crate::launch::Opening;
 
 /// OpenClank, a terminal coding harness.
 #[derive(Debug, Parser)]
@@ -39,10 +38,10 @@ use clap::{Parser, Subcommand};
     args_conflicts_with_subcommands = true
 )]
 struct Cli {
-    /// Settles interrupted work in a recorded session.
+    /// Continues a session of this directory, by its id.
     #[arg(long, value_name = "SESSION_ID", conflicts_with = "continue_session")]
-    resume: Option<OsString>,
-    /// Settles interrupted work in the newest session for this directory.
+    resume: Option<SessionId>,
+    /// Continues the newest session of this directory.
     #[arg(long = "continue", conflicts_with = "resume")]
     continue_session: bool,
     #[command(subcommand)]
@@ -70,8 +69,14 @@ pub fn run() -> ExitCode {
         return code;
     }
     let cli = Cli::parse();
-    if let Some(choice) = cli.recovery() {
-        return recovery::entry::main(choice, Streams::now());
+    let opening = cli.opening();
+    if opening != Opening::New {
+        // A session to resume was set up already, so a missing
+        // configuration is the error the launch reports, not a setup.
+        return match bare(Streams::now(), true) {
+            Bare::Session => interactive::main(opening),
+            Bare::Setup | Bare::NeedsTerminal => needs_terminal(),
+        };
     }
     match cli.command {
         Some(Commands::Exec(args)) => exec::main(&args),
@@ -79,29 +84,30 @@ pub fn run() -> ExitCode {
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
         None => match bare(Streams::now(), configured()) {
             Bare::Setup => first_run(),
-            Bare::Session => interactive::main(),
-            Bare::NeedsTerminal => {
-                // A silent exit would read as success; the message is best
-                // effort because stderr may be closed.
-                let _ = writeln!(
-                    io::stderr().lock(),
-                    "oclank: the interactive session needs a terminal; use `oclank exec`"
-                );
-                ExitCode::FAILURE
-            }
+            Bare::Session => interactive::main(Opening::New),
+            Bare::NeedsTerminal => needs_terminal(),
         },
     }
 }
 
+/// Says that the interactive session needs a terminal, and fails.
+fn needs_terminal() -> ExitCode {
+    // A silent exit would read as success; the message is best effort
+    // because stderr may be closed.
+    let _ = writeln!(
+        io::stderr().lock(),
+        "oclank: the interactive session needs a terminal; use `oclank exec`"
+    );
+    ExitCode::FAILURE
+}
+
 impl Cli {
-    fn recovery(&self) -> Option<recovery::entry::Choice<'_>> {
-        self.resume
-            .as_deref()
-            .map(recovery::entry::Choice::Resume)
-            .or_else(|| {
-                self.continue_session
-                    .then_some(recovery::entry::Choice::Continue)
-            })
+    const fn opening(&self) -> Opening {
+        match (self.resume, self.continue_session) {
+            (Some(id), _) => Opening::Resume(id),
+            (None, true) => Opening::Continue,
+            (None, false) => Opening::New,
+        }
     }
 }
 
@@ -145,7 +151,7 @@ fn first_run() -> ExitCode {
     set_up_then_open(
         || setup::main(setup::Then::OpenSession),
         || bare(Streams::now(), configured()),
-        interactive::main,
+        || interactive::main(Opening::New),
     )
 }
 
@@ -174,7 +180,7 @@ mod tests {
     use std::cell::Cell;
     use std::process::ExitCode;
 
-    use super::{Bare, Cli, Streams, bare, set_up_then_open};
+    use super::{Bare, Cli, Opening, Streams, bare, set_up_then_open};
     use clap::Parser as _;
 
     const fn streams(input: bool, output: bool) -> Streams {
@@ -182,19 +188,18 @@ mod tests {
     }
 
     #[test]
-    fn recovery_flags_select_only_bare_invocations() {
+    fn resume_flags_select_only_bare_invocations() {
         let id = "019a6d0e-7c00-7000-8000-000000000001";
         let cli = Cli::try_parse_from(["oclank", "--resume", id]).unwrap();
-        assert_eq!(
-            cli.recovery(),
-            Some(crate::recovery::entry::Choice::Resume(id.as_ref()))
-        );
+        assert_eq!(cli.opening(), Opening::Resume(id.parse().unwrap()));
         let cli = Cli::try_parse_from(["oclank", "--continue"]).unwrap();
+        assert_eq!(cli.opening(), Opening::Continue);
         assert_eq!(
-            cli.recovery(),
-            Some(crate::recovery::entry::Choice::Continue)
+            Cli::try_parse_from(["oclank"]).unwrap().opening(),
+            Opening::New
         );
         assert!(Cli::try_parse_from(["oclank", "--resume"]).is_err());
+        assert!(Cli::try_parse_from(["oclank", "--resume", "not-an-id"]).is_err());
         assert!(Cli::try_parse_from(["oclank", "--resume", id, "--continue"]).is_err());
         for command in ["exec", "doctor", "setup"] {
             assert!(Cli::try_parse_from(["oclank", "--resume", id, command]).is_err());

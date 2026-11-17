@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 use nix::errno::Errno;
 use nix::sys::wait::{WaitPidFlag, waitpid};
 use nix::unistd::Pid;
-use oclank_core::record::{Exit, Ownership};
+use oclank_core::record::Exit;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::command::transport::Completion;
+use crate::command::transport::{Completion, Ownership};
 use crate::fixture::Scratch;
 
 mod completion;

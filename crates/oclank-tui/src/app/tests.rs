@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
-use oclank_core::record::{
-    Binding, ConfigSource, InputSource, InputState, RecordBody, TurnEnd, UserInput,
-};
+use oclank_core::record::{Binding, InputSource, InputState, RecordBody, TurnEnd, UserInput};
 use oclank_core::redact::Redactor;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -12,7 +10,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 
 use super::App;
-use crate::testing::{bindings, delta, record, turn_finished, turn_started};
+use crate::testing::{delta, header, record, switched, turn_finished, turn_started};
 
 fn app() -> App {
     App::new(Arc::new(Redactor::new()))
@@ -29,8 +27,6 @@ fn ctrl(c: char) -> KeyEvent {
 fn queued(text: &str) -> RecordBody {
     RecordBody::UserInput(UserInput {
         text: text.to_owned(),
-        attachments: Vec::new(),
-        images: Vec::new(),
         source: InputSource::Tui,
         state: InputState::Queued,
     })
@@ -106,8 +102,6 @@ fn enter_submits_the_input_from_the_interface() {
         app.key(key(KeyCode::Enter)),
         Some(Command::Submit(Submission {
             text: "hello".to_owned(),
-            attachments: Vec::new(),
-            images: Vec::new(),
             source: InputSource::Tui,
         }))
     );
@@ -209,11 +203,11 @@ fn model_switches_the_session_model_through_the_engine() {
             effort: None,
         }))
     );
-    // The switch is shown once the engine records it, and the initial
-    // bindings are not a switch.
-    app.apply(&record(bindings(ConfigSource::Initial, "vendor/model")));
+    // The switch is shown once the engine records it, and the session's
+    // starting model is not a switch.
+    app.apply(&record(header("vendor/model")));
     assert_eq!(finished(&mut app), Vec::<String>::new());
-    app.apply(&record(bindings(ConfigSource::Command, "vendor/other")));
+    app.apply(&record(switched("vendor/other")));
     assert_eq!(
         finished(&mut app),
         ["switched to openrouter/vendor/other, from the next turn"]
@@ -261,7 +255,7 @@ fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
     app.apply(&turn_started());
     app.apply(&delta(1, "Still **going**"));
     assert_eq!(submit(&mut app, "/model"), None);
-    app.apply(&record(bindings(ConfigSource::Command, "vendor/other")));
+    app.apply(&record(switched("vendor/other")));
     assert_eq!(app.take_finished(80).len(), 0);
     let (backend, _) = drawn(&app, 60, 12);
     assert_snapshot!(backend);
@@ -281,6 +275,71 @@ fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
     );
 }
 
+fn listed(id: &str, input: &str) -> oclank_core::record::Listed {
+    oclank_core::record::Listed {
+        id: id.parse().unwrap(),
+        workspace: "/work".to_owned(),
+        started_at: "2026-11-16T10:00:00.000Z".to_owned(),
+        first_input: Some(input.to_owned()),
+    }
+}
+
+#[test]
+fn resume_lists_the_folders_sessions_and_picks_one_by_its_number() {
+    let older = "019a6d0e-7c00-7000-8000-000000000001";
+    let newer = "019a6d0e-7c00-7000-8000-000000000002";
+    let mut app = app().with_sessions(vec![listed(older, "the parser"), listed(newer, "the docs")]);
+    assert_eq!(submit(&mut app, "/resume"), None);
+    let shown = finished(&mut app);
+    assert_eq!(shown[1], "  1  2026-11-16 10:00  the docs");
+    assert_eq!(submit(&mut app, "/resume 3"), None);
+    assert_eq!(app.resume_picked(), None);
+    assert_eq!(submit(&mut app, "/resume 2"), Some(Command::Quit));
+    assert_eq!(app.resume_picked(), Some(older.parse().unwrap()));
+}
+
+#[test]
+fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
+    use oclank_core::record::{ApprovalRequested, Record, Seq, SessionId};
+
+    let session = SessionId::generate();
+    let at = |seq, body| Record {
+        seq: Seq(seq),
+        session,
+        at: String::new(),
+        body,
+    };
+    let mut app = app();
+    app.history(&[
+        at(1, header("vendor/model")),
+        at(
+            2,
+            RecordBody::UserInput(UserInput {
+                text: "the earlier question".to_owned(),
+                source: InputSource::Tui,
+                state: InputState::Immediate,
+            }),
+        ),
+        at(
+            3,
+            RecordBody::ApprovalRequested(ApprovalRequested {
+                op: Seq(3),
+                display: "$ make".to_owned(),
+                for_session: None,
+                always: Vec::new(),
+            }),
+        ),
+    ]);
+    assert!(
+        finished(&mut app)
+            .join("\n")
+            .contains("the earlier question")
+    );
+    assert_eq!(app.answer_context(), None);
+    let (backend, _) = drawn(&app, 60, 4);
+    assert!(format!("{backend:?}").contains("openrouter/vendor/model"));
+}
+
 #[test]
 fn a_listed_model_holding_a_known_value_is_screened() {
     let value = "abcdefgh-1234";
@@ -296,8 +355,7 @@ fn a_listed_model_holding_a_known_value_is_screened() {
 mod prompt {
     use oclank_core::frontend::{EventKind, PromptAnswer};
     use oclank_core::record::{
-        Answer, ApprovalAnswered, ApprovalRequested, ContentHash, Origin, Seq, Spill, ToolCall,
-        ToolOutcome, ToolStatus,
+        Answer, ApprovalAnswered, ApprovalRequested, Seq, ToolCall, ToolOutcome, ToolStatus,
     };
 
     use super::*;
@@ -311,17 +369,12 @@ mod prompt {
             call_id: "c".to_owned(),
             tool: tool.to_owned(),
             args_display: String::new(),
-            origin: Origin::Model {
-                output: Seq(4),
-                index: 0,
-            },
         })
     }
 
     fn requested() -> RecordBody {
         RecordBody::ApprovalRequested(ApprovalRequested {
             op: Seq(5),
-            intent_hash: ContentHash::of(b"intent"),
             display: DISPLAY.to_owned(),
             for_session: Some(oclank_core::record::ForSession::Edits),
             always: Vec::new(),
@@ -344,7 +397,6 @@ mod prompt {
     fn command_requested(always: &[&str]) -> RecordBody {
         RecordBody::ApprovalRequested(ApprovalRequested {
             op: Seq(5),
-            intent_hash: ContentHash::of(b"intent"),
             display: "$ cargo test --release".into(),
             for_session: None,
             always: always.iter().map(|&rule| rule.to_owned()).collect(),
@@ -439,13 +491,8 @@ mod prompt {
             error: None,
             exit: Some(oclank_core::record::Exit::Code(0)),
             duration_ms: 1,
-            result: Spill::Inline(
-                "Command exited with code 0.\nstdout:\nfirst\nsecond\nstderr:\nwarning".into(),
-            ),
-            touched: None,
-            process: None,
+            result: "Command exited with code 0.\nstdout:\nfirst\nsecond\nstderr:\nwarning".into(),
             edit: None,
-            envelope: None,
         })));
         let shown = finished_text(&mut app);
         assert!(
@@ -493,7 +540,6 @@ mod prompt {
         assert_eq!(app.key(ctrl('c')), Some(Command::Cancel));
         app.apply(&record(RecordBody::ApprovalAnswered(ApprovalAnswered {
             op: Seq(5),
-            intent_hash: ContentHash::of(b"intent"),
             answer: Answer::No,
             always: Vec::new(),
         })));
@@ -520,13 +566,8 @@ mod prompt {
             error: None,
             exit: None,
             duration_ms: 1,
-            result: Spill::Inline(
-                "Applied edit to src/lib.rs: 1 line removed, 1 line added.".to_owned(),
-            ),
-            touched: None,
-            process: None,
+            result: "Applied edit to src/lib.rs: 1 line removed, 1 line added.".to_owned(),
             edit: None,
-            envelope: None,
         })));
         let shown = finished_text(&mut app);
         assert_eq!(shown.matches("edit src/lib.rs").count(), 1, "{shown}");
@@ -549,7 +590,8 @@ mod prompt {
 
 mod permissions {
     use oclank_core::frontend::{EventKind, ListedRule, Permissions};
-    use oclank_core::record::{Decision, PermissionMode};
+    use oclank_core::permissions::Decision;
+    use oclank_core::record::PermissionMode;
 
     use super::*;
     use crate::testing::event;

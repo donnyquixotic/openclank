@@ -8,18 +8,15 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 use crate::frontend::EventKind;
 use crate::provider::{ContentBlock, IdError, Message, MessageRole, Prices};
-use crate::record::sim::SimFs;
-use crate::record::{
-    Binding, Budgets, ConfigSource, Layout, MAX_LINE_BYTES, NewSession, PermissionMode,
-    SandboxKind, SandboxState, TurnEnd, TurnFinished,
-};
+use crate::record::{TurnEnd, TurnFinished};
+use crate::scratch::Scratch;
 use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, reply};
 
 mod behavior;
-mod bound;
 mod commands;
 mod fake;
 mod files;
+mod resume;
 mod retry;
 mod shell;
 mod spend;
@@ -38,42 +35,70 @@ fn prices() -> Prices {
     }
 }
 
-fn policy() -> Policy {
-    Policy {
-        mode: PermissionMode::Ask,
-        sandbox: SandboxState {
-            available: false,
-            kind: SandboxKind::None,
-            reason: None,
-        },
-        no_sandbox_flag: false,
-        source: ConfigSource::Initial,
-    }
-}
-
-fn bindings(endpoint: &str, budget: Option<&str>) -> Bindings {
-    let binding = Binding {
+fn binding(endpoint: &str) -> Binding {
+    Binding {
         endpoint: endpoint.to_owned(),
         model: "vendor/model".to_owned(),
         effort: None,
-    };
-    Bindings {
-        planner: binding.clone(),
-        implementer: binding.clone(),
-        reviewer: binding.clone(),
-        session_model: binding,
-        budgets: Budgets {
-            session_usd: budget.map(|amount| amount.parse().unwrap()),
-            task_usd: None,
-        },
-        style: "default".to_owned(),
-        source: ConfigSource::Initial,
     }
 }
 
-/// A session on a simulated file system, with what it emitted.
+/// The sessions directory of one test, which holds one session.
+#[derive(Clone)]
+struct Store(Arc<Scratch>);
+
+impl Store {
+    fn new() -> Self {
+        Self(Arc::new(Scratch::new()))
+    }
+
+    /// The one session's directory.
+    fn session_dir(&self) -> PathBuf {
+        let mut entries = std::fs::read_dir(&**self.0).unwrap();
+        let dir = entries.next().unwrap().unwrap().path();
+        assert!(entries.next().is_none(), "one session per store");
+        dir
+    }
+}
+
+/// The lines of the session file in `store`, without their newlines.
+fn lines_of(store: &Store) -> Vec<String> {
+    std::fs::read_to_string(store.session_dir().join("session.jsonl"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The records of the session file in `store`.
+fn records_of(store: &Store) -> Vec<Record> {
+    lines_of(store)
+        .iter()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// `lines` with the fields that differ between runs replaced, for a
+/// snapshot.
+fn stable(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|line| {
+            let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+            value["at"] = "<at>".into();
+            value["session"] = "<session>".into();
+            if value.get("oclank").is_some() {
+                value["oclank"] = "<version>".into();
+            }
+            value.to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A session on a scratch data directory, with what it emitted.
 struct Harness {
-    fs: SimFs,
+    store: Store,
     provider: Arc<FakeProvider>,
     events: Arc<Mutex<Vec<Event>>>,
     waits: Arc<Waits>,
@@ -93,27 +118,17 @@ const PLAIN: Options = Options {
     registered: &[],
 };
 
-fn writer(fs: &SimFs) -> Writer {
-    writer_knowing(fs, &[])
+fn writer(store: &Store) -> Writer {
+    writer_knowing(store, &[])
 }
 
 /// As [`writer`], with `known` values besides [`KNOWN`].
-fn writer_knowing(fs: &SimFs, known: &[&str]) -> Writer {
-    fs.put_dir(std::path::Path::new("/data/sessions"));
+fn writer_knowing(store: &Store, known: &[&str]) -> Writer {
     let mut redactor = Redactor::new();
     for value in std::iter::once(&KNOWN).chain(known) {
         redactor.add_known_value(value).unwrap();
     }
-    let session = NewSession {
-        id: serde_json::from_value(json!("019a6d0e-7c00-7000-8000-000000000001")).unwrap(),
-        repository: "/work/proj".to_owned(),
-        worktree: "/work/proj".to_owned(),
-        git: None,
-        branch: None,
-        parent: None,
-    };
-    let layout = Layout::new(PathBuf::from("/data/sessions/s"));
-    Writer::create(Arc::new(fs.clone()), Arc::new(redactor), layout, session).unwrap()
+    Writer::create(&store.0, Arc::new(redactor)).unwrap()
 }
 
 fn setup(provider: Arc<FakeProvider>, options: &Options) -> Setup {
@@ -122,10 +137,12 @@ fn setup(provider: Arc<FakeProvider>, options: &Options) -> Setup {
 
 fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>) -> Setup {
     Setup {
-        policy: policy(),
+        workspace: "/work/proj".to_owned(),
+        mode: PermissionMode::Ask,
         rules: Rules::default(),
         rule_files: None,
-        bindings: bindings("fake", options.budget),
+        model: binding("fake"),
+        budget: options.budget.map(|amount| amount.parse().unwrap()),
         provider,
         prices: prices(),
         models: Arc::new(FakeModels::default()),
@@ -147,19 +164,19 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
 }
 
 fn harness_with(responses: Vec<Vec<Scripted>>, options: &Options) -> Harness {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(responses));
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
     let waits = Arc::new(Waits::default());
     let session = Session::start(
-        writer(&fs),
+        writer(&store),
         setup_with(Arc::clone(&provider), options, Arc::clone(&waits)),
         Box::new(move |event| sink.lock().unwrap().push(event)),
     )
     .unwrap();
     Harness {
-        fs,
+        store,
         provider,
         events,
         waits,
@@ -181,14 +198,11 @@ impl Harness {
 
     /// The lines of the session file, without their newlines.
     fn lines(&self) -> Vec<String> {
-        lines_of(&self.fs)
+        lines_of(&self.store)
     }
 
     fn records(&self) -> Vec<Record> {
-        self.lines()
-            .iter()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
+        records_of(&self.store)
     }
 
     fn bodies(&self) -> Vec<RecordBody> {
@@ -199,20 +213,9 @@ impl Harness {
     }
 
     /// The fold of the file as a reader would see it.
-    fn replay(&self) -> Replay {
-        Replay::fold(&self.records(), &self.session.writer.payloads()).unwrap()
+    fn conversation(&self) -> Conversation {
+        Conversation::of(&self.records()).unwrap()
     }
-}
-
-/// The lines of the session file on `fs`, without their newlines.
-fn lines_of(fs: &SimFs) -> Vec<String> {
-    let segment = Layout::new(PathBuf::from("/data/sessions/s")).segment(1);
-    let bytes = fs.snapshot().remove(&segment).unwrap();
-    String::from_utf8(bytes)
-        .unwrap()
-        .lines()
-        .map(str::to_owned)
-        .collect()
 }
 
 fn text(role: MessageRole, text: &str) -> Message {
@@ -230,7 +233,7 @@ fn a_turn_records_its_input_request_output_and_end() {
     let finished = h.say("Hello.");
     assert_eq!(finished.reason, TurnEnd::Completed);
     assert_eq!(finished.steps, 1);
-    insta::assert_snapshot!(h.lines().join("\n"));
+    insta::assert_snapshot!(stable(&h.lines()));
 }
 
 #[test]
@@ -245,8 +248,7 @@ fn every_record_is_emitted_as_written_with_text_as_it_streams() {
             _ => None,
         })
         .collect();
-    // The header is written before the session exists.
-    assert_eq!(emitted, h.lines()[1..]);
+    assert_eq!(emitted, h.lines());
     let delta = events
         .iter()
         .position(|event| matches!(&event.kind, EventKind::TextDelta { text, .. } if text == "Hello back."))
@@ -269,7 +271,8 @@ fn every_record_is_emitted_as_written_with_text_as_it_streams() {
             .iter()
             .any(|event| matches!(event.kind, EventKind::Meter(_)))
     );
-    assert!(events.iter().all(|event| event.depth == 0));
+    let id = h.session.writer.session();
+    assert!(events.iter().all(|event| event.session == id));
 }
 
 #[test]
@@ -288,7 +291,7 @@ fn each_request_carries_the_replayed_conversation() {
     );
     let mut conversation = requests[1].messages.clone();
     conversation.push(text(MessageRole::Assistant, "Second answer."));
-    assert_eq!(h.replay().conversation, conversation);
+    assert_eq!(h.conversation().messages, conversation);
     assert!(requests.iter().all(|request| request.tools.is_empty()));
 }
 
@@ -328,33 +331,12 @@ fn a_turn_needs_waiting_input() {
 }
 
 #[test]
-fn input_past_the_inline_bound_as_recorded_is_refused() {
-    let mut h = harness(Vec::new());
-    let before = h.lines();
-    // Two bytes of the bound go to the quotes.
-    let fits = "a".repeat(MAX_INLINE_BYTES - 2);
-    h.session.submit(fits, InputSource::Stdin).unwrap();
-    let after_one = h.lines();
-    assert_eq!(after_one.len(), before.len() + 1);
-    let over = "a".repeat(MAX_INLINE_BYTES - 1);
-    let error = h.session.submit(over, InputSource::Stdin).unwrap_err();
-    assert!(
-        matches!(error, SessionError::InputTooLarge { bytes } if bytes == MAX_INLINE_BYTES + 1)
-    );
-    // A control character escapes to six bytes, so short text can pass it.
-    let escaped = "\u{1}".repeat(MAX_INLINE_BYTES / 6 + 1);
-    let error = h.session.submit(escaped, InputSource::Stdin).unwrap_err();
-    assert!(matches!(error, SessionError::InputTooLarge { .. }));
-    assert_eq!(h.lines(), after_one);
-}
-
-#[test]
 fn a_provider_for_another_endpoint_is_refused() {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(Vec::new()));
     let mut setup = setup(provider, &PLAIN);
-    setup.bindings = bindings("elsewhere", None);
-    let Err(error) = Session::start(writer(&fs), setup, Box::new(|_| {})) else {
+    setup.model = binding("elsewhere");
+    let Err(error) = Session::start(writer(&store), setup, Box::new(|_| {})) else {
         panic!("a session started on the wrong endpoint");
     };
     assert!(matches!(error, SessionError::WrongEndpoint { .. }));
@@ -386,41 +368,12 @@ fn a_turn_that_ended_in_an_error_blocks_the_next() {
         .submit("Go.".to_owned(), InputSource::Tui)
         .unwrap();
     // A turn the session could not finish: started, never ended.
-    h.session.start_turn(1, vec![Seq(4)]).unwrap();
+    h.session.start_turn(1, vec![Seq(3)]).unwrap();
     h.session
         .submit("Again.".to_owned(), InputSource::Tui)
         .unwrap();
     let error = block_on(h.session.run_turn(&CancellationToken::new())).unwrap_err();
     assert!(matches!(error, SessionError::TurnOpen(1)));
-}
-
-#[test]
-fn a_backlog_past_the_list_bound_drains_across_turns_oldest_first() {
-    let mut h = harness(vec![reply("First batch."), reply("The rest.")]);
-    let submitted: Vec<Seq> = (0..15_000)
-        .map(|n| {
-            h.session
-                .submit(format!("{n}"), InputSource::Stdin)
-                .unwrap()
-        })
-        .collect();
-    block_on(h.session.run_turn(&CancellationToken::new())).unwrap();
-    block_on(h.session.run_turn(&CancellationToken::new())).unwrap();
-    let delivered: Vec<Vec<Seq>> = h
-        .bodies()
-        .into_iter()
-        .filter_map(|body| match body {
-            RecordBody::TurnStarted(started) => Some(started.inputs),
-            _ => None,
-        })
-        .collect();
-    let [first, rest] = &delivered[..] else {
-        panic!("expected two turns, got {}", delivered.len());
-    };
-    assert!(rest.len() < first.len(), "the bound cuts the first batch");
-    assert!(serde_json::to_vec(first).unwrap().len() <= MAX_LINE_BYTES / 4);
-    assert_eq!([&first[..], &rest[..]].concat(), submitted);
-    assert_eq!(h.replay().queued_inputs, []);
 }
 
 #[test]
@@ -442,12 +395,9 @@ fn an_answer_cut_by_the_output_limit_is_recorded_as_truncated_and_ends_the_turn(
 
 #[test]
 fn a_session_starts_only_on_a_new_writer() {
-    let fs = SimFs::new();
-    let mut used = writer(&fs);
-    used.append(RecordBody::Title(crate::record::Title {
-        text: "earlier".to_owned(),
-    }))
-    .unwrap();
+    let store = Store::new();
+    let mut used = writer(&store);
+    used.append(RecordBody::Resumed).unwrap();
     let provider = Arc::new(FakeProvider::new(Vec::new()));
     let Err(error) = Session::start(used, setup(provider, &PLAIN), Box::new(|_| {})) else {
         panic!("a session started on a used writer");
@@ -457,16 +407,16 @@ fn a_session_starts_only_on_a_new_writer() {
 
 #[test]
 fn a_binding_that_names_no_usable_model_starts_no_session() {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(Vec::new()));
     let mut setup = setup(provider, &PLAIN);
-    setup.bindings.session_model.endpoint = "Fake".to_owned();
-    let Err(error) = Session::start(writer(&fs), setup, Box::new(|_| {})) else {
+    setup.model.endpoint = "Fake".to_owned();
+    let Err(error) = Session::start(writer(&store), setup, Box::new(|_| {})) else {
         panic!("a session started on an invalid binding");
     };
     assert!(
         matches!(error, SessionError::Binding(IdError::Endpoint(ref id)) if id == "Fake"),
         "{error:?}"
     );
-    assert_eq!(lines_of(&fs).len(), 1, "only the header");
+    assert_eq!(lines_of(&store), Vec::<String>::new(), "nothing is written");
 }

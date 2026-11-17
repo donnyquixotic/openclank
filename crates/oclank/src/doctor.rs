@@ -11,6 +11,7 @@ use std::process::ExitCode;
 
 use oclank_core::provider::{EndpointId, ModelRef, Protocol};
 use oclank_core::redact::{RedactError, Redactor, WITHHELD_MESSAGE};
+use oclank_core::workspace::Workspace;
 use oclank_providers::catalog::Catalog;
 
 use crate::config::{self, Config, ConfigError, EndpointConfig};
@@ -110,20 +111,13 @@ fn with_file_tools(mut report: Report) -> Report {
 }
 
 fn file_tools(redactor: &Redactor) -> Check {
-    let bound = env::current_dir()
-        .map_err(crate::repository::ScopeError::from)
-        .and_then(|cwd| crate::repository::bind(&cwd));
-    match bound {
-        Ok(binding)
-            if binding
-                .identities()
-                .into_iter()
-                .any(|path| redactor.finds_credential(path)) =>
-        {
+    let opened = env::current_dir().and_then(|cwd| Workspace::open(&cwd, &[]));
+    match opened {
+        Ok(workspace) if redactor.finds_credential(&workspace.root().to_string_lossy()) => {
             Check::new(
                 Status::Note,
                 "file tools",
-                "session paths cannot be recorded",
+                "the working directory holds a key or a credential's shape",
             )
         }
         Ok(_) => Check::new(Status::Ok, "file tools", "available"),

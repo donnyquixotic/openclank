@@ -1,25 +1,25 @@
-//! `oclank exec`: one session without the interface. The prompt is the
-//! argument or the first line of standard input, and every later line of
-//! standard input is queued input. With `--json` every record is printed as
-//! the session file holds it, `--stream` adding the transient events;
-//! otherwise the answers stream as text. The exit code says how the last
-//! turn ended.
+//! `oclank exec`: one task without the interface, in a new session or, with
+//! `--continue`, the newest one of this directory. The prompt is the
+//! argument; piped standard input is read to its end and attached to it, or
+//! is the prompt when there is no argument. With `--json` every record is
+//! printed as the session file holds it, `--stream` adding the transient
+//! events; otherwise the answer streams as text. Anything that would ask is
+//! refused, since nobody can answer, and the exit code says so.
 
-use std::io::{self, BufRead, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::record::{InputSource, PermissionMode, RecordBody};
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
-use tokio::sync::mpsc::{self, Sender};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::launch::{self, LaunchError};
+use crate::launch::{self, LaunchError, Opening};
 use crate::report;
 
 mod finish;
@@ -27,6 +27,10 @@ mod finish;
 /// Headless mode's exit code for a failure, and for a turn that ended at
 /// its step limit or was interrupted.
 const ERROR: u8 = 1;
+
+/// Headless mode's exit code when the task needed an approval, which a
+/// headless run refuses.
+const REFUSED: u8 = 3;
 
 /// Headless mode's exit code when the budget stopped the turn.
 const BUDGET: u8 = 4;
@@ -38,8 +42,12 @@ const CANCELLED: u8 = 130;
 /// Runs a prompt without the interface and prints what happens.
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
-    /// The prompt; the first line of standard input when absent.
+    /// The prompt; piped standard input is attached to it, or is the prompt
+    /// when this is absent.
     prompt: Option<String>,
+    /// Continues the newest session of this directory.
+    #[arg(long = "continue")]
+    continue_session: bool,
     /// Print every record as a JSON line, exactly as the session file holds
     /// it.
     #[arg(long)]
@@ -52,7 +60,8 @@ pub(crate) struct Args {
     #[arg(long, value_name = "ENDPOINT/MODEL")]
     model: Option<String>,
     /// How calls are decided: in `ask` anything that would ask is refused,
-    /// since nobody can answer here; `auto-edit` also allows edits.
+    /// since nobody can answer here, and the exit code is 3; `auto-edit`
+    /// also allows edits.
     #[arg(long, value_enum, default_value_t = Mode::Ask)]
     mode: Mode,
 }
@@ -108,14 +117,28 @@ pub(crate) fn main(args: &Args) -> ExitCode {
 }
 
 fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
-    let piped = !io::stdin().is_terminal();
-    if args.prompt.is_none() && !piped {
-        return Err(ExecError::NoPrompt);
-    }
-    let connection = launch::connection(args.model.as_deref(), redactor)?;
+    let piped = if io::stdin().is_terminal() {
+        None
+    } else {
+        let mut text = String::new();
+        io::stdin()
+            .lock()
+            .read_to_string(&mut text)
+            .map_err(ExecError::Stdin)?;
+        Some(text)
+    };
+    let (text, source) = prompt(args.prompt.as_deref(), piped).ok_or(ExecError::NoPrompt)?;
+    let opening = if args.continue_session {
+        Opening::Continue
+    } else {
+        Opening::New
+    };
+    let place = launch::place(opening)?;
+    let connection = launch::connection_at(&place, args.model.as_deref(), redactor)?;
     let output = Output::default();
     let lines = Arc::clone(&connection.redactor);
-    let session = launch::start(
+    let started = launch::start(
+        place,
         connection,
         args.mode.into(),
         printer(args.json, args.stream, output.clone(), lines),
@@ -124,20 +147,11 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     // The interrupt listener runs on the worker, so a session that never
     // yields cannot keep Ctrl-C from being seen.
     let runtime = launch::runtime().map_err(ExecError::Runtime)?;
-    let (sender, commands) = mpsc::channel(64);
-    if let Some(prompt) = &args.prompt {
-        // A fresh channel has room, and its receiver lives until the session
-        // ends.
-        let _ = sender.try_send(submission(prompt.clone(), InputSource::ExecArg));
-    }
-    // The input ends when the last sender goes: with the reader's last line,
-    // or now when nothing is piped.
-    let reader = if piped {
-        Some(thread::spawn(move || read_lines(&sender)))
-    } else {
-        drop(sender);
-        None
-    };
+    let (sender, commands) = mpsc::channel(1);
+    // A fresh channel has room, and its receiver lives until the session
+    // ends; dropping the sender ends the input.
+    let _ = sender.try_send(Command::Submit(Submission { text, source }));
+    drop(sender);
     let quit = CancellationToken::new();
     let interrupted = Arc::new(AtomicBool::new(false));
     let interrupt = {
@@ -151,13 +165,23 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
             signal.cancel();
         }
     });
-    let completion = runtime.block_on(session.run(commands, Ending::Exec, quit));
-    finish::run(
-        completion,
-        interrupted.load(Ordering::SeqCst),
-        reader,
-        &output,
-    )
+    let completion = runtime.block_on(started.session.run(commands, Ending::Exec, quit));
+    finish::run(completion, interrupted.load(Ordering::SeqCst), &output)
+}
+
+/// The task's text and where it came from: the argument, with piped input
+/// attached after a blank line, or the piped input alone; `None` when
+/// neither holds anything.
+fn prompt(argument: Option<&str>, piped: Option<String>) -> Option<(String, InputSource)> {
+    let piped = piped.filter(|text| !text.trim().is_empty());
+    match (argument, piped) {
+        (Some(argument), Some(piped)) => {
+            Some((format!("{argument}\n\n{piped}"), InputSource::ExecArg))
+        }
+        (Some(argument), None) => Some((argument.to_owned(), InputSource::ExecArg)),
+        (None, Some(piped)) => Some((piped, InputSource::Stdin)),
+        (None, None) => None,
+    }
 }
 
 /// Resolves to true on Ctrl-C. The handler is installed before this returns,
@@ -177,39 +201,21 @@ fn interrupt() -> io::Result<impl Future<Output = bool> + Send> {
     Ok(async move { interrupts.recv().await.is_some() })
 }
 
-/// Sends each non-empty line of standard input until it ends or the session
-/// stops listening; a line that cannot be read ends the input with its error.
-fn read_lines(sender: &Sender<Command>) -> io::Result<()> {
-    for line in io::stdin().lock().lines() {
-        let line = line?;
-        if !line.trim().is_empty()
-            && sender
-                .blocking_send(submission(line, InputSource::Stdin))
-                .is_err()
-        {
-            break;
-        }
-    }
-    Ok(())
-}
-
-const fn submission(text: String, source: InputSource) -> Command {
-    Command::Submit(Submission {
-        text,
-        attachments: Vec::new(),
-        images: Vec::new(),
-        source,
-    })
-}
-
 /// The first failure to print, kept so `exec` can report it once the
-/// session has finished recording.
+/// session has finished recording, and whether an approval was refused.
 #[derive(Clone, Default)]
 struct Output {
     failure: Arc<Mutex<Option<io::Error>>>,
+    refused: Arc<AtomicBool>,
 }
 
 impl Output {
+    /// Whether the session asked for an approval, which a headless run
+    /// refuses.
+    fn refused(&self) -> bool {
+        self.refused.load(Ordering::SeqCst)
+    }
+
     fn fail(&self, error: io::Error) {
         if let Ok(mut failure) = self.failure.lock() {
             failure.get_or_insert(error);
@@ -227,6 +233,11 @@ impl Output {
 /// error line screened whole by `redactor`, the session's.
 fn printer(json: bool, stream: bool, output: Output, redactor: Arc<Redactor>) -> EventSink {
     Box::new(move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind
+            && matches!(appended.record.body, RecordBody::ApprovalRequested(_))
+        {
+            output.refused.store(true, Ordering::SeqCst);
+        }
         // The screen is a view of the session file: a failed print stops no
         // record, and `exec` reports it once the session ends.
         let printed = if json {
@@ -267,31 +278,20 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
                 None => Ok(()),
             },
             RecordBody::Header(_)
-            | RecordBody::SegmentClosed(_)
             | RecordBody::Repair(_)
-            | RecordBody::Resumed(_)
+            | RecordBody::Resumed
             | RecordBody::Shutdown(_)
-            | RecordBody::Title(_)
-            | RecordBody::Policy(_)
-            | RecordBody::Bindings(_)
+            | RecordBody::Mode(_)
+            | RecordBody::Model(_)
             | RecordBody::TurnStarted(_)
             | RecordBody::UserInput(_)
-            | RecordBody::Command(_)
             | RecordBody::RequestReserved(_)
             | RecordBody::ModelOutput(_)
             | RecordBody::ToolCall(_)
-            | RecordBody::PermissionDecided(_)
             | RecordBody::ApprovalRequested(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
-            | RecordBody::ToolOutcome(_)
-            | RecordBody::Reconciled(_)
-            | RecordBody::Checkpoint(_)
-            | RecordBody::UndoIntent(_)
-            | RecordBody::UndoOutcome(_)
-            | RecordBody::CompactionStarted(_)
-            | RecordBody::Compaction(_)
-            | RecordBody::CompactionFailed(_) => Ok(()),
+            | RecordBody::ToolOutcome(_) => Ok(()),
         },
         EventKind::ReasoningDelta { .. }
         | EventKind::Meter(_)

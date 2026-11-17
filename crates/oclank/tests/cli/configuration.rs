@@ -310,7 +310,7 @@ fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(
         stderr.trim_end(),
-        "oclank: a session identity path holds a key or a credential's shape and cannot be recorded"
+        "oclank: the working directory holds a key or a credential's shape"
     );
     assert!(!data.join("sessions").exists());
 }

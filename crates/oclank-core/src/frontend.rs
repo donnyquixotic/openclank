@@ -6,13 +6,11 @@
 //! are never persisted.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::record::{
-    Appended, Binding, Cost, Decision, InputSource, Op, PermissionMode, SessionId,
-};
+use crate::permissions::Decision;
+use crate::record::{Appended, Binding, Cost, InputSource, Op, PermissionMode, SessionId};
 
 /// What a front-end asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,20 +31,16 @@ pub enum Command {
     SetMode(PermissionMode),
     /// Asks for the mode and the rules in force.
     ShowPermissions,
-    /// Compacts the conversation, opening a new compaction episode.
+    /// Compacts the conversation.
     Compact,
     /// Ends the session cleanly.
     Quit,
 }
 
-/// One input from the user, before the engine resolves its attachments.
+/// One input from the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Submission {
     pub text: String,
-    /// Files and directories whose contents go with the text.
-    pub attachments: Vec<PathBuf>,
-    /// Images, whose bytes are snapshotted when the input is recorded.
-    pub images: Vec<PathBuf>,
     pub source: InputSource,
 }
 
@@ -64,9 +58,6 @@ pub enum PromptAnswer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub session: SessionId,
-    /// 0 for the root session, 1 for a child it delegated to, so a
-    /// front-end can indent a child's events.
-    pub depth: u8,
     pub kind: EventKind,
 }
 
@@ -118,31 +109,26 @@ pub struct ListedRule {
 enum Transient<'a> {
     TextDelta {
         session: SessionId,
-        depth: u8,
         op: Op,
         attempt: u32,
         text: &'a str,
     },
     ReasoningDelta {
         session: SessionId,
-        depth: u8,
         op: Op,
         attempt: u32,
         text: &'a str,
     },
     Meter {
         session: SessionId,
-        depth: u8,
         cost_usd: Cost,
     },
     Permissions {
         session: SessionId,
-        depth: u8,
         permissions: &'a Permissions,
     },
     Change {
         session: SessionId,
-        depth: u8,
         op: Op,
         display: &'a str,
     },
@@ -163,36 +149,31 @@ impl Event {
     ///
     /// Returns the failure to serialize a transient event.
     pub fn json_line(&self) -> Result<Cow<'_, str>, serde_json::Error> {
-        let (session, depth) = (self.session, self.depth);
+        let session = self.session;
         let transient = match &self.kind {
             EventKind::Record(appended) => return Ok(Cow::Borrowed(&appended.line)),
             EventKind::TextDelta { op, attempt, text } => Transient::TextDelta {
                 session,
-                depth,
                 op: *op,
                 attempt: *attempt,
                 text,
             },
             EventKind::ReasoningDelta { op, attempt, text } => Transient::ReasoningDelta {
                 session,
-                depth,
                 op: *op,
                 attempt: *attempt,
                 text,
             },
             EventKind::Meter(cost_usd) => Transient::Meter {
                 session,
-                depth,
                 cost_usd: *cost_usd,
             },
             EventKind::Permissions(permissions) => Transient::Permissions {
                 session,
-                depth,
                 permissions,
             },
             EventKind::Change { op, display } => Transient::Change {
                 session,
-                depth,
                 op: *op,
                 display,
             },

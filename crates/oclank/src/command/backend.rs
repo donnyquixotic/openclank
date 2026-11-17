@@ -7,9 +7,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-#[cfg(target_os = "linux")]
-use oclank_core::record::Ownership;
-use oclank_core::record::{ContentHash, Exit};
+use oclank_core::record::Exit;
 #[cfg(target_os = "linux")]
 use oclank_core::tools::Stopped;
 use oclank_core::tools::command::{CommandBackend, CommandError};
@@ -19,7 +17,7 @@ use oclank_core::tools::{ShellCall, Stop};
 use super::client::{self, Account, Failure};
 use super::environment::Environment;
 #[cfg(target_os = "linux")]
-use super::transport::{Completion, SandboxSpec};
+use super::transport::{Completion, Ownership, SandboxSpec};
 
 /// What every command of a session runs with.
 pub(super) struct Backend {
@@ -63,10 +61,6 @@ pub(crate) fn open(
 }
 
 impl CommandBackend for Backend {
-    fn environment(&self) -> &ContentHash {
-        self.environment.hash()
-    }
-
     fn run(
         &self,
         call: &ShellCall,

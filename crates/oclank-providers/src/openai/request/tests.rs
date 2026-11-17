@@ -234,24 +234,6 @@ fn a_body_carrying_a_credential_in_either_form_is_refused() {
 }
 
 #[test]
-fn an_image_is_refused_as_unsupported() {
-    let image = ContentBlock::Image {
-        media_type: "image/png".to_owned(),
-        payload: serde_json::from_value(
-            json!({"payload": "5-image-0", "bytes": 1, "hash": "a".repeat(64)}),
-        )
-        .unwrap(),
-        hash: serde_json::from_value(json!("a".repeat(64))).unwrap(),
-        bytes: 1,
-    };
-    let request = request(vec![message(MessageRole::User, vec![image])]);
-    assert!(matches!(
-        body(&request, Dialect::default(), 1000, &Redactor::new()),
-        Err(RequestError::Unsupported(_))
-    ));
-}
-
-#[test]
 fn parts_too_large_for_any_body_are_refused_before_they_are_built() {
     let too_large = Err(RequestError::Refused(RefusedReason::RequestTooLarge));
     let half = "x".repeat(MAX_REQUEST_BYTES / 2 + 1);

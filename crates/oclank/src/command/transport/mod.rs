@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 
-use oclank_core::record::{Exit, Ownership};
+use oclank_core::record::Exit;
 use serde::{Deserialize, Serialize};
 
 pub(super) mod decoder;
@@ -48,6 +48,16 @@ pub(crate) enum Completion {
     Exited,
     TimedOut,
     Cancelled,
+}
+
+/// Whether anything of a command's process tree may have outlived it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Ownership {
+    /// Every descendant was accounted for.
+    Known,
+    /// A descendant may have outlived the supervisor.
+    Unknown,
 }
 
 /// A terminal account of the command and its descendant tree.

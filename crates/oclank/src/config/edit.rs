@@ -14,7 +14,7 @@ use oclank_providers::openai::{Dialect, ReasoningField, ReasoningParam};
 use toml_edit::{ArrayOfTables, DocumentMut, InlineTable, Item, Table, value};
 
 use super::{ConfigError, EndpointConfig, FILE, KeySource, MAX_BYTES, parse, parse_error, read};
-use crate::store;
+use crate::filesystem;
 
 /// What setup chose.
 pub(crate) struct Change<'a> {
@@ -248,7 +248,7 @@ fn new_entry(model: &ModelRef, entry: &NewEntry) -> Table {
 /// Replaces the file at `path`, in `dir`, with `text`, whole.
 fn replace(dir: &Path, path: &Path, text: &str) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    store::replace_whole(path, text.as_bytes(), |staged| {
+    filesystem::replace_whole(path, text.as_bytes(), |staged| {
         OpenOptions::new().write(true).create_new(true).open(staged)
     })
 }

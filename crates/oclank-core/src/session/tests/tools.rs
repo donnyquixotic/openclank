@@ -2,19 +2,11 @@
 
 use super::*;
 use crate::provider::{Disposition, RejectReason};
-use crate::record::{DenyReason, Op, Origin, Spill, ToolCall, ToolOutcome, ToolStatus};
-
-struct NoRecoveryEffects;
-
-impl crate::record::Inspector for NoRecoveryEffects {
-    fn inspect(&self, _worktree: &str, _: &str) -> crate::record::Inspected {
-        panic!("a non-offered call must not be inspected");
-    }
-}
+use crate::record::{DenyReason, Op, ToolCall, ToolOutcome, ToolStatus};
 
 #[test]
 fn recorded_exclusions_do_not_enable_tools_in_the_empty_offering_path() {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![
         calls(&[
             ("r", "read", r#"{"path":"private/data"}"#),
@@ -31,7 +23,7 @@ fn recorded_exclusions_do_not_enable_tools_in_the_empty_offering_path() {
             ..PLAIN
         },
     );
-    let mut session = Session::start(writer(&fs), setup, Box::new(|_| {})).unwrap();
+    let mut session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
     session
         .submit("go".to_owned(), InputSource::ExecArg)
         .unwrap();
@@ -43,29 +35,20 @@ fn recorded_exclusions_do_not_enable_tools_in_the_empty_offering_path() {
             .all(|request| request.tools.is_empty())
     );
     drop(session);
-    let effects: Arc<dyn crate::record::Effects> = Arc::new(fs.clone());
-    let resumed = crate::record::resume(
-        &effects,
-        &Arc::new(Redactor::new()),
-        &Layout::new(PathBuf::from("/data/sessions/s")),
-        &NoRecoveryEffects,
-    )
-    .unwrap();
-    assert_eq!(resumed.reconcile, []);
-    let bodies: Vec<RecordBody> = lines_of(&fs)
-        .iter()
-        .map(|line| serde_json::from_str::<Record>(line).unwrap().body)
-        .collect();
+    let records = records_of(&store);
+    assert_eq!(Conversation::of(&records).unwrap().open_calls, []);
+    let bodies: Vec<RecordBody> = records.into_iter().map(|record| record.body).collect();
     let calls = operations(&bodies);
     assert_eq!(calls.len(), 4);
     for (_, records) in calls {
         let (_, outcome) = answer(&records);
         assert_eq!(outcome.reason, Some(DenyReason::NotOffered));
     }
-    assert!(!bodies.iter().any(|body| matches!(
-        body,
-        RecordBody::PermissionDecided(_) | RecordBody::ToolIntent(_)
-    )));
+    assert!(
+        !bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::ToolIntent(_)))
+    );
 }
 
 /// The records of every tool operation, by op.
@@ -99,13 +82,6 @@ fn answer(records: &[&RecordBody]) -> (ToolCall, ToolOutcome) {
             ((*call).clone(), (*outcome).clone())
         }
         other => panic!("expected a call and its outcome, got {other:?}"),
-    }
-}
-
-fn result(outcome: &ToolOutcome) -> &str {
-    match &outcome.result {
-        Spill::Inline(text) => text,
-        Spill::Spilled(_) => panic!("a short result spilled"),
     }
 }
 
@@ -174,15 +150,10 @@ fn a_call_naming_a_tool_the_turn_did_not_offer_is_answered_and_never_evaluated()
     let bodies = h.bodies();
     assert!(!bodies.iter().any(|body| matches!(
         body,
-        RecordBody::PermissionDecided(_)
-            | RecordBody::ApprovalRequested(_)
+        RecordBody::ApprovalRequested(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
     )));
-    let output = h.records().iter().find_map(|record| match record.body {
-        RecordBody::ModelOutput(_) => Some(record.seq),
-        _ => None,
-    });
     let expected = [
         (
             "c1",
@@ -207,31 +178,23 @@ fn a_call_naming_a_tool_the_turn_did_not_offer_is_answered_and_never_evaluated()
     ];
     let operations = operations(&bodies);
     assert_eq!(operations.len(), expected.len());
-    for (index, ((op, records), (id, name, text))) in (0_u32..).zip(operations.iter().zip(expected))
-    {
+    for ((op, records), (id, name, text)) in operations.iter().zip(expected) {
         let (call, outcome) = answer(records);
         assert_eq!(call.op, *op);
         assert_eq!(call.call_id, id);
         assert_eq!(call.tool, name);
         assert_eq!(call.args_display, "");
-        assert_eq!(
-            call.origin,
-            Origin::Model {
-                output: output.unwrap(),
-                index
-            }
-        );
         assert_eq!(outcome.status, ToolStatus::NotExecuted);
         assert_eq!(outcome.reason, Some(DenyReason::NotOffered));
         assert_eq!(outcome.duration_ms, 0);
-        assert_eq!(result(&outcome), text);
-        assert!(outcome.error.is_none() && outcome.envelope.is_none());
+        assert_eq!(outcome.result.as_str(), text);
+        assert!(outcome.error.is_none());
     }
 
     let messages = &h.provider.requests()[1].messages;
     assert_model_sees_each_call_once(messages, &expected);
-    assert_eq!(h.replay().conversation[..messages.len()], messages[..]);
-    insta::assert_snapshot!(h.lines()[4..].join("\n"));
+    assert_eq!(h.conversation().messages[..messages.len()], messages[..]);
+    insta::assert_snapshot!(stable(&h.lines()[3..]));
 }
 
 #[test]
@@ -252,7 +215,7 @@ fn a_rejected_call_is_answered_by_its_disposition_even_when_not_offered() {
             (
                 call.args_display,
                 outcome.reason,
-                result(&outcome).to_owned(),
+                outcome.result.as_str().to_owned(),
             )
         })
         .collect();
@@ -272,7 +235,7 @@ fn a_rejected_call_is_answered_by_its_disposition_even_when_not_offered() {
         .content
         .iter()
         .filter_map(|block| match block {
-            crate::record::StoredBlock::ToolUse { disposition, .. } => Some(*disposition),
+            ContentBlock::ToolUse { disposition, .. } => Some(*disposition),
             _ => None,
         })
         .collect();

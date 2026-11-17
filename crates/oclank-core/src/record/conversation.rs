@@ -1,0 +1,178 @@
+//! The state a session's records describe: the conversation a model is
+//! sent, the input waiting for a turn, the calls not yet answered, and what
+//! the session has spent. A live session and a resumed one fold the same
+//! records, so a resumed model sees exactly what the live one did.
+
+use std::collections::BTreeMap;
+
+use super::{Binding, Cost, Money, Op, PermissionMode, Record, RecordBody, Seq, ToolStatus};
+use crate::provider::{ContentBlock, Message, MessageRole};
+
+/// What the records describe.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Conversation {
+    /// What a model would be sent.
+    pub messages: Vec<Message>,
+    /// The `user_input` records no turn has delivered, oldest first.
+    pub queued: Vec<Seq>,
+    /// The last turn started; 0 before the first.
+    pub turn: u32,
+    /// A turn without its `turn_finished`.
+    pub open_turn: Option<u32>,
+    /// The model's tool uses without an outcome, in order.
+    pub open_calls: Vec<OpenCall>,
+    /// The mode the records set last.
+    pub mode: Option<PermissionMode>,
+    /// The session model the records name last.
+    pub model: Option<Binding>,
+    /// Every attempt's cost, and the whole reservation of one without an
+    /// outcome.
+    pub spent: Cost,
+}
+
+/// A tool use of the model's that has no outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenCall {
+    /// The provider's call id.
+    pub call_id: String,
+    /// The tool it names.
+    pub tool: String,
+    /// The `tool_call` that opened the operation, once the engine took it.
+    pub op: Option<Op>,
+    /// Whether its intent was written, so it may have run.
+    pub started: bool,
+}
+
+/// The session's spending passes the range of money, which no real session
+/// reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the session's spending exceeds the range of money")]
+pub struct SpendingOverflow;
+
+impl Conversation {
+    /// Folds `records`, in order, into the state they describe.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SpendingOverflow`] when the recorded spending passes the
+    /// range of money.
+    pub fn of(records: &[Record]) -> Result<Self, SpendingOverflow> {
+        let mut state = Self::default();
+        let mut inputs = BTreeMap::new();
+        // Each attempt's reservation, and its cost once it has an outcome.
+        let mut attempts = BTreeMap::new();
+        for record in records {
+            match &record.body {
+                RecordBody::Header(header) => state.model = Some(header.model.clone()),
+                RecordBody::Model(set) => state.model = Some(set.model.clone()),
+                RecordBody::Mode(set) => state.mode = Some(set.mode),
+                RecordBody::UserInput(input) => {
+                    inputs.insert(record.seq, input.text.as_str());
+                }
+                RecordBody::TurnStarted(started) => {
+                    for seq in &started.inputs {
+                        if let Some(text) = inputs.remove(seq) {
+                            state.push(
+                                MessageRole::User,
+                                vec![ContentBlock::Text {
+                                    text: text.to_owned(),
+                                }],
+                            );
+                        }
+                    }
+                    state.turn = state.turn.max(started.turn);
+                    state.open_turn = Some(started.turn);
+                }
+                RecordBody::TurnFinished(_) => state.open_turn = None,
+                RecordBody::RequestReserved(reserved) => {
+                    attempts.insert(
+                        (reserved.op, reserved.attempt),
+                        (reserved.reservation_usd, None),
+                    );
+                }
+                RecordBody::RequestOutcome(outcome) => {
+                    if let Some((_, cost)) = attempts.get_mut(&(outcome.op, outcome.attempt)) {
+                        *cost = Some(outcome.cost_usd);
+                    }
+                }
+                RecordBody::ModelOutput(output) => state.model_output(&output.content),
+                RecordBody::ToolCall(call) => {
+                    if let Some(open) = state.open_with_id(&call.call_id) {
+                        open.op = Some(call.op);
+                    }
+                }
+                RecordBody::ToolIntent(intent) => {
+                    if let Some(open) = state.open_at(intent.op) {
+                        open.started = true;
+                    }
+                }
+                RecordBody::ToolOutcome(outcome) => {
+                    state.answer(outcome.op, &outcome.result, outcome.status);
+                }
+                RecordBody::Repair(_)
+                | RecordBody::Resumed
+                | RecordBody::Shutdown(_)
+                | RecordBody::Error(_)
+                | RecordBody::ApprovalRequested(_)
+                | RecordBody::ApprovalAnswered(_) => {}
+            }
+        }
+        state.queued = inputs.into_keys().collect();
+        for (reservation, cost) in attempts.into_values() {
+            let cost = cost.unwrap_or(Cost {
+                charged: Money::ZERO,
+                uncertain: reservation,
+            });
+            state.spent = state.spent.checked_add(cost).ok_or(SpendingOverflow)?;
+        }
+        // A budget check adds the two, so their sum has to fit as well.
+        state.spent.committed().ok_or(SpendingOverflow)?;
+        Ok(state)
+    }
+
+    fn push(&mut self, role: MessageRole, content: Vec<ContentBlock>) {
+        if !content.is_empty() {
+            self.messages.push(Message { role, content });
+        }
+    }
+
+    fn model_output(&mut self, content: &[ContentBlock]) {
+        for block in content {
+            if let ContentBlock::ToolUse { id, name, .. } = block {
+                self.open_calls.push(OpenCall {
+                    call_id: id.clone(),
+                    tool: name.clone(),
+                    op: None,
+                    started: false,
+                });
+            }
+        }
+        self.push(MessageRole::Assistant, content.to_vec());
+    }
+
+    fn open_with_id(&mut self, call_id: &str) -> Option<&mut OpenCall> {
+        self.open_calls
+            .iter_mut()
+            .find(|open| open.op.is_none() && open.call_id == call_id)
+    }
+
+    fn open_at(&mut self, op: Op) -> Option<&mut OpenCall> {
+        self.open_calls.iter_mut().find(|open| open.op == Some(op))
+    }
+
+    /// Answers the open call `op` with its result.
+    fn answer(&mut self, op: Op, result: &str, status: ToolStatus) {
+        let Some(at) = self.open_calls.iter().position(|open| open.op == Some(op)) else {
+            return;
+        };
+        let call = self.open_calls.remove(at);
+        self.push(
+            MessageRole::Tool,
+            vec![ContentBlock::ToolResult {
+                tool_use_id: call.call_id,
+                text: result.to_owned(),
+                is_error: status != ToolStatus::Ok,
+            }],
+        );
+    }
+}

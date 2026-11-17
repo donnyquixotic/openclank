@@ -2,7 +2,8 @@
 //! change or a command, then how it ended.
 
 use oclank_core::frontend::Permissions;
-use oclank_core::record::{Decision, Op, Spill, ToolCall, ToolOutcome, ToolStatus};
+use oclank_core::permissions::Decision;
+use oclank_core::record::{Op, ToolCall, ToolOutcome, ToolStatus};
 use ratatui::style::{Color, Modifier, Style};
 
 use super::{Transcript, error_row, note_row};
@@ -81,19 +82,17 @@ impl Transcript {
         if self.operations.remove(&outcome.op).is_none() {
             return;
         }
-        let rows = match (&outcome.result, outcome.status) {
-            (Spill::Inline(text), status) => text
-                .split('\n')
-                .map(|line| {
-                    if status == ToolStatus::Ok {
-                        note_row(line)
-                    } else {
-                        error_row(line)
-                    }
-                })
-                .collect(),
-            (Spill::Spilled(_), _) => vec![note_row("The result is stored with the session.")],
-        };
+        let rows = outcome
+            .result
+            .split('\n')
+            .map(|line| {
+                if outcome.status == ToolStatus::Ok {
+                    note_row(line)
+                } else {
+                    error_row(line)
+                }
+            })
+            .collect();
         let rows = self.composed(rows);
         self.end_reply();
         self.finish(rows);

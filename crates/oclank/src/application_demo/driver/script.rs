@@ -1,5 +1,5 @@
-//! Real terminal approvals drive compound commands, refusals, cancellation
-//! and same-files recovery cuts.
+//! Real terminal approvals drive compound commands, refusals, cancellation,
+//! and crashes around a command's intent that resume then closes.
 
 use super::*;
 
@@ -164,12 +164,13 @@ fn verify_success(root: &Path) {
             .iter()
             .find(|record| record["type"] == "tool_call" && record["op"] == intent["op"])
             .unwrap();
-        let output = all
+        let called = all
             .iter()
-            .find(|record| record["seq"] == call["origin"]["output"])
+            .filter(|record| record["type"] == "model_output")
+            .flat_map(|output| output["content"].as_array().unwrap())
+            .find(|block| block["id"] == call["call_id"])
             .unwrap();
-        let index = usize::try_from(call["origin"]["index"].as_u64().unwrap()).unwrap();
-        assert_eq!(output["content"][index]["args"], intent["args"]);
+        assert_eq!(called["args"], intent["args"]);
         assert!(
             all.iter()
                 .any(|record| record["type"] == "approval_answered"
@@ -223,102 +224,24 @@ fn crash(root: &Path, case: &str, op: u64, terminal: &mut Terminal) {
 }
 
 fn reopen(root: &Path) {
-    let before = records(root);
-    let queued = before
-        .iter()
-        .find(|record| record["type"] == "user_input" && record["text"] == "queued before crash")
-        .unwrap()["seq"]
-        .clone();
     let id = fs::read_to_string(root.join("id")).unwrap();
     let marker = fs::read(root.join("work/invocations")).ok();
-    let intent = before
-        .iter()
+    let intent = records(root)
+        .into_iter()
         .find(|record| record["type"] == "tool_intent")
-        .unwrap()
-        .clone();
-    let call = before
-        .iter()
-        .find(|record| record["type"] == "tool_call" && record["op"] == intent["op"])
         .unwrap();
-    let output = before
-        .iter()
-        .find(|record| record["seq"] == call["origin"]["output"])
-        .unwrap()
-        .clone();
-    let index = usize::try_from(call["origin"]["index"].as_u64().unwrap()).unwrap();
-    assert_eq!(output["content"][index]["args"], intent["args"]);
-    for pass in 0..2 {
-        let mut terminal = resume_traced(root, &id, pass);
-        if pass == 0 {
-            wait_script_verdict(&mut terminal);
-            terminal.answer("f");
-        }
-        terminal.wait_for("Nothing needs you.");
-        assert_eq!(terminal.wait(), 0, "{}", terminal.shown());
-        assert!(terminal.cooked());
-        assert_eq!(
-            fs::read(root.join("work/invocations")).ok(),
-            marker,
-            "recovery reran script"
-        );
-        assert!(!root.join("work/out").exists());
-        let all = records(root);
-        assert_eq!(
-            all.iter()
-                .find(|record| record["seq"] == intent["seq"])
-                .unwrap(),
-            &intent
-        );
-        assert_eq!(
-            all.iter()
-                .find(|record| record["seq"] == output["seq"])
-                .unwrap(),
-            &output
-        );
-        assert_eq!(
-            all.iter()
-                .filter(|record| record["type"] == "tool_intent")
-                .count(),
-            1
-        );
-        assert_eq!(
-            all.iter()
-                .filter(|record| record["type"] == "reconciled")
-                .count(),
-            1
-        );
-        let outcomes = all
-            .iter()
-            .filter(|record| record["type"] == "tool_outcome")
-            .collect::<Vec<_>>();
-        assert_eq!(outcomes.len(), 1);
-        assert_eq!(outcomes[0]["status"], "reconciled");
-        for field in ["exit", "process"] {
-            assert!(outcomes[0][field].is_null());
-        }
-        let resumed = all
-            .iter()
-            .filter(|record| record["type"] == "resumed")
-            .collect::<Vec<_>>();
-        assert_eq!(resumed.len(), pass + 1);
-        assert!(
-            resumed.last().unwrap()["queued_inputs"]
-                .as_array()
-                .unwrap()
-                .contains(&queued)
-        );
-        assert!(!all.iter().any(|record| record["type"] == "turn_started"
-            && record["inputs"].as_array().unwrap().contains(&queued)));
-        fs::write(root.join(format!("resume-{pass}.log")), terminal.shown()).unwrap();
-    }
-}
-
-fn wait_script_verdict(terminal: &mut Terminal) {
-    terminal.wait_for("Did it take effect?");
-    assert!(
-        terminal.shown().contains("/bin/printf run >>invocations"),
-        "recovery must identify the retained script: {}",
-        terminal.shown()
+    resume_twice(
+        root,
+        |pass| resume_traced(root, &id, pass),
+        || {
+            assert_eq!(
+                fs::read(root.join("work/invocations")).ok(),
+                marker,
+                "resume reran the script"
+            );
+            assert!(!root.join("work/out").exists());
+            assert!(records(root).contains(&intent));
+        },
     );
 }
 

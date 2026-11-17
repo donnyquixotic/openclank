@@ -9,8 +9,17 @@ use std::path::{Component, Path};
 
 use super::command::{CommandLine, Part, Word, join, patterned};
 use super::rules::{Rule, Rules};
-use crate::record::{Decision, PermissionMode};
+use crate::record::PermissionMode;
 use crate::workspace::Workspace;
+
+/// Whether a call runs, asks first or is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    Ask,
+    Deny,
+}
 
 /// The most rules one "always" answer saves.
 pub const MAX_ALWAYS_RULES: usize = 5;

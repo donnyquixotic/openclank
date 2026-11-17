@@ -13,7 +13,7 @@ use crate::{row, screen};
 /// What the status line shows.
 #[derive(Debug, Default)]
 pub(crate) struct Status {
-    /// As `endpoint/model`, from the latest `bindings` record.
+    /// As `endpoint/model`, from the header or the latest switch.
     model: Option<String>,
     mode: Option<PermissionMode>,
     spent: Cost,
@@ -25,42 +25,34 @@ impl Status {
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
             EventKind::Meter(cost) => self.spent = *cost,
-            EventKind::Record(appended) => match &appended.record.body {
-                RecordBody::Bindings(bindings) => {
-                    self.model = Some(bindings.session_model.to_string());
-                }
-                RecordBody::Policy(policy) => self.mode = Some(policy.mode),
-                RecordBody::TurnStarted(_) => self.working = true,
-                RecordBody::TurnFinished(_) | RecordBody::Shutdown(_) => self.working = false,
-                RecordBody::Header(_)
-                | RecordBody::SegmentClosed(_)
-                | RecordBody::Repair(_)
-                | RecordBody::Resumed(_)
-                | RecordBody::Error(_)
-                | RecordBody::Title(_)
-                | RecordBody::UserInput(_)
-                | RecordBody::Command(_)
-                | RecordBody::RequestReserved(_)
-                | RecordBody::RequestOutcome(_)
-                | RecordBody::ModelOutput(_)
-                | RecordBody::ToolCall(_)
-                | RecordBody::PermissionDecided(_)
-                | RecordBody::ApprovalRequested(_)
-                | RecordBody::ApprovalAnswered(_)
-                | RecordBody::ToolIntent(_)
-                | RecordBody::ToolOutcome(_)
-                | RecordBody::Reconciled(_)
-                | RecordBody::Checkpoint(_)
-                | RecordBody::UndoIntent(_)
-                | RecordBody::UndoOutcome(_)
-                | RecordBody::CompactionStarted(_)
-                | RecordBody::Compaction(_)
-                | RecordBody::CompactionFailed(_) => {}
-            },
+            EventKind::Record(appended) => self.record(&appended.record.body),
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
             | EventKind::Permissions(_) => {}
+        }
+    }
+
+    /// Takes in one record.
+    pub(crate) fn record(&mut self, body: &RecordBody) {
+        match body {
+            RecordBody::Header(header) => self.model = Some(header.model.to_string()),
+            RecordBody::Model(set) => self.model = Some(set.model.to_string()),
+            RecordBody::Mode(set) => self.mode = Some(set.mode),
+            RecordBody::TurnStarted(_) => self.working = true,
+            RecordBody::TurnFinished(_) | RecordBody::Shutdown(_) => self.working = false,
+            RecordBody::Repair(_)
+            | RecordBody::Resumed
+            | RecordBody::Error(_)
+            | RecordBody::UserInput(_)
+            | RecordBody::RequestReserved(_)
+            | RecordBody::RequestOutcome(_)
+            | RecordBody::ModelOutput(_)
+            | RecordBody::ToolCall(_)
+            | RecordBody::ApprovalRequested(_)
+            | RecordBody::ApprovalAnswered(_)
+            | RecordBody::ToolIntent(_)
+            | RecordBody::ToolOutcome(_) => {}
         }
     }
 

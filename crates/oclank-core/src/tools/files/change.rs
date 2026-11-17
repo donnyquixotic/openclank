@@ -9,7 +9,8 @@ use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::FileTools;
-use crate::record::{AfterImage, ContentHash, EditClass, PathRef, Preimage};
+use crate::hash::ContentHash;
+use crate::record::EditClass;
 use crate::tools::{
     MAX_EDIT_BYTES, WriteCall, WriteFailure, apply_edit, changed_since_read, describe, not_read,
     too_large_to_edit,
@@ -23,7 +24,6 @@ const CHANGED: &str = " The file had other changes since it was last read; the e
 #[derive(Clone, Debug)]
 pub struct Change {
     location: Location,
-    recorded: String,
     before: Option<Vec<u8>>,
     after: Vec<u8>,
     changed_since_read: bool,
@@ -32,16 +32,10 @@ pub struct Change {
 
 impl Change {
     /// The path the change writes, relative to the workspace, as results
-    /// show it; records use [`Change::recorded`].
+    /// show it.
     #[must_use]
     pub fn path(&self) -> &str {
         self.location.shown()
-    }
-
-    /// The path the change writes, as the records name it.
-    #[must_use]
-    pub fn recorded(&self) -> &str {
-        &self.recorded
     }
 
     /// Where the change writes.
@@ -56,32 +50,10 @@ impl Change {
         self.before.as_deref()
     }
 
-    /// What the file holds before the change, as its intent records it.
-    #[must_use]
-    pub fn preimage(&self) -> Option<Preimage> {
-        self.before.as_deref().map(|before| Preimage {
-            path: self.recorded.clone(),
-            hash: ContentHash::of(before),
-            mode: None,
-        })
-    }
-
     /// What the file holds after the change.
     #[must_use]
-    pub fn after(&self) -> AfterImage {
-        AfterImage {
-            hash: ContentHash::of(&self.after),
-            mode: None,
-        }
-    }
-
-    /// The paths the change creates.
-    #[must_use]
-    pub fn observed_absent(&self) -> Vec<PathRef> {
-        match self.before {
-            Some(_) => Vec::new(),
-            None => vec![self.recorded.clone()],
-        }
+    pub fn after(&self) -> &[u8] {
+        &self.after
     }
 
     /// The header and diff shown before the change is saved.
@@ -141,7 +113,6 @@ impl FileTools {
         let display = describe(call, before.as_deref(), &after).display;
         Ok(Change {
             location: location.clone(),
-            recorded: self.workspace.recorded(location),
             before,
             after,
             changed_since_read: changed,

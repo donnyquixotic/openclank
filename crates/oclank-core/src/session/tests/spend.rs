@@ -118,7 +118,7 @@ fn a_cancelled_request_keeps_what_arrived_and_its_whole_reservation() {
     let output = output.unwrap();
     assert!(output.partial);
     assert_eq!(
-        h.replay().conversation.len(),
+        h.conversation().messages.len(),
         2,
         "the partial answer is kept"
     );
@@ -244,11 +244,11 @@ fn a_settled_stream_is_not_polled_again() {
 
 #[test]
 fn an_output_limit_past_the_models_ends_the_turn_before_anything_is_reserved() {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::with_limit_extra(Vec::new(), 1));
     // Known here, so the writer's own pass, and only that pass, redacts it.
     let mut session = Session::start(
-        writer_knowing(&fs, &["4097 tokens"]),
+        writer_knowing(&store, &["4097 tokens"]),
         setup(Arc::clone(&provider), &PLAIN),
         Box::new(|_| {}),
     )
@@ -256,10 +256,7 @@ fn an_output_limit_past_the_models_ends_the_turn_before_anything_is_reserved() {
     session.submit("Go.".to_owned(), InputSource::Tui).unwrap();
     let finished = block_on(session.run_turn(&CancellationToken::new())).unwrap();
     assert_eq!(finished.reason, TurnEnd::Error);
-    let records: Vec<Record> = lines_of(&fs)
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let records = records_of(&store);
     let errors: Vec<&Record> = records
         .iter()
         .filter(|record| matches!(record.body, RecordBody::Error(_)))
@@ -275,7 +272,6 @@ fn an_output_limit_past_the_models_ends_the_turn_before_anything_is_reserved() {
         body.message,
         "the output limit of [REDACTED:credential] passes the model's 4096"
     );
-    assert!(error.redacted);
     assert!(
         records
             .iter()

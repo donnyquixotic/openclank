@@ -11,11 +11,10 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use oclank_core::frontend::{Command, Event, EventKind};
-use oclank_core::record::{self, Layout, RecordBody, Replay};
+use oclank_core::record::{self, Conversation, RecordBody};
 use oclank_core::redact::Redactor;
 
 use crate::fixture::{KEY, Scratch};
-use crate::store::FileSystem;
 
 mod terminal;
 
@@ -184,7 +183,7 @@ fn child() {
     panic::set_hook(Box::new(|_| {
         let _ = writeln!(io::stderr().lock(), "{PREVIOUS}");
     }));
-    let result = panic::catch_unwind(super::main);
+    let result = panic::catch_unwind(|| super::main(crate::launch::Opening::New));
     let expected = match result {
         Ok(code) => point == Point::Engine && code == ExitCode::FAILURE,
         Err(_) => point != Point::Engine,
@@ -355,18 +354,25 @@ fn check_record(scratch: &std::path::Path, point: Point) {
         assert!(!sessions.exists());
         return;
     }
-    let mut directories = fs::read_dir(sessions).unwrap();
-    let layout = Layout::new(directories.next().unwrap().unwrap().path());
+    let mut directories = fs::read_dir(&sessions).unwrap();
+    let id = directories.next().unwrap().unwrap().file_name();
     assert!(directories.next().is_none());
-    let opened = record::open(Arc::new(FileSystem), Arc::new(Redactor::new()), layout).unwrap();
-    if point == Point::Engine {
-        assert!(!opened.repaired);
-    }
+    let id = id.to_str().unwrap().parse().unwrap();
+    let opened = record::open(&sessions, id, Arc::new(Redactor::new())).unwrap();
+    assert!(
+        !opened
+            .records
+            .iter()
+            .any(|record| matches!(record.body, RecordBody::Repair(_)))
+    );
     for (expected, record) in (1..).zip(&opened.records) {
         assert_eq!(record.seq.0, expected);
     }
-    let replay = Replay::fold(&opened.records, &opened.writer.payloads()).unwrap();
-    assert_eq!(replay.open_turn, (point == Point::Engine).then_some(1));
+    let conversation = Conversation::of(&opened.records).unwrap();
+    assert_eq!(
+        conversation.open_turn,
+        (point == Point::Engine).then_some(1)
+    );
     if point == Point::Engine {
         assert!(matches!(
             opened.records.last().unwrap().body,

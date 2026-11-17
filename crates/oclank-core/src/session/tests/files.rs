@@ -8,18 +8,15 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::frontend::{Command, PromptAnswer};
-use crate::record::{
-    Decision, DenyReason, EditClass, ForSession, PermissionDecided, PolicyDenial, Spill,
-    ToolOutcome, ToolStatus,
-};
+use crate::record::{DenyReason, EditClass, ForSession, ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
 use crate::tools::FileTools;
 use crate::workspace::Workspace;
 
-pub(super) fn bodies_of(fs: &SimFs) -> Vec<RecordBody> {
-    lines_of(fs)
-        .iter()
-        .map(|line| serde_json::from_str::<Record>(line).unwrap().body)
+pub(super) fn bodies_of(store: &Store) -> Vec<RecordBody> {
+    records_of(store)
+        .into_iter()
+        .map(|record| record.body)
         .collect()
 }
 
@@ -32,10 +29,10 @@ fn turn(
     calls: &[(&str, &str, &str)],
     answers: Vec<PromptAnswer>,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>) {
-    let fs = SimFs::new();
+    let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![fake::calls(calls), reply("done")]));
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
-    setup.policy = Policy { mode, ..policy() };
+    setup.mode = mode;
     let workspace = Workspace::open(root, &[]).unwrap();
     setup.files = Some(Arc::new(FileTools::new(
         workspace,
@@ -62,10 +59,10 @@ fn turn(
         };
         sender.try_send(command).unwrap();
     };
-    let mut session = Session::start(writer(&fs), setup, Box::new(sink)).unwrap();
+    let mut session = Session::start(writer(&store), setup, Box::new(sink)).unwrap();
     session.submit("go".to_owned(), InputSource::Tui).unwrap();
     block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
-    (bodies_of(&fs), provider)
+    (bodies_of(&store), provider)
 }
 
 fn outcomes(bodies: &[RecordBody]) -> Vec<&ToolOutcome> {
@@ -73,16 +70,6 @@ fn outcomes(bodies: &[RecordBody]) -> Vec<&ToolOutcome> {
         .iter()
         .filter_map(|body| match body {
             RecordBody::ToolOutcome(outcome) => Some(outcome),
-            _ => None,
-        })
-        .collect()
-}
-
-fn decisions(bodies: &[RecordBody]) -> Vec<&PermissionDecided> {
-    bodies
-        .iter()
-        .filter_map(|body| match body {
-            RecordBody::PermissionDecided(decided) => Some(decided),
             _ => None,
         })
         .collect()
@@ -99,10 +86,7 @@ fn prompts(bodies: &[RecordBody]) -> Vec<Option<ForSession>> {
 }
 
 fn text(outcome: &ToolOutcome) -> &str {
-    let Spill::Inline(text) = &outcome.result else {
-        panic!("a short result spilled");
-    };
-    text
+    &outcome.result
 }
 
 #[test]
@@ -118,12 +102,14 @@ fn a_turn_offers_the_file_tools_and_read_only_leaves_out_edits() {
             vec!["glob", "grep", "list", "read"],
         ),
     ] {
-        let (bodies, _) = turn(&root, mode, &[], Vec::new());
-        let offered = bodies.iter().find_map(|body| match body {
-            RecordBody::TurnStarted(started) => started.tools.clone(),
-            _ => None,
-        });
-        assert_eq!(offered.unwrap().as_slice(), expected);
+        let (_, provider) = turn(&root, mode, &[], Vec::new());
+        let requests = provider.requests();
+        let offered: Vec<&str> = requests[0]
+            .tools
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect();
+        assert_eq!(offered, expected);
     }
 }
 
@@ -224,8 +210,7 @@ fn an_edit_in_ask_mode_asks_records_its_intent_and_saves() {
         .unwrap();
     assert!(answered < intent);
     let edited = outcomes(&bodies)[1];
-    assert_eq!(edited.edit.map(|edit| edit.class), Some(EditClass::Applied));
-    assert!(edited.touched.is_some());
+    assert_eq!(edited.edit, Some(EditClass::Applied));
 }
 
 #[test]
@@ -267,9 +252,11 @@ fn protected_paths_are_never_written() {
         ],
         Vec::new(),
     );
-    for decided in decisions(&bodies) {
-        assert_eq!(decided.decision, Decision::Deny);
-        assert_eq!(decided.deny_reason, Some(PolicyDenial::ProtectedPath));
+    let denied = outcomes(&bodies);
+    assert_eq!(denied.len(), 2);
+    for outcome in denied {
+        assert_eq!(outcome.status, ToolStatus::Denied);
+        assert_eq!(outcome.reason, Some(DenyReason::ProtectedPath));
     }
     assert!(!root.join(".git").exists() && !root.join(".oclank").exists());
 }
