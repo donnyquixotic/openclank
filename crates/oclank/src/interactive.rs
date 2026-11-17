@@ -117,7 +117,7 @@ fn run(
     }
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Published);
-    let mut app = App::new()
+    let mut app = App::new(Arc::clone(&connection.redactor))
         .with_models(connection.models.names())
         .with_sessions(std::mem::take(&mut place.others));
     let (sink, events) = std_mpsc::channel();

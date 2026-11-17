@@ -15,6 +15,7 @@ fn tools(root: &Scratch) -> FileTools {
         Workspace::open(root, &[]).unwrap(),
         None,
         &Exclusions::default(),
+        Arc::default(),
     )
 }
 
@@ -101,7 +102,12 @@ fn guidance_comes_from_the_personal_file_and_the_repository_down_to_the_workspac
     root.file("crates/core/src/AGENTS.md", "Nested rules.");
     let personal = root.file("personal/AGENTS.md", "Mine.");
     let workspace = Workspace::open(&root.join("crates/core"), &[]).unwrap();
-    let tools = FileTools::new(workspace, Some(&personal), &Exclusions::default());
+    let tools = FileTools::new(
+        workspace,
+        Some(&personal),
+        &Exclusions::default(),
+        Arc::default(),
+    );
     let guidance = tools.guidance();
     let order: Vec<_> = ["Mine.", "Top rules.", "Crate rules."]
         .into_iter()

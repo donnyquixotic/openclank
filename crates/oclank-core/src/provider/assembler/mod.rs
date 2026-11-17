@@ -251,7 +251,7 @@ impl<'r> Assembler<'r> {
                     return self.invalid(InvalidReason::Protocol);
                 }
                 let shown = self.close_run();
-                self.stop = Some(bounded(reason));
+                self.stop = Some(bounded(reason, self.redactor));
                 self.phase = Phase::Stopped;
                 shown
             }
@@ -347,8 +347,12 @@ impl<'r> Assembler<'r> {
     }
 
     fn into_completion(self, partial: bool) -> Completion {
-        let mut calls: Vec<Option<ContentBlock>> =
-            self.calls.into_blocks().into_iter().map(Some).collect();
+        let mut calls: Vec<Option<ContentBlock>> = self
+            .calls
+            .into_blocks(self.redactor)
+            .into_iter()
+            .map(Some)
+            .collect();
         let content = self
             .parts
             .into_iter()
@@ -375,10 +379,13 @@ const fn shown_as(reasoning: bool, text: String) -> Shown {
     }
 }
 
-/// `reason`, a named one cut to its bound at a character boundary.
-fn bounded(reason: StopReason) -> StopReason {
+/// `reason`, a named one redacted and then cut to its bound at a character
+/// boundary. Redacting first matters, since a cut through a key leaves a
+/// part of it that redaction no longer recognizes.
+fn bounded(reason: StopReason, redactor: &Redactor) -> StopReason {
     match reason {
-        StopReason::Other(mut named) => {
+        StopReason::Other(named) => {
+            let mut named = redactor.redact(&named).into_owned();
             named.truncate(named.floor_char_boundary(MAX_LABEL_BYTES));
             StopReason::Other(named)
         }

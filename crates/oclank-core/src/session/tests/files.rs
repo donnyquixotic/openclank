@@ -38,6 +38,7 @@ fn turn(
         workspace,
         None,
         &crate::permissions::Exclusions::default(),
+        Arc::default(),
     )));
     let (sender, commands) = mpsc::channel(64);
     let answers = Mutex::new(answers.into_iter());

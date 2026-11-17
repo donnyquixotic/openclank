@@ -15,6 +15,7 @@ use regex::bytes::RegexBuilder;
 
 use super::{FileTools, ReadFailure};
 use crate::permissions::Exclusions;
+use crate::redact::Redactor;
 use crate::tools::{GlobArgs, GrepArgs, MAX_EDIT_BYTES, Stop, Stopped};
 use crate::workspace::Location;
 
@@ -167,7 +168,7 @@ impl FileTools {
                 .enumerate()
                 .filter(|(_, line)| regex.is_match(line))
                 .take(MAX_MATCHES + 1)
-                .map(|(index, line)| (shown.clone(), index + 1, cut(line)))
+                .map(|(index, line)| (shown.clone(), index + 1, cut(line, &self.redactor)))
                 .collect();
             let mut found = lock(&found);
             found.extend(matches);
@@ -293,9 +294,10 @@ fn text_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 /// A matching line as shown: lossily decoded, without its carriage return,
-/// and cut to [`MAX_LINE_CHARS`].
-fn cut(line: &[u8]) -> String {
-    let text = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
+/// redacted by `redactor`, and then cut to [`MAX_LINE_CHARS`].
+fn cut(line: &[u8], redactor: &Redactor) -> String {
+    let decoded = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line));
+    let text = redactor.redact(&decoded);
     match text.char_indices().nth(MAX_LINE_CHARS) {
         Some((at, _)) => format!("{} [line cut]", &text[..at]),
         None => text.into_owned(),

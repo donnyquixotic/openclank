@@ -69,7 +69,7 @@ impl Redactor {
     /// `text` with every key replaced, borrowed when it holds none.
     #[must_use]
     pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        let spans = self.spans(text);
+        let spans = self.keys_in(text);
         if spans.is_empty() {
             return Cow::Borrowed(text);
         }
@@ -84,6 +84,12 @@ impl Redactor {
         Cow::Owned(out)
     }
 
+    /// Whether `text` holds a key.
+    #[must_use]
+    pub fn finds_key(&self, text: &str) -> bool {
+        self.first(text).is_some()
+    }
+
     /// Starts redacting text that arrives in chunks.
     #[must_use]
     pub const fn stream(&self) -> StreamRedactor<'_> {
@@ -93,9 +99,11 @@ impl Redactor {
         }
     }
 
-    /// Where the keys occur in `text`, in order and never overlapping: at
-    /// each point the earliest occurrence wins, and the longest key there.
-    fn spans(&self, text: &str) -> Vec<Range<usize>> {
+    /// Where the keys occur in `text`, in order and never overlapping, as
+    /// [`Redactor::redact`] replaces them: at each point the earliest
+    /// occurrence wins, and the longest key there.
+    #[must_use]
+    pub fn keys_in(&self, text: &str) -> Vec<Range<usize>> {
         let mut spans = Vec::new();
         let mut from = 0;
         while let Some(span) = self.first(&text[from..]) {
@@ -154,7 +162,7 @@ impl StreamRedactor<'_> {
         // the start of that key alone would show part of it.
         if let Some(inside) = self
             .redactor
-            .spans(&self.held)
+            .keys_in(&self.held)
             .into_iter()
             .find(|span| span.start < cut && cut < span.end)
         {

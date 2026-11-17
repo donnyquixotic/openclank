@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
 use oclank_core::record::{Binding, InputSource, InputState, RecordBody, TurnEnd, UserInput};
@@ -10,7 +12,7 @@ use super::App;
 use crate::testing::{delta, header, record, switched, turn_finished, turn_started};
 
 fn app() -> App {
-    App::new()
+    App::new(Arc::default())
 }
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -305,6 +307,17 @@ fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
     assert_eq!(app.answer_context(), None);
     let (backend, _) = drawn(&app, 60, 4);
     assert!(format!("{backend:?}").contains("openrouter/vendor/model"));
+}
+
+#[test]
+fn a_listed_model_holding_a_key_is_drawn_redacted() {
+    let mut redactor = oclank_core::redact::Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
+    let mut app =
+        App::new(Arc::new(redactor)).with_models(vec!["local/abcdefgh-1234".parse().unwrap()]);
+    assert_eq!(submit(&mut app, "/model"), None);
+    let shown = finished(&mut app).join("\n");
+    assert!(shown.contains("local/[REDACTED:credential]"), "{shown}");
 }
 
 mod prompt {

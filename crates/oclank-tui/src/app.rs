@@ -2,11 +2,14 @@
 //! input and the status line, and the viewport they are drawn in, from top
 //! to bottom the live rows, a rule, the input and the status line.
 
+use std::sync::Arc;
+
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{
     Binding, ForSession, InputSource, Listed, Record, RecordBody, SessionId,
 };
+use oclank_core::redact::Redactor;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position};
@@ -26,6 +29,10 @@ use crate::transcript::Transcript;
 /// One session's interface.
 #[derive(Default)]
 pub struct App {
+    /// The session's: what the interface makes itself, the input and the
+    /// model list, is drawn redacted by it, while what the engine sends
+    /// arrives redacted.
+    redactor: Arc<Redactor>,
     transcript: Transcript,
     input: Input,
     status: Status,
@@ -57,10 +64,13 @@ struct View {
 const FIXED_ROWS: usize = 2;
 
 impl App {
-    /// The interface of a new session.
+    /// The interface of a session whose keys `redactor` holds.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(redactor: Arc<Redactor>) -> Self {
+        Self {
+            redactor,
+            ..Self::default()
+        }
     }
 
     /// The interface with `models` listed as what `/model` can switch to.
@@ -230,7 +240,11 @@ impl App {
                 effort: None,
             })),
             Typed::Model(ModelCommand::List) => {
-                self.transcript.notice(&command::model_list(&self.models));
+                let listed: Vec<String> = command::model_list(&self.models)
+                    .iter()
+                    .map(|line| self.redactor.redact(line).into_owned())
+                    .collect();
+                self.transcript.notice(&listed);
                 None
             }
             Typed::Model(ModelCommand::Usage) => {
@@ -266,7 +280,7 @@ impl App {
     }
 
     fn view(&self, width: u16) -> View {
-        let (input, cursor) = self.input.layout(width);
+        let (input, cursor) = self.input.layout(width, &self.redactor);
         let prompt = if self.answers_blocked && self.answer_context().is_some() {
             Some(vec![crate::row::Row::plain("Review the display above.")])
         } else {

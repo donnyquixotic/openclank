@@ -2,10 +2,13 @@
 //! submits; Alt+Enter, Ctrl+J or a trailing backslash starts a new line,
 //! since a terminal without the kitty keyboard protocol sends Shift+Enter as
 //! Enter. Up and Down move between lines, and past the first or the last
-//! one recall earlier submissions.
+//! one recall earlier submissions. A configured key is drawn as the
+//! redaction marker, while the text keeps it as typed.
 
 use std::mem;
 use std::ops::Range;
+
+use oclank_core::redact::{MARKER, Redactor};
 
 use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -213,19 +216,50 @@ impl Input {
 
     /// The input drawn at `width` columns, wrapped by grapheme, and where
     /// the cursor sits among those lines, if anywhere. It is shown as typed,
-    /// with what a terminal would act on stood in for.
+    /// with what a terminal would act on stood in for and each key
+    /// `redactor` holds replaced. What is submitted is the text as typed.
     #[must_use]
-    pub(crate) fn layout(&self, width: u16) -> (Vec<Line<'static>>, Option<Position>) {
+    pub(crate) fn layout(
+        &self,
+        width: u16,
+        redactor: &Redactor,
+    ) -> (Vec<Line<'static>>, Option<Position>) {
         if width == 0 {
             return (Vec::new(), None);
         }
         // A prompt leaves at least one cell, so every line advances.
         let prompt = screen::fitting_prefix(PROMPT, width - 1);
         let hang = screen::fitting_prefix(HANG, width - 1);
-        let cursor = self.text[..self.cursor].chars().count();
-        let shown: String = self.text.chars().map(row::shown).collect();
+        let (shown, cursor) = displayed(&self.text, self.cursor, redactor);
         Laid::out(&shown, cursor, width, prompt, hang).into_parts()
     }
+}
+
+/// `text` as the input shows it, each key `redactor` holds replaced by the
+/// marker and what a terminal would act on stood in for, with the byte
+/// `cursor` as a count of the characters before it there; a cursor inside
+/// a key sits after its marker.
+fn displayed(text: &str, cursor: usize, redactor: &Redactor) -> (String, usize) {
+    let mut shown = String::with_capacity(text.len());
+    let mut position = None;
+    let mut from = 0;
+    let keys = redactor.keys_in(text);
+    for key in keys.iter().map(Some).chain([None]) {
+        let end = key.map_or(text.len(), |key| key.start);
+        if position.is_none() && (from..=end).contains(&cursor) {
+            position = Some(shown.chars().count() + text[from..cursor].chars().count());
+        }
+        shown.extend(text[from..end].chars().map(row::shown));
+        if let Some(key) = key {
+            shown.push_str(MARKER);
+            if key.start < cursor && cursor < key.end {
+                position = Some(shown.chars().count());
+            }
+            from = key.end;
+        }
+    }
+    let position = position.unwrap_or_else(|| shown.chars().count());
+    (shown, position)
 }
 
 /// The input laid out as drawn: one span per grapheme, so ratatui draws each

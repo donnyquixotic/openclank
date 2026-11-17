@@ -15,8 +15,6 @@ struct Script {
     said: Vec<String>,
     asked: Vec<String>,
     secret: Vec<String>,
-    /// Writing the line ending after a secret answer fails.
-    broken_line_end: bool,
 }
 
 impl Script {
@@ -39,9 +37,6 @@ impl Script {
 
 impl Console for Script {
     fn say(&mut self, line: &str) -> io::Result<()> {
-        if line == "\n" && self.broken_line_end {
-            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
-        }
         let text = line
             .strip_suffix('\n')
             .unwrap_or_else(|| panic!("no line feed: {line:?}"));

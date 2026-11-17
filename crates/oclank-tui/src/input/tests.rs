@@ -1,3 +1,4 @@
+use oclank_core::redact::Redactor;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
 
@@ -25,7 +26,7 @@ fn submit(input: &mut Input) -> Edit {
 
 fn lines(input: &Input, width: u16) -> Vec<String> {
     input
-        .layout(width)
+        .layout(width, &Redactor::new())
         .0
         .iter()
         .map(ToString::to_string)
@@ -145,20 +146,32 @@ fn modified_letters_are_not_typed() {
 #[test]
 fn wraps_by_character_and_places_the_cursor() {
     let mut input = typed("abcdefg");
-    assert_eq!(input.layout(6).1, Some(Position::new(5, 1)));
+    assert_eq!(
+        input.layout(6, &Redactor::new()).1,
+        Some(Position::new(5, 1))
+    );
     assert_eq!(lines(&input, 6), ["› abcd", "  efg"]);
     input.key(key(KeyCode::Home));
-    assert_eq!(input.layout(6).1, Some(Position::new(2, 0)));
+    assert_eq!(
+        input.layout(6, &Redactor::new()).1,
+        Some(Position::new(2, 0))
+    );
     input.key(key(KeyCode::End));
     input.key(key(KeyCode::Char('h')));
-    assert_eq!(input.layout(6).1, Some(Position::new(2, 2)));
+    assert_eq!(
+        input.layout(6, &Redactor::new()).1,
+        Some(Position::new(2, 2))
+    );
 }
 
 #[test]
 fn wide_characters_wrap_whole() {
     let input = typed("日本語");
     assert_eq!(lines(&input, 6), ["› 日本", "  語"]);
-    assert_eq!(input.layout(6).1, Some(Position::new(4, 1)));
+    assert_eq!(
+        input.layout(6, &Redactor::new()).1,
+        Some(Position::new(4, 1))
+    );
 }
 
 #[test]
@@ -180,17 +193,26 @@ fn lays_out_graphemes_by_the_cells_ratatui_gives_them() {
         lines(&marks, 7),
         ["› \u{FF8A}\u{FF9E}", "  \u{FF8A}\u{FF9E}"]
     );
-    assert_eq!(marks.layout(7).1, Some(Position::new(5, 1)));
+    assert_eq!(
+        marks.layout(7, &Redactor::new()).1,
+        Some(Position::new(5, 1))
+    );
     let mut accent = Input::default();
     accent.paste("e\u{301}x");
     accent.key(key(KeyCode::Home));
     accent.key(key(KeyCode::Right));
-    assert_eq!(accent.layout(20).1, Some(Position::new(2, 0)));
+    assert_eq!(
+        accent.layout(20, &Redactor::new()).1,
+        Some(Position::new(2, 0))
+    );
     let mut hidden = Input::default();
     hidden.paste("a\u{200B}b");
     assert_eq!(lines(&hidden, 20), ["› ab"]);
     hidden.key(key(KeyCode::Left));
-    assert_eq!(hidden.layout(20).1, Some(Position::new(3, 0)));
+    assert_eq!(
+        hidden.layout(20, &Redactor::new()).1,
+        Some(Position::new(3, 0))
+    );
 }
 
 #[test]
@@ -199,5 +221,26 @@ fn a_narrow_input_cuts_its_prompt_and_stands_in_for_what_cannot_fit() {
     // The last line is the cursor's, after a full one.
     assert_eq!(lines(&input, 2), ["›\u{FFFD}", " a", " "]);
     assert_eq!(lines(&input, 1), ["\u{FFFD}", "a", ""]);
-    assert_eq!(input.layout(0), (Vec::new(), None));
+    assert_eq!(input.layout(0, &Redactor::new()), (Vec::new(), None));
+}
+
+#[test]
+fn a_key_is_drawn_as_the_marker_and_submitted_as_typed() {
+    let mut redactor = Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
+    let mut input = Input::default();
+    input.paste("use abcdefgh-1234 now");
+    let (lines, cursor) = input.layout(60, &redactor);
+    let shown: Vec<String> = lines.iter().map(ToString::to_string).collect();
+    assert_eq!(shown, ["› use [REDACTED:credential] now"]);
+    assert_eq!(cursor, Some(Position::new(31, 0)));
+    for _ in 0..6 {
+        input.key(key(KeyCode::Left));
+    }
+    // Inside the key, the cursor sits after its marker.
+    assert_eq!(input.layout(60, &redactor).1, Some(Position::new(27, 0)));
+    assert_eq!(
+        submit(&mut input),
+        Edit::Submitted("use abcdefgh-1234 now".to_owned())
+    );
 }

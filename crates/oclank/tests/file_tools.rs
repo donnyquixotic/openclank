@@ -9,6 +9,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use oclank_core::permissions::Exclusions;
@@ -36,7 +37,7 @@ impl Drop for Scratch {
 
 fn tools(root: &Path) -> FileTools {
     let workspace = Workspace::open(root, &[]).unwrap();
-    FileTools::new(workspace, None, &Exclusions::default())
+    FileTools::new(workspace, None, &Exclusions::default(), Arc::default())
 }
 
 fn args(text: &str) -> JsonObject {
@@ -107,7 +108,7 @@ fn an_excluded_guidance_name_stays_excluded_when_it_links_to_an_allowed_file() {
     let workspace = Workspace::open(&root.0, &[]).unwrap();
     let mut excluded = Exclusions::default();
     excluded.add(&root.0, &["AGENTS.md".to_owned()]).unwrap();
-    let tools = FileTools::new(workspace, None, &excluded);
+    let tools = FileTools::new(workspace, None, &excluded, Arc::default());
     assert!(
         !tools.guidance().contains("linked rules"),
         "{}",

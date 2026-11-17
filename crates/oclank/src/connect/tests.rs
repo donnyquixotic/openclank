@@ -121,6 +121,26 @@ fn failure(endpoint: &str, name: &str) -> ConnectError {
 }
 
 #[test]
+fn every_configured_key_is_redacted_and_nothing_else() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    let other = "leaky-key-0123456789";
+    crate::keys::Keychain::write(&keychain, "leaky", other).unwrap();
+    let mut redactor = Redactor::new();
+    let connection = attempt_with(
+        &keychain,
+        "openrouter",
+        "anthropic/claude-sonnet-5.5",
+        &mut redactor,
+    )
+    .unwrap();
+    let shaped = concat!("sk-", "abcdefghijklmnopqrstuvwxyz0123");
+    let text = format!("{KEY} {other} {shaped}");
+    let expected = format!("[REDACTED:credential] [REDACTED:credential] {shaped}");
+    assert_eq!(connection.redactor.redact(&text), expected);
+    assert_eq!(redactor.redact(&text), expected);
+}
+
+#[test]
 fn a_catalog_model_connects_with_its_key_withheld() {
     let keychain = FakeKeychain::with("openrouter", KEY);
     let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
@@ -29,7 +31,7 @@ fn rows(buffer: &Buffer) -> Vec<String> {
 #[test]
 fn a_line_finished_across_a_resize_is_written_whole_at_the_new_width() {
     let mut screen = Screen::open(TestBackend::new(40, 6), 3).unwrap();
-    let mut app = App::new();
+    let mut app = App::new(Arc::default());
     let line = "a line of sixty columns, which is wider than forty columns!";
     app.apply(&delta(1, &format!("{line}\n\nnext")));
     screen.terminal.backend_mut().inner_mut().resize(80, 6);
@@ -44,7 +46,7 @@ fn a_line_finished_across_a_resize_is_written_whole_at_the_new_width() {
 fn finished_lines_wait_while_the_terminal_has_no_cell() {
     for (width, height) in [(0, 6), (40, 0)] {
         let mut screen = Screen::open(TestBackend::new(40, 6), 3).unwrap();
-        let mut app = App::new();
+        let mut app = App::new(Arc::default());
         app.apply(&delta(1, "kept for later\n\nnext"));
         screen
             .terminal
@@ -166,7 +168,7 @@ fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
         vec![Size::new(40, 0), Size::new(40, 6)],
     ] {
         let mut screen = Screen::open(Scripted::new(40, 6), 3).unwrap();
-        let mut app = App::new();
+        let mut app = App::new(Arc::default());
         app.apply(&delta(1, "kept\n\nnext"));
         Scripted::report(&screen, &script);
         screen.write_finished(&mut app).unwrap();
@@ -186,7 +188,7 @@ fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
 #[test]
 fn a_size_ratatui_read_while_drawing_is_the_one_held_for_the_next_lines() {
     let mut screen = Screen::open(Scripted::new(80, 6), 3).unwrap();
-    let mut app = App::new();
+    let mut app = App::new(Arc::default());
     screen.write_finished(&mut app).unwrap();
     Scripted::report(&screen, &[Size::new(40, 6)]);
     screen.paint(&app).unwrap();

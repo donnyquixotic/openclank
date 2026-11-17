@@ -66,8 +66,9 @@ pub(crate) fn is_echo(model: &ModelRef) -> bool {
 }
 
 /// The connection to `model`, configured by `config` with keys from `keys`.
-/// The key joins `redactor` before anything else can fail, so the caller
-/// can redact what it shows of a failure with the same redactor.
+/// Its key, and every other configured endpoint's key that can be read,
+/// join `redactor` before anything else can fail, so the caller can redact
+/// what it shows of a failure with the same redactor.
 ///
 /// # Errors
 ///
@@ -80,6 +81,15 @@ pub(crate) fn connect(
     keys: &KeyStore<'_>,
     redactor: &mut Redactor,
 ) -> Result<Connection, ConnectError> {
+    // Every configured key is replaced, not only the session's. One that
+    // cannot be read is in no use, so there is nothing of it to replace.
+    for (id, endpoint) in &config.endpoints {
+        if *id != model.endpoint
+            && let Some(Ok(key)) = endpoint.key.as_ref().map(|source| keys.read(id, source))
+        {
+            key.register(redactor)?;
+        }
+    }
     connect_with(
         model,
         config,

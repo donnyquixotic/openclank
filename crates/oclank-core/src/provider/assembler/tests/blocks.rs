@@ -115,6 +115,27 @@ fn display_of(redactor: &Redactor, raw: &str) -> String {
 }
 
 #[test]
+fn a_key_across_a_cut_is_redacted_before_it() {
+    let key = "hunter2-hunter2";
+    let mut redactor = Redactor::new();
+    redactor.add_key(key).unwrap();
+    // The key's last byte would fall past the 4 KiB bound of a display.
+    let raw = format!("{}{key}", "y".repeat(4096 - key.len() + 1));
+    let display = display_of(&redactor, &raw);
+    assert!(!display.contains("hunter2-hunter"), "{display}");
+    assert!(display.starts_with(&"y".repeat(4082)));
+    // And past the 256-byte bound of a stop label.
+    let label = format!("{}{key}", "l".repeat(256 - key.len() + 1));
+    let mut events = vec![started(), text("x")];
+    events.extend(tail(StopReason::Other(label)));
+    let Some(StopReason::Other(named)) = done(run(&redactor, events).1).stop else {
+        panic!("a named stop");
+    };
+    assert!(!named.contains("hunter2-hunter"), "{named}");
+    assert!(named.len() <= 256);
+}
+
+#[test]
 fn a_display_is_cut_to_its_encoded_bound_at_a_character_boundary() {
     let redactor = Redactor::new();
     let control = "\u{1}".repeat(683);

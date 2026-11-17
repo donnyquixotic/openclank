@@ -43,6 +43,7 @@ fn child() {
         case: case.clone(),
         step: std::sync::atomic::AtomicUsize::new(0),
     });
+    let redactor = Arc::clone(&connection.redactor);
     let (sink, events) = mpsc::channel();
     let event_root = root.clone();
     let event_case = case.clone();
@@ -104,7 +105,7 @@ fn child() {
             std::process::exit(86);
         });
     }
-    let mut app = oclank_tui::App::new();
+    let mut app = oclank_tui::App::new(redactor);
     let shown = oclank_tui::run(&mut app, &events, &mut |command| {
         sender.blocking_send(command).ok();
     });

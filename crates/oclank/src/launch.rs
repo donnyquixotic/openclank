@@ -64,6 +64,8 @@ pub(crate) enum LaunchError {
     Connect(#[from] ConnectError),
     #[error("the working directory: {0}")]
     WorkingDir(io::Error),
+    #[error("the working directory's path holds a configured key; nothing was started")]
+    KeyInPath,
     #[error("{} is not trusted; nothing was started", .0.display())]
     Untrusted(PathBuf),
     #[error("the trusted folders: {0}")]
@@ -255,9 +257,10 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
     )
 }
 
-/// Starts the session at `place`: refuses a workspace whose path holds the
-/// connection's key, asks the trust question a new folder gets, reads the
-/// rules, and creates the session or resumes it.
+/// Starts the session at `place`: refuses a workspace whose path holds a
+/// configured key, which its records could name only redacted, asks the
+/// trust question a new folder gets, reads the rules, and creates the
+/// session or resumes it.
 pub(crate) fn start(
     place: Place,
     connection: Connection,
@@ -273,6 +276,9 @@ pub(crate) fn start(
         ..
     } = place;
     let root = recorded(&workspace);
+    if connection.redactor.finds_key(&root) {
+        return Err(LaunchError::KeyInPath);
+    }
     let folder = workspace
         .git()
         .map_or_else(|| workspace.root(), |git| &git.root);
@@ -286,6 +292,7 @@ pub(crate) fn start(
         workspace,
         personal.as_deref(),
         rules.exclusions(),
+        Arc::clone(&connection.redactor),
     ));
     let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);

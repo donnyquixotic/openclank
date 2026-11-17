@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::{encoded_len, encoded_prefix};
 use crate::record::JsonObject;
+use crate::redact::Redactor;
 
 /// The most calls one completion may hold, every occurrence counted.
 pub const MAX_CALLS: usize = 32;
@@ -146,9 +147,10 @@ impl Calls {
 
     /// Every call, in the order they started, as the content block every
     /// record and request carries: an executable call with its parsed
-    /// arguments, a rejected one with `{}` and a bounded copy of what
-    /// arrived.
-    pub(super) fn into_blocks(self) -> Vec<ContentBlock> {
+    /// arguments, a rejected one with `{}` and a copy of what arrived,
+    /// redacted and then bounded, since a cut through a key would leave a
+    /// part of it that redaction no longer recognizes.
+    pub(super) fn into_blocks(self, redactor: &Redactor) -> Vec<ContentBlock> {
         self.started
             .into_iter()
             .map(|call| {
@@ -163,7 +165,8 @@ impl Calls {
                             }
                             rejected @ Disposition::NotExecutable(_) => rejected,
                         };
-                        let display = encoded_prefix(&call.args, MAX_DISPLAY_BYTES).to_owned();
+                        let redacted = redactor.redact(&call.args);
+                        let display = encoded_prefix(&redacted, MAX_DISPLAY_BYTES).to_owned();
                         (disposition, JsonObject::new(), Some(display))
                     }
                 };

@@ -12,19 +12,23 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub use change::Change;
 
 use super::{MAX_EDIT_BYTES, ReadArgs, Stop, Stopped};
 use crate::hash::ContentHash;
 use crate::permissions::Exclusions;
+use crate::redact::Redactor;
 use crate::workspace::{Location, Workspace};
 
 /// The file tools of one session, with what the session has seen of each
 /// file: the last content it read or wrote, and the nested guidance it gave.
 pub struct FileTools {
     workspace: Workspace,
+    /// Redacts a line before a result cuts it, since a cut through a key
+    /// would leave a part of it that redaction no longer recognizes.
+    redactor: Arc<Redactor>,
     guidance: String,
     seen: Mutex<Seen>,
 }
@@ -54,12 +58,19 @@ pub enum ReadFailure {
 impl FileTools {
     /// The tools of a session in `workspace`, with the guidance it starts
     /// with: the personal file at `personal`, then each `AGENTS.md` from the
-    /// repository's top down to the workspace, none that `exclusions` name.
+    /// repository's top down to the workspace, none that `exclusions` name;
+    /// `redactor` is the session's.
     #[must_use]
-    pub fn new(workspace: Workspace, personal: Option<&Path>, exclusions: &Exclusions) -> Self {
+    pub fn new(
+        workspace: Workspace,
+        personal: Option<&Path>,
+        exclusions: &Exclusions,
+        redactor: Arc<Redactor>,
+    ) -> Self {
         let guidance = guidance::at_start(&workspace, personal, exclusions);
         Self {
             workspace,
+            redactor,
             guidance,
             seen: Mutex::default(),
         }
@@ -115,7 +126,7 @@ impl FileTools {
         }
         let bytes = fs::read(location.path())?;
         stop.check()?;
-        let shown = text::render(&bytes, args.offset(), args.limit())
+        let shown = text::render(&bytes, args.offset(), args.limit(), &self.redactor)
             .map_err(|refusal| ReadFailure::Failed(refusal.to_string()))?;
         self.seen()
             .files
@@ -131,7 +142,7 @@ impl FileTools {
         exclusions: &Exclusions,
         result: String,
     ) -> String {
-        let fresh: Vec<_> = guidance::nested(&self.workspace, location, exclusions)
+        let fresh: Vec<_> = guidance::nested(&self.workspace, location, exclusions, &self.redactor)
             .into_iter()
             .filter(|(file, _)| self.seen().guidance.insert(file.clone()))
             .map(|(_, text)| text)
