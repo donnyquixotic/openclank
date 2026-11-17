@@ -13,15 +13,10 @@ pub(crate) enum Interaction {
     Headless,
 }
 
-impl Interaction {
-    /// Asks whether you trust the files in `folder`, unless the run is
-    /// headless, which does not ask. Returns whether the session may start.
-    pub(super) fn trust(self, folder: &Path) -> io::Result<bool> {
-        match self {
-            Self::Headless => Ok(true),
-            Self::Terminal => ask_trust(&mut io::stdin().lock(), &mut io::stderr().lock(), folder),
-        }
-    }
+/// Asks on the terminal whether you trust the files in `folder`, and
+/// returns whether the session may start.
+pub(super) fn trust(folder: &Path) -> io::Result<bool> {
+    ask_trust(&mut io::stdin().lock(), &mut io::stderr().lock(), folder)
 }
 
 /// Shows each problem with a rules file, which makes every command ask.
@@ -110,14 +105,5 @@ mod tests {
         ask_trust(&mut &b"n\n"[..], &mut out, Path::new("/work/\u{1b}]0;x")).unwrap();
         let shown = String::from_utf8(out).unwrap();
         assert!(!shown.contains('\u{1b}'), "{shown:?}");
-    }
-
-    #[test]
-    fn a_headless_start_does_not_ask() {
-        assert!(
-            Interaction::Headless
-                .trust(Path::new("/work/repo"))
-                .unwrap()
-        );
     }
 }

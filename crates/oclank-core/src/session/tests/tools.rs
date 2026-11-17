@@ -206,7 +206,7 @@ fn a_rejected_call_is_answered_by_its_disposition_even_when_not_offered() {
             )
         })
         .collect();
-    assert_eq!(answers[0].1, Some(DenyReason::Disposition));
+    assert_eq!(answers[0].1, Some(DenyReason::Rejected));
     assert_eq!(answers[0].2, "arguments were not valid JSON");
     let output = bodies.iter().find_map(|body| match body {
         RecordBody::ModelOutput(output) => Some(output),

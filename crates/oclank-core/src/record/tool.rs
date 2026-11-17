@@ -94,8 +94,8 @@ pub enum DenyReason {
     ProtectedPath,
     SecretExclusion,
     User,
-    /// The call's arguments were never executable.
-    Disposition,
+    /// The stream delivered the call broken, so it was never executable.
+    Rejected,
     /// The call named no tool the turn offered.
     NotOffered,
 }

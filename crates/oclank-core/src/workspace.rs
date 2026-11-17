@@ -14,18 +14,13 @@ use crate::permissions::Exclusions;
 #[derive(Clone, Debug)]
 pub struct Workspace {
     root: PathBuf,
-    git: Option<GitLayout>,
+    /// The top of the Git working tree around the workspace: the nearest
+    /// directory holding a `.git`.
+    git_root: Option<PathBuf>,
     /// Why a `.git` around the workspace could not be read, which leaves
     /// the workspace without a repository.
     unreadable_git: Option<String>,
     own: Vec<PathBuf>,
-}
-
-/// The Git repository a workspace lies in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GitLayout {
-    /// The top of the working tree, the directory holding `.git`.
-    pub root: PathBuf,
 }
 
 /// A path a tool call names, resolved.
@@ -49,8 +44,8 @@ impl Workspace {
     /// resolved.
     pub fn open(start: &Path, own: &[PathBuf]) -> io::Result<Self> {
         let root = fs::canonicalize(start)?;
-        let (git, unreadable_git) = match GitLayout::find(&root) {
-            Ok(git) => (git, None),
+        let (git_root, unreadable_git) = match git_root(&root) {
+            Ok(git_root) => (git_root, None),
             Err(error) => (None, Some(error.to_string())),
         };
         let own = own
@@ -59,7 +54,7 @@ impl Workspace {
             .collect::<io::Result<_>>()?;
         Ok(Self {
             root,
-            git,
+            git_root,
             unreadable_git,
             own,
         })
@@ -78,10 +73,17 @@ impl Workspace {
         &self.root
     }
 
-    /// The repository the workspace lies in, if any.
+    /// The top of the Git working tree the workspace lies in, if any.
     #[must_use]
-    pub const fn git(&self) -> Option<&GitLayout> {
-        self.git.as_ref()
+    pub fn git_root(&self) -> Option<&Path> {
+        self.git_root.as_deref()
+    }
+
+    /// The project the workspace belongs to: its Git root, or else the
+    /// workspace itself.
+    #[must_use]
+    pub fn project_root(&self) -> &Path {
+        self.git_root().unwrap_or(&self.root)
     }
 
     /// Resolves `requested`, relative to the workspace unless absolute. A
@@ -159,23 +161,17 @@ impl Location {
     }
 }
 
-impl GitLayout {
-    /// Finds the nearest directory at or above `start` that holds a `.git`,
-    /// a directory or a file as a linked worktree has.
-    fn find(start: &Path) -> io::Result<Option<Self>> {
-        for dir in start.ancestors() {
-            match fs::metadata(dir.join(".git")) {
-                Ok(_) => {
-                    return Ok(Some(Self {
-                        root: dir.to_owned(),
-                    }));
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+/// The nearest directory at or above `start` that holds a `.git`, a
+/// directory or a file as a linked worktree has.
+fn git_root(start: &Path) -> io::Result<Option<PathBuf>> {
+    for dir in start.ancestors() {
+        match fs::metadata(dir.join(".git")) {
+            Ok(_) => return Ok(Some(dir.to_owned())),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
-        Ok(None)
     }
+    Ok(None)
 }
 
 /// `path` made absolute with links resolved, through its deepest existing

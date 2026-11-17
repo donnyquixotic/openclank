@@ -1,12 +1,9 @@
 //! The private key files: one per endpoint in the configuration's `keys`
 //! directory, a regular file readable by its owner alone where the platform
-//! says so with a mode, written whole through a rename. A file is read
-//! through one open, by a call that neither follows a link nor waits on a
-//! FIFO, and every check is made on that open handle, so nothing can be
-//! swapped in between a check and the read.
+//! says so with a mode, written whole through a rename.
 
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use crate::filesystem;
@@ -19,8 +16,8 @@ const MAX_FILE_BYTES: u64 = 8 * 1024;
 pub(crate) enum FileError {
     #[error(transparent)]
     Io(#[from] io::Error),
-    #[error("it is {0}, not a regular file")]
-    NotRegular(&'static str),
+    #[error("it is not a regular file")]
+    NotRegular,
     #[error("the keys directory that holds it is a link or not a directory")]
     DirNotDir,
     /// Only Unix says who may read a file with a mode.
@@ -37,81 +34,19 @@ pub(crate) enum FileError {
 
 /// The bytes of the key file at `path`, or `None` when there is none.
 pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, FileError> {
-    let file = match open(path) {
-        Ok(file) => file,
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(open_error(error)),
+        Err(error) => return Err(error.into()),
     };
-    check(&file.metadata()?)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
-    if !u64::try_from(bytes.len()).is_ok_and(|len| len <= MAX_FILE_BYTES) {
-        return Err(FileError::TooLarge);
+    if !metadata.is_file() {
+        return Err(FileError::NotRegular);
     }
-    Ok(Some(bytes))
-}
-
-fn check(metadata: &Metadata) -> Result<(), FileError> {
-    let kind = metadata.file_type();
-    if kind.is_symlink() {
-        return Err(FileError::NotRegular("a symbolic link"));
-    }
-    if kind.is_dir() {
-        return Err(FileError::NotRegular("a directory"));
-    }
-    if !kind.is_file() {
-        return Err(FileError::NotRegular("a special file"));
-    }
-    private(metadata)?;
+    private(&metadata)?;
     if metadata.len() > MAX_FILE_BYTES {
         return Err(FileError::TooLarge);
     }
-    Ok(())
-}
-
-/// Opens `path` for reading without following a final link, and without
-/// waiting for a writer if it is a FIFO.
-#[cfg(unix)]
-fn open(path: &Path) -> io::Result<File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-}
-
-/// Opens `path` for reading, a reparse point such as a link as itself
-/// rather than its target, and a directory as one, so that the handle check
-/// can refuse either. Windows has no FIFO a path can name.
-#[cfg(windows)]
-fn open(path: &Path) -> io::Result<File> {
-    use std::os::windows::fs::OpenOptionsExt;
-    // `FILE_FLAG_OPEN_REPARSE_POINT` and `FILE_FLAG_BACKUP_SEMANTICS` from
-    // the Windows API.
-    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS)
-        .open(path)
-}
-
-/// What a failed open means: a no-follow open that met a link fails with
-/// `ELOOP` on Unix.
-#[cfg(unix)]
-fn open_error(error: io::Error) -> FileError {
-    if error.raw_os_error() == Some(libc::ELOOP) {
-        FileError::NotRegular("a symbolic link")
-    } else {
-        FileError::Io(error)
-    }
-}
-
-/// What a failed open means: Windows opens a link as itself, and the
-/// handle check refuses it.
-#[cfg(windows)]
-const fn open_error(error: io::Error) -> FileError {
-    FileError::Io(error)
+    Ok(Some(fs::read(path)?))
 }
 
 /// Writes `bytes` as the key file at `path`, readable by its owner alone,

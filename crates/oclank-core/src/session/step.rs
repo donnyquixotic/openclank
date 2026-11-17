@@ -295,7 +295,12 @@ impl Session {
         let uses = match ended.completion {
             Some(completion) if !completion.content.is_empty() => {
                 let stopping = ended.end.is_some();
-                let uses = tool_uses(&completion.content, self.offering.as_ref(), stopping);
+                let uses = tool_uses(
+                    &completion.content,
+                    self.offering.as_ref(),
+                    &self.tools,
+                    stopping,
+                );
                 self.write_output(op, attempt, completion)?;
                 uses
             }

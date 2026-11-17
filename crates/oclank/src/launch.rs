@@ -340,9 +340,7 @@ pub(crate) fn start(
     if connection.redactor.finds_key(&root) {
         return Err(LaunchError::KeyInPath);
     }
-    let folder = workspace
-        .git()
-        .map_or_else(|| workspace.root(), |git| &git.root);
+    let folder = workspace.project_root();
     check_trust(interaction, &data, folder)?;
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
@@ -410,15 +408,17 @@ fn commands(
 /// Asks whether you trust `folder` unless it is listed already, and lists
 /// it on a yes; a headless start does not ask.
 fn check_trust(interaction: Interaction, data: &Path, folder: &Path) -> Result<(), LaunchError> {
-    if trust::trusted(data, folder).map_err(LaunchError::Trust)? {
-        return Ok(());
-    }
-    if !interaction.trust(folder).map_err(LaunchError::Output)? {
-        return Err(LaunchError::Untrusted(folder.to_owned()));
-    }
     match interaction {
-        Interaction::Terminal => trust::trust(data, folder).map_err(LaunchError::Trust),
         Interaction::Headless => Ok(()),
+        Interaction::Terminal => {
+            if trust::trusted(data, folder).map_err(LaunchError::Trust)? {
+                return Ok(());
+            }
+            if !interaction::trust(folder).map_err(LaunchError::Output)? {
+                return Err(LaunchError::Untrusted(folder.to_owned()));
+            }
+            trust::trust(data, folder).map_err(LaunchError::Trust)
+        }
     }
 }
 

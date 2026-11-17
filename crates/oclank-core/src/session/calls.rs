@@ -169,32 +169,35 @@ const fn offers_edits(mode: PermissionMode) -> bool {
     }
 }
 
-/// A tool use of a model output, as its call records it.
+/// A tool use of a model output, as its call records it, and how it is
+/// answered, decided before its arguments are read.
 pub(super) struct ToolUse {
     id: String,
     name: String,
-    call: Call,
+    /// The redacted copy of a rejected call's arguments; empty otherwise.
+    display: String,
+    route: Route,
 }
 
-/// What a tool use carries besides its name: only a call that may still
-/// run keeps a copy of its arguments.
-enum Call {
-    /// The assembler rejected it; the display is the redacted copy of its
-    /// arguments.
-    Rejected(RejectReason, String),
-    /// An executable call naming no tool the turn offers.
-    NotOffered,
-    /// An executable call of an offered tool in a turn already stopping.
+/// How a call is answered.
+enum Route {
+    Shell(Arc<dyn CommandBackend>, Arc<FileTools>, JsonObject),
+    Rejected(RejectReason),
+    /// The text names the tool as unavailable this turn or as unknown.
+    NotOffered(String),
+    /// The turn is stopping, so the offered call does not run.
     Stopping,
-    /// An offered tool and the arguments the assembler validated.
-    Offered(Offered, JsonObject),
+    Read(ReadTool, Arc<FileTools>, JsonObject),
+    Write(WriteTool, Arc<FileTools>, JsonObject),
 }
 
-/// The tool uses of `content`, in block order, as `offering` answers them;
-/// in a `stopping` turn no call keeps its arguments.
+/// The tool uses of `content`, in block order, as `offering` answers them
+/// and `tools` names what it leaves out; in a `stopping` turn no call keeps
+/// its arguments.
 pub(super) fn tool_uses(
     content: &[ContentBlock],
     offering: Option<&Offering>,
+    tools: &Registry,
     stopping: bool,
 ) -> Vec<ToolUse> {
     content
@@ -206,38 +209,44 @@ pub(super) fn tool_uses(
                 disposition,
                 args,
                 display,
-            } => Some(ToolUse {
-                id: id.clone(),
-                name: name.clone(),
-                call: match (
-                    disposition,
-                    offering.and_then(|offering| offering.offered(name)),
-                ) {
-                    (Disposition::NotExecutable(reason), _) => {
-                        Call::Rejected(*reason, display.clone().unwrap_or_default())
+            } => {
+                let offered = offering.and_then(|offering| offering.offered(name));
+                let (display, route) = match (disposition, offered) {
+                    (Disposition::NotExecutable(reason), _) => (
+                        display.clone().unwrap_or_default(),
+                        Route::Rejected(*reason),
+                    ),
+                    (Disposition::Executable, None) => {
+                        (String::new(), Route::NotOffered(tools.not_offered(name)))
                     }
-                    (Disposition::Executable, None) => Call::NotOffered,
-                    (Disposition::Executable, Some(_)) if stopping => Call::Stopping,
+                    (Disposition::Executable, Some(_)) if stopping => {
+                        (String::new(), Route::Stopping)
+                    }
                     (Disposition::Executable, Some(offered)) => {
-                        Call::Offered(offered, args.clone())
+                        (String::new(), offered.route(args.clone()))
                     }
-                },
-            }),
+                };
+                Some(ToolUse {
+                    id: id.clone(),
+                    name: name.clone(),
+                    display,
+                    route,
+                })
+            }
             _ => None,
         })
         .collect()
 }
 
-/// How a call is answered, decided before its arguments are read.
-enum Route {
-    Shell(Arc<dyn CommandBackend>, Arc<FileTools>, JsonObject),
-    Rejected(RejectReason),
-    /// The text names the tool as unavailable this turn or as unknown.
-    NotOffered(String),
-    /// The turn is stopping, so the offered call does not run.
-    Stopping,
-    Read(ReadTool, Arc<FileTools>, JsonObject),
-    Write(WriteTool, Arc<FileTools>, JsonObject),
+impl Offered {
+    /// How a call of this offered tool with `args` runs.
+    fn route(self, args: JsonObject) -> Route {
+        match self {
+            Self::Shell(backend, files) => Route::Shell(backend, files, args),
+            Self::Read(tool, backend) => Route::Read(tool, backend, args),
+            Self::Write(tool, backend) => Route::Write(tool, backend, args),
+        }
+    }
 }
 
 impl Session {
@@ -251,11 +260,27 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
         let mut ran = Ran::Finished;
-        for tool_use in uses {
+        for ToolUse {
+            id,
+            name,
+            display,
+            route,
+        } in uses
+        {
             let op = self.writer.next_seq();
             let stopping = stopping || ran != Ran::Finished || cancel.is_cancelled();
-            let (call, route) = self.route(op, tool_use, stopping);
-            self.append(RecordBody::ToolCall(call))?;
+            let route = match route {
+                Route::Shell(..) | Route::Read(..) | Route::Write(..) if stopping => {
+                    Route::Stopping
+                }
+                route => route,
+            };
+            self.append(RecordBody::ToolCall(ToolCall {
+                op,
+                call_id: id,
+                tool: name,
+                args_display: display,
+            }))?;
             match route {
                 Route::Shell(backend, files, args) => match ShellCall::validate(&args) {
                     Ok(call) => {
@@ -266,7 +291,7 @@ impl Session {
                     Err(_) => self.invalid_arguments(op, "shell")?,
                 },
                 Route::Rejected(reason) => {
-                    self.not_executed(op, Some(DenyReason::Disposition), rejected(reason))?;
+                    self.not_executed(op, Some(DenyReason::Rejected), rejected(reason))?;
                 }
                 Route::NotOffered(text) => {
                     self.not_executed(op, Some(DenyReason::NotOffered), &text)?;
@@ -294,36 +319,6 @@ impl Session {
             }
         }
         Ok(ran)
-    }
-
-    /// The call `tool_use` opens as `op`, and how it is answered.
-    fn route(&self, op: Op, tool_use: ToolUse, stopping: bool) -> (ToolCall, Route) {
-        let ToolUse { id, name, call } = tool_use;
-        let (args_display, route) = match call {
-            Call::Rejected(reason, display) => (display, Route::Rejected(reason)),
-            Call::NotOffered => (
-                String::new(),
-                Route::NotOffered(self.tools.not_offered(&name)),
-            ),
-            Call::Stopping => (String::new(), Route::Stopping),
-            Call::Offered(..) if stopping => (String::new(), Route::Stopping),
-            Call::Offered(Offered::Shell(backend, files), args) => {
-                (String::new(), Route::Shell(backend, files, args))
-            }
-            Call::Offered(Offered::Read(tool, backend), args) => {
-                (String::new(), Route::Read(tool, backend, args))
-            }
-            Call::Offered(Offered::Write(tool, backend), args) => {
-                (String::new(), Route::Write(tool, backend, args))
-            }
-        };
-        let call = ToolCall {
-            op,
-            call_id: id,
-            tool: name,
-            args_display,
-        };
-        (call, route)
     }
 
     /// Answers a call whose arguments fail its tool's schema, before any
