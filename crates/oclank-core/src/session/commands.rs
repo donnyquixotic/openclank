@@ -80,6 +80,9 @@ impl Session {
         self.inbox = Some(commands);
         self.quit = Some(quit.clone());
         self.ending = ending;
+        // What was sent before the session ran, such as `exec`'s prompt,
+        // joins the input waiting from before, so the first turn has it.
+        self.drain_inbox(None)?;
         let mut last = None;
         loop {
             while !self.quitting && self.ready()? {

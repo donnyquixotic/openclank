@@ -300,7 +300,8 @@ fn resume_lists_the_folders_sessions_and_picks_one_by_its_number() {
 
 #[test]
 fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
-    use oclank_core::record::{ApprovalRequested, Record, Seq, SessionId};
+    use oclank_core::provider::ContentBlock;
+    use oclank_core::record::{ApprovalRequested, ModelOutput, Record, Seq, SessionId};
 
     let session = SessionId::generate();
     let at = |seq, body| Record {
@@ -322,8 +323,20 @@ fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
         ),
         at(
             3,
-            RecordBody::ApprovalRequested(ApprovalRequested {
+            RecordBody::ModelOutput(ModelOutput {
                 op: Seq(3),
+                attempt: 1,
+                content: vec![ContentBlock::Text {
+                    text: "An answer of **its own**.".to_owned(),
+                }],
+                partial: false,
+                truncated_output: false,
+            }),
+        ),
+        at(
+            4,
+            RecordBody::ApprovalRequested(ApprovalRequested {
+                op: Seq(4),
                 display: "$ make".to_owned(),
                 for_session: None,
                 always: Vec::new(),

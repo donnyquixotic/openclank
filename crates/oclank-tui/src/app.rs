@@ -102,7 +102,7 @@ impl App {
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
         for record in records {
-            self.transcript.record(&record.body);
+            self.transcript.history(&record.body);
             self.status.record(&record.body);
         }
     }

@@ -164,22 +164,21 @@ impl Writer {
         self.write(body, true)
     }
 
-    /// Writes one line with the configured keys replaced. The whole line is
-    /// redacted, so a key cannot reach the file through any field.
+    /// Writes one line with the configured keys replaced. Every string in
+    /// the record is redacted on its own, so a key cannot reach the file
+    /// through any field and no replacement can change the line's shape.
     fn write(&mut self, body: RecordBody, sync: bool) -> Result<Appended, StoreError> {
-        let record = Record {
+        let mut record = Record {
             seq: self.next_seq,
             session: self.session,
             at: time::now(),
             body,
         };
-        let encoded = serde_json::to_string(&record)?;
-        let (mut line, record) = if let Cow::Owned(line) = self.redactor.redact(&encoded) {
-            let record = serde_json::from_str(&line)?;
-            (line, record)
-        } else {
-            (encoded, record)
-        };
+        let mut value = serde_json::to_value(&record)?;
+        if redact_strings(&mut value, &self.redactor) {
+            record = serde_json::from_value(value)?;
+        }
+        let mut line = serde_json::to_string(&record)?;
         // One write per line, so a crash can tear only the last one.
         line.push('\n');
         self.file.write_all(line.as_bytes())?;
@@ -211,6 +210,42 @@ impl Writer {
         let undo = self.dir.join("undo");
         fs::create_dir_all(&undo)?;
         fs::write(undo.join(op.to_string()), bytes)
+    }
+}
+
+/// Redacts every string in `value`, object keys included, and says whether
+/// any changed.
+fn redact_strings(value: &mut Value, redactor: &Redactor) -> bool {
+    match value {
+        Value::String(text) => match redactor.redact(text) {
+            Cow::Owned(clean) => {
+                *text = clean;
+                true
+            }
+            Cow::Borrowed(_) => false,
+        },
+        Value::Array(items) => items.iter_mut().fold(false, |changed, item| {
+            redact_strings(item, redactor) | changed
+        }),
+        Value::Object(fields) => {
+            let mut changed = false;
+            *fields = std::mem::take(fields)
+                .into_iter()
+                .map(|(key, mut field)| {
+                    changed |= redact_strings(&mut field, redactor);
+                    let key = match redactor.redact(&key) {
+                        Cow::Owned(clean) => {
+                            changed = true;
+                            clean
+                        }
+                        Cow::Borrowed(_) => key,
+                    };
+                    (key, field)
+                })
+                .collect();
+            changed
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => false,
     }
 }
 

@@ -413,3 +413,59 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
     assert!(written.contains("allow_local = true"), "{written}");
     assert!(written.contains("unmetered = true"), "{written}");
 }
+
+/// The configuration of an unreachable `fixture/small`, whose key comes
+/// from `OCLANK_TEST_KEY`.
+const UNREACHABLE: &str = "model = \"fixture/small\"\n\n[endpoints.fixture]\nprotocol = \"openai_compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nallow_local = true\nkey = { env = \"OCLANK_TEST_KEY\" }\n\n[[models]]\nendpoint = \"fixture\"\nmodel = \"small\"\nname = \"Small\"\ncontext = 8192\nmax_output = 1024\nprices = { input = \"1\", output = \"2\" }\nimages = false\ntools = true\nreasoning = \"none\"\n";
+
+/// Runs `oclank exec` with `args` on the configuration in `data`, the key
+/// variable set to `key` when there is one.
+fn exec_keyed(data: &Path, args: &[&str], key: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oclank"));
+    command
+        .current_dir(worktree())
+        .arg("exec")
+        .args(args)
+        .env("OCLANK_DATA_DIR", data)
+        .env("OCLANK_CONFIG_DIR", data.join("config"))
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .env_remove("OCLANK_MODEL")
+        .env_remove("OCLANK_TEST_KEY")
+        .stdin(Stdio::null());
+    if let Some(key) = key {
+        command.env("OCLANK_TEST_KEY", key);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn a_resumed_session_keeps_its_model_unless_that_model_is_no_longer_configured() {
+    let data = data_dir("exec-continue-model");
+    std::fs::create_dir_all(data.join("config")).unwrap();
+    std::fs::write(data.join("config/config.toml"), UNREACHABLE).unwrap();
+    // The request fails, but the session is recorded on its model.
+    let first = exec_keyed(&data, &["First."], Some(KEY));
+    assert_eq!(first.status.code(), Some(1), "{first:?}");
+    let lines = session_lines(&data).len();
+    // Still configured, but its key is missing: the resume fails, on no
+    // other model.
+    let keyless = exec_keyed(&data, &["--continue", "Second."], None);
+    assert_eq!(keyless.status.code(), Some(1), "{keyless:?}");
+    assert!(
+        String::from_utf8(keyless.stderr)
+            .unwrap()
+            .contains("OCLANK_TEST_KEY")
+    );
+    assert_eq!(session_lines(&data).len(), lines);
+    // No longer configured: the configured model takes over.
+    std::fs::write(data.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let moved = exec_keyed(&data, &["--continue", "Second."], None);
+    assert!(moved.status.success(), "{moved:?}");
+    let switched: Vec<Value> = session_lines(&data)
+        .iter()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|record| record["type"] == "model")
+        .collect();
+    assert_eq!(switched.len(), 1);
+    assert_eq!(switched[0]["model"]["endpoint"], "echo");
+}

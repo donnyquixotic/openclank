@@ -233,7 +233,8 @@ pub(crate) fn connection(
 
 /// The connection for a session at `place`: the model `flag` names, or
 /// else the one a resumed session names last while it is still configured,
-/// or else the configured one.
+/// or else the configured one. A recorded model that is configured but
+/// cannot be reached, for want of its key say, fails the launch.
 pub(crate) fn connection_at(
     place: &Place,
     flag: Option<&str>,
@@ -241,11 +242,27 @@ pub(crate) fn connection_at(
 ) -> Result<Connection, LaunchError> {
     if flag.is_none()
         && let Some(recorded) = place.recorded_model()
-        && let Ok(connection) = connection(Some(&recorded), redactor)
     {
-        return Ok(connection);
+        match connection(Some(&recorded), redactor) {
+            Err(error) if no_longer_configured(&error) => {}
+            connected => return connected,
+        }
     }
     connection(flag, redactor)
+}
+
+/// Whether `error` says a model is no longer configured: no configuration,
+/// no endpoint for it, or no catalog entry.
+const fn no_longer_configured(error: &LaunchError) -> bool {
+    matches!(
+        error,
+        LaunchError::NotConfigured(_)
+            | LaunchError::Config(ConfigError::Invalid {
+                problem: config::Problem::ModelEndpoint(_),
+                ..
+            })
+            | LaunchError::Connect(ConnectError::NotConfigured(_) | ConnectError::NotInCatalog(_))
+    )
 }
 
 /// Starts the session at `place`: refuses a workspace whose path holds the
@@ -393,6 +410,26 @@ impl Pause for Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_model_no_longer_configured_gives_way_to_the_configured_one() {
+        let removed = [
+            LaunchError::NotConfigured(PathBuf::from("config.toml")),
+            LaunchError::Config(ConfigError::Invalid {
+                path: PathBuf::from("config.toml"),
+                problem: config::Problem::ModelEndpoint("gone".to_owned()),
+            }),
+            LaunchError::Connect(ConnectError::NotConfigured("gone".to_owned())),
+            LaunchError::Connect(ConnectError::NotInCatalog("gone/model".to_owned())),
+        ];
+        assert!(removed.iter().all(no_longer_configured));
+        let unreachable = [
+            LaunchError::Connect(ConnectError::Echo),
+            LaunchError::Connect(ConnectError::KeyAtStart("there".to_owned())),
+            LaunchError::NoConfigDir,
+        ];
+        assert!(!unreachable.iter().any(no_longer_configured));
+    }
 
     #[test]
     fn shared_startup_supplies_the_literal_behavior_and_the_chosen_mode() {

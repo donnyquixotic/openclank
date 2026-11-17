@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::{iter, mem};
 
 use oclank_core::frontend::{Event, EventKind};
+use oclank_core::provider::ContentBlock;
 use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, UserInput};
 use oclank_core::redact::Redactor;
 use ratatui::style::{Color, Modifier, Style};
@@ -111,6 +112,19 @@ impl Transcript {
             started = true;
         }
         units
+    }
+
+    /// Takes in one record of a resumed session's history, whose replies
+    /// were never streamed: a reply is shown from its recorded text.
+    pub(crate) fn history(&mut self, body: &RecordBody) {
+        if let RecordBody::ModelOutput(output) = body {
+            for block in &output.content {
+                if let ContentBlock::Text { text } = block {
+                    self.stream(output.op, output.attempt, text);
+                }
+            }
+        }
+        self.record(body);
     }
 
     /// Takes in one record.

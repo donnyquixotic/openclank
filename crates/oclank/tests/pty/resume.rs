@@ -29,8 +29,14 @@ fn continue_shows_the_newest_conversation_and_goes_on_with_it() {
     let mut terminal = Terminal::arguments(&dir, &["--continue"]);
     terminal.wait_for("Trust this folder? [y/N]");
     terminal.answer("y");
-    terminal.wait_for("the first question");
     terminal.wait_for("nothing that was interrupted runs again");
+    // The echo model answered with the question, so the earlier
+    // conversation shows it twice: as the input, and as the answer.
+    until(
+        || terminal.shown().matches("the first question").count() >= 2,
+        "the earlier answer",
+        || terminal.shown(),
+    );
     terminal.submit("the second question");
     until(
         || {

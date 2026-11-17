@@ -209,6 +209,42 @@ fn input_queued_before_the_end_is_delivered_by_the_next_turn() {
 }
 
 #[test]
+fn a_prompt_sent_before_the_session_runs_joins_the_input_saved_from_before() {
+    let store = Store::new();
+    crashed(&store, &[], vec![input("Then deploy.", InputState::Queued)]);
+    let h = resume(&store, vec![reply("Not deploying.")]);
+    let (sender, commands) = tokio::sync::mpsc::channel(4);
+    sender
+        .try_send(Command::Submit(crate::frontend::Submission {
+            text: "Do not deploy.".to_owned(),
+            source: InputSource::ExecArg,
+        }))
+        .unwrap();
+    drop(sender);
+    block_on(
+        h.session
+            .run(commands, Ending::Exec, CancellationToken::new()),
+    )
+    .unwrap();
+    let started: Vec<usize> = records_of(&store)
+        .into_iter()
+        .filter_map(|record| match record.body {
+            RecordBody::TurnStarted(started) if started.turn > 1 => Some(started.inputs.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started, [2], "one turn delivers both");
+    let sent = &h.provider.requests()[0].messages;
+    assert_eq!(
+        sent[sent.len() - 2..],
+        [
+            text(MessageRole::User, "Then deploy."),
+            text(MessageRole::User, "Do not deploy."),
+        ]
+    );
+}
+
+#[test]
 fn a_resumed_session_runs_in_the_current_mode_and_records_a_changed_model() {
     let store = Store::new();
     crashed(&store, &[], Vec::new());

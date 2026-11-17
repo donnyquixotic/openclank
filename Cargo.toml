@@ -12,7 +12,6 @@ homepage = "https://openclank.ai"
 publish = false
 
 [workspace.dependencies]
-# Directory-relative opens retain their root across path replacement.
 # The engine, which every other crate builds on.
 oclank-core = { path = "crates/oclank-core" }
 # The model provider adapters.
