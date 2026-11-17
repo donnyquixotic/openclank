@@ -90,7 +90,7 @@ nix = { version = "0.28.0", default-features = false, features = ["fs"] }
 # Safe descriptor mappings for native command processes.
 command-fds = { version = "=0.3.3", default-features = false }
 # A caught SIGPIPE handler lets exec restore normal target behavior.
-signal-hook = { version = "=0.3.18", default-features = false }
+signal-hook = { version = "=0.4.6", default-features = false }
 # Test-only.
 insta = "1.49.0"
 proptest = { version = "1.11.0", default-features = false, features = ["std"] }
