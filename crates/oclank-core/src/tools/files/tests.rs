@@ -128,6 +128,44 @@ fn guidance_comes_from_the_personal_file_and_the_repository_down_to_the_workspac
     assert!(!second.contains("Nested rules."));
 }
 
+/// The tools of a session whose redactor holds `key`.
+fn tools_knowing(root: &Scratch, key: &str) -> FileTools {
+    let mut redactor = Redactor::new();
+    redactor.add_key(key).unwrap();
+    FileTools::new(
+        Workspace::open(root, &[]).unwrap(),
+        None,
+        &Exclusions::default(),
+        Arc::new(redactor),
+    )
+}
+
+#[test]
+fn a_key_across_a_grep_or_guidance_cut_is_redacted_before_it() {
+    let key = "hunter2-hunter2";
+    let root = Scratch::new();
+    fs::create_dir(root.join(".git")).unwrap();
+    // The key's last characters would fall past grep's 500-character cut.
+    root.file("long.txt", &format!("{}{key} after\n", "y".repeat(495)));
+    let tools = tools_knowing(&root, key);
+    let found = run(
+        &tools,
+        ReadTool::Grep,
+        json!({"pattern": "yyy", "path": "."}),
+    )
+    .unwrap();
+    assert!(!found.contains("hunter"), "{found}");
+    assert!(found.contains(&"y".repeat(495)), "{found}");
+    // And past the 32 KiB cut of nested guidance.
+    let label = "Repository guidance from src/AGENTS.md (applies to src/):\n";
+    let padding = "x".repeat(32 * 1024 - label.len() - 5);
+    root.file("src/AGENTS.md", &format!("{padding}{key} tail"));
+    root.file("src/lib.rs", "fn main() {}\n");
+    let read = run(&tools, ReadTool::Read, json!({"path": "src/lib.rs"})).unwrap();
+    assert!(!read.contains("hunter"), "{read}");
+    assert!(read.contains(&padding));
+}
+
 #[test]
 fn listings_and_searches_skip_ignored_excluded_and_git_entries() {
     let root = Scratch::new();
