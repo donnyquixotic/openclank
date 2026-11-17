@@ -448,3 +448,44 @@ fn exec_refuses_to_start_in_full_auto() {
         "oclank: full-auto runs commands in the sandbox, which is not available here"
     );
 }
+
+#[test]
+fn a_continued_session_starts_in_the_configured_mode_too() {
+    let data = data_dir("exec-mode-continue");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "model = \"echo/echo\"\nmode = \"read-only\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_oclank"))
+            .current_dir(worktree())
+            .arg("exec")
+            .args(args)
+            .env("OCLANK_DATA_DIR", &data)
+            .env("OCLANK_CONFIG_DIR", &config)
+            .env("OCLANK_NO_KEYCHAIN", "1")
+            .env_remove("OCLANK_MODEL")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["Hello."]).status.success());
+    let continued = run(&["--continue", "--json", "Again."]);
+    assert!(continued.status.success(), "{continued:?}");
+    let modes: Vec<String> = String::from_utf8(continued.stdout)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains(r#""type":"mode""#))
+        .map(str::to_owned)
+        .collect();
+    assert_ne!(modes, Vec::<String>::new());
+    assert!(
+        modes
+            .iter()
+            .all(|line| line.contains(r#""mode":"read-only""#)),
+        "{modes:?}"
+    );
+}

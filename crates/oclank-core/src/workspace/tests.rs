@@ -93,8 +93,6 @@ fn the_repository_is_found_above_the_workspace() {
     let workspace = Workspace::open(&root.join("crates/core"), &[]).unwrap();
     let git = workspace.git().unwrap();
     assert_eq!(git.root, *root);
-    assert_eq!(git.git_dir, root.join(".git"));
-    assert_eq!(git.common_dir, root.join(".git"));
     assert!(
         Workspace::open(&root.join("crates"), &[])
             .unwrap()
@@ -104,18 +102,26 @@ fn the_repository_is_found_above_the_workspace() {
 }
 
 #[test]
-fn a_linked_worktree_names_its_metadata_and_the_shared_directory() {
+fn a_linked_worktree_is_the_root_of_its_repository() {
     let root = Scratch::new();
-    let common = root.join("main/.git");
-    let private = common.join("worktrees/feature");
-    fs::create_dir_all(&private).unwrap();
-    fs::write(private.join("commondir"), "../..\n").unwrap();
-    root.file("feature/.git", &format!("gitdir: {}\n", private.display()));
-    let workspace = Workspace::open(&root.join("feature"), &[]).unwrap();
-    let git = workspace.git().unwrap();
-    assert_eq!(git.root, root.join("feature"));
-    assert_eq!(git.git_dir, private);
-    assert_eq!(git.common_dir, common);
+    root.file(
+        "feature/.git",
+        "gitdir: /elsewhere/.git/worktrees/feature\n",
+    );
+    fs::create_dir_all(root.join("feature/src")).unwrap();
+    let workspace = Workspace::open(&root.join("feature/src"), &[]).unwrap();
+    assert_eq!(workspace.git().unwrap().root, root.join("feature"));
+    assert_eq!(workspace.unreadable_git(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_entry_that_cannot_be_read_leaves_the_workspace_without_a_repository() {
+    let root = Scratch::new();
+    std::os::unix::fs::symlink(".git", root.join(".git")).unwrap();
+    let workspace = Workspace::open(&root, &[]).unwrap();
+    assert_eq!(workspace.git(), None);
+    assert!(workspace.unreadable_git().is_some());
 }
 
 #[test]

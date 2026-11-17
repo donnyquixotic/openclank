@@ -248,8 +248,8 @@ fn recorded(workspace: &Workspace) -> String {
 }
 
 /// The connection to the model `flag` names, or else `OCLANK_MODEL`, or
-/// else the configuration. The built-in echo is chosen without reading the
-/// configuration at all.
+/// else the configuration. The built-in echo needs no configuration; when
+/// there is one, its mode still applies.
 pub(crate) fn connection(
     flag: Option<&str>,
     redactor: &mut Redactor,
@@ -259,7 +259,14 @@ pub(crate) fn connection(
         None => config::model_variable()?,
     };
     if let Some(model) = chosen.as_ref().filter(|model| connect::is_echo(model)) {
-        return Ok(connect::echo(model)?);
+        // The echo needs no configuration, but one there still sets the
+        // mode, a resumed echo session's included.
+        let mut echo = connect::echo(model)?;
+        echo.mode = match paths::config_dir() {
+            Some(dir) => config::load(&dir, chosen.clone())?.and_then(|config| config.mode),
+            None => None,
+        };
+        return Ok(echo);
     }
     let dir = paths::config_dir().ok_or(LaunchError::NoConfigDir)?;
     let file = dir.join(config::FILE);

@@ -21,15 +21,11 @@ pub struct Workspace {
     own: Vec<PathBuf>,
 }
 
-/// Where Git keeps a repository's working tree and metadata.
+/// The Git repository a workspace lies in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitLayout {
     /// The top of the working tree, the directory holding `.git`.
     pub root: PathBuf,
-    /// This working tree's own metadata directory.
-    pub git_dir: PathBuf,
-    /// The metadata linked worktrees share; the same as `git_dir` otherwise.
-    pub common_dir: PathBuf,
 }
 
 /// A path a tool call names, resolved.
@@ -164,33 +160,19 @@ impl Location {
 }
 
 impl GitLayout {
-    /// Finds the nearest `.git` at or above `start`, as Git does: a directory,
-    /// or a file naming one with `gitdir:`.
+    /// Finds the nearest directory at or above `start` that holds a `.git`,
+    /// a directory or a file as a linked worktree has.
     fn find(start: &Path) -> io::Result<Option<Self>> {
         for dir in start.ancestors() {
-            let marker = dir.join(".git");
-            let git_dir = match fs::metadata(&marker) {
-                Ok(metadata) if metadata.is_dir() => marker,
+            match fs::metadata(dir.join(".git")) {
                 Ok(_) => {
-                    let text = fs::read_to_string(&marker)?;
-                    let target = text.strip_prefix("gitdir:").map(str::trim).ok_or_else(|| {
-                        io::Error::other(format!("{} names no gitdir", marker.display()))
-                    })?;
-                    fs::canonicalize(dir.join(target))?
+                    return Ok(Some(Self {
+                        root: dir.to_owned(),
+                    }));
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
-            };
-            let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
-                Ok(text) => fs::canonicalize(git_dir.join(text.trim()))?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => git_dir.clone(),
-                Err(error) => return Err(error),
-            };
-            return Ok(Some(Self {
-                root: dir.to_owned(),
-                git_dir,
-                common_dir,
-            }));
+            }
         }
         Ok(None)
     }

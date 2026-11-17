@@ -389,12 +389,13 @@ fn a_session_records_the_directory_it_started_in_as_its_workspace() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_unreadable_repository_is_a_warning_and_the_session_still_starts() {
     let data = data_dir("exec-unreadable-git");
     let worktree = data.join("work");
     std::fs::create_dir_all(&worktree).unwrap();
-    std::fs::write(worktree.join(".git"), "not a gitdir line\n").unwrap();
+    std::os::unix::fs::symlink(".git", worktree.join(".git")).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
         .args(["exec", "Hello."])
         .current_dir(&worktree)
@@ -407,7 +408,7 @@ fn an_unreadable_repository_is_a_warning_and_the_session_still_starts() {
     assert!(output.status.success(), "{output:?}");
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains("the repository here cannot be read") && stderr.contains("names no gitdir"),
+        stderr.contains("the repository here cannot be read"),
         "{stderr}"
     );
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hello.\n");
