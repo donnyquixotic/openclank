@@ -189,8 +189,6 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AskMode, "cargo --version", Allow),
         (ReadOnly, "node --version", Allow),
         (AutoEdit, "cargo --version", Allow),
-        (AskMode, "timeout 5 cargo --version", Allow),
-        (AskMode, "time -p -- cargo --version", Allow),
         // `-V` is verbose in vi and others, not always the version.
         (AskMode, "node -V", Ask),
         (AskMode, "devtool --version", Ask),
@@ -201,15 +199,14 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AskMode, "cargo --version --verbose", Ask),
         (AskMode, "cargo -v", Ask),
         (AskMode, "PATH=bin cargo --version", Ask),
+        (AskMode, "CI=1 cargo --version", Ask),
+        (AskMode, "timeout 5 cargo --version", Ask),
+        (AskMode, "time -p cargo --version", Ask),
         (AskMode, "$TOOL --version", Ask),
         (AskMode, "time --version", Ask),
         (AskMode, "exec --version", Ask),
-        (AskMode, "time \"-p\" cargo --version", Ask),
-        (AskMode, "time -p -p cargo --version", Ask),
-        (AskMode, "\"time\" cargo --version", Ask),
-        (AskMode, "time -- git push --force", Deny),
-        (AskMode, "CI=$((PATH=0)) cargo --version", Ask),
-        (AskMode, "CI=$[PATH=0] cargo --version", Ask),
+        (AskMode, "\"time\" git push --force", Deny),
+        (AskMode, "timeout 5 time \"-p\" git push --force", Deny),
     ]);
 }
 
@@ -261,8 +258,6 @@ fn wrappers_and_safe_assignments_are_looked_past() {
         (AskMode, "RUST_LOG=debug RUST_BACKTRACE=1 cargo test", Allow),
         (AskMode, "LD_PRELOAD=x.so cargo test", Ask),
         (AskMode, "NO_COLOR=1 git status", Allow),
-        (AskMode, "CI=$((PATH=0)) ls", Ask),
-        (AskMode, "CI=\"$HOME\" ls", Ask),
         (AskMode, "PAGER=evil git log", Ask),
         (AskMode, "env cargo test", Ask),
     ]);

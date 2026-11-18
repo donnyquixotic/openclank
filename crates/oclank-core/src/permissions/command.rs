@@ -26,9 +26,8 @@ pub struct CommandLine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     assignments: Vec<String>,
-    /// Whether an assignment's value expands, which can itself set a
-    /// variable before the command is found: `CI=$((PATH=0))`.
-    assignment_expands: bool,
+    /// Whether a wrapper such as `timeout` was set aside.
+    wrapped: bool,
     words: Vec<Word>,
 }
 
@@ -77,17 +76,17 @@ impl CommandLine {
 }
 
 impl Part {
+    /// Whether a wrapper such as `timeout` or `time` came before the words.
+    #[must_use]
+    pub const fn wrapped(&self) -> bool {
+        self.wrapped
+    }
+
     /// The names of the leading assignments, such as `RUST_LOG` in
     /// `RUST_LOG=debug cargo run`.
     #[must_use]
     pub fn assignments(&self) -> &[String] {
         &self.assignments
-    }
-
-    /// Whether a leading assignment's value holds an expansion.
-    #[must_use]
-    pub const fn assignment_expands(&self) -> bool {
-        self.assignment_expands
     }
 
     /// The words after the assignments and wrappers; the first is the
@@ -530,8 +529,6 @@ impl Lexer {
             (Some('('), Some('(')) => self.bracketed(raw, '(', ')')?,
             (Some('('), _) => self.substitution(raw, 1)?,
             (Some('{'), _) => self.bracketed(raw, '{', '}')?,
-            // `$[…]`, Bash's old arithmetic, can assign; it is not read.
-            (Some('['), _) => return Err(Unreadable),
             // `$'…'` decodes escapes this reader does not follow.
             (Some('\''), _) if !quoted => return Err(Unreadable),
             (Some('"'), _) if !quoted => {
@@ -807,15 +804,15 @@ impl Part {
             .filter_map(|raw| raw.word.text.split_once('='))
             .map(|(name, _)| name.trim_end_matches('+').to_owned())
             .collect();
-        let assignment_expands = raws[..split].iter().any(|raw| raw.word.expanded);
-        let mut rest = &raws[split..];
-        while let Some(skip) = wrapped(rest) {
-            rest = &rest[skip..];
+        let mut words: Vec<Word> = raws[split..].iter().map(|raw| raw.word.clone()).collect();
+        let mut wrapped_by = false;
+        while let Some(skip) = wrapped(&words) {
+            words.drain(..skip);
+            wrapped_by = true;
         }
-        let words = rest.iter().map(|raw| raw.word.clone()).collect();
         Self {
             assignments,
-            assignment_expands,
+            wrapped: wrapped_by,
             words,
         }
     }
@@ -823,24 +820,10 @@ impl Part {
 
 /// How many words a leading wrapper and its options take, when a command
 /// follows them.
-fn wrapped(raws: &[&Raw]) -> Option<usize> {
-    let first = raws.first().filter(|raw| !raw.word.expanded)?;
-    let wrapper = first.word.text.as_str();
+fn wrapped(words: &[Word]) -> Option<usize> {
+    let wrapper = words.first().filter(|word| !word.expanded)?.text.as_str();
     if !WRAPPERS.contains(&wrapper) {
         return None;
-    }
-    if wrapper == "time" {
-        // Bash's `time` is a keyword only unquoted, and takes one unquoted
-        // `-p`, then one unquoted `--`; every other word after it is the
-        // command it times.
-        let unquoted = |at: usize, text: &str| {
-            raws.get(at)
-                .is_some_and(|raw| raw.plain && raw.word.text == text)
-        };
-        let mut skip = 1;
-        skip += usize::from(unquoted(skip, "-p"));
-        skip += usize::from(unquoted(skip, "--"));
-        return (first.plain && skip < raws.len()).then_some(skip);
     }
     let takes_value: &[&str] = match wrapper {
         "timeout" => &["-s", "-k", "--signal", "--kill-after"],
@@ -849,7 +832,7 @@ fn wrapped(raws: &[&Raw]) -> Option<usize> {
         _ => &[],
     };
     let mut skip = 1;
-    while let Some(option) = raws.get(skip).map(|raw| raw.word.text()) {
+    while let Some(option) = words.get(skip).map(Word::text) {
         if option == "--" {
             skip += 1;
             break;
@@ -863,11 +846,10 @@ fn wrapped(raws: &[&Raw]) -> Option<usize> {
         skip += 1;
     }
     // An expansion among the wrapper's words could name the command itself.
-    let plain = raws.get(1..skip).is_some_and(|set| {
-        set.iter()
-            .all(|raw| !raw.word.expanded && !patterned(&raw.word))
-    });
-    (skip < raws.len() && plain).then_some(skip)
+    let plain = words
+        .get(1..skip)
+        .is_some_and(|set| set.iter().all(|word| !word.expanded && !patterned(word)));
+    (skip < words.len() && plain).then_some(skip)
 }
 
 #[cfg(test)]

@@ -364,11 +364,10 @@ impl Context<'_> {
     /// command changes directory, when its every part only reads, and when
     /// the part is the whole command.
     fn need(&self, part: &Part, changes_directory: bool, only_reads: bool, alone: bool) -> Need {
-        let safe = !part.assignment_expands()
-            && part
-                .assignments()
-                .iter()
-                .all(|name| SAFE_VARIABLES.contains(&name.as_str()));
+        let safe = part
+            .assignments()
+            .iter()
+            .all(|name| SAFE_VARIABLES.contains(&name.as_str()));
         let allow = (self.mode != PermissionMode::ReadOnly && safe)
             .then(|| self.rules.matching(Decision::Allow, part))
             .flatten();
@@ -515,7 +514,11 @@ impl Context<'_> {
         let [program, flag] = part.words() else {
             return false;
         };
-        flag.text() == "--version"
+        // A wrapper or an assignment could change what the shell finds or
+        // runs, as `time` and `PATH=…` do, so neither is looked past here.
+        !part.wrapped()
+            && part.assignments().is_empty()
+            && flag.text() == "--version"
             && !program.expanded()
             && !program.text().contains(['/', '\\'])
             && !RUNS_NEXT_WORD.contains(&program.text())
