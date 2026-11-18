@@ -4,8 +4,9 @@
 //!
 //! One process writes a session at a time, under an advisory lock that dies
 //! with the process. Opening a session again cuts off a torn final line,
-//! which is all a crash mid-append can leave, and refuses a file in any
-//! schema but this build's.
+//! which is all a crash mid-append can leave, and refuses a file another
+//! version wrote: one in another schema, or holding a record type this
+//! build doesn't know.
 
 use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
+use serde_json::error::Category;
 
 use super::{Op, Record, RecordBody, Repair, SCHEMA, Seq, SessionId, time};
 use crate::redact::Redactor;
@@ -45,8 +47,22 @@ pub enum OpenError {
     /// Another OpenClank process holds it.
     #[error("session {0} is open in another terminal")]
     InUse(SessionId),
-    #[error("session {id} is in record schema {schema}, and this build reads only schema {SCHEMA}")]
+    #[error(
+        "session {id} was written by another version of OpenClank, in record schema {schema}; \
+         this build reads schema {SCHEMA}"
+    )]
     Schema { id: SessionId, schema: u64 },
+    /// Valid JSON that is not a record this build reads, such as a record
+    /// type added later.
+    #[error(
+        "session {id} was written by another version of OpenClank: line {line} holds a record \
+         this build doesn't know"
+    )]
+    UnknownRecord {
+        id: SessionId,
+        /// From 1.
+        line: usize,
+    },
     #[error("session {id}, line {line}: {reason}")]
     Corrupt {
         id: SessionId,
@@ -279,8 +295,8 @@ fn lock(dir: &Path) -> io::Result<Option<File>> {
 ///
 /// # Errors
 ///
-/// Returns [`OpenError`] for a session that is missing, open elsewhere, in
-/// another schema, or holds a line that is not a record.
+/// Returns [`OpenError`] for a session that is missing, open elsewhere,
+/// written by another version, or holds a line that is not a record.
 pub fn open(sessions: &Path, id: SessionId, redactor: Arc<Redactor>) -> Result<Opened, OpenError> {
     let dir = sessions.join(id.to_string());
     let path = dir.join(RECORDS);
@@ -357,7 +373,15 @@ fn parse(id: SessionId, lines: &[u8]) -> Result<Vec<Record>, OpenError> {
             check_schema(id, line)?;
         }
         let record: Record =
-            serde_json::from_slice(line).map_err(|error| corrupt(index + 1, error.to_string()))?;
+            serde_json::from_slice(line).map_err(|error| match error.classify() {
+                Category::Data => OpenError::UnknownRecord {
+                    id,
+                    line: index + 1,
+                },
+                Category::Io | Category::Syntax | Category::Eof => {
+                    corrupt(index + 1, error.to_string())
+                }
+            })?;
         if index == 0 && !matches!(record.body, RecordBody::Header(_)) {
             return Err(corrupt(1, "the first record is not a header".to_owned()));
         }

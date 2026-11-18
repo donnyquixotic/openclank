@@ -29,6 +29,8 @@ pub use types::*;
 use serde::{Deserialize, Serialize};
 
 /// The schema this build writes and reads; a file in any other is refused.
+/// It changes only when an existing record changes meaning: adding a record
+/// type keeps it, so the sessions written before stay readable.
 pub const SCHEMA: u32 = 8;
 
 /// One line of a session file.
