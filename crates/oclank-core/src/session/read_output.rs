@@ -1,0 +1,47 @@
+//! A `read_output` call: the session reads back a command's whole output,
+//! which it saved itself, so it needs no approval.
+
+use std::io;
+
+use super::{Session, SessionError};
+use crate::record::{
+    ErrorClass, ErrorInfo, JsonObject, Op, RecordBody, Seq, ToolIntent, ToolStatus,
+};
+use crate::tools::ReadOutputArgs;
+
+impl Session {
+    /// Answers `call`, recording its intent and outcome.
+    pub(super) fn read_output(
+        &mut self,
+        op: Op,
+        args: JsonObject,
+        call: &ReadOutputArgs,
+    ) -> Result<(), SessionError> {
+        self.append(RecordBody::ToolIntent(ToolIntent {
+            op,
+            tool: ReadOutputArgs::NAME.to_owned(),
+            args,
+        }))?;
+        match self.writer.saved_output(Seq(u64::from(call.id()))) {
+            Ok(output) => {
+                let text = call.render(&output, &self.redactor);
+                self.finish_call(op, ToolStatus::Ok, None, None, 0, &text)
+            }
+            Err(error) => {
+                let text = if error.kind() == io::ErrorKind::NotFound {
+                    format!(
+                        "No output is saved for id {}; only a command whose result was cut has one.",
+                        call.id()
+                    )
+                } else {
+                    format!("The saved output could not be read: {}.", error.kind())
+                };
+                let error = ErrorInfo {
+                    class: ErrorClass::Io,
+                    message: text.clone(),
+                };
+                self.finish_call(op, ToolStatus::Error, None, Some(error), 0, &text)
+            }
+        }
+    }
+}

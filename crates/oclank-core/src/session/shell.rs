@@ -103,10 +103,13 @@ impl Session {
         output: &CommandOutput,
     ) -> Described {
         let (status, exit, class, mut heading) = ending(ended);
-        if let Some(saved) = &output.saved
-            && let Err(failure) = self.writer.save_output(op, saved)
-        {
-            heading = format!("{heading} The full output could not be saved: {failure}.");
+        if let Some(saved) = &output.saved {
+            heading = match self.writer.save_output(op, saved) {
+                Ok(()) => format!(
+                    "{heading} The whole output is saved; read_output with id {op} reads any part of it."
+                ),
+                Err(failure) => format!("{heading} The full output could not be saved: {failure}."),
+            };
         }
         let text = if output.shown.is_empty() {
             format!("{heading} No output.")

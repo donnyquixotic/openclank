@@ -12,7 +12,7 @@ const MAX_LINE_CHARS: usize = 2000;
 /// A file whose bytes are not UTF-8 text, which a read does not show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("The file is binary or not UTF-8 text, so it is not shown.")]
-pub(super) struct NotText;
+pub(crate) struct NotText;
 
 /// Room kept within [`MAX_RESULT_BYTES`] for the note that more remains.
 const NOTE_BYTES: usize = 128;
@@ -20,7 +20,7 @@ const NOTE_BYTES: usize = 128;
 /// Lines `offset` to `offset + limit - 1` of `bytes`, numbered from 1,
 /// within [`MAX_RESULT_BYTES`], the note that more remains included; each
 /// line redacted by `redactor` before it is cut.
-pub(super) fn render(
+pub(crate) fn render(
     bytes: &[u8],
     offset: u32,
     limit: u32,
