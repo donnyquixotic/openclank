@@ -423,3 +423,55 @@ fn a_session_id_is_a_canonical_version_seven_uuid() {
         assert_eq!(text.parse::<SessionId>(), Err(InvalidSessionId), "{text}");
     }
 }
+
+#[test]
+fn a_skill_is_replayed_from_its_record_and_one_given_back_is_never_sent() {
+    let loaded = |seq: u64, input: u64, text: &str| {
+        record(
+            seq,
+            RecordBody::SkillLoaded(SkillLoaded {
+                input: Seq(input),
+                name: "deploy".to_owned(),
+                path: "/skills/deploy/SKILL.md".to_owned(),
+                text: text.to_owned(),
+            }),
+        )
+    };
+    let records = [
+        record(1, header("/work")),
+        record(2, input("/deploy staging")),
+        loaded(3, 2, "Ship staging, as the skill said then."),
+        record(
+            4,
+            RecordBody::TurnStarted(TurnStarted {
+                turn: 1,
+                inputs: vec![Seq(2)],
+                mode: PermissionMode::Ask,
+                model: model(),
+            }),
+        ),
+        record(5, input("/deploy prod")),
+        loaded(6, 5, "Ship prod."),
+        record(
+            7,
+            RecordBody::InputReturned(InputReturned {
+                inputs: vec![Seq(5)],
+                text: "/deploy prod".to_owned(),
+            }),
+        ),
+    ];
+    let conversation = Conversation::of(&records).unwrap();
+    assert_eq!(conversation.queued, Vec::<Seq>::new());
+    assert_eq!(conversation.messages.len(), 1);
+    assert_eq!(
+        conversation.messages[0].content,
+        [
+            ContentBlock::Text {
+                text: "/deploy staging".to_owned()
+            },
+            ContentBlock::Text {
+                text: "Ship staging, as the skill said then.".to_owned()
+            },
+        ]
+    );
+}

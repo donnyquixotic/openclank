@@ -116,6 +116,147 @@ fn an_excluded_guidance_name_stays_excluded_when_it_links_to_an_allowed_file() {
     );
 }
 
+fn skills_of(user: &Path, project: &Path) -> (oclank_core::skills::Skills, Vec<String>) {
+    skills_excluding(user, project, &Exclusions::default())
+}
+
+fn skills_excluding(
+    user: &Path,
+    project: &Path,
+    exclusions: &Exclusions,
+) -> (oclank_core::skills::Skills, Vec<String>) {
+    use oclank_core::redact::Redactor;
+    use oclank_core::skills::{Skills, Sources};
+    Skills::discover(&Sources {
+        user: Some(user),
+        project,
+        reserved: &[],
+        exclusions,
+        redactor: &Redactor::new(),
+    })
+}
+
+fn write_skill(dir: &Path, name: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: x\n---\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn project_skills_that_lead_outside_the_project_are_left_out_and_unlock_nothing() {
+    let (root, outside) = (Scratch::new(), Scratch::new());
+    let project = root.0.join("project");
+    write_skill(&outside.0.join("away"), "away");
+    fs::create_dir_all(project.join(".oclank")).unwrap();
+    symlink(&outside.0, project.join(".oclank/skills")).unwrap();
+    let (skills, problems) = skills_of(&root.0.join("none"), &project);
+    assert_eq!(skills.get("away"), None);
+    assert!(!skills.holds(&outside.0.join("away/SKILL.md")));
+    assert!(
+        problems[0].ends_with("the directory leads outside the project"),
+        "{problems:?}"
+    );
+
+    fs::remove_file(project.join(".oclank/skills")).unwrap();
+    fs::create_dir_all(project.join(".oclank/skills")).unwrap();
+    symlink(outside.0.join("away"), project.join(".oclank/skills/away")).unwrap();
+    let (skills, problems) = skills_of(&root.0.join("none"), &project);
+    assert_eq!(skills.get("away"), None);
+    assert!(
+        problems[0].ends_with("it leads outside the project"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_skill_linked_to_an_excluded_file_or_in_an_unreadable_directory_is_left_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Scratch::new();
+    write_skill(&root.0.join("vault.key"), "vault");
+    fs::create_dir_all(root.0.join("user")).unwrap();
+    symlink(root.0.join("vault.key"), root.0.join("user/vault")).unwrap();
+    let (skills, problems) = skills_of(&root.0.join("user"), &root.0.join("project"));
+    assert_eq!(skills.get("vault"), None);
+    assert!(
+        problems[0].ends_with("its SKILL.md is excluded as a secret"),
+        "{problems:?}"
+    );
+
+    fs::set_permissions(root.0.join("user"), fs::Permissions::from_mode(0o000)).unwrap();
+    let (_, problems) = skills_of(&root.0.join("user"), &root.0.join("project"));
+    fs::set_permissions(root.0.join("user"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(problems[0].contains("the skills in"), "{problems:?}");
+}
+
+#[test]
+fn a_linked_skill_reads_without_asking_where_its_link_leads() {
+    let root = Scratch::new();
+    write_skill(&root.0.join("shared/deploy"), "deploy");
+    fs::create_dir_all(root.0.join("user")).unwrap();
+    symlink(root.0.join("shared/deploy"), root.0.join("user/deploy")).unwrap();
+    let (skills, problems) = skills_of(&root.0.join("user"), &root.0.join("project"));
+    assert_eq!(problems, Vec::<String>::new());
+    let path = &skills.get("deploy").unwrap().path;
+    assert!(skills.holds(path));
+    assert!(skills.holds(&root.0.join("shared/deploy/notes.md")));
+    assert!(!skills.holds(&root.0.join("shared/other.md")));
+}
+
+#[test]
+fn an_exclusion_on_the_project_skills_path_holds_when_the_directory_is_a_link() {
+    let root = Scratch::new();
+    let project = root.0.join("project");
+    write_skill(&project.join("shared-skills/private"), "private");
+    write_skill(&project.join("shared-skills/open"), "open");
+    fs::create_dir_all(project.join(".oclank")).unwrap();
+    symlink(
+        project.join("shared-skills"),
+        project.join(".oclank/skills"),
+    )
+    .unwrap();
+    let mut exclusions = Exclusions::default();
+    exclusions
+        .add(&project, &[".oclank/skills/private/".to_owned()])
+        .unwrap();
+    let (skills, problems) = skills_excluding(&root.0.join("none"), &project, &exclusions);
+    assert_eq!(skills.get("private"), None);
+    assert!(skills.get("open").is_some());
+    assert!(
+        problems[0].ends_with("its SKILL.md is excluded as a secret"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_skill_file_linked_elsewhere_in_the_project_exempts_only_that_file() {
+    let root = Scratch::new();
+    let project = root.0.join("repo");
+    fs::create_dir_all(project.join(".oclank/skills/helper")).unwrap();
+    fs::write(
+        project.join("instructions.md"),
+        "---\nname: helper\ndescription: x\n---\n",
+    )
+    .unwrap();
+    fs::write(project.join("sibling.txt"), "private").unwrap();
+    symlink(
+        project.join("instructions.md"),
+        project.join(".oclank/skills/helper/SKILL.md"),
+    )
+    .unwrap();
+    let (skills, problems) = skills_of(&root.0.join("none"), &project);
+    assert_eq!(problems, Vec::<String>::new());
+    assert!(skills.holds(&project.join("instructions.md")));
+    assert!(skills.holds(&project.join(".oclank/skills/helper/notes.md")));
+    assert!(!skills.holds(&project.join("sibling.txt")));
+    // The model reads the file beside the skill's own files.
+    let shown = project.join(".oclank/skills/helper/SKILL.md");
+    assert_eq!(skills.get("helper").unwrap().path, shown);
+    assert!(skills.listing().contains(&shown.display().to_string()));
+}
+
 #[test]
 fn auto_edit_asks_before_removing_a_link_to_a_file_the_session_created() {
     use std::collections::HashMap;

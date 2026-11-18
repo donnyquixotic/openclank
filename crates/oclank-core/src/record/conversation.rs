@@ -4,6 +4,7 @@
 //! records, so a resumed model sees exactly what the live one did.
 
 use std::collections::BTreeMap;
+use std::iter;
 
 use super::{Binding, Op, PermissionMode, Record, RecordBody, Seq, Spending, ToolStatus};
 use crate::provider::{ContentBlock, Message, MessageRole};
@@ -67,6 +68,7 @@ impl Conversation {
     pub fn of(records: &[Record]) -> Result<Self, SpendingOverflow> {
         let mut state = Self::default();
         let mut inputs = BTreeMap::new();
+        let mut skills = BTreeMap::new();
         let mut ran = BTreeMap::new();
         let mut started = Vec::new();
         for record in records {
@@ -80,6 +82,9 @@ impl Conversation {
                 RecordBody::CommandStarted(command) => started.push(command.input),
                 RecordBody::CommandRan(command) => {
                     ran.insert(command.input, command.text.as_str());
+                }
+                RecordBody::SkillLoaded(loaded) => {
+                    skills.insert(loaded.input, loaded.text.as_str());
                 }
                 RecordBody::InputReturned(returned) => {
                     for seq in &returned.inputs {
@@ -97,7 +102,12 @@ impl Conversation {
                                 }
                                 _ => input.text.clone(),
                             };
-                            state.push(MessageRole::User, vec![ContentBlock::Text { text }]);
+                            let skill = skills.remove(seq).map(str::to_owned);
+                            let content = iter::once(text)
+                                .chain(skill)
+                                .map(|text| ContentBlock::Text { text })
+                                .collect();
+                            state.push(MessageRole::User, content);
                         }
                     }
                     state.turn = state.turn.max(started.turn);

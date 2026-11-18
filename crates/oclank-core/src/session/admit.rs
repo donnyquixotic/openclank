@@ -149,9 +149,11 @@ impl Session {
     /// Whether the user allowed reads beneath `location`'s directory for the
     /// rest of the session.
     fn reads_allowed(&self, location: &Location) -> bool {
-        self.outside_reads
-            .iter()
-            .any(|directory| location.path().starts_with(directory))
+        self.skills.holds(location.path())
+            || self
+                .outside_reads
+                .iter()
+                .any(|directory| location.path().starts_with(directory))
     }
 
     /// Waits for a worker's message while serving the front-end; a cancel

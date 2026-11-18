@@ -32,6 +32,15 @@ pub(super) fn problems(problems: &[String], redactor: &Redactor) -> io::Result<(
     Ok(())
 }
 
+/// Says on standard error which skills are left out, and why.
+pub(super) fn skipped_skills(skipped: &[String], redactor: &Redactor) -> io::Result<()> {
+    let mut out = io::stderr().lock();
+    for problem in skipped {
+        writeln!(out, "oclank: {}", escaped(&redactor.redact(problem)))?;
+    }
+    Ok(())
+}
+
 /// Says on standard error that the repository around the workspace could
 /// not be read for `reason`, so the session works without one.
 pub(super) fn unreadable_git(reason: &str, redactor: &Redactor) -> io::Result<()> {

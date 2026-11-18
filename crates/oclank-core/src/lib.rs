@@ -17,6 +17,7 @@ pub mod redact;
 #[cfg(test)]
 mod scratch;
 pub mod session;
+pub mod skills;
 pub mod tools;
 pub mod workspace;
 
