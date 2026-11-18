@@ -292,3 +292,106 @@ fn a_cancel_during_the_wait_for_another_attempt_is_reported_as_a_cancel() {
     assert_eq!(errors, ["Nothing was compacted: it was cancelled."]);
     assert_eq!(provider.requests().len(), 4, "no attempt after the cancel");
 }
+
+/// Runs three turns, then `/compact`, submitting `typed` while the summary
+/// request streams, until a record `done` names is written. Returns the
+/// records, the commands that ran and the provider.
+fn typed_during_a_summary(
+    typed: &'static [&'static str],
+    done: fn(&RecordBody) -> bool,
+) -> (Vec<RecordBody>, Vec<String>, Arc<FakeProvider>) {
+    let store = Store::new();
+    let provider = Arc::new(FakeProvider::new(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        reply("The summary."),
+        reply("Four."),
+    ]));
+    let backend = shell::Backend::default();
+    let ran = Arc::clone(&backend.ran);
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.shell = Some(Arc::new(backend));
+    let (sender, commands) = tokio::sync::mpsc::channel(8);
+    sender.try_send(Command::Compact).unwrap();
+    let requests = Mutex::new(0);
+    let sink: EventSink = Box::new(move |event| {
+        let EventKind::Record(appended) = &event.kind else {
+            return;
+        };
+        if matches!(appended.record.body, RecordBody::RequestStarted(_)) {
+            let mut started = requests.lock().unwrap();
+            *started += 1;
+            if *started == 4 {
+                for text in typed {
+                    sender
+                        .try_send(Command::Submit(crate::frontend::Submission {
+                            text: (*text).to_owned(),
+                            source: InputSource::Tui,
+                        }))
+                        .unwrap();
+                }
+            }
+        } else if done(&appended.record.body) {
+            sender.try_send(Command::Quit).unwrap();
+        }
+    });
+    let mut session = Session::start(writer(&store), setup, sink).unwrap();
+    for input in ["a", "b", "c"] {
+        session.submit(input.to_owned(), InputSource::Tui).unwrap();
+        block_on(session.run_turn(&CancellationToken::new())).unwrap();
+    }
+    // A command that never runs would leave the session waiting for
+    // input; the deadline turns that into a failure instead of a hang.
+    let quit = CancellationToken::new();
+    let deadline = quit.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        deadline.cancel();
+    });
+    block_on(session.run(commands, Ending::Interactive, quit)).unwrap();
+    let ran = ran.lock().unwrap().clone();
+    (files::bodies_of(&store), ran, provider)
+}
+
+#[test]
+fn a_command_typed_during_a_summary_runs_once_it_is_done() {
+    let (bodies, ran, _) = typed_during_a_summary(&["!git status"], |body| {
+        matches!(body, RecordBody::CommandRan(_))
+    });
+    assert_eq!(ran, ["git status"]);
+    assert!(
+        bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::Compacted(_)))
+    );
+}
+
+#[test]
+fn a_command_and_a_message_typed_during_a_summary_reach_the_next_turn_as_a_result() {
+    let (_, ran, provider) = typed_during_a_summary(
+        &["!git status", "explain the result"],
+        |body| matches!(body, RecordBody::TurnFinished(finished) if finished.turn == 4),
+    );
+    assert_eq!(ran, ["git status"]);
+    let next = &provider.requests()[4];
+    let texts: Vec<&str> = next
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.starts_with("The user typed `!git status` to run it themselves.")),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.contains(&"!git status"),
+        "not delivered as literal text"
+    );
+}
