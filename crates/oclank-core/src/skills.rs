@@ -284,12 +284,15 @@ fn load(
     let (lines, body) = frontmatter(&text).ok_or("SKILL.md starts with no frontmatter")?;
     let documents = Yaml::load_from_str(&lines.join("\n"))
         .map_err(|error| format!("its frontmatter is not YAML: {error}"))?;
-    let fields = documents.first().cloned().unwrap_or(Yaml::BadValue);
+    let fields = documents.into_iter().next().unwrap_or(Yaml::BadValue);
     let folder = dir
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or_default();
-    let name = field(&fields, "name").unwrap_or_else(|| folder.to_owned());
+    let name = match fields.as_mapping_get("name") {
+        None => folder.to_owned(),
+        Some(name) => name.as_str().ok_or("its name is not a string")?.to_owned(),
+    };
     if !valid_name(&name) {
         return Err(format!(
             "its name `{name}` is not 1 to {MAX_NAME_CHARS} lowercase letters, digits and hyphens"

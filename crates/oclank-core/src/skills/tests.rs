@@ -111,6 +111,10 @@ fn a_skill_that_cannot_be_offered_is_left_out_with_the_reason() {
             &skill("model", "x", ""),
         ),
         (
+            "project/.oclank/skills/number/SKILL.md",
+            "---\nname: 123\ndescription: x\n---\n",
+        ),
+        (
             "project/.oclank/skills/ok/SKILL.md",
             &skill("ok", "\"Quoted.\"", ""),
         ),
@@ -126,6 +130,7 @@ fn a_skill_that_cannot_be_offered_is_left_out_with_the_reason() {
         [
             "its name `Bad Name` is not 1 to 64 lowercase letters, digits and hyphens",
             "/model is a command of its own",
+            "its name is not a string",
             "SKILL.md starts with no frontmatter",
             "it has no description",
         ]
