@@ -102,12 +102,10 @@ impl Conversation {
                                 }
                                 _ => input.text.clone(),
                             };
-                            let skill = skills.remove(seq);
-                            let content = iter::once(text.as_str())
+                            let skill = skills.remove(seq).map(str::to_owned);
+                            let content = iter::once(text)
                                 .chain(skill)
-                                .map(|text| ContentBlock::Text {
-                                    text: text.to_owned(),
-                                })
+                                .map(|text| ContentBlock::Text { text })
                                 .collect();
                             state.push(MessageRole::User, content);
                         }
