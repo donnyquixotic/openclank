@@ -586,7 +586,9 @@ impl Context<'_> {
         let [target] = arguments else {
             return false;
         };
+        // A brace could expand to a target the check never sees: `{..,}`.
         plain_path(target)
+            && !target.braced()
             && !target.text().starts_with('-')
             && self
                 .workspace
