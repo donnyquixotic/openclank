@@ -167,6 +167,29 @@ pub(crate) struct Place {
 }
 
 impl Place {
+    /// What `/config` shows for this place's configuration and rules; a
+    /// configuration that cannot be read shows as missing, since the
+    /// session's start reports it.
+    pub(crate) fn settings(&self) -> Vec<String> {
+        let rules = RuleFiles::new(&self.workspace, self.config.as_deref(), &self.data);
+        let Some(dir) = &self.config else {
+            return config::shown::lines(
+                Path::new("(no configuration directory)"),
+                None,
+                &rules,
+                None,
+            );
+        };
+        let loaded = config::load(dir, None).ok().flatten();
+        let personal = dir.join("AGENTS.md");
+        config::shown::lines(
+            &dir.join(config::FILE),
+            loaded.as_ref(),
+            &rules,
+            Some(&personal),
+        )
+    }
+
     /// The model the resumed session names last, when its records can be
     /// read; opening it says why they cannot.
     fn recorded_model(&self) -> Option<String> {

@@ -290,6 +290,19 @@ fn init_asks_the_model_to_draft_an_agents_md() {
 }
 
 #[test]
+fn config_shows_the_settings_it_was_given() {
+    let mut app = app().with_settings(vec!["configuration: /c/config.toml".to_owned()]);
+    assert_eq!(submit(&mut app, "/config"), None);
+    let shown = finished(&mut app);
+    assert!(
+        shown
+            .iter()
+            .any(|line| line == "configuration: /c/config.toml"),
+        "{shown:?}"
+    );
+}
+
+#[test]
 fn help_and_cost_show_notes_and_send_nothing() {
     let mut app = app();
     assert_eq!(submit(&mut app, "/help"), None);

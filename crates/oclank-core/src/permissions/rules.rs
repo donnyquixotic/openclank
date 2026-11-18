@@ -299,6 +299,19 @@ impl RuleFiles {
         &self.project
     }
 
+    /// Your global `rules.toml`; `None` without a configuration directory.
+    #[must_use]
+    pub fn global(&self) -> Option<&Path> {
+        self.global.as_deref()
+    }
+
+    /// Every `.oclank/config.toml` that applies, from the Git root down,
+    /// whether or not it exists.
+    #[must_use]
+    pub fn configs(&self) -> &[PathBuf] {
+        &self.configs
+    }
+
     /// Reads every file. A missing file holds no rules; one that cannot be
     /// read or holds an invalid entry is a problem, and adds nothing.
     #[must_use]
