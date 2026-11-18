@@ -41,6 +41,8 @@ pub struct App {
     /// The other sessions in this folder, oldest first, which `/resume`
     /// lists newest first.
     sessions: Vec<Listed>,
+    /// What `/config` shows, one line each.
+    settings: Vec<String>,
     /// The session `/resume` picked, which the program opens once this one
     /// has ended.
     resume: Option<SessionId>,
@@ -77,6 +79,13 @@ impl App {
     #[must_use]
     pub fn with_models(mut self, models: Vec<ModelRef>) -> Self {
         self.models = models;
+        self
+    }
+
+    /// The interface with `settings` as what `/config` shows.
+    #[must_use]
+    pub fn with_settings(mut self, settings: Vec<String>) -> Self {
+        self.settings = settings;
         self
     }
 
@@ -215,6 +224,10 @@ impl App {
             Typed::Permissions(PermissionCommand::Switch(mode)) => Some(Command::SetMode(mode)),
             Typed::Permissions(PermissionCommand::Usage) => {
                 self.transcript.notice(&[command::PERMISSIONS_USAGE]);
+                None
+            }
+            Typed::Config => {
+                self.transcript.notice(&self.settings);
                 None
             }
             Typed::Help => {

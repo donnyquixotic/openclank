@@ -354,6 +354,7 @@ fn is_variable_name(name: &str) -> bool {
 }
 
 mod edit;
+pub(crate) mod shown;
 
 pub(crate) use edit::{Change, NewEntry, edited, write};
 
