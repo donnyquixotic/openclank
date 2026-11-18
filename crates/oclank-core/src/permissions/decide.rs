@@ -178,7 +178,7 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
         // Nested parts escape no ask: a secret or a push inside a subshell
         // still asks.
         for part in line.nested() {
-            if let Need::Asks { reason, .. } = context.need(part, false, false) {
+            if let Need::Asks { reason, .. } = context.need(part, false, false, false) {
                 return asks(&reason.unwrap_or_default());
             }
         }
@@ -191,18 +191,21 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
         .parts()
         .iter()
         .any(|part| part.program() == "cd" && part.arguments().iter().any(|w| w.text() != "."));
-    // A part that writes could put a program where a version check would
-    // find it, or replace a created file before `rm` runs, so both run
-    // without asking only alongside parts that read.
-    let only_reads = line.parts().iter().all(|part| {
-        context.read_only(part, changes_directory)
-            || context.version_check(part)
-            || context.removes_created(part)
-    });
-    let needs = line
+    // A part that writes could replace a created file before `rm` runs, so
+    // `rm` removes one without asking only alongside parts that read.
+    let only_reads = line
         .parts()
         .iter()
-        .map(|part| (part, context.need(part, changes_directory, only_reads)));
+        .all(|part| context.read_only(part, changes_directory) || context.removes_created(part));
+    // A version check runs without asking only as the whole command: any
+    // other part could change which program it finds.
+    let alone = line.parts().len() == 1;
+    let needs = line.parts().iter().map(|part| {
+        (
+            part,
+            context.need(part, changes_directory, only_reads, alone),
+        )
+    });
     verdict(needs, context.mode)
 }
 
@@ -358,8 +361,9 @@ fn basename(program: &str) -> &str {
 
 impl Context<'_> {
     /// What one top-level part needs under the mode and the rules, when the
-    /// command changes directory and when its every part only reads.
-    fn need(&self, part: &Part, changes_directory: bool, only_reads: bool) -> Need {
+    /// command changes directory, when its every part only reads, and when
+    /// the part is the whole command.
+    fn need(&self, part: &Part, changes_directory: bool, only_reads: bool, alone: bool) -> Need {
         let safe = !part.assignment_expands()
             && part
                 .assignments()
@@ -424,7 +428,7 @@ impl Context<'_> {
         if self.read_only(part, changes_directory) {
             return Need::Runs("A built-in read-only command.".to_owned());
         }
-        if !changes_directory && only_reads && self.version_check(part) {
+        if alone && self.version_check(part) {
             return Need::Runs("A version check of a program outside the workspace.".to_owned());
         }
         if self.mode == PermissionMode::AutoEdit && !changes_directory {
@@ -477,12 +481,8 @@ impl Context<'_> {
             && match program {
                 "file" => !has_option(arguments, &["-C", "--compile"]),
                 "date" => !has_option(arguments, &["-s", "--set"]),
-                // `printf -v` and `%n` set a variable later parts run with.
-                // Both can write a variable, and a brace or glob could spell
-                // the word that does so: `{%5,}n`, `{-v,X[PATH=0]}`.
-                "printf" => !arguments.iter().any(patterned) && printf_reads(arguments),
-                // `-v` evaluates a subscript, which can assign: `X[PATH=0]`.
-                "test" | "[" => !arguments.iter().any(|w| w.text() == "-v" || patterned(w)),
+                // `printf -v` sets a variable later parts run with.
+                "printf" => !arguments.iter().any(|w| w.text().starts_with("-v")),
                 "find" => !has_option(arguments, &FIND_ACTIONS),
                 "rg" => !has_option(arguments, &["--pre"]),
                 "sort" => {
@@ -670,39 +670,6 @@ fn has_option(arguments: &[Word], options: &[&str]) -> bool {
                     .is_some_and(|rest| rest.starts_with('='))
         })
     })
-}
-
-/// Whether `printf` with `arguments` only prints: no `-v`, and a format,
-/// the first word after any options, without `%n`.
-fn printf_reads(arguments: &[Word]) -> bool {
-    let mut words = arguments.iter().map(Word::text);
-    let format = loop {
-        match words.next() {
-            Some("--") => break words.next(),
-            Some(option) if option.starts_with("-v") => return false,
-            Some(option) if option.starts_with('-') && option != "-" => {}
-            word => break word,
-        }
-    };
-    !format.is_some_and(writes_variable)
-}
-
-/// Whether a `printf` format holds `%n`, which writes the count printed so
-/// far into the variable its argument names.
-fn writes_variable(format: &str) -> bool {
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            continue;
-        }
-        // Flags, width, precision and length modifiers come before the
-        // conversion letter: `%5ln` is `%n`.
-        let conversion = chars.find(|c| !c.is_ascii_digit() && !"-+ #.*'hlLqjzt".contains(*c));
-        if conversion == Some('n') {
-            return true;
-        }
-    }
-    false
 }
 
 /// Whether a cluster of short options such as `-ro` holds `letter`.

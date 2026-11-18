@@ -188,10 +188,11 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
     fixture("", None).check(&[
         (AskMode, "cargo --version", Allow),
         (ReadOnly, "node --version", Allow),
+        (AutoEdit, "cargo --version", Allow),
+        (AskMode, "timeout 5 cargo --version", Allow),
+        (AskMode, "time -p -- cargo --version", Allow),
         // `-V` is verbose in vi and others, not always the version.
         (AskMode, "node -V", Ask),
-        (AutoEdit, "cargo --version && node --version && ls", Allow),
-        (AskMode, "timeout 5 cargo --version", Allow),
         (AskMode, "devtool --version", Ask),
         (AskMode, "climbs --version", Ask),
         (AskMode, "dangling --version", Ask),
@@ -199,73 +200,26 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AskMode, "./cargo --version", Ask),
         (AskMode, "cargo --version --verbose", Ask),
         (AskMode, "cargo -v", Ask),
-        (AskMode, "cd src && cargo --version", Ask),
         (AskMode, "PATH=bin cargo --version", Ask),
         (AskMode, "$TOOL --version", Ask),
         (AskMode, "time --version", Ask),
-        (AskMode, "CI=$((PATH=0)) cargo --version", Ask),
-        (AskMode, "CI=$((PATH=0)) true && cargo --version", Ask),
-        (AskMode, "CI=$[PATH=0] cargo --version", Ask),
-        (AskMode, "CI=$[PATH=0] true && cargo --version", Ask),
-        (AskMode, "printf %n PATH; cargo --version", Ask),
-        (ReadOnly, "printf %n PATH; cargo --version", Ask),
-        (AutoEdit, "printf '%5n' PATH; cargo --version", Ask),
-        (AskMode, "printf %ln PATH; cargo --version", Ask),
-        (AskMode, "printf %hhn PATH; cargo --version", Ask),
-        (ReadOnly, "printf '%-3.2zn' PATH; cargo --version", Ask),
-        (AskMode, "printf '%s\\n' done; cargo --version", Allow),
-        (AskMode, "printf '%s\\n' '%n'; cargo --version", Allow),
-        (AskMode, "printf -- %n PATH; cargo --version", Ask),
-        (
-            AskMode,
-            "test -v 'BASH_VERSINFO[PATH=0]'; cargo --version",
-            Ask,
-        ),
-        (
-            ReadOnly,
-            "[ -v 'BASH_VERSINFO[PATH=0]' ]; cargo --version",
-            Ask,
-        ),
-        (AutoEdit, "test -v 'X[PATH=0]'; cargo --version", Ask),
-        (AskMode, "test -f Cargo.toml && cargo --version", Allow),
-        (AskMode, "printf {%5,}n PATH; cargo --version", Ask),
-        (ReadOnly, "printf {%5,}n PATH; cargo --version", Ask),
-        (AutoEdit, "printf {%5,}n PATH; cargo --version", Ask),
-        (
-            AskMode,
-            "test {-v,BASH_VERSINFO[PATH=0]}; cargo --version",
-            Ask,
-        ),
-        (
-            ReadOnly,
-            "test {-v,BASH_VERSINFO[PATH=0]}; cargo --version",
-            Ask,
-        ),
-        (
-            AutoEdit,
-            "test {-v,BASH_VERSINFO[PATH=0]}; cargo --version",
-            Ask,
-        ),
-        (AskMode, "printf '%%n done'; cargo --version", Allow),
-        (AskMode, "time -p cargo --version", Allow),
+        (AskMode, "exec --version", Ask),
         (AskMode, "time \"-p\" cargo --version", Ask),
         (AskMode, "time -p -p cargo --version", Ask),
-        (AskMode, "time \"--\" cargo --version", Ask),
-        (AskMode, "time -- cargo --version", Allow),
-        (AskMode, "time -p -- cargo --version", Allow),
-        (AskMode, "time -- git push --force", Deny),
-        (AskMode, "time -p -- git push --force", Deny),
         (AskMode, "\"time\" cargo --version", Ask),
-        (AskMode, "exec --version", Ask),
-        (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
+        (AskMode, "time -- git push --force", Deny),
+        (AskMode, "CI=$((PATH=0)) cargo --version", Ask),
+        (AskMode, "CI=$[PATH=0] cargo --version", Ask),
     ]);
 }
 
 #[test]
-fn a_version_check_asks_beside_a_part_that_may_write() {
-    fixture(RULES, None).check(&[
-        (AskMode, "cargo test && node --version", Ask),
-        (AskMode, "git status && node --version", Allow),
+fn a_version_check_runs_without_asking_only_as_the_whole_command() {
+    fixture("", None).check(&[
+        (AskMode, "cargo --version && node --version", Ask),
+        (AskMode, "git status && node --version", Ask),
+        (AskMode, "cd src && cargo --version", Ask),
+        (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
     ]);
 }
 
