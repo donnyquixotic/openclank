@@ -3,8 +3,8 @@ use std::sync::Arc;
 use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
 use oclank_core::record::{
-    Binding, InputReturned, InputSource, InputState, Record, RecordBody, Seq, SessionId, TurnEnd,
-    UserInput,
+    Binding, CommandRan, Exit, InputReturned, InputSource, InputState, Record, RecordBody, Seq,
+    SessionId, TurnEnd, UserInput,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -65,6 +65,22 @@ fn input_given_back_on_resume_waits_in_the_input_box_unsent() {
         matches!(sent, Some(Command::Submit(Submission { ref text, .. })) if text == "Also this."),
         "{sent:?}"
     );
+}
+
+#[test]
+fn a_command_you_ran_shows_how_it_ended_and_its_output() {
+    let mut app = app();
+    app.apply(&record(RecordBody::CommandRan(CommandRan {
+        input: Seq(4),
+        exit: Some(Exit::Code(0)),
+        text: "Exit code 0.\nclean".to_owned(),
+    })));
+    let shown: Vec<String> = app
+        .take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(shown, ["Exit code 0.", "clean"]);
 }
 
 #[test]
@@ -485,7 +501,7 @@ mod prompt {
             status: ToolStatus::Ok,
             reason: None,
             error: None,
-            exit: Some(oclank_core::record::Exit::Code(0)),
+            exit: Some(Exit::Code(0)),
             duration_ms: 1,
             result: "Command exited with code 0.\nstdout:\nfirst\nsecond\nstderr:\nwarning".into(),
             edit: None,

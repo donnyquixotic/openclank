@@ -142,6 +142,16 @@ impl Transcript {
             RecordBody::InputReturned(_) => {
                 self.note("input queued before the session ended is back in the input box, unsent");
             }
+            RecordBody::CommandRan(ran) => {
+                let ok = ran.exit == Some(oclank_core::record::Exit::Code(0));
+                let rows = ran
+                    .text
+                    .split('\n')
+                    .map(|line| if ok { note_row(line) } else { error_row(line) })
+                    .collect();
+                self.end_reply();
+                self.finish(rows);
+            }
             RecordBody::Repair(_) => self.note("a torn last record was cut off"),
             RecordBody::ToolCall(call) => self.tool_call(call),
             RecordBody::ApprovalRequested(requested) => {

@@ -225,6 +225,34 @@ fn input_queued_before_the_end_is_given_back_unsent() {
 }
 
 #[test]
+fn a_command_that_ran_waits_for_the_next_turn_and_one_that_may_not_have_is_given_back() {
+    let store = Store::new();
+    crashed(
+        &store,
+        &[],
+        vec![
+            input("!cargo test", InputState::Queued),
+            RecordBody::CommandRan(crate::record::CommandRan {
+                input: Seq(5),
+                exit: Some(crate::record::Exit::Code(0)),
+                text: "Exit code 0. No output.".to_owned(),
+            }),
+            input("!cargo build", InputState::Queued),
+        ],
+    );
+    let h = resume(&store, Vec::new());
+    let returned = h.bodies().into_iter().find_map(|body| match body {
+        RecordBody::InputReturned(returned) => Some(returned),
+        _ => None,
+    });
+    assert_eq!(returned.unwrap().inputs, [Seq(7)]);
+    let left = h.conversation();
+    assert_eq!(left.queued, [Seq(5)]);
+    assert_eq!(left.ran, [Seq(5)]);
+    assert!(left.commands.is_empty() && !left.message_waiting);
+}
+
+#[test]
 fn a_prompt_sent_before_the_session_runs_goes_alone() {
     let store = Store::new();
     crashed(&store, &[], vec![input("Then deploy.", InputState::Queued)]);

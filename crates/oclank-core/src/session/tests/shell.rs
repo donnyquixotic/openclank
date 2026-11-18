@@ -19,8 +19,8 @@ use crate::workspace::Workspace;
 
 /// Runs nothing: remembers each command it was asked to run, prints
 /// `output` and ends as `end` says.
-struct Backend {
-    ran: Arc<Mutex<Vec<String>>>,
+pub(super) struct Backend {
+    pub(super) ran: Arc<Mutex<Vec<String>>>,
     output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
 }

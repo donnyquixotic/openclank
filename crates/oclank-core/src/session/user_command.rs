@@ -1,0 +1,66 @@
+//! A `!command` the user types: it runs without asking, between turns and
+//! through the session's command backend, and its result waits for the next
+//! message, which delivers both to the model. It starts no turn of its own.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use tokio_util::sync::CancellationToken;
+
+use super::{Session, SessionError};
+use crate::record::{CommandRan, Exit, RecordBody, Seq};
+use crate::tools::{DEFAULT_TIMEOUT_S, OutputCollector, ShellCall, Stop};
+
+impl Session {
+    /// Runs each queued `!command` that has not run, oldest first, until the
+    /// session quits; Ctrl-C stops the one running.
+    pub(super) async fn run_user_commands(
+        &mut self,
+        quit: &CancellationToken,
+    ) -> Result<(), SessionError> {
+        while !self.quitting {
+            let Some((input, command)) = self.fold()?.commands.into_iter().next() else {
+                break;
+            };
+            self.run_user_command(input, command, &quit.child_token())
+                .await?;
+            self.quitting |= quit.is_cancelled();
+        }
+        Ok(())
+    }
+
+    /// Runs `command`, from the `user_input` record `input`, and records how
+    /// it ended with its output.
+    async fn run_user_command(
+        &mut self,
+        input: Seq,
+        command: String,
+        cancel: &CancellationToken,
+    ) -> Result<(), SessionError> {
+        let Some(backend) = self.shell.as_ref().map(Arc::clone) else {
+            return self.append_ran(input, None, "Commands cannot run here.".to_owned());
+        };
+        let call = ShellCall::new(command, DEFAULT_TIMEOUT_S);
+        let stop = Stop::new(cancel.clone(), Instant::now() + call.timeout());
+        let redactor = Arc::clone(&self.redactor);
+        let (ended, output) = self
+            .on_worker(cancel, move || {
+                let mut output = OutputCollector::new(&redactor);
+                let ended = backend.run(&call, &stop, &mut |bytes| output.push(bytes));
+                (ended, output.finish())
+            })
+            .await?;
+        let described = self.describe(input, ended, &output);
+        self.append_ran(input, described.exit, described.text)
+    }
+
+    fn append_ran(
+        &mut self,
+        input: Seq,
+        exit: Option<Exit>,
+        text: String,
+    ) -> Result<(), SessionError> {
+        self.append(RecordBody::CommandRan(CommandRan { input, exit, text }))?;
+        Ok(())
+    }
+}

@@ -9,7 +9,8 @@ use super::InvalidArguments;
 use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 
-const DEFAULT_TIMEOUT_S: u64 = 120;
+/// How long a command runs, in seconds, when nothing says otherwise.
+pub const DEFAULT_TIMEOUT_S: u64 = 120;
 const MAX_TIMEOUT_S: u64 = 600;
 
 /// A validated `shell` call.

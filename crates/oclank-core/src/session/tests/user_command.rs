@@ -1,0 +1,89 @@
+//! `!command` in a session: it runs without asking and starts no turn, and
+//! the next message delivers its result to the model.
+
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::frontend::Command;
+use crate::record::{CommandRan, Exit};
+
+/// Submits `inputs`, runs the session until `quit_on` is recorded, and
+/// returns the records, the commands that ran and the provider.
+fn session_with(
+    inputs: &[&str],
+    quit_on: fn(&RecordBody) -> bool,
+) -> (Vec<RecordBody>, Vec<String>, Arc<FakeProvider>) {
+    let provider = Arc::new(FakeProvider::new(vec![reply("done")]));
+    let store = Store::new();
+    let backend = shell::Backend::default();
+    let ran = Arc::clone(&backend.ran);
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.shell = Some(Arc::new(backend));
+    let (sender, commands) = mpsc::channel(8);
+    let sink = move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind {
+            assert!(
+                !matches!(appended.record.body, RecordBody::ApprovalRequested(_)),
+                "a !command asked"
+            );
+            if quit_on(&appended.record.body) {
+                sender.try_send(Command::Quit).unwrap();
+            }
+        }
+    };
+    let mut session = Session::start(writer(&store), setup, Box::new(sink)).unwrap();
+    for input in inputs {
+        session
+            .submit((*input).to_owned(), InputSource::Tui)
+            .unwrap();
+    }
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    let ran = ran.lock().unwrap().clone();
+    (files::bodies_of(&store), ran, provider)
+}
+
+#[test]
+fn a_command_runs_without_asking_and_the_next_message_delivers_its_result() {
+    let (bodies, ran, provider) = session_with(&["!git status", "explain"], |body| {
+        matches!(body, RecordBody::TurnFinished(_))
+    });
+    assert_eq!(ran, ["git status"]);
+    let ran_record = bodies.iter().find_map(|body| match body {
+        RecordBody::CommandRan(CommandRan { exit, text, .. }) => Some((*exit, text.as_str())),
+        _ => None,
+    });
+    assert_eq!(
+        ran_record,
+        Some((Some(Exit::Code(0)), "Exit code 0. No output."))
+    );
+    let request = &provider.requests()[0];
+    let texts: Vec<&ContentBlock> = request
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            &ContentBlock::Text {
+                text: "The user ran `git status` themselves. Exit code 0. No output.".to_owned()
+            },
+            &ContentBlock::Text {
+                text: "explain".to_owned()
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_command_alone_starts_no_turn() {
+    let (bodies, ran, provider) =
+        session_with(&["!ls"], |body| matches!(body, RecordBody::CommandRan(_)));
+    assert_eq!(ran, ["ls"]);
+    assert!(
+        !bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::TurnStarted(_)))
+    );
+    assert_eq!(provider.requests().len(), 0);
+}

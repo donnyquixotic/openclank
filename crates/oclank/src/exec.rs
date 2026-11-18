@@ -271,6 +271,7 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
         EventKind::Record(appended) => match &appended.record.body {
             RecordBody::TurnFinished(_) => writeln!(io::stdout().lock()),
             RecordBody::Error(error) => error_line(&error.message),
+            RecordBody::CommandRan(ran) => writeln!(io::stdout().lock(), "{}", ran.text),
             RecordBody::RequestOutcome(outcome) => match &outcome.error {
                 Some(error) => error_line(&error.message),
                 None => Ok(()),

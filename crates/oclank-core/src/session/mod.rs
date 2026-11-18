@@ -26,6 +26,7 @@ mod step;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod turn;
+mod user_command;
 mod worker;
 
 use std::collections::HashSet;
@@ -43,6 +44,7 @@ use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, S
 use crate::record::{
     Binding, Conversation, Header, InputSource, InputState, ModeSet, Money, PermissionMode, Record,
     RecordBody, SCHEMA, Seq, Spending, SpendingOverflow, StoreError, Usage, UserInput, Writer,
+    user_command,
 };
 use crate::redact::Redactor;
 use crate::tools::FileTools;
@@ -305,11 +307,18 @@ impl Session {
         source: InputSource,
         state: InputState,
     ) -> Result<Seq, SessionError> {
-        self.append(RecordBody::UserInput(UserInput {
+        // A `!command` is its own intent, so it is synced before it can run.
+        let synced = user_command(&text).is_some();
+        let input = RecordBody::UserInput(UserInput {
             text,
             source,
             state,
-        }))
+        });
+        if synced {
+            self.append_synced(input)
+        } else {
+            self.append(input)
+        }
     }
 
     /// Sets the turn's prefix to the system prompt with the session's

@@ -43,10 +43,17 @@ impl Session {
                 cost_usd: Spending::default(),
             }))?;
         }
-        if !left.queued.is_empty() {
-            let text = session.texts(&left.queued);
+        // A `!command` that ran stays for the next turn to deliver; one
+        // that may not have finished is given back, never run again.
+        let returned: Vec<Seq> = left
+            .queued
+            .into_iter()
+            .filter(|seq| !left.ran.contains(seq))
+            .collect();
+        if !returned.is_empty() {
+            let text = session.texts(&returned);
             session.append(RecordBody::InputReturned(InputReturned {
-                inputs: left.queued,
+                inputs: returned,
                 text,
             }))?;
         }

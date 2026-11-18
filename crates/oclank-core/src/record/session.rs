@@ -5,6 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use super::tool::Exit;
 use super::types::{Seq, Spending, Usage};
 
 /// The first record of a session.
@@ -126,6 +127,26 @@ pub struct UserInput {
     pub text: String,
     pub source: InputSource,
     pub state: InputState,
+}
+
+/// The command `text` runs when it is a `!command`: everything after the
+/// `!`, trimmed, when that is not empty.
+#[must_use]
+pub fn user_command(text: &str) -> Option<&str> {
+    text.strip_prefix('!')
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+}
+
+/// A `!command` the user typed, as it ran without asking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRan {
+    /// The `user_input` record that holds the command.
+    pub input: Seq,
+    /// `None` when it was stopped or could not start.
+    pub exit: Option<Exit>,
+    /// How it ended, then its output, as the model receives it.
+    pub text: String,
 }
 
 /// Input queued before the session ended, given back unsent when it
