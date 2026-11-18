@@ -205,6 +205,8 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         "CI=$((PATH=0)) cargo --version",
         "CI=$((PATH=0)) true && cargo --version",
         "printf %n PATH; cargo --version",
+        "printf %ln PATH; cargo --version",
+        "printf %hhn PATH; cargo --version",
     ] {
         assert_eq!(
             decide(command, &context).decision,

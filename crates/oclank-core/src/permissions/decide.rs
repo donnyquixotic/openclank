@@ -599,7 +599,9 @@ fn writes_variable(format: &str) -> bool {
         if c != '%' {
             continue;
         }
-        let conversion = chars.find(|c| !c.is_ascii_digit() && !"-+ #.*'".contains(*c));
+        // Flags, width, precision and length modifiers come before the
+        // conversion letter: `%5ln` is `%n`.
+        let conversion = chars.find(|c| !c.is_ascii_digit() && !"-+ #.*'hlLqjzt".contains(*c));
         if conversion == Some('n') {
             return true;
         }
