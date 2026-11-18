@@ -179,6 +179,10 @@ fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
         reason("make; ls; cargo build --release"),
         "`make` and `cargo build --release` need approval; the rest of the command would run without asking."
     );
+    assert_eq!(
+        reason("cargo test; echo \"exit:$?\""),
+        "`echo \"exit:$?\"` needs approval; the rest of the command would run without asking."
+    );
     assert_eq!(reason("cargo build"), "");
     assert_eq!(reason("make && cargo build"), "");
 }
