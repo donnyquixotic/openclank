@@ -33,8 +33,6 @@ pub struct Skill {
     pub description: String,
     /// The `SKILL.md` file, links resolved.
     pub path: PathBuf,
-    /// The file's text after its frontmatter, redacted, as it was read.
-    body: String,
     /// The skill's directory as found, which invoking it reads again.
     dir: PathBuf,
     /// The directory, links resolved, which reads without asking.
@@ -150,8 +148,8 @@ impl Skills {
                 sources.exclusions,
                 sources.redactor,
             ) {
-                Ok(skill) if self.get(&skill.name).is_some() => {}
-                Ok(skill) => self.skills.push(skill),
+                Ok((skill, _)) if self.get(&skill.name).is_some() => {}
+                Ok((skill, _)) => self.skills.push(skill),
                 Err(problem) => left_out.push(format!(
                     "the skill in {} is left out: {problem}",
                     dir.display()
@@ -208,21 +206,21 @@ impl Skills {
         let line = text.strip_prefix('/')?;
         let (name, arguments) = line.split_at(line.find(char::is_whitespace).unwrap_or(line.len()));
         let found = self.get(name)?;
-        let skill = match load(
+        let (skill, body_text) = match load(
             &found.dir,
             found.within.as_deref(),
             &[],
             exclusions,
             redactor,
         ) {
-            Ok(skill) if skill.name == found.name => skill,
+            Ok((skill, body)) if skill.name == found.name => (skill, body),
             Ok(_) => return Some(Err(format!("its SKILL.md no longer names it {name}"))),
             Err(problem) => return Some(Err(problem)),
         };
         let arguments = arguments.trim();
-        let body = skill.body.replace(ARGUMENTS, arguments);
+        let body = body_text.replace(ARGUMENTS, arguments);
         let body = body.trim_end();
-        let body = if skill.body.contains(ARGUMENTS) || arguments.is_empty() {
+        let body = if body_text.contains(ARGUMENTS) || arguments.is_empty() {
             body.to_owned()
         } else {
             format!("{body}\n\nARGUMENTS: {arguments}")
@@ -252,14 +250,15 @@ impl Skills {
 }
 
 /// The skill whose `SKILL.md` is in `dir`, which with its file resolves
-/// `within` that directory when given, or why it cannot be offered.
+/// `within` that directory when given, and its text after the frontmatter,
+/// redacted; or why it cannot be offered.
 fn load(
     dir: &Path,
     within: Option<&Path>,
     reserved: &[&str],
     exclusions: &Exclusions,
     redactor: &Redactor,
-) -> Result<Skill, String> {
+) -> Result<(Skill, String), String> {
     let requested = dir.join("SKILL.md");
     let resolved = fs::canonicalize(dir).map_err(|error| error.to_string())?;
     let path = fs::canonicalize(&requested).map_err(|error| error.to_string())?;
@@ -293,15 +292,15 @@ fn load(
     let description = field(&fields, "description")
         .filter(|description| !description.is_empty())
         .ok_or("it has no description")?;
-    Ok(Skill {
+    let skill = Skill {
         name,
         description: redactor.redact(&description).into_owned(),
         path,
-        body: redactor.redact(body).into_owned(),
         dir: dir.to_owned(),
         resolved,
         within: within.map(Path::to_owned),
-    })
+    };
+    Ok((skill, redactor.redact(body).into_owned()))
 }
 
 /// The frontmatter's lines and the text after it: a first line of `---`,

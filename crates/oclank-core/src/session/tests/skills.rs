@@ -86,3 +86,57 @@ fn a_skill_is_listed_invoked_with_its_arguments_and_read_without_asking() {
     });
     assert_eq!(read, Some(ToolStatus::Ok));
 }
+
+#[test]
+fn a_skill_excluded_while_the_session_is_idle_is_not_sent() {
+    let root = Scratch::new();
+    root.file(
+        "work/.oclank/skills/deploy/SKILL.md",
+        "---\nname: deploy\ndescription: Ships it.\n---\nSECRET STEPS\n",
+    );
+    let workspace = Workspace::open(&root.join("work"), &[]).unwrap();
+    let rule_files = RuleFiles::new(&workspace, Some(&root.join("config")), &root.join("data"));
+    let (skills, _) = Skills::discover(&Sources {
+        user: None,
+        project: &root.join("work"),
+        reserved: &[],
+        exclusions: &crate::permissions::Exclusions::default(),
+        redactor: &Redactor::new(),
+    });
+    let provider = Arc::new(FakeProvider::new(vec![reply("done")]));
+    let store = Store::new();
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.rules = rule_files.load();
+    setup.rule_files = Some(rule_files);
+    setup.skills = skills;
+    let (sender, commands) = mpsc::channel(8);
+    let sink = move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind
+            && matches!(appended.record.body, RecordBody::TurnFinished(_))
+        {
+            sender.try_send(Command::Quit).unwrap();
+        }
+    };
+    let mut session = Session::start(writer(&store), setup, Box::new(sink)).unwrap();
+    root.file(
+        "work/.oclank/config.toml",
+        "exclude = [\".oclank/skills/deploy/\"]\n",
+    );
+    session
+        .submit("/deploy".to_owned(), InputSource::Tui)
+        .unwrap();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    let bodies = files::bodies_of(&store);
+    assert!(
+        !bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::SkillLoaded(_)))
+    );
+    let request = &provider.requests()[0];
+    assert_eq!(
+        request.messages[0].content,
+        [ContentBlock::Text {
+            text: "/deploy".to_owned()
+        }]
+    );
+}

@@ -312,32 +312,51 @@ impl Session {
         source: InputSource,
         state: InputState,
     ) -> Result<Seq, SessionError> {
-        let invoked = self
-            .skills
-            .invoked(&text, self.rules.exclusions(), &self.redactor);
-        let input = self.append(RecordBody::UserInput(UserInput {
+        self.append(RecordBody::UserInput(UserInput {
             text,
             source,
             state,
-        }))?;
-        match invoked {
-            Some(Ok(invoked)) => {
-                self.append(RecordBody::SkillLoaded(SkillLoaded {
-                    input,
-                    name: invoked.name,
-                    path: invoked.path.display().to_string(),
-                    text: invoked.text,
-                }))?;
+        }))
+    }
+
+    /// Loads the skill each of `inputs` invokes as `/name`, under the rules
+    /// the turn delivering them has just read, and records its text, or why
+    /// it was not loaded.
+    fn load_skills(&mut self, inputs: &[Seq]) -> Result<(), SessionError> {
+        let texts: Vec<(Seq, String)> = self
+            .records
+            .iter()
+            .filter(|record| inputs.contains(&record.seq))
+            .filter_map(|record| match &record.body {
+                RecordBody::UserInput(input) => Some((record.seq, input.text.clone())),
+                _ => None,
+            })
+            .collect();
+        for (input, text) in texts {
+            match self
+                .skills
+                .invoked(&text, self.rules.exclusions(), &self.redactor)
+            {
+                Some(Ok(invoked)) => {
+                    self.append(RecordBody::SkillLoaded(SkillLoaded {
+                        input,
+                        name: invoked.name,
+                        path: invoked.path.display().to_string(),
+                        text: invoked.text,
+                    }))?;
+                }
+                Some(Err(problem)) => {
+                    self.refuse(
+                        Refusal::Skill,
+                        &format!(
+                            "The skill was not loaded, so the input goes as typed: {problem}."
+                        ),
+                    )?;
+                }
+                None => {}
             }
-            Some(Err(problem)) => {
-                self.refuse(
-                    Refusal::Skill,
-                    &format!("The skill was not loaded, so the input goes as typed: {problem}."),
-                )?;
-            }
-            None => {}
         }
-        Ok(input)
+        Ok(())
     }
 
     /// Sets the turn's prefix to the system prompt with the session's
