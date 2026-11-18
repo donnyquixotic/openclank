@@ -155,24 +155,27 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
         .parts()
         .iter()
         .any(|part| part.program() == "cd" && part.arguments().iter().any(|w| w.text() != "."));
-    let needs: Vec<Need> = line
+    let needs = line
         .parts()
         .iter()
-        .map(|part| context.need(part, changes_directory))
-        .collect();
+        .map(|part| (part, context.need(part, changes_directory)));
     verdict(needs, context.mode)
 }
 
 /// Combines what each part needs: the command runs only if every part does.
-fn verdict(needs: Vec<Need>, mode: PermissionMode) -> Verdict {
+/// When some parts would run and others ask, the reason names the ones
+/// that ask, so the model can run the rest on its own.
+fn verdict<'a>(needs: impl Iterator<Item = (&'a Part, Need)>, mode: PermissionMode) -> Verdict {
     let mut runs = Vec::new();
+    let mut asking = Vec::new();
     let mut reasons = Vec::new();
     let mut always = Some(Vec::new());
-    for need in needs {
+    for (part, need) in needs {
         match need {
             Need::Runs(reason) if runs.contains(&reason) => {}
             Need::Runs(reason) => runs.push(reason),
             Need::Asks { reason, rule } => {
+                asking.push(format!("`{}`", part.text()));
                 reasons.extend(reason);
                 match (rule, &mut always) {
                     (Some(rule), Some(rules)) if !rules.contains(&rule) => rules.push(rule),
@@ -181,6 +184,16 @@ fn verdict(needs: Vec<Need>, mode: PermissionMode) -> Verdict {
                 }
             }
         }
+    }
+    if !runs.is_empty() && !asking.is_empty() {
+        let needs = if asking.len() == 1 { "needs" } else { "need" };
+        reasons.insert(
+            0,
+            format!(
+                "{} {needs} approval; the rest of the command would run without asking.",
+                asking.join(" and ")
+            ),
+        );
     }
     let Some(always) = always else {
         return asks(&reasons.join(" "));

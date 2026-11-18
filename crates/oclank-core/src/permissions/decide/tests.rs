@@ -122,6 +122,22 @@ fn every_part_of_a_compound_command_needs_a_match() {
 }
 
 #[test]
+fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
+    let fixture = fixture(RULES, None);
+    let reason = |command| fixture.verdict(AskMode, command).reason;
+    assert_eq!(
+        reason("cargo test && cargo clippy"),
+        "`cargo clippy` needs approval; the rest of the command would run without asking."
+    );
+    assert_eq!(
+        reason("make; ls; cargo build --release"),
+        "`make` and `cargo build --release` need approval; the rest of the command would run without asking."
+    );
+    assert_eq!(reason("cargo build"), "");
+    assert_eq!(reason("make && cargo build"), "");
+}
+
+#[test]
 fn wrappers_and_safe_assignments_are_looked_past() {
     fixture(RULES, None).check(&[
         (AskMode, "timeout 60 cargo test", Allow),
