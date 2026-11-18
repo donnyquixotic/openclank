@@ -475,3 +475,40 @@ fn a_skill_is_replayed_from_its_record_and_one_given_back_is_never_sent() {
         ]
     );
 }
+
+#[test]
+fn an_attached_file_is_replayed_from_its_record() {
+    let records = [
+        record(1, header("/work")),
+        record(2, input("see @notes.md")),
+        record(
+            3,
+            RecordBody::FileAttached(FileAttached {
+                input: Seq(2),
+                path: "notes.md".to_owned(),
+                text: "The user attached notes.md:\nas it was then".to_owned(),
+            }),
+        ),
+        record(
+            4,
+            RecordBody::TurnStarted(TurnStarted {
+                turn: 1,
+                inputs: vec![Seq(2)],
+                mode: PermissionMode::Ask,
+                model: model(),
+            }),
+        ),
+    ];
+    let conversation = Conversation::of(&records).unwrap();
+    assert_eq!(
+        conversation.messages[0].content,
+        [
+            ContentBlock::Text {
+                text: "see @notes.md".to_owned()
+            },
+            ContentBlock::Text {
+                text: "The user attached notes.md:\nas it was then".to_owned()
+            },
+        ]
+    );
+}

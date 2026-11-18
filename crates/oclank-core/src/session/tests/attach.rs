@@ -73,12 +73,42 @@ fn named_files_go_after_the_input_and_secrets_and_mentions_do_not() {
 }
 
 #[test]
-fn piped_input_attaches_nothing() {
-    let (bodies, content) = attached("see @notes.md", InputSource::Stdin);
+fn text_from_exec_or_piped_in_attaches_nothing() {
+    for source in [InputSource::ExecArg, InputSource::Stdin] {
+        let (bodies, content) = attached("see @notes.md", source);
+        assert!(
+            !bodies
+                .iter()
+                .any(|body| matches!(body, RecordBody::FileAttached(_))),
+            "{source:?}"
+        );
+        assert_eq!(content.len(), 1, "{source:?}");
+    }
+}
+
+#[test]
+fn a_cancelled_turn_attaches_nothing_and_reports_nothing() {
+    let root = Scratch::new();
+    root.file("work/notes.md", "plan\n");
+    let store = Store::new();
+    let mut setup = setup(Arc::new(FakeProvider::new(Vec::new())), &PLAIN);
+    setup.files = Some(Arc::new(FileTools::new(
+        Workspace::open(&root.join("work"), &[]).unwrap(),
+        None,
+        &crate::permissions::Exclusions::default(),
+        Arc::default(),
+    )));
+    let mut session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
+    session
+        .submit("see @notes.md".to_owned(), InputSource::Tui)
+        .unwrap();
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    block_on(session.run_turn(&cancel)).unwrap();
+    let bodies = files::bodies_of(&store);
     assert!(
         !bodies
             .iter()
-            .any(|body| matches!(body, RecordBody::FileAttached(_)))
+            .any(|body| matches!(body, RecordBody::FileAttached(_) | RecordBody::Error(_)))
     );
-    assert_eq!(content.len(), 1);
 }

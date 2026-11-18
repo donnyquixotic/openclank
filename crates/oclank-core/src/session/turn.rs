@@ -31,7 +31,7 @@ impl Session {
         }
         self.reload_rules();
         self.load_skills(&conversation.queued)?;
-        self.attach_files(&conversation.queued)?;
+        self.attach_files(&conversation.queued, cancel).await?;
         self.load_guidance();
         self.take_next_model();
         let turn = conversation.turn + 1;
