@@ -2,7 +2,7 @@
 //! what the session has spent, and whether a turn is running, each taken
 //! from the records and the meter as they arrive.
 
-use oclank_core::frontend::{Event, EventKind};
+use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::record::{Money, PermissionMode, RecordBody, Spending, Usage};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -16,6 +16,8 @@ pub(crate) struct Status {
     model: Option<String>,
     mode: Option<PermissionMode>,
     spent: Spending,
+    /// How full the window was after the last request; `None` before one.
+    context: Option<ContextUse>,
     /// The tokens of every request the records hold, resumed ones included.
     used: Usage,
     requests: u64,
@@ -27,6 +29,7 @@ impl Status {
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
             EventKind::Meter(cost) => self.spent = *cost,
+            EventKind::Context(context) => self.context = Some(*context),
             EventKind::Record(appended) => self.record(&appended.record.body),
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
@@ -76,6 +79,7 @@ impl Status {
     #[must_use]
     pub(crate) fn line(&self, width: u16) -> Line<'static> {
         let spent = spent(self.spent);
+        let context = self.context.map(context);
         let mut parts = Vec::new();
         if let Some(model) = &self.model {
             parts.push(model.as_str());
@@ -84,6 +88,9 @@ impl Status {
             parts.push(mode_name(mode));
         }
         parts.push(&spent);
+        if let Some(context) = &context {
+            parts.push(context);
+        }
         if self.working {
             parts.push("working, Esc to stop");
         }
@@ -131,6 +138,14 @@ impl Status {
             format!("requests: {}", self.requests),
         ]
     }
+}
+
+/// How full the window is, in whole percent, rounded up so that a little
+/// use never reads as none.
+fn context(context: ContextUse) -> String {
+    let window = u64::from(context.window).max(1);
+    let percent = context.tokens.saturating_mul(100).div_ceil(window);
+    format!("{percent}% of context")
 }
 
 /// The amount spent, and whether some of it has no price.

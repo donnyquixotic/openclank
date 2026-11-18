@@ -377,6 +377,32 @@ fn the_fold_delivers_inputs_at_their_turn_and_answers_calls_in_order() {
 }
 
 #[test]
+fn the_context_is_the_last_completed_request_and_its_output() {
+    let outcome = |op, status, input| {
+        RecordBody::RequestOutcome(RequestOutcome {
+            op: Seq(op),
+            attempt: 1,
+            status,
+            error: None,
+            usage: Usage {
+                input,
+                output: 10,
+                cache_read: 1_000,
+                cache_write: 100,
+            },
+            cost_usd: None,
+            stop_reason: None,
+        })
+    };
+    let records = [
+        record(1, outcome(1, RequestStatus::Completed, 5)),
+        record(2, outcome(2, RequestStatus::Error, 900)),
+    ];
+    assert_eq!(Conversation::of(&records).unwrap().context, 1_115);
+    assert_eq!(Conversation::of(&[]).unwrap().context, 0);
+}
+
+#[test]
 fn the_fold_adds_every_outcomes_cost_and_notes_a_price_unknown() {
     let outcome = |op, cost_usd| {
         RecordBody::RequestOutcome(RequestOutcome {

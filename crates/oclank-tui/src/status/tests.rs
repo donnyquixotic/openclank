@@ -99,3 +99,20 @@ fn cost_sums_every_request_and_shows_the_meter() {
         ]
     );
 }
+
+#[test]
+fn the_line_shows_how_full_the_window_is_once_a_request_says() {
+    use oclank_core::frontend::ContextUse;
+    let mut status = Status::default();
+    assert_eq!(shown(&status), "$0");
+    status.apply(&event(EventKind::Context(ContextUse {
+        tokens: 1,
+        window: 200_000,
+    })));
+    assert_eq!(shown(&status), "$0 · 1% of context");
+    status.apply(&event(EventKind::Context(ContextUse {
+        tokens: 150_000,
+        window: 200_000,
+    })));
+    assert_eq!(shown(&status), "$0 · 75% of context");
+}

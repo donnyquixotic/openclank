@@ -14,7 +14,7 @@ use super::admit::Ran;
 use super::calls::{ToolUse, tool_uses};
 use super::inbox::Woke;
 use super::{Session, SessionError, Totals, error_message};
-use crate::frontend::EventKind;
+use crate::frontend::{ContextUse, EventKind};
 use crate::provider::{
     Assembler, Capabilities, Completion, Limits, Message, ModelRequest, Outcome, ProviderError,
     Reasoning, Shown, StopReason as WireStop, Tags, ToolChoice,
@@ -125,6 +125,17 @@ impl Ended {
 }
 
 impl Session {
+    /// Tells the front-end how full the window of the model `caps`
+    /// describes is, with `tokens` in it; nothing before the first request.
+    pub(super) fn emit_context(&mut self, tokens: u64, caps: &Capabilities) {
+        if tokens > 0 {
+            self.emit(EventKind::Context(ContextUse {
+                tokens,
+                window: caps.max_context,
+            }));
+        }
+    }
+
     /// What the session model can take, by its adapter.
     pub(super) fn capabilities(&self) -> Capabilities {
         self.active.provider.capabilities(&self.active.model.model)
@@ -318,7 +329,10 @@ impl Session {
             stop_reason: ended.stop.as_ref().map(StopReason::from),
         }))?;
         totals.add(ended.usage, cost)?;
-        self.emit(EventKind::Meter(self.fold()?.spent));
+        let folded = self.fold()?;
+        self.emit(EventKind::Meter(folded.spent));
+        let caps = self.capabilities();
+        self.emit_context(folded.context, &caps);
         let called = !uses.is_empty();
         let next = match ended.end {
             Some(end) => Next::End(end),
