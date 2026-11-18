@@ -13,7 +13,7 @@ use std::{iter, mem};
 
 use oclank_core::frontend::{Event, EventKind};
 use oclank_core::provider::ContentBlock;
-use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, UserInput};
+use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, Undone, UserInput};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
@@ -58,6 +58,7 @@ impl Transcript {
             EventKind::Record(appended) => self.record(&appended.record.body),
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::Permissions(permissions) => self.permissions(permissions),
+            EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
             EventKind::Diff(text) => self.diff(text),
             EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Context(_) => {}
         }
@@ -169,6 +170,7 @@ impl Transcript {
                 "compacted: turns 1 to {} are now a summary",
                 compacted.kept_from - 1
             )),
+            RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
             RecordBody::ToolCall(call) => self.tool_call(call),
             RecordBody::ApprovalRequested(requested) => {
                 self.change(requested.op, &requested.display);
@@ -191,7 +193,9 @@ impl Transcript {
             | RecordBody::Mode(_)
             | RecordBody::RequestStarted(_)
             | RecordBody::ApprovalAnswered(_)
-            | RecordBody::ToolIntent(_) => {}
+            | RecordBody::ToolIntent(_)
+            | RecordBody::FileBefore(_)
+            | RecordBody::TurnFiles(_) => {}
         }
     }
 
@@ -299,6 +303,49 @@ pub(super) fn note_row(text: &str) -> Row {
         Style::new().add_modifier(Modifier::DIM | Modifier::ITALIC),
     );
     row
+}
+
+/// What the transcript says of an undo: what it put back, what it left
+/// and, when the turn ran commands, that their changes may remain.
+fn undone_lines(undone: &Undone) -> Vec<String> {
+    let count = |count: usize, one: &str| match count {
+        1 => format!("1 {one}"),
+        count => format!("{count} {one}s"),
+    };
+    let done = if undone.failed.is_empty() {
+        "Undid"
+    } else {
+        "Partly undid"
+    };
+    let mut lines = vec![format!(
+        "{done} turn {} (\"{}\"): restored {}, deleted {}.",
+        undone.turn,
+        undone.input,
+        count(undone.restored.len(), "file"),
+        undone.deleted.len()
+    )];
+    lines.extend(
+        undone
+            .skipped
+            .iter()
+            .map(|skipped| format!("  left as it is: {skipped}")),
+    );
+    if !undone.failed.is_empty() {
+        lines.push(format!(
+            "Could not change {}. Fix the cause and run /undo again.",
+            undone.failed.join(", ")
+        ));
+    }
+    if undone.commands > 0 {
+        lines.push(format!(
+            "It also ran {}. Changes they made to other files may remain; see /diff.",
+            count(
+                usize::try_from(undone.commands).unwrap_or(usize::MAX),
+                "command"
+            )
+        ));
+    }
+    lines
 }
 
 fn input_rows(input: &UserInput) -> Vec<Row> {

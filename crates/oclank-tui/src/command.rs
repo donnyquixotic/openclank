@@ -21,6 +21,8 @@ pub(crate) enum Typed {
     Config,
     /// `/compact`: summarize the earlier turns.
     Compact,
+    /// `/undo`: put back the last turn's file changes.
+    Undo,
     /// `/diff`: the working tree's changes.
     Diff,
     /// `/init`: ask the model to draft an AGENTS.md, with what the user
@@ -48,7 +50,7 @@ pub(crate) const PLAN_CHOICES: [&str; 3] = [
 pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 24] = [
+pub(crate) const HELP: [&str; 26] = [
     "commands:",
     "  /help                this list",
     "  /model [name]        pick a model, or switch to the one named; Tab completes it",
@@ -57,6 +59,8 @@ pub(crate) const HELP: [&str; 24] = [
     "  /cost                what this session has spent",
     "  /config              the settings and the files they come from",
     "  /compact             summarize the earlier turns to free context",
+    "  /undo                put back the files the last turn changed; again for the turn before",
+    "                       (a command's changes stay, except to a file the turn's edits changed)",
     "  /diff                the working tree's changes, untracked files included",
     "  /init [text]         have the model draft an AGENTS.md",
     "  /plan <task>         explore read-only and propose a plan to accept",
@@ -122,7 +126,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 10] = [
+pub const COMMANDS: [&str; 11] = [
     "compact",
     "config",
     "cost",
@@ -133,6 +137,7 @@ pub const COMMANDS: [&str; 10] = [
     "permissions",
     "plan",
     "resume",
+    "undo",
 ];
 
 /// Reads one submitted line.
@@ -145,6 +150,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("cost", _)) => Typed::Cost,
         Some(("config", _)) => Typed::Config,
         Some(("compact", _)) => Typed::Compact,
+        Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         Some(("plan", rest)) => Typed::Plan(rest.trim().to_owned()),
@@ -364,6 +370,7 @@ mod tests {
             ("/cost\n", Typed::Cost),
             ("/config", Typed::Config),
             ("/compact", Typed::Compact),
+            ("/undo", Typed::Undo),
             ("/diff", Typed::Diff),
             ("/init", Typed::Init(String::new())),
             (

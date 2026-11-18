@@ -38,6 +38,7 @@ impl Status {
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
             | EventKind::Permissions(_)
+            | EventKind::UndoAsks { .. }
             | EventKind::Diff(_) => {}
         }
     }
@@ -82,7 +83,10 @@ impl Status {
             | RecordBody::ApprovalRequested(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
-            | RecordBody::ToolOutcome(_) => {}
+            | RecordBody::ToolOutcome(_)
+            | RecordBody::FileBefore(_)
+            | RecordBody::TurnFiles(_)
+            | RecordBody::Undone(_) => {}
         }
     }
 

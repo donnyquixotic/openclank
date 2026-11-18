@@ -238,6 +238,17 @@ impl Writer {
         fs::create_dir_all(&undo)?;
         fs::write(undo.join(op.to_string()), bytes)
     }
+
+    /// What a file held before the edit `op`, as [`Writer::save_preimage`]
+    /// kept it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] of reading it; `NotFound` when none was
+    /// kept.
+    pub fn preimage(&self, op: Op) -> io::Result<Vec<u8>> {
+        fs::read(self.dir.join("undo").join(op.to_string()))
+    }
 }
 
 /// Redacts every string in `value`, object keys included, and says whether

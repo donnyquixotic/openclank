@@ -287,6 +287,9 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::SkillLoaded(_)
             | RecordBody::FileAttached(_)
             | RecordBody::Compacted(_)
+            | RecordBody::FileBefore(_)
+            | RecordBody::TurnFiles(_)
+            | RecordBody::Undone(_)
             | RecordBody::CommandStarted(_)
             | RecordBody::CommandRan(_)
             | RecordBody::RequestStarted(_)
@@ -302,6 +305,7 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
         | EventKind::Context(_)
         | EventKind::Change { .. }
         | EventKind::Permissions(_)
+        | EventKind::UndoAsks { .. }
         | EventKind::Diff(_) => Ok(()),
     }
 }

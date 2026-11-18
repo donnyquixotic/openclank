@@ -7,7 +7,7 @@ use std::sync::Arc;
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{
-    Binding, ForSession, InputSource, Listed, PermissionMode, Record, RecordBody, SessionId,
+    Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record, RecordBody, SessionId,
     TurnEnd,
 };
 use oclank_core::redact::Redactor;
@@ -54,6 +54,8 @@ pub struct App {
     /// The list `/model`, `/resume` or a proposed plan opened, while no
     /// approval is open.
     picker: Option<(Picker, Picking)>,
+    /// How many confirmations `/undo` has asked, so each is a new question.
+    undo_questions: u32,
     /// Whether `/plan` asked for a plan that is not yet accepted, so each
     /// turn that completes offers to accept it.
     planning: bool,
@@ -61,11 +63,23 @@ pub struct App {
     answers_blocked: bool,
 }
 
+/// A question the keys answer, which the terminal shows, and drains the
+/// input typed before it, before keys may answer it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Question {
+    /// The approval prompt of this operation.
+    Prompt(Op),
+    /// The confirmation `/undo` asked, counted from 1.
+    Undo(u32),
+}
+
 /// Which command's list is open.
 #[derive(Clone, Copy)]
 enum Picking {
     Model,
     Resume,
+    /// The confirmation about this turn.
+    Undo(u32),
     Plan,
 }
 
@@ -78,6 +92,9 @@ struct View {
     cursor: Option<Position>,
     status: Line<'static>,
 }
+
+/// What `/undo`'s confirmation offers, yes first.
+const UNDO_CHOICES: [&str; 2] = ["Yes, undo", "No, cancel"];
 
 /// The rule and the status line.
 const FIXED_ROWS: usize = 2;
@@ -133,6 +150,12 @@ impl App {
     pub fn apply(&mut self, event: &Event) {
         self.transcript.apply(event);
         self.status.apply(event);
+        if let EventKind::UndoAsks { turn, .. } = &event.kind {
+            let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
+            self.undo_questions += 1;
+            self.picker =
+                Picker::new("Undo it?", choices, 0).map(|picker| (picker, Picking::Undo(*turn)));
+        }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 // Live only: a session resumed again does not give it back
@@ -185,8 +208,17 @@ impl App {
     }
 
     /// The operation whose prompt the answer keys belong to, if any.
-    pub(crate) fn answer_context(&self) -> Option<oclank_core::record::Op> {
+    pub(crate) fn answer_context(&self) -> Option<Op> {
         self.prompt.as_ref().map(Prompt::op)
+    }
+
+    /// The question the keys answer now, if any.
+    pub(crate) const fn question(&self) -> Option<Question> {
+        match (&self.prompt, &self.picker) {
+            (Some(prompt), _) => Some(Question::Prompt(prompt.op())),
+            (None, Some((_, Picking::Undo(_)))) => Some(Question::Undo(self.undo_questions)),
+            (None, _) => None,
+        }
     }
 
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
@@ -285,6 +317,9 @@ impl App {
                     .map(|session| session.id);
                 self.resume.map(|_| Command::Quit)
             }
+            Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
+                confirmed: Some(turn),
+            }),
             // The last choice keeps planning: what is typed next goes to
             // the model, still in read-only mode.
             Picking::Plan if index < 2 => {
@@ -324,6 +359,7 @@ impl App {
                 None
             }
             Typed::Compact => Some(Command::Compact),
+            Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(Command::ShowDiff),
             Typed::Config => {
                 self.transcript.notice(&self.settings);
@@ -434,7 +470,7 @@ impl App {
 
     fn view(&self, width: u16) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
-        let prompt = if self.answers_blocked && self.answer_context().is_some() {
+        let prompt = if self.answers_blocked && self.question().is_some() {
             Some(vec![crate::row::Row::plain("Review the display above.")])
         } else {
             self.prompt

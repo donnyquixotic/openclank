@@ -45,6 +45,8 @@ pub(super) enum Refusal {
     Attachment,
     /// A compaction that did not happen.
     Compact,
+    /// An undo that did not happen, or not all of it.
+    Undo,
     /// A plan that could not be accepted.
     Plan,
 }
@@ -59,6 +61,7 @@ impl Refusal {
             Self::Skill => "skill",
             Self::Attachment => "attachment",
             Self::Compact => "compact",
+            Self::Undo => "undo",
             Self::Plan => "plan",
         }
     }
@@ -232,6 +235,7 @@ impl Session {
                 self.compact_asked = true;
                 Ok(())
             }
+            Command::Undo { confirmed } => self.undo(confirmed, turn.is_some()),
             Command::Plan(text) => self.plan(text, turn.is_some()),
             Command::AcceptPlan { clear } => {
                 self.plan_accepted = Some(clear);

@@ -34,11 +34,12 @@ mod step;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod turn;
+mod undo;
 mod user_command;
 mod web_fetch;
 mod worker;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -51,9 +52,9 @@ use crate::frontend::{Command, Event, EventKind};
 use crate::permissions::{RuleFiles, Rules, Written};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
-    Binding, Conversation, Header, InputSource, InputState, ModeSet, Money, PermissionMode, Record,
-    RecordBody, SCHEMA, Seq, SkillLoaded, Spending, SpendingOverflow, StoreError, Usage, UserInput,
-    Writer,
+    Binding, Conversation, Header, InputSource, InputState, ModeSet, Money, Op, PermissionMode,
+    Record, RecordBody, SCHEMA, Seq, SkillLoaded, Spending, SpendingOverflow, StoreError, Usage,
+    UserInput, Writer,
 };
 use crate::redact::Redactor;
 use crate::skills::Skills;
@@ -196,9 +197,9 @@ pub struct Session {
     /// Shared with the read workers, which skip what the exclusions name.
     rules: Arc<Rules>,
     rule_files: Option<RuleFiles>,
-    /// The paths this turn's own writes changed, whose content before the
-    /// turn is already kept for undo.
-    touched_this_turn: HashSet<PathBuf>,
+    /// The files this turn's own writes changed, each with its first change,
+    /// which kept what the file held before the turn for undo.
+    changed_this_turn: BTreeMap<PathBuf, Op>,
     /// The files this session's writes created, with what its last write
     /// left in each, which auto-edit lets a command remove.
     created: HashMap<PathBuf, Written>,
@@ -318,7 +319,7 @@ impl Session {
             mode: setup.mode,
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
-            touched_this_turn: HashSet::new(),
+            changed_this_turn: BTreeMap::new(),
             created: HashMap::new(),
             prompt: None,
             inbox: None,

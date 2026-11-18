@@ -26,6 +26,7 @@ mod shell;
 mod skills;
 mod spend;
 mod tools;
+mod undo;
 mod user_command;
 mod web_fetch;
 

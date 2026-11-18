@@ -898,6 +898,88 @@ mod permissions {
     }
 }
 
+mod undo {
+    use oclank_core::frontend::{Command, EventKind};
+    use oclank_core::record::{RecordBody, Undone};
+
+    use super::*;
+    use crate::testing::event;
+
+    #[test]
+    fn undo_asks_the_engine_and_a_confirmation_sends_it_again_confirmed() {
+        let mut app = app();
+        assert_eq!(
+            submit(&mut app, "/undo"),
+            Some(Command::Undo { confirmed: None })
+        );
+        app.apply(&event(EventKind::UndoAsks {
+            turn: 2,
+            text: "Undo turn 2 (\"x\")? These files changed after it; those changes will be lost:\n  a.rs   changed"
+                .to_owned(),
+        }));
+        let shown = finished(&mut app).join("\n");
+        assert!(shown.contains("  a.rs   changed"), "{shown}");
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::Undo { confirmed: Some(2) })
+        );
+        app.apply(&event(EventKind::UndoAsks {
+            turn: 2,
+            text: "Undo turn 2?".to_owned(),
+        }));
+        app.key(key(KeyCode::Down));
+        assert_eq!(app.key(key(KeyCode::Enter)), None, "no cancels it");
+    }
+
+    #[test]
+    fn keys_typed_before_the_confirmation_appeared_cannot_answer_it() {
+        let mut app = app();
+        assert_eq!(app.question(), None);
+        app.apply(&event(EventKind::UndoAsks {
+            turn: 2,
+            text: "Undo turn 2?".to_owned(),
+        }));
+        let first = app.question();
+        assert_eq!(first, Some(crate::app::Question::Undo(1)));
+        // The terminal blocks answers while the question is new to it.
+        app.block_answers(true);
+        assert_eq!(app.key(key(KeyCode::Up)), None);
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+        app.block_answers(false);
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::Undo { confirmed: Some(2) })
+        );
+        app.apply(&event(EventKind::UndoAsks {
+            turn: 1,
+            text: "Undo turn 1?".to_owned(),
+        }));
+        assert_ne!(app.question(), first, "each confirmation is a new question");
+    }
+
+    #[test]
+    fn an_undo_says_what_it_put_back_and_that_commands_may_have_left_changes() {
+        let mut app = app();
+        app.apply(&record(RecordBody::Undone(Undone {
+            turn: 7,
+            input: "add a retry".to_owned(),
+            restored: vec!["a.rs".to_owned(), "b.rs".to_owned()],
+            deleted: vec!["c.rs".to_owned()],
+            skipped: vec!["d.rs (it is now a link)".to_owned()],
+            failed: Vec::new(),
+            commands: 3,
+        })));
+        assert_eq!(
+            finished(&mut app),
+            [
+                "Undid turn 7 (\"add a retry\"): restored 2 files, deleted 1.",
+                "  left as it is: d.rs (it is now a link)",
+                "It also ran 3 commands. Changes they made to other files may remain; see /diff.",
+            ]
+        );
+    }
+}
+
 mod plan {
     use oclank_core::frontend::Command;
     use oclank_core::record::{ModeSet, PermissionMode, RecordBody, TurnEnd};

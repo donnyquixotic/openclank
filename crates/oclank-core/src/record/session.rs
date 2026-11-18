@@ -174,6 +174,55 @@ pub struct InputReturned {
     pub text: String,
 }
 
+/// The file the `edit` or `write` `op` changes, as it was before its turn,
+/// which `/undo` puts back. Written before that call's intent, for the
+/// first change of a file in a turn; an existing file's content is kept
+/// beside the records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileBefore {
+    pub op: Op,
+    /// Absolute, with links resolved as the change resolved them.
+    pub path: String,
+    /// `false` when the file did not exist, so `/undo` deletes it.
+    pub existed: bool,
+}
+
+/// What each file `turn` changed with `edit` or `write` held when the turn
+/// ended, so `/undo` can tell a later change apart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFiles {
+    pub turn: u32,
+    pub files: Vec<FileAtEnd>,
+}
+
+/// One file a turn changed, as the turn left it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileAtEnd {
+    /// The turn's first change of the file, whose intent names it.
+    pub op: Op,
+    /// The hash of its content; `None` when it was absent.
+    pub hash: Option<String>,
+}
+
+/// `/undo` put back the files `turn` changed. The next input tells the
+/// model what it did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undone {
+    pub turn: u32,
+    /// The turn's first input, as the confirmation and the result name it.
+    pub input: String,
+    /// Paths as results show them.
+    pub restored: Vec<String>,
+    pub deleted: Vec<String>,
+    /// Each path left as it is for good, with why.
+    pub skipped: Vec<String>,
+    /// Each path that could not be changed now, with why; while any is,
+    /// the turn stays the one `/undo` acts on.
+    pub failed: Vec<String>,
+    /// The commands the turn ran, whose changes to other files remain.
+    pub commands: u32,
+}
+
 /// Earlier turns replaced by a summary the model wrote, freeing room in
 /// its context window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -150,6 +150,19 @@ impl FileTools {
     }
 }
 
+impl FileTools {
+    /// Writes `bytes` to `path` as a saved change is written, for `/undo`.
+    /// What the session has read stays as it was, so the model reads the
+    /// file again before it edits it.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileTools::save`].
+    pub fn restore(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        save(path, bytes)
+    }
+}
+
 /// Writes `bytes` to a fresh file beside `target` and renames it into place,
 /// creating missing directories first.
 fn save(target: &Path, bytes: &[u8]) -> io::Result<()> {

@@ -1,11 +1,15 @@
 //! A turn: it reloads the rules and freezes its offering when it starts,
 //! steps until it ends, and records how it ended.
 
+use std::fs;
+use std::io;
+
 use tokio_util::sync::CancellationToken;
 
 use super::calls::Offering;
 use super::{Session, SessionError, Totals, step};
-use crate::record::{RecordBody, Seq, TurnEnd, TurnFinished, TurnStarted};
+use crate::hash::ContentHash;
+use crate::record::{FileAtEnd, RecordBody, Seq, TurnEnd, TurnFiles, TurnFinished, TurnStarted};
 
 impl Session {
     /// Runs one turn: delivers every waiting input, then steps until the
@@ -63,6 +67,7 @@ impl Session {
             _ if cancel.is_cancelled() => TurnEnd::Cancelled,
             reason => reason,
         };
+        self.record_turn_files(turn)?;
         let finished = TurnFinished {
             turn,
             reason,
@@ -74,10 +79,34 @@ impl Session {
         Ok(finished)
     }
 
+    /// Records what each file the turn's writes changed holds now, as
+    /// `/undo` compares it later.
+    fn record_turn_files(&mut self, turn: u32) -> Result<(), SessionError> {
+        if self.changed_this_turn.is_empty() {
+            return Ok(());
+        }
+        // A file that can't be read now has no entry, so `/undo` asks
+        // about it.
+        let files = self
+            .changed_this_turn
+            .iter()
+            .filter_map(|(path, &op)| {
+                let hash = match fs::read(path) {
+                    Ok(bytes) => Some(ContentHash::of(&bytes).as_str().to_owned()),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(_) => return None,
+                };
+                Some(FileAtEnd { op, hash })
+            })
+            .collect();
+        self.append(RecordBody::TurnFiles(TurnFiles { turn, files }))?;
+        Ok(())
+    }
+
     /// Freezes the turn's offering and writes the `turn_started` that
     /// delivers `inputs`. A model that takes no tools is offered none.
     pub(super) fn start_turn(&mut self, turn: u32, inputs: Vec<Seq>) -> Result<(), SessionError> {
-        self.touched_this_turn.clear();
+        self.changed_this_turn.clear();
         self.offering = if self.capabilities().tools {
             Offering::of(
                 self.files.as_ref(),

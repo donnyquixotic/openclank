@@ -35,6 +35,10 @@ pub enum Command {
     ShowDiff,
     /// Compacts the conversation once no turn runs.
     Compact,
+    /// Undoes the newest turn's file changes not yet undone, between turns.
+    /// A file changed since the turn ended asks first, unless `confirmed`
+    /// names that turn: the answer to the question about it.
+    Undo { confirmed: Option<u32> },
     /// Starts planning: the mode becomes read-only until a plan is
     /// accepted or the mode is switched, and the text is input for the
     /// model.
@@ -90,6 +94,9 @@ pub enum EventKind {
     Change { op: Op, display: String },
     /// The mode and the rules in force, as `/permissions` asked.
     Permissions(Permissions),
+    /// What `/undo` asks before it puts back files that changed after
+    /// `turn` ended; yes sends the undo again, confirming that turn.
+    UndoAsks { turn: u32, text: String },
     /// The working tree's changes as `/diff` asked: Git's diff against the
     /// last commit with each untracked file as an addition, or why there is
     /// none; redacted and bounded as a command's output is. Never sent to
@@ -163,6 +170,11 @@ enum Transient<'a> {
         op: Op,
         display: &'a str,
     },
+    UndoAsks {
+        session: SessionId,
+        turn: u32,
+        text: &'a str,
+    },
     Diff {
         session: SessionId,
         text: &'a str,
@@ -216,6 +228,11 @@ impl Event {
                 session,
                 op: *op,
                 display,
+            },
+            EventKind::UndoAsks { turn, text } => Transient::UndoAsks {
+                session,
+                turn: *turn,
+                text,
             },
             EventKind::Diff(text) => Transient::Diff { session, text },
         };
