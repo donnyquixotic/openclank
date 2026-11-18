@@ -73,7 +73,8 @@ pub(crate) enum Question {
 enum Picking {
     Model,
     Resume,
-    Undo,
+    /// The confirmation about this turn.
+    Undo(u32),
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -143,10 +144,11 @@ impl App {
     pub fn apply(&mut self, event: &Event) {
         self.transcript.apply(event);
         self.status.apply(event);
-        if let EventKind::UndoAsks(_) = &event.kind {
+        if let EventKind::UndoAsks { turn, .. } = &event.kind {
             let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
             self.undo_questions += 1;
-            self.picker = Picker::new("Undo it?", choices, 0).map(|picker| (picker, Picking::Undo));
+            self.picker =
+                Picker::new("Undo it?", choices, 0).map(|picker| (picker, Picking::Undo(*turn)));
         }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
@@ -197,7 +199,7 @@ impl App {
     pub(crate) const fn question(&self) -> Option<Question> {
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.op())),
-            (None, Some((_, Picking::Undo))) => Some(Question::Undo(self.undo_questions)),
+            (None, Some((_, Picking::Undo(_)))) => Some(Question::Undo(self.undo_questions)),
             (None, _) => None,
         }
     }
@@ -298,7 +300,9 @@ impl App {
                     .map(|session| session.id);
                 self.resume.map(|_| Command::Quit)
             }
-            Picking::Undo => (index == 0).then_some(Command::Undo { confirmed: true }),
+            Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
+                confirmed: Some(turn),
+            }),
         }
     }
 
@@ -331,7 +335,7 @@ impl App {
                 None
             }
             Typed::Compact => Some(Command::Compact),
-            Typed::Undo => Some(Command::Undo { confirmed: false }),
+            Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(Command::ShowDiff),
             Typed::Config => {
                 self.transcript.notice(&self.settings);

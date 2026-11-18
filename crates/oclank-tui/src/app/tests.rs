@@ -893,19 +893,23 @@ mod undo {
         let mut app = app();
         assert_eq!(
             submit(&mut app, "/undo"),
-            Some(Command::Undo { confirmed: false })
+            Some(Command::Undo { confirmed: None })
         );
-        app.apply(&event(EventKind::UndoAsks(
-            "Undo turn 2 (\"x\")? These files changed after it; those changes will be lost:\n  a.rs   changed"
+        app.apply(&event(EventKind::UndoAsks {
+            turn: 2,
+            text: "Undo turn 2 (\"x\")? These files changed after it; those changes will be lost:\n  a.rs   changed"
                 .to_owned(),
-        )));
+        }));
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("  a.rs   changed"), "{shown}");
         assert_eq!(
             app.key(key(KeyCode::Enter)),
-            Some(Command::Undo { confirmed: true })
+            Some(Command::Undo { confirmed: Some(2) })
         );
-        app.apply(&event(EventKind::UndoAsks("Undo turn 2?".to_owned())));
+        app.apply(&event(EventKind::UndoAsks {
+            turn: 2,
+            text: "Undo turn 2?".to_owned(),
+        }));
         app.key(key(KeyCode::Down));
         assert_eq!(app.key(key(KeyCode::Enter)), None, "no cancels it");
     }
@@ -914,7 +918,10 @@ mod undo {
     fn keys_typed_before_the_confirmation_appeared_cannot_answer_it() {
         let mut app = app();
         assert_eq!(app.question(), None);
-        app.apply(&event(EventKind::UndoAsks("Undo turn 2?".to_owned())));
+        app.apply(&event(EventKind::UndoAsks {
+            turn: 2,
+            text: "Undo turn 2?".to_owned(),
+        }));
         let first = app.question();
         assert_eq!(first, Some(crate::app::Question::Undo(1)));
         // The terminal blocks answers while the question is new to it.
@@ -924,9 +931,12 @@ mod undo {
         app.block_answers(false);
         assert_eq!(
             app.key(key(KeyCode::Enter)),
-            Some(Command::Undo { confirmed: true })
+            Some(Command::Undo { confirmed: Some(2) })
         );
-        app.apply(&event(EventKind::UndoAsks("Undo turn 1?".to_owned())));
+        app.apply(&event(EventKind::UndoAsks {
+            turn: 1,
+            text: "Undo turn 1?".to_owned(),
+        }));
         assert_ne!(app.question(), first, "each confirmation is a new question");
     }
 

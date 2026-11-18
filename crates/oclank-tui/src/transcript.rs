@@ -58,7 +58,7 @@ impl Transcript {
             EventKind::Record(appended) => self.record(&appended.record.body),
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::Permissions(permissions) => self.permissions(permissions),
-            EventKind::UndoAsks(text) => self.notice(&text.lines().collect::<Vec<_>>()),
+            EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
             EventKind::Diff(text) => self.diff(text),
             EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Context(_) => {}
         }

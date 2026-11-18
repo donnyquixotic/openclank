@@ -305,7 +305,7 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
         | EventKind::Context(_)
         | EventKind::Change { .. }
         | EventKind::Permissions(_)
-        | EventKind::UndoAsks(_)
+        | EventKind::UndoAsks { .. }
         | EventKind::Diff(_) => Ok(()),
     }
 }

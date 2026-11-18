@@ -35,9 +35,10 @@ pub enum Command {
     ShowDiff,
     /// Compacts the conversation once no turn runs.
     Compact,
-    /// Undoes the newest turn's file changes not yet undone, between turns;
-    /// unless `confirmed`, a file changed since the turn ended asks first.
-    Undo { confirmed: bool },
+    /// Undoes the newest turn's file changes not yet undone, between turns.
+    /// A file changed since the turn ended asks first, unless `confirmed`
+    /// names that turn: the answer to the question about it.
+    Undo { confirmed: Option<u32> },
     /// Ends the session cleanly.
     Quit,
 }
@@ -85,9 +86,9 @@ pub enum EventKind {
     Change { op: Op, display: String },
     /// The mode and the rules in force, as `/permissions` asked.
     Permissions(Permissions),
-    /// What `/undo` asks before it puts back files that changed after the
-    /// turn ended; yes sends the undo again, confirmed.
-    UndoAsks(String),
+    /// What `/undo` asks before it puts back files that changed after
+    /// `turn` ended; yes sends the undo again, confirming that turn.
+    UndoAsks { turn: u32, text: String },
     /// The working tree's changes as `/diff` asked: Git's diff against the
     /// last commit with each untracked file as an addition, or why there is
     /// none; redacted and bounded as a command's output is. Never sent to
@@ -163,6 +164,7 @@ enum Transient<'a> {
     },
     UndoAsks {
         session: SessionId,
+        turn: u32,
         text: &'a str,
     },
     Diff {
@@ -219,7 +221,11 @@ impl Event {
                 op: *op,
                 display,
             },
-            EventKind::UndoAsks(text) => Transient::UndoAsks { session, text },
+            EventKind::UndoAsks { turn, text } => Transient::UndoAsks {
+                session,
+                turn: *turn,
+                text,
+            },
             EventKind::Diff(text) => Transient::Diff { session, text },
         };
         serde_json::to_string(&transient).map(Cow::Owned)

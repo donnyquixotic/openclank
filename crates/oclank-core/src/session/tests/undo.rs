@@ -71,7 +71,8 @@ impl Project {
         block_on(self.session.run_turn(&CancellationToken::new())).unwrap();
     }
 
-    fn undo(&mut self, confirmed: bool) {
+    /// Asks for an undo, or with `confirmed`, answers yes about that turn.
+    fn undo(&mut self, confirmed: Option<u32>) {
         self.session
             .handle(Inbound::Command(Command::Undo { confirmed }), None)
             .unwrap();
@@ -107,7 +108,7 @@ impl Project {
         let asked = events
             .iter()
             .filter_map(|event| match &event.kind {
-                EventKind::UndoAsks(text) => Some(text.clone()),
+                EventKind::UndoAsks { text, .. } => Some(text.clone()),
                 _ => None,
             })
             .collect();
@@ -157,7 +158,7 @@ fn edited() -> Project {
 fn an_edited_file_is_restored_and_a_created_one_deleted() {
     let mut project = edited();
     assert_eq!(project.read("kept.txt").as_deref(), Some("two\n"));
-    project.undo(false);
+    project.undo(None);
     assert_eq!(project.asked(), Vec::<String>::new());
     assert_eq!(project.read("kept.txt").as_deref(), Some("one\n"));
     assert_eq!(project.read("new.txt"), None);
@@ -174,14 +175,14 @@ fn an_edited_file_is_restored_and_a_created_one_deleted() {
             commands: 0,
         }
     );
-    project.undo(false);
+    project.undo(None);
     assert_eq!(project.errors(), ["Nothing to undo."]);
 }
 
 #[test]
 fn the_next_request_tells_the_model_what_was_undone() {
     let mut project = edited();
-    project.undo(false);
+    project.undo(None);
     project.say("now what");
     let request = project.provider.requests().pop().unwrap();
     let texts: Vec<String> = request
@@ -218,13 +219,13 @@ fn undoing_again_goes_back_a_turn_and_skips_one_without_file_changes() {
     project.say("first");
     project.say("second");
     project.say("third");
-    project.undo(false);
+    project.undo(None);
     assert_eq!(project.read("kept.txt").as_deref(), Some("two\n"));
-    project.undo(false);
+    project.undo(None);
     assert_eq!(project.read("kept.txt").as_deref(), Some("one\n"));
     let turns: Vec<u32> = project.undone().iter().map(|undone| undone.turn).collect();
     assert_eq!(turns, [2, 1]);
-    project.undo(false);
+    project.undo(None);
     assert_eq!(project.errors(), ["Nothing to undo."]);
 }
 
@@ -233,7 +234,7 @@ fn a_file_changed_after_the_turn_asks_first_and_no_leaves_everything() {
     let mut project = edited();
     project.root.file("kept.txt", "mine\n");
     project.root.file("new.txt", "also mine");
-    project.undo(false);
+    project.undo(None);
     let [asked] = project.asked().try_into().unwrap();
     assert_eq!(
         asked,
@@ -241,7 +242,7 @@ fn a_file_changed_after_the_turn_asks_first_and_no_leaves_everything() {
     );
     assert_eq!(project.read("kept.txt").as_deref(), Some("mine\n"));
     assert_eq!(project.undone(), []);
-    project.undo(true);
+    project.undo(Some(1));
     assert_eq!(project.read("kept.txt").as_deref(), Some("one\n"));
     assert_eq!(project.read("new.txt"), None);
     assert_eq!(project.undone().len(), 1);
@@ -252,7 +253,7 @@ fn a_file_already_back_is_not_named() {
     let mut project = edited();
     project.root.file("kept.txt", "one\n");
     fs::remove_file(project.root.join("new.txt")).unwrap();
-    project.undo(false);
+    project.undo(None);
     assert_eq!(project.asked(), Vec::<String>::new());
     let [undone] = project.undone().try_into().unwrap();
     assert_eq!((undone.restored, undone.deleted), (vec![], vec![]));
@@ -284,7 +285,7 @@ fn a_formatter_run_inside_the_turn_is_undone_with_its_file_and_counted() {
         project.read("kept.txt").as_deref(),
         Some("two, formatted\n")
     );
-    project.undo(false);
+    project.undo(None);
     assert_eq!(project.asked(), Vec::<String>::new());
     assert_eq!(project.read("kept.txt").as_deref(), Some("one\n"));
     assert_eq!(project.undone()[0].commands, 1);
@@ -311,14 +312,14 @@ fn a_missing_copy_is_named_and_left_and_the_next_undo_reaches_the_turn_before() 
             fs::remove_file(copy).unwrap();
         }
     }
-    project.undo(false);
+    project.undo(None);
     let [undone] = project.undone().try_into().unwrap();
     assert_eq!(
         undone.skipped,
         ["other.txt (what it held before wasn't kept)"]
     );
     assert_eq!(project.read("other.txt").as_deref(), Some("b\n"));
-    project.undo(false);
+    project.undo(None);
     assert_eq!(project.read("kept.txt").as_deref(), Some("one\n"));
 }
 
@@ -329,7 +330,7 @@ fn a_turn_whose_end_was_not_recorded_asks_first() {
         .session
         .records
         .retain(|record| !matches!(record.body, RecordBody::TurnFiles(TurnFiles { .. })));
-    project.undo(false);
+    project.undo(None);
     let [asked] = project.asked().try_into().unwrap();
     assert!(asked.contains("Its end wasn't recorded"), "{asked}");
     assert!(asked.contains("kept.txt   will be restored"), "{asked}");
@@ -346,7 +347,7 @@ fn undo_waits_for_the_turn_to_stop() {
     project
         .session
         .handle(
-            Inbound::Command(Command::Undo { confirmed: false }),
+            Inbound::Command(Command::Undo { confirmed: None }),
             Some(&CancellationToken::new()),
         )
         .unwrap();
@@ -364,7 +365,7 @@ fn a_file_that_cannot_be_read_now_leaves_the_turn_undoable_and_tells_the_model_t
     let copy = fs::read_dir(&undo).unwrap().next().unwrap().unwrap().path();
     fs::remove_file(&copy).unwrap();
     fs::create_dir(&copy).unwrap();
-    project.undo(false);
+    project.undo(None);
     let [partly] = project.undone().try_into().unwrap();
     assert_eq!(partly.deleted, ["new.txt"]);
     assert_eq!(partly.restored, Vec::<String>::new());
@@ -373,7 +374,7 @@ fn a_file_that_cannot_be_read_now_leaves_the_turn_undoable_and_tells_the_model_t
     assert_eq!(project.read("kept.txt").as_deref(), Some("two\n"));
     fs::remove_dir(&copy).unwrap();
     fs::write(&copy, "one\n").unwrap();
-    project.undo(false);
+    project.undo(None);
     let undone = project.undone();
     assert_eq!(undone.len(), 2);
     assert_eq!(
@@ -412,11 +413,38 @@ fn a_file_unreadable_when_the_turn_ended_asks_before_it_is_put_back() {
     *target.lock().unwrap() = Some(project.root.join("kept.txt"));
     project.say("change it");
     fs::remove_dir(project.root.join("kept.txt")).unwrap();
-    project.undo(false);
+    project.undo(None);
     let [asked] = project.asked().try_into().unwrap();
     assert!(
         asked.contains("kept.txt   deleted; will come back"),
         "{asked}"
     );
     assert_eq!(project.read("kept.txt"), None);
+}
+
+#[test]
+fn an_answer_about_a_turn_that_is_no_longer_the_newest_undoes_nothing() {
+    let mut project = Project::new(
+        &[("kept.txt", "one\n")],
+        vec![
+            read("kept.txt"),
+            edit("kept.txt", "one", "two"),
+            reply("Done."),
+            write("later.txt", "queued work"),
+            reply("Done."),
+        ],
+    );
+    project.say("first");
+    project.root.file("kept.txt", "mine\n");
+    project.undo(None);
+    assert_eq!(project.asked().len(), 1, "it asks about turn 1");
+    project.say("queued before the answer");
+    project.undo(Some(1));
+    assert_eq!(
+        project.errors(),
+        ["That question was about another turn, so nothing was undone; run /undo again."]
+    );
+    assert_eq!(project.read("later.txt").as_deref(), Some("queued work"));
+    assert_eq!(project.read("kept.txt").as_deref(), Some("mine\n"));
+    assert_eq!(project.undone(), []);
 }

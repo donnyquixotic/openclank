@@ -25,6 +25,9 @@ const NOTHING: &str = "Nothing to undo.";
 /// What `/undo` says while a turn runs.
 const RUNNING: &str = "Stop the turn first (Ctrl-C), then /undo.";
 
+/// What an answer about a turn that is no longer the newest gets.
+const STALE: &str = "That question was about another turn, so nothing was undone; run /undo again.";
+
 /// The most characters of a turn's first input that name the turn.
 const TITLE_CHARS: usize = 40;
 
@@ -73,9 +76,14 @@ enum Found {
 }
 
 impl Session {
-    /// Undoes the newest turn not yet undone, asking first, unless
-    /// `confirmed`, when a file changed after it ended.
-    pub(super) fn undo(&mut self, confirmed: bool, running: bool) -> Result<(), SessionError> {
+    /// Undoes the newest turn not yet undone, asking first when a file
+    /// changed after it ended, unless `confirmed` names that turn. An answer
+    /// about a turn that is no longer the newest is refused.
+    pub(super) fn undo(
+        &mut self,
+        confirmed: Option<u32>,
+        running: bool,
+    ) -> Result<(), SessionError> {
         if running {
             return self.refuse(Refusal::Undo, RUNNING);
         }
@@ -90,10 +98,14 @@ impl Session {
             skipped,
             mut failed,
         } = self.plan(files.workspace(), &turn);
-        if !confirmed && targets.iter().any(|target| target.changed) {
-            self.emit(EventKind::UndoAsks(confirmation(
-                &turn, &targets, &skipped, &failed,
-            )));
+        if confirmed.is_some_and(|confirmed| confirmed != turn.turn) {
+            return self.refuse(Refusal::Undo, STALE);
+        }
+        if confirmed.is_none() && targets.iter().any(|target| target.changed) {
+            self.emit(EventKind::UndoAsks {
+                turn: turn.turn,
+                text: confirmation(&turn, &targets, &skipped, &failed),
+            });
             return Ok(());
         }
         let mut restored = Vec::new();
