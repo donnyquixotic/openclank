@@ -117,13 +117,21 @@ fn an_excluded_guidance_name_stays_excluded_when_it_links_to_an_allowed_file() {
 }
 
 fn skills_of(user: &Path, project: &Path) -> (oclank_core::skills::Skills, Vec<String>) {
+    skills_excluding(user, project, &Exclusions::default())
+}
+
+fn skills_excluding(
+    user: &Path,
+    project: &Path,
+    exclusions: &Exclusions,
+) -> (oclank_core::skills::Skills, Vec<String>) {
     use oclank_core::redact::Redactor;
     use oclank_core::skills::{Skills, Sources};
     Skills::discover(&Sources {
         user: Some(user),
         project,
         reserved: &[],
-        exclusions: &Exclusions::default(),
+        exclusions,
         redactor: &Redactor::new(),
     })
 }
@@ -181,4 +189,43 @@ fn a_skill_linked_to_an_excluded_file_or_in_an_unreadable_directory_is_left_out(
     let (_, problems) = skills_of(&root.0.join("user"), &root.0.join("project"));
     fs::set_permissions(root.0.join("user"), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(problems[0].contains("the skills in"), "{problems:?}");
+}
+
+#[test]
+fn a_linked_skill_reads_without_asking_where_its_link_leads() {
+    let root = Scratch::new();
+    write_skill(&root.0.join("shared/deploy"), "deploy");
+    fs::create_dir_all(root.0.join("user")).unwrap();
+    symlink(root.0.join("shared/deploy"), root.0.join("user/deploy")).unwrap();
+    let (skills, problems) = skills_of(&root.0.join("user"), &root.0.join("project"));
+    assert_eq!(problems, Vec::<String>::new());
+    let path = &skills.get("deploy").unwrap().path;
+    assert!(skills.holds(path));
+    assert!(skills.holds(&root.0.join("shared/deploy/notes.md")));
+    assert!(!skills.holds(&root.0.join("shared/other.md")));
+}
+
+#[test]
+fn an_exclusion_on_the_project_skills_path_holds_when_the_directory_is_a_link() {
+    let root = Scratch::new();
+    let project = root.0.join("project");
+    write_skill(&project.join("shared-skills/private"), "private");
+    write_skill(&project.join("shared-skills/open"), "open");
+    fs::create_dir_all(project.join(".oclank")).unwrap();
+    symlink(
+        project.join("shared-skills"),
+        project.join(".oclank/skills"),
+    )
+    .unwrap();
+    let mut exclusions = Exclusions::default();
+    exclusions
+        .add(&project, &[".oclank/skills/private/".to_owned()])
+        .unwrap();
+    let (skills, problems) = skills_excluding(&root.0.join("none"), &project, &exclusions);
+    assert_eq!(skills.get("private"), None);
+    assert!(skills.get("open").is_some());
+    assert!(
+        problems[0].ends_with("its SKILL.md is excluded as a secret"),
+        "{problems:?}"
+    );
 }

@@ -42,7 +42,8 @@ pub struct Skill {
 #[derive(Clone, Debug, Default)]
 pub struct Skills {
     skills: Vec<Skill>,
-    /// Each skills directory that exists, links resolved.
+    /// Each skills directory that exists and each offered skill's
+    /// directory, links resolved: what reads without asking.
     roots: Vec<PathBuf>,
 }
 
@@ -106,16 +107,18 @@ impl Skills {
         within: Option<&Path>,
         sources: &Sources<'_>,
     ) -> Result<Vec<String>, String> {
-        let root = match fs::canonicalize(root) {
-            Ok(root) => root,
+        // Entries keep the path as given, so an exclusion written for it
+        // still matches when the directory is a link.
+        let resolved = match fs::canonicalize(root) {
+            Ok(resolved) => resolved,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.to_string()),
         };
-        if within.is_some_and(|within| !root.starts_with(within)) {
+        if within.is_some_and(|within| !resolved.starts_with(within)) {
             return Err("the directory leads outside the project".to_owned());
         }
         let mut dirs = Vec::new();
-        for entry in fs::read_dir(&root).map_err(|error| error.to_string())? {
+        for entry in fs::read_dir(root).map_err(|error| error.to_string())? {
             let dir = entry.map_err(|error| error.to_string())?.path();
             if dir.join("SKILL.md").is_file() {
                 dirs.push(dir);
@@ -126,14 +129,20 @@ impl Skills {
         for dir in dirs {
             match load(&dir, within, sources) {
                 Ok(skill) if self.get(&skill.name).is_some() => {}
-                Ok(skill) => self.skills.push(skill),
+                Ok(skill) => {
+                    // A linked skill's files are where its link leads.
+                    if let Some(dir) = skill.path.parent() {
+                        self.roots.push(dir.to_owned());
+                    }
+                    self.skills.push(skill);
+                }
                 Err(problem) => left_out.push(format!(
                     "the skill in {} is left out: {problem}",
                     dir.display()
                 )),
             }
         }
-        self.roots.push(root);
+        self.roots.push(resolved);
         Ok(left_out)
     }
 
