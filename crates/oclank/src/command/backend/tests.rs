@@ -209,6 +209,8 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         "printf %hhn PATH; cargo --version",
         "test -v 'BASH_VERSINFO[PATH=0]'; cargo --version",
         "[ -v 'BASH_VERSINFO[PATH=0]' ]; cargo --version",
+        "printf {%5,}n PATH; cargo --version",
+        "test {-v,BASH_VERSINFO[PATH=0]}; cargo --version",
     ] {
         assert_eq!(
             decide(command, &context).decision,

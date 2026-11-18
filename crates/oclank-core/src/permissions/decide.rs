@@ -446,9 +446,11 @@ impl Context<'_> {
                 "file" => !has_option(arguments, &["-C", "--compile"]),
                 "date" => !has_option(arguments, &["-s", "--set"]),
                 // `printf -v` and `%n` set a variable later parts run with.
-                "printf" => printf_reads(arguments),
+                // Both can write a variable, and a brace or glob could spell
+                // the word that does so: `{%5,}n`, `{-v,X[PATH=0]}`.
+                "printf" => !arguments.iter().any(patterned) && printf_reads(arguments),
                 // `-v` evaluates a subscript, which can assign: `X[PATH=0]`.
-                "test" | "[" => !arguments.iter().any(|w| w.text() == "-v"),
+                "test" | "[" => !arguments.iter().any(|w| w.text() == "-v" || patterned(w)),
                 "find" => !has_option(arguments, &FIND_ACTIONS),
                 "rg" => !has_option(arguments, &["--pre"]),
                 "sort" => {
