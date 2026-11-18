@@ -226,3 +226,37 @@ fn a_rejected_call_is_answered_by_its_disposition_even_when_not_offered() {
         [Disposition::NotExecutable(RejectReason::Unparsed)]
     );
 }
+
+#[test]
+fn a_request_cuts_each_tool_result_to_a_quarter_of_the_window() {
+    use crate::provider::{Cache, Capabilities, Reasoning};
+    let h = harness(vec![reply("done")]);
+    let long = "x".repeat(20_000);
+    let messages = vec![Message {
+        role: MessageRole::Tool,
+        content: vec![ContentBlock::ToolResult {
+            tool_use_id: "a".to_owned(),
+            text: long,
+            is_error: false,
+        }],
+    }];
+    let caps = |max_context| Capabilities {
+        tools: true,
+        images: false,
+        reasoning: Reasoning::None,
+        cache: Cache::Automatic,
+        max_context,
+        max_output: 1_000,
+    };
+    let sent = |max_context| {
+        let request = h
+            .session
+            .request(messages.clone(), &caps(max_context), Seq(1));
+        match &request.messages[0].content[0] {
+            ContentBlock::ToolResult { text, .. } => text.len(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(sent(8_000) <= 6_000, "a small window cuts it");
+    assert_eq!(sent(128_000), 20_000, "a large one leaves it whole");
+}

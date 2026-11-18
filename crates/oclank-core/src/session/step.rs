@@ -130,13 +130,15 @@ impl Session {
         self.active.provider.capabilities(&self.active.model.model)
     }
 
-    /// The request for the first attempt of `op`, carrying `messages`.
+    /// The request for the first attempt of `op`, carrying `messages`,
+    /// each tool result within a quarter of the model's window.
     pub(super) fn request(
         &self,
-        messages: Vec<Message>,
+        mut messages: Vec<Message>,
         caps: &Capabilities,
         op: Op,
     ) -> ModelRequest {
+        super::bound::bound_results(&mut messages, caps.max_context);
         ModelRequest {
             model: self.active.model.clone(),
             system: self.prefix.clone(),

@@ -18,6 +18,7 @@ mod commands;
 use crate::tools::web_fetch::Fetcher;
 use commands::Refusal;
 mod attach;
+mod bound;
 mod edit;
 mod error;
 mod inbox;
