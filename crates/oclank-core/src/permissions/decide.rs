@@ -446,9 +446,9 @@ impl Context<'_> {
                 "file" => !has_option(arguments, &["-C", "--compile"]),
                 "date" => !has_option(arguments, &["-s", "--set"]),
                 // `printf -v` and `%n` set a variable later parts run with.
-                "printf" => !arguments
-                    .iter()
-                    .any(|w| w.text().starts_with("-v") || writes_variable(w.text())),
+                "printf" => printf_reads(arguments),
+                // `-v` evaluates a subscript, which can assign: `X[PATH=0]`.
+                "test" | "[" => !arguments.iter().any(|w| w.text() == "-v"),
                 "find" => !has_option(arguments, &FIND_ACTIONS),
                 "rg" => !has_option(arguments, &["--pre"]),
                 "sort" => {
@@ -589,6 +589,21 @@ fn has_option(arguments: &[Word], options: &[&str]) -> bool {
                     .is_some_and(|rest| rest.starts_with('='))
         })
     })
+}
+
+/// Whether `printf` with `arguments` only prints: no `-v`, and a format,
+/// the first word after any options, without `%n`.
+fn printf_reads(arguments: &[Word]) -> bool {
+    let mut words = arguments.iter().map(Word::text);
+    let format = loop {
+        match words.next() {
+            Some("--") => break words.next(),
+            Some(option) if option.starts_with("-v") => return false,
+            Some(option) if option.starts_with('-') && option != "-" => {}
+            word => break word,
+        }
+    };
+    !format.is_some_and(writes_variable)
 }
 
 /// Whether a `printf` format holds `%n`, which writes the count printed so
