@@ -31,6 +31,8 @@ pub enum Command {
     SetMode(PermissionMode),
     /// Asks for the mode and the rules in force.
     ShowPermissions,
+    /// Asks for the working tree's changes, shown once no turn runs.
+    ShowDiff,
     /// Compacts the conversation once no turn runs.
     Compact,
     /// Ends the session cleanly.
@@ -80,6 +82,11 @@ pub enum EventKind {
     Change { op: Op, display: String },
     /// The mode and the rules in force, as `/permissions` asked.
     Permissions(Permissions),
+    /// The working tree's changes as `/diff` asked: Git's diff against the
+    /// last commit with each untracked file as an addition, or why there is
+    /// none; redacted and bounded as a command's output is. Never sent to
+    /// the model.
+    Diff(String),
 }
 
 /// How full a model's context window is.
@@ -148,6 +155,10 @@ enum Transient<'a> {
         op: Op,
         display: &'a str,
     },
+    Diff {
+        session: SessionId,
+        text: &'a str,
+    },
 }
 
 impl Event {
@@ -198,6 +209,7 @@ impl Event {
                 op: *op,
                 display,
             },
+            EventKind::Diff(text) => Transient::Diff { session, text },
         };
         serde_json::to_string(&transient).map(Cow::Owned)
     }

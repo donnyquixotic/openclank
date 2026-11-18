@@ -22,7 +22,7 @@ use crate::workspace::Workspace;
 pub(super) struct Backend {
     pub(super) ran: Arc<Mutex<Vec<String>>>,
     pub(super) effect: Arc<dyn Fn(&str) + Send + Sync>,
-    output: Vec<u8>,
+    pub(super) output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
 }
 
