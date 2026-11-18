@@ -26,6 +26,9 @@ pub struct CommandLine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     assignments: Vec<String>,
+    /// Whether an assignment's value expands, which can itself set a
+    /// variable before the command is found: `CI=$((PATH=0))`.
+    assignment_expands: bool,
     words: Vec<Word>,
 }
 
@@ -77,6 +80,12 @@ impl CommandLine {
 }
 
 impl Part {
+    /// Whether a leading assignment's value holds an expansion.
+    #[must_use]
+    pub const fn assignment_expands(&self) -> bool {
+        self.assignment_expands
+    }
+
     /// The names of the leading assignments, such as `RUST_LOG` in
     /// `RUST_LOG=debug cargo run`.
     #[must_use]
@@ -445,7 +454,7 @@ impl Lexer {
         // Whether every character so far is unquoted, as an assignment's
         // name must be.
         let mut bare = true;
-        let mut open_brace = false;
+        let mut brace = Brace::default();
         while let Some(c) = self.peek() {
             match c {
                 '<' | '>' if self.peek_at(1) == Some('(') => self.substitution(&mut raw, 1)?,
@@ -471,7 +480,7 @@ impl Lexer {
                 }
                 _ => {
                     raw.word.expanded |= c == '~' && raw.word.text.is_empty();
-                    open_brace |= c == '{';
+                    brace.read(c, &mut raw.word.braced);
                     raw.word.text.push(c);
                     self.pos += 1;
                     continue;
@@ -482,9 +491,6 @@ impl Lexer {
         if self.pos > self.chars.len() {
             return Err(Unreadable);
         }
-        let text = &raw.word.text;
-        raw.word.braced =
-            open_brace && text.contains('}') && (text.contains(',') || text.contains(".."));
         raw.plain &= !raw.word.expanded;
         Ok(raw)
     }
@@ -536,6 +542,8 @@ impl Lexer {
             (Some('('), Some('(')) => self.bracketed(raw, '(', ')')?,
             (Some('('), _) => self.substitution(raw, 1)?,
             (Some('{'), _) => self.bracketed(raw, '{', '}')?,
+            // `$[…]`, Bash's old arithmetic, can assign; it is not read.
+            (Some('['), _) => return Err(Unreadable),
             // `$'…'` decodes escapes this reader does not follow.
             (Some('\''), _) if !quoted => return Err(Unreadable),
             (Some('"'), _) if !quoted => {
@@ -652,6 +660,40 @@ impl Lexer {
 /// expansion, quoted or not.
 pub(super) fn patterned(word: &Word) -> bool {
     word.text.contains(['*', '?', '[', '{'])
+}
+
+/// What the unquoted characters of a word say about brace expansion so far.
+#[derive(Default)]
+struct Brace {
+    /// Inside an unquoted `{`.
+    open: bool,
+    /// An unquoted `,` or `..` since it opened.
+    separated: bool,
+    /// The last unquoted character was a `.`.
+    dot: bool,
+}
+
+impl Brace {
+    /// Takes the unquoted `c`, and marks the word `braced` when it closes a
+    /// brace that holds a separator, as `{a,b}` and `{1..3}` do.
+    fn read(&mut self, c: char, braced: &mut bool) {
+        match c {
+            '{' => {
+                *self = Self {
+                    open: true,
+                    ..Self::default()
+                }
+            }
+            ',' if self.open => self.separated = true,
+            '.' if self.open && self.dot => self.separated = true,
+            '}' if self.open => {
+                *braced |= self.separated;
+                self.open = false;
+            }
+            _ => {}
+        }
+        self.dot = c == '.';
+    }
 }
 
 /// Whether `text` is a shell variable name.
@@ -811,11 +853,16 @@ impl Part {
             .filter_map(|raw| raw.word.text.split_once('='))
             .map(|(name, _)| name.trim_end_matches('+').to_owned())
             .collect();
+        let assignment_expands = raws[..split].iter().any(|raw| raw.word.expanded);
         let mut words: Vec<Word> = raws[split..].iter().map(|raw| raw.word.clone()).collect();
         while let Some(skip) = wrapped(&words) {
             words.drain(..skip);
         }
-        Self { assignments, words }
+        Self {
+            assignments,
+            assignment_expands,
+            words,
+        }
     }
 }
 
