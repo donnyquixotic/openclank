@@ -364,10 +364,11 @@ impl Context<'_> {
     /// command changes directory, when its every part only reads, and when
     /// the part is the whole command.
     fn need(&self, part: &Part, changes_directory: bool, only_reads: bool, alone: bool) -> Need {
-        let safe = part
-            .assignments()
-            .iter()
-            .all(|name| SAFE_VARIABLES.contains(&name.as_str()));
+        let safe = !part.assignment_expands()
+            && part
+                .assignments()
+                .iter()
+                .all(|name| SAFE_VARIABLES.contains(&name.as_str()));
         let allow = (self.mode != PermissionMode::ReadOnly && safe)
             .then(|| self.rules.matching(Decision::Allow, part))
             .flatten();
@@ -476,12 +477,18 @@ impl Context<'_> {
         if program == "cd" {
             return self.cd_inside(arguments);
         }
-        arguments.iter().all(plain_path)
+        // A brace expansion could spell an option checked below:
+        // `{-exec,sh,…}`.
+        arguments
+            .iter()
+            .all(|word| plain_path(word) && !word.braced())
             && match program {
                 "file" => !has_option(arguments, &["-C", "--compile"]),
                 "date" => !has_option(arguments, &["-s", "--set"]),
-                // `printf -v` sets a variable later parts run with.
-                "printf" => !arguments.iter().any(|w| w.text().starts_with("-v")),
+                // `printf -v` and `%n` set a variable later parts run with.
+                "printf" => printf_reads(arguments),
+                // `-v` evaluates an array subscript, which can assign.
+                "test" | "[" => !arguments.iter().any(|w| w.text() == "-v"),
                 "find" => !has_option(arguments, &FIND_ACTIONS),
                 "rg" => !has_option(arguments, &["--pre"]),
                 "sort" => {
@@ -673,6 +680,40 @@ fn has_option(arguments: &[Word], options: &[&str]) -> bool {
                     .is_some_and(|rest| rest.starts_with('='))
         })
     })
+}
+
+/// Whether `printf` with `arguments` sets no variable later parts run
+/// with: no `-v`, and a format, the first word after any options, without
+/// `%n`.
+fn printf_reads(arguments: &[Word]) -> bool {
+    let mut words = arguments.iter().map(Word::text);
+    let format = loop {
+        match words.next() {
+            Some("--") => break words.next(),
+            Some(option) if option.starts_with("-v") => return false,
+            Some(option) if option.starts_with('-') && option != "-" => {}
+            word => break word,
+        }
+    };
+    !format.is_some_and(writes_variable)
+}
+
+/// Whether a `printf` format holds `%n`, which writes the count printed so
+/// far into the variable its argument names.
+fn writes_variable(format: &str) -> bool {
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        // Flags, width, precision and length modifiers come before the
+        // conversion letter: `%5ln` is `%n`.
+        let conversion = chars.find(|c| !c.is_ascii_digit() && !"-+ #.*'hlLjzt".contains(*c));
+        if conversion == Some('n') {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a cluster of short options such as `-ro` holds `letter`.

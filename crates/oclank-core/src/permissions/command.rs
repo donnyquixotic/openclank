@@ -26,6 +26,9 @@ pub struct CommandLine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     assignments: Vec<String>,
+    /// Whether an assignment's value expands, which can itself set a
+    /// variable before the command is found: `CI=$((PATH=0))`.
+    assignment_expands: bool,
     /// Whether a wrapper such as `timeout` was set aside.
     wrapped: bool,
     words: Vec<Word>,
@@ -36,6 +39,10 @@ pub struct Part {
 pub struct Word {
     text: String,
     expanded: bool,
+    /// Whether an unquoted `{` could start a brace expansion, such as
+    /// `{a,b}` or `{1..3}`, turning the word into others the reader never
+    /// sees.
+    braced: bool,
 }
 
 impl CommandLine {
@@ -76,6 +83,12 @@ impl CommandLine {
 }
 
 impl Part {
+    /// Whether a leading assignment's value holds an expansion.
+    #[must_use]
+    pub const fn assignment_expands(&self) -> bool {
+        self.assignment_expands
+    }
+
     /// Whether a wrapper such as `timeout` or `time` came before the words.
     #[must_use]
     pub const fn wrapped(&self) -> bool {
@@ -121,6 +134,12 @@ impl Word {
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Whether an unquoted `{` could start a brace expansion.
+    #[must_use]
+    pub const fn braced(&self) -> bool {
+        self.braced
     }
 
     /// Whether the shell expands the word: a `$` expansion, a substitution
@@ -436,6 +455,7 @@ impl Lexer {
             word: Word {
                 text: String::new(),
                 expanded: false,
+                braced: false,
             },
             plain: true,
             assignment: false,
@@ -468,6 +488,7 @@ impl Lexer {
                 }
                 _ => {
                     raw.word.expanded |= c == '~' && raw.word.text.is_empty();
+                    raw.word.braced |= c == '{';
                     raw.word.text.push(c);
                     self.pos += 1;
                     continue;
@@ -529,6 +550,8 @@ impl Lexer {
             (Some('('), Some('(')) => self.bracketed(raw, '(', ')')?,
             (Some('('), _) => self.substitution(raw, 1)?,
             (Some('{'), _) => self.bracketed(raw, '{', '}')?,
+            // `$[…]`, Bash's old arithmetic, can assign; it is not read.
+            (Some('['), _) => return Err(Unreadable),
             // `$'…'` decodes escapes this reader does not follow.
             (Some('\''), _) if !quoted => return Err(Unreadable),
             (Some('"'), _) if !quoted => {
@@ -804,6 +827,7 @@ impl Part {
             .filter_map(|raw| raw.word.text.split_once('='))
             .map(|(name, _)| name.trim_end_matches('+').to_owned())
             .collect();
+        let assignment_expands = raws[..split].iter().any(|raw| raw.word.expanded);
         let mut words: Vec<Word> = raws[split..].iter().map(|raw| raw.word.clone()).collect();
         let mut wrapped_by = false;
         while let Some(skip) = wrapped(&words) {
@@ -812,6 +836,7 @@ impl Part {
         }
         Self {
             assignments,
+            assignment_expands,
             wrapped: wrapped_by,
             words,
         }
