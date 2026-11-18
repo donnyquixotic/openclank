@@ -3,7 +3,7 @@
 //! lists in `config.toml`.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 /// The variables a command gets.
 pub(super) struct Environment {
@@ -26,6 +26,13 @@ impl Environment {
             })
             .collect();
         Self { variables }
+    }
+
+    /// The `PATH` a command searches for programs.
+    pub(super) fn path(&self) -> Option<&OsStr> {
+        self.variables
+            .get(OsStr::new("PATH"))
+            .map(OsString::as_os_str)
     }
 
     /// The variables as the portable runner passes them.

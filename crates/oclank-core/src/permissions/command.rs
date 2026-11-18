@@ -29,6 +29,8 @@ pub struct Part {
     /// Whether an assignment's value expands, which can itself set a
     /// variable before the command is found: `CI=$((PATH=0))`.
     assignment_expands: bool,
+    /// Whether a wrapper such as `timeout` was set aside.
+    wrapped: bool,
     words: Vec<Word>,
 }
 
@@ -85,6 +87,12 @@ impl Part {
     #[must_use]
     pub const fn assignment_expands(&self) -> bool {
         self.assignment_expands
+    }
+
+    /// Whether a wrapper such as `timeout` or `time` came before the words.
+    #[must_use]
+    pub const fn wrapped(&self) -> bool {
+        self.wrapped
     }
 
     /// The names of the leading assignments, such as `RUST_LOG` in
@@ -821,12 +829,15 @@ impl Part {
             .collect();
         let assignment_expands = raws[..split].iter().any(|raw| raw.word.expanded);
         let mut words: Vec<Word> = raws[split..].iter().map(|raw| raw.word.clone()).collect();
+        let mut wrapped_by = false;
         while let Some(skip) = wrapped(&words) {
             words.drain(..skip);
+            wrapped_by = true;
         }
         Self {
             assignments,
             assignment_expands,
+            wrapped: wrapped_by,
             words,
         }
     }

@@ -275,6 +275,7 @@ fn auto_edit_asks_before_removing_a_link_to_a_file_the_session_created() {
         rules: &rules,
         workspace: &workspace,
         project_rules: Path::new(""),
+        locate: &|_| None,
         created: &created,
     };
     assert_eq!(decide("rm scratch.txt", &context).decision, Decision::Allow);

@@ -51,6 +51,10 @@ impl CommandBackend for Backend {
         }
         (self.end)()
     }
+
+    fn locate(&self, _: &str) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// A repository at `repo` with the configuration and data directories
