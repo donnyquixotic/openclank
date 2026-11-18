@@ -26,6 +26,7 @@ mod step;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod turn;
+mod user_command;
 mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -168,6 +169,8 @@ pub struct Session {
     tools: Registry,
     files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
+    /// The `!command` inputs submitted to this process, as typed.
+    typed: HashMap<Seq, String>,
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
@@ -277,6 +280,7 @@ impl Session {
             tools: registry(setup.files.is_some(), setup.shell.is_some()),
             files: setup.files,
             shell: setup.shell,
+            typed: HashMap::new(),
             offering: None,
             outside_reads: Vec::new(),
             pause: setup.pause,
@@ -309,11 +313,18 @@ impl Session {
         source: InputSource,
         state: InputState,
     ) -> Result<Seq, SessionError> {
-        self.append(RecordBody::UserInput(UserInput {
+        let input = UserInput {
             text,
             source,
             state,
-        }))
+        };
+        // The record holds the command redacted; it runs as typed.
+        let typed = input.command().map(str::to_owned);
+        let seq = self.append(RecordBody::UserInput(input))?;
+        if let Some(command) = typed {
+            self.typed.insert(seq, command);
+        }
+        Ok(seq)
     }
 
     /// Sets the turn's prefix to the system prompt with the session's

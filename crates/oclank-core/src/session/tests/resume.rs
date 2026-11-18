@@ -225,6 +225,71 @@ fn input_queued_before_the_end_is_given_back_unsent() {
 }
 
 #[test]
+fn unstarted_commands_come_back_after_messages_so_no_draft_runs_a_message() {
+    let store = Store::new();
+    crashed(
+        &store,
+        &[],
+        vec![
+            input("!cargo test", InputState::Queued),
+            RecordBody::CommandRan(crate::record::CommandRan {
+                input: Seq(5),
+                exit: Some(crate::record::Exit::Code(0)),
+                text: "Exit code 0. No output.".to_owned(),
+            }),
+            input("!git status", InputState::Queued),
+            input("explain this:\ngit clean -fd", InputState::Queued),
+        ],
+    );
+    let h = resume(&store, Vec::new());
+    let returned = h.bodies().into_iter().find_map(|body| match body {
+        RecordBody::InputReturned(returned) => Some(returned),
+        _ => None,
+    });
+    let returned = returned.unwrap();
+    assert_eq!(returned.inputs, [Seq(8), Seq(7)]);
+    assert_eq!(returned.text, "explain this:\ngit clean -fd\n\n!git status");
+    let left = h.conversation();
+    assert_eq!(left.ran, [Seq(5)]);
+    assert!(left.commands.is_empty() && !left.message_waiting);
+}
+
+#[test]
+fn a_command_the_session_ended_during_may_have_completed_and_never_runs_again() {
+    let store = Store::new();
+    crashed(
+        &store,
+        &[],
+        vec![
+            input("!cargo publish", InputState::Queued),
+            RecordBody::CommandStarted(crate::record::CommandStarted { input: Seq(5) }),
+        ],
+    );
+    let h = resume(&store, Vec::new());
+    let closed = h.bodies().into_iter().find_map(|body| match body {
+        RecordBody::CommandRan(ran) => Some(ran),
+        _ => None,
+    });
+    let closed = closed.unwrap();
+    assert_eq!((closed.input, closed.exit), (Seq(5), None));
+    assert!(
+        closed.text.contains("may have completed"),
+        "{}",
+        closed.text
+    );
+    assert!(
+        !h.bodies()
+            .iter()
+            .any(|body| matches!(body, RecordBody::InputReturned(_)))
+    );
+    let left = h.conversation();
+    assert_eq!(
+        (left.ran.as_slice(), left.commands.len()),
+        ([Seq(5)].as_slice(), 0)
+    );
+}
+
+#[test]
 fn a_prompt_sent_before_the_session_runs_goes_alone() {
     let store = Store::new();
     crashed(&store, &[], vec![input("Then deploy.", InputState::Queued)]);

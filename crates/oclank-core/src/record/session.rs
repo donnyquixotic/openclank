@@ -5,6 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use super::tool::Exit;
 use super::types::{Seq, Spending, Usage};
 
 /// The first record of a session.
@@ -126,6 +127,41 @@ pub struct UserInput {
     pub text: String,
     pub source: InputSource,
     pub state: InputState,
+}
+
+impl UserInput {
+    /// The command this input runs when it is a `!command` you typed in the
+    /// terminal: everything after the `!`, exactly, when that is not blank.
+    /// Text from `exec` or piped in is never a command.
+    #[must_use]
+    pub fn command(&self) -> Option<&str> {
+        command_in(&self.text).filter(|_| self.source == InputSource::Tui)
+    }
+}
+
+/// The command `text` holds after a leading `!`, if any.
+fn command_in(text: &str) -> Option<&str> {
+    text.strip_prefix('!')
+        .filter(|command| !command.trim().is_empty())
+}
+
+/// A `!command` is about to run; written and synced first, so a session
+/// that ends while it runs knows it may have completed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandStarted {
+    /// The `user_input` record that holds the command.
+    pub input: Seq,
+}
+
+/// A `!command` the user typed, as it ran without asking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandRan {
+    /// The `user_input` record that holds the command.
+    pub input: Seq,
+    /// `None` when it was stopped or could not start.
+    pub exit: Option<Exit>,
+    /// How it ended, then its output, as the model receives it.
+    pub text: String,
 }
 
 /// Input queued before the session ended, given back unsent when it
