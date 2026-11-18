@@ -5,9 +5,12 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::frontend::{Command, PromptAnswer};
+use crate::permissions::RuleFiles;
 use crate::record::{ToolOutcome, ToolStatus};
+use crate::scratch::Scratch;
 use crate::tools::Stop;
 use crate::tools::web_fetch::{FetchError, Fetched, Fetcher, Page};
+use crate::workspace::Workspace;
 
 /// Answers every fetch with the same page, keeping the URLs it was asked
 /// for.
@@ -27,43 +30,79 @@ impl Fetcher for FakeFetcher {
     }
 }
 
-/// One turn fetching `url`, each prompt answered with the next of
-/// `answers`; a headless turn cannot ask. Returns the outcome, how many
-/// prompts there were, and the URLs fetched.
-fn fetch(
-    url: &str,
+/// How a test answers a prompt.
+enum Reply {
+    Answer(PromptAnswer),
+    /// "Always", naming what to save.
+    Always(&'static str),
+}
+
+/// What a turn of fetches came to.
+struct Turned {
+    outcomes: Vec<ToolOutcome>,
+    prompts: usize,
+    /// The URLs the fetcher was asked for.
+    asked: Vec<String>,
+}
+
+/// One turn fetching each of `urls`, each prompt answered with the next of
+/// `replies`; a headless turn cannot ask. With `rule_files`, "always" is
+/// offered and saves there.
+fn turn(
+    urls: &[&str],
     ending: Ending,
-    answers: Vec<PromptAnswer>,
-) -> (ToolOutcome, usize, Vec<String>) {
+    rule_files: Option<RuleFiles>,
+    replies: Vec<Reply>,
+) -> Turned {
     let store = Store::new();
-    let args = format!(r#"{{"url":"{url}"}}"#);
-    let provider = Arc::new(FakeProvider::new(vec![
-        calls(&[("a", "web_fetch", &args)]),
-        reply("done"),
-    ]));
+    let args: Vec<(String, String)> = urls
+        .iter()
+        .enumerate()
+        .map(|(index, url)| (format!("c{index}"), format!(r#"{{"url":"{url}"}}"#)))
+        .collect();
+    let script: Vec<(&str, &str, &str)> = args
+        .iter()
+        .map(|(id, args)| (id.as_str(), "web_fetch", args.as_str()))
+        .collect();
+    let provider = Arc::new(FakeProvider::new(vec![calls(&script), reply("done")]));
     let fetcher = Arc::new(FakeFetcher::default());
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
     setup.mode = PermissionMode::ReadOnly;
     setup.fetcher = Some(Arc::clone(&fetcher) as Arc<dyn Fetcher>);
+    setup.rule_files = rule_files;
     let (sender, commands) = mpsc::channel(8);
-    let answers = Mutex::new(answers.into_iter());
+    let replies = Mutex::new(replies.into_iter());
+    // A refused answer leaves its prompt open, so the next reply goes to it.
+    let open = Mutex::new(None);
     let sink = move |event: Event| {
         let EventKind::Record(appended) = &event.kind else {
             return;
         };
-        let command = match &appended.record.body {
-            RecordBody::ApprovalRequested(requested) => {
-                // A headless prompt is recorded and denied without an answer.
-                let Some(answer) = answers.lock().unwrap().next() else {
-                    return;
-                };
-                Command::Answer {
-                    op: requested.op,
-                    answer,
-                }
+        let op = match &appended.record.body {
+            RecordBody::ApprovalRequested(requested) => requested.op,
+            RecordBody::Error(_) => match *open.lock().unwrap() {
+                Some(op) => op,
+                None => return,
+            },
+            RecordBody::ApprovalAnswered(_) => {
+                *open.lock().unwrap() = None;
+                return;
             }
-            RecordBody::TurnFinished(_) => Command::Quit,
+            RecordBody::TurnFinished(_) => {
+                sender.try_send(Command::Quit).ok();
+                return;
+            }
             _ => return,
+        };
+        *open.lock().unwrap() = Some(op);
+        // A headless prompt is recorded and denied without an answer.
+        let command = match replies.lock().unwrap().next() {
+            Some(Reply::Answer(answer)) => Command::Answer { op, answer },
+            Some(Reply::Always(rules)) => Command::AnswerAlways {
+                op,
+                rules: rules.to_owned(),
+            },
+            None => return,
         };
         sender.try_send(command).ok();
     };
@@ -75,15 +114,37 @@ fn fetch(
         .iter()
         .filter(|body| matches!(body, RecordBody::ApprovalRequested(_)))
         .count();
-    let outcome = bodies
+    let outcomes = bodies
         .into_iter()
-        .find_map(|body| match body {
+        .filter_map(|body| match body {
             RecordBody::ToolOutcome(outcome) => Some(outcome),
             _ => None,
         })
-        .unwrap();
+        .collect();
     let asked = fetcher.asked.lock().unwrap().clone();
-    (outcome, prompts, asked)
+    Turned {
+        outcomes,
+        prompts,
+        asked,
+    }
+}
+
+/// One turn fetching `url`, without rules files. Returns the outcome, how
+/// many prompts there were, and the URLs fetched.
+fn fetch(
+    url: &str,
+    ending: Ending,
+    answers: Vec<PromptAnswer>,
+) -> (ToolOutcome, usize, Vec<String>) {
+    let replies = answers.into_iter().map(Reply::Answer).collect();
+    let mut turned = turn(&[url], ending, None, replies);
+    (turned.outcomes.remove(0), turned.prompts, turned.asked)
+}
+
+/// Rules files for a workspace in `scratch`, with no global file.
+fn rule_files(scratch: &Scratch) -> RuleFiles {
+    let workspace = Workspace::open(scratch, &[]).unwrap();
+    RuleFiles::new(&workspace, None, &scratch.join("data"))
 }
 
 #[test]
@@ -140,4 +201,56 @@ fn localhost_is_refused_before_anything_asks() {
         outcome.result
     );
     assert_eq!(asked, Vec::<String>::new());
+}
+
+#[test]
+fn always_saves_the_host_so_the_next_fetch_of_it_does_not_ask() {
+    let scratch = Scratch::new();
+    let files = rule_files(&scratch);
+    let urls = [
+        "https://example.com/a",
+        "https://example.com/b",
+        "https://other.example/",
+    ];
+    let replies = vec![
+        Reply::Always("example.com"),
+        Reply::Answer(PromptAnswer::No),
+        // A spare, so a fetch that wrongly asks fails at once.
+        Reply::Answer(PromptAnswer::No),
+    ];
+    let turned = turn(&urls, Ending::Interactive, Some(files.clone()), replies);
+    assert_eq!(turned.prompts, 2);
+    assert_eq!(
+        turned.asked,
+        ["https://example.com/a", "https://example.com/b"]
+    );
+    let saved = std::fs::read_to_string(files.project()).unwrap();
+    assert_eq!(saved, "fetch = [\"example.com\"]\n");
+    // A prompt would be answered no, so a fetch that asks fails at once.
+    let no = vec![Reply::Answer(PromptAnswer::No)];
+    let next = turn(
+        &["https://example.com/c"],
+        Ending::Interactive,
+        Some(files),
+        no,
+    );
+    assert_eq!((next.prompts, next.outcomes[0].status), (0, ToolStatus::Ok));
+}
+
+#[test]
+fn always_naming_another_host_is_refused_and_the_prompt_stays_open() {
+    let scratch = Scratch::new();
+    let files = rule_files(&scratch);
+    let replies = vec![
+        Reply::Always("evil.example"),
+        Reply::Answer(PromptAnswer::No),
+    ];
+    let turned = turn(
+        &["https://example.com/"],
+        Ending::Interactive,
+        Some(files.clone()),
+        replies,
+    );
+    assert_eq!(turned.outcomes[0].status, ToolStatus::Denied);
+    assert!(!files.project().exists());
 }

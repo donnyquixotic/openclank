@@ -8,7 +8,7 @@
 //! piece is rendered on its own, so the rows a reply ends with depend only on
 //! its text, never on how the text was split into deltas.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{iter, mem};
 
 use oclank_core::frontend::{Event, EventKind};
@@ -36,6 +36,8 @@ pub(crate) struct Transcript {
     running: bool,
     /// Displayed operations keep their tool class and whether their preview was shown.
     operations: BTreeMap<Op, changes::Operation>,
+    /// The `web_fetch` calls not yet ended, whose prompts are fetch prompts.
+    fetches: BTreeSet<Op>,
 }
 
 /// The text of one attempt's reply, and how much of it is finished.

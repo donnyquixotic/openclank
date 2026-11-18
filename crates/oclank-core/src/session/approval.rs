@@ -1,9 +1,9 @@
 //! Approval prompts show what a call will do and wait for the user's
 //! answer, serving input meanwhile. An answer may allow the same for the
-//! rest of the session, or, for a command, save the rules the prompt shows
-//! so commands like it run from now on. Cancellation denies the call, a
-//! quit leaves it unanswered, which resume records as not run, and a
-//! headless session denies at once.
+//! rest of the session; for a command, save the rules the prompt shows so
+//! commands like it run from now on; or for a fetch, save its host.
+//! Cancellation denies the call, a quit leaves it unanswered, which resume
+//! records as not run, and a headless session denies at once.
 
 use std::convert::Infallible;
 use std::path::PathBuf;
@@ -36,6 +36,8 @@ pub(super) enum Offer {
     ForSession(ForSession),
     /// The allow rules an "always" answer saves.
     Always(Vec<Rule>),
+    /// The host an "always" answer lets `web_fetch` reach.
+    AlwaysFetch(String),
 }
 
 /// The approval prompt the running turn waits on.
@@ -43,6 +45,8 @@ pub(super) struct OpenPrompt {
     op: Op,
     for_session: bool,
     always: bool,
+    /// The host "always" saves, for a fetch; `None` when it saves rules.
+    fetch_host: Option<String>,
     /// Set by the front-end's answer, which the waiting call takes.
     answer: Option<Answered>,
 }
@@ -53,6 +57,8 @@ enum Answered {
     ForSession,
     /// With the rules to save, as the user left them.
     Always(Vec<Rule>),
+    /// With the host to save.
+    AlwaysFetch(String),
     No,
     /// A turn cancel answered `no`; the remaining calls do not run.
     Cancelled,
@@ -71,16 +77,17 @@ impl Session {
         offer: Offer,
         cancel: &CancellationToken,
     ) -> Result<Result<(), Settled>, SessionError> {
-        let (for_session, proposed) = match offer {
-            Offer::None => (None, Vec::new()),
-            Offer::ForSession(scope) => (Some(scope), Vec::new()),
-            Offer::Always(rules) => (None, rules),
+        let (for_session, proposed, fetch_host) = match offer {
+            Offer::None => (None, Vec::new(), None),
+            Offer::ForSession(scope) => (Some(scope), Vec::new(), None),
+            Offer::Always(rules) => (None, rules.iter().map(ToString::to_string).collect(), None),
+            Offer::AlwaysFetch(host) => (None, vec![host.clone()], Some(host)),
         };
         self.append(RecordBody::ApprovalRequested(ApprovalRequested {
             op,
             display,
             for_session: for_session.clone(),
-            always: proposed.iter().map(ToString::to_string).collect(),
+            always: proposed.clone(),
         }))?;
         let can_ask = self.ending == Ending::Interactive && self.inbox.is_some();
         let answered = if can_ask {
@@ -88,6 +95,7 @@ impl Session {
                 op,
                 for_session: for_session.is_some(),
                 always: !proposed.is_empty(),
+                fetch_host,
                 answer: None,
             };
             match self.wait_for_answer(prompt, cancel).await? {
@@ -103,6 +111,7 @@ impl Session {
                 Answer::Always,
                 rules.iter().map(ToString::to_string).collect(),
             ),
+            Answered::AlwaysFetch(host) => (Answer::Always, vec![host.clone()]),
             Answered::No | Answered::Cancelled => (Answer::No, Vec::new()),
         };
         self.append(RecordBody::ApprovalAnswered(ApprovalAnswered {
@@ -126,6 +135,10 @@ impl Session {
             }
             Answered::Always(rules) => {
                 self.save_rules(rules)?;
+                return Ok(Ok(()));
+            }
+            Answered::AlwaysFetch(host) => {
+                self.save_fetch(host)?;
                 return Ok(Ok(()));
             }
             Answered::No => Settled::Finished,
@@ -156,6 +169,22 @@ impl Session {
         match saved {
             Some(Err(error)) => {
                 self.refuse(Refusal::Rules, &format!("The rule was not saved: {error}"))
+            }
+            Some(Ok(())) | None => Ok(()),
+        }
+    }
+
+    /// Saves `host` for `web_fetch` as [`save_rules`](Self::save_rules)
+    /// saves rules.
+    fn save_fetch(&mut self, host: String) -> Result<(), SessionError> {
+        let saved = self
+            .rule_files
+            .as_ref()
+            .map(|files| files.save_fetch(&host));
+        Arc::make_mut(&mut self.rules).allow_fetch(host);
+        match saved {
+            Some(Err(error)) => {
+                self.refuse(Refusal::Rules, &format!("The host was not saved: {error}"))
             }
             Some(Ok(())) | None => Ok(()),
         }
@@ -228,10 +257,11 @@ impl Session {
         Ok(())
     }
 
-    /// Takes yes to the command prompt for `op`, with the allow rules
-    /// `rules` lists to save. Rules that are not plain words, more than
-    /// [`MAX_ALWAYS_RULES`] of them, or a prompt that offers no "always" are
-    /// refused and leave the prompt as it was.
+    /// Takes yes to the prompt for `op`, with the allow rules `rules` lists
+    /// to save, or for a fetch its host. Rules that are not plain words, more
+    /// than [`MAX_ALWAYS_RULES`] of them, a fetch's answer naming another
+    /// host, or a prompt that offers no "always" are refused and leave the
+    /// prompt as it was.
     pub(super) fn answer_always(&mut self, op: Op, rules: &str) -> Result<(), SessionError> {
         let source = self
             .rule_files
@@ -247,6 +277,15 @@ impl Session {
                 "no prompt that offers always is open for that operation",
             );
         };
+        if let Some(prompt) = self.prompt.as_mut()
+            && let Some(host) = &prompt.fetch_host
+        {
+            if rules.trim() != host {
+                return self.refuse(Refusal::Answer, "always for a fetch saves its own host");
+            }
+            prompt.answer = Some(Answered::AlwaysFetch(host.clone()));
+            return Ok(());
+        }
         let parsed = match Rule::parse_list(Decision::Allow, rules, &source) {
             Ok(parsed) if parsed.len() <= MAX_ALWAYS_RULES => parsed,
             Ok(_) => {

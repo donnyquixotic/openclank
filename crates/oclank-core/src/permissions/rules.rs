@@ -1,9 +1,10 @@
 //! Permission rules and the files they live in. A rule pairs a decision
 //! with a command prefix. Your global `rules.toml` holds allow, ask and deny
-//! rules; the per-project file in the data directory holds what "always"
-//! saved; and every `.oclank/config.toml` from the Git root down to the
-//! workspace may add ask and deny rules and secret exclusions, never allow
-//! rules, so a repository can only narrow what you allowed.
+//! rules and the hosts `web_fetch` reaches without asking; the per-project
+//! file in the data directory holds what "always" saved; and every
+//! `.oclank/config.toml` from the Git root down to the workspace may add ask
+//! and deny rules and secret exclusions, never allow rules or hosts, so a
+//! repository can only narrow what you allowed.
 
 use std::fmt;
 use std::fs;
@@ -36,6 +37,8 @@ pub struct Rule {
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
     entries: Vec<Rule>,
+    /// Hosts `web_fetch` reaches without asking, as `url` writes a host.
+    fetch: Vec<String>,
     exclusions: Exclusions,
     problems: Vec<String>,
 }
@@ -77,6 +80,8 @@ struct RulesFile {
     ask: Vec<String>,
     #[serde(default)]
     deny: Vec<String>,
+    #[serde(default)]
+    fetch: Vec<String>,
 }
 
 /// A repository's `.oclank/config.toml`, which can only narrow.
@@ -212,6 +217,32 @@ impl Rules {
     pub fn extend(&mut self, rules: impl IntoIterator<Item = Rule>) {
         self.entries.extend(rules);
     }
+
+    /// Whether a file lists `host` for `web_fetch`.
+    #[must_use]
+    pub fn allows_fetch(&self, host: &str) -> bool {
+        self.fetch.iter().any(|listed| listed == host)
+    }
+
+    /// Adds a host that "always" saved.
+    pub fn allow_fetch(&mut self, host: String) {
+        self.fetch.push(host);
+    }
+
+    /// Adds the hosts a file lists; one that is not a host, as `url` writes
+    /// it, is a problem.
+    fn add_hosts(&mut self, path: &Path, hosts: &[String]) {
+        for host in hosts {
+            match url::Host::parse(host) {
+                Ok(parsed) if parsed.to_string() == *host => self.fetch.push(host.clone()),
+                _ => self.problems.push(format!(
+                    "{}: fetch `{host}`: a host is a lowercase name or address, \
+                     without a scheme or path",
+                    path.display()
+                )),
+            }
+        }
+    }
 }
 
 impl RuleFiles {
@@ -267,6 +298,7 @@ impl RuleFiles {
                 rules.add(path, Decision::Allow, &file.allow);
                 rules.add(path, Decision::Ask, &file.ask);
                 rules.add(path, Decision::Deny, &file.deny);
+                rules.add_hosts(path, &file.fetch);
             }
         }
         for path in &self.configs {
@@ -289,6 +321,22 @@ impl RuleFiles {
     ///
     /// Returns the failure to read, parse or write the file.
     pub fn save(&self, rules: &[Rule]) -> Result<(), SaveError> {
+        self.append("allow", rules.iter().map(ToString::to_string))
+    }
+
+    /// Adds `host` to the hosts the project's file lets `web_fetch` reach,
+    /// as [`save`](Self::save) adds rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to read, parse or write the file.
+    pub fn save_fetch(&self, host: &str) -> Result<(), SaveError> {
+        self.append("fetch", [host.to_owned()])
+    }
+
+    /// Adds each of `texts` the list `key` lacks, keeping what the file
+    /// holds, comments included.
+    fn append(&self, key: &str, texts: impl IntoIterator<Item = String>) -> Result<(), SaveError> {
         let path = &self.project;
         let io = |source| SaveError::Io {
             path: path.clone(),
@@ -305,15 +353,14 @@ impl RuleFiles {
             Err(error) if error.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
             Err(error) => return Err(io(error)),
         };
-        let allow = document
-            .entry("allow")
+        let list = document
+            .entry(key)
             .or_insert_with(|| toml_edit::value(Array::new()))
             .as_array_mut()
-            .ok_or_else(|| invalid("`allow` is not a list".to_owned()))?;
-        for rule in rules {
-            let text = rule.to_string();
-            if !allow.iter().any(|value| value.as_str() == Some(&text)) {
-                allow.push(text);
+            .ok_or_else(|| invalid(format!("`{key}` is not a list")))?;
+        for text in texts {
+            if !list.iter().any(|value| value.as_str() == Some(&text)) {
+                list.push(text);
             }
         }
         let dir = path.parent().unwrap_or(path);

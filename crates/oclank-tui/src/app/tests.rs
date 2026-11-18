@@ -512,6 +512,28 @@ mod prompt {
     }
 
     #[test]
+    fn a_fetch_prompt_offers_always_for_its_host() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("web_fetch")));
+        app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+            op: Seq(5),
+            display: "Fetch https://example.com/".into(),
+            for_session: None,
+            always: vec!["example.com".to_owned()],
+        })));
+        let menu = screen(&app);
+        assert!(menu.contains("Fetch this page?"), "{menu}");
+        assert_eq!(
+            app.key(key(KeyCode::Char('a'))),
+            Some(Command::AnswerAlways {
+                op: Seq(5),
+                rules: "example.com".to_owned(),
+            })
+        );
+    }
+
+    #[test]
     fn paste_goes_to_the_rules_being_edited() {
         let mut app = app();
         app.apply(&turn_started());

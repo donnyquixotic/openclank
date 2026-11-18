@@ -1,6 +1,7 @@
-//! A `web_fetch` call: a host on the documentation list is fetched at once,
-//! any other asks first. The fetch runs on a worker thread while the
-//! session keeps serving input, and the model gets the page's text.
+//! A `web_fetch` call: a host on the documentation list or one a rules file
+//! lists is fetched at once; any other asks first, offering to save it. The
+//! fetch runs on a worker thread while the session keeps serving input, and
+//! the model gets the page's text.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,10 +40,15 @@ impl Session {
                 return Ok(Ran::Finished);
             }
         };
-        if !fetch_allowed(call.host()) {
+        if !fetch_allowed(call.host()) && !self.rules.allows_fetch(call.host()) {
             let display = format!("Fetch {}", call.url());
             let why = format!("{} is not on the documentation list.", call.host());
-            if let Err(settled) = self.approve(op, display, &why, Offer::None, cancel).await? {
+            let offer = if self.rule_files.is_some() {
+                Offer::AlwaysFetch(call.host().to_owned())
+            } else {
+                Offer::None
+            };
+            if let Err(settled) = self.approve(op, display, &why, offer, cancel).await? {
                 return Ok(settled.into());
             }
         }

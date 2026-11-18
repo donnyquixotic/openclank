@@ -260,3 +260,46 @@ fn an_edited_list_reads_one_rule_per_part() {
         );
     }
 }
+
+#[test]
+fn fetch_hosts_are_read_saved_once_and_a_malformed_one_is_a_problem() {
+    let scratch = Scratch::new();
+    let files = files(&scratch);
+    fs::create_dir_all(scratch.join("config")).unwrap();
+    fs::write(
+        scratch.join("config/rules.toml"),
+        "fetch = [\"wiki.example.org\"]\n",
+    )
+    .unwrap();
+    files.save_fetch("example.com").unwrap();
+    files.save_fetch("example.com").unwrap();
+    assert_eq!(
+        fs::read_to_string(files.project()).unwrap(),
+        "fetch = [\"example.com\"]\n"
+    );
+    let rules = files.load();
+    assert!(rules.allows_fetch("example.com") && rules.allows_fetch("wiki.example.org"));
+    assert!(!rules.allows_fetch("sub.example.com"));
+    assert_eq!(rules.problems(), Vec::<String>::new());
+    for bad in ["https://example.com", "Example.com", "example.com/path"] {
+        fs::write(files.project(), format!("fetch = [\"{bad}\"]\n")).unwrap();
+        let rules = files.load();
+        assert!(!rules.allows_fetch(bad), "{bad}");
+        assert_eq!(rules.problems().len(), 1, "{bad}");
+    }
+}
+
+#[test]
+fn a_project_config_cannot_allow_a_fetch() {
+    let scratch = Scratch::new();
+    let files = files(&scratch);
+    fs::create_dir_all(scratch.join("repo/.oclank")).unwrap();
+    fs::write(
+        scratch.join("repo/.oclank/config.toml"),
+        "fetch = [\"example.com\"]\n",
+    )
+    .unwrap();
+    let rules = files.load();
+    assert!(!rules.allows_fetch("example.com"));
+    assert_eq!(rules.problems().len(), 1);
+}

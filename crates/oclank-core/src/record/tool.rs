@@ -36,8 +36,8 @@ pub struct ApprovalRequested {
     /// the prompt does not offer one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_session: Option<ForSession>,
-    /// The allow rules an "always" answer saves; empty when the prompt does
-    /// not offer one.
+    /// The allow rules an "always" answer saves, or for a fetch the one
+    /// host; empty when the prompt does not offer one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub always: Vec<String>,
 }
@@ -57,7 +57,7 @@ pub enum Answer {
 pub struct ApprovalAnswered {
     pub op: Op,
     pub answer: Answer,
-    /// The allow rules an "always" answer saved.
+    /// The allow rules an "always" answer saved, or for a fetch its host.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub always: Vec<String>,
 }
