@@ -15,6 +15,7 @@ mod approval;
 mod calls;
 mod change_display;
 mod commands;
+use commands::Refusal;
 mod edit;
 mod error;
 mod inbox;
@@ -311,25 +312,30 @@ impl Session {
         source: InputSource,
         state: InputState,
     ) -> Result<Seq, SessionError> {
-        let invoked = self.skills.invoked(&text).map(|(skill, message)| {
-            (
-                skill.name.clone(),
-                skill.path.display().to_string(),
-                message,
-            )
-        });
+        let invoked = self
+            .skills
+            .invoked(&text, self.rules.exclusions(), &self.redactor);
         let input = self.append(RecordBody::UserInput(UserInput {
             text,
             source,
             state,
         }))?;
-        if let Some((name, path, text)) = invoked {
-            self.append(RecordBody::SkillLoaded(SkillLoaded {
-                input,
-                name,
-                path,
-                text,
-            }))?;
+        match invoked {
+            Some(Ok(invoked)) => {
+                self.append(RecordBody::SkillLoaded(SkillLoaded {
+                    input,
+                    name: invoked.name,
+                    path: invoked.path.display().to_string(),
+                    text: invoked.text,
+                }))?;
+            }
+            Some(Err(problem)) => {
+                self.refuse(
+                    Refusal::Skill,
+                    &format!("The skill was not loaded, so the input goes as typed: {problem}."),
+                )?;
+            }
+            None => {}
         }
         Ok(input)
     }

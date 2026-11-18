@@ -39,6 +39,8 @@ pub(super) enum Refusal {
     Mode,
     /// Rules "always" could not save.
     Rules,
+    /// A skill that can no longer be used.
+    Skill,
 }
 
 impl Refusal {
@@ -48,6 +50,7 @@ impl Refusal {
             Self::Answer => "answer",
             Self::Mode => "mode",
             Self::Rules => "rules",
+            Self::Skill => "skill",
         }
     }
 }

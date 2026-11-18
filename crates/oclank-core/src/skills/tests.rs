@@ -17,9 +17,23 @@ fn found(files: &[(&str, &str)]) -> (Scratch, Skills, Vec<String>) {
     (scratch, skills, problems)
 }
 
-fn discover(scratch: &Scratch) -> (Skills, Vec<String>) {
+/// What `/name` sends, read again with `sk-secret` as a key.
+fn invoke(skills: &Skills, text: &str) -> String {
+    skills
+        .invoked(text, &Exclusions::default(), &redactor())
+        .unwrap()
+        .unwrap()
+        .text
+}
+
+fn redactor() -> Redactor {
     let mut redactor = Redactor::new();
     redactor.add_key("sk-secret").unwrap();
+    redactor
+}
+
+fn discover(scratch: &Scratch) -> (Skills, Vec<String>) {
+    let redactor = redactor();
     fs::create_dir_all(scratch.join("project")).unwrap();
     Skills::discover(&Sources {
         user: Some(&scratch.join("user")),
@@ -49,7 +63,7 @@ fn skills_come_from_both_directories_and_yours_wins_a_shared_name() {
     assert_eq!(problems, Vec::<String>::new());
     let deploy = skills.get("deploy").unwrap();
     assert_eq!(deploy.description, "Yours.");
-    assert_eq!(deploy.body, "user body");
+    assert!(invoke(&skills, "/deploy").ends_with("user body"));
     assert!(
         skills.holds(
             &fs::canonicalize(scratch.join("user"))
@@ -131,7 +145,7 @@ fn invoking_a_skill_sends_its_text_with_the_arguments() {
         ),
     ]);
     let path = |name: &str| skills.get(name).unwrap().path.display().to_string();
-    let (_, text) = skills.invoked("/fix the parser").unwrap();
+    let text = invoke(&skills, "/fix the parser");
     assert_eq!(
         text,
         format!(
@@ -139,7 +153,7 @@ fn invoking_a_skill_sends_its_text_with_the_arguments() {
             path("fix")
         )
     );
-    let (_, text) = skills.invoked("/plan the parser").unwrap();
+    let text = invoke(&skills, "/plan the parser");
     assert_eq!(
         text,
         format!(
@@ -147,12 +161,10 @@ fn invoking_a_skill_sends_its_text_with_the_arguments() {
             path("plan")
         )
     );
-    assert_eq!(
-        skills.invoked("/plan").unwrap().1.lines().last(),
-        Some("Plan it.")
-    );
-    assert!(skills.invoked("/other").is_none());
-    assert!(skills.invoked("plan").is_none());
+    assert_eq!(invoke(&skills, "/plan").lines().last(), Some("Plan it."));
+    let none = Exclusions::default();
+    assert!(skills.invoked("/other", &none, &Redactor::new()).is_none());
+    assert!(skills.invoked("plan", &none, &Redactor::new()).is_none());
 }
 
 #[test]
@@ -192,6 +204,40 @@ fn an_excluded_or_oversized_skill_is_left_out_and_text_is_redacted_before_it_is_
         ]
     );
     let keyed = skills.get("keyed").unwrap();
-    assert!(!keyed.body.contains("sk-secret"), "{}", keyed.body);
+    let invoked = invoke(&skills, "/keyed");
+    assert!(!invoked.contains("sk-secret"), "{invoked}");
+    assert!(!keyed.description.contains("sk-secret"));
     assert!(!skills.listing().contains("sk-sec"), "{}", skills.listing());
+}
+
+#[test]
+fn invoking_reads_the_skill_again_and_refuses_one_now_excluded_or_gone() {
+    let (scratch, skills, _) = found(&[(
+        "project/.oclank/skills/fix/SKILL.md",
+        &skill("fix", "x", "Old text."),
+    )]);
+    scratch.file(
+        "project/.oclank/skills/fix/SKILL.md",
+        &skill("fix", "x", "New text."),
+    );
+    assert!(invoke(&skills, "/fix").ends_with("New text."));
+    let mut excluded = Exclusions::default();
+    excluded
+        .add(
+            &scratch.join("project"),
+            &[".oclank/skills/fix/".to_owned()],
+        )
+        .unwrap();
+    assert_eq!(
+        skills.invoked("/fix", &excluded, &Redactor::new()),
+        Some(Err("its SKILL.md is excluded as a secret".to_owned()))
+    );
+    scratch.file(
+        "project/.oclank/skills/fix/SKILL.md",
+        &skill("renamed", "x", ""),
+    );
+    assert_eq!(
+        skills.invoked("/fix", &Exclusions::default(), &Redactor::new()),
+        Some(Err("its SKILL.md no longer names it fix".to_owned()))
+    );
 }

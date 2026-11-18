@@ -24,7 +24,7 @@ const MAX_DESCRIPTION_CHARS: usize = 1024;
 /// Where `/name` puts its arguments in a skill's text.
 const ARGUMENTS: &str = "$ARGUMENTS";
 
-/// One skill.
+/// One skill, as discovery found it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skill {
     /// What `/name` invokes: lowercase letters, digits and hyphens.
@@ -33,8 +33,25 @@ pub struct Skill {
     pub description: String,
     /// The `SKILL.md` file, links resolved.
     pub path: PathBuf,
-    /// The file's text after its frontmatter, redacted.
-    pub body: String,
+    /// The file's text after its frontmatter, redacted, as it was read.
+    body: String,
+    /// The skill's directory as found, which invoking it reads again.
+    dir: PathBuf,
+    /// The directory, links resolved, which reads without asking.
+    resolved: PathBuf,
+    /// The project a project skill must stay within.
+    within: Option<PathBuf>,
+}
+
+/// A skill `/name` invoked, read again when invoked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Invoked {
+    /// The skill's name, which its file still gives it.
+    pub name: String,
+    /// The `SKILL.md` file, links resolved.
+    pub path: PathBuf,
+    /// What the model receives: the skill's text with the arguments.
+    pub text: String,
 }
 
 /// The skills a session offers, sorted by name, and the directories they
@@ -42,8 +59,7 @@ pub struct Skill {
 #[derive(Clone, Debug, Default)]
 pub struct Skills {
     skills: Vec<Skill>,
-    /// Each skills directory that exists and each offered skill's
-    /// directory, links resolved: what reads without asking.
+    /// Each skills directory that exists, links resolved.
     roots: Vec<PathBuf>,
 }
 
@@ -127,15 +143,15 @@ impl Skills {
         dirs.sort();
         let mut left_out = Vec::new();
         for dir in dirs {
-            match load(&dir, within, sources) {
+            match load(
+                &dir,
+                within,
+                sources.reserved,
+                sources.exclusions,
+                sources.redactor,
+            ) {
                 Ok(skill) if self.get(&skill.name).is_some() => {}
-                Ok(skill) => {
-                    // A linked skill's files are where its link leads.
-                    if let Some(dir) = skill.path.parent() {
-                        self.roots.push(dir.to_owned());
-                    }
-                    self.skills.push(skill);
-                }
+                Ok(skill) => self.skills.push(skill),
                 Err(problem) => left_out.push(format!(
                     "the skill in {} is left out: {problem}",
                     dir.display()
@@ -178,13 +194,31 @@ impl Skills {
         .collect()
     }
 
-    /// The skill `text` invokes, as `/name` and its arguments, with the text
-    /// the model receives for it.
+    /// The skill `text` invokes, as `/name` and its arguments, read again
+    /// under `exclusions` with its text redacted by `redactor`; `None` when
+    /// `text` invokes no skill, and why when the skill can no longer be
+    /// used.
     #[must_use]
-    pub fn invoked(&self, text: &str) -> Option<(&Skill, String)> {
+    pub fn invoked(
+        &self,
+        text: &str,
+        exclusions: &Exclusions,
+        redactor: &Redactor,
+    ) -> Option<Result<Invoked, String>> {
         let line = text.strip_prefix('/')?;
         let (name, arguments) = line.split_at(line.find(char::is_whitespace).unwrap_or(line.len()));
-        let skill = self.get(name)?;
+        let found = self.get(name)?;
+        let skill = match load(
+            &found.dir,
+            found.within.as_deref(),
+            &[],
+            exclusions,
+            redactor,
+        ) {
+            Ok(skill) if skill.name == found.name => skill,
+            Ok(_) => return Some(Err(format!("its SKILL.md no longer names it {name}"))),
+            Err(problem) => return Some(Err(problem)),
+        };
         let arguments = arguments.trim();
         let body = skill.body.replace(ARGUMENTS, arguments);
         let body = body.trim_end();
@@ -193,31 +227,46 @@ impl Skills {
         } else {
             format!("{body}\n\nARGUMENTS: {arguments}")
         };
-        let message = format!(
-            "The user invoked the skill {} ({}):\n\n{}",
+        let text = format!(
+            "The user invoked the skill {} ({}):\n\n{body}",
             skill.name,
-            skill.path.display(),
-            body
+            skill.path.display()
         );
-        Some((skill, message))
+        Some(Ok(Invoked {
+            name: skill.name,
+            path: skill.path,
+            text,
+        }))
     }
 
-    /// Whether `path`, links resolved, is inside a skills directory.
+    /// Whether `path`, links resolved, is a skill's `SKILL.md` or inside a
+    /// skills directory or a skill's own directory.
     #[must_use]
     pub fn holds(&self, path: &Path) -> bool {
         self.roots.iter().any(|root| path.starts_with(root))
+            || self
+                .skills
+                .iter()
+                .any(|skill| skill.path == path || path.starts_with(&skill.resolved))
     }
 }
 
-/// The skill whose `SKILL.md` is in `dir` and resolves `within` that
-/// directory when given, or why it is left out.
-fn load(dir: &Path, within: Option<&Path>, sources: &Sources<'_>) -> Result<Skill, String> {
+/// The skill whose `SKILL.md` is in `dir`, which with its file resolves
+/// `within` that directory when given, or why it cannot be offered.
+fn load(
+    dir: &Path,
+    within: Option<&Path>,
+    reserved: &[&str],
+    exclusions: &Exclusions,
+    redactor: &Redactor,
+) -> Result<Skill, String> {
     let requested = dir.join("SKILL.md");
+    let resolved = fs::canonicalize(dir).map_err(|error| error.to_string())?;
     let path = fs::canonicalize(&requested).map_err(|error| error.to_string())?;
-    if within.is_some_and(|within| !path.starts_with(within)) {
-        return Err("its SKILL.md leads outside the project".to_owned());
+    if within.is_some_and(|within| !resolved.starts_with(within) || !path.starts_with(within)) {
+        return Err("it leads outside the project".to_owned());
     }
-    if sources.exclusions.excludes(&requested) || sources.exclusions.excludes(&path) {
+    if exclusions.excludes(&requested) || exclusions.excludes(&path) {
         return Err("its SKILL.md is excluded as a secret".to_owned());
     }
     let size = fs::metadata(&path)
@@ -238,7 +287,7 @@ fn load(dir: &Path, within: Option<&Path>, sources: &Sources<'_>) -> Result<Skil
             "its name `{name}` is not 1 to {MAX_NAME_CHARS} lowercase letters, digits and hyphens"
         ));
     }
-    if sources.reserved.contains(&name.as_str()) {
+    if reserved.contains(&name.as_str()) {
         return Err(format!("/{name} is a command of its own"));
     }
     let description = field(&fields, "description")
@@ -246,9 +295,12 @@ fn load(dir: &Path, within: Option<&Path>, sources: &Sources<'_>) -> Result<Skil
         .ok_or("it has no description")?;
     Ok(Skill {
         name,
-        description: sources.redactor.redact(&description).into_owned(),
+        description: redactor.redact(&description).into_owned(),
         path,
-        body: sources.redactor.redact(body).into_owned(),
+        body: redactor.redact(body).into_owned(),
+        dir: dir.to_owned(),
+        resolved,
+        within: within.map(Path::to_owned),
     })
 }
 

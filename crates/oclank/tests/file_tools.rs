@@ -166,7 +166,7 @@ fn project_skills_that_lead_outside_the_project_are_left_out_and_unlock_nothing(
     let (skills, problems) = skills_of(&root.0.join("none"), &project);
     assert_eq!(skills.get("away"), None);
     assert!(
-        problems[0].ends_with("its SKILL.md leads outside the project"),
+        problems[0].ends_with("it leads outside the project"),
         "{problems:?}"
     );
 }
@@ -228,4 +228,27 @@ fn an_exclusion_on_the_project_skills_path_holds_when_the_directory_is_a_link() 
         problems[0].ends_with("its SKILL.md is excluded as a secret"),
         "{problems:?}"
     );
+}
+
+#[test]
+fn a_skill_file_linked_elsewhere_in_the_project_exempts_only_that_file() {
+    let root = Scratch::new();
+    let project = root.0.join("repo");
+    fs::create_dir_all(project.join(".oclank/skills/helper")).unwrap();
+    fs::write(
+        project.join("instructions.md"),
+        "---\nname: helper\ndescription: x\n---\n",
+    )
+    .unwrap();
+    fs::write(project.join("sibling.txt"), "private").unwrap();
+    symlink(
+        project.join("instructions.md"),
+        project.join(".oclank/skills/helper/SKILL.md"),
+    )
+    .unwrap();
+    let (skills, problems) = skills_of(&root.0.join("none"), &project);
+    assert_eq!(problems, Vec::<String>::new());
+    assert!(skills.holds(&project.join("instructions.md")));
+    assert!(skills.holds(&project.join(".oclank/skills/helper/notes.md")));
+    assert!(!skills.holds(&project.join("sibling.txt")));
 }
