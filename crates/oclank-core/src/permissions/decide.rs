@@ -445,8 +445,10 @@ impl Context<'_> {
             && match program {
                 "file" => !has_option(arguments, &["-C", "--compile"]),
                 "date" => !has_option(arguments, &["-s", "--set"]),
-                // `printf -v` sets a variable later parts run with.
-                "printf" => !arguments.iter().any(|w| w.text().starts_with("-v")),
+                // `printf -v` and `%n` set a variable later parts run with.
+                "printf" => !arguments
+                    .iter()
+                    .any(|w| w.text().starts_with("-v") || writes_variable(w.text())),
                 "find" => !has_option(arguments, &FIND_ACTIONS),
                 "rg" => !has_option(arguments, &["--pre"]),
                 "sort" => {
@@ -587,6 +589,22 @@ fn has_option(arguments: &[Word], options: &[&str]) -> bool {
                     .is_some_and(|rest| rest.starts_with('='))
         })
     })
+}
+
+/// Whether a `printf` format holds `%n`, which writes the count printed so
+/// far into the variable its argument names.
+fn writes_variable(format: &str) -> bool {
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            continue;
+        }
+        let conversion = chars.find(|c| !c.is_ascii_digit() && !"-+ #.*'".contains(*c));
+        if conversion == Some('n') {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a cluster of short options such as `-ro` holds `letter`.
