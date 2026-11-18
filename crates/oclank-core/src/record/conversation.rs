@@ -69,7 +69,9 @@ impl Conversation {
         let mut state = Self::default();
         let mut inputs = BTreeMap::new();
         let mut skills = BTreeMap::new();
-        let mut files: BTreeMap<Seq, Vec<&str>> = BTreeMap::new();
+        // Where each delivered input's message is, for the files attached
+        // to it once its turn started.
+        let mut delivered = BTreeMap::new();
         let mut ran = BTreeMap::new();
         let mut started = Vec::new();
         for record in records {
@@ -85,10 +87,14 @@ impl Conversation {
                     ran.insert(command.input, command.text.as_str());
                 }
                 RecordBody::FileAttached(attached) => {
-                    files
-                        .entry(attached.input)
-                        .or_default()
-                        .push(attached.text.as_str());
+                    if let Some(message) = delivered
+                        .get(&attached.input)
+                        .and_then(|&at: &usize| state.messages.get_mut(at))
+                    {
+                        message.content.push(ContentBlock::Text {
+                            text: attached.text.clone(),
+                        });
+                    }
                 }
                 RecordBody::SkillLoaded(loaded) => {
                     skills.insert(loaded.input, loaded.text.as_str());
@@ -110,13 +116,12 @@ impl Conversation {
                                 _ => input.text.clone(),
                             };
                             let skill = skills.remove(seq).map(str::to_owned);
-                            let attached = files.remove(seq).unwrap_or_default();
                             let content = iter::once(text)
                                 .chain(skill)
-                                .chain(attached.into_iter().map(str::to_owned))
                                 .map(|text| ContentBlock::Text { text })
                                 .collect();
                             state.push(MessageRole::User, content);
+                            delivered.insert(*seq, state.messages.len() - 1);
                         }
                     }
                     state.turn = state.turn.max(started.turn);

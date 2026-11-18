@@ -31,11 +31,13 @@ impl Session {
         }
         self.reload_rules();
         self.load_skills(&conversation.queued)?;
-        self.attach_files(&conversation.queued, cancel).await?;
         self.load_guidance();
         self.take_next_model();
         let turn = conversation.turn + 1;
-        self.start_turn(turn, conversation.queued)?;
+        let inputs = conversation.queued;
+        self.start_turn(turn, inputs.clone())?;
+        // Inside the turn, so reading them shows as work and a cancel stops it.
+        self.attach_files(&inputs, cancel).await?;
         let mut totals = Totals::default();
         let reason = loop {
             if totals.steps == self.max_steps {

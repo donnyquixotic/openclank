@@ -1,6 +1,6 @@
 //! `@path`: a word you type in the terminal that names a file attaches the
-//! file's text, read as the `read` tool reads it, when the turn delivering
-//! the input starts. A path you type needs no approval; a secret-excluded
+//! file's text, read as the `read` tool reads it, once the turn delivering
+//! the input has started. A path you type needs no approval; a secret-excluded
 //! file is not attached. Text from `exec` or piped in may hold anyone's
 //! words, so it attaches nothing.
 
@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::record::{FileAttached, InputSource, RecordBody, Seq};
-use crate::tools::{MAX_PATH_CHARS, ReadArgs, ReadTool, Stop};
+use crate::tools::{MAX_PATH_CHARS, ReadArgs, ReadFailure, ReadTool, Stop};
 
 impl Session {
     /// Attaches each file that `inputs` name as `@path`, recording its text,
@@ -48,35 +48,40 @@ impl Session {
             if cancel.is_cancelled() {
                 break;
             }
-            let Ok(location) = files.workspace().locate(&path) else {
-                continue;
-            };
-            if !location.path().exists() {
-                continue;
-            }
-            if files.workspace().is_excluded(&location, rules.exclusions()) {
-                self.refuse(
-                    Refusal::Attachment,
-                    &format!("@{path} is excluded as a secret, so it was not attached."),
-                )?;
-                continue;
-            }
             let stop = Stop::new(cancel.clone(), Instant::now() + ReadTool::Read.timeout());
             let (reader, rules) = (Arc::clone(&files), Arc::clone(&rules));
-            let args = ReadArgs::whole(&path);
-            let target = location.clone();
+            let named = path.clone();
             let read = self
                 .on_worker(cancel, move || {
-                    reader.read(&args, &target, rules.exclusions(), &stop)
+                    let location = reader.workspace().locate(&named).ok()?;
+                    if !location.path().exists() {
+                        return None;
+                    }
+                    if reader
+                        .workspace()
+                        .is_excluded(&location, rules.exclusions())
+                    {
+                        return Some(Err(ReadFailure::Failed(
+                            "it is excluded as a secret".to_owned(),
+                        )));
+                    }
+                    let read = reader.read(
+                        &ReadArgs::whole(&named),
+                        &location,
+                        rules.exclusions(),
+                        &stop,
+                    );
+                    Some(
+                        read.map(|text| format!("The user attached {}:\n{text}", location.shown())),
+                    )
                 })
                 .await?;
+            let Some(read) = read else {
+                continue;
+            };
             match read {
                 Ok(text) => {
-                    self.append(RecordBody::FileAttached(FileAttached {
-                        input,
-                        text: format!("The user attached {}:\n{text}", location.shown()),
-                        path,
-                    }))?;
+                    self.append(RecordBody::FileAttached(FileAttached { input, path, text }))?;
                 }
                 Err(failure) => {
                     self.refuse(

@@ -55,9 +55,17 @@ fn named_files_go_after_the_input_and_secrets_and_mentions_do_not() {
         })
         .collect();
     assert_eq!(paths, ["notes.md", "../outside.txt"]);
+    // Read once the turn started, so the interface shows it as work.
+    let started = bodies
+        .iter()
+        .position(|body| matches!(body, RecordBody::TurnStarted(_)));
+    let first = bodies
+        .iter()
+        .position(|body| matches!(body, RecordBody::FileAttached(_)));
+    assert!(started.is_some() && started < first);
     assert!(bodies.iter().any(|body| matches!(
         body,
-        RecordBody::Error(error) if error.message.contains("@.env is excluded")
+        RecordBody::Error(error) if error.message.contains("@.env was not attached: it is excluded")
     )));
     let texts: Vec<&str> = content
         .iter()

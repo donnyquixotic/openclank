@@ -483,19 +483,19 @@ fn an_attached_file_is_replayed_from_its_record() {
         record(2, input("see @notes.md")),
         record(
             3,
-            RecordBody::FileAttached(FileAttached {
-                input: Seq(2),
-                path: "notes.md".to_owned(),
-                text: "The user attached notes.md:\nas it was then".to_owned(),
-            }),
-        ),
-        record(
-            4,
             RecordBody::TurnStarted(TurnStarted {
                 turn: 1,
                 inputs: vec![Seq(2)],
                 mode: PermissionMode::Ask,
                 model: model(),
+            }),
+        ),
+        record(
+            4,
+            RecordBody::FileAttached(FileAttached {
+                input: Seq(2),
+                path: "notes.md".to_owned(),
+                text: "The user attached notes.md:\nas it was then".to_owned(),
             }),
         ),
     ];
