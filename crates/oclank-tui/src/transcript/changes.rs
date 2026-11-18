@@ -10,7 +10,7 @@ use super::{Transcript, error_row, note_row};
 use crate::row::Row;
 
 /// The operations whose complete preview and result are shown in the transcript.
-const DISPLAYED_TOOLS: [&str; 3] = ["edit", "write", "shell"];
+const DISPLAYED_TOOLS: [&str; 4] = ["edit", "write", "shell", "todo"];
 
 /// A displayed operation keeps its tool class and whether the preview was already shown.
 pub(super) struct Operation {

@@ -114,11 +114,11 @@ fn a_turn_offers_the_file_tools_and_read_only_leaves_out_edits() {
     for (mode, expected) in [
         (
             PermissionMode::Ask,
-            vec!["edit", "glob", "grep", "list", "read", "write"],
+            vec!["edit", "glob", "grep", "list", "read", "todo", "write"],
         ),
         (
             PermissionMode::ReadOnly,
-            vec!["glob", "grep", "list", "read"],
+            vec!["glob", "grep", "list", "read", "todo"],
         ),
     ] {
         let (_, provider) = turn(&root, mode, &[], Vec::new());
@@ -364,6 +364,20 @@ fn a_created_file_a_command_replaced_stays_unremovable_after_an_edit() {
     );
     assert_eq!(*ran.lock().unwrap(), ["mv kept.txt scratch.txt"]);
     assert_eq!(prompts(&bodies).len(), 1);
+}
+
+#[test]
+fn a_todo_call_sets_the_list_without_asking_in_any_mode() {
+    let root = Scratch::new();
+    let list =
+        r#"{"items":[{"text":"read","status":"done"},{"text":"fix","status":"in_progress"}]}"#;
+    for mode in [PermissionMode::ReadOnly, PermissionMode::Ask] {
+        let (bodies, _) = turn(&root, mode, &[("a", "todo", list)], Vec::new());
+        let outcome = outcomes(&bodies)[0];
+        assert_eq!(outcome.status, ToolStatus::Ok, "{mode:?}");
+        assert_eq!(outcome.result, "Todo\n[x] read\n[~] fix", "{mode:?}");
+        assert!(prompts(&bodies).is_empty(), "{mode:?}");
+    }
 }
 
 #[test]
