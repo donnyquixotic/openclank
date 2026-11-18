@@ -21,6 +21,7 @@ pub(crate) struct Status {
     /// The tokens of every request the records hold, resumed ones included.
     used: Usage,
     requests: u64,
+    /// A turn, a `!command` or a compaction's summary is running.
     working: bool,
 }
 
@@ -48,18 +49,28 @@ impl Status {
                 self.used = self.used.saturating_add(outcome.usage);
                 self.requests = self.requests.saturating_add(1);
             }
-            RecordBody::TurnStarted(_) | RecordBody::CommandStarted(_) => self.working = true,
-            RecordBody::TurnFinished(_) | RecordBody::Shutdown(_) | RecordBody::CommandRan(_) => {
+            // Outside a turn, a request is a compaction's summary, which a
+            // cancel stops as it stops a turn.
+            RecordBody::TurnStarted(_)
+            | RecordBody::CommandStarted(_)
+            | RecordBody::RequestStarted(_) => self.working = true,
+            RecordBody::Compacted(_) => {
                 self.working = false;
+                self.context = None;
             }
+            // A compaction that did not happen ends with its own error.
+            RecordBody::Error(error) if error.class == "compact" => self.working = false,
+            // Nothing that was running when the session ended runs again.
+            RecordBody::TurnFinished(_)
+            | RecordBody::Shutdown(_)
+            | RecordBody::CommandRan(_)
+            | RecordBody::Resumed => self.working = false,
             RecordBody::Repair(_)
-            | RecordBody::Resumed
             | RecordBody::Error(_)
             | RecordBody::UserInput(_)
             | RecordBody::InputReturned(_)
             | RecordBody::SkillLoaded(_)
             | RecordBody::FileAttached(_)
-            | RecordBody::RequestStarted(_)
             | RecordBody::ModelOutput(_)
             | RecordBody::ToolCall(_)
             | RecordBody::ApprovalRequested(_)

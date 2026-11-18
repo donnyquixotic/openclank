@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::iter;
 
 use super::{
-    Binding, Op, PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq, Spending,
-    ToolStatus, Usage,
+    Binding, Compacted, Op, PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq,
+    Spending, ToolStatus, Usage,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -41,8 +41,12 @@ pub struct Conversation {
     /// The cost of every attempt with an outcome.
     pub spent: Spending,
     /// The tokens the last completed request held, its output included:
-    /// about what the next request starts from; 0 before the first.
+    /// about what the next request starts from; 0 before the first and
+    /// after a compaction.
     pub context: u64,
+    /// Where each turn's messages start, for the turns `messages` still
+    /// holds whole.
+    starts: BTreeMap<u32, usize>,
 }
 
 /// A tool use of the model's that has no outcome.
@@ -111,6 +115,7 @@ impl Conversation {
                     }
                 }
                 RecordBody::TurnStarted(started) => {
+                    state.starts.insert(started.turn, state.messages.len());
                     for seq in &started.inputs {
                         if let Some(input) = inputs.remove(seq) {
                             let text = match (input.command(), ran.get(seq)) {
@@ -135,6 +140,12 @@ impl Conversation {
                 }
                 RecordBody::TurnFinished(_) => state.open_turn = None,
                 RecordBody::RequestOutcome(outcome) => state.request_outcome(outcome)?,
+                RecordBody::Compacted(compacted) => {
+                    // The inputs attached to are all in the summary or
+                    // already folded; none is attached to again.
+                    delivered.clear();
+                    state.compact(compacted);
+                }
                 RecordBody::ModelOutput(output) => state.model_output(&output.content),
                 RecordBody::ToolCall(call) => {
                     if let Some(open) = state.open_with_id(&call.call_id) {
@@ -188,6 +199,40 @@ impl Conversation {
             }
         }
         self.push(MessageRole::Assistant, content.to_vec());
+    }
+
+    /// The messages before `turn`, which a compaction keeping `turn` and
+    /// the turns after it would summarize; `None` when `turn` is not held
+    /// whole or nothing comes before it.
+    #[must_use]
+    pub fn before_turn(&self, turn: u32) -> Option<&[Message]> {
+        let at = *self.starts.get(&turn)?;
+        (at > 0).then(|| &self.messages[..at])
+    }
+
+    /// Replaces the messages before `compacted.kept_from` with its summary.
+    fn compact(&mut self, compacted: &Compacted) {
+        let Some(&at) = self.starts.get(&compacted.kept_from) else {
+            return;
+        };
+        let kept = self.messages.split_off(at);
+        let text = format!(
+            "Turns 1 to {} of this conversation were compacted into this summary:\n\n{}",
+            compacted.kept_from - 1,
+            compacted.summary
+        );
+        self.messages = vec![Message {
+            role: MessageRole::User,
+            content: vec![ContentBlock::Text { text }],
+        }];
+        self.messages.extend(kept);
+        self.starts = self
+            .starts
+            .iter()
+            .filter(|&(&turn, _)| turn >= compacted.kept_from)
+            .map(|(&turn, &start)| (turn, start - at + 1))
+            .collect();
+        self.context = 0;
     }
 
     /// Adds an attempt's cost, and for a completed one takes its tokens as

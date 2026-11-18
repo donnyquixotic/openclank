@@ -116,3 +116,45 @@ fn the_line_shows_how_full_the_window_is_once_a_request_says() {
     })));
     assert_eq!(shown(&status), "$0 · 75% of context");
 }
+
+#[test]
+fn a_summary_outside_a_turn_shows_as_work_until_its_own_end() {
+    use oclank_core::frontend::ContextUse;
+    use oclank_core::record::{Compacted, EngineError, RecordBody, RequestStarted, Seq};
+    let started = RecordBody::RequestStarted(RequestStarted {
+        op: Seq(9),
+        attempt: 1,
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/model".to_owned(),
+    });
+    let error = |class: &str| {
+        RecordBody::Error(EngineError {
+            class: class.to_owned(),
+            message: "x".to_owned(),
+        })
+    };
+    let mut status = Status::default();
+    status.apply(&event(EventKind::Context(ContextUse {
+        tokens: 180_000,
+        window: 200_000,
+    })));
+    status.record(&started);
+    assert_eq!(shown(&status), "$0 · 90% of context · working, Esc to stop");
+    status.record(&error("model"));
+    assert!(status.working(), "an unrelated refusal leaves it running");
+    status.record(&RecordBody::Compacted(Compacted {
+        op: Seq(9),
+        kept_from: 3,
+        summary: "The summary.".to_owned(),
+    }));
+    assert_eq!(shown(&status), "$0", "done, and the meter cleared");
+    status.record(&started);
+    status.record(&error("compact"));
+    assert!(!status.working(), "a compaction that failed is over");
+    status.record(&started);
+    status.record(&RecordBody::Resumed);
+    assert!(
+        !status.working(),
+        "nothing interrupted runs again on resume"
+    );
+}

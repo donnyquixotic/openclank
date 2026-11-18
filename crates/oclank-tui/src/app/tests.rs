@@ -295,6 +295,42 @@ fn init_asks_the_model_to_draft_an_agents_md() {
 }
 
 #[test]
+fn esc_and_ctrl_c_cancel_a_running_summary() {
+    let mut app = app();
+    app.apply(&record(RecordBody::RequestStarted(
+        oclank_core::record::RequestStarted {
+            op: Seq(9),
+            attempt: 1,
+            endpoint: "openrouter".to_owned(),
+            model: "vendor/model".to_owned(),
+        },
+    )));
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(app.key(ctrl_c), Some(Command::Cancel), "not a quit");
+}
+
+#[test]
+fn compact_asks_the_engine_and_the_record_is_noted() {
+    let mut app = app();
+    assert_eq!(submit(&mut app, "/compact"), Some(Command::Compact));
+    app.apply(&record(RecordBody::Compacted(
+        oclank_core::record::Compacted {
+            op: Seq(9),
+            kept_from: 4,
+            summary: "The summary.".to_owned(),
+        },
+    )));
+    let shown = finished(&mut app);
+    assert!(
+        shown
+            .iter()
+            .any(|line| line == "compacted: turns 1 to 3 are now a summary"),
+        "{shown:?}"
+    );
+}
+
+#[test]
 fn config_shows_the_settings_it_was_given() {
     let mut app = app().with_settings(vec!["configuration: /c/config.toml".to_owned()]);
     assert_eq!(submit(&mut app, "/config"), None);

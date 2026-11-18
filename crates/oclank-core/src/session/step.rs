@@ -44,24 +44,24 @@ impl Session {
 }
 
 /// How an attempt ended, as its `request_outcome` records it.
-struct Ended {
-    status: RequestStatus,
-    error: Option<ErrorInfo>,
-    usage: Usage,
-    stop: Option<WireStop>,
+pub(super) struct Ended {
+    pub(super) status: RequestStatus,
+    pub(super) error: Option<ErrorInfo>,
+    pub(super) usage: Usage,
+    pub(super) stop: Option<WireStop>,
     /// What was accepted, complete or partial.
-    completion: Option<Completion>,
+    pub(super) completion: Option<Completion>,
     /// Set when the turn ends whatever the model asked for.
     end: Option<TurnEnd>,
     /// How long to wait before another attempt, when the retry policy
     /// allows one.
-    retry: Option<Duration>,
+    pub(super) retry: Option<Duration>,
 }
 
 impl Ended {
     /// How `outcome` ended, `next` being the attempt a retry would make
     /// and `jitter` the uniform value in −1 to 1 its backoff moves by.
-    fn of(outcome: Outcome, redactor: &Redactor, next: u32, jitter: f64) -> Self {
+    pub(super) fn of(outcome: Outcome, redactor: &Redactor, next: u32, jitter: f64) -> Self {
         match outcome {
             Outcome::Done { completion } => Self::done(completion),
             Outcome::Failed { partial, error } => {
@@ -209,7 +209,7 @@ impl Session {
                 totals.steps += 1;
             }
             request.tags.attempt = attempt;
-            let outcome = self.stream(request.clone(), cancel).await?;
+            let outcome = self.stream(request.clone(), true, cancel).await?;
             let ended = Ended::of(outcome, &self.redactor, attempt + 1, self.pause.jitter());
             let retry = ended.retry;
             let (next, calls) = self.record_outcome(op, attempt, ended, totals)?;
@@ -233,7 +233,7 @@ impl Session {
 
     /// Waits `delay` before a retry, acting on commands meanwhile; says
     /// whether the wait ran its course rather than being cancelled.
-    async fn wait(
+    pub(super) async fn wait(
         &mut self,
         delay: Duration,
         cancel: &CancellationToken,
@@ -257,9 +257,10 @@ impl Session {
     /// arrives and acting on commands, until the stream settles, ends or
     /// `cancel` fires. A command whose record cannot be written stops the
     /// session with the request open, for resume to close.
-    async fn stream(
+    pub(super) async fn stream(
         &mut self,
         request: ModelRequest,
+        shown: bool,
         cancel: &CancellationToken,
     ) -> Result<Outcome, SessionError> {
         let Tags { op, attempt, .. } = request.tags;
@@ -272,7 +273,7 @@ impl Session {
             let woke = self
                 .woken(cancelled.as_mut(), |cx| stream.as_mut().poll_next(cx))
                 .await;
-            let (shown, ended) = match woke {
+            let (shown_now, ended) = match woke {
                 Woke::Other(Some(item)) => (assembler.push(item), false),
                 Woke::Other(None) => (assembler.end(), true),
                 Woke::Cancelled => (assembler.cancel(), true),
@@ -281,8 +282,8 @@ impl Session {
                     continue;
                 }
             };
-            for shown in shown {
-                self.emit(match shown {
+            for delta in shown_now.into_iter().filter(|_| shown) {
+                self.emit(match delta {
                     Shown::Text(text) => EventKind::TextDelta { op, attempt, text },
                     Shown::Reasoning(text) => EventKind::ReasoningDelta { op, attempt, text },
                 });
@@ -344,7 +345,7 @@ impl Session {
 
     /// What `usage` costs at the session model's prices; `None` when the
     /// model has none.
-    fn cost(&self, usage: &Usage) -> Result<Option<Money>, SessionError> {
+    pub(super) fn cost(&self, usage: &Usage) -> Result<Option<Money>, SessionError> {
         self.active
             .prices
             .map(|prices| prices.cost(usage).ok_or(SessionError::Money))

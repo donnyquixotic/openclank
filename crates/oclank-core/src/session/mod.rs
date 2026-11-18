@@ -19,6 +19,7 @@ use crate::tools::web_fetch::Fetcher;
 use commands::Refusal;
 mod attach;
 mod bound;
+mod compact;
 mod edit;
 mod error;
 mod inbox;
@@ -210,6 +211,8 @@ pub struct Session {
     inbox: Option<Receiver<Command>>,
     /// Set by a quit: no further turn starts.
     quitting: bool,
+    /// Set by `/compact`: the conversation is compacted once no turn runs.
+    compact_asked: bool,
     /// The token [`Session::run`] quits on, which cancels the running turn
     /// before the quit is seen between turns.
     quit: Option<CancellationToken>,
@@ -308,6 +311,7 @@ impl Session {
             prompt: None,
             inbox: None,
             quitting: false,
+            compact_asked: false,
             quit: None,
             ending: Ending::Interactive,
         })
