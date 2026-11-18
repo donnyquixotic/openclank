@@ -172,6 +172,29 @@ fn a_damaged_complete_line_refuses_the_session() {
 }
 
 #[test]
+fn a_record_type_this_build_does_not_know_refuses_the_session_as_another_versions() {
+    let sessions = Scratch::new();
+    let id = session(&sessions, vec![input("kept")]);
+    let path = file(&sessions, id);
+    let added =
+        json!({"seq": 3, "session": id, "at": "2026-11-18T00:00:00.000Z", "type": "added_later"});
+    OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(format!("{added}\n").as_bytes())
+        .unwrap();
+    for refused in [
+        open(&sessions, id, redactor()).err().unwrap(),
+        read(&sessions, id).unwrap_err(),
+    ] {
+        assert!(matches!(refused, OpenError::UnknownRecord { line: 3, .. }));
+        assert!(refused.to_string().contains("another version of OpenClank"));
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 3);
+}
+
+#[test]
 fn a_session_in_another_schema_is_refused_and_left_out_of_the_list() {
     let sessions = Scratch::new();
     let id = session(&sessions, vec![input("old")]);
@@ -182,10 +205,9 @@ fn a_session_in_another_schema_is_refused_and_left_out_of_the_list() {
         text.replacen(&format!(r#""schema":{SCHEMA}"#), r#""schema":99"#, 1),
     )
     .unwrap();
-    assert!(matches!(
-        open(&sessions, id, redactor()),
-        Err(OpenError::Schema { schema: 99, .. })
-    ));
+    let refused = open(&sessions, id, redactor()).err().unwrap();
+    assert!(matches!(refused, OpenError::Schema { schema: 99, .. }));
+    assert!(refused.to_string().contains("another version of OpenClank"));
     assert_eq!(list(&sessions).unwrap(), []);
     assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
 }
