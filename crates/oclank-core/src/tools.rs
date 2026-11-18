@@ -7,6 +7,7 @@ mod arguments;
 pub mod command;
 mod files;
 mod output;
+mod read_output;
 mod shell;
 mod stop;
 mod todo;
@@ -26,6 +27,7 @@ pub use arguments::{
 };
 pub use files::{Change, FileTools, ReadFailure};
 pub(crate) use output::{CommandOutput, OutputCollector};
+pub use read_output::ReadOutputArgs;
 pub use shell::{DEFAULT_TIMEOUT_S, ShellCall};
 pub use stop::{Stop, Stopped};
 pub use todo::{TodoArgs, TodoStatus};

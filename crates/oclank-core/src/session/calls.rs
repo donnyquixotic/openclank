@@ -21,7 +21,7 @@ use crate::record::{
     ToolIntent, ToolStatus,
 };
 use crate::tools::command::CommandBackend;
-use crate::tools::{FileTools, ReadTool, ShellCall, TodoArgs, WriteTool};
+use crate::tools::{FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WriteTool};
 
 /// The tools a session can offer a model, by name, which tells a call
 /// naming a tool left out of the turn from one naming no tool at all.
@@ -76,6 +76,7 @@ pub(super) enum Tool {
     Write(WriteTool),
     Shell,
     Todo,
+    ReadOutput,
 }
 
 impl Tool {
@@ -85,6 +86,7 @@ impl Tool {
             Self::Write(tool) => tool.name(),
             Self::Shell => "shell",
             Self::Todo => TodoArgs::NAME,
+            Self::ReadOutput => ReadOutputArgs::NAME,
         }
     }
 
@@ -94,6 +96,7 @@ impl Tool {
             Self::Write(tool) => tool.spec(),
             Self::Shell => ShellCall::spec(),
             Self::Todo => TodoArgs::spec(),
+            Self::ReadOutput => ReadOutputArgs::spec(),
         }
     }
 }
@@ -124,7 +127,7 @@ impl Offering {
             .map(|_| WriteTool::ALL.map(Tool::Write));
         let mut tools: Vec<Tool> = reads.into_iter().flatten().collect();
         tools.extend(writes.into_iter().flatten());
-        tools.extend(shell.map(|_| Tool::Shell));
+        tools.extend(shell.iter().flat_map(|_| [Tool::Shell, Tool::ReadOutput]));
         // The list of steps goes with the tools that do the steps.
         if !tools.is_empty() {
             tools.push(Tool::Todo);
@@ -159,6 +162,7 @@ impl Offering {
             Tool::Read(tool) => self.files.clone().map(|files| Offered::Read(tool, files)),
             Tool::Write(tool) => self.files.clone().map(|files| Offered::Write(tool, files)),
             Tool::Todo => Some(Offered::Todo),
+            Tool::ReadOutput => Some(Offered::ReadOutput),
         }
     }
 }
@@ -169,6 +173,7 @@ enum Offered {
     Read(ReadTool, Arc<FileTools>),
     Write(WriteTool, Arc<FileTools>),
     Todo,
+    ReadOutput,
 }
 
 /// Whether `mode` offers the edit tools.
@@ -200,6 +205,7 @@ enum Route {
     Read(ReadTool, Arc<FileTools>, JsonObject),
     Write(WriteTool, Arc<FileTools>, JsonObject),
     Todo(JsonObject),
+    ReadOutput(JsonObject),
 }
 
 /// The tool uses of `content`, in block order, as `offering` answers them
@@ -257,6 +263,7 @@ impl Offered {
             Self::Read(tool, backend) => Route::Read(tool, backend, args),
             Self::Write(tool, backend) => Route::Write(tool, backend, args),
             Self::Todo => Route::Todo(args),
+            Self::ReadOutput => Route::ReadOutput(args),
         }
     }
 }
@@ -282,7 +289,13 @@ impl Session {
             let op = self.writer.next_seq();
             let stopping = stopping || ran != Ran::Finished || cancel.is_cancelled();
             let route = match route {
-                Route::Shell(..) | Route::Read(..) | Route::Write(..) if stopping => {
+                Route::Shell(..)
+                | Route::Read(..)
+                | Route::Write(..)
+                | Route::ReadOutput(_)
+                | Route::Todo(_)
+                    if stopping =>
+                {
                     Route::Stopping
                 }
                 route => route,
@@ -324,6 +337,10 @@ impl Session {
                 Route::Todo(args) => match TodoArgs::validate(&args) {
                     Ok(todo) => self.set_todo(op, args, &todo)?,
                     Err(_) => self.invalid_arguments(op, TodoArgs::NAME)?,
+                },
+                Route::ReadOutput(args) => match ReadOutputArgs::validate(&args) {
+                    Ok(call) => self.read_output(op, args, &call)?,
+                    Err(_) => self.invalid_arguments(op, ReadOutputArgs::NAME)?,
                 },
                 Route::Write(tool, backend, args) => match tool.validate(&args) {
                     Ok(call) => {

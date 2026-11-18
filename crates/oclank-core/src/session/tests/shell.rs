@@ -526,11 +526,11 @@ fn long_output_is_shown_cut_and_saved_whole_beside_the_records() {
         ..Backend::default()
     });
     let shown = &outcome.result;
-    assert!(
-        shown.starts_with("Exit code 0.\nline 0\n"),
-        "{}",
-        &shown[..40]
+    let hint = format!(
+        "Exit code 0. The whole output is saved; read_output with id {} reads any part of it.\nline 0\n",
+        outcome.op
     );
+    assert!(shown.starts_with(&hint), "{}", &shown[..120]);
     assert!(shown.ends_with("line 19999\n"));
     assert!(shown.contains(" bytes of output omitted]\n"));
     let saved = fs::read_to_string(
@@ -594,5 +594,62 @@ fn a_command_whose_end_is_unconfirmed_warns_and_the_turn_goes_on() {
     assert_eq!(
         outcome.result,
         "The command's end could not be confirmed (its supervisor stopped); a process it started may still be running.\npartial\n"
+    );
+}
+
+#[test]
+fn read_output_returns_any_part_of_a_saved_output_without_asking() {
+    let store = Store::new();
+    let writer = writer(&store);
+    writer
+        .save_output(Seq(7), "first\nsecond\nthird\n")
+        .unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![
+        calls(&[
+            ("a", "read_output", r#"{"id":7,"offset":2,"limit":1}"#),
+            ("b", "read_output", r#"{"id":99}"#),
+        ]),
+        reply("done"),
+    ]));
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    let project = Project::new("");
+    setup.files = Some(Arc::new(FileTools::new(
+        workspace(&project.scratch),
+        None,
+        &crate::permissions::Exclusions::default(),
+        Arc::default(),
+    )));
+    setup.shell = Some(Arc::new(Backend::default()));
+    let (sender, commands) = mpsc::channel(8);
+    let sink = move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind {
+            match appended.record.body {
+                RecordBody::ApprovalRequested(_) => panic!("an unexpected prompt"),
+                RecordBody::TurnFinished(_) => sender.try_send(Command::Quit).unwrap(),
+                _ => {}
+            }
+        }
+    };
+    let mut session = Session::start(writer, setup, Box::new(sink)).unwrap();
+    session.submit("go".to_owned(), InputSource::Tui).unwrap();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    let outcomes: Vec<(ToolStatus, String)> = files::bodies_of(&store)
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::ToolOutcome(outcome) => Some((outcome.status, outcome.result)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outcomes[0].0, ToolStatus::Ok);
+    assert!(
+        outcomes[0].1.contains("second") && !outcomes[0].1.contains("third"),
+        "{}",
+        outcomes[0].1
+    );
+    assert_eq!(outcomes[1].0, ToolStatus::Error);
+    assert!(
+        outcomes[1].1.starts_with("No output is saved for id 99"),
+        "{}",
+        outcomes[1].1
     );
 }

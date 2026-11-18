@@ -6,7 +6,7 @@
 mod change;
 mod guidance;
 mod search;
-mod text;
+pub(super) mod text;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;

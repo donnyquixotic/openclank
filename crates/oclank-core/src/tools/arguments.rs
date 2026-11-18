@@ -221,7 +221,11 @@ fn string(
 
 /// A whole-number field from 1 to `max`, if present. JSON Schema counts
 /// any integral number as an integer, so `10`, `10.0` and `1e1` agree.
-fn integer(args: &JsonObject, key: &str, max: u32) -> Result<Option<u32>, InvalidArguments> {
+pub(super) fn integer(
+    args: &JsonObject,
+    key: &str,
+    max: u32,
+) -> Result<Option<u32>, InvalidArguments> {
     match args.get(key) {
         None => Ok(None),
         Some(value) => value

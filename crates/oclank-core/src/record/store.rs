@@ -201,6 +201,17 @@ impl Writer {
         fs::write(outputs.join(format!("{op}.txt")), text)
     }
 
+    /// The whole output the command `op` ran, as [`Writer::save_output`]
+    /// saved it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] of reading it; `NotFound` when none was
+    /// saved.
+    pub fn saved_output(&self, op: Op) -> io::Result<Vec<u8>> {
+        fs::read(self.dir.join("output").join(format!("{op}.txt")))
+    }
+
     /// Keeps what a file held before the edit `op`, for undo.
     ///
     /// # Errors
