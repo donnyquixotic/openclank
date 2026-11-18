@@ -29,16 +29,18 @@ fn turn(
     calls: &[(&str, &str, &str)],
     answers: Vec<PromptAnswer>,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>) {
-    turn_switching(root, mode, calls, answers, None)
+    turn_switching(root, mode, calls, answers, None, None)
 }
 
-/// As [`turn`], switching to `switch` once the model's calls are recorded.
+/// As [`turn`], switching to `switch` once the model's calls are recorded,
+/// and offering the shell when `shell` runs its commands.
 fn turn_switching(
     root: &Path,
     mode: PermissionMode,
     calls: &[(&str, &str, &str)],
     answers: Vec<PromptAnswer>,
     switch: Option<PermissionMode>,
+    shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>) {
     let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![fake::calls(calls), reply("done")]));
@@ -51,6 +53,7 @@ fn turn_switching(
         &crate::permissions::Exclusions::default(),
         Arc::default(),
     )));
+    setup.shell = shell;
     let (sender, commands) = mpsc::channel(64);
     let answers = Mutex::new(answers.into_iter());
     let sink = move |event: Event| {
@@ -285,6 +288,7 @@ fn an_edit_after_a_switch_to_read_only_is_refused_without_a_prompt() {
         ],
         Vec::new(),
         Some(PermissionMode::ReadOnly),
+        None,
     );
     assert_eq!(prompts(&bodies), []);
     let refused = outcomes(&bodies);
@@ -294,6 +298,72 @@ fn an_edit_after_a_switch_to_read_only_is_refused_without_a_prompt() {
         assert_eq!(outcome.reason, Some(DenyReason::Rule));
     }
     assert!(!root.join("a.txt").exists() && !root.join("b.txt").exists());
+}
+
+#[test]
+fn auto_edit_removes_a_file_the_session_created_and_asks_for_another() {
+    let root = Scratch::new();
+    root.file("kept.txt", "x");
+    let backend = shell::Backend::default();
+    let ran = Arc::clone(&backend.ran);
+    let (bodies, _) = turn_switching(
+        &root,
+        PermissionMode::AutoEdit,
+        &[
+            ("a", "write", r#"{"path":"scratch.txt","content":"x"}"#),
+            (
+                "b",
+                "edit",
+                r#"{"path":"scratch.txt","old_string":"x","new_string":"y"}"#,
+            ),
+            ("c", "shell", r#"{"command":"rm -f scratch.txt"}"#),
+            ("d", "shell", r#"{"command":"rm kept.txt"}"#),
+        ],
+        vec![PromptAnswer::No],
+        None,
+        Some(Arc::new(backend)),
+    );
+    assert_eq!(fs::read_to_string(root.join("scratch.txt")).unwrap(), "y");
+    assert_eq!(*ran.lock().unwrap(), ["rm -f scratch.txt"]);
+    assert_eq!(prompts(&bodies).len(), 1);
+}
+
+#[test]
+fn a_created_file_a_command_replaced_stays_unremovable_after_an_edit() {
+    let root = Scratch::new();
+    root.file("kept.txt", "x\nimportant work\n");
+    let mut backend = shell::Backend::default();
+    let ran = Arc::clone(&backend.ran);
+    let (kept, scratch) = (root.join("kept.txt"), root.join("scratch.txt"));
+    backend.effect = Arc::new(move |command| {
+        if command == "mv kept.txt scratch.txt" {
+            fs::rename(&kept, &scratch).unwrap();
+        }
+    });
+    let (bodies, _) = turn_switching(
+        &root,
+        PermissionMode::AutoEdit,
+        &[
+            ("a", "write", r#"{"path":"scratch.txt","content":"x"}"#),
+            ("b", "shell", r#"{"command":"mv kept.txt scratch.txt"}"#),
+            ("c", "read", r#"{"path":"scratch.txt"}"#),
+            (
+                "d",
+                "edit",
+                r#"{"path":"scratch.txt","old_string":"x","new_string":"y"}"#,
+            ),
+            ("e", "shell", r#"{"command":"rm scratch.txt"}"#),
+        ],
+        vec![PromptAnswer::No],
+        None,
+        Some(Arc::new(backend)),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("scratch.txt")).unwrap(),
+        "y\nimportant work\n"
+    );
+    assert_eq!(*ran.lock().unwrap(), ["mv kept.txt scratch.txt"]);
+    assert_eq!(prompts(&bodies).len(), 1);
 }
 
 #[test]
