@@ -5,10 +5,13 @@
 //! rule, or by being a built-in read-only command. A part that is none asks,
 //! and so does the whole command.
 
-use std::path::{Component, Path};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 use super::command::{CommandLine, Part, Word, join, patterned};
 use super::rules::{Rule, Rules};
+use crate::hash::ContentHash;
 use crate::record::PermissionMode;
 use crate::workspace::Workspace;
 
@@ -100,6 +103,28 @@ pub struct Context<'a> {
     /// The file "always" saves rules to, which its rules name as their
     /// source.
     pub project_rules: &'a Path,
+    /// The files the session's own writes created, with what its last
+    /// write left in each, which auto-edit lets `rm` remove.
+    pub created: &'a HashMap<PathBuf, Written>,
+}
+
+/// What a write left in a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// In bytes.
+    pub len: u64,
+    pub hash: ContentHash,
+}
+
+impl Written {
+    /// What writing `bytes` leaves.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        Self {
+            len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+            hash: ContentHash::of(bytes),
+        }
+    }
 }
 
 /// What one top-level part needs.
@@ -142,7 +167,7 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
         // Nested parts escape no ask: a secret or a push inside a subshell
         // still asks.
         for part in line.nested() {
-            if let Need::Asks { reason, .. } = context.need(part, false) {
+            if let Need::Asks { reason, .. } = context.need(part, false, false) {
                 return asks(&reason.unwrap_or_default());
             }
         }
@@ -155,10 +180,16 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
         .parts()
         .iter()
         .any(|part| part.program() == "cd" && part.arguments().iter().any(|w| w.text() != "."));
+    // A part that writes could replace a created file before `rm` runs,
+    // so `rm` removes one without asking only alongside parts that read.
+    let only_reads = line
+        .parts()
+        .iter()
+        .all(|part| context.read_only(part, changes_directory) || context.removes_created(part));
     let needs = line
         .parts()
         .iter()
-        .map(|part| (part, context.need(part, changes_directory)));
+        .map(|part| (part, context.need(part, changes_directory, only_reads)));
     verdict(needs, context.mode)
 }
 
@@ -313,8 +344,9 @@ fn basename(program: &str) -> &str {
 }
 
 impl Context<'_> {
-    /// What one top-level part needs under the mode and the rules.
-    fn need(&self, part: &Part, changes_directory: bool) -> Need {
+    /// What one top-level part needs under the mode and the rules, when the
+    /// command changes directory and when its every part only reads.
+    fn need(&self, part: &Part, changes_directory: bool, only_reads: bool) -> Need {
         let safe = part
             .assignments()
             .iter()
@@ -378,8 +410,13 @@ impl Context<'_> {
         if self.read_only(part, changes_directory) {
             return Need::Runs("A built-in read-only command.".to_owned());
         }
-        if self.mode == PermissionMode::AutoEdit && !changes_directory && self.file_command(part) {
-            return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
+        if self.mode == PermissionMode::AutoEdit && !changes_directory {
+            if self.file_command(part) {
+                return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
+            }
+            if only_reads && self.removes_created(part) {
+                return Need::Runs("Auto-edit removes files this session created.".to_owned());
+            }
         }
         self.asks(part, None)
     }
@@ -446,6 +483,53 @@ impl Context<'_> {
                 "git" => !changes_directory && git_reads(arguments),
                 _ => true,
             }
+    }
+
+    /// Whether `part` is `rm`, with at most `-f` and `--` before them, of
+    /// literal paths that are all files the session's writes created and
+    /// that still hold what its last write left, none of them a link. Undo
+    /// already knows they were absent before, so removing them loses
+    /// nothing.
+    fn removes_created(&self, part: &Part) -> bool {
+        if part.program() != "rm" {
+            return false;
+        }
+        let mut options = true;
+        let mut paths = 0;
+        part.arguments().iter().all(|word| {
+            let text = word.text();
+            if options && text == "--" {
+                options = false;
+                return true;
+            }
+            if options && matches!(text, "-f" | "--force") {
+                return true;
+            }
+            // Options come before the first path: some `rm`s read a later
+            // `-f` as a file to remove.
+            options = false;
+            paths += 1;
+            !text.starts_with('-')
+                && !word.expanded()
+                && !patterned(word)
+                && self.still_created(text)
+        }) && paths > 0
+    }
+
+    /// Whether `text` names, without a link as its last part, a file inside
+    /// the workspace that holds what the session's last write left there.
+    /// The length is compared first, so a replaced file is not read.
+    fn still_created(&self, text: &str) -> bool {
+        let entry = fs::symlink_metadata(self.workspace.root().join(text));
+        let Ok(location) = self.workspace.locate(text) else {
+            return false;
+        };
+        let Some(written) = self.created.get(location.path()) else {
+            return false;
+        };
+        location.inside()
+            && entry.is_ok_and(|entry| entry.is_file() && entry.len() == written.len)
+            && fs::read(location.path()).is_ok_and(|bytes| ContentHash::of(&bytes) == written.hash)
     }
 
     /// Whether `cd` goes to a directory inside the workspace.

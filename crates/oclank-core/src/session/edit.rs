@@ -5,6 +5,7 @@
 //! workspace asks every time. The file's earlier content is kept for undo,
 //! the intent is synced, and only then is the change saved.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -15,6 +16,7 @@ use super::approval::Offer;
 use super::change_display::change_display;
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
+use crate::permissions::Written;
 use crate::record::{
     DenyReason, EditClass, ErrorClass, ErrorInfo, ForSession, JsonObject, Op, PermissionMode,
     RecordBody, ToolIntent, ToolOutcome, ToolStatus,
@@ -170,11 +172,29 @@ impl Session {
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let outcome = saved_outcome(&self.redactor, op, &change, saved, elapsed);
         if outcome.status == ToolStatus::Ok {
-            self.touched_this_turn
-                .insert(change.location().path().to_owned());
+            let path = change.location().path();
+            self.track_created(path, change.before(), change.after());
+            self.touched_this_turn.insert(path.to_owned());
         }
         self.write_outcome(outcome)?;
         Ok(Ran::Finished)
+    }
+
+    /// Records what the session's write left at `path`: a new file becomes
+    /// one it created, and a file it created stays so only while the write
+    /// found it as the session left it, since a command may have replaced
+    /// it with other work.
+    fn track_created(&mut self, path: &Path, before: Option<&[u8]>, after: &[u8]) {
+        let still_ours = match (before, self.created.get(path)) {
+            (None, _) => true,
+            (Some(before), Some(written)) => Written::of(before) == *written,
+            (Some(_), None) => return,
+        };
+        if still_ours {
+            self.created.insert(path.to_owned(), Written::of(after));
+        } else {
+            self.created.remove(path);
+        }
     }
 
     /// Keeps what `change`'s existing file holds, for undo, before its

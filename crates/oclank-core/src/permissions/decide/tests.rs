@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 
 use super::*;
@@ -14,12 +15,24 @@ struct Fixture {
     _scratch: Scratch,
     workspace: Workspace,
     files: RuleFiles,
+    /// `src/scratch.rs` and `../outside.rs` as the session wrote them, and
+    /// `src/changed.rs` and `src/swapped.rs`, changed since, the second to
+    /// text of the same length.
+    created: HashMap<PathBuf, Written>,
 }
 
 fn fixture(global: &str, config: Option<&str>) -> Fixture {
     let scratch = Scratch::new();
     scratch.file("config/rules.toml", global);
     scratch.file("repo/src/main.rs", "");
+    for (path, now) in [
+        ("repo/src/scratch.rs", "made"),
+        ("outside.rs", "made"),
+        ("repo/src/changed.rs", "replaced"),
+        ("repo/src/swapped.rs", "mine"),
+    ] {
+        scratch.file(path, now);
+    }
     fs::create_dir_all(scratch.join("repo/.git")).unwrap();
     fs::create_dir_all(scratch.join("data")).unwrap();
     if let Some(config) = config {
@@ -31,9 +44,19 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
         Some(&scratch.join("config")),
         &scratch.join("data"),
     );
+    let created = [
+        workspace.root().join("src/scratch.rs"),
+        scratch.join("outside.rs"),
+        workspace.root().join("src/changed.rs"),
+        workspace.root().join("src/swapped.rs"),
+    ]
+    .into_iter()
+    .map(|path| (fs::canonicalize(path).unwrap(), Written::of(b"made")))
+    .collect();
     Fixture {
         _scratch: scratch,
         workspace,
+        created,
         files,
     }
 }
@@ -48,6 +71,7 @@ impl Fixture {
                 rules: &rules,
                 workspace: &self.workspace,
                 project_rules: self.files.project(),
+                created: &self.created,
             },
         )
     }
@@ -135,6 +159,36 @@ fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
     );
     assert_eq!(reason("cargo build"), "");
     assert_eq!(reason("make && cargo build"), "");
+}
+
+#[test]
+fn auto_edit_removes_only_files_the_session_created() {
+    fixture("", None).check(&[
+        (AutoEdit, "rm src/scratch.rs", Allow),
+        (AutoEdit, "rm -f -- src/scratch.rs", Allow),
+        (AutoEdit, "rm --force ./src/../src/scratch.rs", Allow),
+        (AutoEdit, "rm src/main.rs", Ask),
+        (AutoEdit, "rm src/scratch.rs src/main.rs", Ask),
+        (AutoEdit, "rm -r src/scratch.rs", Ask),
+        (AutoEdit, "rm src/*.rs", Ask),
+        (AutoEdit, "rm", Ask),
+        (AutoEdit, "rm -f", Ask),
+        (AutoEdit, "cd src && rm scratch.rs", Ask),
+        (AutoEdit, "rm ../outside.rs", Ask),
+        (AutoEdit, "rm src/changed.rs", Ask),
+        (AutoEdit, "rm src/swapped.rs", Ask),
+        (AutoEdit, "rm src/scratch.rs -f", Ask),
+        (AutoEdit, "rm src/scratch.rs --force", Ask),
+        (AutoEdit, "rm src/scratch.rs -- -f", Ask),
+        (AutoEdit, "rm -- -f", Ask),
+        (
+            AutoEdit,
+            "mv src/main.rs src/scratch.rs && rm src/scratch.rs",
+            Ask,
+        ),
+        (AutoEdit, "ls src && rm src/scratch.rs", Allow),
+        (AskMode, "rm src/scratch.rs", Ask),
+    ]);
 }
 
 #[test]

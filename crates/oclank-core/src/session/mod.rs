@@ -28,7 +28,7 @@ pub mod test_support;
 mod turn;
 mod worker;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -38,7 +38,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
-use crate::permissions::{RuleFiles, Rules};
+use crate::permissions::{RuleFiles, Rules, Written};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Binding, Conversation, Header, InputSource, InputState, ModeSet, Money, PermissionMode, Record,
@@ -179,6 +179,9 @@ pub struct Session {
     /// The paths this turn's own writes changed, whose content before the
     /// turn is already kept for undo.
     touched_this_turn: HashSet<PathBuf>,
+    /// The files this session's writes created, with what its last write
+    /// left in each, which auto-edit lets a command remove.
+    created: HashMap<PathBuf, Written>,
     /// Directories outside the workspace the user allowed reads beneath for
     /// the rest of the session.
     outside_reads: Vec<PathBuf>,
@@ -281,6 +284,7 @@ impl Session {
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
             touched_this_turn: HashSet::new(),
+            created: HashMap::new(),
             prompt: None,
             inbox: None,
             quitting: false,
