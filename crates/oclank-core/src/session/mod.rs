@@ -20,6 +20,7 @@ use commands::Refusal;
 mod attach;
 mod bound;
 mod compact;
+mod diff;
 mod edit;
 mod error;
 mod inbox;
@@ -213,6 +214,9 @@ pub struct Session {
     quitting: bool,
     /// Set by `/compact`: the conversation is compacted once no turn runs.
     compact_asked: bool,
+    /// Set by `/diff`: the working tree's changes are shown once no turn
+    /// runs.
+    diff_asked: bool,
     /// The automatic compactions since a request last left enough room.
     compactions_in_a_row: u32,
     /// The token [`Session::run`] quits on, which cancels the running turn
@@ -314,6 +318,7 @@ impl Session {
             inbox: None,
             quitting: false,
             compact_asked: false,
+            diff_asked: false,
             compactions_in_a_row: 0,
             quit: None,
             ending: Ending::Interactive,

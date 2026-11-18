@@ -94,12 +94,14 @@ impl Session {
             // Compacting first lets a `!command` typed during the summary
             // run before the next turn or wait.
             self.compact_if_asked(&quit).await?;
+            self.show_diff_if_asked(&quit).await?;
             self.run_user_commands(&quit).await?;
             while !self.quitting && self.ready()? {
                 last = Some(self.run_turn(&quit.child_token()).await?.reason);
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
                 self.compact_if_asked(&quit).await?;
+                self.show_diff_if_asked(&quit).await?;
                 self.run_user_commands(&quit).await?;
             }
             if self.quitting || self.inbox.is_none() {
@@ -220,6 +222,10 @@ impl Session {
             }
             Command::Compact => {
                 self.compact_asked = true;
+                Ok(())
+            }
+            Command::ShowDiff => {
+                self.diff_asked = true;
                 Ok(())
             }
         }

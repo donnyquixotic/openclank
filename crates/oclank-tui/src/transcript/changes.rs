@@ -60,6 +60,25 @@ impl Transcript {
         self.finish(rows);
     }
 
+    /// Shows the working tree's changes `/diff` asked for, each file's
+    /// header bold.
+    pub(super) fn diff(&mut self, text: &str) {
+        let rows = text
+            .lines()
+            .map(|line| {
+                let style = if line.starts_with("diff ") {
+                    Style::new().add_modifier(Modifier::BOLD)
+                } else {
+                    diff_style(line)
+                };
+                let mut row = Row::default();
+                row.push(line, style);
+                row
+            })
+            .collect();
+        self.show(rows);
+    }
+
     /// Lists the mode and the rules `/permissions` asked for.
     pub(super) fn permissions(&mut self, permissions: &Permissions) {
         let mut lines = vec![format!(
@@ -107,8 +126,7 @@ impl Transcript {
     }
 }
 
-/// A change's display as rows: its header bold, then its diff with removed
-/// lines red, added lines green and hunk headers dim.
+/// A change's display as rows: its header bold, then its diff.
 fn change_rows(display: &str) -> Vec<Row> {
     let row = Row::default;
     let mut lines = display.lines();
@@ -119,18 +137,23 @@ fn change_rows(display: &str) -> Vec<Row> {
         rows.push(row);
     }
     for line in lines {
-        let style = if line.starts_with('+') {
-            Style::new().fg(Color::Green)
-        } else if line.starts_with('-') {
-            Style::new().fg(Color::Red)
-        } else if line.starts_with("@@") || line.starts_with('\\') || line.starts_with('[') {
-            Style::new().add_modifier(Modifier::DIM)
-        } else {
-            Style::new()
-        };
         let mut row = row();
-        row.push(line, style);
+        row.push(line, diff_style(line));
         rows.push(row);
     }
     rows
+}
+
+/// How a line of a diff is drawn: removed lines red, added lines green,
+/// and hunk headers and notes dim.
+fn diff_style(line: &str) -> Style {
+    if line.starts_with('+') {
+        Style::new().fg(Color::Green)
+    } else if line.starts_with('-') {
+        Style::new().fg(Color::Red)
+    } else if line.starts_with("@@") || line.starts_with('\\') || line.starts_with('[') {
+        Style::new().add_modifier(Modifier::DIM)
+    } else {
+        Style::new()
+    }
 }

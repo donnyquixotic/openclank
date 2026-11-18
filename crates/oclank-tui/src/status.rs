@@ -37,7 +37,8 @@ impl Status {
             EventKind::TextDelta { .. }
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
-            | EventKind::Permissions(_) => {}
+            | EventKind::Permissions(_)
+            | EventKind::Diff(_) => {}
         }
     }
 

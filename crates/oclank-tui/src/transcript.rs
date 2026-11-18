@@ -58,6 +58,7 @@ impl Transcript {
             EventKind::Record(appended) => self.record(&appended.record.body),
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::Permissions(permissions) => self.permissions(permissions),
+            EventKind::Diff(text) => self.diff(text),
             EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Context(_) => {}
         }
     }
