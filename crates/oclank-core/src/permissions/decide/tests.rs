@@ -35,6 +35,16 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
     }
     fs::create_dir_all(scratch.join("repo/.git")).unwrap();
     fs::create_dir_all(scratch.join("data")).unwrap();
+    for program in [
+        "bin/cargo",
+        "bin/node",
+        "bin/time",
+        "bin/exec",
+        "repo/bin/devtool",
+        "repo/bin/climbs",
+    ] {
+        scratch.file(program, "");
+    }
     if let Some(config) = config {
         scratch.file("repo/.oclank/config.toml", config);
     }
@@ -64,6 +74,17 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
 impl Fixture {
     fn verdict(&self, mode: PermissionMode, command: &str) -> Verdict {
         let rules = self.files.load();
+        // The `PATH` finds `cargo` and `node` outside the workspace,
+        // `devtool` inside it, `climbs` through `..` into it, and `dangling`
+        // where nothing resolves.
+        let outside = self.workspace.root().parent().unwrap();
+        let locate = |program: &str| match program {
+            "cargo" | "node" | "time" | "exec" => Some(outside.join("bin").join(program)),
+            "devtool" => Some(self.workspace.root().join("bin/devtool")),
+            "climbs" => Some(outside.join("bin/../repo/bin/climbs")),
+            "dangling" => Some(outside.join("missing/dangling")),
+            _ => None,
+        };
         decide(
             command,
             &Context {
@@ -71,6 +92,7 @@ impl Fixture {
                 rules: &rules,
                 workspace: &self.workspace,
                 project_rules: self.files.project(),
+                locate: &locate,
                 created: &self.created,
             },
         )
@@ -159,6 +181,43 @@ fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
     );
     assert_eq!(reason("cargo build"), "");
     assert_eq!(reason("make && cargo build"), "");
+}
+
+#[test]
+fn a_version_check_of_a_program_outside_the_workspace_runs() {
+    fixture("", None).check(&[
+        (AskMode, "cargo --version", Allow),
+        (ReadOnly, "node --version", Allow),
+        (AutoEdit, "cargo --version", Allow),
+        // `-V` is verbose in vi and others, not always the version.
+        (AskMode, "node -V", Ask),
+        (AskMode, "devtool --version", Ask),
+        (AskMode, "climbs --version", Ask),
+        (AskMode, "dangling --version", Ask),
+        (AskMode, "missing --version", Ask),
+        (AskMode, "./cargo --version", Ask),
+        (AskMode, "cargo --version --verbose", Ask),
+        (AskMode, "cargo -v", Ask),
+        (AskMode, "PATH=bin cargo --version", Ask),
+        (AskMode, "CI=1 cargo --version", Ask),
+        (AskMode, "timeout 5 cargo --version", Ask),
+        (AskMode, "time -p cargo --version", Ask),
+        (AskMode, "$TOOL --version", Ask),
+        (AskMode, "time --version", Ask),
+        (AskMode, "exec --version", Ask),
+        (AskMode, "\"time\" git push --force", Deny),
+        (AskMode, "timeout 5 time \"-p\" git push --force", Deny),
+    ]);
+}
+
+#[test]
+fn a_version_check_runs_without_asking_only_as_the_whole_command() {
+    fixture("", None).check(&[
+        (AskMode, "cargo --version && node --version", Ask),
+        (AskMode, "git status && node --version", Ask),
+        (AskMode, "cd src && cargo --version", Ask),
+        (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
+    ]);
 }
 
 #[test]

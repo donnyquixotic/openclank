@@ -34,7 +34,8 @@ impl Session {
         call: ShellCall,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
-        let verdict = decide(call.command(), &self.context(files.workspace()));
+        let locate = |program: &str| backend.locate(program);
+        let verdict = decide(call.command(), &self.context(files.workspace(), &locate));
         let display = if verdict.decision == Decision::Ask && !verdict.reason.is_empty() {
             format!("$ {}\n{}", call.command(), verdict.reason)
         } else {

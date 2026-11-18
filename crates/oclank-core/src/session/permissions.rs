@@ -62,8 +62,13 @@ impl Session {
     }
 
     /// What a command is decided under right now.
-    pub(super) fn context<'a>(&'a self, workspace: &'a crate::workspace::Workspace) -> Context<'a> {
+    pub(super) fn context<'a>(
+        &'a self,
+        workspace: &'a crate::workspace::Workspace,
+        locate: &'a dyn Fn(&str) -> Option<std::path::PathBuf>,
+    ) -> Context<'a> {
         Context {
+            locate,
             mode: self.mode,
             rules: &self.rules,
             workspace,

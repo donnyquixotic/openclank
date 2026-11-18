@@ -121,3 +121,92 @@ fn a_report_with_unknown_cleanup_is_unconfirmed_however_the_command_ended() {
         Err(CommandError::Stopped(Stopped::TimedOut))
     ));
 }
+
+#[test]
+fn a_program_is_located_in_the_first_path_directory_holding_it_as_an_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::fixture::Scratch::created("locate");
+    let (work, one, two) = (root.join("work"), root.join("one"), root.join("two"));
+    for (dir, name, mode) in [
+        (&one, "plain", 0o644),
+        (&two, "plain", 0o755),
+        (&one, "tool", 0o755),
+        (&two, "tool", 0o755),
+        (&work.join("bin"), "local", 0o755),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(name), "").unwrap();
+        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let mut backend = backend(Path::new("/bin/sh"), &work, Path::new("/unused"));
+    let path = std::env::join_paths([Path::new("bin"), &one, &two]).unwrap();
+    backend.environment = Environment::new([(OsString::from("PATH"), path)], &[]);
+    assert_eq!(backend.locate("tool"), Some(one.join("tool")));
+    assert_eq!(backend.locate("plain"), Some(two.join("plain")));
+    assert_eq!(
+        backend.locate("local"),
+        Some(work.join("bin").join("local"))
+    );
+    assert_eq!(backend.locate("missing"), None);
+}
+
+#[test]
+fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_supplies() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use oclank_core::permissions::{Context, Decision, Rules, decide};
+    use oclank_core::record::PermissionMode;
+    use oclank_core::workspace::Workspace;
+
+    let root = crate::fixture::Scratch::created("version");
+    let (work, installed) = (root.join("work"), root.join("installed"));
+    for program in [
+        work.join("bin/tool"),
+        work.join("payload/cargo"),
+        work.join("bin/--version"),
+        work.join("0/cargo"),
+        installed.join("cargo"),
+        installed.join("time"),
+    ] {
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A link outside the workspace that leads back into it.
+    symlink(&work, root.join("alias")).unwrap();
+    let mut backend = backend(Path::new("/bin/sh"), &work, Path::new("/unused"));
+    // `stage` is empty until a command copies a program into it.
+    let path =
+        std::env::join_paths([Path::new("stage"), &root.join("alias/bin"), &installed]).unwrap();
+    backend.environment = Environment::new([(OsString::from("PATH"), path)], &[]);
+    let workspace = Workspace::open(&work, &[]).unwrap();
+    let rules = Rules::default();
+    let locate = |program: &str| backend.locate(program);
+    let mut context = Context {
+        mode: PermissionMode::Ask,
+        rules: &rules,
+        workspace: &workspace,
+        project_rules: Path::new(""),
+        locate: &locate,
+        created: &std::collections::HashMap::new(),
+    };
+    assert_eq!(
+        decide("cargo --version", &context).decision,
+        Decision::Allow
+    );
+    assert_eq!(decide("tool --version", &context).decision, Decision::Ask);
+    // The shell runs the project's `--version` here, not the installed `time`.
+    assert_eq!(decide("time --version", &context).decision, Decision::Ask);
+    assert_eq!(
+        decide("time --version cargo --version", &context).decision,
+        Decision::Ask
+    );
+    // The assignment sets PATH to the project's `0` before `cargo` is found.
+    assert_eq!(
+        decide("CI=$((PATH=0)) cargo --version", &context).decision,
+        Decision::Ask
+    );
+    context.mode = PermissionMode::AutoEdit;
+    let staged = "mkdir stage && cp payload/cargo stage/cargo && cargo --version";
+    assert_eq!(decide(staged, &context).decision, Decision::Ask);
+}

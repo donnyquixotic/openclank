@@ -26,6 +26,8 @@ pub struct CommandLine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     assignments: Vec<String>,
+    /// Whether a wrapper such as `timeout` was set aside.
+    wrapped: bool,
     words: Vec<Word>,
 }
 
@@ -74,6 +76,12 @@ impl CommandLine {
 }
 
 impl Part {
+    /// Whether a wrapper such as `timeout` or `time` came before the words.
+    #[must_use]
+    pub const fn wrapped(&self) -> bool {
+        self.wrapped
+    }
+
     /// The names of the leading assignments, such as `RUST_LOG` in
     /// `RUST_LOG=debug cargo run`.
     #[must_use]
@@ -797,10 +805,16 @@ impl Part {
             .map(|(name, _)| name.trim_end_matches('+').to_owned())
             .collect();
         let mut words: Vec<Word> = raws[split..].iter().map(|raw| raw.word.clone()).collect();
+        let mut wrapped_by = false;
         while let Some(skip) = wrapped(&words) {
             words.drain(..skip);
+            wrapped_by = true;
         }
-        Self { assignments, words }
+        Self {
+            assignments,
+            wrapped: wrapped_by,
+            words,
+        }
     }
 }
 

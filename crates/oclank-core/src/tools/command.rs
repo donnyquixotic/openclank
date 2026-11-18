@@ -2,6 +2,8 @@
 //! command to its end, or stops it and everything it started, and passes
 //! its combined output on as it arrives.
 
+use std::path::PathBuf;
+
 use super::{ShellCall, Stop, Stopped};
 use crate::record::Exit;
 
@@ -21,6 +23,12 @@ pub trait CommandBackend: Send + Sync {
         stop: &Stop,
         output: &mut dyn FnMut(&[u8]),
     ) -> Result<Exit, CommandError>;
+
+    /// The program a command naming `program` would run: `program` in the
+    /// first directory on the commands' `PATH` that holds it as an
+    /// executable, a relative directory taken from the workspace; `None`
+    /// when no directory holds it.
+    fn locate(&self, program: &str) -> Option<PathBuf>;
 }
 
 /// Why a command has no exit status.
