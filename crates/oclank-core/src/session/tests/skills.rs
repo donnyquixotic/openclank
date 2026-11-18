@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::frontend::Command;
 use crate::record::{SkillLoaded, ToolStatus};
+use crate::skills::Sources;
 
 use crate::tools::FileTools;
 use crate::workspace::Workspace;
@@ -18,11 +19,13 @@ fn a_skill_is_listed_invoked_with_its_arguments_and_read_without_asking() {
         "user/deploy/SKILL.md",
         "---\nname: deploy\ndescription: Ships it.\n---\nShip $ARGUMENTS carefully.\n",
     );
-    let (skills, _) = Skills::discover(
-        Some(&root.join("user")),
-        &root.join("work/.oclank/skills"),
-        &[],
-    );
+    let (skills, _) = Skills::discover(&Sources {
+        user: Some(&root.join("user")),
+        project: &root.join("work"),
+        reserved: &[],
+        exclusions: &crate::permissions::Exclusions::default(),
+        redactor: &Redactor::new(),
+    });
     let path = skills.get("deploy").unwrap().path.display().to_string();
     let read = json!({ "path": path }).to_string();
     let provider = Arc::new(FakeProvider::new(vec![

@@ -5,18 +5,29 @@ fn skill(name: &str, description: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: {description}\n---\n{body}")
 }
 
-/// A user and a project skills directory under one scratch directory.
+/// A user skills directory and a project, with its `.oclank/skills/`,
+/// under one scratch directory; `.env` files are excluded and `sk-secret`
+/// is a key.
 fn found(files: &[(&str, &str)]) -> (Scratch, Skills, Vec<String>) {
     let scratch = Scratch::new();
     for (path, text) in files {
         scratch.file(path, text);
     }
-    let (skills, problems) = Skills::discover(
-        Some(&scratch.join("user")),
-        &scratch.join("project"),
-        &["model", "resume"],
-    );
+    let (skills, problems) = discover(&scratch);
     (scratch, skills, problems)
+}
+
+fn discover(scratch: &Scratch) -> (Skills, Vec<String>) {
+    let mut redactor = Redactor::new();
+    redactor.add_key("sk-secret").unwrap();
+    fs::create_dir_all(scratch.join("project")).unwrap();
+    Skills::discover(&Sources {
+        user: Some(&scratch.join("user")),
+        project: &scratch.join("project"),
+        reserved: &["model", "resume"],
+        exclusions: &Exclusions::default(),
+        redactor: &redactor,
+    })
 }
 
 #[test]
@@ -27,11 +38,11 @@ fn skills_come_from_both_directories_and_yours_wins_a_shared_name() {
             &skill("deploy", "Yours.", "user body"),
         ),
         (
-            "project/deploy/SKILL.md",
+            "project/.oclank/skills/deploy/SKILL.md",
             &skill("deploy", "The project's.", ""),
         ),
         (
-            "project/lint/SKILL.md",
+            "project/.oclank/skills/lint/SKILL.md",
             &skill("lint", "Runs the linters.", ""),
         ),
     ]);
@@ -59,7 +70,7 @@ fn skills_come_from_both_directories_and_yours_wins_a_shared_name() {
 #[test]
 fn the_name_defaults_to_the_directory_and_block_descriptions_are_read() {
     let (_scratch, skills, problems) = found(&[(
-        "project/release-notes/SKILL.md",
+        "project/.oclank/skills/release-notes/SKILL.md",
         "---\ndescription: >\n  Drafts release notes\n  from the log.\nallowed-tools: Bash\n---\nbody",
     )]);
     assert_eq!(problems, Vec::<String>::new());
@@ -72,11 +83,23 @@ fn the_name_defaults_to_the_directory_and_block_descriptions_are_read() {
 #[test]
 fn a_skill_that_cannot_be_offered_is_left_out_with_the_reason() {
     let (_scratch, skills, problems) = found(&[
-        ("project/plain/SKILL.md", "no frontmatter"),
-        ("project/quiet/SKILL.md", "---\nname: quiet\n---\n"),
-        ("project/bad/SKILL.md", &skill("Bad Name", "x", "")),
-        ("project/model/SKILL.md", &skill("model", "x", "")),
-        ("project/ok/SKILL.md", &skill("ok", "\"Quoted.\"", "")),
+        ("project/.oclank/skills/plain/SKILL.md", "no frontmatter"),
+        (
+            "project/.oclank/skills/quiet/SKILL.md",
+            "---\nname: quiet\n---\n",
+        ),
+        (
+            "project/.oclank/skills/bad/SKILL.md",
+            &skill("Bad Name", "x", ""),
+        ),
+        (
+            "project/.oclank/skills/model/SKILL.md",
+            &skill("model", "x", ""),
+        ),
+        (
+            "project/.oclank/skills/ok/SKILL.md",
+            &skill("ok", "\"Quoted.\"", ""),
+        ),
     ]);
     assert_eq!(skills.get("ok").unwrap().description, "Quoted.");
     assert_eq!(skills.listing().lines().count(), 2);
@@ -99,10 +122,13 @@ fn a_skill_that_cannot_be_offered_is_left_out_with_the_reason() {
 fn invoking_a_skill_sends_its_text_with_the_arguments() {
     let (_scratch, skills, _) = found(&[
         (
-            "project/fix/SKILL.md",
+            "project/.oclank/skills/fix/SKILL.md",
             &skill("fix", "x", "Fix $ARGUMENTS now.\n"),
         ),
-        ("project/plan/SKILL.md", &skill("plan", "x", "Plan it.\n")),
+        (
+            "project/.oclank/skills/plan/SKILL.md",
+            &skill("plan", "x", "Plan it.\n"),
+        ),
     ]);
     let path = |name: &str| skills.get(name).unwrap().path.display().to_string();
     let (_, text) = skills.invoked("/fix the parser").unwrap();
@@ -134,4 +160,38 @@ fn no_skills_directory_means_no_skills() {
     let (_scratch, skills, problems) = found(&[]);
     assert_eq!(skills.listing(), "");
     assert_eq!(problems, Vec::<String>::new());
+}
+
+#[test]
+fn an_excluded_or_oversized_skill_is_left_out_and_text_is_redacted_before_it_is_cut() {
+    let near_cut = format!("{}sk-secret", "a".repeat(MAX_DESCRIPTION_CHARS - 6));
+    let (_scratch, skills, problems) = found(&[
+        ("user/vault.key/SKILL.md", &skill("vault", "x", "")),
+        (
+            "user/huge/SKILL.md",
+            &skill(
+                "huge",
+                "x",
+                &"y".repeat(usize::try_from(MAX_BYTES).unwrap()),
+            ),
+        ),
+        (
+            "user/keyed/SKILL.md",
+            &skill("keyed", &near_cut, "use sk-secret"),
+        ),
+    ]);
+    let reasons: Vec<&str> = problems
+        .iter()
+        .map(|problem| problem.rsplit(": ").next().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "SKILL.md passes 100 KiB",
+            "its SKILL.md is excluded as a secret"
+        ]
+    );
+    let keyed = skills.get("keyed").unwrap();
+    assert!(!keyed.body.contains("sk-secret"), "{}", keyed.body);
+    assert!(!skills.listing().contains("sk-sec"), "{}", skills.listing());
 }

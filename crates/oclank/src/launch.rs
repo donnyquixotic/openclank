@@ -17,7 +17,7 @@ use oclank_core::record::{
 };
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
-use oclank_core::skills::Skills;
+use oclank_core::skills::{Skills, Sources};
 use oclank_core::tools::FileTools;
 use oclank_core::tools::command::CommandBackend;
 use oclank_core::workspace::Workspace;
@@ -343,15 +343,17 @@ pub(crate) fn start(
     }
     let folder = workspace.project_root();
     check_trust(interaction, &data, folder)?;
-    let user_skills = config.as_ref().map(|dir| dir.join("skills"));
-    let (skills, skipped) = Skills::discover(
-        user_skills.as_deref(),
-        &folder.join(".oclank/skills"),
-        &oclank_tui::COMMANDS,
-    );
-    interaction::skipped_skills(&skipped, &connection.redactor).map_err(LaunchError::Output)?;
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
+    let user_skills = config.as_ref().map(|dir| dir.join("skills"));
+    let (skills, skipped) = Skills::discover(&Sources {
+        user: user_skills.as_deref(),
+        project: folder,
+        reserved: &oclank_tui::COMMANDS,
+        exclusions: rules.exclusions(),
+        redactor: &connection.redactor,
+    });
+    interaction::skipped_skills(&skipped, &connection.redactor).map_err(LaunchError::Output)?;
     interaction::problems(rules.problems(), &connection.redactor).map_err(LaunchError::Output)?;
     if let Some(reason) = workspace.unreadable_git() {
         interaction::unreadable_git(reason, &connection.redactor).map_err(LaunchError::Output)?;

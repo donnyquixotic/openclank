@@ -5,8 +5,12 @@
 //! Skills are guidance and grant no permissions.
 
 use std::fs;
+use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
+
+use crate::permissions::Exclusions;
+use crate::redact::Redactor;
 
 /// The most a `SKILL.md` file may hold.
 const MAX_BYTES: u64 = 100 * 1024;
@@ -25,11 +29,11 @@ const ARGUMENTS: &str = "$ARGUMENTS";
 pub struct Skill {
     /// What `/name` invokes: lowercase letters, digits and hyphens.
     pub name: String,
-    /// What the skill is for, as the prompt lists it.
+    /// What the skill is for, as the prompt lists it, redacted.
     pub description: String,
     /// The `SKILL.md` file, links resolved.
     pub path: PathBuf,
-    /// The file's text after its frontmatter.
+    /// The file's text after its frontmatter, redacted.
     pub body: String,
 }
 
@@ -42,41 +46,95 @@ pub struct Skills {
     roots: Vec<PathBuf>,
 }
 
+/// Where a session's skills are found, and what they are checked
+/// against.
+#[derive(Clone, Copy)]
+pub struct Sources<'a> {
+    /// Your skills directory, whose links are yours to follow.
+    pub user: Option<&'a Path>,
+    /// The project, whose skills are in `.oclank/skills/` and must stay
+    /// within it.
+    pub project: &'a Path,
+    /// The interface's own commands, which no skill may be named.
+    pub reserved: &'a [&'a str],
+    /// No skill's `SKILL.md` may be a file these exclude.
+    pub exclusions: &'a Exclusions,
+    /// Applied to a skill's text before anything is cut.
+    pub redactor: &'a Redactor,
+}
+
 impl Skills {
-    /// The skills in `user` and then `project`, each a directory of skill
-    /// directories. A name both hold is yours. A skill without a valid
-    /// name and description, too large, or named as one of `reserved` is
-    /// left out, with a sentence saying why.
+    /// The skills `sources` hold, yours first; a name both hold is yours.
+    /// A skill without a valid name and description, too large, named as a
+    /// command, excluded as a secret, or from the project but leading
+    /// outside it is left out, and so is a directory that cannot be read,
+    /// each with a sentence saying why.
     #[must_use]
-    pub fn discover(user: Option<&Path>, project: &Path, reserved: &[&str]) -> (Self, Vec<String>) {
+    pub fn discover(sources: &Sources<'_>) -> (Self, Vec<String>) {
         let mut found = Self::default();
         let mut problems = Vec::new();
-        for root in user.into_iter().chain([project]) {
-            let Ok(root) = fs::canonicalize(root) else {
-                continue;
+        let project = fs::canonicalize(sources.project).ok();
+        let roots = sources
+            .user
+            .map(|user| (user.to_owned(), None))
+            .into_iter()
+            .chain([(sources.project.join(".oclank/skills"), Some(project))]);
+        for (root, within) in roots {
+            let within = match within {
+                Some(Some(project)) => Some(project),
+                Some(None) => continue,
+                None => None,
             };
-            let Ok(entries) = fs::read_dir(&root) else {
-                continue;
-            };
-            let mut dirs: Vec<PathBuf> = entries
-                .filter_map(|entry| Some(entry.ok()?.path()))
-                .filter(|path| path.join("SKILL.md").is_file())
-                .collect();
-            dirs.sort();
-            for dir in dirs {
-                match load(&dir, reserved) {
-                    Ok(skill) if found.get(&skill.name).is_some() => {}
-                    Ok(skill) => found.skills.push(skill),
-                    Err(problem) => problems.push(format!(
-                        "the skill in {} is left out: {problem}",
-                        dir.display()
-                    )),
-                }
+            match found.load_root(&root, within.as_deref(), sources) {
+                Ok(left_out) => problems.extend(left_out),
+                Err(problem) => problems.push(format!(
+                    "the skills in {} are left out: {problem}",
+                    root.display()
+                )),
             }
-            found.roots.push(root);
         }
         found.skills.sort_by(|a, b| a.name.cmp(&b.name));
         (found, problems)
+    }
+
+    /// Adds the skills in `root`, which must resolve `within` that
+    /// directory when given, and returns why any were left out; an absent
+    /// `root` holds none.
+    fn load_root(
+        &mut self,
+        root: &Path,
+        within: Option<&Path>,
+        sources: &Sources<'_>,
+    ) -> Result<Vec<String>, String> {
+        let root = match fs::canonicalize(root) {
+            Ok(root) => root,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.to_string()),
+        };
+        if within.is_some_and(|within| !root.starts_with(within)) {
+            return Err("the directory leads outside the project".to_owned());
+        }
+        let mut dirs = Vec::new();
+        for entry in fs::read_dir(&root).map_err(|error| error.to_string())? {
+            let dir = entry.map_err(|error| error.to_string())?.path();
+            if dir.join("SKILL.md").is_file() {
+                dirs.push(dir);
+            }
+        }
+        dirs.sort();
+        let mut left_out = Vec::new();
+        for dir in dirs {
+            match load(&dir, within, sources) {
+                Ok(skill) if self.get(&skill.name).is_some() => {}
+                Ok(skill) => self.skills.push(skill),
+                Err(problem) => left_out.push(format!(
+                    "the skill in {} is left out: {problem}",
+                    dir.display()
+                )),
+            }
+        }
+        self.roots.push(root);
+        Ok(left_out)
     }
 
     /// The skill called `name`.
@@ -142,9 +200,17 @@ impl Skills {
     }
 }
 
-/// The skill whose `SKILL.md` is in `dir`, or why it is left out.
-fn load(dir: &Path, reserved: &[&str]) -> Result<Skill, String> {
-    let path = fs::canonicalize(dir.join("SKILL.md")).map_err(|error| error.to_string())?;
+/// The skill whose `SKILL.md` is in `dir` and resolves `within` that
+/// directory when given, or why it is left out.
+fn load(dir: &Path, within: Option<&Path>, sources: &Sources<'_>) -> Result<Skill, String> {
+    let requested = dir.join("SKILL.md");
+    let path = fs::canonicalize(&requested).map_err(|error| error.to_string())?;
+    if within.is_some_and(|within| !path.starts_with(within)) {
+        return Err("its SKILL.md leads outside the project".to_owned());
+    }
+    if sources.exclusions.excludes(&requested) || sources.exclusions.excludes(&path) {
+        return Err("its SKILL.md is excluded as a secret".to_owned());
+    }
     let size = fs::metadata(&path)
         .map_err(|error| error.to_string())?
         .len();
@@ -163,7 +229,7 @@ fn load(dir: &Path, reserved: &[&str]) -> Result<Skill, String> {
             "its name `{name}` is not 1 to {MAX_NAME_CHARS} lowercase letters, digits and hyphens"
         ));
     }
-    if reserved.contains(&name.as_str()) {
+    if sources.reserved.contains(&name.as_str()) {
         return Err(format!("/{name} is a command of its own"));
     }
     let description = field(&fields, "description")
@@ -171,9 +237,9 @@ fn load(dir: &Path, reserved: &[&str]) -> Result<Skill, String> {
         .ok_or("it has no description")?;
     Ok(Skill {
         name,
-        description,
+        description: sources.redactor.redact(&description).into_owned(),
         path,
-        body: body.to_owned(),
+        body: sources.redactor.redact(body).into_owned(),
     })
 }
 
