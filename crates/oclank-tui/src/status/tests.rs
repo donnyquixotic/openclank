@@ -65,3 +65,37 @@ fn fits_the_line_without_skipping_a_grapheme_too_wide_for_it() {
     assert_eq!(drawn.trim_end(), "openrouter/abcd");
     assert_eq!(line.to_string(), "openrouter/abcd");
 }
+
+#[test]
+fn cost_sums_every_request_and_shows_the_meter() {
+    use oclank_core::record::{RecordBody, RequestOutcome, RequestStatus, Seq, Usage};
+    let mut status = Status::default();
+    for (input, cache_read) in [(100, 0), (20, 900)] {
+        status.record(&RecordBody::RequestOutcome(RequestOutcome {
+            op: Seq(1),
+            attempt: 1,
+            status: RequestStatus::Completed,
+            error: None,
+            usage: Usage {
+                input,
+                output: 10,
+                cache_read,
+                cache_write: 0,
+            },
+            cost_usd: None,
+            stop_reason: None,
+        }));
+    }
+    status.apply(&event(EventKind::Meter(Spending {
+        usd: money("0.25"),
+        unpriced: false,
+    })));
+    assert_eq!(
+        status.cost(),
+        [
+            "spent this session: $0.25",
+            "tokens: 120 input, 20 output, 900 read from cache, 0 written to cache",
+            "requests: 2",
+        ]
+    );
+}

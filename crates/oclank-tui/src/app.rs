@@ -217,6 +217,14 @@ impl App {
                 self.transcript.notice(&[command::PERMISSIONS_USAGE]);
                 None
             }
+            Typed::Help => {
+                self.transcript.notice(&command::HELP);
+                None
+            }
+            Typed::Cost => {
+                self.transcript.notice(&self.status.cost());
+                None
+            }
             Typed::Input(text) => Some(Command::Submit(Submission {
                 text,
                 source: InputSource::Tui,

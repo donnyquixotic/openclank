@@ -15,7 +15,30 @@ pub(crate) enum Typed {
     Model(ModelCommand),
     Permissions(PermissionCommand),
     Resume(ResumeCommand),
+    /// `/help`: the commands and keys.
+    Help,
+    /// `/cost`: what the session has spent.
+    Cost,
 }
+
+/// What `/help` shows.
+pub(crate) const HELP: [&str; 15] = [
+    "commands:",
+    "  /help                this list",
+    "  /model [name]        list the models, or switch to one",
+    "  /permissions [mode]  show the mode and the rules, or switch the mode",
+    "  /resume [number]     list this folder's other sessions, or resume one",
+    "  /cost                what this session has spent",
+    "  /<skill> [text]      run a skill with your text",
+    "  !command             run a command yourself",
+    "  @path                attach a file to your message",
+    "keys:",
+    "  Enter                send",
+    "  Alt+Enter, Ctrl+J    a new line",
+    "  Esc                  cancel the running turn",
+    "  Ctrl+C               cancel, clear the input, or quit when it is empty",
+    "  Ctrl+D               quit when the input is empty",
+];
 
 /// What `/resume` asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -64,7 +87,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 3] = ["model", "permissions", "resume"];
+pub const COMMANDS: [&str; 5] = ["cost", "help", "model", "permissions", "resume"];
 
 /// Reads one submitted line.
 pub(crate) fn parse(text: String) -> Typed {
@@ -72,6 +95,8 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("model", rest)) => Typed::Model(model(rest)),
         Some(("permissions", rest)) => Typed::Permissions(permissions(rest)),
         Some(("resume", rest)) => Typed::Resume(resume(rest)),
+        Some(("help", _)) => Typed::Help,
+        Some(("cost", _)) => Typed::Cost,
         _ => Typed::Input(text),
     }
 }
@@ -204,11 +229,24 @@ mod tests {
             "/modelx a/b",
             " /model a/b",
             "model a/b",
-            "/help",
+            "/helpme",
+            "/costs",
             "/",
             "/etc/hosts is broken",
         ] {
             assert_eq!(parse(text.to_owned()), Typed::Input(text.to_owned()));
+        }
+    }
+
+    #[test]
+    fn help_and_cost_are_read_with_or_without_text_after_them() {
+        for (text, typed) in [
+            ("/help", Typed::Help),
+            ("/help models", Typed::Help),
+            ("/cost", Typed::Cost),
+            ("/cost\n", Typed::Cost),
+        ] {
+            assert_eq!(parse(text.to_owned()), typed, "{text}");
         }
     }
 
