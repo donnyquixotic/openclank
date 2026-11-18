@@ -58,6 +58,7 @@ impl Session {
         // Attempts as a turn's request makes them, under the same retry
         // policy; each is recorded under the one operation.
         let mut attempt = 1;
+        let mut waited_out = true;
         let ended = loop {
             self.append(RecordBody::RequestStarted(RequestStarted {
                 op,
@@ -78,10 +79,14 @@ impl Session {
                 cost_usd: cost,
                 stop_reason: ended.stop.as_ref().map(Into::into),
             }))?;
-            match ended.retry {
-                Some(delay) if self.wait(delay, cancel).await? => attempt += 1,
-                _ => break ended,
+            let Some(delay) = ended.retry else {
+                break ended;
+            };
+            if !self.wait(delay, cancel).await? {
+                waited_out = false;
+                break ended;
             }
+            attempt += 1;
         };
         let spent = self.fold()?.spent;
         self.emit(EventKind::Meter(spent));
@@ -93,6 +98,8 @@ impl Session {
         let Some(summary) = summary else {
             let why = match (ended.status, ended.error) {
                 (RequestStatus::Cancelled, _) => "it was cancelled".to_owned(),
+                // A cancel during the wait for another attempt.
+                _ if !waited_out => "it was cancelled".to_owned(),
                 (_, Some(error)) => error.message,
                 (_, None) => "it wrote no summary".to_owned(),
             };

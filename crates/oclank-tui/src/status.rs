@@ -21,9 +21,8 @@ pub(crate) struct Status {
     /// The tokens of every request the records hold, resumed ones included.
     used: Usage,
     requests: u64,
+    /// A turn, a `!command` or a compaction's summary is running.
     working: bool,
-    /// A request outside a turn, a compaction's summary, is running.
-    summarizing: bool,
 }
 
 impl Status {
@@ -50,23 +49,24 @@ impl Status {
                 self.used = self.used.saturating_add(outcome.usage);
                 self.requests = self.requests.saturating_add(1);
             }
-            RecordBody::TurnStarted(_) | RecordBody::CommandStarted(_) => self.working = true,
             // Outside a turn, a request is a compaction's summary, which a
             // cancel stops as it stops a turn.
-            RecordBody::RequestStarted(_) if !self.working => self.summarizing = true,
+            RecordBody::TurnStarted(_)
+            | RecordBody::CommandStarted(_)
+            | RecordBody::RequestStarted(_) => self.working = true,
             RecordBody::Compacted(_) => {
-                self.summarizing = false;
+                self.working = false;
                 self.context = None;
             }
-            // A compaction that did not happen ends with its error.
-            RecordBody::Error(_) => self.summarizing = false,
-            RecordBody::TurnFinished(_) | RecordBody::Shutdown(_) | RecordBody::CommandRan(_) => {
-                self.working = false;
-                self.summarizing = false;
-            }
+            // A compaction that did not happen ends with its own error.
+            RecordBody::Error(error) if error.class == "compact" => self.working = false,
+            // Nothing that was running when the session ended runs again.
+            RecordBody::TurnFinished(_)
+            | RecordBody::Shutdown(_)
+            | RecordBody::CommandRan(_)
+            | RecordBody::Resumed => self.working = false,
             RecordBody::Repair(_)
-            | RecordBody::Resumed
-            | RecordBody::RequestStarted(_)
+            | RecordBody::Error(_)
             | RecordBody::UserInput(_)
             | RecordBody::InputReturned(_)
             | RecordBody::SkillLoaded(_)
@@ -83,7 +83,7 @@ impl Status {
     /// Whether a turn is running.
     #[must_use]
     pub(crate) const fn working(&self) -> bool {
-        self.working || self.summarizing
+        self.working
     }
 
     /// The line at `width`, cut to the start of it that fits.

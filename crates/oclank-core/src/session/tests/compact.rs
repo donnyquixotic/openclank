@@ -242,3 +242,53 @@ fn a_cancelled_summary_leaves_the_turns_as_they_were() {
     assert_eq!(errors(&h), ["Nothing was compacted: it was cancelled."]);
     assert_eq!(h.conversation().messages, before);
 }
+
+#[test]
+fn a_cancel_during_the_wait_for_another_attempt_is_reported_as_a_cancel() {
+    let store = Store::new();
+    let refused = ProviderError::Refused {
+        reason: RefusedReason::ConnectionRefused,
+    };
+    let provider = Arc::new(FakeProvider::new(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        failing(refused),
+    ]));
+    let waits = Arc::new(Waits {
+        forever: true,
+        ..Waits::default()
+    });
+    let (sender, commands) = tokio::sync::mpsc::channel(8);
+    sender.try_send(Command::Compact).unwrap();
+    let outcomes = Mutex::new(0);
+    let sink: EventSink = Box::new(move |event| {
+        let line = event.json_line().unwrap();
+        if line.contains(r#""type":"request_outcome""#) {
+            let mut seen = outcomes.lock().unwrap();
+            *seen += 1;
+            // The summary's failed attempt: a cancel comes during the wait.
+            if *seen == 4 {
+                sender.try_send(Command::Cancel).unwrap();
+            }
+        } else if line.contains(r#""class":"compact""#) {
+            sender.try_send(Command::Quit).unwrap();
+        }
+    });
+    let setup = setup_with(Arc::clone(&provider), &PLAIN, Arc::clone(&waits));
+    let mut session = Session::start(writer(&store), setup, sink).unwrap();
+    for input in ["a", "b", "c"] {
+        session.submit(input.to_owned(), InputSource::Tui).unwrap();
+        block_on(session.run_turn(&CancellationToken::new())).unwrap();
+    }
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    let errors: Vec<String> = files::bodies_of(&store)
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::Error(error) => Some(error.message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(errors, ["Nothing was compacted: it was cancelled."]);
+    assert_eq!(provider.requests().len(), 4, "no attempt after the cancel");
+}

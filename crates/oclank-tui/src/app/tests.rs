@@ -295,6 +295,22 @@ fn init_asks_the_model_to_draft_an_agents_md() {
 }
 
 #[test]
+fn esc_and_ctrl_c_cancel_a_running_summary() {
+    let mut app = app();
+    app.apply(&record(RecordBody::RequestStarted(
+        oclank_core::record::RequestStarted {
+            op: Seq(9),
+            attempt: 1,
+            endpoint: "openrouter".to_owned(),
+            model: "vendor/model".to_owned(),
+        },
+    )));
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(app.key(ctrl_c), Some(Command::Cancel), "not a quit");
+}
+
+#[test]
 fn compact_asks_the_engine_and_the_record_is_noted() {
     let mut app = app();
     assert_eq!(submit(&mut app, "/compact"), Some(Command::Compact));
