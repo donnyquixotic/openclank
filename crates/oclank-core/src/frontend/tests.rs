@@ -33,7 +33,7 @@ fn a_record_event_prints_the_line_the_file_holds() {
     assert_eq!(event.json_line().unwrap(), line);
 }
 
-fn transients() -> [Event; 4] {
+fn transients() -> [Event; 5] {
     [
         event(EventKind::TextDelta {
             op: Seq(4),
@@ -53,6 +53,10 @@ fn transients() -> [Event; 4] {
             op: Seq(9),
             display: "edit src/lib.rs\n-a\n+b\n".to_owned(),
         }),
+        event(EventKind::Context(ContextUse {
+            tokens: 12_000,
+            window: 200_000,
+        })),
     ]
 }
 

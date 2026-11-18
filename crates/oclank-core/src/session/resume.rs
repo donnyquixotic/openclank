@@ -80,6 +80,8 @@ impl Session {
         }
         session.append(RecordBody::Mode(ModeSet { mode: session.mode }))?;
         session.emit(EventKind::Meter(left.spent));
+        let caps = session.capabilities();
+        session.emit_context(left.context, &caps);
         let model = session.active.binding();
         if left.model.as_ref() != Some(&model) {
             session.append(RecordBody::Model(ModelSet { model }))?;

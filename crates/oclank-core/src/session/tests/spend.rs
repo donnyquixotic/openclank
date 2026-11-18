@@ -1,6 +1,7 @@
 //! What a turn spends, and how a request that fails or is cancelled ends it.
 
 use super::*;
+use crate::frontend::ContextUse;
 use crate::provider::{ProviderError, RefusedReason, StreamEvent, UsageSeen};
 use crate::record::{ErrorClass, Money, RequestOutcome, RequestStatus, Spending};
 use fake::{cancelled_after, failing};
@@ -156,4 +157,32 @@ fn a_settled_stream_is_not_polled_again() {
     let mut h = harness(vec![done, broken]);
     assert_eq!(h.say("One.").reason, TurnEnd::Completed);
     assert_eq!(h.say("Two.").reason, TurnEnd::Error);
+}
+
+#[test]
+fn after_each_request_the_front_end_hears_how_full_the_window_is() {
+    let mut h = harness(vec![reply("Done.")]);
+    h.say("Go.");
+    let context: Vec<ContextUse> = h
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event.kind {
+            EventKind::Context(context) => Some(context),
+            _ => None,
+        })
+        .collect();
+    let [used] = context[..] else {
+        panic!("{context:?}");
+    };
+    let tokens = h.conversation().context;
+    assert!(tokens > fake::INPUT, "the output counts too: {tokens}");
+    assert_eq!(
+        used,
+        ContextUse {
+            tokens,
+            window: 128_000
+        }
+    );
 }

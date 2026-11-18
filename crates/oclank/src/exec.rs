@@ -298,6 +298,7 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
         },
         EventKind::ReasoningDelta { .. }
         | EventKind::Meter(_)
+        | EventKind::Context(_)
         | EventKind::Change { .. }
         | EventKind::Permissions(_) => Ok(()),
     }

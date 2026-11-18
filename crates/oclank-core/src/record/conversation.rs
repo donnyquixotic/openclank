@@ -6,7 +6,10 @@
 use std::collections::BTreeMap;
 use std::iter;
 
-use super::{Binding, Op, PermissionMode, Record, RecordBody, Seq, Spending, ToolStatus};
+use super::{
+    Binding, Op, PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq, Spending,
+    ToolStatus, Usage,
+};
 use crate::provider::{ContentBlock, Message, MessageRole};
 
 /// What the records describe.
@@ -37,6 +40,9 @@ pub struct Conversation {
     pub model: Option<Binding>,
     /// The cost of every attempt with an outcome.
     pub spent: Spending,
+    /// The tokens the last completed request held, its output included:
+    /// about what the next request starts from; 0 before the first.
+    pub context: u64,
 }
 
 /// A tool use of the model's that has no outcome.
@@ -128,12 +134,7 @@ impl Conversation {
                     state.open_turn = Some(started.turn);
                 }
                 RecordBody::TurnFinished(_) => state.open_turn = None,
-                RecordBody::RequestOutcome(outcome) => {
-                    state.spent = state
-                        .spent
-                        .checked_add(outcome.cost_usd)
-                        .ok_or(SpendingOverflow)?;
-                }
+                RecordBody::RequestOutcome(outcome) => state.request_outcome(outcome)?,
                 RecordBody::ModelOutput(output) => state.model_output(&output.content),
                 RecordBody::ToolCall(call) => {
                     if let Some(open) = state.open_with_id(&call.call_id) {
@@ -187,6 +188,27 @@ impl Conversation {
             }
         }
         self.push(MessageRole::Assistant, content.to_vec());
+    }
+
+    /// Adds an attempt's cost, and for a completed one takes its tokens as
+    /// the context.
+    fn request_outcome(&mut self, outcome: &RequestOutcome) -> Result<(), SpendingOverflow> {
+        self.spent = self
+            .spent
+            .checked_add(outcome.cost_usd)
+            .ok_or(SpendingOverflow)?;
+        if outcome.status == RequestStatus::Completed {
+            let Usage {
+                input,
+                output,
+                cache_read,
+                cache_write,
+            } = outcome.usage;
+            self.context = [input, output, cache_read, cache_write]
+                .into_iter()
+                .fold(0, u64::saturating_add);
+        }
+        Ok(())
     }
 
     fn open_with_id(&mut self, call_id: &str) -> Option<&mut OpenCall> {

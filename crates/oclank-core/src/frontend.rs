@@ -70,12 +70,23 @@ pub enum EventKind {
     ReasoningDelta { op: Op, attempt: u32, text: String },
     /// The session's spending so far.
     Meter(Spending),
+    /// How full the model's context window is.
+    Context(ContextUse),
     /// What an edit or a command allowed without a prompt is about to do:
     /// redacted and bounded as a prompt's display is, shown once the
     /// decision is recorded and before it runs.
     Change { op: Op, display: String },
     /// The mode and the rules in force, as `/permissions` asked.
     Permissions(Permissions),
+}
+
+/// How full a model's context window is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextUse {
+    /// The tokens the last completed request held, its output included.
+    pub tokens: u64,
+    /// The model's window, in tokens.
+    pub window: u32,
 }
 
 /// The mode and the rules in force.
@@ -121,6 +132,11 @@ enum Transient<'a> {
         session: SessionId,
         cost_usd: Spending,
     },
+    Context {
+        session: SessionId,
+        tokens: u64,
+        window: u32,
+    },
     Permissions {
         session: SessionId,
         permissions: &'a Permissions,
@@ -165,6 +181,11 @@ impl Event {
             EventKind::Meter(cost_usd) => Transient::Meter {
                 session,
                 cost_usd: *cost_usd,
+            },
+            EventKind::Context(ContextUse { tokens, window }) => Transient::Context {
+                session,
+                tokens: *tokens,
+                window: *window,
             },
             EventKind::Permissions(permissions) => Transient::Permissions {
                 session,
