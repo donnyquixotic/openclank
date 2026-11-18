@@ -1,5 +1,6 @@
-//! The script `/diff` runs, run by bash in scratch repositories that read
-//! no Git configuration of yours.
+//! The script `/diff` runs, run by `sh` in scratch repositories that read
+//! no Git configuration of yours. It is plain POSIX shell, as `/bin/sh`
+//! runs it when there is no bash.
 
 use std::path::Path;
 use std::process::Command;
@@ -11,9 +12,9 @@ use crate::scratch::Scratch;
 /// returns what it printed.
 fn run(dir: &Path, args: &[&str]) -> String {
     let mut command = if args.is_empty() {
-        let mut bash = Command::new("bash");
-        bash.args(["-c", DIFF_SCRIPT]);
-        bash
+        let mut sh = Command::new("sh");
+        sh.args(["-c", DIFF_SCRIPT]);
+        sh
     } else {
         let mut git = Command::new("git");
         git.args(args);
