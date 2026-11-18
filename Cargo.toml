@@ -35,6 +35,10 @@ reqwest = { version = "0.13.5", default-features = false, features = [
 rustls = { version = "0.23.45", default-features = false, features = ["ring", "std", "tls12"] }
 # `unfold`, which turns an adapter's request into the stream it returns.
 futures-util = { version = "0.3.34", default-features = false }
+# The address `web_fetch` checks and the fetcher requests.
+url = "2.5.8"
+# HTML rendered as text for `web_fetch`.
+html2text = { version = "0.17.4", default-features = false }
 # Typed command-line parsing.
 clap = { version = "4.6.7", features = ["derive"] }
 # The content hash of the session record.

@@ -79,6 +79,8 @@ pub(crate) enum LaunchError {
     Connect(#[from] ConnectError),
     #[error("the working directory: {0}")]
     WorkingDir(io::Error),
+    #[error(transparent)]
+    Fetcher(#[from] oclank_providers::ClientError),
     #[error("full-auto runs commands in the sandbox, which is not available here")]
     FullAuto,
     #[error("the working directory's path holds a configured key; nothing was started")]
@@ -372,6 +374,7 @@ pub(crate) fn start(
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
     setup.shell = shell;
+    setup.fetcher = Some(Arc::new(oclank_providers::WebFetcher::new()?));
     setup.skills = skills;
     match resume {
         None => {
@@ -452,6 +455,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         max_steps: MAX_STEPS,
         files: None,
         shell: None,
+        fetcher: None,
         skills: Skills::default(),
         pause: Arc::new(Clock),
     }

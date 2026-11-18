@@ -210,8 +210,14 @@ impl Session {
         Ok(Ran::Finished)
     }
 
-    /// Writes the outcome of a read that was stopped after its intent.
-    fn stopped(&mut self, op: Op, stopped: Stopped, duration_ms: u64) -> Result<(), SessionError> {
+    /// Writes the outcome of a read or fetch that was stopped after its
+    /// intent.
+    pub(super) fn stopped(
+        &mut self,
+        op: Op,
+        stopped: Stopped,
+        duration_ms: u64,
+    ) -> Result<(), SessionError> {
         let (status, class, text) = match stopped {
             Stopped::Cancelled => (ToolStatus::Cancelled, ErrorClass::Cancelled, CANCELLED),
             Stopped::TimedOut => (ToolStatus::Timeout, ErrorClass::Timeout, TIMED_OUT),

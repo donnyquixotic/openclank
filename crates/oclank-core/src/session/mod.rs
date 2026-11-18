@@ -15,6 +15,7 @@ mod approval;
 mod calls;
 mod change_display;
 mod commands;
+use crate::tools::web_fetch::Fetcher;
 use commands::Refusal;
 mod attach;
 mod edit;
@@ -30,6 +31,7 @@ mod step;
 pub mod test_support;
 mod turn;
 mod user_command;
+mod web_fetch;
 mod worker;
 
 use std::collections::{HashMap, HashSet};
@@ -103,6 +105,8 @@ pub struct Setup {
     pub files: Option<Arc<FileTools>>,
     /// The process adapter; without it, a turn offers no shell.
     pub shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
+    /// The page fetcher; without it, a turn offers no `web_fetch`.
+    pub fetcher: Option<Arc<dyn Fetcher>>,
     /// The skills the prompt lists and `/name` invokes.
     pub skills: Skills,
     /// How a retry waits.
@@ -176,6 +180,7 @@ pub struct Session {
     tools: Registry,
     files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
+    fetcher: Option<Arc<dyn Fetcher>>,
     skills: Skills,
     /// The `!command` inputs submitted to this process, as typed.
     typed: HashMap<Seq, String>,
@@ -288,6 +293,7 @@ impl Session {
             tools: registry(setup.files.is_some(), setup.shell.is_some()),
             files: setup.files,
             shell: setup.shell,
+            fetcher: setup.fetcher,
             skills: setup.skills,
             typed: HashMap::new(),
             offering: None,

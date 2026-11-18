@@ -11,6 +11,7 @@ mod command;
 )]
 mod decide;
 mod exclusions;
+mod fetch;
 #[expect(
     missing_docs,
     reason = "Error fields name the file and its failure; the types and functions are documented"
@@ -21,5 +22,6 @@ mod secret_names;
 pub use command::{CommandLine, Part, Word};
 pub use decide::{BUILT_IN_RULES, Context, Decision, MAX_ALWAYS_RULES, Verdict, Written, decide};
 pub use exclusions::Exclusions;
+pub use fetch::{DOCUMENTATION_HOSTS, fetch_allowed};
 pub use rules::{InvalidRule, Rule, RuleFiles, Rules, SaveError};
 pub use secret_names::matches_builtin_secret_name;

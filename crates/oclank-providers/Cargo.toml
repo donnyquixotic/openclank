@@ -12,6 +12,7 @@ publish.workspace = true
 [dependencies]
 futures-core = { workspace = true }
 futures-util = { workspace = true }
+html2text = { workspace = true }
 memchr = { workspace = true }
 oclank-core = { workspace = true }
 reqwest = { workspace = true }
@@ -20,8 +21,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
-# The deadline every wait runs under.
-tokio = { workspace = true, features = ["time"] }
+# The deadline every wait runs under, and the runtime a fetch runs on.
+tokio = { workspace = true, features = ["rt", "time"] }
 tokio-util = { workspace = true }
 
 [dev-dependencies]

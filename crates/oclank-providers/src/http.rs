@@ -105,7 +105,7 @@ static CRYPTO_PROVIDER: Once = Once::new();
 
 /// Makes `ring` the process's TLS provider, once; one another part of the
 /// process installed first stays, which is as safe.
-fn install_crypto_provider() {
+pub(crate) fn install_crypto_provider() {
     CRYPTO_PROVIDER.call_once(|| {
         drop(rustls::crypto::ring::default_provider().install_default());
     });
