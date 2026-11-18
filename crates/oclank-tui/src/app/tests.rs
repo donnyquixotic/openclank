@@ -3,8 +3,8 @@ use std::sync::Arc;
 use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
 use oclank_core::record::{
-    Binding, CommandRan, CommandStarted, Exit, InputReturned, InputSource, InputState, Record,
-    RecordBody, Seq, SessionId, SkillLoaded, TurnEnd, UserInput,
+    Binding, CommandRan, CommandStarted, Exit, FileAttached, InputReturned, InputSource,
+    InputState, Record, RecordBody, Seq, SessionId, SkillLoaded, TurnEnd, UserInput,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -132,6 +132,29 @@ fn a_running_command_holds_what_is_queued_and_esc_stops_it() {
         .collect();
     assert!(shown.iter().any(|line| line.contains("!pwd")), "{shown:?}");
     assert!(!app.working());
+}
+
+#[test]
+fn an_attached_file_shows_as_a_note_not_as_its_text() {
+    let mut app = app();
+    app.apply(&record(RecordBody::FileAttached(FileAttached {
+        input: Seq(4),
+        path: "notes.md".to_owned(),
+        text: "The user attached notes.md:\nsecret plan".to_owned(),
+    })));
+    let shown: Vec<String> = app
+        .take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        shown.iter().any(|line| line.contains("attached notes.md")),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|line| line.contains("secret plan")),
+        "{shown:?}"
+    );
 }
 
 #[test]

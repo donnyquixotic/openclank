@@ -142,6 +142,7 @@ impl Transcript {
             RecordBody::InputReturned(_) => {
                 self.note("input queued before the session ended is back in the input box, unsent");
             }
+            RecordBody::FileAttached(attached) => self.note(&format!("attached {}", attached.path)),
             RecordBody::SkillLoaded(loaded) => {
                 self.note(&format!(
                     "skill {} loaded from {}",

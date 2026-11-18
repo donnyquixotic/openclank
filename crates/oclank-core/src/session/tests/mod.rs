@@ -12,6 +12,7 @@ use crate::record::{TurnEnd, TurnFinished};
 use crate::scratch::Scratch;
 use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, reply};
 
+mod attach;
 mod behavior;
 mod commands;
 mod fake;

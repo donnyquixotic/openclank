@@ -69,6 +69,9 @@ impl Conversation {
         let mut state = Self::default();
         let mut inputs = BTreeMap::new();
         let mut skills = BTreeMap::new();
+        // Where each delivered input's message is, for the files attached
+        // to it once its turn started.
+        let mut delivered = BTreeMap::new();
         let mut ran = BTreeMap::new();
         let mut started = Vec::new();
         for record in records {
@@ -82,6 +85,16 @@ impl Conversation {
                 RecordBody::CommandStarted(command) => started.push(command.input),
                 RecordBody::CommandRan(command) => {
                     ran.insert(command.input, command.text.as_str());
+                }
+                RecordBody::FileAttached(attached) => {
+                    if let Some(message) = delivered
+                        .get(&attached.input)
+                        .and_then(|&at: &usize| state.messages.get_mut(at))
+                    {
+                        message.content.push(ContentBlock::Text {
+                            text: attached.text.clone(),
+                        });
+                    }
                 }
                 RecordBody::SkillLoaded(loaded) => {
                     skills.insert(loaded.input, loaded.text.as_str());
@@ -108,6 +121,7 @@ impl Conversation {
                                 .map(|text| ContentBlock::Text { text })
                                 .collect();
                             state.push(MessageRole::User, content);
+                            delivered.insert(*seq, state.messages.len() - 1);
                         }
                     }
                     state.turn = state.turn.max(started.turn);

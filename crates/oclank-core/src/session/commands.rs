@@ -41,6 +41,8 @@ pub(super) enum Refusal {
     Rules,
     /// A skill that can no longer be used.
     Skill,
+    /// A file an input named that could not be attached.
+    Attachment,
 }
 
 impl Refusal {
@@ -51,6 +53,7 @@ impl Refusal {
             Self::Mode => "mode",
             Self::Rules => "rules",
             Self::Skill => "skill",
+            Self::Attachment => "attachment",
         }
     }
 }

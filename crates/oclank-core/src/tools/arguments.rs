@@ -64,6 +64,16 @@ impl ReadArgs {
         })
     }
 
+    /// A read of the whole of `path`, as far as [`MAX_LINES`] reach.
+    #[must_use]
+    pub fn whole(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            offset: 1,
+            limit: MAX_LINES,
+        }
+    }
+
     /// As the model wrote it.
     #[must_use]
     pub fn path(&self) -> &str {
