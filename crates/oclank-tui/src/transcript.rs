@@ -195,7 +195,7 @@ impl Transcript {
             | RecordBody::RequestStarted(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
-            | RecordBody::FileAbsent(_)
+            | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_) => {}
         }
     }
@@ -313,8 +313,13 @@ fn undone_lines(undone: &Undone) -> Vec<String> {
         1 => format!("1 {one}"),
         count => format!("{count} {one}s"),
     };
+    let done = if undone.failed.is_empty() {
+        "Undid"
+    } else {
+        "Partly undid"
+    };
     let mut lines = vec![format!(
-        "Undid turn {} (\"{}\"): restored {}, deleted {}.",
+        "{done} turn {} (\"{}\"): restored {}, deleted {}.",
         undone.turn,
         undone.input,
         count(undone.restored.len(), "file"),
@@ -326,6 +331,12 @@ fn undone_lines(undone: &Undone) -> Vec<String> {
             .iter()
             .map(|skipped| format!("  left as it is: {skipped}")),
     );
+    if !undone.failed.is_empty() {
+        lines.push(format!(
+            "Could not change {}. Fix the cause and run /undo again.",
+            undone.failed.join(", ")
+        ));
+    }
     if undone.commands > 0 {
         lines.push(format!(
             "It also ran {}. Changes they made to other files may remain; see /diff.",

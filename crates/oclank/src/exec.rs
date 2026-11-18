@@ -287,7 +287,7 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::SkillLoaded(_)
             | RecordBody::FileAttached(_)
             | RecordBody::Compacted(_)
-            | RecordBody::FileAbsent(_)
+            | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_)
             | RecordBody::Undone(_)
             | RecordBody::CommandStarted(_)

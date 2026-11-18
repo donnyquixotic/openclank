@@ -174,13 +174,17 @@ pub struct InputReturned {
     pub text: String,
 }
 
-/// The file the `edit` or `write` `op` changes did not exist before its
-/// turn, so `/undo` deletes it. Written before that call's intent, for the
-/// first change of a file in a turn; for an existing file, its content is
-/// kept beside the records instead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FileAbsent {
+/// The file the `edit` or `write` `op` changes, as it was before its turn,
+/// which `/undo` puts back. Written before that call's intent, for the
+/// first change of a file in a turn; an existing file's content is kept
+/// beside the records.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileBefore {
     pub op: Op,
+    /// Absolute, with links resolved as the change resolved them.
+    pub path: String,
+    /// `false` when the file did not exist, so `/undo` deletes it.
+    pub existed: bool,
 }
 
 /// What each file `turn` changed with `edit` or `write` held when the turn
@@ -210,8 +214,11 @@ pub struct Undone {
     /// Paths as results show them.
     pub restored: Vec<String>,
     pub deleted: Vec<String>,
-    /// Each path left as it is, with why.
+    /// Each path left as it is for good, with why.
     pub skipped: Vec<String>,
+    /// Each path that could not be changed now, with why; while any is,
+    /// the turn stays the one `/undo` acts on.
+    pub failed: Vec<String>,
     /// The commands the turn ran, whose changes to other files remain.
     pub commands: u32,
 }

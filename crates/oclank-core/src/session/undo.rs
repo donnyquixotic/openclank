@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::{Refusal, Session, SessionError};
 use crate::frontend::EventKind;
 use crate::hash::ContentHash;
-use crate::record::{FileAtEnd, Op, Record, RecordBody, Seq, ToolStatus, Undone};
+use crate::record::{FileAtEnd, FileBefore, Op, Record, RecordBody, Seq, ToolStatus, Undone};
 use crate::tools::FileTools;
 use crate::workspace::{Location, Workspace};
 
@@ -53,6 +53,25 @@ struct Target {
     changed: bool,
 }
 
+/// What becomes of a turn's files, each as results show it.
+#[derive(Default)]
+struct Plan {
+    targets: Vec<Target>,
+    /// Left as they are for good, each with why.
+    skipped: Vec<String>,
+    /// Not changeable now, each with why; the turn stays undoable.
+    failed: Vec<String>,
+}
+
+/// One of the turn's files, before anything is changed.
+enum Found {
+    Target(Target),
+    /// Already as it was before the turn.
+    Back,
+    Skipped(String),
+    Failed(String),
+}
+
 impl Session {
     /// Undoes the newest turn not yet undone, asking first, unless
     /// `confirmed`, when a file changed after it ended.
@@ -66,14 +85,19 @@ impl Session {
         let Some(turn) = newest_changed(&self.records) else {
             return self.refuse(Refusal::Undo, NOTHING);
         };
-        let (targets, skipped) = self.targets(files.workspace(), &turn);
+        let Plan {
+            targets,
+            skipped,
+            mut failed,
+        } = self.plan(files.workspace(), &turn);
         if !confirmed && targets.iter().any(|target| target.changed) {
-            self.emit(EventKind::UndoAsks(confirmation(&turn, &targets, &skipped)));
+            self.emit(EventKind::UndoAsks(confirmation(
+                &turn, &targets, &skipped, &failed,
+            )));
             return Ok(());
         }
         let mut restored = Vec::new();
         let mut deleted = Vec::new();
-        let mut failed = Vec::new();
         for target in &targets {
             let path = target.location.path();
             let (done, list) = match &target.before {
@@ -87,88 +111,114 @@ impl Session {
                 }
             }
         }
-        if !failed.is_empty() {
-            return self.refuse(
-                Refusal::Undo,
-                &format!(
-                    "Turn {} is only partly undone: {} could not be changed. Fix the cause and run /undo again.",
-                    turn.turn,
-                    failed.join(", ")
-                ),
-            );
-        }
         self.append(RecordBody::Undone(Undone {
             turn: turn.turn,
             input: turn.input,
             restored,
             deleted,
             skipped,
+            failed,
             commands: turn.commands,
         }))?;
         Ok(())
     }
 
-    /// The files `turn` changed that are not back as they were before it,
-    /// once each, and those left as they are, with why.
-    fn targets(&self, workspace: &Workspace, turn: &ChangedTurn) -> (Vec<Target>, Vec<String>) {
-        let absent: HashSet<Op> = self
+    /// What becomes of each file `turn` changed, once each.
+    fn plan(&self, workspace: &Workspace, turn: &ChangedTurn) -> Plan {
+        let recorded: HashMap<Op, &FileBefore> = self
             .records
             .iter()
             .filter_map(|record| match &record.body {
-                RecordBody::FileAbsent(absent) => Some(absent.op),
+                RecordBody::FileBefore(before) => Some((before.op, before)),
                 _ => None,
             })
             .collect();
         let mut seen = HashSet::new();
-        let mut targets = Vec::new();
-        let mut skipped = Vec::new();
+        let mut plan = Plan::default();
         for (op, requested) in &turn.writes {
-            let location = match workspace.locate(requested) {
+            let recorded = recorded.get(op).copied();
+            let path = recorded.map_or(requested.as_str(), |before| before.path.as_str());
+            let location = match workspace.locate(path) {
                 Ok(location) => location,
                 Err(error) => {
-                    skipped.push(format!("{requested} ({})", error.kind()));
+                    plan.failed.push(format!("{requested} ({})", error.kind()));
                     continue;
                 }
             };
             if !seen.insert(location.path().to_owned()) {
                 continue;
             }
-            let shown = location.shown();
-            let before = if absent.contains(op) {
-                None
-            } else if let Ok(bytes) = self.writer.preimage(*op) {
-                Some(bytes)
+            // A turn from the build before `/undo` recorded no resolved path,
+            // so a link now in its place is all that can be told.
+            let link = match recorded {
+                Some(before) => location.path() != Path::new(&before.path),
+                None => fs::symlink_metadata(workspace.root().join(requested))
+                    .is_ok_and(|metadata| metadata.is_symlink()),
+            };
+            let shown = location.shown().to_owned();
+            let found = if link {
+                Found::Skipped("it or a directory above it is now a link".to_owned())
             } else {
-                skipped.push(format!("{shown} (what it held before wasn't kept)"));
-                continue;
+                self.find(location, *op, recorded, turn)
             };
-            let now = match current(&workspace.root().join(requested), location.path()) {
-                Ok(now) => now,
-                Err(why) => {
-                    skipped.push(format!("{shown} ({why})"));
-                    continue;
-                }
-            };
-            if before == now {
-                continue;
+            match found {
+                Found::Target(target) => plan.targets.push(target),
+                Found::Back => {}
+                Found::Skipped(why) => plan.skipped.push(format!("{shown} ({why})")),
+                Found::Failed(why) => plan.failed.push(format!("{shown} ({why})")),
             }
-            let hash_now = now
-                .as_deref()
-                .map(|bytes| ContentHash::of(bytes).as_str().to_owned());
-            let changed = turn.at_end.as_ref().is_none_or(|files| {
-                files
-                    .iter()
-                    .find(|file| file.op == *op)
-                    .is_none_or(|file| file.hash != hash_now)
-            });
-            targets.push(Target {
-                location,
-                before,
-                exists: now.is_some(),
-                changed,
-            });
         }
-        (targets, skipped)
+        plan
+    }
+
+    /// What becomes of the file at `location`, which the turn first changed
+    /// with `op`, as `recorded` found it before.
+    fn find(
+        &self,
+        location: Location,
+        op: Op,
+        recorded: Option<&FileBefore>,
+        turn: &ChangedTurn,
+    ) -> Found {
+        let before = match recorded {
+            Some(before) if !before.existed => None,
+            _ => match self.writer.preimage(op) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    return Found::Skipped("what it held before wasn't kept".to_owned());
+                }
+                Err(error) => return Found::Failed(error.kind().to_string()),
+            },
+        };
+        let now = match fs::symlink_metadata(location.path()) {
+            Ok(metadata) if !metadata.is_file() => {
+                return Found::Skipped("it is now not a file".to_owned());
+            }
+            Ok(_) => match fs::read(location.path()) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => return Found::Failed(error.kind().to_string()),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Found::Failed(error.kind().to_string()),
+        };
+        if before == now {
+            return Found::Back;
+        }
+        let hash_now = now
+            .as_deref()
+            .map(|bytes| ContentHash::of(bytes).as_str().to_owned());
+        let changed = turn.at_end.as_ref().is_none_or(|files| {
+            files
+                .iter()
+                .find(|file| file.op == op)
+                .is_none_or(|file| file.hash != hash_now)
+        });
+        Found::Target(Target {
+            location,
+            before,
+            exists: now.is_some(),
+            changed,
+        })
     }
 }
 
@@ -230,7 +280,7 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
                     turn.at_end = Some(files.files.clone());
                 }
             }
-            RecordBody::Undone(done) => {
+            RecordBody::Undone(done) if done.failed.is_empty() => {
                 undone.insert(done.turn);
             }
             _ => {}
@@ -240,23 +290,6 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
         .into_values()
         .rev()
         .find(|turn| !turn.writes.is_empty() && !undone.contains(&turn.turn))
-}
-
-/// What the file at `requested`, resolved to `path`, holds now; `None` when
-/// it is absent, and why it is left as it is when it is now a link or not
-/// a file.
-fn current(requested: &Path, path: &Path) -> Result<Option<Vec<u8>>, String> {
-    if fs::symlink_metadata(requested).is_ok_and(|metadata| metadata.is_symlink()) {
-        return Err("it is now a link".to_owned());
-    }
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_file() => Err("it is now not a file".to_owned()),
-        Ok(_) => fs::read(path)
-            .map(Some)
-            .map_err(|error| error.kind().to_string()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.kind().to_string()),
-    }
 }
 
 /// Deletes the file at `path`, which may already be gone.
@@ -279,7 +312,12 @@ fn title(text: &str) -> String {
 
 /// What the confirmation asks: the turn, and each file whose changes since
 /// would be lost, or every file when the turn's end is unknown.
-fn confirmation(turn: &ChangedTurn, targets: &[Target], skipped: &[String]) -> String {
+fn confirmation(
+    turn: &ChangedTurn,
+    targets: &[Target],
+    skipped: &[String],
+    failed: &[String],
+) -> String {
     let known = turn.at_end.is_some();
     let head = if known {
         "These files changed after it; those changes will be lost:"
@@ -302,6 +340,10 @@ fn confirmation(turn: &ChangedTurn, targets: &[Target], skipped: &[String]) -> S
     for skipped in skipped {
         writeln!(text).ok();
         write!(text, "  {skipped}: left as it is").ok();
+    }
+    for failed in failed {
+        writeln!(text).ok();
+        write!(text, "  {failed}: can't be changed now").ok();
     }
     text
 }

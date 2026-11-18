@@ -170,6 +170,7 @@ fn an_edited_file_is_restored_and_a_created_one_deleted() {
             restored: vec!["kept.txt".to_owned()],
             deleted: vec!["new.txt".to_owned()],
             skipped: Vec::new(),
+            failed: Vec::new(),
             commands: 0,
         }
     );
@@ -354,4 +355,35 @@ fn undo_waits_for_the_turn_to_stop() {
         ["Stop the turn first (Ctrl-C), then /undo."]
     );
     assert_eq!(project.read("kept.txt").as_deref(), Some("two\n"));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_now_leaves_the_turn_undoable_and_tells_the_model_the_rest() {
+    let mut project = edited();
+    let undo = project.store.session_dir().join("undo");
+    let copy = fs::read_dir(&undo).unwrap().next().unwrap().unwrap().path();
+    fs::remove_file(&copy).unwrap();
+    fs::create_dir(&copy).unwrap();
+    project.undo(false);
+    let [partly] = project.undone().try_into().unwrap();
+    assert_eq!(partly.deleted, ["new.txt"]);
+    assert_eq!(partly.restored, Vec::<String>::new());
+    let [failed] = partly.failed.try_into().unwrap();
+    assert!(failed.starts_with("kept.txt ("), "{failed}");
+    assert_eq!(project.read("kept.txt").as_deref(), Some("two\n"));
+    fs::remove_dir(&copy).unwrap();
+    fs::write(&copy, "one\n").unwrap();
+    project.undo(false);
+    let undone = project.undone();
+    assert_eq!(undone.len(), 2);
+    assert_eq!(
+        (undone[1].turn, &undone[1].restored),
+        (1, &vec!["kept.txt".to_owned()])
+    );
+    assert_eq!(undone[1].failed, Vec::<String>::new());
+    assert_eq!(project.read("kept.txt").as_deref(), Some("one\n"));
+    project.say("go on");
+    let request = project.provider.requests().pop().unwrap();
+    let notes = &request.messages.last().unwrap().content;
+    assert_eq!(notes.len(), 2, "both undos are told: {notes:?}");
 }

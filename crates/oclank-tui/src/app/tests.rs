@@ -901,13 +901,13 @@ mod undo {
         )));
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("  a.rs   changed"), "{shown}");
+        assert_eq!(app.key(key(KeyCode::Enter)), None, "an Enter alone cancels");
+        app.apply(&event(EventKind::UndoAsks("Undo turn 2?".to_owned())));
+        app.key(key(KeyCode::Up));
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::Undo { confirmed: true })
         );
-        app.apply(&event(EventKind::UndoAsks("Undo turn 2?".to_owned())));
-        app.key(key(KeyCode::Down));
-        assert_eq!(app.key(key(KeyCode::Enter)), None, "no cancels it");
     }
 
     #[test]
@@ -919,6 +919,7 @@ mod undo {
             restored: vec!["a.rs".to_owned(), "b.rs".to_owned()],
             deleted: vec!["c.rs".to_owned()],
             skipped: vec!["d.rs (it is now a link)".to_owned()],
+            failed: Vec::new(),
             commands: 3,
         })));
         assert_eq!(

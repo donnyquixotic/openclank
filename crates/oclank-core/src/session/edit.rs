@@ -18,7 +18,7 @@ use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
 use crate::permissions::Written;
 use crate::record::{
-    DenyReason, EditClass, ErrorClass, ErrorInfo, FileAbsent, ForSession, JsonObject, Op,
+    DenyReason, EditClass, ErrorClass, ErrorInfo, FileBefore, ForSession, JsonObject, Op,
     PermissionMode, RecordBody, ToolIntent, ToolOutcome, ToolStatus,
 };
 use crate::tools::{Change, FileTools, WriteCall, WriteFailure};
@@ -197,9 +197,9 @@ impl Session {
         }
     }
 
-    /// Keeps what `change`'s file holds for undo, or records that it is
-    /// absent, before its intent, once per path in a turn: a path this turn
-    /// already changed has what it held before the turn kept.
+    /// Keeps what `change`'s file holds for undo and records where it is and
+    /// whether it exists, before its intent, once per path in a turn: a path
+    /// this turn already changed has what it held before the turn kept.
     /// Content that cannot be kept refuses the call before its intent.
     fn keep_preimage(
         &mut self,
@@ -214,21 +214,22 @@ impl Session {
         {
             return Ok(Ok(()));
         }
-        let Some(before) = change.before() else {
-            self.append(RecordBody::FileAbsent(FileAbsent { op }))?;
-            return Ok(Ok(()));
-        };
-        match self.writer.save_preimage(op, before) {
-            Ok(()) => Ok(Ok(())),
-            Err(error) => {
-                let failure = WriteFailure::Refused(format!(
-                    "Could not keep {}'s content for undo: {}; nothing was written.",
-                    call.path(),
-                    error.kind()
-                ));
-                self.failed(op, call, failure, began).map(Err)
-            }
+        if let Some(before) = change.before()
+            && let Err(error) = self.writer.save_preimage(op, before)
+        {
+            let failure = WriteFailure::Refused(format!(
+                "Could not keep {}'s content for undo: {}; nothing was written.",
+                call.path(),
+                error.kind()
+            ));
+            return self.failed(op, call, failure, began).map(Err);
         }
+        self.append(RecordBody::FileBefore(FileBefore {
+            op,
+            path: change.location().path().display().to_string(),
+            existed: change.before().is_some(),
+        }))?;
+        Ok(Ok(()))
     }
 
     /// What the mode decides about an edit inside the workspace: allowed

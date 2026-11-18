@@ -133,7 +133,9 @@ impl App {
         self.status.apply(event);
         if let EventKind::UndoAsks(_) = &event.kind {
             let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
-            self.picker = Picker::new("Undo it?", choices, 0).map(|picker| (picker, Picking::Undo));
+            // No is chosen first, so an Enter typed before the question
+            // appeared loses nothing.
+            self.picker = Picker::new("Undo it?", choices, 1).map(|picker| (picker, Picking::Undo));
         }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {

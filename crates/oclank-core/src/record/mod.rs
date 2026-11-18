@@ -73,7 +73,7 @@ pub enum RecordBody {
     RequestOutcome(RequestOutcome),
     ModelOutput(ModelOutput),
     Compacted(Compacted),
-    FileAbsent(FileAbsent),
+    FileBefore(FileBefore),
     TurnFiles(TurnFiles),
     Undone(Undone),
     ToolCall(ToolCall),

@@ -158,7 +158,7 @@ impl Conversation {
                     text: undo_note(done),
                 }),
                 RecordBody::Repair(_)
-                | RecordBody::FileAbsent(_)
+                | RecordBody::FileBefore(_)
                 | RecordBody::TurnFiles(_)
                 | RecordBody::Resumed
                 | RecordBody::Shutdown(_)
@@ -311,6 +311,7 @@ fn undo_note(undone: &Undone) -> String {
         ("Restored", &undone.restored),
         ("Deleted", &undone.deleted),
         ("Left as they are", &undone.skipped),
+        ("Not changed yet", &undone.failed),
     ] {
         if !paths.is_empty() {
             // Writing to a `String` cannot fail.
