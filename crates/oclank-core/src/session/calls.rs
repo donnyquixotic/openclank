@@ -14,13 +14,14 @@ use tokio_util::sync::CancellationToken;
 use super::admit::{Admitted, Ran, STOPPING};
 use super::edit::AdmittedWrite;
 use super::{Session, SessionError};
+use crate::frontend::EventKind;
 use crate::provider::{ContentBlock, Disposition, RejectReason, ToolSpec};
 use crate::record::{
     DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, PermissionMode, RecordBody, ToolCall,
-    ToolStatus,
+    ToolIntent, ToolStatus,
 };
 use crate::tools::command::CommandBackend;
-use crate::tools::{FileTools, ReadOutputArgs, ReadTool, ShellCall, WriteTool};
+use crate::tools::{FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WriteTool};
 
 /// The tools a session can offer a model, by name, which tells a call
 /// naming a tool left out of the turn from one naming no tool at all.
@@ -74,6 +75,7 @@ pub(super) enum Tool {
     Read(ReadTool),
     Write(WriteTool),
     Shell,
+    Todo,
     ReadOutput,
 }
 
@@ -83,6 +85,7 @@ impl Tool {
             Self::Read(tool) => tool.name(),
             Self::Write(tool) => tool.name(),
             Self::Shell => "shell",
+            Self::Todo => TodoArgs::NAME,
             Self::ReadOutput => ReadOutputArgs::NAME,
         }
     }
@@ -92,6 +95,7 @@ impl Tool {
             Self::Read(tool) => tool.spec(),
             Self::Write(tool) => tool.spec(),
             Self::Shell => ShellCall::spec(),
+            Self::Todo => TodoArgs::spec(),
             Self::ReadOutput => ReadOutputArgs::spec(),
         }
     }
@@ -124,6 +128,10 @@ impl Offering {
         let mut tools: Vec<Tool> = reads.into_iter().flatten().collect();
         tools.extend(writes.into_iter().flatten());
         tools.extend(shell.iter().flat_map(|_| [Tool::Shell, Tool::ReadOutput]));
+        // The list of steps goes with the tools that do the steps.
+        if !tools.is_empty() {
+            tools.push(Tool::Todo);
+        }
         tools.sort_by_key(|tool| tool.name().as_bytes());
         (!tools.is_empty()).then(|| Self {
             files: files.cloned(),
@@ -153,6 +161,7 @@ impl Offering {
                 .map(|(shell, files)| Offered::Shell(shell, files)),
             Tool::Read(tool) => self.files.clone().map(|files| Offered::Read(tool, files)),
             Tool::Write(tool) => self.files.clone().map(|files| Offered::Write(tool, files)),
+            Tool::Todo => Some(Offered::Todo),
             Tool::ReadOutput => Some(Offered::ReadOutput),
         }
     }
@@ -163,6 +172,7 @@ enum Offered {
     Shell(Arc<dyn CommandBackend>, Arc<FileTools>),
     Read(ReadTool, Arc<FileTools>),
     Write(WriteTool, Arc<FileTools>),
+    Todo,
     ReadOutput,
 }
 
@@ -194,6 +204,7 @@ enum Route {
     Stopping,
     Read(ReadTool, Arc<FileTools>, JsonObject),
     Write(WriteTool, Arc<FileTools>, JsonObject),
+    Todo(JsonObject),
     ReadOutput(JsonObject),
 }
 
@@ -251,6 +262,7 @@ impl Offered {
             Self::Shell(backend, files) => Route::Shell(backend, files, args),
             Self::Read(tool, backend) => Route::Read(tool, backend, args),
             Self::Write(tool, backend) => Route::Write(tool, backend, args),
+            Self::Todo => Route::Todo(args),
             Self::ReadOutput => Route::ReadOutput(args),
         }
     }
@@ -277,7 +289,11 @@ impl Session {
             let op = self.writer.next_seq();
             let stopping = stopping || ran != Ran::Finished || cancel.is_cancelled();
             let route = match route {
-                Route::Shell(..) | Route::Read(..) | Route::Write(..) | Route::ReadOutput(_)
+                Route::Shell(..)
+                | Route::Read(..)
+                | Route::Write(..)
+                | Route::ReadOutput(_)
+                | Route::Todo(_)
                     if stopping =>
                 {
                     Route::Stopping
@@ -318,6 +334,10 @@ impl Session {
                     }
                     Err(_) => self.invalid_arguments(op, tool.name())?,
                 },
+                Route::Todo(args) => match TodoArgs::validate(&args) {
+                    Ok(todo) => self.set_todo(op, args, &todo)?,
+                    Err(_) => self.invalid_arguments(op, TodoArgs::NAME)?,
+                },
                 Route::ReadOutput(args) => match ReadOutputArgs::validate(&args) {
                     Ok(call) => self.read_output(op, args, &call)?,
                     Err(_) => self.invalid_arguments(op, ReadOutputArgs::NAME)?,
@@ -336,6 +356,22 @@ impl Session {
 
     /// Answers a call whose arguments fail its tool's schema, before any
     /// permission is decided.
+    /// Replaces the model's list of steps with `todo`, shows it, and
+    /// records the call.
+    fn set_todo(&mut self, op: Op, args: JsonObject, todo: &TodoArgs) -> Result<(), SessionError> {
+        self.append(RecordBody::ToolIntent(ToolIntent {
+            op,
+            tool: TodoArgs::NAME.to_owned(),
+            args,
+        }))?;
+        let display = todo.render();
+        self.emit(EventKind::Change {
+            op,
+            display: display.clone(),
+        });
+        self.finish_call(op, ToolStatus::Ok, None, None, 0, &display)
+    }
+
     fn invalid_arguments(&mut self, op: Op, name: &str) -> Result<(), SessionError> {
         let text = format!("Invalid arguments for \"{name}\"; follow the tool's parameter schema.");
         let error = ErrorInfo {
