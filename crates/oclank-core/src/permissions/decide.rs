@@ -457,8 +457,8 @@ impl Context<'_> {
 
     /// Whether `part` only asks a program on the `PATH` for its version:
     /// `<name> --version` or `<name> -V`, where the name has no slash and
-    /// the program it finds is outside the workspace, so the project cannot
-    /// supply it.
+    /// the program it finds resolves, links followed, to a file outside the
+    /// workspace, so the project cannot supply it.
     fn version_check(&self, part: &Part) -> bool {
         let [program, flag] = part.words() else {
             return false;
@@ -467,7 +467,8 @@ impl Context<'_> {
             && !program.expanded()
             && !program.text().contains(['/', '\\'])
             && (self.locate)(program.text())
-                .is_some_and(|found| !found.starts_with(self.workspace.root()))
+                .and_then(|found| self.workspace.locate(found.to_str()?).ok())
+                .is_some_and(|location| !location.inside() && location.path().is_file())
     }
 
     /// Whether `cd` goes to a directory inside the workspace.

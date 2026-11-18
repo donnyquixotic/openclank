@@ -22,6 +22,14 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
     scratch.file("repo/src/main.rs", "");
     fs::create_dir_all(scratch.join("repo/.git")).unwrap();
     fs::create_dir_all(scratch.join("data")).unwrap();
+    for program in [
+        "bin/cargo",
+        "bin/node",
+        "repo/bin/devtool",
+        "repo/bin/climbs",
+    ] {
+        scratch.file(program, "");
+    }
     if let Some(config) = config {
         scratch.file("repo/.oclank/config.toml", config);
     }
@@ -41,11 +49,15 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
 impl Fixture {
     fn verdict(&self, mode: PermissionMode, command: &str) -> Verdict {
         let rules = self.files.load();
-        // The `PATH` finds `cargo` and `node` outside the workspace and
-        // `devtool` inside it.
+        // The `PATH` finds `cargo` and `node` outside the workspace,
+        // `devtool` inside it, `climbs` through `..` into it, and `dangling`
+        // where nothing resolves.
+        let outside = self.workspace.root().parent().unwrap();
         let locate = |program: &str| match program {
-            "cargo" | "node" => Some(PathBuf::from("/usr/bin").join(program)),
+            "cargo" | "node" => Some(outside.join("bin").join(program)),
             "devtool" => Some(self.workspace.root().join("bin/devtool")),
+            "climbs" => Some(outside.join("bin/../repo/bin/climbs")),
+            "dangling" => Some(outside.join("missing/dangling")),
             _ => None,
         };
         decide(
@@ -153,6 +165,8 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AutoEdit, "cargo --version && node --version && ls", Allow),
         (AskMode, "timeout 5 cargo --version", Allow),
         (AskMode, "devtool --version", Ask),
+        (AskMode, "climbs --version", Ask),
+        (AskMode, "dangling --version", Ask),
         (AskMode, "missing --version", Ask),
         (AskMode, "./cargo --version", Ask),
         (AskMode, "cargo --version --verbose", Ask),

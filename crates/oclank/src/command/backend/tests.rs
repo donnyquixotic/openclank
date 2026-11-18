@@ -149,3 +149,40 @@ fn a_program_is_located_in_the_first_path_directory_holding_it_as_an_executable(
     );
     assert_eq!(backend.locate("missing"), None);
 }
+
+#[test]
+fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_supplies() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use oclank_core::permissions::{Context, Decision, Rules, decide};
+    use oclank_core::record::PermissionMode;
+    use oclank_core::workspace::Workspace;
+
+    let root = crate::fixture::Scratch::created("version");
+    let (work, installed) = (root.join("work"), root.join("installed"));
+    for program in [work.join("bin/tool"), installed.join("cargo")] {
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A link outside the workspace that leads back into it.
+    symlink(&work, root.join("alias")).unwrap();
+    let mut backend = backend(Path::new("/bin/sh"), &work, Path::new("/unused"));
+    let path = std::env::join_paths([root.join("alias/bin"), installed]).unwrap();
+    backend.environment = Environment::new([(OsString::from("PATH"), path)], &[]);
+    let workspace = Workspace::open(&work, &[]).unwrap();
+    let rules = Rules::default();
+    let locate = |program: &str| backend.locate(program);
+    let context = Context {
+        mode: PermissionMode::Ask,
+        rules: &rules,
+        workspace: &workspace,
+        project_rules: Path::new(""),
+        locate: &locate,
+    };
+    assert_eq!(
+        decide("cargo --version", &context).decision,
+        Decision::Allow
+    );
+    assert_eq!(decide("tool --version", &context).decision, Decision::Ask);
+}
