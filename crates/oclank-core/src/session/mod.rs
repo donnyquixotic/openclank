@@ -20,6 +20,7 @@ use commands::Refusal;
 mod attach;
 mod bound;
 mod compact;
+mod diff;
 mod edit;
 mod error;
 mod inbox;
@@ -219,6 +220,9 @@ pub struct Session {
     /// Set by accepting a plan, with whether to clear the context first:
     /// the work starts once no turn runs.
     plan_accepted: Option<bool>,
+    /// Set by `/diff`: the working tree's changes are shown once no turn
+    /// runs.
+    diff_asked: bool,
     /// The automatic compactions since a request last left enough room.
     compactions_in_a_row: u32,
     /// The token [`Session::run`] quits on, which cancels the running turn
@@ -322,6 +326,7 @@ impl Session {
             compact_asked: false,
             planned_from: None,
             plan_accepted: None,
+            diff_asked: false,
             compactions_in_a_row: 0,
             quit: None,
             ending: Ending::Interactive,
@@ -380,7 +385,7 @@ impl Session {
                     self.append(RecordBody::SkillLoaded(SkillLoaded {
                         input,
                         name: invoked.name,
-                        path: invoked.path.display().to_string(),
+                        path: invoked.path.map(|path| path.display().to_string()),
                         text: invoked.text,
                     }))?;
                 }

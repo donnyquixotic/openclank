@@ -98,6 +98,7 @@ impl Session {
             // run before the next turn or wait.
             self.compact_if_asked(&quit).await?;
             self.accept_plan_if_asked()?;
+            self.show_diff_if_asked(&quit).await?;
             self.run_user_commands(&quit).await?;
             while !self.quitting && self.ready()? {
                 last = Some(self.run_turn(&quit.child_token()).await?.reason);
@@ -105,6 +106,7 @@ impl Session {
                 self.drain_inbox(None)?;
                 self.compact_if_asked(&quit).await?;
                 self.accept_plan_if_asked()?;
+                self.show_diff_if_asked(&quit).await?;
                 self.run_user_commands(&quit).await?;
             }
             if self.quitting || self.inbox.is_none() {
@@ -233,6 +235,10 @@ impl Session {
             Command::Plan(text) => self.plan(text, turn.is_some()),
             Command::AcceptPlan { clear } => {
                 self.plan_accepted = Some(clear);
+                Ok(())
+            }
+            Command::ShowDiff => {
+                self.diff_asked = true;
                 Ok(())
             }
         }
