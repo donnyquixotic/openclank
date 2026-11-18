@@ -329,6 +329,44 @@ fn auto_edit_removes_a_file_the_session_created_and_asks_for_another() {
 }
 
 #[test]
+fn a_created_file_a_command_replaced_stays_unremovable_after_an_edit() {
+    let root = Scratch::new();
+    root.file("kept.txt", "x\nimportant work\n");
+    let mut backend = shell::Backend::default();
+    let ran = Arc::clone(&backend.ran);
+    let (kept, scratch) = (root.join("kept.txt"), root.join("scratch.txt"));
+    backend.effect = Arc::new(move |command| {
+        if command == "mv kept.txt scratch.txt" {
+            fs::rename(&kept, &scratch).unwrap();
+        }
+    });
+    let (bodies, _) = turn_switching(
+        &root,
+        PermissionMode::AutoEdit,
+        &[
+            ("a", "write", r#"{"path":"scratch.txt","content":"x"}"#),
+            ("b", "shell", r#"{"command":"mv kept.txt scratch.txt"}"#),
+            ("c", "read", r#"{"path":"scratch.txt"}"#),
+            (
+                "d",
+                "edit",
+                r#"{"path":"scratch.txt","old_string":"x","new_string":"y"}"#,
+            ),
+            ("e", "shell", r#"{"command":"rm scratch.txt"}"#),
+        ],
+        vec![PromptAnswer::No],
+        None,
+        Some(Arc::new(backend)),
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("scratch.txt")).unwrap(),
+        "y\nimportant work\n"
+    );
+    assert_eq!(*ran.lock().unwrap(), ["mv kept.txt scratch.txt"]);
+    assert_eq!(prompts(&bodies).len(), 1);
+}
+
+#[test]
 fn protected_paths_are_never_written() {
     let root = Scratch::new();
     let (bodies, _) = turn(
