@@ -1,7 +1,7 @@
 use super::*;
 
 fn texts(parts: &[Part]) -> Vec<String> {
-    parts.iter().map(Part::text).collect()
+    parts.iter().map(|part| join(part.words())).collect()
 }
 
 fn read(text: &str) -> CommandLine {
@@ -131,16 +131,16 @@ fn wrappers_and_assignments_are_set_aside() {
     let line = read("RUST_LOG=debug A+=1 timeout -s KILL 30 nice -n 5 nohup cargo test");
     let part = &line.parts()[0];
     assert_eq!(part.assignments(), ["RUST_LOG", "A"]);
-    assert_eq!(part.text(), "cargo test");
-    assert_eq!(read("time -p stdbuf -oL make").parts()[0].text(), "make");
-    assert_eq!(read("timeout 5").parts()[0].text(), "timeout 5");
+    assert_eq!(part.written(), "cargo test");
+    assert_eq!(read("time -p stdbuf -oL make").parts()[0].written(), "make");
+    assert_eq!(read("timeout 5").parts()[0].written(), "timeout 5");
     assert_eq!(read("timeout $T make").parts()[0].program(), "timeout");
     let alone = read("PATH=. ; ls");
     assert_eq!(alone.parts()[0].assignments(), ["PATH"]);
     assert_eq!(alone.parts()[0].words(), []);
     assert_eq!(read("\"A\"=1 make").parts()[0].program(), "A=1");
     assert_eq!(
-        read("! git diff --quiet").parts()[0].text(),
+        read("! git diff --quiet").parts()[0].written(),
         "git diff --quiet"
     );
 }
@@ -149,7 +149,7 @@ fn wrappers_and_assignments_are_set_aside() {
 fn comments_and_continued_lines_are_read_as_a_shell_reads_them() {
     let line = read("cargo \\\n  test # rm -rf /\n");
     assert_eq!(texts(line.parts()), ["cargo test"]);
-    assert_eq!(read("echo a#b").parts()[0].text(), "echo 'a#b'");
+    assert_eq!(read("echo a#b").parts()[0].written(), "echo a#b");
 }
 
 #[test]

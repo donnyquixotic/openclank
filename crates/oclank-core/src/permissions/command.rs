@@ -38,6 +38,8 @@ pub struct Part {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Word {
     text: String,
+    /// As in the command text, quotes and expansions kept.
+    written: String,
     expanded: bool,
     /// Whether an unquoted `{` could start a brace expansion, such as
     /// `{a,b}` or `{1..3}`, turning the word into others the reader never
@@ -121,11 +123,14 @@ impl Part {
         self.words.get(1..).unwrap_or_default()
     }
 
-    /// The command as a shell would read it back, each word quoted where it
-    /// needs to be.
+    /// The words as the command text has them, joined by single spaces.
     #[must_use]
-    pub fn text(&self) -> String {
-        join(&self.words)
+    pub fn written(&self) -> String {
+        self.words
+            .iter()
+            .map(|word| word.written.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -451,9 +456,11 @@ impl Lexer {
 
     /// Reads one word up to a blank or an operator.
     fn word(&mut self) -> Result<Raw, Unreadable> {
+        let start = self.pos;
         let mut raw = Raw {
             word: Word {
                 text: String::new(),
+                written: String::new(),
                 expanded: false,
                 braced: false,
             },
@@ -496,9 +503,8 @@ impl Lexer {
             }
             bare = false;
         }
-        if self.pos > self.chars.len() {
-            return Err(Unreadable);
-        }
+        let written = self.chars.get(start..self.pos).ok_or(Unreadable)?;
+        raw.word.written = written.iter().collect();
         raw.plain &= !raw.word.expanded;
         Ok(raw)
     }
