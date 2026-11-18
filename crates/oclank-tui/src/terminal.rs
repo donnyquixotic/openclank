@@ -23,7 +23,7 @@ use ratatui::crossterm::{cursor, execute, terminal};
 use ratatui::layout::{Position, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use crate::app::App;
+use crate::app::{App, Question};
 
 mod activity;
 mod guarded;
@@ -107,7 +107,7 @@ fn tick(
     screen: &mut Screen<CrosstermBackend<Stdout>>,
     events: &Receiver<Event>,
     changed: &mut bool,
-    displayed: &mut Option<oclank_core::record::Op>,
+    displayed: &mut Option<Question>,
 ) -> io::Result<Step> {
     let ended = loop {
         match events.try_recv() {
@@ -119,14 +119,14 @@ fn tick(
             Err(TryRecvError::Disconnected) => break true,
         }
     };
-    if app.answer_context() != *displayed {
+    if app.question() != *displayed {
         app.block_answers(true);
     }
     let shown = if *changed || ended || app.answers_blocked() {
         *changed = false;
         let shown = screen.draw(app)?;
         if shown && !app.answers_blocked() {
-            *displayed = app.answer_context();
+            *displayed = app.question();
         }
         shown
     } else {
@@ -140,7 +140,7 @@ fn tick(
         if shown && !pending {
             app.block_answers(false);
             if screen.draw(app)? {
-                *displayed = app.answer_context();
+                *displayed = app.question();
             } else {
                 app.block_answers(true);
             }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{
-    Binding, ForSession, InputSource, Listed, Record, RecordBody, SessionId,
+    Binding, ForSession, InputSource, Listed, Op, Record, RecordBody, SessionId,
 };
 use oclank_core::redact::Redactor;
 use ratatui::Frame;
@@ -52,8 +52,20 @@ pub struct App {
     prompt: Option<Prompt>,
     /// The list `/model` or `/resume` opened, while no approval is open.
     picker: Option<(Picker, Picking)>,
+    /// How many confirmations `/undo` has asked, so each is a new question.
+    undo_questions: u32,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
+}
+
+/// A question the keys answer, which the terminal shows, and drains the
+/// input typed before it, before keys may answer it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Question {
+    /// The approval prompt of this operation.
+    Prompt(Op),
+    /// The confirmation `/undo` asked, counted from 1.
+    Undo(u32),
 }
 
 /// Which command's list is open.
@@ -133,9 +145,8 @@ impl App {
         self.status.apply(event);
         if let EventKind::UndoAsks(_) = &event.kind {
             let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
-            // No is chosen first, so an Enter typed before the question
-            // appeared loses nothing.
-            self.picker = Picker::new("Undo it?", choices, 1).map(|picker| (picker, Picking::Undo));
+            self.undo_questions += 1;
+            self.picker = Picker::new("Undo it?", choices, 0).map(|picker| (picker, Picking::Undo));
         }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
@@ -178,8 +189,17 @@ impl App {
     }
 
     /// The operation whose prompt the answer keys belong to, if any.
-    pub(crate) fn answer_context(&self) -> Option<oclank_core::record::Op> {
+    pub(crate) fn answer_context(&self) -> Option<Op> {
         self.prompt.as_ref().map(Prompt::op)
+    }
+
+    /// The question the keys answer now, if any.
+    pub(crate) fn question(&self) -> Option<Question> {
+        match (&self.prompt, &self.picker) {
+            (Some(prompt), _) => Some(Question::Prompt(prompt.op())),
+            (None, Some((_, Picking::Undo))) => Some(Question::Undo(self.undo_questions)),
+            (None, _) => None,
+        }
     }
 
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
@@ -414,7 +434,7 @@ impl App {
 
     fn view(&self, width: u16) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
-        let prompt = if self.answers_blocked && self.answer_context().is_some() {
+        let prompt = if self.answers_blocked && self.question().is_some() {
             Some(vec![crate::row::Row::plain("Review the display above.")])
         } else {
             self.prompt

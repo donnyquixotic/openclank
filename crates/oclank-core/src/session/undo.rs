@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -137,8 +137,19 @@ impl Session {
         let mut plan = Plan::default();
         for (op, requested) in &turn.writes {
             let recorded = recorded.get(op).copied();
-            let path = recorded.map_or(requested.as_str(), |before| before.path.as_str());
-            let location = match workspace.locate(path) {
+            // The path the change resolved to; a turn from the build before
+            // `/undo` recorded none, so its path as the model named it.
+            let path = recorded.map_or_else(
+                || workspace.root().join(requested),
+                |before| PathBuf::from(&before.path),
+            );
+            if through_link(&path) {
+                plan.skipped.push(format!(
+                    "{requested} (it or a directory above it is now a link)"
+                ));
+                continue;
+            }
+            let location = match workspace.locate(&path.to_string_lossy()) {
                 Ok(location) => location,
                 Err(error) => {
                     plan.failed.push(format!("{requested} ({})", error.kind()));
@@ -148,20 +159,8 @@ impl Session {
             if !seen.insert(location.path().to_owned()) {
                 continue;
             }
-            // A turn from the build before `/undo` recorded no resolved path,
-            // so a link now in its place is all that can be told.
-            let link = match recorded {
-                Some(before) => location.path() != Path::new(&before.path),
-                None => fs::symlink_metadata(workspace.root().join(requested))
-                    .is_ok_and(|metadata| metadata.is_symlink()),
-            };
             let shown = location.shown().to_owned();
-            let found = if link {
-                Found::Skipped("it or a directory above it is now a link".to_owned())
-            } else {
-                self.find(location, *op, recorded, turn)
-            };
-            match found {
+            match self.find(location, *op, recorded, turn) {
                 Found::Target(target) => plan.targets.push(target),
                 Found::Back => {}
                 Found::Skipped(why) => plan.skipped.push(format!("{shown} ({why})")),
@@ -290,6 +289,12 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
         .into_values()
         .rev()
         .find(|turn| !turn.writes.is_empty() && !undone.contains(&turn.turn))
+}
+
+/// Whether `path`, or a directory above it, is a link now.
+fn through_link(path: &Path) -> bool {
+    path.ancestors()
+        .any(|ancestor| fs::symlink_metadata(ancestor).is_ok_and(|metadata| metadata.is_symlink()))
 }
 
 /// Deletes the file at `path`, which may already be gone.

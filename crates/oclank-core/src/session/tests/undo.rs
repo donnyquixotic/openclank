@@ -387,3 +387,36 @@ fn a_file_that_cannot_be_read_now_leaves_the_turn_undoable_and_tells_the_model_t
     let notes = &request.messages.last().unwrap().content;
     assert_eq!(notes.len(), 2, "both undos are told: {notes:?}");
 }
+
+#[test]
+fn a_file_unreadable_when_the_turn_ended_asks_before_it_is_put_back() {
+    let mut backend = shell::Backend::default();
+    let target = Arc::new(Mutex::new(None::<PathBuf>));
+    let replaced = Arc::clone(&target);
+    backend.effect = Arc::new(move |_| {
+        if let Some(path) = replaced.lock().unwrap().as_ref() {
+            fs::remove_file(path).unwrap();
+            fs::create_dir(path).unwrap();
+        }
+    });
+    let mut project = Project::with_shell(
+        &[("kept.txt", "one\n")],
+        vec![
+            read("kept.txt"),
+            edit("kept.txt", "one", "two"),
+            calls(&[("s", "shell", r#"{"command":"ls"}"#)]),
+            reply("Done."),
+        ],
+        Some(backend),
+    );
+    *target.lock().unwrap() = Some(project.root.join("kept.txt"));
+    project.say("change it");
+    fs::remove_dir(project.root.join("kept.txt")).unwrap();
+    project.undo(false);
+    let [asked] = project.asked().try_into().unwrap();
+    assert!(
+        asked.contains("kept.txt   deleted; will come back"),
+        "{asked}"
+    );
+    assert_eq!(project.read("kept.txt"), None);
+}

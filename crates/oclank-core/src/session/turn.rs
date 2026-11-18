@@ -2,6 +2,7 @@
 //! steps until it ends, and records how it ended.
 
 use std::fs;
+use std::io;
 
 use tokio_util::sync::CancellationToken;
 
@@ -84,14 +85,18 @@ impl Session {
         if self.changed_this_turn.is_empty() {
             return Ok(());
         }
+        // A file that can't be read now has no entry, so `/undo` asks
+        // about it.
         let files = self
             .changed_this_turn
             .iter()
-            .map(|(path, &op)| FileAtEnd {
-                op,
-                hash: fs::read(path)
-                    .ok()
-                    .map(|bytes| ContentHash::of(&bytes).as_str().to_owned()),
+            .filter_map(|(path, &op)| {
+                let hash = match fs::read(path) {
+                    Ok(bytes) => Some(ContentHash::of(&bytes).as_str().to_owned()),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(_) => return None,
+                };
+                Some(FileAtEnd { op, hash })
             })
             .collect();
         self.append(RecordBody::TurnFiles(TurnFiles { turn, files }))?;

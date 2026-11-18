@@ -901,13 +901,33 @@ mod undo {
         )));
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("  a.rs   changed"), "{shown}");
-        assert_eq!(app.key(key(KeyCode::Enter)), None, "an Enter alone cancels");
-        app.apply(&event(EventKind::UndoAsks("Undo turn 2?".to_owned())));
-        app.key(key(KeyCode::Up));
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::Undo { confirmed: true })
         );
+        app.apply(&event(EventKind::UndoAsks("Undo turn 2?".to_owned())));
+        app.key(key(KeyCode::Down));
+        assert_eq!(app.key(key(KeyCode::Enter)), None, "no cancels it");
+    }
+
+    #[test]
+    fn keys_typed_before_the_confirmation_appeared_cannot_answer_it() {
+        let mut app = app();
+        assert_eq!(app.question(), None);
+        app.apply(&event(EventKind::UndoAsks("Undo turn 2?".to_owned())));
+        let first = app.question();
+        assert_eq!(first, Some(crate::app::Question::Undo(1)));
+        // The terminal blocks answers while the question is new to it.
+        app.block_answers(true);
+        assert_eq!(app.key(key(KeyCode::Up)), None);
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+        app.block_answers(false);
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::Undo { confirmed: true })
+        );
+        app.apply(&event(EventKind::UndoAsks("Undo turn 1?".to_owned())));
+        assert_ne!(app.question(), first, "each confirmation is a new question");
     }
 
     #[test]
