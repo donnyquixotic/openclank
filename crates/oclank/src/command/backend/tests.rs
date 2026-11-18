@@ -160,7 +160,11 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
 
     let root = crate::fixture::Scratch::created("version");
     let (work, installed) = (root.join("work"), root.join("installed"));
-    for program in [work.join("bin/tool"), installed.join("cargo")] {
+    for program in [
+        work.join("bin/tool"),
+        work.join("payload/cargo"),
+        installed.join("cargo"),
+    ] {
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::write(&program, "").unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
@@ -168,12 +172,14 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
     // A link outside the workspace that leads back into it.
     symlink(&work, root.join("alias")).unwrap();
     let mut backend = backend(Path::new("/bin/sh"), &work, Path::new("/unused"));
-    let path = std::env::join_paths([root.join("alias/bin"), installed]).unwrap();
+    // `stage` is empty until a command copies a program into it.
+    let path =
+        std::env::join_paths([Path::new("stage"), &root.join("alias/bin"), &installed]).unwrap();
     backend.environment = Environment::new([(OsString::from("PATH"), path)], &[]);
     let workspace = Workspace::open(&work, &[]).unwrap();
     let rules = Rules::default();
     let locate = |program: &str| backend.locate(program);
-    let context = Context {
+    let mut context = Context {
         mode: PermissionMode::Ask,
         rules: &rules,
         workspace: &workspace,
@@ -185,4 +191,7 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         Decision::Allow
     );
     assert_eq!(decide("tool --version", &context).decision, Decision::Ask);
+    context.mode = PermissionMode::AutoEdit;
+    let staged = "mkdir stage && cp payload/cargo stage/cargo && cargo --version";
+    assert_eq!(decide(staged, &context).decision, Decision::Ask);
 }

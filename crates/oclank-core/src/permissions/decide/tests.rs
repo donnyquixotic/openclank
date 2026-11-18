@@ -174,6 +174,15 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AskMode, "cd src && cargo --version", Ask),
         (AskMode, "PATH=bin cargo --version", Ask),
         (AskMode, "$TOOL --version", Ask),
+        (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
+    ]);
+}
+
+#[test]
+fn a_version_check_asks_beside_a_part_that_may_write() {
+    fixture(RULES, None).check(&[
+        (AskMode, "cargo test && node --version", Ask),
+        (AskMode, "git status && node --version", Allow),
     ]);
 }
 

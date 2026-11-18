@@ -146,7 +146,7 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
         // Nested parts escape no ask: a secret or a push inside a subshell
         // still asks.
         for part in line.nested() {
-            if let Need::Asks { reason, .. } = context.need(part, false) {
+            if let Need::Asks { reason, .. } = context.need(part, false, false) {
                 return asks(&reason.unwrap_or_default());
             }
         }
@@ -159,10 +159,16 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
         .parts()
         .iter()
         .any(|part| part.program() == "cd" && part.arguments().iter().any(|w| w.text() != "."));
+    // A part that writes could put a program where a version check would
+    // find it, so version checks run only alongside parts that read.
+    let only_reads = line
+        .parts()
+        .iter()
+        .all(|part| context.read_only(part, changes_directory) || context.version_check(part));
     let needs = line
         .parts()
         .iter()
-        .map(|part| (part, context.need(part, changes_directory)));
+        .map(|part| (part, context.need(part, changes_directory, only_reads)));
     verdict(needs, context.mode)
 }
 
@@ -317,8 +323,9 @@ fn basename(program: &str) -> &str {
 }
 
 impl Context<'_> {
-    /// What one top-level part needs under the mode and the rules.
-    fn need(&self, part: &Part, changes_directory: bool) -> Need {
+    /// What one top-level part needs under the mode and the rules, when the
+    /// command changes directory and when its every part only reads.
+    fn need(&self, part: &Part, changes_directory: bool, only_reads: bool) -> Need {
         let safe = part
             .assignments()
             .iter()
@@ -382,7 +389,7 @@ impl Context<'_> {
         if self.read_only(part, changes_directory) {
             return Need::Runs("A built-in read-only command.".to_owned());
         }
-        if !changes_directory && self.version_check(part) {
+        if !changes_directory && only_reads && self.version_check(part) {
             return Need::Runs("A version check of a program outside the workspace.".to_owned());
         }
         if self.mode == PermissionMode::AutoEdit && !changes_directory && self.file_command(part) {
