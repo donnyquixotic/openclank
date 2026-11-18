@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::frontend::{EventKind, ListedRule, Permissions};
-use crate::permissions::{BUILT_IN_RULES, Context, RuleFiles};
+use crate::permissions::{BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision, RuleFiles};
 use crate::record::{ModeSet, PermissionMode, RecordBody};
 
 impl Session {
@@ -33,21 +33,36 @@ impl Session {
         Ok(())
     }
 
-    /// Shows the mode and every rule with where it came from.
+    /// Shows the mode and every rule with where it came from, the hosts
+    /// `web_fetch` reaches without asking among them.
     pub(super) fn show_permissions(&mut self) {
         let built_in = BUILT_IN_RULES.iter().map(|&(decision, rule)| ListedRule {
             decision,
             rule: rule.to_owned(),
             source: None,
         });
+        let documentation = ListedRule {
+            decision: Decision::Allow,
+            rule: format!("web_fetch from {}", DOCUMENTATION_HOSTS.join(", ")),
+            source: None,
+        };
         let configured = self.rules.rules().iter().map(|rule| ListedRule {
             decision: rule.decision(),
             rule: rule.to_string(),
             source: Some(rule.source().display().to_string()),
         });
+        let hosts = self.rules.fetch_hosts().map(|(host, source)| ListedRule {
+            decision: Decision::Allow,
+            rule: format!("web_fetch from {host}"),
+            source: Some(source.display().to_string()),
+        });
         let permissions = Permissions {
             mode: self.mode,
-            rules: built_in.chain(configured).collect(),
+            rules: built_in
+                .chain([documentation])
+                .chain(configured)
+                .chain(hosts)
+                .collect(),
             problems: self.rules.problems().to_vec(),
         };
         self.emit(EventKind::Permissions(permissions));

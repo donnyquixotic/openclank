@@ -83,18 +83,19 @@ impl Session {
             Offer::Always(rules) => (None, rules.iter().map(ToString::to_string).collect(), None),
             Offer::AlwaysFetch(host) => (None, vec![host.clone()], Some(host)),
         };
+        let always = !proposed.is_empty();
         self.append(RecordBody::ApprovalRequested(ApprovalRequested {
             op,
             display,
             for_session: for_session.clone(),
-            always: proposed.clone(),
+            always: proposed,
         }))?;
         let can_ask = self.ending == Ending::Interactive && self.inbox.is_some();
         let answered = if can_ask {
             let prompt = OpenPrompt {
                 op,
                 for_session: for_session.is_some(),
-                always: !proposed.is_empty(),
+                always,
                 fetch_host,
                 answer: None,
             };
@@ -177,16 +178,15 @@ impl Session {
     /// Saves `host` for `web_fetch` as [`save_rules`](Self::save_rules)
     /// saves rules.
     fn save_fetch(&mut self, host: String) -> Result<(), SessionError> {
-        let saved = self
-            .rule_files
-            .as_ref()
-            .map(|files| files.save_fetch(&host));
-        Arc::make_mut(&mut self.rules).allow_fetch(host);
+        let Some(files) = &self.rule_files else {
+            return Ok(());
+        };
+        let saved = files.save_fetch(&host);
+        let source = files.project().to_owned();
+        Arc::make_mut(&mut self.rules).allow_fetch(host, &source);
         match saved {
-            Some(Err(error)) => {
-                self.refuse(Refusal::Rules, &format!("The host was not saved: {error}"))
-            }
-            Some(Ok(())) | None => Ok(()),
+            Err(error) => self.refuse(Refusal::Rules, &format!("The host was not saved: {error}")),
+            Ok(()) => Ok(()),
         }
     }
 

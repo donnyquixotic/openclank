@@ -434,7 +434,7 @@ fn read_only_offers_no_always_and_refuses_one() {
 
 #[test]
 fn permissions_shows_the_mode_and_every_rule_with_its_source() {
-    let project = Project::new("allow = [\"cargo test\"]\n");
+    let project = Project::new("allow = [\"cargo test\"]\nfetch = [\"example.com\"]\n");
     let ran = turn_with(
         &project,
         PermissionMode::Ask,
@@ -458,9 +458,18 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
         .map(|rule| (rule.decision, rule.rule.as_str(), rule.source.is_some()))
         .collect();
     assert_eq!(listed[4], (Decision::Ask, "git push", false));
-    assert_eq!(listed[5], (Decision::Allow, "cargo test", true));
     assert!(
-        shown.rules[5]
+        listed[5].1.starts_with("web_fetch from docs.rs, "),
+        "{}",
+        listed[5].1
+    );
+    assert_eq!(listed[6], (Decision::Allow, "cargo test", true));
+    assert_eq!(
+        listed[7],
+        (Decision::Allow, "web_fetch from example.com", true)
+    );
+    assert!(
+        shown.rules[7]
             .source
             .as_deref()
             .unwrap()

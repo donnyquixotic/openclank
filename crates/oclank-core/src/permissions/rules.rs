@@ -37,8 +37,9 @@ pub struct Rule {
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
     entries: Vec<Rule>,
-    /// Hosts `web_fetch` reaches without asking, as `url` writes a host.
-    fetch: Vec<String>,
+    /// Hosts `web_fetch` reaches without asking, as `url` writes a host,
+    /// each with the file that lists it.
+    fetch: Vec<(String, PathBuf)>,
     exclusions: Exclusions,
     problems: Vec<String>,
 }
@@ -221,12 +222,20 @@ impl Rules {
     /// Whether a file lists `host` for `web_fetch`.
     #[must_use]
     pub fn allows_fetch(&self, host: &str) -> bool {
-        self.fetch.iter().any(|listed| listed == host)
+        self.fetch.iter().any(|(listed, _)| listed == host)
     }
 
-    /// Adds a host that "always" saved.
-    pub fn allow_fetch(&mut self, host: String) {
-        self.fetch.push(host);
+    /// The hosts files list for `web_fetch`, each with its file, in the
+    /// order read.
+    pub fn fetch_hosts(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.fetch
+            .iter()
+            .map(|(host, source)| (host.as_str(), source.as_path()))
+    }
+
+    /// Adds a host that "always" saved to `source`.
+    pub fn allow_fetch(&mut self, host: String, source: &Path) {
+        self.fetch.push((host, source.to_owned()));
     }
 
     /// Adds the hosts a file lists; one that is not a host, as `url` writes
@@ -234,7 +243,9 @@ impl Rules {
     fn add_hosts(&mut self, path: &Path, hosts: &[String]) {
         for host in hosts {
             match url::Host::parse(host) {
-                Ok(parsed) if parsed.to_string() == *host => self.fetch.push(host.clone()),
+                Ok(parsed) if parsed.to_string() == *host => {
+                    self.fetch.push((host.clone(), path.to_owned()));
+                }
                 _ => self.problems.push(format!(
                     "{}: fetch `{host}`: a host is a lowercase name or address, \
                      without a scheme or path",

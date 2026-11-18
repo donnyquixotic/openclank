@@ -4,7 +4,7 @@
 use tokio::sync::mpsc;
 
 use super::*;
-use crate::frontend::{Command, PromptAnswer};
+use crate::frontend::{Command, Permissions, PromptAnswer};
 use crate::permissions::RuleFiles;
 use crate::record::{ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
@@ -43,6 +43,8 @@ struct Turned {
     prompts: usize,
     /// The URLs the fetcher was asked for.
     asked: Vec<String>,
+    /// What `/permissions` showed once the turn ended.
+    permissions: Vec<Permissions>,
 }
 
 /// One turn fetching each of `urls`, each prompt answered with the next of
@@ -74,9 +76,16 @@ fn turn(
     let replies = Mutex::new(replies.into_iter());
     // A refused answer leaves its prompt open, so the next reply goes to it.
     let open = Mutex::new(None);
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let showing = Arc::clone(&shown);
     let sink = move |event: Event| {
-        let EventKind::Record(appended) = &event.kind else {
-            return;
+        let appended = match &event.kind {
+            EventKind::Record(appended) => appended,
+            EventKind::Permissions(permissions) => {
+                showing.lock().unwrap().push(permissions.clone());
+                return;
+            }
+            _ => return,
         };
         let op = match &appended.record.body {
             RecordBody::ApprovalRequested(requested) => requested.op,
@@ -89,6 +98,7 @@ fn turn(
                 return;
             }
             RecordBody::TurnFinished(_) => {
+                sender.try_send(Command::ShowPermissions).ok();
                 sender.try_send(Command::Quit).ok();
                 return;
             }
@@ -122,10 +132,12 @@ fn turn(
         })
         .collect();
     let asked = fetcher.asked.lock().unwrap().clone();
+    let permissions = shown.lock().unwrap().clone();
     Turned {
         outcomes,
         prompts,
         asked,
+        permissions,
     }
 }
 
@@ -226,6 +238,12 @@ fn always_saves_the_host_so_the_next_fetch_of_it_does_not_ask() {
     );
     let saved = std::fs::read_to_string(files.project()).unwrap();
     assert_eq!(saved, "fetch = [\"example.com\"]\n");
+    let listed = turned.permissions[0].rules.last().unwrap();
+    assert_eq!(listed.rule, "web_fetch from example.com");
+    assert_eq!(
+        listed.source.as_deref(),
+        Some(files.project().to_str().unwrap())
+    );
     // A prompt would be answered no, so a fetch that asks fails at once.
     let no = vec![Reply::Answer(PromptAnswer::No)];
     let next = turn(
