@@ -11,6 +11,7 @@ mod read_output;
 mod shell;
 mod stop;
 mod todo;
+pub mod web_fetch;
 mod write;
 
 use std::time::Duration;
@@ -31,6 +32,7 @@ pub use read_output::ReadOutputArgs;
 pub use shell::{DEFAULT_TIMEOUT_S, ShellCall};
 pub use stop::{Stop, Stopped};
 pub use todo::{TodoArgs, TodoStatus};
+pub use web_fetch::WebFetchArgs;
 pub use write::{
     EditArgs, MAX_EDIT_BYTES, MAX_EDIT_STRING_BYTES, MAX_WRITE_CONTENT_BYTES, WriteArgs, WriteCall,
     WriteTool,

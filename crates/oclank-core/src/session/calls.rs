@@ -21,7 +21,10 @@ use crate::record::{
     ToolIntent, ToolStatus,
 };
 use crate::tools::command::CommandBackend;
-use crate::tools::{FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WriteTool};
+use crate::tools::web_fetch::Fetcher;
+use crate::tools::{
+    FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WebFetchArgs, WriteTool,
+};
 
 /// The tools a session can offer a model, by name, which tells a call
 /// naming a tool left out of the turn from one naming no tool at all.
@@ -77,6 +80,7 @@ pub(super) enum Tool {
     Shell,
     Todo,
     ReadOutput,
+    WebFetch,
 }
 
 impl Tool {
@@ -87,6 +91,7 @@ impl Tool {
             Self::Shell => "shell",
             Self::Todo => TodoArgs::NAME,
             Self::ReadOutput => ReadOutputArgs::NAME,
+            Self::WebFetch => WebFetchArgs::NAME,
         }
     }
 
@@ -97,6 +102,7 @@ impl Tool {
             Self::Shell => ShellCall::spec(),
             Self::Todo => TodoArgs::spec(),
             Self::ReadOutput => ReadOutputArgs::spec(),
+            Self::WebFetch => WebFetchArgs::spec(),
         }
     }
 }
@@ -106,6 +112,7 @@ impl Tool {
 pub(super) struct Offering {
     files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn CommandBackend>>,
+    fetcher: Option<Arc<dyn Fetcher>>,
     /// Never empty, by the UTF-8 bytes of their names.
     tools: Vec<Tool>,
     specs: Vec<ToolSpec>,
@@ -114,10 +121,12 @@ pub(super) struct Offering {
 impl Offering {
     /// The tools `mode` offers, or `None` when there are none. Read-only
     /// offers no edit tool. The shell runs in the file tools' workspace, so
-    /// it is offered only with them.
+    /// it is offered only with them; `web_fetch` is offered in every mode,
+    /// since it asks outside the documentation list.
     pub(super) fn of(
         files: Option<&Arc<FileTools>>,
         shell: Option<&Arc<dyn CommandBackend>>,
+        fetcher: Option<&Arc<dyn Fetcher>>,
         mode: PermissionMode,
     ) -> Option<Self> {
         let shell = shell.filter(|_| files.is_some());
@@ -128,6 +137,7 @@ impl Offering {
         let mut tools: Vec<Tool> = reads.into_iter().flatten().collect();
         tools.extend(writes.into_iter().flatten());
         tools.extend(shell.iter().flat_map(|_| [Tool::Shell, Tool::ReadOutput]));
+        tools.extend(fetcher.map(|_| Tool::WebFetch));
         // The list of steps goes with the tools that do the steps.
         if !tools.is_empty() {
             tools.push(Tool::Todo);
@@ -136,6 +146,7 @@ impl Offering {
         (!tools.is_empty()).then(|| Self {
             files: files.cloned(),
             shell: shell.cloned(),
+            fetcher: fetcher.cloned(),
             specs: tools.iter().map(|tool| tool.spec()).collect(),
             tools,
         })
@@ -163,6 +174,7 @@ impl Offering {
             Tool::Write(tool) => self.files.clone().map(|files| Offered::Write(tool, files)),
             Tool::Todo => Some(Offered::Todo),
             Tool::ReadOutput => Some(Offered::ReadOutput),
+            Tool::WebFetch => self.fetcher.clone().map(Offered::WebFetch),
         }
     }
 }
@@ -174,6 +186,7 @@ enum Offered {
     Write(WriteTool, Arc<FileTools>),
     Todo,
     ReadOutput,
+    WebFetch(Arc<dyn Fetcher>),
 }
 
 /// Whether `mode` offers the edit tools.
@@ -206,6 +219,7 @@ enum Route {
     Write(WriteTool, Arc<FileTools>, JsonObject),
     Todo(JsonObject),
     ReadOutput(JsonObject),
+    WebFetch(Arc<dyn Fetcher>, JsonObject),
 }
 
 /// The tool uses of `content`, in block order, as `offering` answers them
@@ -264,6 +278,7 @@ impl Offered {
             Self::Write(tool, backend) => Route::Write(tool, backend, args),
             Self::Todo => Route::Todo(args),
             Self::ReadOutput => Route::ReadOutput(args),
+            Self::WebFetch(fetcher) => Route::WebFetch(fetcher, args),
         }
     }
 }
@@ -294,6 +309,7 @@ impl Session {
                 | Route::Write(..)
                 | Route::ReadOutput(_)
                 | Route::Todo(_)
+                | Route::WebFetch(..)
                     if stopping =>
                 {
                     Route::Stopping
@@ -342,6 +358,9 @@ impl Session {
                     Ok(call) => self.read_output(op, args, &call)?,
                     Err(_) => self.invalid_arguments(op, ReadOutputArgs::NAME)?,
                 },
+                Route::WebFetch(fetcher, args) => {
+                    ran = self.web_fetch(op, fetcher, args, cancel).await?;
+                }
                 Route::Write(tool, backend, args) => match tool.validate(&args) {
                     Ok(call) => {
                         let admitted = AdmittedWrite { op, args, call };
@@ -372,7 +391,7 @@ impl Session {
         self.finish_call(op, ToolStatus::Ok, None, None, 0, &display)
     }
 
-    fn invalid_arguments(&mut self, op: Op, name: &str) -> Result<(), SessionError> {
+    pub(super) fn invalid_arguments(&mut self, op: Op, name: &str) -> Result<(), SessionError> {
         let text = format!("Invalid arguments for \"{name}\"; follow the tool's parameter schema.");
         let error = ErrorInfo {
             class: ErrorClass::PreExecution,

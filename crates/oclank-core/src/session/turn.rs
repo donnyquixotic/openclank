@@ -79,7 +79,12 @@ impl Session {
     pub(super) fn start_turn(&mut self, turn: u32, inputs: Vec<Seq>) -> Result<(), SessionError> {
         self.touched_this_turn.clear();
         self.offering = if self.capabilities().tools {
-            Offering::of(self.files.as_ref(), self.shell.as_ref(), self.mode)
+            Offering::of(
+                self.files.as_ref(),
+                self.shell.as_ref(),
+                self.fetcher.as_ref(),
+                self.mode,
+            )
         } else {
             None
         };
