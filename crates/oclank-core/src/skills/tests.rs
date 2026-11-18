@@ -290,3 +290,45 @@ fn frontmatter_values_are_read_as_yaml_strings() {
         "Says \"hi\" # not a comment"
     );
 }
+
+#[test]
+fn a_built_in_skill_sends_its_text_and_one_of_yours_replaces_it() {
+    let (_scratch, skills, _) = found(&[(
+        "project/.oclank/skills/fix/SKILL.md",
+        &skill("fix", "x", "Fix it our way.\n"),
+    )]);
+    let none = Exclusions::default();
+    let commit = skills
+        .invoked("/commit  only the parser\n", &none, &Redactor::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(commit.path, None);
+    assert!(
+        commit
+            .text
+            .starts_with("The user invoked the built-in skill commit:\n\nCommit the changes"),
+        "{}",
+        commit.text
+    );
+    assert!(
+        commit
+            .text
+            .ends_with("Don't push.\n\nARGUMENTS: only the parser"),
+        "{}",
+        commit.text
+    );
+    for name in ["pr", "test"] {
+        let invoked = invoke(&skills, &format!("/{name}"));
+        assert!(
+            invoked.starts_with(&format!("The user invoked the built-in skill {name}:")),
+            "{invoked}"
+        );
+    }
+    assert!(invoke(&skills, "/fix").ends_with("Fix it our way."));
+    assert_eq!(
+        skills.listing().matches("\n- ").count(),
+        1,
+        "{}",
+        skills.listing()
+    );
+}
