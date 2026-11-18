@@ -395,3 +395,107 @@ fn a_command_and_a_message_typed_during_a_summary_reach_the_next_turn_as_a_resul
         "not delivered as literal text"
     );
 }
+
+/// A reply whose request reported `input` prompt tokens.
+fn reply_holding(text: &str, input: u64) -> Vec<Scripted> {
+    let mut script = reply(text);
+    script[3] = Scripted::Yield(Ok(crate::provider::StreamEvent::Usage {
+        usage: crate::provider::PendingUsage {
+            input: Some(input),
+            output: Some(20),
+            cache_read: None,
+            cache_write: None,
+        },
+        is_final: true,
+    }));
+    script
+}
+
+#[test]
+fn a_request_that_left_too_little_room_is_followed_by_a_compaction() {
+    // 128,000 tokens: a quarter-window result and a 4,096-token reply need
+    // 36,096 free, so 95,000 is too full though under 90%.
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply_holding("Three.", 95_000),
+        reply("The summary."),
+        reply("Four."),
+    ]);
+    for input in ["a", "b", "c", "d"] {
+        h.say(input);
+    }
+    let [record] = compacted(&h).try_into().unwrap();
+    assert_eq!(
+        record.kept_from, 3,
+        "the open turn and the one before are kept"
+    );
+    let turn_four = &h.provider.requests()[4];
+    assert!(first_text(&turn_four.messages[0]).ends_with("The summary."));
+}
+
+#[test]
+fn a_request_with_room_left_compacts_nothing() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply_holding("Three.", 90_000),
+        reply("Four."),
+    ]);
+    for input in ["a", "b", "c", "d"] {
+        h.say(input);
+    }
+    assert_eq!(compacted(&h), []);
+}
+
+#[test]
+fn two_compactions_that_leave_the_window_full_stop_the_next_turn() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply_holding("Three.", 120_000),
+        reply("First summary."),
+        reply_holding("Four.", 120_000),
+        reply("Second summary."),
+        reply_holding("Five.", 120_000),
+    ]);
+    for input in ["a", "b", "c", "d", "e"] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed);
+    }
+    let requests = h.provider.requests().len();
+    assert_eq!(h.say("f").reason, TurnEnd::Error);
+    assert_eq!(
+        h.provider.requests().len(),
+        requests,
+        "nothing more is sent"
+    );
+    assert_eq!(compacted(&h).len(), 2);
+    assert!(
+        errors(&h)
+            .last()
+            .unwrap()
+            .starts_with("The context is still full after two compactions"),
+        "{:?}",
+        errors(&h)
+    );
+}
+
+#[test]
+fn a_request_with_room_left_starts_the_count_again() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply_holding("Three.", 120_000),
+        reply("First summary."),
+        reply_holding("Four.", 50_000),
+        reply_holding("Five.", 120_000),
+        reply("Second summary."),
+        reply_holding("Six.", 120_000),
+        reply("Third summary."),
+        reply("Seven."),
+    ]);
+    for input in ["a", "b", "c", "d", "e", "f", "g"] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
+    }
+    assert_eq!(compacted(&h).len(), 3);
+}

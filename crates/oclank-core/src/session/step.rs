@@ -192,6 +192,12 @@ impl Session {
         if cancel.is_cancelled() {
             return Ok(Next::End(TurnEnd::Cancelled));
         }
+        if !self.compact_if_full(cancel).await? {
+            return Ok(Next::End(TurnEnd::Error));
+        }
+        if cancel.is_cancelled() {
+            return Ok(Next::End(TurnEnd::Cancelled));
+        }
         let caps = self.capabilities();
         let op = self.writer.next_seq();
         let mut request = self.request(self.fold()?.messages, &caps, op);

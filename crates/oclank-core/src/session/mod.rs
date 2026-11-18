@@ -213,6 +213,8 @@ pub struct Session {
     quitting: bool,
     /// Set by `/compact`: the conversation is compacted once no turn runs.
     compact_asked: bool,
+    /// The automatic compactions since a request last left enough room.
+    compactions_in_a_row: u32,
     /// The token [`Session::run`] quits on, which cancels the running turn
     /// before the quit is seen between turns.
     quit: Option<CancellationToken>,
@@ -312,6 +314,7 @@ impl Session {
             inbox: None,
             quitting: false,
             compact_asked: false,
+            compactions_in_a_row: 0,
             quit: None,
             ending: Ending::Interactive,
         })

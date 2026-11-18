@@ -16,6 +16,10 @@ use crate::record::{Compacted, RecordBody, RequestOutcome, RequestStarted, Reque
 /// The turns a compaction keeps as they were, the last one included.
 const KEPT_TURNS: u32 = 2;
 
+/// The compactions that may follow one another, each refused or leaving the
+/// window as full, before the turn stops.
+const MAX_COMPACTIONS_IN_A_ROW: u32 = 2;
+
 /// What the model is asked for, after the turns it summarizes.
 const SUMMARY_PROMPT: &str = "Summarize the conversation so far, so that you can continue the work from the summary alone. Keep the user's goals and instructions, the decisions made and why, the files read or changed and how, the commands run and what they showed, and what remains to be done. Be specific and brief. Reply with the summary only.";
 
@@ -28,20 +32,24 @@ impl Session {
         if !std::mem::take(&mut self.compact_asked) || self.quitting {
             return Ok(());
         }
-        self.compact(&quit.child_token()).await
+        self.compact(&quit.child_token()).await.map(drop)
     }
 
     /// Summarizes every turn before the last [`KEPT_TURNS`] and records the
     /// summary in their place; says why when there is nothing to summarize
-    /// or the request fails.
-    pub(super) async fn compact(&mut self, cancel: &CancellationToken) -> Result<(), SessionError> {
+    /// or the request fails. Returns whether it compacted.
+    pub(super) async fn compact(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<bool, SessionError> {
         let folded = self.fold()?;
         let kept_from = folded.turn.saturating_sub(KEPT_TURNS - 1);
         let Some(earlier) = folded.before_turn(kept_from).filter(|_| kept_from > 1) else {
-            return self.refuse(
+            self.refuse(
                 Refusal::Compact,
                 "Nothing to compact yet: the last turns are kept as they are.",
-            );
+            )?;
+            return Ok(false);
         };
         let mut messages = earlier.to_vec();
         messages.push(Message {
@@ -103,14 +111,51 @@ impl Session {
                 (_, Some(error)) => error.message,
                 (_, None) => "it wrote no summary".to_owned(),
             };
-            return self.refuse(Refusal::Compact, &format!("Nothing was compacted: {why}."));
+            self.refuse(Refusal::Compact, &format!("Nothing was compacted: {why}."))?;
+            return Ok(false);
         };
         self.append(RecordBody::Compacted(Compacted {
             op,
             kept_from,
             summary,
         }))?;
-        Ok(())
+        Ok(true)
+    }
+
+    /// Compacts before a request when the last one left too little room:
+    /// less than a quarter window's tool result and a reply, which comes
+    /// before 90% of the window. Returns `false` when the turn must
+    /// stop: two compactions in a row compacted nothing or freed too little.
+    pub(super) async fn compact_if_full(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<bool, SessionError> {
+        let caps = self.capabilities();
+        let context = self.fold()?.context;
+        let window = u64::from(caps.max_context);
+        let reply = u64::from(self.limits.max_output_tokens.min(caps.max_output));
+        // A quarter of the window is more than the tenth that 90% leaves, so
+        // this room always runs out first.
+        let full = window.saturating_sub(context) < window / 4 + reply;
+        if context == 0 {
+            // Nothing is known since the last compaction: the next request
+            // says whether it freed enough.
+            return Ok(true);
+        }
+        if !full {
+            self.compactions_in_a_row = 0;
+            return Ok(true);
+        }
+        if self.compactions_in_a_row >= MAX_COMPACTIONS_IN_A_ROW {
+            self.refuse(
+                Refusal::Compact,
+                "The context is still full after two compactions; start a new session, or ask for less at once.",
+            )?;
+            return Ok(false);
+        }
+        self.compactions_in_a_row += 1;
+        self.compact(cancel).await?;
+        Ok(true)
     }
 }
 
