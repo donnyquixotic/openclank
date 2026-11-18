@@ -225,7 +225,7 @@ fn input_queued_before_the_end_is_given_back_unsent() {
 }
 
 #[test]
-fn commands_are_never_given_back_and_messages_come_back_on_their_own() {
+fn unstarted_commands_come_back_after_messages_so_no_draft_runs_a_message() {
     let store = Store::new();
     crashed(
         &store,
@@ -247,18 +247,10 @@ fn commands_are_never_given_back_and_messages_come_back_on_their_own() {
         _ => None,
     });
     let returned = returned.unwrap();
-    assert_eq!(returned.inputs, [Seq(8)]);
-    assert_eq!(returned.text, "explain this:\ngit clean -fd");
-    let not_run = h.bodies().into_iter().find_map(|body| match body {
-        RecordBody::CommandRan(ran) if ran.input == Seq(7) => Some(ran.text),
-        _ => None,
-    });
-    assert_eq!(
-        not_run.as_deref(),
-        Some("The session ended before it ran, so it did not run.")
-    );
+    assert_eq!(returned.inputs, [Seq(8), Seq(7)]);
+    assert_eq!(returned.text, "explain this:\ngit clean -fd\n\n!git status");
     let left = h.conversation();
-    assert_eq!(left.ran, [Seq(5), Seq(7)]);
+    assert_eq!(left.ran, [Seq(5)]);
     assert!(left.commands.is_empty() && !left.message_waiting);
 }
 

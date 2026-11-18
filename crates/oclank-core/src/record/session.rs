@@ -131,7 +131,7 @@ pub struct UserInput {
 
 impl UserInput {
     /// The command this input runs when it is a `!command` you typed in the
-    /// terminal: everything after the `!`, trimmed, when that is not empty.
+    /// terminal: everything after the `!`, exactly, when that is not blank.
     /// Text from `exec` or piped in is never a command.
     #[must_use]
     pub fn command(&self) -> Option<&str> {
@@ -142,8 +142,7 @@ impl UserInput {
 /// The command `text` holds after a leading `!`, if any.
 fn command_in(text: &str) -> Option<&str> {
     text.strip_prefix('!')
-        .map(str::trim)
-        .filter(|command| !command.is_empty())
+        .filter(|command| !command.trim().is_empty())
 }
 
 /// A `!command` is about to run; written and synced first, so a session

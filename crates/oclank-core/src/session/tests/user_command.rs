@@ -138,3 +138,51 @@ fn text_from_exec_is_never_a_command() {
         }]
     );
 }
+
+#[test]
+fn a_command_runs_exactly_as_typed() {
+    let typed = "printf '<%s>\\n' report\\ ";
+    let (_, ran, _) = session_with(&[&format!("!{typed}")], |body| {
+        matches!(body, RecordBody::CommandRan(_))
+    });
+    assert_eq!(ran, [typed]);
+}
+
+#[test]
+fn a_command_typed_during_a_turn_runs_when_the_turn_ends() {
+    let provider = Arc::new(FakeProvider::new(vec![reply("done")]));
+    let store = Store::new();
+    let backend = shell::Backend::default();
+    let ran = Arc::clone(&backend.ran);
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.shell = Some(Arc::new(backend));
+    let (sender, commands) = mpsc::channel(8);
+    let sink = move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind {
+            let command = match appended.record.body {
+                RecordBody::TurnStarted(_) => Command::Submit(crate::frontend::Submission {
+                    text: "!pwd".to_owned(),
+                    source: InputSource::Tui,
+                }),
+                RecordBody::CommandRan(_) => Command::Quit,
+                _ => return,
+            };
+            sender.try_send(command).unwrap();
+        }
+    };
+    let mut session = Session::start(writer(&store), setup, Box::new(sink)).unwrap();
+    session.submit("go".to_owned(), InputSource::Tui).unwrap();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    assert_eq!(*ran.lock().unwrap(), ["pwd"]);
+    let bodies = files::bodies_of(&store);
+    let order: Vec<&str> = bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::TurnFinished(_) => Some("turn finished"),
+            RecordBody::CommandStarted(_) => Some("command started"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["turn finished", "command started"]);
+    assert_eq!(provider.requests().len(), 1);
+}

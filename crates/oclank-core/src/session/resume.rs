@@ -19,9 +19,6 @@ const INTERRUPTED: &str = "The session ended while this call was running, so it 
 /// it, and it never runs again by itself.
 const INTERRUPTED_COMMAND: &str = "The session ended while it was running, so it may have completed. Check its effect before running it again.";
 
-/// What a `!command` queued when the session ended says.
-const COMMAND_NOT_RUN: &str = "The session ended before it ran, so it did not run.";
-
 /// What the model is told of a call that never ran.
 const NOT_RUN: &str = "The session ended before this call ran.";
 
@@ -50,32 +47,29 @@ impl Session {
                 cost_usd: Spending::default(),
             }))?;
         }
-        // A `!command` is never given back, where it could join a message
-        // into one draft: one that started without an end is closed as one
-        // that may have completed, and one that never started as not run.
-        // Each then waits for the next turn to deliver, as one that ran does.
-        let closed = left
-            .interrupted
-            .iter()
-            .map(|&input| (input, INTERRUPTED_COMMAND))
-            .chain(
-                left.commands
-                    .iter()
-                    .map(|(input, _)| (*input, COMMAND_NOT_RUN)),
-            );
-        let mut commands = left.ran.clone();
-        for (input, text) in closed {
+        // A `!command` that started without an end is closed as one that may
+        // have completed; it waits for the next turn, as one that ran does.
+        for &input in &left.interrupted {
             session.append(RecordBody::CommandRan(CommandRan {
                 input,
                 exit: None,
-                text: text.to_owned(),
+                text: INTERRUPTED_COMMAND.to_owned(),
             }))?;
-            commands.push(input);
         }
+        // The rest is given back unsent, messages before commands: a draft
+        // that starts with a message goes to the model as text, so no Enter
+        // runs a message as a command.
+        let unstarted: Vec<Seq> = left.commands.iter().map(|(input, _)| *input).collect();
         let returned: Vec<Seq> = left
             .queued
-            .into_iter()
-            .filter(|seq| !commands.contains(seq))
+            .iter()
+            .copied()
+            .filter(|seq| {
+                !left.ran.contains(seq)
+                    && !left.interrupted.contains(seq)
+                    && !unstarted.contains(seq)
+            })
+            .chain(unstarted.iter().copied())
             .collect();
         if !returned.is_empty() {
             let text = session.texts(&returned);
@@ -93,15 +87,19 @@ impl Session {
         Ok(session)
     }
 
-    /// The texts of the `user_input` records `inputs` names, a blank line
-    /// between each.
+    /// The texts of the `user_input` records `inputs` names, in that order,
+    /// a blank line between each.
     fn texts(&self, inputs: &[Seq]) -> String {
-        self.records
+        inputs
             .iter()
-            .filter(|record| inputs.contains(&record.seq))
-            .filter_map(|record| match &record.body {
-                RecordBody::UserInput(input) => Some(input.text.as_str()),
-                _ => None,
+            .filter_map(|seq| {
+                self.records
+                    .iter()
+                    .find(|record| record.seq == *seq)
+                    .and_then(|record| match &record.body {
+                        RecordBody::UserInput(input) => Some(input.text.as_str()),
+                        _ => None,
+                    })
             })
             .collect::<Vec<_>>()
             .join("\n\n")
