@@ -90,7 +90,7 @@ fn the_name_defaults_to_the_directory_and_block_descriptions_are_read() {
     assert_eq!(problems, Vec::<String>::new());
     assert_eq!(
         skills.get("release-notes").unwrap().description,
-        "Drafts release notes from the log."
+        "Drafts release notes from the log.\n"
     );
 }
 
@@ -254,6 +254,14 @@ fn frontmatter_values_are_read_as_yaml_strings() {
             "---\nname: 'lint'\ndescription: >-\n  Runs the\n  linters.\n---\n",
         ),
         (
+            "user/plain/SKILL.md",
+            "---\nname: plain\ndescription:\n  Deploy the service.\n  Use for releases.\n---\n",
+        ),
+        (
+            "user/escaped/SKILL.md",
+            "---\nname: \"\\u0065scaped\"\ndescription: \"Spans\n  two lines.\"\n---\n",
+        ),
+        (
             "user/quote/SKILL.md",
             "---\nname: \"quote\" # named\ndescription: \"Says \\\"hi\\\" # not a comment\"\n---\n",
         ),
@@ -261,9 +269,17 @@ fn frontmatter_values_are_read_as_yaml_strings() {
     assert_eq!(problems, Vec::<String>::new());
     assert_eq!(
         skills.get("deploy").unwrap().description,
-        "Ships it.\nCarefully."
+        "Ships it.\nCarefully.\n"
     );
     assert_eq!(skills.get("lint").unwrap().description, "Runs the linters.");
+    assert_eq!(
+        skills.get("plain").unwrap().description,
+        "Deploy the service. Use for releases."
+    );
+    assert_eq!(
+        skills.get("escaped").unwrap().description,
+        "Spans two lines."
+    );
     assert_eq!(
         skills.get("quote").unwrap().description,
         "Says \"hi\" # not a comment"

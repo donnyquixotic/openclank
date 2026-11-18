@@ -9,6 +9,8 @@ use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
 
+use saphyr::{LoadableYamlNode, Yaml};
+
 use crate::permissions::Exclusions;
 use crate::redact::Redactor;
 
@@ -178,6 +180,7 @@ impl Skills {
         let skills = self.skills.iter().map(|skill| {
             let description: String = skill
                 .description
+                .trim_end()
                 .chars()
                 .take(MAX_DESCRIPTION_CHARS)
                 .collect();
@@ -278,7 +281,10 @@ fn load(
         return Err(format!("SKILL.md passes {} KiB", MAX_BYTES / 1024));
     }
     let text = fs::read_to_string(&path).map_err(|error| error.to_string())?;
-    let (fields, body) = frontmatter(&text).ok_or("SKILL.md starts with no frontmatter")?;
+    let (lines, body) = frontmatter(&text).ok_or("SKILL.md starts with no frontmatter")?;
+    let documents = Yaml::load_from_str(&lines.join("\n"))
+        .map_err(|error| format!("its frontmatter is not YAML: {error}"))?;
+    let fields = documents.first().cloned().unwrap_or(Yaml::BadValue);
     let folder = dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -293,7 +299,7 @@ fn load(
         return Err(format!("/{name} is a command of its own"));
     }
     let description = field(&fields, "description")
-        .filter(|description| !description.is_empty())
+        .filter(|description| !description.trim().is_empty())
         .ok_or("it has no description")?;
     let skill = Skill {
         name,
@@ -326,67 +332,9 @@ fn frontmatter(text: &str) -> Option<(Vec<&str>, &str)> {
     None
 }
 
-/// The value of `key` among the frontmatter's `lines`, read as YAML reads
-/// a string: quoted, plain with any ` #` comment dropped, or a `|` or `>`
-/// block, with its chomping and indentation indicators, of the indented
-/// lines after it, kept as lines or folded into one.
-fn field(lines: &[&str], key: &str) -> Option<String> {
-    let index = lines.iter().position(|line| {
-        line.strip_prefix(key)
-            .is_some_and(|rest| rest.starts_with(':'))
-    })?;
-    let value = lines[index][key.len() + 1..].trim();
-    let block = |join: &str| {
-        lines[index + 1..]
-            .iter()
-            .take_while(|line| line.is_empty() || line.starts_with([' ', '\t']))
-            .map(|line| line.trim())
-            .collect::<Vec<_>>()
-            .join(join)
-            .trim()
-            .to_owned()
-    };
-    let indicator = uncommented(value);
-    let is_block = |style: char| {
-        indicator.strip_prefix(style).is_some_and(|rest| {
-            rest.chars()
-                .all(|c| c == '+' || c == '-' || c.is_ascii_digit())
-        })
-    };
-    Some(if is_block('|') {
-        block("\n")
-    } else if is_block('>') {
-        block(" ")
-    } else if let Some(quoted) = quoted(value) {
-        quoted
-    } else {
-        indicator.to_owned()
-    })
-}
-
-/// `value` without a trailing ` #` comment.
-fn uncommented(value: &str) -> &str {
-    value.find(" #").map_or(value, |at| &value[..at]).trim_end()
-}
-
-/// The text of a single- or double-quoted `value`, whatever follows its
-/// closing quote, with `''`, `\"` and `\\` unescaped.
-fn quoted(value: &str) -> Option<String> {
-    let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-    let mut text = String::new();
-    let mut chars = value[1..].chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' if quote == '"' => text.extend(chars.next()),
-            c if c == quote && quote == '\'' && chars.peek() == Some(&'\'') => {
-                chars.next();
-                text.push('\'');
-            }
-            c if c == quote => return Some(text),
-            c => text.push(c),
-        }
-    }
-    None
+/// The string `key` holds in the frontmatter, if it holds a string.
+fn field(frontmatter: &Yaml<'_>, key: &str) -> Option<String> {
+    frontmatter.as_mapping_get(key)?.as_str().map(str::to_owned)
 }
 
 fn valid_name(name: &str) -> bool {
