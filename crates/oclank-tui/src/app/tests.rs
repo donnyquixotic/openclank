@@ -267,6 +267,29 @@ fn finished(app: &mut App) -> Vec<String> {
 }
 
 #[test]
+fn init_asks_the_model_to_draft_an_agents_md() {
+    let mut app = app();
+    let Some(Command::Submit(submission)) = submit(&mut app, "/init") else {
+        panic!("/init sent nothing");
+    };
+    assert!(
+        submission.text.starts_with("Write an AGENTS.md"),
+        "{}",
+        submission.text
+    );
+    let Some(Command::Submit(submission)) = submit(&mut app, "/init skip the vendored code") else {
+        panic!("/init sent nothing");
+    };
+    assert!(
+        submission
+            .text
+            .ends_with("\n\nThe user adds: skip the vendored code"),
+        "{}",
+        submission.text
+    );
+}
+
+#[test]
 fn help_and_cost_show_notes_and_send_nothing() {
     let mut app = app();
     assert_eq!(submit(&mut app, "/help"), None);

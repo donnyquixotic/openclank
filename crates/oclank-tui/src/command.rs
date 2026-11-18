@@ -19,16 +19,23 @@ pub(crate) enum Typed {
     Help,
     /// `/cost`: what the session has spent.
     Cost,
+    /// `/init`: ask the model to draft an AGENTS.md, with what the user
+    /// typed after it, trimmed; empty when nothing.
+    Init(String),
 }
 
+/// What `/init` sends the model, before anything typed after it.
+const INIT_PROMPT: &str = "Write an AGENTS.md for coding agents working in this repository, at its root, or in this folder when it is not in one. Read the build files, the README, the CI configuration and some of the source first. Cover the exact commands to build, test, lint and format; the layout; and the conventions an agent would not guess from the code. Keep it short and invent nothing. If an AGENTS.md exists, improve it in place and keep what it says.";
+
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 15] = [
+pub(crate) const HELP: [&str; 16] = [
     "commands:",
     "  /help                this list",
     "  /model [name]        list the models, or switch to one",
     "  /permissions [mode]  show the mode and the rules, or switch the mode",
     "  /resume [number]     list this folder's other sessions, or resume one",
     "  /cost                what this session has spent",
+    "  /init [text]         have the model draft an AGENTS.md",
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
     "  @path                attach a file to your message",
@@ -87,7 +94,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 5] = ["cost", "help", "model", "permissions", "resume"];
+pub const COMMANDS: [&str; 6] = ["cost", "help", "init", "model", "permissions", "resume"];
 
 /// Reads one submitted line.
 pub(crate) fn parse(text: String) -> Typed {
@@ -97,6 +104,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("resume", rest)) => Typed::Resume(resume(rest)),
         Some(("help", _)) => Typed::Help,
         Some(("cost", _)) => Typed::Cost,
+        Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         _ => Typed::Input(text),
     }
 }
@@ -126,6 +134,15 @@ fn resume(rest: &str) -> ResumeCommand {
             Ok(picked) if picked > 0 => ResumeCommand::Pick(picked),
             _ => ResumeCommand::Usage,
         },
+    }
+}
+
+/// What `/init` sends: its prompt, then `extra` as the user's own words.
+pub(crate) fn init_prompt(extra: &str) -> String {
+    if extra.is_empty() {
+        INIT_PROMPT.to_owned()
+    } else {
+        format!("{INIT_PROMPT}\n\nThe user adds: {extra}")
     }
 }
 
@@ -245,6 +262,11 @@ mod tests {
             ("/help models", Typed::Help),
             ("/cost", Typed::Cost),
             ("/cost\n", Typed::Cost),
+            ("/init", Typed::Init(String::new())),
+            (
+                "/init  focus on the CLI\n",
+                Typed::Init("focus on the CLI".to_owned()),
+            ),
         ] {
             assert_eq!(parse(text.to_owned()), typed, "{text}");
         }
