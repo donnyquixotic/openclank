@@ -470,14 +470,15 @@ impl Context<'_> {
     }
 
     /// Whether `part` only asks a program on the `PATH` for its version:
-    /// `<name> --version` or `<name> -V`, where the name has no slash and
-    /// the program it finds resolves, links followed, to a file outside the
-    /// workspace, so the project cannot supply it.
+    /// `<name> --version`, where the name has no slash and the program it
+    /// finds resolves, links followed, to a file outside the workspace, so
+    /// the project cannot supply it. `-V` is left out: in vi and others it
+    /// is not the version.
     fn version_check(&self, part: &Part) -> bool {
         let [program, flag] = part.words() else {
             return false;
         };
-        matches!(flag.text(), "--version" | "-V")
+        flag.text() == "--version"
             && !program.expanded()
             && !program.text().contains(['/', '\\'])
             && !RUNS_NEXT_WORD.contains(&program.text())

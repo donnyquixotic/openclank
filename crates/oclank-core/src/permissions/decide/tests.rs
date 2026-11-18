@@ -163,7 +163,9 @@ fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
 fn a_version_check_of_a_program_outside_the_workspace_runs() {
     fixture("", None).check(&[
         (AskMode, "cargo --version", Allow),
-        (ReadOnly, "node -V", Allow),
+        (ReadOnly, "node --version", Allow),
+        // `-V` is verbose in vi and others, not always the version.
+        (AskMode, "node -V", Ask),
         (AutoEdit, "cargo --version && node --version && ls", Allow),
         (AskMode, "timeout 5 cargo --version", Allow),
         (AskMode, "devtool --version", Ask),
@@ -177,7 +179,7 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AskMode, "PATH=bin cargo --version", Ask),
         (AskMode, "$TOOL --version", Ask),
         (AskMode, "time --version", Ask),
-        (AskMode, "exec -V", Ask),
+        (AskMode, "exec --version", Ask),
         (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
     ]);
 }
