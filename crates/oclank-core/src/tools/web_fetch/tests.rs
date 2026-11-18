@@ -79,3 +79,22 @@ fn a_result_names_the_page_and_notes_a_cut() {
         "https://example.com/ redirects to https://other.example/, on another host; fetch that URL to follow it."
     );
 }
+
+#[test]
+fn a_key_across_the_cut_is_redacted_before_the_text_is_cut() {
+    let key = "fixture-key-0123456789abcdefghijklmnop";
+    let mut redactor = Redactor::new();
+    redactor.add_key(key).unwrap();
+    let text = format!(
+        "{}{key}{}",
+        "a".repeat(MAX_TEXT_BYTES - 10),
+        "b".repeat(100)
+    );
+    let asked = Url::parse("https://example.com/").unwrap();
+    let shown = result(&asked, &page(&text, false), &redactor);
+    assert!(
+        !shown.contains(&key[..12]),
+        "{}",
+        &shown[shown.len() - 80..]
+    );
+}

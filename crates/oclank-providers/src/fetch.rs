@@ -8,7 +8,7 @@ use oclank_core::tools::web_fetch::{FetchError, Fetched, Fetcher, MAX_DOWNLOAD_B
 use oclank_core::tools::{Stop, Stopped};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
 use reqwest::redirect::{Attempt, Policy};
-use reqwest::{Client, Response, Url};
+use reqwest::{Client, ClientBuilder, Response, Url};
 use tokio::time::Instant;
 
 use crate::http::{Raced, install_crypto_provider, race};
@@ -41,8 +41,12 @@ impl WebFetcher {
     ///
     /// Returns [`ClientError`] when the HTTP client cannot be set up.
     pub fn new() -> Result<Self, ClientError> {
+        Self::with(Client::builder())
+    }
+
+    fn with(builder: ClientBuilder) -> Result<Self, ClientError> {
         install_crypto_provider();
-        let client = Client::builder()
+        let client = builder
             .user_agent(concat!("oclank/", env!("CARGO_PKG_VERSION")))
             .no_proxy()
             .redirect(Policy::custom(within_host))
@@ -54,7 +58,31 @@ impl WebFetcher {
         Ok(Self { client })
     }
 
-    async fn get(&self, url: &Url) -> Result<Fetched, FetchError> {
+    /// Fetches `url` under `stop`. The body is rendered on a blocking
+    /// task raced under the same stop, so a long render cannot outlast it.
+    async fn fetch_under(&self, url: &Url, stop: &Stop) -> Result<Fetched, FetchError> {
+        let deadline = Instant::from_std(stop.deadline());
+        let (page_url, kind, body, cut) = match within(self.download(url), stop, deadline).await?? {
+            Downloaded::Redirect(target) => return Ok(Fetched::Redirect(target)),
+            Downloaded::Body {
+                url,
+                kind,
+                body,
+                cut,
+            } => (url, kind, body, cut),
+        };
+        let rendering = tokio::task::spawn_blocking(move || render(&kind, &body));
+        let text = within(rendering, stop, deadline)
+            .await?
+            .map_err(|error| FetchError::Failed(error.to_string()))??;
+        Ok(Fetched::Page(Page {
+            url: page_url,
+            text,
+            cut,
+        }))
+    }
+
+    async fn download(&self, url: &Url) -> Result<Downloaded, FetchError> {
         let mut response = self
             .client
             .get(url.clone())
@@ -66,7 +94,7 @@ impl WebFetcher {
         if status.is_redirection() {
             // The policy stopped here: the target is on another host.
             return redirect_target(&response)
-                .map(Fetched::Redirect)
+                .map(Downloaded::Redirect)
                 .ok_or_else(|| FetchError::Status(status.to_string()));
         }
         if !status.is_success() {
@@ -85,16 +113,12 @@ impl WebFetcher {
             }
             body.extend_from_slice(&chunk);
         }
-        let text = match kind {
-            Kind::Html => html2text::from_read(body.as_slice(), RENDER_WIDTH)
-                .map_err(|error| FetchError::Failed(error.to_string()))?,
-            Kind::Text => String::from_utf8_lossy(&body).into_owned(),
-        };
-        Ok(Fetched::Page(Page {
+        Ok(Downloaded::Body {
             url: page_url,
-            text,
+            kind,
+            body,
             cut,
-        }))
+        })
     }
 }
 
@@ -104,15 +128,47 @@ impl Fetcher for WebFetcher {
             .enable_all()
             .build()
             .map_err(|error| FetchError::Failed(error.to_string()))?;
-        runtime.block_on(async {
-            let deadline = Instant::from_std(stop.deadline());
-            let idle = deadline.saturating_duration_since(Instant::now());
-            match race(self.get(url), stop.cancel(), idle, deadline).await {
-                Raced::Done(fetched) => fetched,
-                Raced::Cancelled => Err(Stopped::Cancelled.into()),
-                Raced::TimedOut => Err(Stopped::TimedOut.into()),
-            }
-        })
+        let fetched = runtime.block_on(self.fetch_under(url, stop));
+        // A stopped fetch may leave a blocking task running, a stalled name
+        // lookup or a render; dropping the runtime would wait for it.
+        runtime.shutdown_background();
+        fetched
+    }
+}
+
+/// What a download found.
+enum Downloaded {
+    Body {
+        url: Url,
+        kind: Kind,
+        body: Vec<u8>,
+        /// Whether it stopped at [`MAX_DOWNLOAD_BYTES`].
+        cut: bool,
+    },
+    /// A redirect to another host.
+    Redirect(Url),
+}
+
+/// Waits for `future` until `stop` fires.
+async fn within<F: Future>(
+    future: F,
+    stop: &Stop,
+    deadline: Instant,
+) -> Result<F::Output, FetchError> {
+    let idle = deadline.saturating_duration_since(Instant::now());
+    match race(future, stop.cancel(), idle, deadline).await {
+        Raced::Done(output) => Ok(output),
+        Raced::Cancelled => Err(Stopped::Cancelled.into()),
+        Raced::TimedOut => Err(Stopped::TimedOut.into()),
+    }
+}
+
+/// The body as text: HTML rendered, other text as sent.
+fn render(kind: &Kind, body: &[u8]) -> Result<String, FetchError> {
+    match kind {
+        Kind::Html => html2text::from_read(body, RENDER_WIDTH)
+            .map_err(|error| FetchError::Failed(error.to_string())),
+        Kind::Text => Ok(String::from_utf8_lossy(body).into_owned()),
     }
 }
 
@@ -172,4 +228,46 @@ fn failed(error: reqwest::Error) -> FetchError {
         source = cause.source();
     }
     FetchError::Failed(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::thread;
+
+    use reqwest::dns::{Name, Resolve, Resolving};
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+
+    /// A name lookup that blocks a thread far past any test's deadline.
+    struct Stalled;
+
+    impl Resolve for Stalled {
+        fn resolve(&self, _: Name) -> Resolving {
+            Box::pin(async {
+                let blocked =
+                    tokio::task::spawn_blocking(|| thread::sleep(Duration::from_secs(20)));
+                blocked.await.ok();
+                Err("stalled".into())
+            })
+        }
+    }
+
+    #[test]
+    fn a_stalled_lookup_does_not_hold_a_stopped_fetch() {
+        let fetcher = WebFetcher::with(Client::builder().dns_resolver(Arc::new(Stalled))).unwrap();
+        let began = std::time::Instant::now();
+        let stop = Stop::new(CancellationToken::new(), began + Duration::from_millis(200));
+        let result = fetcher.fetch(&Url::parse("https://stalled.example/").unwrap(), &stop);
+        assert!(
+            matches!(result, Err(FetchError::Stopped(Stopped::TimedOut))),
+            "{result:?}"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            began.elapsed()
+        );
+    }
 }
