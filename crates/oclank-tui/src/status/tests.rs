@@ -158,3 +158,33 @@ fn a_summary_outside_a_turn_shows_as_work_until_its_own_end() {
         "nothing interrupted runs again on resume"
     );
 }
+
+#[test]
+fn a_compaction_inside_a_turn_leaves_the_turn_running() {
+    use oclank_core::record::{Compacted, RecordBody, RequestStarted, Seq};
+    let mut status = Status::default();
+    status.apply(&turn_started());
+    status.record(&RecordBody::RequestStarted(RequestStarted {
+        op: Seq(9),
+        attempt: 1,
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/model".to_owned(),
+    }));
+    status.record(&RecordBody::Compacted(Compacted {
+        op: Seq(9),
+        kept_from: 3,
+        summary: "The summary.".to_owned(),
+    }));
+    assert!(status.working(), "the turn goes on");
+    status.apply(&turn_finished(TurnEnd::Completed));
+    assert!(!status.working());
+    status.apply(&turn_started());
+    status.record(&RecordBody::RequestStarted(RequestStarted {
+        op: Seq(10),
+        attempt: 1,
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/model".to_owned(),
+    }));
+    status.apply(&turn_finished(TurnEnd::Completed));
+    assert!(!status.working(), "a turn's own request ends with the turn");
+}
