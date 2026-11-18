@@ -18,9 +18,11 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
 use crate::command::{
-    self, MODEL_USAGE, ModelCommand, PermissionCommand, RESUME_USAGE, ResumeCommand, Typed,
+    self, Completion, MODEL_USAGE, ModelCommand, PermissionCommand, RESUME_USAGE, ResumeCommand,
+    Typed,
 };
 use crate::input::{Edit, Input};
+use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::screen;
 use crate::status::Status;
@@ -48,8 +50,17 @@ pub struct App {
     resume: Option<SessionId>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
+    /// The list `/model` or `/resume` opened, while no approval is open.
+    picker: Option<(Picker, Picking)>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
+}
+
+/// Which command's list is open.
+#[derive(Clone, Copy)]
+enum Picking {
+    Model,
+    Resume,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -198,6 +209,26 @@ impl App {
             }
             return answer;
         }
+        if let Some((picker, picking)) = &mut self.picker
+            && !ctrl
+        {
+            return match picker.key(key.code) {
+                Picked::Open => None,
+                Picked::Closed => {
+                    self.picker = None;
+                    None
+                }
+                Picked::Chosen(index) => {
+                    let picking = *picking;
+                    self.picker = None;
+                    self.picked(picking, index)
+                }
+            };
+        }
+        if key.code == KeyCode::Tab {
+            self.complete();
+            return None;
+        }
         match key.code {
             KeyCode::Esc if self.working() => Some(Command::Cancel),
             KeyCode::Char('c') if ctrl => {
@@ -215,6 +246,48 @@ impl App {
                 Edit::Submitted(text) => self.submitted(text),
                 Edit::Edited | Edit::Ignored => None,
             },
+        }
+    }
+
+    /// What picking the item at `index` of a `picking` list does.
+    fn picked(&mut self, picking: Picking, index: usize) -> Option<Command> {
+        match picking {
+            Picking::Model => self.models.get(index).map(|model| {
+                Command::SetModel(Binding {
+                    endpoint: model.endpoint.clone().into(),
+                    model: model.model.clone().into(),
+                    effort: None,
+                })
+            }),
+            Picking::Resume => {
+                self.resume = self
+                    .sessions
+                    .iter()
+                    .rev()
+                    .nth(index)
+                    .map(|session| session.id);
+                self.resume.map(|_| Command::Quit)
+            }
+        }
+    }
+
+    /// Completes the model a `/model` line names as far as the models
+    /// agree, or lists the ones that match.
+    fn complete(&mut self) {
+        let (line, at_end) = self.input.text();
+        if !at_end {
+            return;
+        }
+        match command::complete_model(line, &self.models) {
+            Some(Completion::Line(line)) => self.input.replace(line),
+            Some(Completion::Candidates(names)) => {
+                let shown: Vec<String> = names
+                    .iter()
+                    .map(|name| format!("  {}", self.redactor.redact(name)))
+                    .collect();
+                self.transcript.notice(&shown);
+            }
+            None => {}
         }
     }
 
@@ -247,8 +320,12 @@ impl App {
                 source: InputSource::Tui,
             })),
             Typed::Resume(ResumeCommand::List) => {
-                self.transcript
-                    .notice(&command::session_list(&self.sessions));
+                let listed = command::session_items(&self.sessions);
+                self.picker = Picker::new("Resume a session:", listed, 0)
+                    .map(|picker| (picker, Picking::Resume));
+                if self.picker.is_none() {
+                    self.transcript.notice(&["no other session in this folder"]);
+                }
                 None
             }
             Typed::Resume(ResumeCommand::Pick(number)) => {
@@ -271,11 +348,22 @@ impl App {
                 effort: None,
             })),
             Typed::Model(ModelCommand::List) => {
-                let listed: Vec<String> = command::model_list(&self.models)
+                let names: Vec<String> = self
+                    .models
                     .iter()
-                    .map(|line| self.redactor.redact(line).into_owned())
+                    .map(|model| self.redactor.redact(&model.to_string()).into_owned())
                     .collect();
-                self.transcript.notice(&listed);
+                let current = self.status.model().and_then(|current| {
+                    self.models
+                        .iter()
+                        .position(|model| model.to_string() == current)
+                });
+                self.picker = Picker::new("Switch the model:", names, current.unwrap_or(0))
+                    .map(|picker| (picker, Picking::Model));
+                if self.picker.is_none() {
+                    self.transcript
+                        .notice(&["no model to switch to is configured"]);
+                }
                 None
             }
             Typed::Model(ModelCommand::Usage) => {
@@ -315,7 +403,10 @@ impl App {
         let prompt = if self.answers_blocked && self.answer_context().is_some() {
             Some(vec![crate::row::Row::plain("Review the display above.")])
         } else {
-            self.prompt.as_ref().map(Prompt::rows)
+            self.prompt
+                .as_ref()
+                .map(Prompt::rows)
+                .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
         };
         View {
             live: self

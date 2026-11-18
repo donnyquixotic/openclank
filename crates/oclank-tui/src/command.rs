@@ -2,8 +2,6 @@
 //! of one is read here; every other line, a `/` the
 //! interface does not know included, goes to the model as written.
 
-use std::iter;
-
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{Listed, PermissionMode};
 
@@ -33,9 +31,9 @@ const INIT_PROMPT: &str = "Write an AGENTS.md for coding agents working in this 
 pub(crate) const HELP: [&str; 17] = [
     "commands:",
     "  /help                this list",
-    "  /model [name]        list the models, or switch to one",
+    "  /model [name]        pick a model, or switch to the one named; Tab completes it",
     "  /permissions [mode]  show the mode and the rules, or switch the mode",
-    "  /resume [number]     list this folder's other sessions, or resume one",
+    "  /resume [number]     pick one of this folder's other sessions to resume",
     "  /cost                what this session has spent",
     "  /config              the settings and the files they come from",
     "  /init [text]         have the model draft an AGENTS.md",
@@ -158,32 +156,26 @@ pub(crate) fn init_prompt(extra: &str) -> String {
     }
 }
 
-/// The note `/resume` alone shows: `sessions`, newest first and numbered as
-/// `/resume` picks them, each with when it started and how it began, then
-/// how to pick one.
-pub(crate) fn session_list(sessions: &[Listed]) -> Vec<String> {
-    if sessions.is_empty() {
-        return vec!["no other session in this folder".to_owned()];
-    }
-    let listed = sessions.iter().rev().enumerate().map(|(index, session)| {
-        // RFC 3339 down to the minute, with the `T` as a space.
-        let started = session.started_at.get(..16).unwrap_or(&session.started_at);
-        let began = session.first_input.as_deref().map_or_else(
-            || "(no input)".to_owned(),
-            |text| {
-                let line = text.lines().next().unwrap_or_default();
-                line.chars().take(FIRST_INPUT_CHARS).collect()
-            },
-        );
-        format!(
-            "  {}  {}  {began}",
-            index + 1,
-            started.replacen('T', " ", 1)
-        )
-    });
-    iter::once("sessions in this folder, newest first:".to_owned())
-        .chain(listed)
-        .chain(iter::once(RESUME_USAGE.to_owned()))
+/// The items `/resume` alone lists: `sessions`, newest first and numbered
+/// as `/resume` and a number picks them, each with when it started and how
+/// it began.
+pub(crate) fn session_items(sessions: &[Listed]) -> Vec<String> {
+    sessions
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(index, session)| {
+            // RFC 3339 down to the minute, with the `T` as a space.
+            let started = session.started_at.get(..16).unwrap_or(&session.started_at);
+            let began = session.first_input.as_deref().map_or_else(
+                || "(no input)".to_owned(),
+                |text| {
+                    let line = text.lines().next().unwrap_or_default();
+                    line.chars().take(FIRST_INPUT_CHARS).collect()
+                },
+            );
+            format!("{}  {}  {began}", index + 1, started.replacen('T', " ", 1))
+        })
         .collect()
 }
 
@@ -198,18 +190,46 @@ fn model(rest: &str) -> ModelCommand {
     }
 }
 
-/// The note `/model` alone shows: the models it can switch to, then how to.
-pub(crate) fn model_list(models: &[ModelRef]) -> Vec<String> {
-    let listed: Vec<String> = if models.is_empty() {
-        vec!["no model to switch to is configured".to_owned()]
+/// What Tab does to a `/model` line.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Completion {
+    /// The line completed as far as the matching models agree.
+    Line(String),
+    /// The models that match, when they agree on nothing more.
+    Candidates(Vec<String>),
+}
+
+/// Completes the model name of `line`, a `/model` and the start of a name,
+/// from `models`; `None` when `line` is no such line or no model matches.
+pub(crate) fn complete_model(line: &str, models: &[ModelRef]) -> Option<Completion> {
+    let typed = line.strip_prefix("/model ")?;
+    if typed.contains(char::is_whitespace) {
+        return None;
+    }
+    let names: Vec<String> = models
+        .iter()
+        .map(ToString::to_string)
+        .filter(|name| name.starts_with(typed))
+        .collect();
+    let first = names.first()?;
+    let agreed = names
+        .iter()
+        .map(|name| common_prefix(first, name))
+        .min()
+        .unwrap_or(first.len());
+    if agreed > typed.len() {
+        Some(Completion::Line(format!("/model {}", &first[..agreed])))
     } else {
-        let names = models.iter().map(|model| format!("  {model}"));
-        iter::once("models:".to_owned()).chain(names).collect()
-    };
-    listed
-        .into_iter()
-        .chain(iter::once(MODEL_USAGE.to_owned()))
-        .collect()
+        Some(Completion::Candidates(names))
+    }
+}
+
+/// The length in bytes of the start `a` and `b` share.
+fn common_prefix(a: &str, b: &str) -> usize {
+    a.char_indices()
+        .zip(b.chars())
+        .find(|((_, x), y)| x != y)
+        .map_or_else(|| a.len().min(b.len()), |((at, _), _)| at)
 }
 
 #[cfg(test)]
@@ -268,6 +288,36 @@ mod tests {
     }
 
     #[test]
+    fn tab_completes_a_model_as_far_as_the_matches_agree() {
+        let models: Vec<ModelRef> = [
+            "openrouter/vendor/alpha",
+            "openrouter/vendor/alpine",
+            "local/qwen",
+        ]
+        .map(|text| text.parse().unwrap())
+        .into();
+        let complete = |line: &str| complete_model(line, &models);
+        assert_eq!(
+            complete("/model l"),
+            Some(Completion::Line("/model local/qwen".to_owned()))
+        );
+        assert_eq!(
+            complete("/model open"),
+            Some(Completion::Line("/model openrouter/vendor/alp".to_owned()))
+        );
+        assert_eq!(
+            complete("/model openrouter/vendor/alp"),
+            Some(Completion::Candidates(vec![
+                "openrouter/vendor/alpha".to_owned(),
+                "openrouter/vendor/alpine".to_owned(),
+            ]))
+        );
+        assert_eq!(complete("/model x"), None);
+        assert_eq!(complete("/models l"), None);
+        assert_eq!(complete("/model a b"), None);
+    }
+
+    #[test]
     fn help_and_cost_are_read_with_or_without_text_after_them() {
         for (text, typed) in [
             ("/help", Typed::Help),
@@ -283,24 +333,6 @@ mod tests {
         ] {
             assert_eq!(parse(text.to_owned()), typed, "{text}");
         }
-    }
-
-    #[test]
-    fn the_model_list_names_each_model_or_says_there_is_none() {
-        let models = ["openrouter/vendor/model", "local/qwen"].map(|text| text.parse().unwrap());
-        assert_eq!(
-            model_list(&models),
-            [
-                "models:",
-                "  openrouter/vendor/model",
-                "  local/qwen",
-                MODEL_USAGE
-            ]
-        );
-        assert_eq!(
-            model_list(&[]),
-            ["no model to switch to is configured", MODEL_USAGE]
-        );
     }
 
     #[test]
@@ -323,7 +355,7 @@ mod tests {
     }
 
     #[test]
-    fn the_session_list_numbers_the_newest_first_by_how_each_began() {
+    fn the_sessions_are_numbered_newest_first_by_how_each_began() {
         let session = |id: &str, at: &str, input: Option<&str>| Listed {
             id: id.parse().unwrap(),
             workspace: "/work".to_owned(),
@@ -343,15 +375,13 @@ mod tests {
             ),
         ];
         assert_eq!(
-            session_list(&sessions),
+            session_items(&sessions),
             [
-                "sessions in this folder, newest first:",
-                "  1  2026-11-16 10:42  (no input)",
-                "  2  2026-11-15 09:30  fix the parser",
-                RESUME_USAGE,
+                "1  2026-11-16 10:42  (no input)",
+                "2  2026-11-15 09:30  fix the parser",
             ]
         );
-        assert_eq!(session_list(&[]), ["no other session in this folder"]);
+        assert_eq!(session_items(&[]), Vec::<String>::new());
     }
 
     #[test]
