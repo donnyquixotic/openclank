@@ -311,13 +311,19 @@ fn auto_edit_removes_a_file_the_session_created_and_asks_for_another() {
         PermissionMode::AutoEdit,
         &[
             ("a", "write", r#"{"path":"scratch.txt","content":"x"}"#),
-            ("b", "shell", r#"{"command":"rm -f scratch.txt"}"#),
-            ("c", "shell", r#"{"command":"rm kept.txt"}"#),
+            (
+                "b",
+                "edit",
+                r#"{"path":"scratch.txt","old_string":"x","new_string":"y"}"#,
+            ),
+            ("c", "shell", r#"{"command":"rm -f scratch.txt"}"#),
+            ("d", "shell", r#"{"command":"rm kept.txt"}"#),
         ],
         vec![PromptAnswer::No],
         None,
         Some(Arc::new(backend)),
     );
+    assert_eq!(fs::read_to_string(root.join("scratch.txt")).unwrap(), "y");
     assert_eq!(*ran.lock().unwrap(), ["rm -f scratch.txt"]);
     assert_eq!(prompts(&bodies).len(), 1);
 }

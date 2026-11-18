@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 
 use super::*;
@@ -14,12 +15,24 @@ struct Fixture {
     _scratch: Scratch,
     workspace: Workspace,
     files: RuleFiles,
+    /// `src/scratch.rs` and `../outside.rs` as the session wrote them, and
+    /// `src/changed.rs` and `src/swapped.rs`, changed since, the second to
+    /// text of the same length.
+    created: HashMap<PathBuf, Written>,
 }
 
 fn fixture(global: &str, config: Option<&str>) -> Fixture {
     let scratch = Scratch::new();
     scratch.file("config/rules.toml", global);
     scratch.file("repo/src/main.rs", "");
+    for (path, now) in [
+        ("repo/src/scratch.rs", "made"),
+        ("outside.rs", "made"),
+        ("repo/src/changed.rs", "replaced"),
+        ("repo/src/swapped.rs", "mine"),
+    ] {
+        scratch.file(path, now);
+    }
     fs::create_dir_all(scratch.join("repo/.git")).unwrap();
     fs::create_dir_all(scratch.join("data")).unwrap();
     if let Some(config) = config {
@@ -31,9 +44,19 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
         Some(&scratch.join("config")),
         &scratch.join("data"),
     );
+    let created = [
+        workspace.root().join("src/scratch.rs"),
+        scratch.join("outside.rs"),
+        workspace.root().join("src/changed.rs"),
+        workspace.root().join("src/swapped.rs"),
+    ]
+    .into_iter()
+    .map(|path| (fs::canonicalize(path).unwrap(), Written::of(b"made")))
+    .collect();
     Fixture {
         _scratch: scratch,
         workspace,
+        created,
         files,
     }
 }
@@ -48,12 +71,7 @@ impl Fixture {
                 rules: &rules,
                 workspace: &self.workspace,
                 project_rules: self.files.project(),
-                created: &[
-                    self.workspace.root().join("src/scratch.rs"),
-                    self.workspace.root().parent().unwrap().join("outside.rs"),
-                ]
-                .into_iter()
-                .collect(),
+                created: &self.created,
             },
         )
     }
@@ -157,6 +175,14 @@ fn auto_edit_removes_only_files_the_session_created() {
         (AutoEdit, "rm -f", Ask),
         (AutoEdit, "cd src && rm scratch.rs", Ask),
         (AutoEdit, "rm ../outside.rs", Ask),
+        (AutoEdit, "rm src/changed.rs", Ask),
+        (AutoEdit, "rm src/swapped.rs", Ask),
+        (
+            AutoEdit,
+            "mv src/main.rs src/scratch.rs && rm src/scratch.rs",
+            Ask,
+        ),
+        (AutoEdit, "ls src && rm src/scratch.rs", Allow),
         (AskMode, "rm src/scratch.rs", Ask),
     ]);
 }

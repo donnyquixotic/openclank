@@ -15,6 +15,7 @@ use super::approval::Offer;
 use super::change_display::change_display;
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
+use crate::permissions::Written;
 use crate::record::{
     DenyReason, EditClass, ErrorClass, ErrorInfo, ForSession, JsonObject, Op, PermissionMode,
     RecordBody, ToolIntent, ToolOutcome, ToolStatus,
@@ -171,8 +172,9 @@ impl Session {
         let outcome = saved_outcome(&self.redactor, op, &change, saved, elapsed);
         if outcome.status == ToolStatus::Ok {
             let path = change.location().path();
-            if change.before().is_none() {
-                self.created.insert(path.to_owned());
+            if change.before().is_none() || self.created.contains_key(path) {
+                self.created
+                    .insert(path.to_owned(), Written::of(change.after()));
             }
             self.touched_this_turn.insert(path.to_owned());
         }
