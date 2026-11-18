@@ -41,6 +41,13 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
 impl Fixture {
     fn verdict(&self, mode: PermissionMode, command: &str) -> Verdict {
         let rules = self.files.load();
+        // The `PATH` finds `cargo` and `node` outside the workspace and
+        // `devtool` inside it.
+        let locate = |program: &str| match program {
+            "cargo" | "node" => Some(PathBuf::from("/usr/bin").join(program)),
+            "devtool" => Some(self.workspace.root().join("bin/devtool")),
+            _ => None,
+        };
         decide(
             command,
             &Context {
@@ -48,6 +55,7 @@ impl Fixture {
                 rules: &rules,
                 workspace: &self.workspace,
                 project_rules: self.files.project(),
+                locate: &locate,
             },
         )
     }
@@ -135,6 +143,24 @@ fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
     );
     assert_eq!(reason("cargo build"), "");
     assert_eq!(reason("make && cargo build"), "");
+}
+
+#[test]
+fn a_version_check_of_a_program_outside_the_workspace_runs() {
+    fixture("", None).check(&[
+        (AskMode, "cargo --version", Allow),
+        (ReadOnly, "node -V", Allow),
+        (AutoEdit, "cargo --version && node --version && ls", Allow),
+        (AskMode, "timeout 5 cargo --version", Allow),
+        (AskMode, "devtool --version", Ask),
+        (AskMode, "missing --version", Ask),
+        (AskMode, "./cargo --version", Ask),
+        (AskMode, "cargo --version --verbose", Ask),
+        (AskMode, "cargo -v", Ask),
+        (AskMode, "cd src && cargo --version", Ask),
+        (AskMode, "PATH=bin cargo --version", Ask),
+        (AskMode, "$TOOL --version", Ask),
+    ]);
 }
 
 #[test]

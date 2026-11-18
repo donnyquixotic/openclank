@@ -121,3 +121,31 @@ fn a_report_with_unknown_cleanup_is_unconfirmed_however_the_command_ended() {
         Err(CommandError::Stopped(Stopped::TimedOut))
     ));
 }
+
+#[test]
+fn a_program_is_located_in_the_first_path_directory_holding_it_as_an_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::fixture::Scratch::created("locate");
+    let (work, one, two) = (root.join("work"), root.join("one"), root.join("two"));
+    for (dir, name, mode) in [
+        (&one, "plain", 0o644),
+        (&two, "plain", 0o755),
+        (&one, "tool", 0o755),
+        (&two, "tool", 0o755),
+        (&work.join("bin"), "local", 0o755),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(name), "").unwrap();
+        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let mut backend = backend(Path::new("/bin/sh"), &work, Path::new("/unused"));
+    let path = std::env::join_paths([Path::new("bin"), &one, &two]).unwrap();
+    backend.environment = Environment::new([(OsString::from("PATH"), path)], &[]);
+    assert_eq!(backend.locate("tool"), Some(one.join("tool")));
+    assert_eq!(backend.locate("plain"), Some(two.join("plain")));
+    assert_eq!(
+        backend.locate("local"),
+        Some(work.join("bin").join("local"))
+    );
+    assert_eq!(backend.locate("missing"), None);
+}

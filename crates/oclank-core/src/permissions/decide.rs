@@ -5,7 +5,7 @@
 //! rule, or by being a built-in read-only command. A part that is none asks,
 //! and so does the whole command.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use super::command::{CommandLine, Part, Word, join, patterned};
 use super::rules::{Rule, Rules};
@@ -100,6 +100,10 @@ pub struct Context<'a> {
     /// The file "always" saves rules to, which its rules name as their
     /// source.
     pub project_rules: &'a Path,
+    /// Where a command naming a program finds it, as
+    /// [`CommandBackend::locate`](crate::tools::command::CommandBackend::locate)
+    /// says.
+    pub locate: &'a dyn Fn(&str) -> Option<PathBuf>,
 }
 
 /// What one top-level part needs.
@@ -378,6 +382,9 @@ impl Context<'_> {
         if self.read_only(part, changes_directory) {
             return Need::Runs("A built-in read-only command.".to_owned());
         }
+        if !changes_directory && self.version_check(part) {
+            return Need::Runs("A version check of a program outside the workspace.".to_owned());
+        }
         if self.mode == PermissionMode::AutoEdit && !changes_directory && self.file_command(part) {
             return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
         }
@@ -446,6 +453,21 @@ impl Context<'_> {
                 "git" => !changes_directory && git_reads(arguments),
                 _ => true,
             }
+    }
+
+    /// Whether `part` only asks a program on the `PATH` for its version:
+    /// `<name> --version` or `<name> -V`, where the name has no slash and
+    /// the program it finds is outside the workspace, so the project cannot
+    /// supply it.
+    fn version_check(&self, part: &Part) -> bool {
+        let [program, flag] = part.words() else {
+            return false;
+        };
+        matches!(flag.text(), "--version" | "-V")
+            && !program.expanded()
+            && !program.text().contains(['/', '\\'])
+            && (self.locate)(program.text())
+                .is_some_and(|found| !found.starts_with(self.workspace.root()))
     }
 
     /// Whether `cd` goes to a directory inside the workspace.
