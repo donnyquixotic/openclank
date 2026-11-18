@@ -26,6 +26,9 @@ pub struct CommandLine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     assignments: Vec<String>,
+    /// Whether an assignment's value expands, which can itself set a
+    /// variable before the command is found: `CI=$((PATH=0))`.
+    assignment_expands: bool,
     words: Vec<Word>,
 }
 
@@ -79,6 +82,12 @@ impl Part {
     #[must_use]
     pub fn assignments(&self) -> &[String] {
         &self.assignments
+    }
+
+    /// Whether a leading assignment's value holds an expansion.
+    #[must_use]
+    pub const fn assignment_expands(&self) -> bool {
+        self.assignment_expands
     }
 
     /// The words after the assignments and wrappers; the first is the
@@ -796,11 +805,16 @@ impl Part {
             .filter_map(|raw| raw.word.text.split_once('='))
             .map(|(name, _)| name.trim_end_matches('+').to_owned())
             .collect();
+        let assignment_expands = raws[..split].iter().any(|raw| raw.word.expanded);
         let mut words: Vec<Word> = raws[split..].iter().map(|raw| raw.word.clone()).collect();
         while let Some(skip) = wrapped(&words) {
             words.drain(..skip);
         }
-        Self { assignments, words }
+        Self {
+            assignments,
+            assignment_expands,
+            words,
+        }
     }
 }
 

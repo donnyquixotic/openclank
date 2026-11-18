@@ -164,6 +164,7 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         work.join("bin/tool"),
         work.join("payload/cargo"),
         work.join("bin/--version"),
+        work.join("0/cargo"),
         installed.join("cargo"),
         installed.join("time"),
     ] {
@@ -199,6 +200,17 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         decide("time --version cargo --version", &context).decision,
         Decision::Ask
     );
+    // The assignment sets PATH to the project's `0` before `cargo` is found.
+    for command in [
+        "CI=$((PATH=0)) cargo --version",
+        "CI=$((PATH=0)) true && cargo --version",
+    ] {
+        assert_eq!(
+            decide(command, &context).decision,
+            Decision::Ask,
+            "{command}"
+        );
+    }
     context.mode = PermissionMode::AutoEdit;
     let staged = "mkdir stage && cp payload/cargo stage/cargo && cargo --version";
     assert_eq!(decide(staged, &context).decision, Decision::Ask);

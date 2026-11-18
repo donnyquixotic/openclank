@@ -333,10 +333,11 @@ impl Context<'_> {
     /// What one top-level part needs under the mode and the rules, when the
     /// command changes directory and when its every part only reads.
     fn need(&self, part: &Part, changes_directory: bool, only_reads: bool) -> Need {
-        let safe = part
-            .assignments()
-            .iter()
-            .all(|name| SAFE_VARIABLES.contains(&name.as_str()));
+        let safe = !part.assignment_expands()
+            && part
+                .assignments()
+                .iter()
+                .all(|name| SAFE_VARIABLES.contains(&name.as_str()));
         let allow = (self.mode != PermissionMode::ReadOnly && safe)
             .then(|| self.rules.matching(Decision::Allow, part))
             .flatten();

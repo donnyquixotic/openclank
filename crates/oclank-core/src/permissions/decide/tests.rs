@@ -179,6 +179,8 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AskMode, "PATH=bin cargo --version", Ask),
         (AskMode, "$TOOL --version", Ask),
         (AskMode, "time --version", Ask),
+        (AskMode, "CI=$((PATH=0)) cargo --version", Ask),
+        (AskMode, "CI=$((PATH=0)) true && cargo --version", Ask),
         (AskMode, "exec --version", Ask),
         (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
     ]);
@@ -200,6 +202,8 @@ fn wrappers_and_safe_assignments_are_looked_past() {
         (AskMode, "RUST_LOG=debug RUST_BACKTRACE=1 cargo test", Allow),
         (AskMode, "LD_PRELOAD=x.so cargo test", Ask),
         (AskMode, "NO_COLOR=1 git status", Allow),
+        (AskMode, "CI=$((PATH=0)) ls", Ask),
+        (AskMode, "CI=\"$HOME\" ls", Ask),
         (AskMode, "PAGER=evil git log", Ask),
         (AskMode, "env cargo test", Ask),
     ]);
