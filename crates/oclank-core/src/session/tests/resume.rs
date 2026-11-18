@@ -225,7 +225,7 @@ fn input_queued_before_the_end_is_given_back_unsent() {
 }
 
 #[test]
-fn a_command_that_ran_waits_for_the_next_turn_and_one_that_may_not_have_is_given_back() {
+fn commands_are_never_given_back_and_messages_come_back_on_their_own() {
     let store = Store::new();
     crashed(
         &store,
@@ -237,7 +237,8 @@ fn a_command_that_ran_waits_for_the_next_turn_and_one_that_may_not_have_is_given
                 exit: Some(crate::record::Exit::Code(0)),
                 text: "Exit code 0. No output.".to_owned(),
             }),
-            input("!cargo build", InputState::Queued),
+            input("!git status", InputState::Queued),
+            input("explain this:\ngit clean -fd", InputState::Queued),
         ],
     );
     let h = resume(&store, Vec::new());
@@ -245,10 +246,19 @@ fn a_command_that_ran_waits_for_the_next_turn_and_one_that_may_not_have_is_given
         RecordBody::InputReturned(returned) => Some(returned),
         _ => None,
     });
-    assert_eq!(returned.unwrap().inputs, [Seq(7)]);
+    let returned = returned.unwrap();
+    assert_eq!(returned.inputs, [Seq(8)]);
+    assert_eq!(returned.text, "explain this:\ngit clean -fd");
+    let not_run = h.bodies().into_iter().find_map(|body| match body {
+        RecordBody::CommandRan(ran) if ran.input == Seq(7) => Some(ran.text),
+        _ => None,
+    });
+    assert_eq!(
+        not_run.as_deref(),
+        Some("The session ended before it ran, so it did not run.")
+    );
     let left = h.conversation();
-    assert_eq!(left.queued, [Seq(5)]);
-    assert_eq!(left.ran, [Seq(5)]);
+    assert_eq!(left.ran, [Seq(5), Seq(7)]);
     assert!(left.commands.is_empty() && !left.message_waiting);
 }
 

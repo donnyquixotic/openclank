@@ -91,7 +91,9 @@ impl Conversation {
                         if let Some(input) = inputs.remove(seq) {
                             let text = match (input.command(), ran.get(seq)) {
                                 (Some(command), Some(result)) => {
-                                    format!("The user ran `{command}` themselves. {result}")
+                                    format!(
+                                        "The user typed `!{command}` to run it themselves. {result}"
+                                    )
                                 }
                                 _ => input.text.clone(),
                             };

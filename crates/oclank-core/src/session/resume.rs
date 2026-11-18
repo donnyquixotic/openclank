@@ -19,6 +19,9 @@ const INTERRUPTED: &str = "The session ended while this call was running, so it 
 /// it, and it never runs again by itself.
 const INTERRUPTED_COMMAND: &str = "The session ended while it was running, so it may have completed. Check its effect before running it again.";
 
+/// What a `!command` queued when the session ended says.
+const COMMAND_NOT_RUN: &str = "The session ended before it ran, so it did not run.";
+
 /// What the model is told of a call that never ran.
 const NOT_RUN: &str = "The session ended before this call ran.";
 
@@ -47,20 +50,32 @@ impl Session {
                 cost_usd: Spending::default(),
             }))?;
         }
-        // A `!command` that ran stays for the next turn to deliver, and so
-        // does one that started without an end, closed as one that may have
-        // completed; one that never started is given back with the rest.
-        for &input in &left.interrupted {
+        // A `!command` is never given back, where it could join a message
+        // into one draft: one that started without an end is closed as one
+        // that may have completed, and one that never started as not run.
+        // Each then waits for the next turn to deliver, as one that ran does.
+        let closed = left
+            .interrupted
+            .iter()
+            .map(|&input| (input, INTERRUPTED_COMMAND))
+            .chain(
+                left.commands
+                    .iter()
+                    .map(|(input, _)| (*input, COMMAND_NOT_RUN)),
+            );
+        let mut commands = left.ran.clone();
+        for (input, text) in closed {
             session.append(RecordBody::CommandRan(CommandRan {
                 input,
                 exit: None,
-                text: INTERRUPTED_COMMAND.to_owned(),
+                text: text.to_owned(),
             }))?;
+            commands.push(input);
         }
         let returned: Vec<Seq> = left
             .queued
             .into_iter()
-            .filter(|seq| !left.ran.contains(seq) && !left.interrupted.contains(seq))
+            .filter(|seq| !commands.contains(seq))
             .collect();
         if !returned.is_empty() {
             let text = session.texts(&returned);

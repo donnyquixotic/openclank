@@ -143,6 +143,7 @@ impl Transcript {
                 self.note("input queued before the session ended is back in the input box, unsent");
             }
             RecordBody::CommandRan(ran) => {
+                self.running = false;
                 let ok = ran.exit == Some(oclank_core::record::Exit::Code(0));
                 let rows = ran
                     .text
@@ -151,6 +152,9 @@ impl Transcript {
                     .collect();
                 self.end_reply();
                 self.finish(rows);
+                for rows in mem::take(&mut self.queued) {
+                    self.finish(rows);
+                }
             }
             RecordBody::Repair(_) => self.note("a torn last record was cut off"),
             RecordBody::ToolCall(call) => self.tool_call(call),
@@ -158,7 +162,8 @@ impl Transcript {
                 self.change(requested.op, &requested.display);
             }
             RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome),
-            RecordBody::TurnStarted(_) => self.running = true,
+            // A command holds what is queued behind it, as a turn does.
+            RecordBody::TurnStarted(_) | RecordBody::CommandStarted(_) => self.running = true,
             RecordBody::TurnFinished(finished) => {
                 self.running = false;
                 self.end_reply();
@@ -170,7 +175,6 @@ impl Transcript {
                 }
             }
             RecordBody::Header(_)
-            | RecordBody::CommandStarted(_)
             | RecordBody::Shutdown(_)
             | RecordBody::Mode(_)
             | RecordBody::RequestStarted(_)

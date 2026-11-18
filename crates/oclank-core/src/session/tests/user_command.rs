@@ -74,7 +74,8 @@ fn a_command_runs_without_asking_and_the_next_message_delivers_its_result() {
         texts,
         [
             &ContentBlock::Text {
-                text: "The user ran `git status` themselves. Exit code 0. No output.".to_owned()
+                text: "The user typed `!git status` to run it themselves. Exit code 0. No output."
+                    .to_owned()
             },
             &ContentBlock::Text {
                 text: "explain".to_owned()
