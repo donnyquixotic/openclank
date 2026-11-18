@@ -118,6 +118,9 @@ impl App {
                         _ if self.transcript.command_prompt(op) => Kind::Command {
                             always: requested.always.clone(),
                         },
+                        _ if self.transcript.fetch_prompt(op) => Kind::Fetch {
+                            host: requested.always.first().cloned(),
+                        },
                         Some(ForSession::Edits) => Kind::Edit,
                         Some(ForSession::Reads { .. }) => Kind::Outside { read: true },
                         None => Kind::Outside { read: false },

@@ -21,6 +21,9 @@ pub(super) struct Operation {
 impl Transcript {
     /// Remembers an operation whose preview is shown when known.
     pub(super) fn tool_call(&mut self, call: &ToolCall) {
+        if call.tool == "web_fetch" {
+            self.fetches.insert(call.op);
+        }
         if DISPLAYED_TOOLS.contains(&call.tool.as_str()) {
             self.operations.insert(
                 call.op,
@@ -30,6 +33,11 @@ impl Transcript {
                 },
             );
         }
+    }
+
+    /// Whether this operation's approval is for a fetch.
+    pub(crate) fn fetch_prompt(&self, op: Op) -> bool {
+        self.fetches.contains(&op)
     }
 
     /// Whether this operation's approval is for a command rather than an edit.
@@ -79,6 +87,7 @@ impl Transcript {
 
     /// Shows the result a displayed operation ended with.
     pub(super) fn tool_outcome(&mut self, outcome: &ToolOutcome) {
+        self.fetches.remove(&outcome.op);
         if self.operations.remove(&outcome.op).is_none() {
             return;
         }

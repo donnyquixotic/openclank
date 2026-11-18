@@ -1,7 +1,8 @@
 //! The approval menu the keys answer while a prompt is open: yes, no, and
 //! what else the prompt offers, "yes for this session" for edits and reads
 //! outside the workspace, or "always" for a command, which shows the rules
-//! it saves for editing before they are saved.
+//! it saves for editing before they are saved, or for a fetch, which saves
+//! its host.
 
 use std::path::Path;
 
@@ -24,13 +25,16 @@ pub(crate) enum Kind {
     /// A command, with the rules "always" saves; none when it is not
     /// offered.
     Command { always: Vec<String> },
+    /// A fetch, with the host "always" saves; `None` when it is not offered.
+    Fetch { host: Option<String> },
 }
 
 /// What one choice of the menu does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
     Answer(PromptAnswer),
-    /// Opens the rules "always" saves for editing.
+    /// Opens the rules "always" saves for editing, or for a fetch saves its
+    /// host.
     Always,
 }
 
@@ -73,7 +77,13 @@ impl Prompt {
                     format!("Yes, and don't ask again for {}", rules.join(", ")),
                 ))
             }
-            Kind::Outside { read: false } | Kind::Command { .. } => None,
+            Kind::Fetch { host: Some(host) } => Some((
+                Choice::Always,
+                format!("Yes, and don't ask again for {host}"),
+            )),
+            Kind::Outside { read: false } | Kind::Command { .. } | Kind::Fetch { host: None } => {
+                None
+            }
         };
         let mut choices = vec![(Choice::Answer(PromptAnswer::Yes), 'y', "Yes".to_owned())];
         choices.extend(third.map(|(choice, label)| (choice, 'a', label)));
@@ -147,17 +157,22 @@ impl Prompt {
                 op: self.op,
                 answer,
             }),
-            Choice::Always => {
-                if let Kind::Command { always } = &self.kind {
+            Choice::Always => match &self.kind {
+                Kind::Command { always } => {
                     let text = always.join("; ");
                     self.editing = Some(Editing {
                         cursor: text.len(),
                         text,
                         problem: None,
                     });
+                    None
                 }
-                None
-            }
+                Kind::Fetch { host: Some(host) } => Some(Command::AnswerAlways {
+                    op: self.op,
+                    rules: host.clone(),
+                }),
+                Kind::Edit | Kind::Outside { .. } | Kind::Fetch { host: None } => None,
+            },
         }
     }
 
@@ -171,6 +186,7 @@ impl Prompt {
             Kind::Edit | Kind::Outside { read: false } => "Make this change?",
             Kind::Outside { read: true } => "Read outside the workspace?",
             Kind::Command { .. } => "Run this command?",
+            Kind::Fetch { .. } => "Fetch this page?",
         };
         let mut rows = vec![Row::plain(heading)];
         for (index, (_, key, text)) in self.choices.iter().enumerate() {
@@ -376,6 +392,30 @@ mod tests {
             answer(&mut prompt, KeyCode::Char('n')),
             Some(PromptAnswer::No)
         );
+    }
+
+    #[test]
+    fn a_fetch_offers_always_for_its_host_and_saves_it_at_once() {
+        let host = Some("example.com".to_owned());
+        let mut prompt = Prompt::new(Seq(7), Kind::Fetch { host });
+        assert_eq!(
+            labels(&prompt),
+            [
+                "Fetch this page?",
+                "› Yes (y)",
+                "  Yes, and don't ask again for example.com (a)",
+                "  No (n)",
+            ]
+        );
+        assert_eq!(
+            command(&mut prompt, KeyCode::Char('a')),
+            Some(Command::AnswerAlways {
+                op: Seq(7),
+                rules: "example.com".to_owned(),
+            })
+        );
+        let plain = Prompt::new(Seq(7), Kind::Fetch { host: None });
+        assert_eq!(labels(&plain).len(), 3);
     }
 
     #[test]
