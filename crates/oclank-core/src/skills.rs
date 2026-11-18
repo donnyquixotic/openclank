@@ -31,8 +31,11 @@ pub struct Skill {
     pub name: String,
     /// What the skill is for, as the prompt lists it, redacted.
     pub description: String,
-    /// The `SKILL.md` file, links resolved.
+    /// The `SKILL.md` in the skill's own directory, links in the directory
+    /// resolved: the file the model reads, beside the files it names.
     pub path: PathBuf,
+    /// The file `path` names, links resolved, which reads without asking.
+    file: PathBuf,
     /// The skill's directory as found, which invoking it reads again.
     dir: PathBuf,
     /// The directory, links resolved, which reads without asking.
@@ -46,7 +49,7 @@ pub struct Skill {
 pub struct Invoked {
     /// The skill's name, which its file still gives it.
     pub name: String,
-    /// The `SKILL.md` file, links resolved.
+    /// The `SKILL.md` in the skill's own directory.
     pub path: PathBuf,
     /// What the model receives: the skill's text with the arguments.
     pub text: String,
@@ -245,7 +248,7 @@ impl Skills {
             || self
                 .skills
                 .iter()
-                .any(|skill| skill.path == path || path.starts_with(&skill.resolved))
+                .any(|skill| skill.file == path || path.starts_with(&skill.resolved))
     }
 }
 
@@ -295,7 +298,8 @@ fn load(
     let skill = Skill {
         name,
         description: redactor.redact(&description).into_owned(),
-        path,
+        path: resolved.join("SKILL.md"),
+        file: path,
         dir: dir.to_owned(),
         resolved,
         within: within.map(Path::to_owned),
@@ -322,9 +326,10 @@ fn frontmatter(text: &str) -> Option<(Vec<&str>, &str)> {
     None
 }
 
-/// The value of `key` among the frontmatter's `lines`: one line of text,
-/// quoted or not, or a `>` or `|` block of the indented lines after it,
-/// folded into one line or kept as lines.
+/// The value of `key` among the frontmatter's `lines`, read as YAML reads
+/// a string: quoted, plain with any ` #` comment dropped, or a `|` or `>`
+/// block, with its chomping and indentation indicators, of the indented
+/// lines after it, kept as lines or folded into one.
 fn field(lines: &[&str], key: &str) -> Option<String> {
     let index = lines.iter().position(|line| {
         line.strip_prefix(key)
@@ -341,18 +346,47 @@ fn field(lines: &[&str], key: &str) -> Option<String> {
             .trim()
             .to_owned()
     };
-    Some(match value {
-        ">" | ">-" => block(" "),
-        "|" | "|-" => block("\n"),
-        _ => unquoted(value).to_owned(),
+    let indicator = uncommented(value);
+    let is_block = |style: char| {
+        indicator.strip_prefix(style).is_some_and(|rest| {
+            rest.chars()
+                .all(|c| c == '+' || c == '-' || c.is_ascii_digit())
+        })
+    };
+    Some(if is_block('|') {
+        block("\n")
+    } else if is_block('>') {
+        block(" ")
+    } else if let Some(quoted) = quoted(value) {
+        quoted
+    } else {
+        indicator.to_owned()
     })
 }
 
-fn unquoted(value: &str) -> &str {
-    ['"', '\'']
-        .iter()
-        .find_map(|&quote| value.strip_prefix(quote)?.strip_suffix(quote))
-        .unwrap_or(value)
+/// `value` without a trailing ` #` comment.
+fn uncommented(value: &str) -> &str {
+    value.find(" #").map_or(value, |at| &value[..at]).trim_end()
+}
+
+/// The text of a single- or double-quoted `value`, whatever follows its
+/// closing quote, with `''`, `\"` and `\\` unescaped.
+fn quoted(value: &str) -> Option<String> {
+    let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let mut text = String::new();
+    let mut chars = value[1..].chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quote == '"' => text.extend(chars.next()),
+            c if c == quote && quote == '\'' && chars.peek() == Some(&'\'') => {
+                chars.next();
+                text.push('\'');
+            }
+            c if c == quote => return Some(text),
+            c => text.push(c),
+        }
+    }
+    None
 }
 
 fn valid_name(name: &str) -> bool {

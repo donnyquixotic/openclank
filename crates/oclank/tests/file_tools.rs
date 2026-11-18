@@ -251,6 +251,10 @@ fn a_skill_file_linked_elsewhere_in_the_project_exempts_only_that_file() {
     assert!(skills.holds(&project.join("instructions.md")));
     assert!(skills.holds(&project.join(".oclank/skills/helper/notes.md")));
     assert!(!skills.holds(&project.join("sibling.txt")));
+    // The model reads the file beside the skill's own files.
+    let shown = project.join(".oclank/skills/helper/SKILL.md");
+    assert_eq!(skills.get("helper").unwrap().path, shown);
+    assert!(skills.listing().contains(&shown.display().to_string()));
 }
 
 #[test]

@@ -241,3 +241,31 @@ fn invoking_reads_the_skill_again_and_refuses_one_now_excluded_or_gone() {
         Some(Err("its SKILL.md no longer names it fix".to_owned()))
     );
 }
+
+#[test]
+fn frontmatter_values_are_read_as_yaml_strings() {
+    let (_scratch, skills, problems) = found(&[
+        (
+            "user/deploy/SKILL.md",
+            "---\nname: deploy # deployment helper\ndescription: |+\n  Ships it.\n  Carefully.\n---\n",
+        ),
+        (
+            "user/lint/SKILL.md",
+            "---\nname: 'lint'\ndescription: >-\n  Runs the\n  linters.\n---\n",
+        ),
+        (
+            "user/quote/SKILL.md",
+            "---\nname: \"quote\" # named\ndescription: \"Says \\\"hi\\\" # not a comment\"\n---\n",
+        ),
+    ]);
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(
+        skills.get("deploy").unwrap().description,
+        "Ships it.\nCarefully."
+    );
+    assert_eq!(skills.get("lint").unwrap().description, "Runs the linters.");
+    assert_eq!(
+        skills.get("quote").unwrap().description,
+        "Says \"hi\" # not a comment"
+    );
+}
