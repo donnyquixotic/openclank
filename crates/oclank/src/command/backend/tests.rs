@@ -163,7 +163,9 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
     for program in [
         work.join("bin/tool"),
         work.join("payload/cargo"),
+        work.join("bin/--version"),
         installed.join("cargo"),
+        installed.join("time"),
     ] {
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::write(&program, "").unwrap();
@@ -191,6 +193,8 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         Decision::Allow
     );
     assert_eq!(decide("tool --version", &context).decision, Decision::Ask);
+    // The shell runs the project's `--version` here, not the installed `time`.
+    assert_eq!(decide("time --version", &context).decision, Decision::Ask);
     context.mode = PermissionMode::AutoEdit;
     let staged = "mkdir stage && cp payload/cargo stage/cargo && cargo --version";
     assert_eq!(decide(staged, &context).decision, Decision::Ask);

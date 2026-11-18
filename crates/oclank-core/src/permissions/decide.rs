@@ -40,6 +40,13 @@ const READ_ONLY: [&str; 37] = [
     "ps", "git", "cd",
 ];
 
+/// Names the shell itself reads as running the next word, so with them a
+/// version flag is that word: `time --version` runs a program named
+/// `--version`.
+const RUNS_NEXT_WORD: [&str; 8] = [
+    "time", "exec", "eval", "command", "builtin", "source", ".", "coproc",
+];
+
 /// The variables a leading assignment may set without the command asking.
 const SAFE_VARIABLES: [&str; 8] = [
     "NODE_ENV",
@@ -473,6 +480,7 @@ impl Context<'_> {
         matches!(flag.text(), "--version" | "-V")
             && !program.expanded()
             && !program.text().contains(['/', '\\'])
+            && !RUNS_NEXT_WORD.contains(&program.text())
             && (self.locate)(program.text())
                 .and_then(|found| self.workspace.locate(found.to_str()?).ok())
                 .is_some_and(|location| !location.inside() && location.path().is_file())

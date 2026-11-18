@@ -25,6 +25,8 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
     for program in [
         "bin/cargo",
         "bin/node",
+        "bin/time",
+        "bin/exec",
         "repo/bin/devtool",
         "repo/bin/climbs",
     ] {
@@ -54,7 +56,7 @@ impl Fixture {
         // where nothing resolves.
         let outside = self.workspace.root().parent().unwrap();
         let locate = |program: &str| match program {
-            "cargo" | "node" => Some(outside.join("bin").join(program)),
+            "cargo" | "node" | "time" | "exec" => Some(outside.join("bin").join(program)),
             "devtool" => Some(self.workspace.root().join("bin/devtool")),
             "climbs" => Some(outside.join("bin/../repo/bin/climbs")),
             "dangling" => Some(outside.join("missing/dangling")),
@@ -174,6 +176,8 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AskMode, "cd src && cargo --version", Ask),
         (AskMode, "PATH=bin cargo --version", Ask),
         (AskMode, "$TOOL --version", Ask),
+        (AskMode, "time --version", Ask),
+        (AskMode, "exec -V", Ask),
         (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
     ]);
 }
