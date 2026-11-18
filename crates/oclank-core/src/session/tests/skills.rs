@@ -62,7 +62,7 @@ fn a_skill_is_listed_invoked_with_its_arguments_and_read_without_asking() {
     assert!(bodies.contains(&RecordBody::SkillLoaded(SkillLoaded {
         input,
         name: "deploy".to_owned(),
-        path: path.clone(),
+        path: Some(path.clone()),
         text: invoked.clone(),
     })));
     let request = &provider.requests()[0];

@@ -203,8 +203,8 @@ pub struct SkillLoaded {
     /// The `user_input` record that invoked it.
     pub input: Seq,
     pub name: String,
-    /// Its `SKILL.md` file.
-    pub path: String,
+    /// Its `SKILL.md` file; `None` for a built-in skill.
+    pub path: Option<String>,
     pub text: String,
 }
 

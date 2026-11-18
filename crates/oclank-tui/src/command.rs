@@ -32,7 +32,7 @@ pub(crate) enum Typed {
 const INIT_PROMPT: &str = "Write an AGENTS.md for coding agents working in this repository, at its root, or in this folder when it is not in one. Read the build files, the README, the CI configuration and some of the source first. Cover the exact commands to build, test, lint and format; the layout; and the conventions an agent would not guess from the code. Keep it short and invent nothing. If an AGENTS.md exists, improve it in place and keep what it says.";
 
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 19] = [
+pub(crate) const HELP: [&str; 23] = [
     "commands:",
     "  /help                this list",
     "  /model [name]        pick a model, or switch to the one named; Tab completes it",
@@ -43,6 +43,10 @@ pub(crate) const HELP: [&str; 19] = [
     "  /compact             summarize the earlier turns to free context",
     "  /diff                the working tree's changes, untracked files included",
     "  /init [text]         have the model draft an AGENTS.md",
+    "  /commit [text]       commit the changes in the repository's own style",
+    "  /pr [text]           push the branch and open a pull request",
+    "  /test [text]         run the tests and explain any failure",
+    "  /fix [text]          fix what you name, or the last review's findings",
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
     "  @path                attach a file to your message",
