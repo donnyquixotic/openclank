@@ -71,6 +71,7 @@ impl Session {
                 .rule_files
                 .as_ref()
                 .map_or_else(|| std::path::Path::new(""), RuleFiles::project),
+            created: &self.created,
         }
     }
 }

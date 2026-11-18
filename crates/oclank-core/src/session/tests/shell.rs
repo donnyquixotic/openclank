@@ -17,10 +17,11 @@ use crate::tools::command::{CommandBackend, CommandError};
 use crate::tools::{FileTools, ShellCall, Stop, Stopped};
 use crate::workspace::Workspace;
 
-/// Runs nothing: remembers each command it was asked to run, prints
-/// `output` and ends as `end` says.
-struct Backend {
-    ran: Arc<Mutex<Vec<String>>>,
+/// Runs nothing: remembers each command it was asked to run, does to the
+/// files what `effect` does for it, prints `output` and ends as `end` says.
+pub(super) struct Backend {
+    pub(super) ran: Arc<Mutex<Vec<String>>>,
+    pub(super) effect: Arc<dyn Fn(&str) + Send + Sync>,
     output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
 }
@@ -29,6 +30,7 @@ impl Default for Backend {
     fn default() -> Self {
         Self {
             ran: Arc::default(),
+            effect: Arc::new(|_| {}),
             output: Vec::new(),
             end: || Ok(Exit::Code(0)),
         }
@@ -43,6 +45,7 @@ impl CommandBackend for Backend {
         output: &mut dyn FnMut(&[u8]),
     ) -> Result<Exit, CommandError> {
         self.ran.lock().unwrap().push(call.command().to_owned());
+        (self.effect)(call.command());
         for chunk in self.output.chunks(4096) {
             output(chunk);
         }

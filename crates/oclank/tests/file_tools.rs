@@ -252,3 +252,27 @@ fn a_skill_file_linked_elsewhere_in_the_project_exempts_only_that_file() {
     assert!(skills.holds(&project.join(".oclank/skills/helper/notes.md")));
     assert!(!skills.holds(&project.join("sibling.txt")));
 }
+
+#[test]
+fn auto_edit_asks_before_removing_a_link_to_a_file_the_session_created() {
+    use std::collections::HashMap;
+
+    use oclank_core::permissions::{Context, Decision, Rules, Written, decide};
+    use oclank_core::record::PermissionMode;
+
+    let root = Scratch::new();
+    fs::write(root.0.join("scratch.txt"), "made").unwrap();
+    symlink(root.0.join("scratch.txt"), root.0.join("link.txt")).unwrap();
+    let workspace = Workspace::open(&root.0, &[]).unwrap();
+    let created = HashMap::from([(root.0.join("scratch.txt"), Written::of(b"made"))]);
+    let rules = Rules::default();
+    let context = Context {
+        mode: PermissionMode::AutoEdit,
+        rules: &rules,
+        workspace: &workspace,
+        project_rules: Path::new(""),
+        created: &created,
+    };
+    assert_eq!(decide("rm scratch.txt", &context).decision, Decision::Allow);
+    assert_eq!(decide("rm link.txt", &context).decision, Decision::Ask);
+}
