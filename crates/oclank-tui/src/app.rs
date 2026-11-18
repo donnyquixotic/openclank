@@ -194,7 +194,7 @@ impl App {
     }
 
     /// The question the keys answer now, if any.
-    pub(crate) fn question(&self) -> Option<Question> {
+    pub(crate) const fn question(&self) -> Option<Question> {
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.op())),
             (None, Some((_, Picking::Undo))) => Some(Question::Undo(self.undo_questions)),
