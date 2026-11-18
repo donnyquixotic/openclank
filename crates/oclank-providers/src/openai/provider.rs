@@ -166,8 +166,13 @@ impl Exchange<'_> {
     /// success.
     async fn open(&self, request: ModelRequest) -> Result<Reading, Failed> {
         let adapter = self.adapter;
-        let body = body(&request, adapter.dialect, &adapter.redactor)
-            .map_err(|error| Box::new(error.into()))?;
+        let body = body(
+            &request,
+            adapter.dialect,
+            adapter.capabilities.cache,
+            &adapter.redactor,
+        )
+        .map_err(|error| Box::new(error.into()))?;
         let (idle, deadline) = (
             request.limits.idle_timeout,
             Instant::now() + request.limits.total_timeout,

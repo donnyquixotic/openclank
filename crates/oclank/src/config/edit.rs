@@ -48,6 +48,7 @@ impl NewEntry {
             reasoning: Reasoning::None,
             open_weight: false,
             recommended: false,
+            cache_requested: false,
         }
     }
 }

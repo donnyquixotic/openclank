@@ -52,7 +52,7 @@ fn text(text: &str) -> ContentBlock {
 }
 
 fn json_body(request: &ModelRequest, dialect: Dialect) -> Value {
-    let bytes = body(request, dialect, &Redactor::new()).unwrap();
+    let bytes = body(request, dialect, Cache::Automatic, &Redactor::new()).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -184,11 +184,24 @@ fn the_dialect_decides_the_limit_usage_and_reasoning_fields() {
 fn a_body_past_its_bound_is_refused_before_it_is_whole() {
     let fits = "x".repeat(MAX_REQUEST_BYTES - 400);
     let request_fits = request(vec![message(MessageRole::User, vec![text(&fits)])]);
-    assert!(body(&request_fits, Dialect::default(), &Redactor::new()).is_ok());
+    assert!(
+        body(
+            &request_fits,
+            Dialect::default(),
+            Cache::Automatic,
+            &Redactor::new()
+        )
+        .is_ok()
+    );
     let over = "x".repeat(MAX_REQUEST_BYTES);
     let request_over = request(vec![message(MessageRole::User, vec![text(&over)])]);
     assert_eq!(
-        body(&request_over, Dialect::default(), &Redactor::new()),
+        body(
+            &request_over,
+            Dialect::default(),
+            Cache::Automatic,
+            &Redactor::new()
+        ),
         Err(RequestError::Refused(RefusedReason::RequestTooLarge))
     );
 }
@@ -208,7 +221,7 @@ fn a_key_in_a_body_is_sent_as_the_marker() {
         message(MessageRole::User, vec![text("the key is hunter2-hunter2")]),
         message(MessageRole::Assistant, vec![call]),
     ]);
-    let bytes = body(&request, Dialect::default(), &redactor).unwrap();
+    let bytes = body(&request, Dialect::default(), Cache::Automatic, &redactor).unwrap();
     let sent: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(
         sent["messages"][1]["content"],
@@ -236,7 +249,12 @@ fn parts_too_large_for_any_body_are_refused_before_they_are_built() {
         vec![call("a"), call("b")],
     )]);
     assert_eq!(
-        body(&two_calls, Dialect::default(), &Redactor::new()),
+        body(
+            &two_calls,
+            Dialect::default(),
+            Cache::Automatic,
+            &Redactor::new()
+        ),
         too_large
     );
     let two_texts = request(vec![message(
@@ -244,13 +262,23 @@ fn parts_too_large_for_any_body_are_refused_before_they_are_built() {
         vec![text(&half), text(&half)],
     )]);
     assert_eq!(
-        body(&two_texts, Dialect::default(), &Redactor::new()),
+        body(
+            &two_texts,
+            Dialect::default(),
+            Cache::Automatic,
+            &Redactor::new()
+        ),
         too_large
     );
     let mut long_system = request(Vec::new());
     long_system.system[0].text = "x".repeat(MAX_REQUEST_BYTES + 1);
     assert_eq!(
-        body(&long_system, Dialect::default(), &Redactor::new()),
+        body(
+            &long_system,
+            Dialect::default(),
+            Cache::Automatic,
+            &Redactor::new()
+        ),
         too_large
     );
 }
@@ -273,4 +301,20 @@ fn the_budget_refuses_what_it_cannot_hold_before_it_is_built() {
         budget.arguments(&args),
         Err(RequestError::Refused(RefusedReason::RequestTooLarge))
     );
+}
+
+#[test]
+fn a_model_whose_endpoint_caches_when_asked_gets_the_one_marker() {
+    let request = request(vec![message(MessageRole::User, vec![text("hi")])]);
+    let sent = |cache| {
+        let bytes = body(&request, Dialect::default(), cache, &Redactor::new()).unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    assert_eq!(
+        sent(Cache::Requested)["cache_control"],
+        serde_json::json!({ "type": "ephemeral" })
+    );
+    for cache in [Cache::Automatic, Cache::None] {
+        assert!(sent(cache).get("cache_control").is_none(), "{cache:?}");
+    }
 }
