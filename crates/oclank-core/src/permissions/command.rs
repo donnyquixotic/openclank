@@ -37,8 +37,9 @@ pub struct Part {
 pub struct Word {
     text: String,
     expanded: bool,
-    /// Whether an unquoted brace expansion, such as `{a,b}` or `{1..3}`,
-    /// turns the word into others the reader never sees.
+    /// Whether an unquoted `{` could start a brace expansion, such as
+    /// `{a,b}` or `{1..3}`, turning the word into others the reader never
+    /// sees.
     braced: bool,
 }
 
@@ -127,7 +128,7 @@ impl Word {
         &self.text
     }
 
-    /// Whether an unquoted brace expansion turns the word into others.
+    /// Whether an unquoted `{` could start a brace expansion.
     #[must_use]
     pub const fn braced(&self) -> bool {
         self.braced
@@ -454,7 +455,6 @@ impl Lexer {
         // Whether every character so far is unquoted, as an assignment's
         // name must be.
         let mut bare = true;
-        let mut brace = Brace::default();
         while let Some(c) = self.peek() {
             match c {
                 '<' | '>' if self.peek_at(1) == Some('(') => self.substitution(&mut raw, 1)?,
@@ -480,7 +480,7 @@ impl Lexer {
                 }
                 _ => {
                     raw.word.expanded |= c == '~' && raw.word.text.is_empty();
-                    brace.read(c, &mut raw.word.braced);
+                    raw.word.braced |= c == '{';
                     raw.word.text.push(c);
                     self.pos += 1;
                     continue;
@@ -660,40 +660,6 @@ impl Lexer {
 /// expansion, quoted or not.
 pub(super) fn patterned(word: &Word) -> bool {
     word.text.contains(['*', '?', '[', '{'])
-}
-
-/// What the unquoted characters of a word say about brace expansion so far.
-#[derive(Default)]
-struct Brace {
-    /// Inside an unquoted `{`.
-    open: bool,
-    /// An unquoted `,` or `..` since it opened.
-    separated: bool,
-    /// The last unquoted character was a `.`.
-    dot: bool,
-}
-
-impl Brace {
-    /// Takes the unquoted `c`, and marks the word `braced` when it closes a
-    /// brace that holds a separator, as `{a,b}` and `{1..3}` do.
-    fn read(&mut self, c: char, braced: &mut bool) {
-        match c {
-            '{' => {
-                *self = Self {
-                    open: true,
-                    ..Self::default()
-                }
-            }
-            ',' if self.open => self.separated = true,
-            '.' if self.open && self.dot => self.separated = true,
-            '}' if self.open => {
-                *braced |= self.separated;
-                self.open = false;
-            }
-            _ => {}
-        }
-        self.dot = c == '.';
-    }
 }
 
 /// Whether `text` is a shell variable name.
