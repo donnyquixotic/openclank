@@ -31,6 +31,8 @@ pub enum Command {
     SetMode(PermissionMode),
     /// Asks for the mode and the rules in force.
     ShowPermissions,
+    /// Compacts the conversation once no turn runs.
+    Compact,
     /// Ends the session cleanly.
     Quit,
 }

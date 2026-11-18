@@ -299,6 +299,7 @@ impl App {
                 self.transcript.notice(&[command::PERMISSIONS_USAGE]);
                 None
             }
+            Typed::Compact => Some(Command::Compact),
             Typed::Config => {
                 self.transcript.notice(&self.settings);
                 None

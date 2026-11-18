@@ -166,6 +166,10 @@ impl Transcript {
                 }
             }
             RecordBody::Repair(_) => self.note("a torn last record was cut off"),
+            RecordBody::Compacted(compacted) => self.note(&format!(
+                "compacted: turns 1 to {} are now a summary",
+                compacted.kept_from - 1
+            )),
             RecordBody::ToolCall(call) => self.tool_call(call),
             RecordBody::ApprovalRequested(requested) => {
                 self.change(requested.op, &requested.display);

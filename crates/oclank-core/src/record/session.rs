@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::tool::Exit;
-use super::types::{Seq, Spending, Usage};
+use super::types::{Op, Seq, Spending, Usage};
 
 /// The first record of a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +172,17 @@ pub struct InputReturned {
     pub inputs: Vec<Seq>,
     /// Their texts, a blank line between each, as the input box takes them.
     pub text: String,
+}
+
+/// Earlier turns replaced by a summary the model wrote, freeing room in
+/// its context window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compacted {
+    /// The request that wrote the summary.
+    pub op: Op,
+    /// The first turn kept as it was; every turn before it is summarized.
+    pub kept_from: u32,
+    pub summary: String,
 }
 
 /// A file a `user_input` named as `@path`, with the text the model receives

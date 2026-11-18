@@ -1,0 +1,196 @@
+//! `/compact`: the earlier turns become the model's summary, recorded with
+//! the request that wrote it, and later requests start from it.
+
+use super::fake::failing;
+use super::*;
+use crate::provider::{ContentBlock, ProviderError, RefusedReason, ToolChoice};
+use crate::record::Compacted;
+
+fn compacted(h: &Harness) -> Vec<Compacted> {
+    h.bodies()
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::Compacted(compacted) => Some(compacted),
+            _ => None,
+        })
+        .collect()
+}
+
+fn errors(h: &Harness) -> Vec<String> {
+    h.bodies()
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::Error(error) => Some(error.message),
+            _ => None,
+        })
+        .collect()
+}
+
+fn first_text(message: &Message) -> &str {
+    match &message.content[0] {
+        ContentBlock::Text { text } => text,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_turns_before_the_last_two_become_the_summary() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        reply("The summary."),
+        reply("Four."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    let [record] = compacted(&h).try_into().unwrap();
+    assert_eq!(record.kept_from, 2);
+    assert_eq!(record.summary, "The summary.");
+    let requests = h.provider.requests();
+    let summary_request = &requests[3];
+    assert_eq!(summary_request.tools, []);
+    assert_eq!(summary_request.tool_choice, ToolChoice::None);
+    assert_eq!(summary_request.messages.len(), 3, "turn 1 and the prompt");
+    assert!(first_text(summary_request.messages.last().unwrap()).starts_with("Summarize"));
+    let streamed =
+        h.events.lock().unwrap().iter().any(
+            |event| matches!(&event.kind, EventKind::TextDelta { op, .. } if *op == record.op),
+        );
+    assert!(!streamed, "the summary is not shown as a reply");
+    h.say("d");
+    let next = &h.provider.requests()[4];
+    assert!(
+        first_text(&next.messages[0])
+            .starts_with("Turns 1 to 1 of this conversation were compacted")
+            && first_text(&next.messages[0]).ends_with("The summary."),
+        "{:?}",
+        next.messages[0]
+    );
+    assert_eq!(
+        first_text(&next.messages[1]),
+        "b",
+        "turn 2 is kept as it was"
+    );
+    assert_eq!(
+        next.messages.len(),
+        6,
+        "the summary, turns 2 and 3, and the new input"
+    );
+    assert_eq!(
+        h.conversation().messages[..6],
+        next.messages[..],
+        "a resume folds the same"
+    );
+}
+
+#[test]
+fn a_session_too_short_to_compact_says_so_and_sends_nothing() {
+    let mut h = harness(vec![reply("One."), reply("Two.")]);
+    h.say("a");
+    h.say("b");
+    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    assert_eq!(compacted(&h), []);
+    assert!(
+        errors(&h)[0].starts_with("Nothing to compact yet"),
+        "{:?}",
+        errors(&h)
+    );
+    assert_eq!(h.provider.requests().len(), 2);
+}
+
+#[test]
+fn a_failed_summary_compacts_nothing_and_says_why() {
+    let refused = ProviderError::Refused {
+        reason: RefusedReason::RequestTooLarge,
+    };
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        failing(refused),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    assert_eq!(compacted(&h), []);
+    assert!(
+        errors(&h)[0].starts_with("Nothing was compacted: "),
+        "{:?}",
+        errors(&h)
+    );
+    assert_eq!(
+        h.conversation().messages.len(),
+        6,
+        "the turns stay as they were"
+    );
+}
+
+#[test]
+fn a_second_compaction_summarizes_the_first_summary_and_what_followed() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        reply("First summary."),
+        reply("Four."),
+        reply("Second summary."),
+        reply("Five."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    h.say("d");
+    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    let records = compacted(&h);
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record.kept_from)
+            .collect::<Vec<_>>(),
+        [2, 3]
+    );
+    let second = &h.provider.requests()[5];
+    let texts: Vec<&str> = second.messages.iter().map(first_text).collect();
+    assert!(texts[0].ends_with("First summary."), "{texts:?}");
+    assert_eq!(texts[1..3], ["b", "Two."], "turn 2, summarized now");
+    assert!(texts[3].starts_with("Summarize"), "{texts:?}");
+    h.say("e");
+    let next = &h.provider.requests()[6];
+    let texts: Vec<&str> = next.messages.iter().map(first_text).collect();
+    assert!(
+        texts[0].starts_with("Turns 1 to 2 of this conversation")
+            && texts[0].ends_with("Second summary.")
+    );
+    assert_eq!(texts[1..], ["c", "Three.", "d", "Four.", "e"]);
+}
+
+#[test]
+fn the_compact_command_compacts_once_no_turn_runs() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        reply("The summary."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    let (sender, commands) = tokio::sync::mpsc::channel(4);
+    sender.try_send(Command::Compact).unwrap();
+    drop(sender);
+    let Harness { session, store, .. } = h;
+    block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    let summaries: Vec<String> = files::bodies_of(&store)
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::Compacted(compacted) => Some(compacted.summary),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(summaries, ["The summary."]);
+}
