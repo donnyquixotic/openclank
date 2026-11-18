@@ -4,11 +4,11 @@ expression: backend
 ---
 "Still going                                                 "
 "                                                            "
-"models:                                                     "
-"  local/qwen                                                "
 "switch with /model endpoint/model                           "
 "                                                            "
 "switched to openrouter/vendor/other, from the next turn     "
+"                                                            "
+"                                                            "
 "                                                            "
 "                                                            "
 "────────────────────────────────────────────────────────────"
