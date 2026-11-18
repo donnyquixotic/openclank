@@ -4,7 +4,7 @@
 use super::fake::failing;
 use super::*;
 use crate::provider::{ContentBlock, ProviderError, RefusedReason, ToolChoice};
-use crate::record::Compacted;
+use crate::record::{Compacted, Op};
 
 fn compacted(h: &Harness) -> Vec<Compacted> {
     h.bodies()
@@ -193,4 +193,52 @@ fn the_compact_command_compacts_once_no_turn_runs() {
         })
         .collect();
     assert_eq!(summaries, ["The summary."]);
+}
+
+#[test]
+fn a_retryable_failure_is_retried_under_the_same_operation() {
+    let refused = ProviderError::Refused {
+        reason: RefusedReason::ConnectionRefused,
+    };
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        failing(refused),
+        reply("The summary."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    let [record] = compacted(&h).try_into().unwrap();
+    let attempts: Vec<(Op, u32)> = h
+        .bodies()
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::RequestStarted(started) if started.op == record.op => {
+                Some((started.op, started.attempt))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(attempts, [(record.op, 1), (record.op, 2)]);
+}
+
+#[test]
+fn a_cancelled_summary_leaves_the_turns_as_they_were() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply("Three."),
+        vec![Scripted::Cancel],
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    let before = h.conversation().messages;
+    block_on(h.session.compact(&CancellationToken::new())).unwrap();
+    assert_eq!(compacted(&h), []);
+    assert_eq!(errors(&h), ["Nothing was compacted: it was cancelled."]);
+    assert_eq!(h.conversation().messages, before);
 }

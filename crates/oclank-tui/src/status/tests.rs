@@ -116,3 +116,35 @@ fn the_line_shows_how_full_the_window_is_once_a_request_says() {
     })));
     assert_eq!(shown(&status), "$0 · 75% of context");
 }
+
+#[test]
+fn a_summary_outside_a_turn_is_work_and_a_compaction_clears_the_meter() {
+    use oclank_core::frontend::ContextUse;
+    use oclank_core::record::{Compacted, RecordBody, RequestStarted, Seq};
+    let mut status = Status::default();
+    status.apply(&event(EventKind::Context(ContextUse {
+        tokens: 180_000,
+        window: 200_000,
+    })));
+    let started = RecordBody::RequestStarted(RequestStarted {
+        op: Seq(9),
+        attempt: 1,
+        endpoint: "openrouter".to_owned(),
+        model: "vendor/model".to_owned(),
+    });
+    status.record(&started);
+    assert!(status.working(), "a cancel stops the summary");
+    status.record(&RecordBody::Compacted(Compacted {
+        op: Seq(9),
+        kept_from: 3,
+        summary: "The summary.".to_owned(),
+    }));
+    assert!(!status.working());
+    assert_eq!(shown(&status), "$0");
+    status.record(&started);
+    status.record(&RecordBody::Error(oclank_core::record::EngineError {
+        class: "compact".to_owned(),
+        message: "Nothing was compacted: it was cancelled.".to_owned(),
+    }));
+    assert!(!status.working(), "a compaction that failed is over");
+}

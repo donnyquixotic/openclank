@@ -55,24 +55,34 @@ impl Session {
         let mut request = self.request(messages, &caps, op);
         request.tools = Vec::new();
         request.tool_choice = ToolChoice::None;
-        self.append(RecordBody::RequestStarted(RequestStarted {
-            op,
-            attempt: 1,
-            endpoint: self.active.model.endpoint.to_string(),
-            model: self.active.model.model.to_string(),
-        }))?;
-        let outcome = self.stream(request, false, cancel).await?;
-        let ended = Ended::of(outcome, &self.redactor, 2, self.pause.jitter());
-        let cost = self.cost(&ended.usage)?;
-        self.append(RecordBody::RequestOutcome(RequestOutcome {
-            op,
-            attempt: 1,
-            status: ended.status,
-            error: ended.error.clone(),
-            usage: ended.usage,
-            cost_usd: cost,
-            stop_reason: ended.stop.as_ref().map(Into::into),
-        }))?;
+        // Attempts as a turn's request makes them, under the same retry
+        // policy; each is recorded under the one operation.
+        let mut attempt = 1;
+        let ended = loop {
+            self.append(RecordBody::RequestStarted(RequestStarted {
+                op,
+                attempt,
+                endpoint: self.active.model.endpoint.to_string(),
+                model: self.active.model.model.to_string(),
+            }))?;
+            request.tags.attempt = attempt;
+            let outcome = self.stream(request.clone(), false, cancel).await?;
+            let ended = Ended::of(outcome, &self.redactor, attempt + 1, self.pause.jitter());
+            let cost = self.cost(&ended.usage)?;
+            self.append(RecordBody::RequestOutcome(RequestOutcome {
+                op,
+                attempt,
+                status: ended.status,
+                error: ended.error.clone(),
+                usage: ended.usage,
+                cost_usd: cost,
+                stop_reason: ended.stop.as_ref().map(Into::into),
+            }))?;
+            match ended.retry {
+                Some(delay) if self.wait(delay, cancel).await? => attempt += 1,
+                _ => break ended,
+            }
+        };
         let spent = self.fold()?.spent;
         self.emit(EventKind::Meter(spent));
         let summary = ended
@@ -81,9 +91,11 @@ impl Session {
             .map(|completion| text_of(&completion.content))
             .filter(|summary| !summary.trim().is_empty());
         let Some(summary) = summary else {
-            let why = ended
-                .error
-                .map_or_else(|| "it wrote no summary".to_owned(), |error| error.message);
+            let why = match (ended.status, ended.error) {
+                (RequestStatus::Cancelled, _) => "it was cancelled".to_owned(),
+                (_, Some(error)) => error.message,
+                (_, None) => "it wrote no summary".to_owned(),
+            };
             return self.refuse(Refusal::Compact, &format!("Nothing was compacted: {why}."));
         };
         self.append(RecordBody::Compacted(Compacted {

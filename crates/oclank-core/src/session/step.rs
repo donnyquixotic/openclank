@@ -55,7 +55,7 @@ pub(super) struct Ended {
     end: Option<TurnEnd>,
     /// How long to wait before another attempt, when the retry policy
     /// allows one.
-    retry: Option<Duration>,
+    pub(super) retry: Option<Duration>,
 }
 
 impl Ended {
@@ -233,7 +233,7 @@ impl Session {
 
     /// Waits `delay` before a retry, acting on commands meanwhile; says
     /// whether the wait ran its course rather than being cancelled.
-    async fn wait(
+    pub(super) async fn wait(
         &mut self,
         delay: Duration,
         cancel: &CancellationToken,
