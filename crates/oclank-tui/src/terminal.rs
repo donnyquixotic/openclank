@@ -3,8 +3,10 @@
 //! Finished transcript lines are written above the viewport once and left to
 //! the terminal's scrollback. The viewport grows when its contents need more
 //! rows and shrinks only between turns, since each change of height asks the
-//! terminal where its cursor is. Raw mode and paste are undone on every way
-//! out; on a panic, by [`restore`], which the program's panic hook calls.
+//! terminal where its cursor is. A resize leaves the scrollback to the
+//! terminal and redraws only the viewport. Raw mode and paste are undone on
+//! every way out; on a panic, by [`restore`], which the program's panic hook
+//! calls.
 
 use std::io::{self, Stdout, Write};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -12,12 +14,13 @@ use std::time::Duration;
 
 use oclank_core::frontend::{Command, Event};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
+use ratatui::buffer::Cell;
 use ratatui::crossterm::event::{
     self as terminal_event, DisableBracketedPaste, EnableBracketedPaste, Event as TerminalEvent,
     KeyEventKind,
 };
 use ratatui::crossterm::{cursor, execute, terminal};
-use ratatui::layout::{Position, Rect, Size};
+use ratatui::layout::{Position, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::app::App;
@@ -193,42 +196,42 @@ fn input(app: &mut App, event: TerminalEvent) -> Option<Command> {
 struct Screen<B: Backend> {
     terminal: Terminal<Guarded<B>>,
     height: u16,
-    /// The terminal's size as ratatui holds it: the size given to it, or
-    /// the one it read itself on the last draw.
-    size: Size,
+    /// How far each row of the last frame reaches: one past its last
+    /// visible cell.
+    drawn: Vec<u16>,
+    /// A backend for a new viewport, from the one in use.
+    fresh: fn(&B) -> B,
 }
 
 impl<B: Backend> Screen<B> {
-    /// A viewport of `height` rows under the cursor of `backend`.
-    fn open(backend: B, height: u16) -> Result<Self, B::Error> {
+    /// A viewport of `height` rows under the cursor of `backend`, drawn at
+    /// `size`.
+    fn open(backend: B, size: Size, height: u16, fresh: fn(&B) -> B) -> Result<Self, B::Error> {
         let terminal = Terminal::with_options(
-            Guarded::new(backend),
+            Guarded::new(backend, size),
             TerminalOptions {
                 viewport: Viewport::Inline(height),
             },
         )?;
-        let size = terminal.backend().last_read();
         Ok(Self {
             terminal,
             height,
-            size,
+            drawn: Vec::new(),
+            fresh,
         })
     }
 
-    /// Writes the finished lines above the viewport and returns the height
-    /// the viewport now wants, or `None` while the terminal has no cell,
-    /// when finished lines wait for one and nothing is drawn. The size is
-    /// read once and given to ratatui before anything is wrapped, so the
-    /// lines are inserted at the size they were wrapped and checked at.
-    fn write_finished(&mut self, app: &mut App) -> Result<Option<u16>, B::Error> {
-        let size = self.terminal.size()?;
+    /// Writes the finished lines above the viewport, fits its height, and
+    /// draws it, unless the terminal has no cell, when finished lines wait
+    /// for one and nothing is drawn. The size is read once, so the lines
+    /// are wrapped, inserted and drawn at one size.
+    fn draw(&mut self, app: &mut App) -> Result<bool, B::Error> {
+        let size = self.terminal.backend().measure()?;
         if size.width == 0 || size.height == 0 {
-            return Ok(None);
+            return Ok(false);
         }
-        if size != self.size {
-            self.terminal
-                .resize(Rect::new(0, 0, size.width, size.height))?;
-            self.size = size;
+        if size != self.terminal.size()? {
+            self.follow(size)?;
         }
         let finished = app.take_finished(size.width);
         for chunk in finished.chunks(usize::from(u16::MAX)) {
@@ -239,14 +242,55 @@ impl<B: Backend> Screen<B> {
                 }
             })?;
         }
-        Ok(Some(fitted(app.height(size.width), size.height)))
+        let wanted = fitted(app.height(size.width), size.height);
+        if wanted > self.height || (wanted < self.height && !app.working()) {
+            self.reopen(wanted)?;
+        }
+        let frame = self.terminal.draw(|frame| app.draw(frame))?;
+        self.drawn.clear();
+        self.drawn.extend(
+            frame
+                .buffer
+                .content
+                .chunks(usize::from(frame.area.width))
+                .map(reach),
+        );
+        Ok(true)
     }
 
-    /// Draws the viewport. ratatui reads the size again for it and resizes
-    /// to what it read, which the screen then holds as ratatui's size.
-    fn paint(&mut self, app: &App) -> Result<(), B::Error> {
-        self.terminal.draw(|frame| app.draw(frame))?;
-        self.size = self.terminal.backend().last_read();
+    /// Follows the terminal to `size`, leaving the lines above the viewport
+    /// as the terminal left them. A terminal that rewraps its lines to the
+    /// new width moves the viewport's rows with the cursor, so the rows the
+    /// last frame drew above the cursor are counted again at the new width
+    /// to find where the viewport now begins, and from there down is cleared.
+    /// Every terminal the interface is checked on rewraps; one that cuts
+    /// lines instead, as xterm does, loses a transcript row above the
+    /// viewport for each row counted twice.
+    fn follow(&mut self, size: Size) -> Result<(), B::Error> {
+        let top = self.terminal.get_frame().area().y;
+        let placed = self.terminal.backend().cursor();
+        let above = rows_above(
+            &self.drawn,
+            Position::new(placed.x, placed.y.saturating_sub(top)),
+            size.width,
+        );
+        let cursor = self.terminal.get_cursor_position()?;
+        let backend = self.terminal.backend_mut();
+        backend.set_cursor_position(Position::new(0, cursor.y.saturating_sub(above)))?;
+        backend.clear_region(ClearType::AfterCursor)?;
+        let height = fitted(usize::from(self.height), size.height);
+        *self = Self::open((self.fresh)(backend.inner()), size, height, self.fresh)?;
+        Ok(())
+    }
+
+    /// Clears the viewport and opens one of `height` rows where it began.
+    /// The viewport replaced may fail to show its cursor as it goes; the
+    /// new one sets the cursor again, so that failure is not reported.
+    fn reopen(&mut self, height: u16) -> Result<(), B::Error> {
+        let size = self.terminal.size()?;
+        self.clear()?;
+        let backend = (self.fresh)(self.terminal.backend().inner());
+        *self = Self::open(backend, size, height, self.fresh)?;
         Ok(())
     }
 
@@ -277,31 +321,30 @@ impl Screen<CrosstermBackend<Stdout>> {
         let (width, rows) = terminal::size()?;
         Self::open(
             CrosstermBackend::new(io::stdout()),
+            Size::new(width, rows),
             fitted(app.height(width), rows),
+            |_| CrosstermBackend::new(io::stdout()),
         )
     }
+}
 
-    /// Writes the finished lines above the viewport, fits its height, and
-    /// draws it, unless the terminal has no cell.
-    fn draw(&mut self, app: &mut App) -> io::Result<bool> {
-        let Some(wanted) = self.write_finished(app)? else {
-            return Ok(false);
-        };
-        if wanted > self.height || (wanted < self.height && !app.working()) {
-            self.reopen(wanted)?;
-        }
-        self.paint(app)?;
-        Ok(true)
-    }
+/// One past the last visible cell of `row`.
+fn reach(row: &[Cell]) -> u16 {
+    let end = row
+        .iter()
+        .rposition(|cell| cell.symbol() != " ")
+        .map_or(0, |last| last + 1);
+    u16::try_from(end).unwrap_or(u16::MAX)
+}
 
-    /// Clears the viewport and opens one of `height` rows where it began.
-    /// The viewport replaced may fail to show its cursor as it goes; the
-    /// new one sets the cursor again, so that failure is not reported.
-    fn reopen(&mut self, height: u16) -> io::Result<()> {
-        self.clear()?;
-        *self = Self::open(CrosstermBackend::new(io::stdout()), height)?;
-        Ok(())
-    }
+/// The rows a terminal that rewraps to `width` gives the drawn rows above
+/// `cursor`, a position within them, and the cursor's own row before it.
+fn rows_above(drawn: &[u16], cursor: Position, width: u16) -> u16 {
+    drawn
+        .iter()
+        .take(usize::from(cursor.y))
+        .map(|&reach| reach.div_ceil(width).max(1))
+        .fold(cursor.x / width, u16::saturating_add)
 }
 
 /// `wanted` rows, at least the fixed rows and at most the terminal's.
