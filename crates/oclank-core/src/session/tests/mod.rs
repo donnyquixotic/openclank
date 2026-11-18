@@ -16,6 +16,7 @@ mod attach;
 mod behavior;
 mod commands;
 mod compact;
+mod diff;
 mod fake;
 mod files;
 mod resume;

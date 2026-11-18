@@ -38,7 +38,8 @@ impl Status {
             | EventKind::ReasoningDelta { .. }
             | EventKind::Change { .. }
             | EventKind::Permissions(_)
-            | EventKind::UndoAsks(_) => {}
+            | EventKind::UndoAsks(_)
+            | EventKind::Diff(_) => {}
         }
     }
 

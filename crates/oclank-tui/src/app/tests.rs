@@ -932,3 +932,18 @@ mod undo {
         );
     }
 }
+
+#[test]
+fn diff_asks_the_engine_and_shows_what_it_sends() {
+    let mut app = app();
+    assert_eq!(submit(&mut app, "/diff"), Some(Command::ShowDiff));
+    app.apply(&crate::testing::event(
+        oclank_core::frontend::EventKind::Diff(
+            "diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new\n".to_owned(),
+        ),
+    ));
+    assert_eq!(
+        finished(&mut app),
+        ["diff --git a/x b/x", "@@ -1 +1 @@", "-old", "+new"]
+    );
+}

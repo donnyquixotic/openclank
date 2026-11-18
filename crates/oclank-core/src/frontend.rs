@@ -31,6 +31,8 @@ pub enum Command {
     SetMode(PermissionMode),
     /// Asks for the mode and the rules in force.
     ShowPermissions,
+    /// Asks for the working tree's changes, shown once no turn runs.
+    ShowDiff,
     /// Compacts the conversation once no turn runs.
     Compact,
     /// Undoes the newest turn's file changes not yet undone, between turns;
@@ -86,6 +88,11 @@ pub enum EventKind {
     /// What `/undo` asks before it puts back files that changed after the
     /// turn ended; yes sends the undo again, confirmed.
     UndoAsks(String),
+    /// The working tree's changes as `/diff` asked: Git's diff against the
+    /// last commit with each untracked file as an addition, or why there is
+    /// none; redacted and bounded as a command's output is. Never sent to
+    /// the model.
+    Diff(String),
 }
 
 /// How full a model's context window is.
@@ -158,6 +165,10 @@ enum Transient<'a> {
         session: SessionId,
         text: &'a str,
     },
+    Diff {
+        session: SessionId,
+        text: &'a str,
+    },
 }
 
 impl Event {
@@ -209,6 +220,7 @@ impl Event {
                 display,
             },
             EventKind::UndoAsks(text) => Transient::UndoAsks { session, text },
+            EventKind::Diff(text) => Transient::Diff { session, text },
         };
         serde_json::to_string(&transient).map(Cow::Owned)
     }
