@@ -823,7 +823,9 @@ fn wrapped(words: &[Word]) -> Option<usize> {
             skip += 1;
             break;
         }
-        if !option.starts_with('-') || option == "-" {
+        // Bash's `time` keyword takes only `-p`; any other word is the
+        // command it times, whatever it starts with.
+        if !option.starts_with('-') || option == "-" || (wrapper == "time" && option != "-p") {
             break;
         }
         skip += if takes_value.contains(&option) { 2 } else { 1 };
