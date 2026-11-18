@@ -82,6 +82,9 @@ struct WireUsage {
 struct PromptDetails {
     #[serde(default)]
     cached_tokens: Option<u64>,
+    /// OpenRouter's count of prompt tokens written to a cache.
+    #[serde(default)]
+    cache_write_tokens: Option<u64>,
 }
 
 impl WireUsage {
@@ -91,32 +94,40 @@ impl WireUsage {
             .and_then(|details| details.cached_tokens)
     }
 
+    /// The prompt tokens written to a cache, if the chunk says.
+    fn cache_write_tokens(self) -> Option<u64> {
+        self.prompt_tokens_details
+            .and_then(|details| details.cache_write_tokens)
+    }
+
     /// These counts with each one `later` reports replacing it: the counts
     /// are cumulative, and a chunk may report only some of them.
     fn updated(self, later: Self) -> Self {
         Self {
             prompt_tokens: later.prompt_tokens.or(self.prompt_tokens),
             completion_tokens: later.completion_tokens.or(self.completion_tokens),
-            prompt_tokens_details: later.cached_tokens().or_else(|| self.cached_tokens()).map(
-                |cached_tokens| PromptDetails {
-                    cached_tokens: Some(cached_tokens),
-                },
-            ),
+            prompt_tokens_details: Some(PromptDetails {
+                cached_tokens: later.cached_tokens().or_else(|| self.cached_tokens()),
+                cache_write_tokens: later
+                    .cache_write_tokens()
+                    .or_else(|| self.cache_write_tokens()),
+            }),
         }
     }
 
     /// The counts as fresh input, output, cache reads and cache writes,
     /// each as far as the chunks reported it; the prompt count includes the
-    /// cached tokens.
+    /// tokens read from and written to a cache.
     fn pending(self) -> PendingUsage {
         let cached = self.cached_tokens().unwrap_or(0);
+        let written = self.cache_write_tokens().unwrap_or(0);
         PendingUsage {
             input: self
                 .prompt_tokens
-                .map(|prompt| prompt.saturating_sub(cached)),
+                .map(|prompt| prompt.saturating_sub(cached).saturating_sub(written)),
             output: self.completion_tokens,
             cache_read: Some(cached),
-            cache_write: Some(0),
+            cache_write: Some(written),
         }
     }
 }

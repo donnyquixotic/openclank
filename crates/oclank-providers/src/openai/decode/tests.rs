@@ -572,3 +572,30 @@ fn a_response_holds_at_most_as_many_call_indices_as_calls() {
     // An index already held may keep sending.
     assert!(decoder.frame(unnamed(0)).is_ok());
 }
+
+#[test]
+fn tokens_written_to_a_cache_are_counted_apart_from_fresh_input() {
+    let events = decode(vec![
+        finish("stop"),
+        usage(&json!({
+            "prompt_tokens": 2684,
+            "completion_tokens": 4,
+            "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 2680},
+        })),
+        usage(&json!({"prompt_tokens_details": {"cached_tokens": 0}})),
+        Frame::Done,
+    ])
+    .unwrap();
+    assert_eq!(
+        events[events.len() - 2],
+        StreamEvent::Usage {
+            usage: PendingUsage {
+                input: Some(4),
+                output: Some(4),
+                cache_read: Some(0),
+                cache_write: Some(2680),
+            },
+            is_final: true
+        }
+    );
+}
