@@ -225,6 +225,10 @@ impl App {
                 self.transcript.notice(&self.status.cost());
                 None
             }
+            Typed::Init(extra) => Some(Command::Submit(Submission {
+                text: command::init_prompt(&extra),
+                source: InputSource::Tui,
+            })),
             Typed::Input(text) => Some(Command::Submit(Submission {
                 text,
                 source: InputSource::Tui,
