@@ -25,6 +25,7 @@ mod error;
 mod inbox;
 mod model;
 mod permissions;
+mod plan;
 mod read_output;
 mod resume;
 mod shell;
@@ -213,6 +214,11 @@ pub struct Session {
     quitting: bool,
     /// Set by `/compact`: the conversation is compacted once no turn runs.
     compact_asked: bool,
+    /// The mode before `/plan`, while planning.
+    planned_from: Option<PermissionMode>,
+    /// Set by accepting a plan, with whether to clear the context first:
+    /// the work starts once no turn runs.
+    plan_accepted: Option<bool>,
     /// The automatic compactions since a request last left enough room.
     compactions_in_a_row: u32,
     /// The token [`Session::run`] quits on, which cancels the running turn
@@ -314,6 +320,8 @@ impl Session {
             inbox: None,
             quitting: false,
             compact_asked: false,
+            planned_from: None,
+            plan_accepted: None,
             compactions_in_a_row: 0,
             quit: None,
             ending: Ending::Interactive,

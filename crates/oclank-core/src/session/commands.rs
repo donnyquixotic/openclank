@@ -45,6 +45,8 @@ pub(super) enum Refusal {
     Attachment,
     /// A compaction that did not happen.
     Compact,
+    /// A plan that could not be accepted.
+    Plan,
 }
 
 impl Refusal {
@@ -57,6 +59,7 @@ impl Refusal {
             Self::Skill => "skill",
             Self::Attachment => "attachment",
             Self::Compact => "compact",
+            Self::Plan => "plan",
         }
     }
 }
@@ -94,12 +97,14 @@ impl Session {
             // Compacting first lets a `!command` typed during the summary
             // run before the next turn or wait.
             self.compact_if_asked(&quit).await?;
+            self.accept_plan_if_asked()?;
             self.run_user_commands(&quit).await?;
             while !self.quitting && self.ready()? {
                 last = Some(self.run_turn(&quit.child_token()).await?.reason);
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
                 self.compact_if_asked(&quit).await?;
+                self.accept_plan_if_asked()?;
                 self.run_user_commands(&quit).await?;
             }
             if self.quitting || self.inbox.is_none() {
@@ -213,13 +218,21 @@ impl Session {
             Command::Answer { op, answer } => self.answer_prompt(op, answer),
             Command::AnswerAlways { op, rules } => self.answer_always(op, &rules),
             Command::SetModel(binding) => self.set_model(binding),
-            Command::SetMode(mode) => self.set_mode(mode),
+            Command::SetMode(mode) => {
+                self.planned_from = None;
+                self.set_mode(mode)
+            }
             Command::ShowPermissions => {
                 self.show_permissions();
                 Ok(())
             }
             Command::Compact => {
                 self.compact_asked = true;
+                Ok(())
+            }
+            Command::Plan(text) => self.plan(text, turn.is_some()),
+            Command::AcceptPlan { clear } => {
+                self.plan_accepted = Some(clear);
                 Ok(())
             }
         }

@@ -18,6 +18,7 @@ mod commands;
 mod compact;
 mod fake;
 mod files;
+mod plan;
 mod resume;
 mod retry;
 mod shell;

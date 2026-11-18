@@ -210,10 +210,15 @@ impl Conversation {
         (at > 0).then(|| &self.messages[..at])
     }
 
-    /// Replaces the messages before `compacted.kept_from` with its summary.
+    /// Replaces the messages before `compacted.kept_from` with its summary;
+    /// between turns, the next turn keeps nothing before it.
     fn compact(&mut self, compacted: &Compacted) {
-        let Some(&at) = self.starts.get(&compacted.kept_from) else {
-            return;
+        let at = match self.starts.get(&compacted.kept_from) {
+            Some(&at) => at,
+            None if self.open_turn.is_none() && compacted.kept_from == self.turn + 1 => {
+                self.messages.len()
+            }
+            None => return,
         };
         let kept = self.messages.split_off(at);
         let text = format!(
