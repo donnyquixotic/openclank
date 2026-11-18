@@ -831,14 +831,17 @@ fn wrapped(raws: &[&Raw]) -> Option<usize> {
     }
     if wrapper == "time" {
         // Bash's `time` is a keyword only unquoted, and takes one unquoted
-        // `-p`; every other word after it is the command it times.
-        let option = raws
-            .get(1)
-            .is_some_and(|raw| raw.plain && raw.word.text == "-p");
-        let skip = 1 + usize::from(option);
+        // `-p`, then one unquoted `--`; every other word after it is the
+        // command it times.
+        let unquoted = |at: usize, text: &str| {
+            raws.get(at)
+                .is_some_and(|raw| raw.plain && raw.word.text == text)
+        };
+        let mut skip = 1;
+        skip += usize::from(unquoted(skip, "-p"));
+        skip += usize::from(unquoted(skip, "--"));
         return (first.plain && skip < raws.len()).then_some(skip);
     }
-    let words: Vec<&Word> = raws.iter().map(|raw| &raw.word).collect();
     let takes_value: &[&str] = match wrapper {
         "timeout" => &["-s", "-k", "--signal", "--kill-after"],
         "nice" => &["-n", "--adjustment"],
@@ -846,7 +849,7 @@ fn wrapped(raws: &[&Raw]) -> Option<usize> {
         _ => &[],
     };
     let mut skip = 1;
-    while let Some(option) = words.get(skip).map(|word| word.text()) {
+    while let Some(option) = raws.get(skip).map(|raw| raw.word.text()) {
         if option == "--" {
             skip += 1;
             break;
@@ -860,10 +863,11 @@ fn wrapped(raws: &[&Raw]) -> Option<usize> {
         skip += 1;
     }
     // An expansion among the wrapper's words could name the command itself.
-    let plain = words
-        .get(1..skip)
-        .is_some_and(|set| set.iter().all(|word| !word.expanded && !patterned(word)));
-    (skip < words.len() && plain).then_some(skip)
+    let plain = raws.get(1..skip).is_some_and(|set| {
+        set.iter()
+            .all(|raw| !raw.word.expanded && !patterned(&raw.word))
+    });
+    (skip < raws.len() && plain).then_some(skip)
 }
 
 #[cfg(test)]
