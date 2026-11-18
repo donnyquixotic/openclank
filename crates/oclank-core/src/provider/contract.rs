@@ -72,6 +72,8 @@ pub enum Cache {
     Automatic,
     /// At the breakpoints the request marks.
     Breakpoints,
+    /// By the endpoint, when the request asks for it with one marker.
+    Requested,
 }
 
 /// How a request failed.

@@ -6,7 +6,8 @@ use std::borrow::Cow;
 use std::io;
 
 use oclank_core::provider::{
-    ContentBlock, Message, MessageRole, ModelRequest, ProviderError, RefusedReason, ToolChoice,
+    Cache, ContentBlock, Message, MessageRole, ModelRequest, ProviderError, RefusedReason,
+    ToolChoice,
 };
 use oclank_core::record::{Effort, JsonObject};
 use oclank_core::redact::Redactor;
@@ -36,6 +37,16 @@ struct Body<'a> {
     reasoning_effort: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning: Option<ReasoningObject>,
+    /// OpenRouter's one marker that caches the prompt for a model whose
+    /// endpoint caches only when asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_control: Option<CacheControl>,
+}
+
+#[derive(Serialize)]
+struct CacheControl {
+    #[serde(rename = "type")]
+    kind: &'static str,
 }
 
 #[derive(Serialize)]
@@ -135,6 +146,7 @@ impl From<RequestError> for ProviderError {
 pub fn body(
     request: &ModelRequest,
     dialect: Dialect,
+    cache: Cache,
     redactor: &Redactor,
 ) -> Result<Vec<u8>, RequestError> {
     let mut budget = Budget {
@@ -187,6 +199,7 @@ pub fn body(
         reasoning: effort
             .filter(|_| dialect.reasoning_param == ReasoningParam::ReasoningObject)
             .map(|effort| ReasoningObject { effort }),
+        cache_control: (cache == Cache::Requested).then_some(CacheControl { kind: "ephemeral" }),
     };
     let mut writer = Bounded::new(MAX_REQUEST_BYTES);
     // Borrowed strings and maps serialize without fail; the writer's bound is

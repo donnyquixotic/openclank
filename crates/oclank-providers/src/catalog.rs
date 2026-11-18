@@ -78,6 +78,9 @@ pub struct CatalogEntry {
     pub open_weight: bool,
     /// The one model setup marks for its endpoint.
     pub recommended: bool,
+    /// The endpoint caches the model's prompt only when the request asks,
+    /// as OpenRouter does for Anthropic's models.
+    pub cache_requested: bool,
 }
 
 /// Why the catalog cannot be read.
@@ -223,8 +226,8 @@ impl CatalogEntry {
     /// adds only what its protocol cannot do.
     #[must_use]
     pub fn capabilities(&self) -> Capabilities {
-        // A cache-read price means the endpoint caches by itself; explicit
-        // breakpoints need a dialect flag no adapter sends.
+        // A cache-read price means the endpoint caches, by itself unless
+        // the entry says the request must ask.
         let cached = self
             .prices
             .is_some_and(|prices| prices.cache_read.is_some());
@@ -232,10 +235,10 @@ impl CatalogEntry {
             tools: self.tools,
             images: self.images,
             reasoning: self.reasoning,
-            cache: if cached {
-                Cache::Automatic
-            } else {
-                Cache::None
+            cache: match (cached, self.cache_requested) {
+                (false, _) => Cache::None,
+                (true, false) => Cache::Automatic,
+                (true, true) => Cache::Requested,
             },
             max_context: self.context,
             max_output: self.max_output,
@@ -264,6 +267,8 @@ struct RawEntry {
     open_weight: bool,
     #[serde(default)]
     recommended: bool,
+    #[serde(default)]
+    cache_requested: bool,
 }
 
 /// Prices as the data spells them, in dollars per million tokens.
@@ -297,6 +302,7 @@ impl From<RawEntry> for CatalogEntry {
             reasoning: raw.reasoning,
             open_weight: raw.open_weight,
             recommended: raw.recommended,
+            cache_requested: raw.cache_requested,
         }
     }
 }

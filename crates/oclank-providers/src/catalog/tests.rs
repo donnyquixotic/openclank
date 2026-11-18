@@ -280,3 +280,23 @@ fn a_model_name_past_the_bound_does_not_parse() {
         assert!(!error.to_string().contains(&"m".repeat(16)), "{error}");
     }
 }
+
+#[test]
+fn the_seed_asks_openrouter_to_cache_claude_and_leaves_openai_to_cache_itself() {
+    let catalog = Catalog::seed().unwrap();
+    let cache = |endpoint: &str, name: &str| {
+        catalog
+            .entry(&model(endpoint, name))
+            .unwrap()
+            .capabilities()
+            .cache
+    };
+    for claude in [
+        "anthropic/claude-sonnet-5.5",
+        "anthropic/claude-opus-5.5",
+        "anthropic/claude-haiku-5.5",
+    ] {
+        assert_eq!(cache("openrouter", claude), Cache::Requested, "{claude}");
+    }
+    assert_eq!(cache("openrouter", "openai/gpt-6.1-sol"), Cache::Automatic);
+}
