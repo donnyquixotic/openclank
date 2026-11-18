@@ -1,0 +1,292 @@
+use super::*;
+use crate::scratch::Scratch;
+
+fn skill(name: &str, description: &str, body: &str) -> String {
+    format!("---\nname: {name}\ndescription: {description}\n---\n{body}")
+}
+
+/// A user skills directory and a project, with its `.oclank/skills/`,
+/// under one scratch directory; `.env` files are excluded and `sk-secret`
+/// is a key.
+fn found(files: &[(&str, &str)]) -> (Scratch, Skills, Vec<String>) {
+    let scratch = Scratch::new();
+    for (path, text) in files {
+        scratch.file(path, text);
+    }
+    let (skills, problems) = discover(&scratch);
+    (scratch, skills, problems)
+}
+
+/// What `/name` sends, read again with `sk-secret` as a key.
+fn invoke(skills: &Skills, text: &str) -> String {
+    skills
+        .invoked(text, &Exclusions::default(), &redactor())
+        .unwrap()
+        .unwrap()
+        .text
+}
+
+fn redactor() -> Redactor {
+    let mut redactor = Redactor::new();
+    redactor.add_key("sk-secret").unwrap();
+    redactor
+}
+
+fn discover(scratch: &Scratch) -> (Skills, Vec<String>) {
+    let redactor = redactor();
+    fs::create_dir_all(scratch.join("project")).unwrap();
+    Skills::discover(&Sources {
+        user: Some(&scratch.join("user")),
+        project: &scratch.join("project"),
+        reserved: &["model", "resume"],
+        exclusions: &Exclusions::default(),
+        redactor: &redactor,
+    })
+}
+
+#[test]
+fn skills_come_from_both_directories_and_yours_wins_a_shared_name() {
+    let (scratch, skills, problems) = found(&[
+        (
+            "user/deploy/SKILL.md",
+            &skill("deploy", "Yours.", "user body"),
+        ),
+        (
+            "project/.oclank/skills/deploy/SKILL.md",
+            &skill("deploy", "The project's.", ""),
+        ),
+        (
+            "project/.oclank/skills/lint/SKILL.md",
+            &skill("lint", "Runs the linters.", ""),
+        ),
+    ]);
+    assert_eq!(problems, Vec::<String>::new());
+    let deploy = skills.get("deploy").unwrap();
+    assert_eq!(deploy.description, "Yours.");
+    assert!(invoke(&skills, "/deploy").ends_with("user body"));
+    assert!(
+        skills.holds(
+            &fs::canonicalize(scratch.join("user"))
+                .unwrap()
+                .join("deploy/notes.md")
+        )
+    );
+    assert_eq!(
+        skills.listing(),
+        format!(
+            "Skills: to use one, read its SKILL.md with the read tool and follow it. The user invokes one by typing /name.\n- deploy: Yours. ({})\n- lint: Runs the linters. ({})\n",
+            deploy.path.display(),
+            skills.get("lint").unwrap().path.display()
+        )
+    );
+}
+
+#[test]
+fn the_name_defaults_to_the_directory_and_block_descriptions_are_read() {
+    let (_scratch, skills, problems) = found(&[(
+        "project/.oclank/skills/release-notes/SKILL.md",
+        "---\ndescription: >\n  Drafts release notes\n  from the log.\nallowed-tools: Bash\n---\nbody",
+    )]);
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(
+        skills.get("release-notes").unwrap().description,
+        "Drafts release notes from the log.\n"
+    );
+}
+
+#[test]
+fn a_skill_that_cannot_be_offered_is_left_out_with_the_reason() {
+    let (_scratch, skills, problems) = found(&[
+        ("project/.oclank/skills/plain/SKILL.md", "no frontmatter"),
+        (
+            "project/.oclank/skills/quiet/SKILL.md",
+            "---\nname: quiet\n---\n",
+        ),
+        (
+            "project/.oclank/skills/bad/SKILL.md",
+            &skill("Bad Name", "x", ""),
+        ),
+        (
+            "project/.oclank/skills/model/SKILL.md",
+            &skill("model", "x", ""),
+        ),
+        (
+            "project/.oclank/skills/number/SKILL.md",
+            "---\nname: 123\ndescription: x\n---\n",
+        ),
+        (
+            "project/.oclank/skills/ok/SKILL.md",
+            &skill("ok", "\"Quoted.\"", ""),
+        ),
+    ]);
+    assert_eq!(skills.get("ok").unwrap().description, "Quoted.");
+    assert_eq!(skills.listing().lines().count(), 2);
+    let reasons: Vec<&str> = problems
+        .iter()
+        .map(|problem| problem.rsplit(": ").next().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "its name `Bad Name` is not 1 to 64 lowercase letters, digits and hyphens",
+            "/model is a command of its own",
+            "its name is not a string",
+            "SKILL.md starts with no frontmatter",
+            "it has no description",
+        ]
+    );
+}
+
+#[test]
+fn invoking_a_skill_sends_its_text_with_the_arguments() {
+    let (_scratch, skills, _) = found(&[
+        (
+            "project/.oclank/skills/fix/SKILL.md",
+            &skill("fix", "x", "Fix $ARGUMENTS now.\n"),
+        ),
+        (
+            "project/.oclank/skills/plan/SKILL.md",
+            &skill("plan", "x", "Plan it.\n"),
+        ),
+    ]);
+    let path = |name: &str| skills.get(name).unwrap().path.display().to_string();
+    let text = invoke(&skills, "/fix the parser");
+    assert_eq!(
+        text,
+        format!(
+            "The user invoked the skill fix ({}):\n\nFix the parser now.",
+            path("fix")
+        )
+    );
+    let text = invoke(&skills, "/plan the parser");
+    assert_eq!(
+        text,
+        format!(
+            "The user invoked the skill plan ({}):\n\nPlan it.\n\nARGUMENTS: the parser",
+            path("plan")
+        )
+    );
+    assert_eq!(invoke(&skills, "/plan").lines().last(), Some("Plan it."));
+    let none = Exclusions::default();
+    assert!(skills.invoked("/other", &none, &Redactor::new()).is_none());
+    assert!(skills.invoked("plan", &none, &Redactor::new()).is_none());
+}
+
+#[test]
+fn no_skills_directory_means_no_skills() {
+    let (_scratch, skills, problems) = found(&[]);
+    assert_eq!(skills.listing(), "");
+    assert_eq!(problems, Vec::<String>::new());
+}
+
+#[test]
+fn an_excluded_or_oversized_skill_is_left_out_and_text_is_redacted_before_it_is_cut() {
+    let near_cut = format!("{}sk-secret", "a".repeat(MAX_DESCRIPTION_CHARS - 6));
+    let (_scratch, skills, problems) = found(&[
+        ("user/vault.key/SKILL.md", &skill("vault", "x", "")),
+        (
+            "user/huge/SKILL.md",
+            &skill(
+                "huge",
+                "x",
+                &"y".repeat(usize::try_from(MAX_BYTES).unwrap()),
+            ),
+        ),
+        (
+            "user/keyed/SKILL.md",
+            &skill("keyed", &near_cut, "use sk-secret"),
+        ),
+    ]);
+    let reasons: Vec<&str> = problems
+        .iter()
+        .map(|problem| problem.rsplit(": ").next().unwrap())
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "SKILL.md passes 100 KiB",
+            "its SKILL.md is excluded as a secret"
+        ]
+    );
+    let keyed = skills.get("keyed").unwrap();
+    let invoked = invoke(&skills, "/keyed");
+    assert!(!invoked.contains("sk-secret"), "{invoked}");
+    assert!(!keyed.description.contains("sk-secret"));
+    assert!(!skills.listing().contains("sk-sec"), "{}", skills.listing());
+}
+
+#[test]
+fn invoking_reads_the_skill_again_and_refuses_one_now_excluded_or_gone() {
+    let (scratch, skills, _) = found(&[(
+        "project/.oclank/skills/fix/SKILL.md",
+        &skill("fix", "x", "Old text."),
+    )]);
+    scratch.file(
+        "project/.oclank/skills/fix/SKILL.md",
+        &skill("fix", "x", "New text."),
+    );
+    assert!(invoke(&skills, "/fix").ends_with("New text."));
+    let mut excluded = Exclusions::default();
+    excluded
+        .add(
+            &scratch.join("project"),
+            &[".oclank/skills/fix/".to_owned()],
+        )
+        .unwrap();
+    assert_eq!(
+        skills.invoked("/fix", &excluded, &Redactor::new()),
+        Some(Err("its SKILL.md is excluded as a secret".to_owned()))
+    );
+    scratch.file(
+        "project/.oclank/skills/fix/SKILL.md",
+        &skill("renamed", "x", ""),
+    );
+    assert_eq!(
+        skills.invoked("/fix", &Exclusions::default(), &Redactor::new()),
+        Some(Err("its SKILL.md no longer names it fix".to_owned()))
+    );
+}
+
+#[test]
+fn frontmatter_values_are_read_as_yaml_strings() {
+    let (_scratch, skills, problems) = found(&[
+        (
+            "user/deploy/SKILL.md",
+            "---\nname: deploy # deployment helper\ndescription: |+\n  Ships it.\n  Carefully.\n---\n",
+        ),
+        (
+            "user/lint/SKILL.md",
+            "---\nname: 'lint'\ndescription: >-\n  Runs the\n  linters.\n---\n",
+        ),
+        (
+            "user/plain/SKILL.md",
+            "---\nname: plain\ndescription:\n  Deploy the service.\n  Use for releases.\n---\n",
+        ),
+        (
+            "user/escaped/SKILL.md",
+            "---\nname: \"\\u0065scaped\"\ndescription: \"Spans\n  two lines.\"\n---\n",
+        ),
+        (
+            "user/quote/SKILL.md",
+            "---\nname: \"quote\" # named\ndescription: \"Says \\\"hi\\\" # not a comment\"\n---\n",
+        ),
+    ]);
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(
+        skills.get("deploy").unwrap().description,
+        "Ships it.\nCarefully.\n"
+    );
+    assert_eq!(skills.get("lint").unwrap().description, "Runs the linters.");
+    assert_eq!(
+        skills.get("plain").unwrap().description,
+        "Deploy the service. Use for releases."
+    );
+    assert_eq!(
+        skills.get("escaped").unwrap().description,
+        "Spans two lines."
+    );
+    assert_eq!(
+        skills.get("quote").unwrap().description,
+        "Says \"hi\" # not a comment"
+    );
+}

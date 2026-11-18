@@ -4,7 +4,7 @@ use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
 use oclank_core::record::{
     Binding, CommandRan, CommandStarted, Exit, InputReturned, InputSource, InputState, Record,
-    RecordBody, Seq, SessionId, TurnEnd, UserInput,
+    RecordBody, Seq, SessionId, SkillLoaded, TurnEnd, UserInput,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -64,6 +64,32 @@ fn input_given_back_on_resume_waits_in_the_input_box_unsent() {
     assert!(
         matches!(sent, Some(Command::Submit(Submission { ref text, .. })) if text == "Also this."),
         "{sent:?}"
+    );
+}
+
+#[test]
+fn a_loaded_skill_shows_as_a_note_not_as_its_text() {
+    let mut app = app();
+    app.apply(&record(RecordBody::SkillLoaded(SkillLoaded {
+        input: Seq(4),
+        name: "deploy".to_owned(),
+        path: "/skills/deploy/SKILL.md".to_owned(),
+        text: "Ship it carefully.".to_owned(),
+    })));
+    let shown: Vec<String> = app
+        .take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("skill deploy loaded from /skills/deploy/SKILL.md")),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|line| line.contains("Ship it")),
+        "{shown:?}"
     );
 }
 

@@ -142,6 +142,12 @@ impl Transcript {
             RecordBody::InputReturned(_) => {
                 self.note("input queued before the session ended is back in the input box, unsent");
             }
+            RecordBody::SkillLoaded(loaded) => {
+                self.note(&format!(
+                    "skill {} loaded from {}",
+                    loaded.name, loaded.path
+                ));
+            }
             RecordBody::CommandRan(ran) => {
                 self.running = false;
                 let ok = ran.exit == Some(oclank_core::record::Exit::Code(0));

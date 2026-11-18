@@ -15,6 +15,7 @@ mod approval;
 mod calls;
 mod change_display;
 mod commands;
+use commands::Refusal;
 mod edit;
 mod error;
 mod inbox;
@@ -43,9 +44,11 @@ use crate::permissions::{RuleFiles, Rules, Written};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Binding, Conversation, Header, InputSource, InputState, ModeSet, Money, PermissionMode, Record,
-    RecordBody, SCHEMA, Seq, Spending, SpendingOverflow, StoreError, Usage, UserInput, Writer,
+    RecordBody, SCHEMA, Seq, SkillLoaded, Spending, SpendingOverflow, StoreError, Usage, UserInput,
+    Writer,
 };
 use crate::redact::Redactor;
+use crate::skills::Skills;
 use crate::tools::FileTools;
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
@@ -98,6 +101,8 @@ pub struct Setup {
     pub files: Option<Arc<FileTools>>,
     /// The process adapter; without it, a turn offers no shell.
     pub shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
+    /// The skills the prompt lists and `/name` invokes.
+    pub skills: Skills,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -169,6 +174,7 @@ pub struct Session {
     tools: Registry,
     files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
+    skills: Skills,
     /// The `!command` inputs submitted to this process, as typed.
     typed: HashMap<Seq, String>,
     /// The running turn's tools; set when a turn starts.
@@ -280,6 +286,7 @@ impl Session {
             tools: registry(setup.files.is_some(), setup.shell.is_some()),
             files: setup.files,
             shell: setup.shell,
+            skills: setup.skills,
             typed: HashMap::new(),
             offering: None,
             outside_reads: Vec::new(),
@@ -327,22 +334,66 @@ impl Session {
         Ok(seq)
     }
 
+    /// Loads the skill each of `inputs` invokes as `/name`, under the rules
+    /// the turn delivering them has just read, and records its text, or why
+    /// it was not loaded.
+    fn load_skills(&mut self, inputs: &[Seq]) -> Result<(), SessionError> {
+        let texts: Vec<(Seq, String)> = self
+            .records
+            .iter()
+            .filter(|record| inputs.contains(&record.seq))
+            .filter_map(|record| match &record.body {
+                RecordBody::UserInput(input) => Some((record.seq, input.text.clone())),
+                _ => None,
+            })
+            .collect();
+        for (input, text) in texts {
+            match self
+                .skills
+                .invoked(&text, self.rules.exclusions(), &self.redactor)
+            {
+                Some(Ok(invoked)) => {
+                    self.append(RecordBody::SkillLoaded(SkillLoaded {
+                        input,
+                        name: invoked.name,
+                        path: invoked.path.display().to_string(),
+                        text: invoked.text,
+                    }))?;
+                }
+                Some(Err(problem)) => {
+                    self.refuse(
+                        Refusal::Skill,
+                        &format!(
+                            "The skill was not loaded, so the input goes as typed: {problem}."
+                        ),
+                    )?;
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Sets the turn's prefix to the system prompt with the session's
-    /// guidance before its last block.
+    /// guidance and then its skills before its last block.
     fn load_guidance(&mut self) {
         self.prefix.clone_from(&self.system);
-        let Some(guidance) = self.files.as_ref().map(|files| files.guidance().to_owned()) else {
-            return;
-        };
-        if !guidance.is_empty() {
-            let at = self.prefix.len().saturating_sub(1);
-            self.prefix.insert(
-                at,
-                SystemBlock {
-                    text: guidance,
-                    cache_boundary: false,
-                },
-            );
+        let guidance = self
+            .files
+            .as_ref()
+            .map(|files| files.guidance().to_owned())
+            .unwrap_or_default();
+        for text in [guidance, self.skills.listing()] {
+            if !text.is_empty() {
+                let at = self.prefix.len().saturating_sub(1);
+                self.prefix.insert(
+                    at,
+                    SystemBlock {
+                        text,
+                        cache_boundary: false,
+                    },
+                );
+            }
         }
     }
 

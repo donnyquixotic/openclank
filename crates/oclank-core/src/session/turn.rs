@@ -30,6 +30,7 @@ impl Session {
             return Err(SessionError::NoInput);
         }
         self.reload_rules();
+        self.load_skills(&conversation.queued)?;
         self.load_guidance();
         self.take_next_model();
         let turn = conversation.turn + 1;

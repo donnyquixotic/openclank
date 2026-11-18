@@ -18,6 +18,7 @@ pub mod test_support;
 mod transcript;
 
 pub use app::App;
+pub use command::COMMANDS;
 pub use terminal::{restore, run};
 
 #[cfg(test)]

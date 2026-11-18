@@ -174,6 +174,18 @@ pub struct InputReturned {
     pub text: String,
 }
 
+/// The skill a `user_input` invoked as `/name`, with the text the model
+/// receives after that input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillLoaded {
+    /// The `user_input` record that invoked it.
+    pub input: Seq,
+    pub name: String,
+    /// Its `SKILL.md` file.
+    pub path: String,
+    pub text: String,
+}
+
 /// A turn started; this record delivers its inputs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnStarted {

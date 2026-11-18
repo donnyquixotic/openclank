@@ -63,6 +63,9 @@ pub(crate) enum ModelCommand {
 /// How `/model` is used, for the notes that teach it.
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
+/// The interface's own commands, which no skill may be named.
+pub const COMMANDS: [&str; 3] = ["model", "permissions", "resume"];
+
 /// Reads one submitted line.
 pub(crate) fn parse(text: String) -> Typed {
     match command(&text) {

@@ -47,6 +47,7 @@ impl Status {
             | RecordBody::Error(_)
             | RecordBody::UserInput(_)
             | RecordBody::InputReturned(_)
+            | RecordBody::SkillLoaded(_)
             | RecordBody::RequestStarted(_)
             | RecordBody::RequestOutcome(_)
             | RecordBody::ModelOutput(_)
