@@ -73,7 +73,7 @@ fn a_loaded_skill_shows_as_a_note_not_as_its_text() {
     app.apply(&record(RecordBody::SkillLoaded(SkillLoaded {
         input: Seq(4),
         name: "deploy".to_owned(),
-        path: "/skills/deploy/SKILL.md".to_owned(),
+        path: Some("/skills/deploy/SKILL.md".to_owned()),
         text: "Ship it carefully.".to_owned(),
     })));
     let shown: Vec<String> = app
@@ -89,6 +89,23 @@ fn a_loaded_skill_shows_as_a_note_not_as_its_text() {
     );
     assert!(
         !shown.iter().any(|line| line.contains("Ship it")),
+        "{shown:?}"
+    );
+    app.apply(&record(RecordBody::SkillLoaded(SkillLoaded {
+        input: Seq(6),
+        name: "commit".to_owned(),
+        path: None,
+        text: "Commit the changes.".to_owned(),
+    })));
+    let shown: Vec<String> = app
+        .take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("built-in skill commit loaded")),
         "{shown:?}"
     );
 }

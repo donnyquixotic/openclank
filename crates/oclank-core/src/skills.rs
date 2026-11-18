@@ -2,7 +2,9 @@
 //! your skills directory and the project's `.oclank/skills/`. Each skill's
 //! name and description go in the prompt, and the model reads the file
 //! when it uses one; you invoke one with `/name`, which sends its text.
-//! Skills are guidance and grant no permissions.
+//! The built-in skills are text only, and you invoke them; a skill of yours
+//! or the project's with the same name replaces one. Skills are guidance
+//! and grant no permissions.
 
 use std::fs;
 use std::io;
@@ -25,6 +27,16 @@ const MAX_DESCRIPTION_CHARS: usize = 1024;
 
 /// Where `/name` puts its arguments in a skill's text.
 const ARGUMENTS: &str = "$ARGUMENTS";
+
+/// The built-in skills' names and texts. Like Claude Code's skills with
+/// side effects, they run only when you type them, so the prompt leaves
+/// them out.
+const BUILT_IN: [(&str, &str); 4] = [
+    ("commit", include_str!("skills/built_in/commit.md")),
+    ("fix", include_str!("skills/built_in/fix.md")),
+    ("pr", include_str!("skills/built_in/pr.md")),
+    ("test", include_str!("skills/built_in/test.md")),
+];
 
 /// One skill, as discovery found it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,8 +63,9 @@ pub struct Skill {
 pub struct Invoked {
     /// The skill's name, which its file still gives it.
     pub name: String,
-    /// The `SKILL.md` in the skill's own directory.
-    pub path: PathBuf,
+    /// The `SKILL.md` in the skill's own directory; `None` for a built-in
+    /// skill.
+    pub path: Option<PathBuf>,
     /// What the model receives: the skill's text with the arguments.
     pub text: String,
 }
@@ -211,7 +224,18 @@ impl Skills {
     ) -> Option<Result<Invoked, String>> {
         let line = text.strip_prefix('/')?;
         let (name, arguments) = line.split_at(line.find(char::is_whitespace).unwrap_or(line.len()));
-        let found = self.get(name)?;
+        let arguments = arguments.trim();
+        let Some(found) = self.get(name) else {
+            let (name, body) = BUILT_IN.iter().find(|(built_in, _)| *built_in == name)?;
+            return Some(Ok(Invoked {
+                name: (*name).to_owned(),
+                path: None,
+                text: format!(
+                    "The user invoked the built-in skill {name}:\n\n{}",
+                    with_arguments(body, arguments)
+                ),
+            }));
+        };
         let (skill, body_text) = match load(
             &found.dir,
             found.within.as_deref(),
@@ -223,22 +247,15 @@ impl Skills {
             Ok(_) => return Some(Err(format!("its SKILL.md no longer names it {name}"))),
             Err(problem) => return Some(Err(problem)),
         };
-        let arguments = arguments.trim();
-        let body = body_text.replace(ARGUMENTS, arguments);
-        let body = body.trim_end();
-        let body = if body_text.contains(ARGUMENTS) || arguments.is_empty() {
-            body.to_owned()
-        } else {
-            format!("{body}\n\nARGUMENTS: {arguments}")
-        };
         let text = format!(
-            "The user invoked the skill {} ({}):\n\n{body}",
+            "The user invoked the skill {} ({}):\n\n{}",
             skill.name,
-            skill.path.display()
+            skill.path.display(),
+            with_arguments(&body_text, arguments)
         );
         Some(Ok(Invoked {
             name: skill.name,
-            path: skill.path,
+            path: Some(skill.path),
             text,
         }))
     }
@@ -314,6 +331,18 @@ fn load(
         within: within.map(Path::to_owned),
     };
     Ok((skill, redactor.redact(body).into_owned()))
+}
+
+/// A skill's `body` with `arguments` where it says `$ARGUMENTS`, or after it
+/// when it doesn't say.
+fn with_arguments(body: &str, arguments: &str) -> String {
+    let filled = body.replace(ARGUMENTS, arguments);
+    let filled = filled.trim_end();
+    if body.contains(ARGUMENTS) || arguments.is_empty() {
+        filled.to_owned()
+    } else {
+        format!("{filled}\n\nARGUMENTS: {arguments}")
+    }
 }
 
 /// The frontmatter's lines and the text after it: a first line of `---`,

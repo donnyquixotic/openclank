@@ -458,7 +458,7 @@ fn a_skill_is_replayed_from_its_record_and_one_given_back_is_never_sent() {
             RecordBody::SkillLoaded(SkillLoaded {
                 input: Seq(input),
                 name: "deploy".to_owned(),
-                path: "/skills/deploy/SKILL.md".to_owned(),
+                path: Some("/skills/deploy/SKILL.md".to_owned()),
                 text: text.to_owned(),
             }),
         )

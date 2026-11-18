@@ -372,7 +372,7 @@ impl Session {
                     self.append(RecordBody::SkillLoaded(SkillLoaded {
                         input,
                         name: invoked.name,
-                        path: invoked.path.display().to_string(),
+                        path: invoked.path.map(|path| path.display().to_string()),
                         text: invoked.text,
                     }))?;
                 }
