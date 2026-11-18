@@ -485,10 +485,11 @@ impl Context<'_> {
             }
     }
 
-    /// Whether `part` is `rm`, with at most `-f` and `--`, of literal paths
-    /// that are all files the session's writes created and that still hold
-    /// what its last write left, none of them a link. Undo already knows
-    /// they were absent before, so removing them loses nothing.
+    /// Whether `part` is `rm`, with at most `-f` and `--` before them, of
+    /// literal paths that are all files the session's writes created and
+    /// that still hold what its last write left, none of them a link. Undo
+    /// already knows they were absent before, so removing them loses
+    /// nothing.
     fn removes_created(&self, part: &Part) -> bool {
         if part.program() != "rm" {
             return false;
@@ -504,8 +505,11 @@ impl Context<'_> {
             if options && matches!(text, "-f" | "--force") {
                 return true;
             }
+            // Options come before the first path: some `rm`s read a later
+            // `-f` as a file to remove.
+            options = false;
             paths += 1;
-            (!options || !text.starts_with('-'))
+            !text.starts_with('-')
                 && !word.expanded()
                 && !patterned(word)
                 && self.still_created(text)

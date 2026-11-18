@@ -177,6 +177,10 @@ fn auto_edit_removes_only_files_the_session_created() {
         (AutoEdit, "rm ../outside.rs", Ask),
         (AutoEdit, "rm src/changed.rs", Ask),
         (AutoEdit, "rm src/swapped.rs", Ask),
+        (AutoEdit, "rm src/scratch.rs -f", Ask),
+        (AutoEdit, "rm src/scratch.rs --force", Ask),
+        (AutoEdit, "rm src/scratch.rs -- -f", Ask),
+        (AutoEdit, "rm -- -f", Ask),
         (
             AutoEdit,
             "mv src/main.rs src/scratch.rs && rm src/scratch.rs",
