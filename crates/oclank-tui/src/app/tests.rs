@@ -898,6 +898,75 @@ mod permissions {
     }
 }
 
+mod plan {
+    use oclank_core::frontend::Command;
+    use oclank_core::record::{ModeSet, PermissionMode, RecordBody, TurnEnd};
+
+    use super::*;
+
+    fn planning() -> App {
+        let mut app = app();
+        let sent = submit(&mut app, "/plan  add a flag\n");
+        assert!(
+            matches!(&sent, Some(Command::Plan(text)) if text.ends_with("The task: add a flag")),
+            "{sent:?}"
+        );
+        app
+    }
+
+    #[test]
+    fn a_completed_planning_turn_offers_to_accept_the_plan() {
+        let mut app = planning();
+        app.apply(&turn_finished(TurnEnd::Cancelled));
+        assert_eq!(app.key(key(KeyCode::Enter)), None, "no list after a cancel");
+        app.apply(&turn_finished(TurnEnd::Completed));
+        app.key(key(KeyCode::Down));
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::AcceptPlan { clear: true })
+        );
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            None,
+            "accepted plans are done"
+        );
+    }
+
+    #[test]
+    fn keeping_on_planning_offers_the_plan_again_after_the_next_turn() {
+        let mut app = planning();
+        app.apply(&turn_finished(TurnEnd::Completed));
+        app.key(key(KeyCode::End));
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::AcceptPlan { clear: false })
+        );
+    }
+
+    #[test]
+    fn switching_the_mode_leaves_planning() {
+        let mut app = planning();
+        app.apply(&record(RecordBody::Mode(ModeSet {
+            mode: PermissionMode::ReadOnly,
+        })));
+        app.apply(&record(RecordBody::Mode(ModeSet {
+            mode: PermissionMode::AutoEdit,
+        })));
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+    }
+
+    #[test]
+    fn plan_without_a_task_says_how_to_use_it() {
+        let mut app = app();
+        assert_eq!(submit(&mut app, "/plan"), None);
+        assert!(finished(&mut app).join("\n").contains("/plan <task>"));
+    }
+}
+
 #[test]
 fn diff_asks_the_engine_and_shows_what_it_sends() {
     let mut app = app();

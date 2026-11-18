@@ -169,7 +169,7 @@ impl Session {
 }
 
 /// The text blocks of `content`, joined.
-fn text_of(content: &[ContentBlock]) -> String {
+pub(super) fn text_of(content: &[ContentBlock]) -> String {
     content
         .iter()
         .filter_map(|block| match block {
