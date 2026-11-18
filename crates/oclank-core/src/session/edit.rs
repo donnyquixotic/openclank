@@ -170,8 +170,11 @@ impl Session {
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let outcome = saved_outcome(&self.redactor, op, &change, saved, elapsed);
         if outcome.status == ToolStatus::Ok {
-            self.touched_this_turn
-                .insert(change.location().path().to_owned());
+            let path = change.location().path();
+            if change.before().is_none() {
+                self.created.insert(path.to_owned());
+            }
+            self.touched_this_turn.insert(path.to_owned());
         }
         self.write_outcome(outcome)?;
         Ok(Ran::Finished)

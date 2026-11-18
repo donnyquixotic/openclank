@@ -5,7 +5,8 @@
 //! rule, or by being a built-in read-only command. A part that is none asks,
 //! and so does the whole command.
 
-use std::path::{Component, Path};
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
 
 use super::command::{CommandLine, Part, Word, join, patterned};
 use super::rules::{Rule, Rules};
@@ -100,6 +101,9 @@ pub struct Context<'a> {
     /// The file "always" saves rules to, which its rules name as their
     /// source.
     pub project_rules: &'a Path,
+    /// The files the session's own writes created, which auto-edit lets
+    /// `rm` remove.
+    pub created: &'a HashSet<PathBuf>,
 }
 
 /// What one top-level part needs.
@@ -378,8 +382,13 @@ impl Context<'_> {
         if self.read_only(part, changes_directory) {
             return Need::Runs("A built-in read-only command.".to_owned());
         }
-        if self.mode == PermissionMode::AutoEdit && !changes_directory && self.file_command(part) {
-            return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
+        if self.mode == PermissionMode::AutoEdit && !changes_directory {
+            if self.file_command(part) {
+                return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
+            }
+            if self.removes_created(part) {
+                return Need::Runs("Auto-edit removes files this session created.".to_owned());
+            }
         }
         self.asks(part, None)
     }
@@ -446,6 +455,34 @@ impl Context<'_> {
                 "git" => !changes_directory && git_reads(arguments),
                 _ => true,
             }
+    }
+
+    /// Whether `part` is `rm`, with at most `-f` and `--`, of literal paths
+    /// that are all files the session's writes created. Undo already knows
+    /// they were absent before, so removing them loses nothing.
+    fn removes_created(&self, part: &Part) -> bool {
+        if part.program() != "rm" {
+            return false;
+        }
+        let mut options = true;
+        let mut paths = 0;
+        part.arguments().iter().all(|word| {
+            let text = word.text();
+            if options && text == "--" {
+                options = false;
+                return true;
+            }
+            if options && matches!(text, "-f" | "--force") {
+                return true;
+            }
+            paths += 1;
+            (!options || !text.starts_with('-'))
+                && !word.expanded()
+                && !patterned(word)
+                && self.workspace.locate(text).is_ok_and(|location| {
+                    location.inside() && self.created.contains(location.path())
+                })
+        }) && paths > 0
     }
 
     /// Whether `cd` goes to a directory inside the workspace.

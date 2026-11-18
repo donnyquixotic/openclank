@@ -48,6 +48,12 @@ impl Fixture {
                 rules: &rules,
                 workspace: &self.workspace,
                 project_rules: self.files.project(),
+                created: &[
+                    self.workspace.root().join("src/scratch.rs"),
+                    self.workspace.root().parent().unwrap().join("outside.rs"),
+                ]
+                .into_iter()
+                .collect(),
             },
         )
     }
@@ -135,6 +141,24 @@ fn a_compound_command_names_the_parts_that_ask_when_others_would_run() {
     );
     assert_eq!(reason("cargo build"), "");
     assert_eq!(reason("make && cargo build"), "");
+}
+
+#[test]
+fn auto_edit_removes_only_files_the_session_created() {
+    fixture("", None).check(&[
+        (AutoEdit, "rm src/scratch.rs", Allow),
+        (AutoEdit, "rm -f -- src/scratch.rs", Allow),
+        (AutoEdit, "rm --force ./src/../src/scratch.rs", Allow),
+        (AutoEdit, "rm src/main.rs", Ask),
+        (AutoEdit, "rm src/scratch.rs src/main.rs", Ask),
+        (AutoEdit, "rm -r src/scratch.rs", Ask),
+        (AutoEdit, "rm src/*.rs", Ask),
+        (AutoEdit, "rm", Ask),
+        (AutoEdit, "rm -f", Ask),
+        (AutoEdit, "cd src && rm scratch.rs", Ask),
+        (AutoEdit, "rm ../outside.rs", Ask),
+        (AskMode, "rm src/scratch.rs", Ask),
+    ]);
 }
 
 #[test]

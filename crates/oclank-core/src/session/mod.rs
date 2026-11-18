@@ -179,6 +179,9 @@ pub struct Session {
     /// The paths this turn's own writes changed, whose content before the
     /// turn is already kept for undo.
     touched_this_turn: HashSet<PathBuf>,
+    /// The files this session's writes created, which auto-edit lets a
+    /// command remove.
+    created: HashSet<PathBuf>,
     /// Directories outside the workspace the user allowed reads beneath for
     /// the rest of the session.
     outside_reads: Vec<PathBuf>,
@@ -281,6 +284,7 @@ impl Session {
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
             touched_this_turn: HashSet::new(),
+            created: HashSet::new(),
             prompt: None,
             inbox: None,
             quitting: false,
