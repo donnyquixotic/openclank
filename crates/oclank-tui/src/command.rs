@@ -28,13 +28,29 @@ pub(crate) enum Typed {
     /// `/init`: ask the model to draft an AGENTS.md, with what the user
     /// typed after it, trimmed; empty when nothing.
     Init(String),
+    /// `/plan`: plan the task typed after it, trimmed; empty when nothing.
+    Plan(String),
 }
 
 /// What `/init` sends the model, before anything typed after it.
 const INIT_PROMPT: &str = "Write an AGENTS.md for coding agents working in this repository, at its root, or in this folder when it is not in one. Read the build files, the README, the CI configuration and some of the source first. Cover the exact commands to build, test, lint and format; the layout; and the conventions an agent would not guess from the code. Keep it short and invent nothing. If an AGENTS.md exists, improve it in place and keep what it says.";
 
+/// What `/plan` sends the model, before the task.
+const PLAN_PROMPT: &str = "Plan this task before changing anything. You are in read-only mode: read, search and run read-only commands to understand what the task needs, and ask the user about anything you can't settle from the code. Then reply with the plan alone, complete enough to work from without this conversation: the steps in order, the files each one changes, and how the result will be checked. The user will accept it or ask for changes.";
+
+/// The choices once a plan is proposed, in order: implement it, clear the
+/// context and implement it, or keep planning.
+pub(crate) const PLAN_CHOICES: [&str; 3] = [
+    "Yes, implement it",
+    "Yes, clear the context and implement it",
+    "No, keep planning",
+];
+
+/// How `/plan` is used, for the note that teaches it.
+pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
+
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 25] = [
+pub(crate) const HELP: [&str; 26] = [
     "commands:",
     "  /help                this list",
     "  /model [name]        pick a model, or switch to the one named; Tab completes it",
@@ -47,6 +63,7 @@ pub(crate) const HELP: [&str; 25] = [
     "                       (a command's changes stay, except to a file the turn's edits changed)",
     "  /diff                the working tree's changes, untracked files included",
     "  /init [text]         have the model draft an AGENTS.md",
+    "  /plan <task>         explore read-only and propose a plan to accept",
     "  /commit [text]       commit the changes in the repository's own style",
     "  /pr [text]           push the branch and open a pull request",
     "  /test [text]         run the tests and explain any failure",
@@ -109,7 +126,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 10] = [
+pub const COMMANDS: [&str; 11] = [
     "compact",
     "config",
     "cost",
@@ -118,6 +135,7 @@ pub const COMMANDS: [&str; 10] = [
     "init",
     "model",
     "permissions",
+    "plan",
     "resume",
     "undo",
 ];
@@ -135,6 +153,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
+        Some(("plan", rest)) => Typed::Plan(rest.trim().to_owned()),
         _ => Typed::Input(text),
     }
 }
@@ -165,6 +184,11 @@ fn resume(rest: &str) -> ResumeCommand {
             _ => ResumeCommand::Usage,
         },
     }
+}
+
+/// What `/plan` sends the model for `task`.
+pub(crate) fn plan_prompt(task: &str) -> String {
+    format!("{PLAN_PROMPT}\n\nThe task: {task}")
 }
 
 /// What `/init` sends: its prompt, then `extra` as the user's own words.

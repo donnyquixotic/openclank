@@ -39,6 +39,14 @@ pub enum Command {
     /// A file changed since the turn ended asks first, unless `confirmed`
     /// names that turn: the answer to the question about it.
     Undo { confirmed: Option<u32> },
+    /// Starts planning: the mode becomes read-only until a plan is
+    /// accepted or the mode is switched, and the text is input for the
+    /// model.
+    Plan(String),
+    /// Accepts the plan the last reply proposed, once no turn runs: the
+    /// mode in force before planning comes back and the work starts.
+    /// `clear` first replaces every turn so far with the plan.
+    AcceptPlan { clear: bool },
     /// Ends the session cleanly.
     Quit,
 }

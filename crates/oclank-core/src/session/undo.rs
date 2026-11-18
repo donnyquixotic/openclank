@@ -97,7 +97,7 @@ impl Session {
             targets,
             skipped,
             mut failed,
-        } = self.plan(files.workspace(), &turn);
+        } = self.undo_plan(files.workspace(), &turn);
         if confirmed.is_some_and(|confirmed| confirmed != turn.turn) {
             return self.refuse(Refusal::Undo, STALE);
         }
@@ -136,7 +136,7 @@ impl Session {
     }
 
     /// What becomes of each file `turn` changed, once each.
-    fn plan(&self, workspace: &Workspace, turn: &ChangedTurn) -> Plan {
+    fn undo_plan(&self, workspace: &Workspace, turn: &ChangedTurn) -> Plan {
         let recorded: HashMap<Op, &FileBefore> = self
             .records
             .iter()

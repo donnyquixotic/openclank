@@ -7,7 +7,8 @@ use std::sync::Arc;
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{
-    Binding, ForSession, InputSource, Listed, Op, Record, RecordBody, SessionId,
+    Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record, RecordBody, SessionId,
+    TurnEnd,
 };
 use oclank_core::redact::Redactor;
 use ratatui::Frame;
@@ -50,10 +51,14 @@ pub struct App {
     resume: Option<SessionId>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
-    /// The list `/model` or `/resume` opened, while no approval is open.
+    /// The list `/model`, `/resume` or a proposed plan opened, while no
+    /// approval is open.
     picker: Option<(Picker, Picking)>,
     /// How many confirmations `/undo` has asked, so each is a new question.
     undo_questions: u32,
+    /// Whether `/plan` asked for a plan that is not yet accepted, so each
+    /// turn that completes offers to accept it.
+    planning: bool,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -75,6 +80,7 @@ enum Picking {
     Resume,
     /// The confirmation about this turn.
     Undo(u32),
+    Plan,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -178,7 +184,18 @@ impl App {
                 {
                     self.prompt = None;
                 }
-                RecordBody::TurnFinished(_) => self.prompt = None,
+                RecordBody::TurnFinished(finished) => {
+                    self.prompt = None;
+                    if self.planning && finished.reason == TurnEnd::Completed {
+                        let choices = command::PLAN_CHOICES.map(str::to_owned).to_vec();
+                        self.picker = Picker::new("Accept the plan?", choices, 0)
+                            .map(|picker| (picker, Picking::Plan));
+                    }
+                }
+                // Switching the mode leaves planning.
+                RecordBody::Mode(set) if set.mode != PermissionMode::ReadOnly => {
+                    self.planning = false;
+                }
                 _ => {}
             }
         }
@@ -303,6 +320,13 @@ impl App {
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
             }),
+            // The last choice keeps planning: what is typed next goes to
+            // the model, still in read-only mode.
+            Picking::Plan if index < 2 => {
+                self.planning = false;
+                Some(Command::AcceptPlan { clear: index == 1 })
+            }
+            Picking::Plan => None,
         }
     }
 
@@ -348,6 +372,14 @@ impl App {
             Typed::Cost => {
                 self.transcript.notice(&self.status.cost());
                 None
+            }
+            Typed::Plan(task) if task.is_empty() => {
+                self.transcript.notice(&[command::PLAN_USAGE]);
+                None
+            }
+            Typed::Plan(task) => {
+                self.planning = true;
+                Some(Command::Plan(command::plan_prompt(&task)))
             }
             Typed::Init(extra) => Some(Command::Submit(Submission {
                 text: command::init_prompt(&extra),

@@ -47,6 +47,8 @@ pub(super) enum Refusal {
     Compact,
     /// An undo that did not happen, or not all of it.
     Undo,
+    /// A plan that could not be accepted.
+    Plan,
 }
 
 impl Refusal {
@@ -60,6 +62,7 @@ impl Refusal {
             Self::Attachment => "attachment",
             Self::Compact => "compact",
             Self::Undo => "undo",
+            Self::Plan => "plan",
         }
     }
 }
@@ -97,6 +100,7 @@ impl Session {
             // Compacting first lets a `!command` typed during the summary
             // run before the next turn or wait.
             self.compact_if_asked(&quit).await?;
+            self.accept_plan_if_asked()?;
             self.show_diff_if_asked(&quit).await?;
             self.run_user_commands(&quit).await?;
             while !self.quitting && self.ready()? {
@@ -104,6 +108,7 @@ impl Session {
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
                 self.compact_if_asked(&quit).await?;
+                self.accept_plan_if_asked()?;
                 self.show_diff_if_asked(&quit).await?;
                 self.run_user_commands(&quit).await?;
             }
@@ -218,7 +223,10 @@ impl Session {
             Command::Answer { op, answer } => self.answer_prompt(op, answer),
             Command::AnswerAlways { op, rules } => self.answer_always(op, &rules),
             Command::SetModel(binding) => self.set_model(binding),
-            Command::SetMode(mode) => self.set_mode(mode),
+            Command::SetMode(mode) => {
+                self.planned_from = None;
+                self.set_mode(mode)
+            }
             Command::ShowPermissions => {
                 self.show_permissions();
                 Ok(())
@@ -228,6 +236,11 @@ impl Session {
                 Ok(())
             }
             Command::Undo { confirmed } => self.undo(confirmed, turn.is_some()),
+            Command::Plan(text) => self.plan(text, turn.is_some()),
+            Command::AcceptPlan { clear } => {
+                self.plan_accepted = Some(clear);
+                Ok(())
+            }
             Command::ShowDiff => {
                 self.diff_asked = true;
                 Ok(())

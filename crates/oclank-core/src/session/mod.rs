@@ -26,6 +26,7 @@ mod error;
 mod inbox;
 mod model;
 mod permissions;
+mod plan;
 mod read_output;
 mod resume;
 mod shell;
@@ -215,6 +216,11 @@ pub struct Session {
     quitting: bool,
     /// Set by `/compact`: the conversation is compacted once no turn runs.
     compact_asked: bool,
+    /// The mode before `/plan`, while planning.
+    planned_from: Option<PermissionMode>,
+    /// Set by accepting a plan, with whether to clear the context first:
+    /// the work starts once no turn runs.
+    plan_accepted: Option<bool>,
     /// Set by `/diff`: the working tree's changes are shown once no turn
     /// runs.
     diff_asked: bool,
@@ -319,6 +325,8 @@ impl Session {
             inbox: None,
             quitting: false,
             compact_asked: false,
+            planned_from: None,
+            plan_accepted: None,
             diff_asked: false,
             compactions_in_a_row: 0,
             quit: None,
