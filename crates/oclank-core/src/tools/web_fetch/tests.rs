@@ -93,7 +93,7 @@ fn a_key_across_the_cut_is_redacted_before_the_text_is_cut() {
     let asked = Url::parse("https://example.com/").unwrap();
     let shown = result(&asked, &page(&text, false), &redactor);
     assert!(
-        !shown.contains(&key[..12]),
+        !shown.contains(&key[..6]),
         "{}",
         &shown[shown.len() - 80..]
     );
