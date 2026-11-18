@@ -9,9 +9,14 @@ use ratatui::buffer::Cell as BufferCell;
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Size};
 
-use super::Screen;
+use super::{Screen, rows_above};
 use crate::app::App;
 use crate::testing::delta;
+
+fn open<B: Backend + Clone>(backend: B, height: u16) -> Screen<B> {
+    let size = backend.size().unwrap();
+    Screen::open(backend, size, height, B::clone).unwrap()
+}
 
 fn rows(buffer: &Buffer) -> Vec<String> {
     let width = usize::from(buffer.area.width);
@@ -30,12 +35,12 @@ fn rows(buffer: &Buffer) -> Vec<String> {
 
 #[test]
 fn a_line_finished_across_a_resize_is_written_whole_at_the_new_width() {
-    let mut screen = Screen::open(TestBackend::new(40, 6), 3).unwrap();
+    let mut screen = open(TestBackend::new(40, 6), 3);
     let mut app = App::new(Arc::default());
     let line = "a line of sixty columns, which is wider than forty columns!";
     app.apply(&delta(1, &format!("{line}\n\nnext")));
     screen.terminal.backend_mut().inner_mut().resize(80, 6);
-    screen.write_finished(&mut app).unwrap();
+    screen.draw(&mut app).unwrap();
     let backend = screen.terminal.backend().inner();
     let mut shown = rows(backend.scrollback());
     shown.extend(rows(backend.buffer()));
@@ -45,7 +50,7 @@ fn a_line_finished_across_a_resize_is_written_whole_at_the_new_width() {
 #[test]
 fn finished_lines_wait_while_the_terminal_has_no_cell() {
     for (width, height) in [(0, 6), (40, 0)] {
-        let mut screen = Screen::open(TestBackend::new(40, 6), 3).unwrap();
+        let mut screen = open(TestBackend::new(40, 6), 3);
         let mut app = App::new(Arc::default());
         app.apply(&delta(1, "kept for later\n\nnext"));
         screen
@@ -53,9 +58,9 @@ fn finished_lines_wait_while_the_terminal_has_no_cell() {
             .backend_mut()
             .inner_mut()
             .resize(width, height);
-        screen.write_finished(&mut app).unwrap();
+        screen.draw(&mut app).unwrap();
         screen.terminal.backend_mut().inner_mut().resize(40, 6);
-        screen.write_finished(&mut app).unwrap();
+        screen.draw(&mut app).unwrap();
         let backend = screen.terminal.backend().inner();
         let mut shown = rows(backend.scrollback());
         shown.extend(rows(backend.buffer()));
@@ -69,6 +74,7 @@ fn finished_lines_wait_while_the_terminal_has_no_cell() {
 
 /// A test terminal whose size changes between one read of it and the next,
 /// as a real one can while a frame is drawn.
+#[derive(Clone)]
 struct Scripted {
     inner: TestBackend,
     /// The sizes the next reads report; the last one stays.
@@ -167,13 +173,13 @@ fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
         vec![Size::new(0, 6), Size::new(40, 6)],
         vec![Size::new(40, 0), Size::new(40, 6)],
     ] {
-        let mut screen = Screen::open(Scripted::new(40, 6), 3).unwrap();
+        let mut screen = open(Scripted::new(40, 6), 3);
         let mut app = App::new(Arc::default());
         app.apply(&delta(1, "kept\n\nnext"));
         Scripted::report(&screen, &script);
-        screen.write_finished(&mut app).unwrap();
+        screen.draw(&mut app).unwrap();
         Scripted::report(&screen, &[Size::new(40, 6)]);
-        screen.write_finished(&mut app).unwrap();
+        screen.draw(&mut app).unwrap();
         let inner = &screen.terminal.backend().inner().inner;
         let mut shown = rows(inner.scrollback());
         shown.extend(rows(inner.buffer()));
@@ -186,28 +192,124 @@ fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
 }
 
 #[test]
-fn a_size_ratatui_read_while_drawing_is_the_one_held_for_the_next_lines() {
-    let mut screen = Screen::open(Scripted::new(80, 6), 3).unwrap();
+fn ratatui_draws_at_the_size_the_screen_read_even_if_the_terminal_changed_since() {
+    let mut screen = open(Scripted::new(80, 6), 3);
     let mut app = App::new(Arc::default());
-    screen.write_finished(&mut app).unwrap();
-    Scripted::report(&screen, &[Size::new(40, 6)]);
-    screen.paint(&app).unwrap();
-    Scripted::report(&screen, &[Size::new(80, 6)]);
-    let line = "a line of sixty columns, which is wider than forty columns!";
-    app.apply(&delta(1, &format!("{line}\n\nnext")));
-    screen.write_finished(&mut app).unwrap();
+    Scripted::report(&screen, &[Size::new(80, 6), Size::new(40, 6)]);
+    screen.draw(&mut app).unwrap();
     let inner = &screen.terminal.backend().inner().inner;
-    let mut shown = rows(inner.scrollback());
-    shown.extend(rows(inner.buffer()));
-    assert!(shown.iter().any(|row| row == line), "{shown:#?}");
+    let rule = rows(inner.buffer())
+        .into_iter()
+        .find(|row| row.starts_with('─'))
+        .unwrap();
+    assert_eq!(rule.chars().count(), 80);
 }
 
 #[test]
 fn a_cursor_that_will_not_show_is_reported_by_the_screen_not_by_ratatui() {
     let mut backend = Scripted::new(40, 6);
     backend.cursor_fails = true;
-    let mut screen = Screen::open(backend, 3).unwrap();
+    let mut screen = open(backend, 3);
     assert!(screen.terminal.show_cursor().is_ok());
     let failure = screen.leave().unwrap_err();
     assert_eq!(failure.to_string(), "Input/output");
+}
+
+/// Resizes the terminal under `screen` to `width` by `height` as GNOME
+/// Terminal, tmux, kitty and VS Code do: each row becomes as many rows as
+/// its text needs at the new width, the cursor moves with its text, and
+/// rows pushed off the top join `history`, after the scrollback.
+fn rewrap(screen: &mut Screen<TestBackend>, width: u16, height: u16, history: &mut Vec<String>) {
+    let backend = screen.terminal.backend_mut().inner_mut();
+    let cursor = backend.cursor_position();
+    history.extend(rows(backend.scrollback()));
+    let mut lines: Vec<String> = Vec::new();
+    let mut at = Position::ORIGIN;
+    for (y, row) in (0..).zip(rows(backend.buffer())) {
+        if y == cursor.y {
+            let y = u16::try_from(lines.len()).unwrap() + cursor.x / width;
+            at = Position::new(cursor.x % width, y);
+        }
+        let chars: Vec<char> = row.chars().collect();
+        if chars.is_empty() {
+            lines.push(String::new());
+        }
+        lines.extend(chars.chunks(usize::from(width)).map(String::from_iter));
+    }
+    while lines.len() > usize::from(height) && lines.len() > usize::from(at.y) + 1 {
+        if !lines.last().is_some_and(String::is_empty) {
+            break;
+        }
+        lines.pop();
+    }
+    let overflow = lines.len().saturating_sub(usize::from(height));
+    history.extend(lines.drain(..overflow));
+    at.y -= u16::try_from(overflow).unwrap();
+    lines.resize(usize::from(height), String::new());
+    let width = usize::from(width);
+    let mut next = TestBackend::with_lines(lines.iter().map(|line| format!("{line:width$}")));
+    next.set_cursor_position(at).unwrap();
+    *backend = next;
+}
+
+/// A screen of `width` by `height` that has shown eight paragraphs.
+fn transcript(width: u16, height: u16) -> (Screen<TestBackend>, App) {
+    let mut screen = open(TestBackend::new(width, height), 3);
+    let mut app = App::new(Arc::default());
+    let text: Vec<String> = (1..=8).map(|n| format!("paragraph {n}")).collect();
+    app.apply(&delta(1, &format!("{}\n\nnext", text.join("\n\n"))));
+    screen.draw(&mut app).unwrap();
+    (screen, app)
+}
+
+/// Every row of `history`, the scrollback and the screen, oldest first,
+/// without the blank rows at the bottom.
+fn everything(screen: &Screen<TestBackend>, history: &[String]) -> Vec<String> {
+    let backend = screen.terminal.backend().inner();
+    let mut shown = history.to_vec();
+    shown.extend(rows(backend.scrollback()));
+    shown.extend(rows(backend.buffer()));
+    while shown.last().is_some_and(String::is_empty) {
+        shown.pop();
+    }
+    shown
+}
+
+/// Resizes a 40-column screen through `sizes` and checks that it ends as a
+/// screen that started at the last size: the transcript whole, and nothing
+/// left of an earlier viewport.
+fn assert_resized_as_if_started_there(start: u16, sizes: &[(u16, u16)]) {
+    let (mut screen, mut app) = transcript(40, start);
+    let mut history = Vec::new();
+    for &(width, height) in sizes {
+        rewrap(&mut screen, width, height, &mut history);
+        screen.draw(&mut app).unwrap();
+    }
+    let &(width, height) = sizes.last().unwrap();
+    let (fresh, _) = transcript(width, height);
+    assert_eq!(
+        everything(&screen, &history),
+        everything(&fresh, &[]),
+        "{sizes:?}"
+    );
+}
+
+#[test]
+fn a_narrower_window_keeps_the_transcript_and_redraws_only_the_viewport() {
+    assert_resized_as_if_started_there(24, &[(25, 24), (15, 24)]);
+    assert_resized_as_if_started_there(12, &[(25, 12), (15, 12)]);
+}
+
+#[test]
+fn a_wider_or_shorter_window_keeps_the_transcript_and_redraws_only_the_viewport() {
+    assert_resized_as_if_started_there(24, &[(60, 24)]);
+    assert_resized_as_if_started_there(24, &[(40, 14)]);
+    assert_resized_as_if_started_there(24, &[(60, 14)]);
+}
+
+#[test]
+fn rows_above_the_cursor_are_counted_as_the_terminal_rewraps_them() {
+    assert_eq!(rows_above(&[40, 0, 12], Position::new(3, 3), 20), 4);
+    assert_eq!(rows_above(&[40, 0, 12], Position::new(25, 2), 20), 4);
+    assert_eq!(rows_above(&[40, 0, 12], Position::new(3, 3), 40), 3);
 }

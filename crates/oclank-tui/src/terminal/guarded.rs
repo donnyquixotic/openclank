@@ -1,49 +1,58 @@
-//! The backend the interface hands ratatui: the real one, with two things
-//! ratatui does not offer. It remembers the last size ratatui read, which
-//! ratatui then holds as the terminal's size, so the screen knows what
-//! ratatui believes after a draw that resized it. And it never reports a
+//! The backend the interface hands ratatui: the real one, with three things
+//! ratatui does not offer. It gives ratatui the size the screen settled on
+//! instead of reading the terminal, so ratatui never resizes the viewport
+//! itself; its resize clears the whole screen when the width shrinks, and
+//! the screen follows a resize its own way. It remembers where the cursor
+//! was last placed, which ratatui keeps to itself. And it never reports a
 //! failure to show the cursor to ratatui, whose terminal prints such a
 //! failure itself when dropped; the failure is kept for the interface to
 //! report itself.
-
-use std::cell::Cell;
 
 use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::Cell as BufferCell;
 use ratatui::layout::{Position, Size};
 
-/// A backend that remembers the sizes read through it and keeps cursor
-/// failures to itself.
+/// A backend that reports a settled size, tracks the cursor and keeps
+/// cursor failures to itself.
 pub(super) struct Guarded<B: Backend> {
     inner: B,
-    /// The last size any read returned.
-    read: Cell<Size>,
+    /// The size ratatui is given.
+    size: Size,
+    /// Where the last move or drawn cell left the cursor.
+    cursor: Position,
     /// The first failure to show the cursor, for the interface to report.
     cursor_failure: Option<B::Error>,
 }
 
 impl<B: Backend> Guarded<B> {
-    pub(super) const fn new(inner: B) -> Self {
+    /// `inner`, reported to ratatui as `size`.
+    pub(super) const fn new(inner: B, size: Size) -> Self {
         Self {
             inner,
-            read: Cell::new(Size::ZERO),
+            size,
+            cursor: Position::ORIGIN,
             cursor_failure: None,
         }
     }
 
-    /// The size the last read returned, which ratatui holds after a draw.
-    pub(super) const fn last_read(&self) -> Size {
-        self.read.get()
+    /// The terminal's size now, which ratatui is not told.
+    pub(super) fn measure(&self) -> Result<Size, B::Error> {
+        self.inner.size()
+    }
+
+    /// Where the last move or drawn cell left the cursor.
+    pub(super) const fn cursor(&self) -> Position {
+        self.cursor
+    }
+
+    /// The backend in use, for a new viewport to be opened from.
+    pub(super) const fn inner(&self) -> &B {
+        &self.inner
     }
 
     /// The first failure to show the cursor since the last call.
     pub(super) const fn take_cursor_failure(&mut self) -> Option<B::Error> {
         self.cursor_failure.take()
-    }
-
-    #[cfg(test)]
-    pub(super) const fn inner(&self) -> &B {
-        &self.inner
     }
 
     #[cfg(test)]
@@ -59,7 +68,9 @@ impl<B: Backend> Backend for Guarded<B> {
     where
         I: Iterator<Item = (u16, u16, &'a BufferCell)>,
     {
-        self.inner.draw(content)
+        let cursor = &mut self.cursor;
+        self.inner
+            .draw(content.inspect(|&(x, y, _)| *cursor = Position::new(x, y)))
     }
 
     fn append_lines(&mut self, n: u16) -> Result<(), B::Error> {
@@ -83,7 +94,10 @@ impl<B: Backend> Backend for Guarded<B> {
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> Result<(), B::Error> {
-        self.inner.set_cursor_position(position)
+        let position = position.into();
+        self.inner.set_cursor_position(position)?;
+        self.cursor = position;
+        Ok(())
     }
 
     fn clear(&mut self) -> Result<(), B::Error> {
@@ -94,10 +108,9 @@ impl<B: Backend> Backend for Guarded<B> {
         self.inner.clear_region(clear_type)
     }
 
+    /// The settled size, never a fresh read.
     fn size(&self) -> Result<Size, B::Error> {
-        let size = self.inner.size()?;
-        self.read.set(size);
-        Ok(size)
+        Ok(self.size)
     }
 
     fn window_size(&mut self) -> Result<WindowSize, B::Error> {
