@@ -2,7 +2,7 @@
 source: crates/oclank-core/src/session/tests/mod.rs
 expression: stable(&h.lines())
 ---
-{"at":"<at>","model":{"effort":null,"endpoint":"fake","model":"vendor/model"},"oclank":"<version>","schema":5,"seq":1,"session":"<session>","type":"header","workspace":"/work/proj"}
+{"at":"<at>","model":{"effort":null,"endpoint":"fake","model":"vendor/model"},"oclank":"<version>","schema":6,"seq":1,"session":"<session>","type":"header","workspace":"/work/proj"}
 {"at":"<at>","mode":"ask","seq":2,"session":"<session>","type":"mode"}
 {"at":"<at>","seq":3,"session":"<session>","source":"tui","state":"immediate","text":"Hello.","type":"user_input"}
 {"at":"<at>","inputs":[3],"mode":"ask","model":{"effort":null,"endpoint":"fake","model":"vendor/model"},"seq":4,"session":"<session>","turn":1,"type":"turn_started"}
