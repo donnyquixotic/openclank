@@ -3,7 +3,7 @@
 //! from the records and the meter as they arrive.
 
 use oclank_core::frontend::{Event, EventKind};
-use oclank_core::record::{Money, PermissionMode, RecordBody, Spending};
+use oclank_core::record::{Money, PermissionMode, RecordBody, Spending, Usage};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -16,6 +16,9 @@ pub(crate) struct Status {
     model: Option<String>,
     mode: Option<PermissionMode>,
     spent: Spending,
+    /// The tokens of every request the records hold, resumed ones included.
+    used: Usage,
+    requests: u64,
     working: bool,
 }
 
@@ -38,6 +41,10 @@ impl Status {
             RecordBody::Header(header) => self.model = Some(header.model.to_string()),
             RecordBody::Model(set) => self.model = Some(set.model.to_string()),
             RecordBody::Mode(set) => self.mode = Some(set.mode),
+            RecordBody::RequestOutcome(outcome) => {
+                self.used = self.used.saturating_add(outcome.usage);
+                self.requests = self.requests.saturating_add(1);
+            }
             RecordBody::TurnStarted(_) | RecordBody::CommandStarted(_) => self.working = true,
             RecordBody::TurnFinished(_) | RecordBody::Shutdown(_) | RecordBody::CommandRan(_) => {
                 self.working = false;
@@ -50,7 +57,6 @@ impl Status {
             | RecordBody::SkillLoaded(_)
             | RecordBody::FileAttached(_)
             | RecordBody::RequestStarted(_)
-            | RecordBody::RequestOutcome(_)
             | RecordBody::ModelOutput(_)
             | RecordBody::ToolCall(_)
             | RecordBody::ApprovalRequested(_)
@@ -99,6 +105,26 @@ pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
         PermissionMode::Ask => "ask",
         PermissionMode::AutoEdit => "auto-edit",
         PermissionMode::FullAuto => "full-auto",
+    }
+}
+
+impl Status {
+    /// What `/cost` shows: the amount spent, then the tokens and requests
+    /// behind it.
+    pub(crate) fn cost(&self) -> [String; 3] {
+        let Usage {
+            input,
+            output,
+            cache_read,
+            cache_write,
+        } = self.used;
+        [
+            format!("spent this session: {}", spent(self.spent)),
+            format!(
+                "tokens: {input} input, {output} output, {cache_read} read from cache, {cache_write} written to cache"
+            ),
+            format!("requests: {}", self.requests),
+        ]
     }
 }
 

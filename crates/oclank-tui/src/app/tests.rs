@@ -267,6 +267,21 @@ fn finished(app: &mut App) -> Vec<String> {
 }
 
 #[test]
+fn help_and_cost_show_notes_and_send_nothing() {
+    let mut app = app();
+    assert_eq!(submit(&mut app, "/help"), None);
+    let help = finished(&mut app);
+    assert!(help.iter().any(|line| line == "commands:"), "{help:?}");
+    assert!(help.iter().any(|line| line.contains("/cost")), "{help:?}");
+    assert_eq!(submit(&mut app, "/cost"), None);
+    let cost = finished(&mut app);
+    assert!(
+        cost.iter().any(|line| line == "spent this session: $0"),
+        "{cost:?}"
+    );
+}
+
+#[test]
 fn model_switches_the_session_model_through_the_engine() {
     let mut app = app();
     assert_eq!(
