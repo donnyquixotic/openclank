@@ -29,7 +29,7 @@ pub use types::*;
 use serde::{Deserialize, Serialize};
 
 /// The schema this build writes and reads; a file in any other is refused.
-pub const SCHEMA: u32 = 6;
+pub const SCHEMA: u32 = 7;
 
 /// One line of a session file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +62,7 @@ pub enum RecordBody {
     UserInput(UserInput),
     InputReturned(InputReturned),
     SkillLoaded(SkillLoaded),
+    FileAttached(FileAttached),
     CommandStarted(CommandStarted),
     CommandRan(CommandRan),
     TurnStarted(TurnStarted),

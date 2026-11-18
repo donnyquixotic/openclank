@@ -16,6 +16,7 @@ mod calls;
 mod change_display;
 mod commands;
 use commands::Refusal;
+mod attach;
 mod edit;
 mod error;
 mod inbox;

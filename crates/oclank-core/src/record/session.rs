@@ -174,6 +174,17 @@ pub struct InputReturned {
     pub text: String,
 }
 
+/// A file a `user_input` named as `@path`, with the text the model receives
+/// after that input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileAttached {
+    /// The `user_input` record that named it.
+    pub input: Seq,
+    /// As the input named it.
+    pub path: String,
+    pub text: String,
+}
+
 /// The skill a `user_input` invoked as `/name`, with the text the model
 /// receives after that input.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

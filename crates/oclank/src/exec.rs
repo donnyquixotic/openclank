@@ -285,6 +285,7 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::UserInput(_)
             | RecordBody::InputReturned(_)
             | RecordBody::SkillLoaded(_)
+            | RecordBody::FileAttached(_)
             | RecordBody::CommandStarted(_)
             | RecordBody::CommandRan(_)
             | RecordBody::RequestStarted(_)
