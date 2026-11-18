@@ -26,9 +26,10 @@ mod step;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod turn;
+mod user_command;
 mod worker;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -38,7 +39,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
 use crate::frontend::{Command, Event, EventKind};
-use crate::permissions::{RuleFiles, Rules};
+use crate::permissions::{RuleFiles, Rules, Written};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Binding, Conversation, Header, InputSource, InputState, ModeSet, Money, PermissionMode, Record,
@@ -168,6 +169,8 @@ pub struct Session {
     tools: Registry,
     files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
+    /// The `!command` inputs submitted to this process, as typed.
+    typed: HashMap<Seq, String>,
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
@@ -179,6 +182,9 @@ pub struct Session {
     /// The paths this turn's own writes changed, whose content before the
     /// turn is already kept for undo.
     touched_this_turn: HashSet<PathBuf>,
+    /// The files this session's writes created, with what its last write
+    /// left in each, which auto-edit lets a command remove.
+    created: HashMap<PathBuf, Written>,
     /// Directories outside the workspace the user allowed reads beneath for
     /// the rest of the session.
     outside_reads: Vec<PathBuf>,
@@ -274,6 +280,7 @@ impl Session {
             tools: registry(setup.files.is_some(), setup.shell.is_some()),
             files: setup.files,
             shell: setup.shell,
+            typed: HashMap::new(),
             offering: None,
             outside_reads: Vec::new(),
             pause: setup.pause,
@@ -281,6 +288,7 @@ impl Session {
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
             touched_this_turn: HashSet::new(),
+            created: HashMap::new(),
             prompt: None,
             inbox: None,
             quitting: false,
@@ -305,11 +313,18 @@ impl Session {
         source: InputSource,
         state: InputState,
     ) -> Result<Seq, SessionError> {
-        self.append(RecordBody::UserInput(UserInput {
+        let input = UserInput {
             text,
             source,
             state,
-        }))
+        };
+        // The record holds the command redacted; it runs as typed.
+        let typed = input.command().map(str::to_owned);
+        let seq = self.append(RecordBody::UserInput(input))?;
+        if let Some(command) = typed {
+            self.typed.insert(seq, command);
+        }
+        Ok(seq)
     }
 
     /// Sets the turn's prefix to the system prompt with the session's

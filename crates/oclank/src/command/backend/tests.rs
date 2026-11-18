@@ -188,6 +188,7 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
         workspace: &workspace,
         project_rules: Path::new(""),
         locate: &locate,
+        created: &std::collections::HashMap::new(),
     };
     assert_eq!(
         decide("cargo --version", &context).decision,

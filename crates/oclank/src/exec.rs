@@ -284,6 +284,8 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::TurnStarted(_)
             | RecordBody::UserInput(_)
             | RecordBody::InputReturned(_)
+            | RecordBody::CommandStarted(_)
+            | RecordBody::CommandRan(_)
             | RecordBody::RequestStarted(_)
             | RecordBody::ModelOutput(_)
             | RecordBody::ToolCall(_)

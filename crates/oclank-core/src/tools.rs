@@ -25,7 +25,7 @@ pub use arguments::{
 };
 pub use files::{Change, FileTools, ReadFailure};
 pub(crate) use output::{CommandOutput, OutputCollector};
-pub use shell::ShellCall;
+pub use shell::{DEFAULT_TIMEOUT_S, ShellCall};
 pub use stop::{Stop, Stopped};
 pub use write::{
     EditArgs, MAX_EDIT_BYTES, MAX_EDIT_STRING_BYTES, MAX_WRITE_CONTENT_BYTES, WriteArgs, WriteCall,

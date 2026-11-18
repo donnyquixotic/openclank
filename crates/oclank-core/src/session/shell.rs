@@ -94,6 +94,34 @@ impl Session {
         self.record_command(op, ended, &output, duration_ms)
     }
 
+    /// How a command that ran under `op` ended, saving the whole of output
+    /// too long to show.
+    pub(super) fn describe(
+        &self,
+        op: Op,
+        ended: Result<Exit, CommandError>,
+        output: &CommandOutput,
+    ) -> Described {
+        let (status, exit, class, mut heading) = ending(ended);
+        if let Some(saved) = &output.saved
+            && let Err(failure) = self.writer.save_output(op, saved)
+        {
+            heading = format!("{heading} The full output could not be saved: {failure}.");
+        }
+        let text = if output.shown.is_empty() {
+            format!("{heading} No output.")
+        } else {
+            format!("{heading}\n{}", output.shown)
+        };
+        Described {
+            status,
+            exit,
+            class,
+            heading,
+            text,
+        }
+    }
+
     /// Writes the outcome of a command that ran: how it ended, then its
     /// output, saving the whole of output too long to show.
     fn record_command(
@@ -103,21 +131,17 @@ impl Session {
         output: &CommandOutput,
         duration_ms: u64,
     ) -> Result<Ran, SessionError> {
-        let (status, exit, class, mut heading) = ending(ended);
-        if let Some(saved) = &output.saved
-            && let Err(failure) = self.writer.save_output(op, saved)
-        {
-            heading = format!("{heading} The full output could not be saved: {failure}.");
-        }
+        let Described {
+            status,
+            exit,
+            class,
+            heading,
+            text,
+        } = self.describe(op, ended, output);
         let error = class.map(|class| ErrorInfo {
             class,
             message: error_message(&self.redactor, &heading),
         });
-        let text = if output.shown.is_empty() {
-            format!("{heading} No output.")
-        } else {
-            format!("{heading}\n{}", output.shown)
-        };
         self.append(RecordBody::ToolOutcome(ToolOutcome {
             op,
             status,
@@ -136,6 +160,17 @@ impl Session {
             },
         )
     }
+}
+
+/// How a command ended, as its outcome records it.
+pub(super) struct Described {
+    status: ToolStatus,
+    pub(super) exit: Option<Exit>,
+    class: Option<ErrorClass>,
+    /// How it ended, in a sentence or two.
+    heading: String,
+    /// The heading, then the output shown.
+    pub(super) text: String,
 }
 
 /// How a command's end is recorded: its status, its exit, the class of its
