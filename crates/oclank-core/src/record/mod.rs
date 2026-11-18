@@ -61,6 +61,7 @@ pub enum RecordBody {
     Model(ModelSet),
     UserInput(UserInput),
     InputReturned(InputReturned),
+    CommandStarted(CommandStarted),
     CommandRan(CommandRan),
     TurnStarted(TurnStarted),
     TurnFinished(TurnFinished),

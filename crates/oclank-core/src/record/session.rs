@@ -129,13 +129,29 @@ pub struct UserInput {
     pub state: InputState,
 }
 
-/// The command `text` runs when it is a `!command`: everything after the
-/// `!`, trimmed, when that is not empty.
-#[must_use]
-pub fn user_command(text: &str) -> Option<&str> {
+impl UserInput {
+    /// The command this input runs when it is a `!command` you typed in the
+    /// terminal: everything after the `!`, trimmed, when that is not empty.
+    /// Text from `exec` or piped in is never a command.
+    #[must_use]
+    pub fn command(&self) -> Option<&str> {
+        command_in(&self.text).filter(|_| self.source == InputSource::Tui)
+    }
+}
+
+/// The command `text` holds after a leading `!`, if any.
+fn command_in(text: &str) -> Option<&str> {
     text.strip_prefix('!')
         .map(str::trim)
         .filter(|command| !command.is_empty())
+}
+
+/// A `!command` is about to run; written and synced first, so a session
+/// that ends while it runs knows it may have completed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandStarted {
+    /// The `user_input` record that holds the command.
+    pub input: Seq,
 }
 
 /// A `!command` the user typed, as it ran without asking.

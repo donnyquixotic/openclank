@@ -1,6 +1,7 @@
-//! A `!command` the user types: it runs without asking, between turns and
-//! through the session's command backend, and its result waits for the next
-//! message, which delivers both to the model. It starts no turn of its own.
+//! A `!command` you type in the terminal: it runs without asking, between
+//! turns and through the session's command backend, and its result waits
+//! for the next message, which delivers both to the model. It starts no
+//! turn of its own.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -8,7 +9,7 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{Session, SessionError};
-use crate::record::{CommandRan, Exit, RecordBody, Seq};
+use crate::record::{CommandRan, CommandStarted, Exit, RecordBody, Seq};
 use crate::tools::{DEFAULT_TIMEOUT_S, OutputCollector, ShellCall, Stop};
 
 impl Session {
@@ -29,8 +30,9 @@ impl Session {
         Ok(())
     }
 
-    /// Runs `command`, from the `user_input` record `input`, and records how
-    /// it ended with its output.
+    /// Runs `command`, from the `user_input` record `input`, as it was typed
+    /// when this process has it: the record holds it redacted. Its start is
+    /// synced first, then how it ended is recorded with its output.
     async fn run_user_command(
         &mut self,
         input: Seq,
@@ -40,6 +42,8 @@ impl Session {
         let Some(backend) = self.shell.as_ref().map(Arc::clone) else {
             return self.append_ran(input, None, "Commands cannot run here.".to_owned());
         };
+        self.append_synced(RecordBody::CommandStarted(CommandStarted { input }))?;
+        let command = self.typed.remove(&input).unwrap_or(command);
         let call = ShellCall::new(command, DEFAULT_TIMEOUT_S);
         let stop = Stop::new(cancel.clone(), Instant::now() + call.timeout());
         let redactor = Arc::clone(&self.redactor);

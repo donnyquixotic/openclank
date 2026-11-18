@@ -7,10 +7,19 @@ use super::*;
 use crate::frontend::Command;
 use crate::record::{CommandRan, Exit};
 
-/// Submits `inputs`, runs the session until `quit_on` is recorded, and
-/// returns the records, the commands that ran and the provider.
+/// Submits `inputs` from the terminal, runs the session until `quit_on` is
+/// recorded, and returns the records, the commands that ran and the
+/// provider.
 fn session_with(
     inputs: &[&str],
+    quit_on: fn(&RecordBody) -> bool,
+) -> (Vec<RecordBody>, Vec<String>, Arc<FakeProvider>) {
+    session_from(inputs, InputSource::Tui, quit_on)
+}
+
+fn session_from(
+    inputs: &[&str],
+    source: InputSource,
     quit_on: fn(&RecordBody) -> bool,
 ) -> (Vec<RecordBody>, Vec<String>, Arc<FakeProvider>) {
     let provider = Arc::new(FakeProvider::new(vec![reply("done")]));
@@ -31,11 +40,10 @@ fn session_with(
             }
         }
     };
-    let mut session = Session::start(writer(&store), setup, Box::new(sink)).unwrap();
+    let mut session =
+        Session::start(writer_knowing(&store, &["sk-typed"]), setup, Box::new(sink)).unwrap();
     for input in inputs {
-        session
-            .submit((*input).to_owned(), InputSource::Tui)
-            .unwrap();
+        session.submit((*input).to_owned(), source).unwrap();
     }
     block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
     let ran = ran.lock().unwrap().clone();
@@ -86,4 +94,46 @@ fn a_command_alone_starts_no_turn() {
             .any(|body| matches!(body, RecordBody::TurnStarted(_)))
     );
     assert_eq!(provider.requests().len(), 0);
+}
+
+#[test]
+fn a_denied_command_runs_as_typed_and_its_record_is_redacted() {
+    let (bodies, ran, _) = session_with(&["!git push --force origin sk-typed"], |body| {
+        matches!(body, RecordBody::CommandRan(_))
+    });
+    assert_eq!(ran, ["git push --force origin sk-typed"]);
+    let recorded = bodies.iter().find_map(|body| match body {
+        RecordBody::UserInput(input) => Some(input.text.clone()),
+        _ => None,
+    });
+    assert!(!recorded.unwrap().contains("sk-typed"));
+    let started = bodies
+        .iter()
+        .position(|body| matches!(body, RecordBody::CommandStarted(_)));
+    let ended = bodies
+        .iter()
+        .position(|body| matches!(body, RecordBody::CommandRan(_)));
+    assert!(started < ended && started.is_some());
+}
+
+#[test]
+fn text_from_exec_is_never_a_command() {
+    let (bodies, ran, provider) = session_from(&["!ls"], InputSource::ExecArg, |body| {
+        matches!(
+            body,
+            RecordBody::TurnFinished(_) | RecordBody::CommandRan(_)
+        )
+    });
+    assert_eq!(ran, Vec::<String>::new());
+    assert!(
+        !bodies
+            .iter()
+            .any(|body| matches!(body, RecordBody::CommandRan(_)))
+    );
+    assert_eq!(
+        provider.requests()[0].messages[0].content,
+        [ContentBlock::Text {
+            text: "!ls".to_owned()
+        }]
+    );
 }

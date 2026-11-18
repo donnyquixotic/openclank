@@ -253,6 +253,41 @@ fn a_command_that_ran_waits_for_the_next_turn_and_one_that_may_not_have_is_given
 }
 
 #[test]
+fn a_command_the_session_ended_during_may_have_completed_and_never_runs_again() {
+    let store = Store::new();
+    crashed(
+        &store,
+        &[],
+        vec![
+            input("!cargo publish", InputState::Queued),
+            RecordBody::CommandStarted(crate::record::CommandStarted { input: Seq(5) }),
+        ],
+    );
+    let h = resume(&store, Vec::new());
+    let closed = h.bodies().into_iter().find_map(|body| match body {
+        RecordBody::CommandRan(ran) => Some(ran),
+        _ => None,
+    });
+    let closed = closed.unwrap();
+    assert_eq!((closed.input, closed.exit), (Seq(5), None));
+    assert!(
+        closed.text.contains("may have completed"),
+        "{}",
+        closed.text
+    );
+    assert!(
+        !h.bodies()
+            .iter()
+            .any(|body| matches!(body, RecordBody::InputReturned(_)))
+    );
+    let left = h.conversation();
+    assert_eq!(
+        (left.ran.as_slice(), left.commands.len()),
+        ([Seq(5)].as_slice(), 0)
+    );
+}
+
+#[test]
 fn a_prompt_sent_before_the_session_runs_goes_alone() {
     let store = Store::new();
     crashed(&store, &[], vec![input("Then deploy.", InputState::Queued)]);

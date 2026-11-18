@@ -170,6 +170,7 @@ impl Transcript {
                 }
             }
             RecordBody::Header(_)
+            | RecordBody::CommandStarted(_)
             | RecordBody::Shutdown(_)
             | RecordBody::Mode(_)
             | RecordBody::RequestStarted(_)

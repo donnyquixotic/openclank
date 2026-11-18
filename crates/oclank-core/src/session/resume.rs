@@ -8,12 +8,16 @@
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
 use crate::record::{
-    InputReturned, ModeSet, ModelSet, OpenCall, Opened, RecordBody, Seq, Spending, ToolCall,
-    ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
+    CommandRan, InputReturned, ModeSet, ModelSet, OpenCall, Opened, RecordBody, Seq, Spending,
+    ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 
 /// What the model is told of a call that may have run.
 const INTERRUPTED: &str = "The session ended while this call was running, so it may have completed. Check its effect before running it again.";
+
+/// What a `!command` the session ended during says: you and the model see
+/// it, and it never runs again by itself.
+const INTERRUPTED_COMMAND: &str = "The session ended while it was running, so it may have completed. Check its effect before running it again.";
 
 /// What the model is told of a call that never ran.
 const NOT_RUN: &str = "The session ended before this call ran.";
@@ -43,12 +47,20 @@ impl Session {
                 cost_usd: Spending::default(),
             }))?;
         }
-        // A `!command` that ran stays for the next turn to deliver; one
-        // that may not have finished is given back, never run again.
+        // A `!command` that ran stays for the next turn to deliver, and so
+        // does one that started without an end, closed as one that may have
+        // completed; one that never started is given back with the rest.
+        for &input in &left.interrupted {
+            session.append(RecordBody::CommandRan(CommandRan {
+                input,
+                exit: None,
+                text: INTERRUPTED_COMMAND.to_owned(),
+            }))?;
+        }
         let returned: Vec<Seq> = left
             .queued
             .into_iter()
-            .filter(|seq| !left.ran.contains(seq))
+            .filter(|seq| !left.ran.contains(seq) && !left.interrupted.contains(seq))
             .collect();
         if !returned.is_empty() {
             let text = session.texts(&returned);

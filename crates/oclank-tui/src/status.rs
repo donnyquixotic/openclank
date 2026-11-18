@@ -38,14 +38,15 @@ impl Status {
             RecordBody::Header(header) => self.model = Some(header.model.to_string()),
             RecordBody::Model(set) => self.model = Some(set.model.to_string()),
             RecordBody::Mode(set) => self.mode = Some(set.mode),
-            RecordBody::TurnStarted(_) => self.working = true,
-            RecordBody::TurnFinished(_) | RecordBody::Shutdown(_) => self.working = false,
+            RecordBody::TurnStarted(_) | RecordBody::CommandStarted(_) => self.working = true,
+            RecordBody::TurnFinished(_) | RecordBody::Shutdown(_) | RecordBody::CommandRan(_) => {
+                self.working = false;
+            }
             RecordBody::Repair(_)
             | RecordBody::Resumed
             | RecordBody::Error(_)
             | RecordBody::UserInput(_)
             | RecordBody::InputReturned(_)
-            | RecordBody::CommandRan(_)
             | RecordBody::RequestStarted(_)
             | RecordBody::RequestOutcome(_)
             | RecordBody::ModelOutput(_)
