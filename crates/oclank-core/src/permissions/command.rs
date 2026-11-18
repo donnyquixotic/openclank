@@ -34,6 +34,9 @@ pub struct Part {
 pub struct Word {
     text: String,
     expanded: bool,
+    /// Whether an unquoted brace expansion, such as `{a,b}` or `{1..3}`,
+    /// turns the word into others the reader never sees.
+    braced: bool,
 }
 
 impl CommandLine {
@@ -113,6 +116,12 @@ impl Word {
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Whether an unquoted brace expansion turns the word into others.
+    #[must_use]
+    pub const fn braced(&self) -> bool {
+        self.braced
     }
 
     /// Whether the shell expands the word: a `$` expansion, a substitution
@@ -428,6 +437,7 @@ impl Lexer {
             word: Word {
                 text: String::new(),
                 expanded: false,
+                braced: false,
             },
             plain: true,
             assignment: false,
@@ -435,6 +445,7 @@ impl Lexer {
         // Whether every character so far is unquoted, as an assignment's
         // name must be.
         let mut bare = true;
+        let mut open_brace = false;
         while let Some(c) = self.peek() {
             match c {
                 '<' | '>' if self.peek_at(1) == Some('(') => self.substitution(&mut raw, 1)?,
@@ -460,6 +471,7 @@ impl Lexer {
                 }
                 _ => {
                     raw.word.expanded |= c == '~' && raw.word.text.is_empty();
+                    open_brace |= c == '{';
                     raw.word.text.push(c);
                     self.pos += 1;
                     continue;
@@ -470,6 +482,9 @@ impl Lexer {
         if self.pos > self.chars.len() {
             return Err(Unreadable);
         }
+        let text = &raw.word.text;
+        raw.word.braced =
+            open_brace && text.contains('}') && (text.contains(',') || text.contains(".."));
         raw.plain &= !raw.word.expanded;
         Ok(raw)
     }
