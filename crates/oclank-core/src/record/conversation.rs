@@ -4,6 +4,7 @@
 //! records, so a resumed model sees exactly what the live one did.
 
 use std::collections::BTreeMap;
+use std::iter;
 
 use super::{Binding, Op, PermissionMode, Record, RecordBody, Seq, Spending, ToolStatus};
 use crate::provider::{ContentBlock, Message, MessageRole};
@@ -58,6 +59,7 @@ impl Conversation {
     pub fn of(records: &[Record]) -> Result<Self, SpendingOverflow> {
         let mut state = Self::default();
         let mut inputs = BTreeMap::new();
+        let mut skills = BTreeMap::new();
         for record in records {
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
@@ -65,6 +67,9 @@ impl Conversation {
                 RecordBody::Mode(set) => state.mode = Some(set.mode),
                 RecordBody::UserInput(input) => {
                     inputs.insert(record.seq, input.text.as_str());
+                }
+                RecordBody::SkillLoaded(loaded) => {
+                    skills.insert(loaded.input, loaded.text.as_str());
                 }
                 RecordBody::InputReturned(returned) => {
                     for seq in &returned.inputs {
@@ -74,12 +79,14 @@ impl Conversation {
                 RecordBody::TurnStarted(started) => {
                     for seq in &started.inputs {
                         if let Some(text) = inputs.remove(seq) {
-                            state.push(
-                                MessageRole::User,
-                                vec![ContentBlock::Text {
+                            let skill = skills.remove(seq);
+                            let content = iter::once(text)
+                                .chain(skill)
+                                .map(|text| ContentBlock::Text {
                                     text: text.to_owned(),
-                                }],
-                            );
+                                })
+                                .collect();
+                            state.push(MessageRole::User, content);
                         }
                     }
                     state.turn = state.turn.max(started.turn);

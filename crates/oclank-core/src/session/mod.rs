@@ -42,9 +42,11 @@ use crate::permissions::{RuleFiles, Rules};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
     Binding, Conversation, Header, InputSource, InputState, ModeSet, Money, PermissionMode, Record,
-    RecordBody, SCHEMA, Seq, Spending, SpendingOverflow, StoreError, Usage, UserInput, Writer,
+    RecordBody, SCHEMA, Seq, SkillLoaded, Spending, SpendingOverflow, StoreError, Usage, UserInput,
+    Writer,
 };
 use crate::redact::Redactor;
+use crate::skills::Skills;
 use crate::tools::FileTools;
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
@@ -97,6 +99,8 @@ pub struct Setup {
     pub files: Option<Arc<FileTools>>,
     /// The process adapter; without it, a turn offers no shell.
     pub shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
+    /// The skills the prompt lists and `/name` invokes.
+    pub skills: Skills,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -168,6 +172,7 @@ pub struct Session {
     tools: Registry,
     files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
+    skills: Skills,
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
@@ -274,6 +279,7 @@ impl Session {
             tools: registry(setup.files.is_some(), setup.shell.is_some()),
             files: setup.files,
             shell: setup.shell,
+            skills: setup.skills,
             offering: None,
             outside_reads: Vec::new(),
             pause: setup.pause,
@@ -305,29 +311,49 @@ impl Session {
         source: InputSource,
         state: InputState,
     ) -> Result<Seq, SessionError> {
-        self.append(RecordBody::UserInput(UserInput {
+        let invoked = self.skills.invoked(&text).map(|(skill, message)| {
+            (
+                skill.name.clone(),
+                skill.path.display().to_string(),
+                message,
+            )
+        });
+        let input = self.append(RecordBody::UserInput(UserInput {
             text,
             source,
             state,
-        }))
+        }))?;
+        if let Some((name, path, text)) = invoked {
+            self.append(RecordBody::SkillLoaded(SkillLoaded {
+                input,
+                name,
+                path,
+                text,
+            }))?;
+        }
+        Ok(input)
     }
 
     /// Sets the turn's prefix to the system prompt with the session's
-    /// guidance before its last block.
+    /// guidance and then its skills before its last block.
     fn load_guidance(&mut self) {
         self.prefix.clone_from(&self.system);
-        let Some(guidance) = self.files.as_ref().map(|files| files.guidance().to_owned()) else {
-            return;
-        };
-        if !guidance.is_empty() {
-            let at = self.prefix.len().saturating_sub(1);
-            self.prefix.insert(
-                at,
-                SystemBlock {
-                    text: guidance,
-                    cache_boundary: false,
-                },
-            );
+        let guidance = self
+            .files
+            .as_ref()
+            .map(|files| files.guidance().to_owned())
+            .unwrap_or_default();
+        for text in [guidance, self.skills.listing()] {
+            if !text.is_empty() {
+                let at = self.prefix.len().saturating_sub(1);
+                self.prefix.insert(
+                    at,
+                    SystemBlock {
+                        text,
+                        cache_boundary: false,
+                    },
+                );
+            }
         }
     }
 

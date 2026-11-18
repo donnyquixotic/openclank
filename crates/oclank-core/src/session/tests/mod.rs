@@ -19,6 +19,7 @@ mod files;
 mod resume;
 mod retry;
 mod shell;
+mod skills;
 mod spend;
 mod tools;
 
@@ -156,6 +157,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         max_steps: options.max_steps,
         files: None,
         shell: None,
+        skills: Skills::default(),
         pause: waits,
     }
 }

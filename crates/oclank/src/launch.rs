@@ -17,6 +17,7 @@ use oclank_core::record::{
 };
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
+use oclank_core::skills::Skills;
 use oclank_core::tools::FileTools;
 use oclank_core::tools::command::CommandBackend;
 use oclank_core::workspace::Workspace;
@@ -342,6 +343,13 @@ pub(crate) fn start(
     }
     let folder = workspace.project_root();
     check_trust(interaction, &data, folder)?;
+    let user_skills = config.as_ref().map(|dir| dir.join("skills"));
+    let (skills, skipped) = Skills::discover(
+        user_skills.as_deref(),
+        &folder.join(".oclank/skills"),
+        &oclank_tui::COMMANDS,
+    );
+    interaction::skipped_skills(&skipped, &connection.redactor).map_err(LaunchError::Output)?;
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
     interaction::problems(rules.problems(), &connection.redactor).map_err(LaunchError::Output)?;
@@ -362,6 +370,7 @@ pub(crate) fn start(
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
     setup.shell = shell;
+    setup.skills = skills;
     match resume {
         None => {
             let writer = Writer::create(&sessions, redactor)?;
@@ -441,6 +450,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         max_steps: MAX_STEPS,
         files: None,
         shell: None,
+        skills: Skills::default(),
         pause: Arc::new(Clock),
     }
 }

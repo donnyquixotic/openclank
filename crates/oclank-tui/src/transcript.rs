@@ -142,6 +142,12 @@ impl Transcript {
             RecordBody::InputReturned(_) => {
                 self.note("input queued before the session ended is back in the input box, unsent");
             }
+            RecordBody::SkillLoaded(loaded) => {
+                self.note(&format!(
+                    "skill {} loaded from {}",
+                    loaded.name, loaded.path
+                ));
+            }
             RecordBody::Repair(_) => self.note("a torn last record was cut off"),
             RecordBody::ToolCall(call) => self.tool_call(call),
             RecordBody::ApprovalRequested(requested) => {
