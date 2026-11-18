@@ -254,6 +254,11 @@ fn the_cursor_stays_inside_the_viewport_at_any_size() {
     }
 }
 
+fn screen(app: &App) -> String {
+    let (backend, _) = drawn(app, 80, 12);
+    format!("{backend:?}")
+}
+
 fn submit(app: &mut App, text: &str) -> Option<Command> {
     app.paste(text);
     app.key(key(KeyCode::Enter))
@@ -340,37 +345,68 @@ fn model_switches_the_session_model_through_the_engine() {
 }
 
 #[test]
-fn model_alone_lists_the_models_and_sends_nothing() {
+fn model_alone_opens_a_list_that_the_arrows_pick_from() {
     let mut alone = app();
     let mut app = app().with_models(vec![
-        "openrouter/vendor/model".parse().unwrap(),
         "local/qwen".parse().unwrap(),
+        "openrouter/vendor/model".parse().unwrap(),
     ]);
+    app.apply(&record(header("vendor/model")));
     assert_eq!(submit(&mut app, "/model"), None);
-    assert_eq!(
-        finished(&mut app),
-        [
-            "models:",
-            "  openrouter/vendor/model",
-            "  local/qwen",
-            "switch with /model endpoint/model",
-        ]
+    let menu = screen(&app);
+    assert!(menu.contains("Switch the model:"), "{menu}");
+    assert!(
+        menu.contains("› openrouter/vendor/model"),
+        "the current model first: {menu}"
     );
+    assert_eq!(app.key(key(KeyCode::Up)), None);
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::SetModel(Binding {
+            endpoint: "local".to_owned(),
+            model: "qwen".to_owned(),
+            effort: None,
+        }))
+    );
+    assert!(
+        !screen(&app).contains("Switch the model:"),
+        "closed once picked"
+    );
+    assert_eq!(submit(&mut app, "/model"), None);
+    assert_eq!(app.key(key(KeyCode::Esc)), None);
+    assert!(!screen(&app).contains("Switch the model:"), "closed by Esc");
     assert_eq!(submit(&mut app, "/model qwen"), None);
-    assert_eq!(
-        finished(&mut app),
-        ["", "switch with /model endpoint/model"]
-    );
-    // A second listing comes after a blank row, as every later entry does.
-    assert_eq!(submit(&mut app, "/model"), None);
-    assert_eq!(finished(&mut app)[..2], ["", "models:"]);
+    assert!(finished(&mut app).contains(&"switch with /model endpoint/model".to_owned()));
     assert_eq!(submit(&mut alone, "/model"), None);
     assert_eq!(
         finished(&mut alone),
-        [
-            "no model to switch to is configured",
-            "switch with /model endpoint/model",
-        ]
+        ["no model to switch to is configured"]
+    );
+}
+
+#[test]
+fn tab_completes_the_model_a_model_line_names() {
+    let mut app = app().with_models(vec![
+        "openrouter/vendor/alpha".parse().unwrap(),
+        "openrouter/vendor/alpine".parse().unwrap(),
+    ]);
+    app.paste("/model open");
+    assert_eq!(app.key(key(KeyCode::Tab)), None);
+    assert_eq!(app.key(key(KeyCode::Tab)), None);
+    let listed = finished(&mut app);
+    assert!(
+        listed.contains(&"  openrouter/vendor/alpine".to_owned()),
+        "{listed:?}"
+    );
+    app.paste("h");
+    assert_eq!(app.key(key(KeyCode::Tab)), None);
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::SetModel(Binding {
+            endpoint: "openrouter".to_owned(),
+            model: "vendor/alpha".to_owned(),
+            effort: None,
+        }))
     );
 }
 
@@ -379,7 +415,7 @@ fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
     let mut app = app().with_models(vec!["local/qwen".parse().unwrap()]);
     app.apply(&turn_started());
     app.apply(&delta(1, "Still **going**"));
-    assert_eq!(submit(&mut app, "/model"), None);
+    assert_eq!(submit(&mut app, "/model qwen"), None);
     app.apply(&record(switched("vendor/other")));
     assert_eq!(app.take_finished(80).len(), 0);
     let (backend, _) = drawn(&app, 60, 12);
@@ -391,8 +427,6 @@ fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
         [
             "Still going, done.",
             "",
-            "models:",
-            "  local/qwen",
             "switch with /model endpoint/model",
             "",
             "switched to openrouter/vendor/other, from the next turn",
@@ -410,17 +444,25 @@ fn listed(id: &str, input: &str) -> oclank_core::record::Listed {
 }
 
 #[test]
-fn resume_lists_the_folders_sessions_and_picks_one_by_its_number() {
+fn resume_opens_a_list_of_the_folders_sessions_or_picks_by_number() {
     let older = "019a6d0e-7c00-7000-8000-000000000001";
     let newer = "019a6d0e-7c00-7000-8000-000000000002";
-    let mut app = app().with_sessions(vec![listed(older, "the parser"), listed(newer, "the docs")]);
-    assert_eq!(submit(&mut app, "/resume"), None);
-    let shown = finished(&mut app);
-    assert_eq!(shown[1], "  1  2026-11-16 10:00  the docs");
-    assert_eq!(submit(&mut app, "/resume 3"), None);
-    assert_eq!(app.resume_picked(), None);
-    assert_eq!(submit(&mut app, "/resume 2"), Some(Command::Quit));
-    assert_eq!(app.resume_picked(), Some(older.parse().unwrap()));
+    let sessions = || vec![listed(older, "the parser"), listed(newer, "the docs")];
+    let mut listing = app().with_sessions(sessions());
+    assert_eq!(submit(&mut listing, "/resume"), None);
+    let menu = screen(&listing);
+    assert!(menu.contains("› 1  2026-11-16 10:00  the docs"), "{menu}");
+    assert_eq!(listing.key(key(KeyCode::Down)), None);
+    assert_eq!(listing.key(key(KeyCode::Enter)), Some(Command::Quit));
+    assert_eq!(listing.resume_picked(), Some(older.parse().unwrap()));
+    let mut numbered = app().with_sessions(sessions());
+    assert_eq!(submit(&mut numbered, "/resume 3"), None);
+    assert_eq!(numbered.resume_picked(), None);
+    assert_eq!(submit(&mut numbered, "/resume 2"), Some(Command::Quit));
+    assert_eq!(numbered.resume_picked(), Some(older.parse().unwrap()));
+    let mut alone = app();
+    assert_eq!(submit(&mut alone, "/resume"), None);
+    assert_eq!(finished(&mut alone), ["no other session in this folder"]);
 }
 
 #[test]
@@ -485,8 +527,9 @@ fn a_listed_model_holding_a_key_is_drawn_redacted() {
     let mut app =
         App::new(Arc::new(redactor)).with_models(vec!["local/abcdefgh-1234".parse().unwrap()]);
     assert_eq!(submit(&mut app, "/model"), None);
-    let shown = finished(&mut app).join("\n");
+    let shown = screen(&app);
     assert!(shown.contains("local/[REDACTED:credential]"), "{shown}");
+    assert!(!shown.contains("abcdefgh-1234"), "{shown}");
 }
 
 mod prompt {
@@ -524,11 +567,6 @@ mod prompt {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    fn screen(app: &App) -> String {
-        let (backend, _) = drawn(app, 80, 12);
-        format!("{backend:?}")
     }
 
     fn command_requested(always: &[&str]) -> RecordBody {

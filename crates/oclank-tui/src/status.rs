@@ -109,6 +109,11 @@ pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
 }
 
 impl Status {
+    /// The session model, as `endpoint/model`, once the records name it.
+    pub(crate) fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
     /// What `/cost` shows: the amount spent, then the tokens and requests
     /// behind it.
     pub(crate) fn cost(&self) -> [String; 3] {

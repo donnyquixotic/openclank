@@ -49,6 +49,17 @@ impl Input {
         self.text.is_empty()
     }
 
+    /// The text as typed, with the cursor at its end when `at_end`.
+    pub(crate) fn text(&self) -> (&str, bool) {
+        (&self.text, self.cursor == self.text.len())
+    }
+
+    /// Replaces the text, with the cursor at its end.
+    pub(crate) fn replace(&mut self, text: String) {
+        self.cursor = text.len();
+        self.text = text;
+    }
+
     /// Clears the text, keeping the history.
     pub(crate) fn clear(&mut self) {
         self.text.clear();
