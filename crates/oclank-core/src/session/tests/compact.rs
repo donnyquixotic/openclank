@@ -3,8 +3,10 @@
 
 use super::fake::failing;
 use super::*;
+use crate::permissions::Exclusions;
 use crate::provider::{ContentBlock, ProviderError, RefusedReason, ToolChoice};
 use crate::record::{Compacted, Op};
+use crate::workspace::Workspace;
 
 fn compacted(h: &Harness) -> Vec<Compacted> {
     h.bodies()
@@ -498,4 +500,84 @@ fn a_request_with_room_left_starts_the_count_again() {
         assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
     }
     assert_eq!(compacted(&h).len(), 3);
+}
+
+/// `script` with its final usage reporting `input` prompt tokens.
+fn holding(mut script: Vec<Scripted>, input: u64) -> Vec<Scripted> {
+    for step in &mut script {
+        if let Scripted::Yield(Ok(crate::provider::StreamEvent::Usage { usage, .. })) = step {
+            usage.input = Some(input);
+        }
+    }
+    script
+}
+
+/// A harness whose turns offer the file tools, and so `todo`, over a
+/// scratch directory.
+fn harness_with_tools(responses: Vec<Vec<Scripted>>) -> (Harness, Scratch) {
+    let scratch = Scratch::new();
+    let mut h = harness(responses);
+    h.session.files = Some(Arc::new(FileTools::new(
+        Workspace::open(&scratch, &[]).unwrap(),
+        None,
+        &Exclusions::default(),
+        Arc::default(),
+    )));
+    (h, scratch)
+}
+
+const TODO: &str = r#"{"items":[{"text":"look","status":"in_progress"}]}"#;
+
+#[test]
+fn a_compaction_between_steps_keeps_the_open_turns_calls_and_results() {
+    let (mut h, _scratch) = harness_with_tools(vec![
+        reply("One."),
+        reply("Two."),
+        holding(calls(&[("t1", "todo", TODO)]), 120_000),
+        reply("The summary."),
+        reply("Done."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    let [record] = compacted(&h).try_into().unwrap();
+    assert_eq!(record.kept_from, 2);
+    let after = &h.provider.requests()[4];
+    let blocks: Vec<&ContentBlock> = after
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .collect();
+    assert!(
+        blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == "t1"))
+    );
+    assert!(blocks.iter().any(
+        |block| matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "t1")
+    ));
+}
+
+#[test]
+fn the_second_refused_compaction_stops_the_turn_before_another_request() {
+    // One turn: nothing comes before it, so each compaction is refused.
+    let (mut h, _scratch) = harness_with_tools(vec![
+        holding(calls(&[("t1", "todo", TODO)]), 120_000),
+        holding(calls(&[("t2", "todo", TODO)]), 120_000),
+        reply("Never sent."),
+    ]);
+    assert_eq!(h.say("a").reason, TurnEnd::Error);
+    assert_eq!(
+        h.provider.requests().len(),
+        2,
+        "no request after the second refusal"
+    );
+    assert!(
+        errors(&h)
+            .last()
+            .unwrap()
+            .starts_with("The context is still full"),
+        "{:?}",
+        errors(&h)
+    );
 }

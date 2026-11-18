@@ -16,6 +16,9 @@ use crate::record::{Compacted, RecordBody, RequestOutcome, RequestStarted, Reque
 /// The turns a compaction keeps as they were, the last one included.
 const KEPT_TURNS: u32 = 2;
 
+/// Why a turn stops when compacting cannot free room.
+const STILL_FULL: &str = "The context is still full after two compactions; start a new session, or ask for less at once.";
+
 /// The compactions that may follow one another, each refused or leaving the
 /// window as full, before the turn stops.
 const MAX_COMPACTIONS_IN_A_ROW: u32 = 2;
@@ -147,14 +150,20 @@ impl Session {
             return Ok(true);
         }
         if self.compactions_in_a_row >= MAX_COMPACTIONS_IN_A_ROW {
-            self.refuse(
-                Refusal::Compact,
-                "The context is still full after two compactions; start a new session, or ask for less at once.",
-            )?;
+            self.refuse(Refusal::Compact, STILL_FULL)?;
             return Ok(false);
         }
         self.compactions_in_a_row += 1;
-        self.compact(cancel).await?;
+        let compacted = self.compact(cancel).await?;
+        // The second refusal in a row stops the turn at once; a cancel ends
+        // it as a cancel instead.
+        if !compacted
+            && !cancel.is_cancelled()
+            && self.compactions_in_a_row >= MAX_COMPACTIONS_IN_A_ROW
+        {
+            self.refuse(Refusal::Compact, STILL_FULL)?;
+            return Ok(false);
+        }
         Ok(true)
     }
 }
