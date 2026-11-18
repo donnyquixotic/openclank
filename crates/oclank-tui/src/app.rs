@@ -61,6 +61,7 @@ pub struct App {
 enum Picking {
     Model,
     Resume,
+    Undo,
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -72,6 +73,9 @@ struct View {
     cursor: Option<Position>,
     status: Line<'static>,
 }
+
+/// What `/undo`'s confirmation offers, yes first.
+const UNDO_CHOICES: [&str; 2] = ["Yes, undo", "No, cancel"];
 
 /// The rule and the status line.
 const FIXED_ROWS: usize = 2;
@@ -127,6 +131,10 @@ impl App {
     pub fn apply(&mut self, event: &Event) {
         self.transcript.apply(event);
         self.status.apply(event);
+        if let EventKind::UndoAsks(_) = &event.kind {
+            let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
+            self.picker = Picker::new("Undo it?", choices, 0).map(|picker| (picker, Picking::Undo));
+        }
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
                 // Live only: a session resumed again does not give it back
@@ -268,6 +276,7 @@ impl App {
                     .map(|session| session.id);
                 self.resume.map(|_| Command::Quit)
             }
+            Picking::Undo => (index == 0).then_some(Command::Undo { confirmed: true }),
         }
     }
 
@@ -300,6 +309,7 @@ impl App {
                 None
             }
             Typed::Compact => Some(Command::Compact),
+            Typed::Undo => Some(Command::Undo { confirmed: false }),
             Typed::Config => {
                 self.transcript.notice(&self.settings);
                 None

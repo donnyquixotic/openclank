@@ -4,11 +4,13 @@
 //! records, so a resumed model sees exactly what the live one did.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::iter;
+use std::mem;
 
 use super::{
     Binding, Compacted, Op, PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq,
-    Spending, ToolStatus, Usage,
+    Spending, ToolStatus, Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -84,6 +86,8 @@ impl Conversation {
         let mut delivered = BTreeMap::new();
         let mut ran = BTreeMap::new();
         let mut started = Vec::new();
+        // What each `/undo` since the last turn started tells the next one.
+        let mut undone = Vec::new();
         for record in records {
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
@@ -118,23 +122,13 @@ impl Conversation {
                     state.starts.insert(started.turn, state.messages.len());
                     for seq in &started.inputs {
                         if let Some(input) = inputs.remove(seq) {
-                            let text = match (input.command(), ran.get(seq)) {
-                                (Some(command), Some(result)) => {
-                                    format!(
-                                        "The user typed `!{command}` to run it themselves. {result}"
-                                    )
-                                }
-                                _ => input.text.clone(),
-                            };
-                            let skill = skills.remove(seq).map(str::to_owned);
-                            let content = iter::once(text)
-                                .chain(skill)
-                                .map(|text| ContentBlock::Text { text })
-                                .collect();
+                            let skill = skills.remove(seq);
+                            let content = input_content(input, ran.get(seq).copied(), skill);
                             state.push(MessageRole::User, content);
                             delivered.insert(*seq, state.messages.len() - 1);
                         }
                     }
+                    state.push(MessageRole::User, mem::take(&mut undone));
                     state.turn = state.turn.max(started.turn);
                     state.open_turn = Some(started.turn);
                 }
@@ -160,7 +154,12 @@ impl Conversation {
                 RecordBody::ToolOutcome(outcome) => {
                     state.answer(outcome.op, &outcome.result, outcome.status);
                 }
+                RecordBody::Undone(done) => undone.push(ContentBlock::Text {
+                    text: undo_note(done),
+                }),
                 RecordBody::Repair(_)
+                | RecordBody::FileAbsent(_)
+                | RecordBody::TurnFiles(_)
                 | RecordBody::Resumed
                 | RecordBody::Shutdown(_)
                 | RecordBody::RequestStarted(_)
@@ -281,4 +280,43 @@ impl Conversation {
             }],
         );
     }
+}
+
+/// What a delivered input sends the model: its text, or for a `!command`
+/// that ran, the command and `result`, then any skill text it invoked.
+fn input_content(
+    input: &UserInput,
+    result: Option<&str>,
+    skill: Option<&str>,
+) -> Vec<ContentBlock> {
+    let text = match (input.command(), result) {
+        (Some(command), Some(result)) => {
+            format!("The user typed `!{command}` to run it themselves. {result}")
+        }
+        _ => input.text.clone(),
+    };
+    iter::once(text)
+        .chain(skill.map(str::to_owned))
+        .map(|text| ContentBlock::Text { text })
+        .collect()
+}
+
+/// What the model is told of an undo, with the next input.
+fn undo_note(undone: &Undone) -> String {
+    let mut note = format!(
+        "The user ran /undo, which put back the files turn {} changed to what they held before it.",
+        undone.turn
+    );
+    for (what, paths) in [
+        ("Restored", &undone.restored),
+        ("Deleted", &undone.deleted),
+        ("Left as they are", &undone.skipped),
+    ] {
+        if !paths.is_empty() {
+            // Writing to a `String` cannot fail.
+            write!(note, " {what}: {}.", paths.join(", ")).ok();
+        }
+    }
+    note.push_str(" These files may differ from what you last read.");
+    note
 }

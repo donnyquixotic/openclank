@@ -21,6 +21,8 @@ pub(crate) enum Typed {
     Config,
     /// `/compact`: summarize the earlier turns.
     Compact,
+    /// `/undo`: put back the last turn's file changes.
+    Undo,
     /// `/init`: ask the model to draft an AGENTS.md, with what the user
     /// typed after it, trimmed; empty when nothing.
     Init(String),
@@ -30,7 +32,7 @@ pub(crate) enum Typed {
 const INIT_PROMPT: &str = "Write an AGENTS.md for coding agents working in this repository, at its root, or in this folder when it is not in one. Read the build files, the README, the CI configuration and some of the source first. Cover the exact commands to build, test, lint and format; the layout; and the conventions an agent would not guess from the code. Keep it short and invent nothing. If an AGENTS.md exists, improve it in place and keep what it says.";
 
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 18] = [
+pub(crate) const HELP: [&str; 20] = [
     "commands:",
     "  /help                this list",
     "  /model [name]        pick a model, or switch to the one named; Tab completes it",
@@ -39,6 +41,8 @@ pub(crate) const HELP: [&str; 18] = [
     "  /cost                what this session has spent",
     "  /config              the settings and the files they come from",
     "  /compact             summarize the earlier turns to free context",
+    "  /undo                put back the files the last turn changed; again for the turn before",
+    "                       (a command's changes stay, except to a file the turn's edits changed)",
     "  /init [text]         have the model draft an AGENTS.md",
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
@@ -98,7 +102,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 8] = [
+pub const COMMANDS: [&str; 9] = [
     "compact",
     "config",
     "cost",
@@ -107,6 +111,7 @@ pub const COMMANDS: [&str; 8] = [
     "model",
     "permissions",
     "resume",
+    "undo",
 ];
 
 /// Reads one submitted line.
@@ -119,6 +124,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("cost", _)) => Typed::Cost,
         Some(("config", _)) => Typed::Config,
         Some(("compact", _)) => Typed::Compact,
+        Some(("undo", _)) => Typed::Undo,
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         _ => Typed::Input(text),
     }
@@ -331,6 +337,7 @@ mod tests {
             ("/cost\n", Typed::Cost),
             ("/config", Typed::Config),
             ("/compact", Typed::Compact),
+            ("/undo", Typed::Undo),
             ("/init", Typed::Init(String::new())),
             (
                 "/init  focus on the CLI\n",

@@ -174,6 +174,48 @@ pub struct InputReturned {
     pub text: String,
 }
 
+/// The file the `edit` or `write` `op` changes did not exist before its
+/// turn, so `/undo` deletes it. Written before that call's intent, for the
+/// first change of a file in a turn; for an existing file, its content is
+/// kept beside the records instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileAbsent {
+    pub op: Op,
+}
+
+/// What each file `turn` changed with `edit` or `write` held when the turn
+/// ended, so `/undo` can tell a later change apart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFiles {
+    pub turn: u32,
+    pub files: Vec<FileAtEnd>,
+}
+
+/// One file a turn changed, as the turn left it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileAtEnd {
+    /// The turn's first change of the file, whose intent names it.
+    pub op: Op,
+    /// The hash of its content; `None` when it was absent.
+    pub hash: Option<String>,
+}
+
+/// `/undo` put back the files `turn` changed. The next input tells the
+/// model what it did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undone {
+    pub turn: u32,
+    /// The turn's first input, as the confirmation and the result name it.
+    pub input: String,
+    /// Paths as results show them.
+    pub restored: Vec<String>,
+    pub deleted: Vec<String>,
+    /// Each path left as it is, with why.
+    pub skipped: Vec<String>,
+    /// The commands the turn ran, whose changes to other files remain.
+    pub commands: u32,
+}
+
 /// Earlier turns replaced by a summary the model wrote, freeing room in
 /// its context window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -33,6 +33,9 @@ pub enum Command {
     ShowPermissions,
     /// Compacts the conversation once no turn runs.
     Compact,
+    /// Undoes the newest turn's file changes not yet undone, between turns;
+    /// unless `confirmed`, a file changed since the turn ended asks first.
+    Undo { confirmed: bool },
     /// Ends the session cleanly.
     Quit,
 }
@@ -80,6 +83,9 @@ pub enum EventKind {
     Change { op: Op, display: String },
     /// The mode and the rules in force, as `/permissions` asked.
     Permissions(Permissions),
+    /// What `/undo` asks before it puts back files that changed after the
+    /// turn ended; yes sends the undo again, confirmed.
+    UndoAsks(String),
 }
 
 /// How full a model's context window is.
@@ -148,6 +154,10 @@ enum Transient<'a> {
         op: Op,
         display: &'a str,
     },
+    UndoAsks {
+        session: SessionId,
+        text: &'a str,
+    },
 }
 
 impl Event {
@@ -198,6 +208,7 @@ impl Event {
                 op: *op,
                 display,
             },
+            EventKind::UndoAsks(text) => Transient::UndoAsks { session, text },
         };
         serde_json::to_string(&transient).map(Cow::Owned)
     }

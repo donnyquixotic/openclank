@@ -18,8 +18,8 @@ use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
 use crate::permissions::Written;
 use crate::record::{
-    DenyReason, EditClass, ErrorClass, ErrorInfo, ForSession, JsonObject, Op, PermissionMode,
-    RecordBody, ToolIntent, ToolOutcome, ToolStatus,
+    DenyReason, EditClass, ErrorClass, ErrorInfo, FileAbsent, ForSession, JsonObject, Op,
+    PermissionMode, RecordBody, ToolIntent, ToolOutcome, ToolStatus,
 };
 use crate::tools::{Change, FileTools, WriteCall, WriteFailure};
 use outcome::saved_outcome;
@@ -174,7 +174,7 @@ impl Session {
         if outcome.status == ToolStatus::Ok {
             let path = change.location().path();
             self.track_created(path, change.before(), change.after());
-            self.touched_this_turn.insert(path.to_owned());
+            self.changed_this_turn.entry(path.to_owned()).or_insert(op);
         }
         self.write_outcome(outcome)?;
         Ok(Ran::Finished)
@@ -197,9 +197,9 @@ impl Session {
         }
     }
 
-    /// Keeps what `change`'s existing file holds, for undo, before its
-    /// intent, once per path in a turn: a path this turn already changed
-    /// has its content before the turn kept.
+    /// Keeps what `change`'s file holds for undo, or records that it is
+    /// absent, before its intent, once per path in a turn: a path this turn
+    /// already changed has what it held before the turn kept.
     /// Content that cannot be kept refuses the call before its intent.
     fn keep_preimage(
         &mut self,
@@ -208,12 +208,16 @@ impl Session {
         change: &Change,
         began: Instant,
     ) -> Result<Result<(), Settled>, SessionError> {
-        let Some(before) = change.before() else {
-            return Ok(Ok(()));
-        };
-        if self.touched_this_turn.contains(change.location().path()) {
+        if self
+            .changed_this_turn
+            .contains_key(change.location().path())
+        {
             return Ok(Ok(()));
         }
+        let Some(before) = change.before() else {
+            self.append(RecordBody::FileAbsent(FileAbsent { op }))?;
+            return Ok(Ok(()));
+        };
         match self.writer.save_preimage(op, before) {
             Ok(()) => Ok(Ok(())),
             Err(error) => {
