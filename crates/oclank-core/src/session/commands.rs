@@ -85,10 +85,12 @@ impl Session {
         self.drain_inbox(None)?;
         let mut last = None;
         loop {
+            self.run_user_commands(&quit).await?;
             while !self.quitting && self.ready()? {
                 last = Some(self.run_turn(&quit.child_token()).await?.reason);
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
+                self.run_user_commands(&quit).await?;
             }
             if self.quitting || self.inbox.is_none() {
                 break;
@@ -111,9 +113,10 @@ impl Session {
         Ok(last)
     }
 
-    /// Whether input is waiting for a turn.
+    /// Whether a message is waiting for a turn; a `!command` that ran waits
+    /// for the next message instead of starting one.
     fn ready(&self) -> Result<bool, SessionError> {
-        Ok(!self.fold()?.queued.is_empty())
+        Ok(self.fold()?.message_waiting)
     }
 
     /// The next command or the end of the channel, or `None` when `quit`

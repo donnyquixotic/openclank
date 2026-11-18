@@ -3,8 +3,8 @@ use std::sync::Arc;
 use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
 use oclank_core::record::{
-    Binding, InputReturned, InputSource, InputState, Record, RecordBody, Seq, SessionId,
-    SkillLoaded, TurnEnd, UserInput,
+    Binding, CommandRan, CommandStarted, Exit, InputReturned, InputSource, InputState, Record,
+    RecordBody, Seq, SessionId, SkillLoaded, TurnEnd, UserInput,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -91,6 +91,47 @@ fn a_loaded_skill_shows_as_a_note_not_as_its_text() {
         !shown.iter().any(|line| line.contains("Ship it")),
         "{shown:?}"
     );
+}
+
+#[test]
+fn a_command_you_ran_shows_how_it_ended_and_its_output() {
+    let mut app = app();
+    app.apply(&record(RecordBody::CommandRan(CommandRan {
+        input: Seq(4),
+        exit: Some(Exit::Code(0)),
+        text: "Exit code 0.\nclean".to_owned(),
+    })));
+    let shown: Vec<String> = app
+        .take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(shown, ["Exit code 0.", "clean"]);
+}
+
+#[test]
+fn a_running_command_holds_what_is_queued_and_esc_stops_it() {
+    let mut app = app();
+    app.apply(&record(RecordBody::CommandStarted(CommandStarted {
+        input: Seq(4),
+    })));
+    assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
+    app.apply(&record(queued("!pwd")));
+    let ran = |input| {
+        record(RecordBody::CommandRan(CommandRan {
+            input: Seq(input),
+            exit: Some(Exit::Code(0)),
+            text: "Exit code 0. No output.".to_owned(),
+        }))
+    };
+    app.apply(&ran(4));
+    let shown: Vec<String> = app
+        .take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(shown.iter().any(|line| line.contains("!pwd")), "{shown:?}");
+    assert!(!app.working());
 }
 
 #[test]
@@ -511,7 +552,7 @@ mod prompt {
             status: ToolStatus::Ok,
             reason: None,
             error: None,
-            exit: Some(oclank_core::record::Exit::Code(0)),
+            exit: Some(Exit::Code(0)),
             duration_ms: 1,
             result: "Command exited with code 0.\nstdout:\nfirst\nsecond\nstderr:\nwarning".into(),
             edit: None,

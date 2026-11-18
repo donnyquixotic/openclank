@@ -22,6 +22,7 @@ mod shell;
 mod skills;
 mod spend;
 mod tools;
+mod user_command;
 
 const KNOWN: &str = "canary-9f8e7d6c5b4a";
 

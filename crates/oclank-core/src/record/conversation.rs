@@ -16,6 +16,15 @@ pub struct Conversation {
     pub messages: Vec<Message>,
     /// The `user_input` records no turn has delivered, oldest first.
     pub queued: Vec<Seq>,
+    /// The queued `!command` inputs that have not run, with their commands.
+    pub commands: Vec<(Seq, String)>,
+    /// The queued `!command` inputs that ran, which the next turn delivers.
+    pub ran: Vec<Seq>,
+    /// The queued `!command` inputs that started and have no result: the
+    /// session ended while they ran.
+    pub interrupted: Vec<Seq>,
+    /// Whether a queued input is a message, which starts a turn.
+    pub message_waiting: bool,
     /// The last turn started; 0 before the first.
     pub turn: u32,
     /// A turn without its `turn_finished`.
@@ -60,13 +69,19 @@ impl Conversation {
         let mut state = Self::default();
         let mut inputs = BTreeMap::new();
         let mut skills = BTreeMap::new();
+        let mut ran = BTreeMap::new();
+        let mut started = Vec::new();
         for record in records {
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
                 RecordBody::Model(set) => state.model = Some(set.model.clone()),
                 RecordBody::Mode(set) => state.mode = Some(set.mode),
                 RecordBody::UserInput(input) => {
-                    inputs.insert(record.seq, input.text.as_str());
+                    inputs.insert(record.seq, input);
+                }
+                RecordBody::CommandStarted(command) => started.push(command.input),
+                RecordBody::CommandRan(command) => {
+                    ran.insert(command.input, command.text.as_str());
                 }
                 RecordBody::SkillLoaded(loaded) => {
                     skills.insert(loaded.input, loaded.text.as_str());
@@ -78,9 +93,17 @@ impl Conversation {
                 }
                 RecordBody::TurnStarted(started) => {
                     for seq in &started.inputs {
-                        if let Some(text) = inputs.remove(seq) {
+                        if let Some(input) = inputs.remove(seq) {
+                            let text = match (input.command(), ran.get(seq)) {
+                                (Some(command), Some(result)) => {
+                                    format!(
+                                        "The user typed `!{command}` to run it themselves. {result}"
+                                    )
+                                }
+                                _ => input.text.clone(),
+                            };
                             let skill = skills.remove(seq);
-                            let content = iter::once(text)
+                            let content = iter::once(text.as_str())
                                 .chain(skill)
                                 .map(|text| ContentBlock::Text {
                                     text: text.to_owned(),
@@ -120,6 +143,14 @@ impl Conversation {
                 | RecordBody::Error(_)
                 | RecordBody::ApprovalRequested(_)
                 | RecordBody::ApprovalAnswered(_) => {}
+            }
+        }
+        for (&seq, input) in &inputs {
+            match input.command() {
+                Some(_) if ran.contains_key(&seq) => state.ran.push(seq),
+                Some(_) if started.contains(&seq) => state.interrupted.push(seq),
+                Some(command) => state.commands.push((seq, command.to_owned())),
+                None => state.message_waiting = true,
             }
         }
         state.queued = inputs.into_keys().collect();

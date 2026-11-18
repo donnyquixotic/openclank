@@ -62,6 +62,8 @@ pub enum RecordBody {
     UserInput(UserInput),
     InputReturned(InputReturned),
     SkillLoaded(SkillLoaded),
+    CommandStarted(CommandStarted),
+    CommandRan(CommandRan),
     TurnStarted(TurnStarted),
     TurnFinished(TurnFinished),
     RequestStarted(RequestStarted),
