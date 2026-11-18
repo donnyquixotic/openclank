@@ -300,6 +300,7 @@ impl App {
                 None
             }
             Typed::Compact => Some(Command::Compact),
+            Typed::Diff => Some(Command::ShowDiff),
             Typed::Config => {
                 self.transcript.notice(&self.settings);
                 None
