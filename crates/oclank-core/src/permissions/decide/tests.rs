@@ -399,6 +399,7 @@ fn built_in_read_only_commands_ask_for_paths_outside_or_expanded() {
 fn cd_stays_read_only_inside_the_workspace_and_not_beside_git() {
     fixture("", None).check(&[
         (AskMode, "cd src && ls", Allow),
+        (AskMode, "cd {..,}; ls", Ask),
         (AskMode, "cd src && git status", Ask),
         (AskMode, "cd . && git status", Allow),
         (AskMode, "cd /tmp && ls", Ask),
