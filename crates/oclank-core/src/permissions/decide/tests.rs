@@ -181,6 +181,13 @@ fn a_version_check_of_a_program_outside_the_workspace_runs() {
         (AskMode, "time --version", Ask),
         (AskMode, "CI=$((PATH=0)) cargo --version", Ask),
         (AskMode, "CI=$((PATH=0)) true && cargo --version", Ask),
+        (AskMode, "CI=$[PATH=0] cargo --version", Ask),
+        (AskMode, "CI=$[PATH=0] true && cargo --version", Ask),
+        (AskMode, "time -p cargo --version", Allow),
+        (AskMode, "time \"-p\" cargo --version", Ask),
+        (AskMode, "time -p -p cargo --version", Ask),
+        (AskMode, "time \"--\" cargo --version", Ask),
+        (AskMode, "\"time\" cargo --version", Ask),
         (AskMode, "exec --version", Ask),
         (AutoEdit, "cp src/main.rs bin/cargo && cargo --version", Ask),
     ]);

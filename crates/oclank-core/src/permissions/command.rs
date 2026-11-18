@@ -530,6 +530,8 @@ impl Lexer {
             (Some('('), Some('(')) => self.bracketed(raw, '(', ')')?,
             (Some('('), _) => self.substitution(raw, 1)?,
             (Some('{'), _) => self.bracketed(raw, '{', '}')?,
+            // `$[…]`, Bash's old arithmetic, can assign; it is not read.
+            (Some('['), _) => return Err(Unreadable),
             // `$'…'` decodes escapes this reader does not follow.
             (Some('\''), _) if !quoted => return Err(Unreadable),
             (Some('"'), _) if !quoted => {
@@ -806,10 +808,11 @@ impl Part {
             .map(|(name, _)| name.trim_end_matches('+').to_owned())
             .collect();
         let assignment_expands = raws[..split].iter().any(|raw| raw.word.expanded);
-        let mut words: Vec<Word> = raws[split..].iter().map(|raw| raw.word.clone()).collect();
-        while let Some(skip) = wrapped(&words) {
-            words.drain(..skip);
+        let mut rest = &raws[split..];
+        while let Some(skip) = wrapped(rest) {
+            rest = &rest[skip..];
         }
+        let words = rest.iter().map(|raw| raw.word.clone()).collect();
         Self {
             assignments,
             assignment_expands,
@@ -820,11 +823,22 @@ impl Part {
 
 /// How many words a leading wrapper and its options take, when a command
 /// follows them.
-fn wrapped(words: &[Word]) -> Option<usize> {
-    let wrapper = words.first().filter(|word| !word.expanded)?.text.as_str();
+fn wrapped(raws: &[&Raw]) -> Option<usize> {
+    let first = raws.first().filter(|raw| !raw.word.expanded)?;
+    let wrapper = first.word.text.as_str();
     if !WRAPPERS.contains(&wrapper) {
         return None;
     }
+    if wrapper == "time" {
+        // Bash's `time` is a keyword only unquoted, and takes one unquoted
+        // `-p`; every other word after it is the command it times.
+        let option = raws
+            .get(1)
+            .is_some_and(|raw| raw.plain && raw.word.text == "-p");
+        let skip = 1 + usize::from(option);
+        return (first.plain && skip < raws.len()).then_some(skip);
+    }
+    let words: Vec<&Word> = raws.iter().map(|raw| &raw.word).collect();
     let takes_value: &[&str] = match wrapper {
         "timeout" => &["-s", "-k", "--signal", "--kill-after"],
         "nice" => &["-n", "--adjustment"],
@@ -832,14 +846,12 @@ fn wrapped(words: &[Word]) -> Option<usize> {
         _ => &[],
     };
     let mut skip = 1;
-    while let Some(option) = words.get(skip).map(Word::text) {
+    while let Some(option) = words.get(skip).map(|word| word.text()) {
         if option == "--" {
             skip += 1;
             break;
         }
-        // Bash's `time` keyword takes only `-p`; any other word is the
-        // command it times, whatever it starts with.
-        if !option.starts_with('-') || option == "-" || (wrapper == "time" && option != "-p") {
+        if !option.starts_with('-') || option == "-" {
             break;
         }
         skip += if takes_value.contains(&option) { 2 } else { 1 };
