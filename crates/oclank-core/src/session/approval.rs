@@ -60,12 +60,14 @@ enum Answered {
 
 impl Session {
     /// Asks the user to approve what `op` does, showing `display`, and
-    /// records the answer. Returns `Ok` when the call may go on, and
+    /// records the answer; a session that cannot ask tells the model `why`
+    /// the call needed approval. Returns `Ok` when the call may go on, and
     /// otherwise how it settled.
     pub(super) async fn approve(
         &mut self,
         op: Op,
         display: String,
+        why: &str,
         offer: Offer,
         cancel: &CancellationToken,
     ) -> Result<Result<(), Settled>, SessionError> {
@@ -129,14 +131,18 @@ impl Session {
             Answered::No => Settled::Finished,
             Answered::Cancelled => Settled::Stopped,
         };
-        let text = if can_ask { DENIED } else { HEADLESS };
+        let text = match (can_ask, why) {
+            (true, _) => DENIED.to_owned(),
+            (false, "") => HEADLESS.to_owned(),
+            (false, why) => format!("{HEADLESS} {why}"),
+        };
         self.finish_call(
             op,
             ToolStatus::Denied,
             Some(DenyReason::User),
             None,
             0,
-            text,
+            &text,
         )?;
         Ok(Err(settled))
     }

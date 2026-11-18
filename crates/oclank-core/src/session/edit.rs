@@ -141,7 +141,7 @@ impl Session {
         };
         match offer {
             Some(offer) => {
-                if let Err(settled) = self.approve(op, display, offer, cancel).await? {
+                if let Err(settled) = self.approve(op, display, "", offer, cancel).await? {
                     return Ok(settled.into());
                 }
             }

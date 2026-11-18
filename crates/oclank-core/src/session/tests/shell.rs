@@ -105,6 +105,7 @@ fn turn(project: &Project, mode: PermissionMode, commands: &[&str], answers: Vec
     turn_with(
         project,
         mode,
+        Ending::Interactive,
         commands,
         answers,
         &[],
@@ -113,12 +114,17 @@ fn turn(project: &Project, mode: PermissionMode, commands: &[&str], answers: Vec
     )
 }
 
-/// As [`turn`], with `before` waiting for the session as it starts,
-/// `started` run once the session has read its first rules, and `backend`
-/// running the commands.
+/// As [`turn`], ending as `ending` says, with `before` waiting for the
+/// session as it starts, `started` run once the session has read its first
+/// rules, and `backend` running the commands.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a separate knob of one test turn"
+)]
 fn turn_with(
     project: &Project,
     mode: PermissionMode,
+    ending: Ending,
     commands: &[&str],
     answers: Vec<Reply>,
     before: &[Command],
@@ -166,7 +172,10 @@ fn turn_with(
             return;
         };
         let op = match &appended.record.body {
-            RecordBody::ApprovalRequested(requested) => requested.op,
+            // A headless session asks no one.
+            RecordBody::ApprovalRequested(requested) if ending == Ending::Interactive => {
+                requested.op
+            }
             // A refused answer leaves the prompt open for the next one.
             RecordBody::Error(error) if error.class == "answer" => *last.lock().unwrap(),
             RecordBody::TurnFinished(_) => {
@@ -193,7 +202,7 @@ fn turn_with(
     let mut session = Session::start(writer(&store), setup, Box::new(sink)).unwrap();
     started();
     session.submit("go".to_owned(), InputSource::Tui).unwrap();
-    block_on(session.run(receiver, Ending::Interactive, CancellationToken::new())).unwrap();
+    block_on(session.run(receiver, ending, CancellationToken::new())).unwrap();
     let commands = ran.lock().unwrap().clone();
     let events = events.lock().unwrap().clone();
     Ran {
@@ -271,6 +280,34 @@ fn a_read_only_command_runs_at_once_and_another_asks() {
         (denied.status, denied.reason),
         (ToolStatus::Denied, Some(DenyReason::User))
     );
+}
+
+#[test]
+fn a_chained_command_names_the_part_that_asks_and_headless_tells_the_model() {
+    let project = Project::new(r#"allow = ["cargo test"]"#);
+    let ran = turn_with(
+        &project,
+        PermissionMode::Ask,
+        Ending::Exec,
+        &["cargo test && cargo clippy --all-targets"],
+        Vec::new(),
+        &[],
+        &|| {},
+        Backend::default(),
+    );
+    let why = "`cargo clippy --all-targets` needs approval; the rest of the command would run without asking.";
+    let shown = ran.bodies.iter().find_map(|body| match body {
+        RecordBody::ApprovalRequested(requested) => Some(requested.display.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        shown.as_deref(),
+        Some(format!("$ cargo test && cargo clippy --all-targets\n{why}").as_str())
+    );
+    let refused = ran.outcomes()[0];
+    assert_eq!(refused.reason, Some(DenyReason::User));
+    assert!(refused.result.ends_with(why), "{}", refused.result);
+    assert_eq!(ran.commands, Vec::<String>::new());
 }
 
 #[test]
@@ -359,6 +396,7 @@ fn the_rules_are_read_again_as_the_turn_starts() {
     let ran = turn_with(
         &project,
         PermissionMode::Ask,
+        Ending::Interactive,
         &["make all"],
         Vec::new(),
         &[],
@@ -393,6 +431,7 @@ fn permissions_shows_the_mode_and_every_rule_with_its_source() {
     let ran = turn_with(
         &project,
         PermissionMode::Ask,
+        Ending::Interactive,
         &[],
         Vec::new(),
         &[
@@ -432,6 +471,7 @@ fn ran_alone(backend: Backend) -> (Ran, ToolIntent, ToolOutcome) {
     let ran = turn_with(
         &project,
         PermissionMode::Ask,
+        Ending::Interactive,
         &["make"],
         Vec::new(),
         &[],
@@ -526,6 +566,7 @@ fn a_command_whose_end_is_unconfirmed_warns_and_the_turn_goes_on() {
     let ran = turn_with(
         &project,
         PermissionMode::Ask,
+        Ending::Interactive,
         &["make", "make check"],
         Vec::new(),
         &[],

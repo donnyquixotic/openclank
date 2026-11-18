@@ -54,7 +54,10 @@ impl Session {
                 } else {
                     Offer::Always(verdict.always)
                 };
-                if let Err(settled) = self.approve(op, display, offer, cancel).await? {
+                if let Err(settled) = self
+                    .approve(op, display, &verdict.reason, offer, cancel)
+                    .await?
+                {
                     return Ok(settled.into());
                 }
             }
