@@ -222,7 +222,7 @@ fn verdict<'a>(needs: impl Iterator<Item = (&'a Part, Need)>, mode: PermissionMo
             Need::Runs(reason) if runs.contains(&reason) => {}
             Need::Runs(reason) => runs.push(reason),
             Need::Asks { reason, rule } => {
-                asking.push(format!("`{}`", part.text()));
+                asking.push(format!("`{}`", part.written()));
                 reasons.extend(reason);
                 match (rule, &mut always) {
                     (Some(rule), Some(rules)) if !rules.contains(&rule) => rules.push(rule),
