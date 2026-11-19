@@ -25,10 +25,7 @@ fn run_in(workspace: &Path, command: &str, stop: &Stop) -> (Result<Exit, Command
     );
     let mut printed = Vec::new();
     let ended = run(
-        Path::new("/bin/sh"),
-        command,
-        workspace,
-        &environment,
+        Launch::plain(Path::new("/bin/sh"), command, workspace, &environment),
         stop,
         &mut |bytes| printed.extend_from_slice(bytes),
     );
@@ -120,10 +117,12 @@ fn a_command_that_never_stops_printing_still_times_out() {
     let began = Instant::now();
     let mut printed = 0;
     let ended = run(
-        Path::new("/bin/sh"),
-        "yes",
-        &workspace,
-        &Environment::new([("PATH".into(), "/usr/bin:/bin".into())], &[]),
+        Launch::plain(
+            Path::new("/bin/sh"),
+            "yes",
+            &workspace,
+            &Environment::new([("PATH".into(), "/usr/bin:/bin".into())], &[]),
+        ),
         &stop,
         &mut |bytes| printed += bytes.len(),
     );
@@ -170,16 +169,8 @@ fn cancelled_once_ready(
         ready.exists().then(Instant::now)
     });
     let mut printed = Vec::new();
-    let ended = run(
-        shell,
-        command,
-        workspace,
-        &environment,
-        &stop,
-        &mut |bytes| {
-            printed.extend_from_slice(bytes);
-        },
-    );
+    let launch = Launch::plain(shell, command, workspace, &environment);
+    let ended = run(launch, &stop, &mut |bytes| printed.extend_from_slice(bytes));
     let cancelled_at = canceller
         .join()
         .unwrap()
@@ -376,10 +367,12 @@ fn a_command_can_signal_a_process_it_did_not_start() {
 fn a_missing_shell_does_not_start() {
     let workspace = Scratch::created("runner");
     let ended = run(
-        &workspace.join("no-shell"),
-        "true",
-        &workspace,
-        &Environment::new([], &[]),
+        Launch::plain(
+            &workspace.join("no-shell"),
+            "true",
+            &workspace,
+            &Environment::new([], &[]),
+        ),
         &within(10),
         &mut |_| {},
     );

@@ -9,6 +9,7 @@ use oclank_core::tools::command::{CommandBackend, CommandError};
 use oclank_core::tools::{ShellCall, Stop};
 
 use super::environment::Environment;
+use super::runner::Launch;
 
 /// What every command of a session runs with.
 pub(super) struct Backend {
@@ -41,14 +42,13 @@ impl CommandBackend for Backend {
         stop: &Stop,
         output: &mut dyn FnMut(&[u8]),
     ) -> Result<Exit, CommandError> {
-        super::runner::run(
+        let launch = Launch::plain(
             &self.shell,
             call.command(),
             &self.workspace,
             &self.environment,
-            stop,
-            output,
-        )
+        );
+        super::runner::run(launch, stop, output)
     }
 
     fn locate(&self, program: &str) -> Option<PathBuf> {

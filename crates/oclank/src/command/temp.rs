@@ -1,0 +1,41 @@
+//! A temp directory private to you, removed with everything in it when it
+//! is dropped: the session's, where sandboxed commands write and `$TMPDIR`
+//! points for them.
+
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
+
+use oclank_core::record::SessionId;
+
+/// A fresh directory under the system's temp directory, readable only by you.
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    /// Makes the directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the failure to make it.
+    pub(crate) fn create() -> io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("oclank-{}", SessionId::generate()));
+        DirBuilder::new().mode(0o700).create(&path)?;
+        // Bubblewrap binds the real path, and links followed is how the
+        // file tools compare paths.
+        fs::canonicalize(&path).map(Self)
+    }
+
+    /// Where it is, links followed.
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // A directory left behind is litter in the system's temp directory,
+        // which it cleans itself.
+        fs::remove_dir_all(&self.0).ok();
+    }
+}

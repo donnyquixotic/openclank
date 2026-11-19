@@ -141,12 +141,20 @@ fn checks(
     });
     checks.push(data(data_dir));
     checks.push(Check::new(Status::Note, "commands", launch::COMMANDS));
-    checks.push(Check::new(
-        Status::Note,
-        "sandbox",
-        format!("unavailable: {}", launch::NO_SANDBOX_PROBE),
-    ));
+    checks.push(Check::new(Status::Note, "sandbox", sandbox()));
     Report { checks, redactor }
+}
+
+/// Whether a command runs in the sandbox here.
+#[cfg(target_os = "linux")]
+fn sandbox() -> String {
+    crate::command::sandbox::status()
+}
+
+/// Whether a command runs in the sandbox here.
+#[cfg(not(target_os = "linux"))]
+fn sandbox() -> String {
+    format!("unavailable: {}", launch::NO_SANDBOX_PROBE)
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,
