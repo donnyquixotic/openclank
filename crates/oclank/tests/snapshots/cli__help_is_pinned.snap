@@ -11,6 +11,7 @@ Commands:
   exec    Runs a prompt without the interface and prints what happens
   doctor  Checks the configuration and what a session needs
   setup   Picks an endpoint and a model and stores the endpoint's key
+  models  Updates the model catalog
   help    Print this message or the help of the given subcommand(s)
 
 Options:
