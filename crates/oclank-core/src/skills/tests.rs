@@ -317,13 +317,20 @@ fn a_built_in_skill_sends_its_text_and_one_of_yours_replaces_it() {
         "{}",
         commit.text
     );
-    for name in ["pr", "test"] {
+    for name in ["pr", "review", "test"] {
         let invoked = invoke(&skills, &format!("/{name}"));
         assert!(
             invoked.starts_with(&format!("The user invoked the built-in skill {name}:")),
             "{invoked}"
         );
     }
+    let review = invoke(&skills, "/review the parser");
+    assert!(
+        review.contains("Call `delegate` with the agent `reviewer`")
+            && review.contains("Don't change any file.")
+            && review.ends_with("ARGUMENTS: the parser"),
+        "{review}"
+    );
     assert!(invoke(&skills, "/fix").ends_with("Fix it our way."));
     assert_eq!(
         skills.listing().matches("\n- ").count(),

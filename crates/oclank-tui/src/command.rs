@@ -50,7 +50,7 @@ pub(crate) const PLAN_CHOICES: [&str; 3] = [
 pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 26] = [
+pub(crate) const HELP: [&str; 27] = [
     "commands:",
     "  /help                this list",
     "  /model [name]        pick a model, or switch to the one named; Tab completes it",
@@ -66,6 +66,7 @@ pub(crate) const HELP: [&str; 26] = [
     "  /plan <task>         explore read-only and propose a plan to accept",
     "  /commit [text]       commit the changes in the repository's own style",
     "  /pr [text]           push the branch and open a pull request",
+    "  /review [text]       have the reviewer agent review the current changes",
     "  /test [text]         run the tests and explain any failure",
     "  /fix [text]          fix what you name, or the last review's findings",
     "  /<skill> [text]      run a skill with your text",
