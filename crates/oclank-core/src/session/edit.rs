@@ -122,7 +122,7 @@ impl Session {
         }
         // Decided once preparation is over, since a switch to read-only can
         // arrive while it runs.
-        if self.mode == PermissionMode::ReadOnly {
+        if self.mode() == PermissionMode::ReadOnly {
             self.write_outcome(ToolOutcome {
                 status: ToolStatus::Denied,
                 reason: Some(DenyReason::Rule),
@@ -235,8 +235,8 @@ impl Session {
     /// What the mode decides about an edit inside the workspace: allowed
     /// under auto-edit and full-auto, asked about in ask. Read-only refuses
     /// an edit before it is decided.
-    const fn edit_verdict(&self) -> Verdict {
-        match self.mode {
+    fn edit_verdict(&self) -> Verdict {
+        match self.mode() {
             PermissionMode::AutoEdit | PermissionMode::FullAuto => Verdict::Allowed,
             PermissionMode::Ask | PermissionMode::ReadOnly => Verdict::Asks,
         }

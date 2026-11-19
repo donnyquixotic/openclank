@@ -76,6 +76,8 @@ pub enum RecordBody {
     FileBefore(FileBefore),
     TurnFiles(TurnFiles),
     Undone(Undone),
+    Delegated(Delegated),
+    ChildOf(ChildOf),
     ToolCall(ToolCall),
     ApprovalRequested(ApprovalRequested),
     ApprovalAnswered(ApprovalAnswered),

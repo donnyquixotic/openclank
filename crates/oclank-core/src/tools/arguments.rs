@@ -205,7 +205,7 @@ pub(super) fn path(args: &JsonObject) -> Result<Option<String>, InvalidArguments
 }
 
 /// A string field of 1 to `max_chars` characters, if present.
-fn string(
+pub(super) fn string(
     args: &JsonObject,
     key: &str,
     max_chars: usize,

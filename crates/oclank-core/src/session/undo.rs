@@ -43,6 +43,8 @@ struct ChangedTurn {
     /// What its files held at its end; `None` when no end was recorded.
     at_end: Option<Vec<FileAtEnd>>,
     commands: u32,
+    /// The agents it delegated to, in order.
+    agents: Vec<String>,
 }
 
 /// A file to put back.
@@ -131,6 +133,7 @@ impl Session {
             skipped,
             failed,
             commands: turn.commands,
+            agents: turn.agents,
         }))?;
         Ok(())
     }
@@ -273,6 +276,13 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
                         }
                     }
                     "shell" => turn.commands += 1,
+                    "delegate" => turn.agents.extend(
+                        intent
+                            .args
+                            .get("agent")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    ),
                     _ => {}
                 }
             }

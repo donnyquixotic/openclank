@@ -19,7 +19,7 @@ fn run(h: &mut Harness) -> TurnFinished {
 fn planned() -> Harness {
     let mut h = harness(vec![reply("1. Add x to lib.rs."), reply("Done.")]);
     send(&mut h, Command::Plan("Plan: add x".to_owned()));
-    assert_eq!(h.session.mode, PermissionMode::ReadOnly);
+    assert_eq!(h.session.mode(), PermissionMode::ReadOnly);
     run(&mut h);
     h
 }
@@ -50,7 +50,7 @@ fn accepting_brings_back_the_mode_and_starts_the_work_from_the_conversation() {
     let mut h = planned();
     send(&mut h, Command::AcceptPlan { clear: false });
     h.session.accept_plan_if_asked().unwrap();
-    assert_eq!(h.session.mode, PermissionMode::Ask);
+    assert_eq!(h.session.mode(), PermissionMode::Ask);
     run(&mut h);
     let requests = h.provider.requests();
     assert_eq!(
@@ -101,7 +101,7 @@ fn switching_the_mode_leaves_planning_and_nothing_is_left_to_accept() {
     send(&mut h, Command::SetMode(PermissionMode::AutoEdit));
     send(&mut h, Command::AcceptPlan { clear: false });
     h.session.accept_plan_if_asked().unwrap();
-    assert_eq!(h.session.mode, PermissionMode::AutoEdit);
+    assert_eq!(h.session.mode(), PermissionMode::AutoEdit);
     assert_eq!(errors(&h), ["No plan is waiting: /plan starts one."]);
     assert_eq!(h.provider.requests().len(), 1);
 }
@@ -112,7 +112,7 @@ fn planning_again_keeps_the_mode_from_before_the_first() {
     send(&mut h, Command::Plan("Plan: also y".to_owned()));
     send(&mut h, Command::AcceptPlan { clear: false });
     h.session.accept_plan_if_asked().unwrap();
-    assert_eq!(h.session.mode, PermissionMode::Ask);
+    assert_eq!(h.session.mode(), PermissionMode::Ask);
 }
 
 #[test]

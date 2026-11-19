@@ -3,8 +3,10 @@
 
 use oclank_core::frontend::Permissions;
 use oclank_core::permissions::Decision;
-use oclank_core::record::{Op, ToolCall, ToolOutcome, ToolStatus};
+use oclank_core::record::{Op, ToolCall, ToolIntent, ToolOutcome, ToolStatus};
+use oclank_core::tools::DelegateArgs;
 use ratatui::style::{Color, Modifier, Style};
+use serde_json::Value;
 
 use super::{Transcript, error_row, note_row};
 use crate::row::Row;
@@ -18,7 +20,75 @@ pub(super) struct Operation {
     shell: bool,
 }
 
+/// A `delegate` call while its agent runs.
+pub(super) struct Delegation {
+    /// `delegate`, the agent and the first line of the task.
+    call: String,
+    /// What the agent did last, how many requests it made and what it
+    /// spent; `None` before its first.
+    progress: Option<String>,
+}
+
+impl Delegation {
+    pub(super) fn rows(&self) -> Vec<Row> {
+        let mut call = Row::default();
+        call.push(&self.call, Style::new().add_modifier(Modifier::BOLD));
+        let mut rows = vec![call];
+        rows.extend(self.progress.as_deref().map(|progress| {
+            let mut row = Row::default();
+            row.push(
+                &format!("  └ {progress}"),
+                Style::new().add_modifier(Modifier::DIM),
+            );
+            row
+        }));
+        rows
+    }
+}
+
 impl Transcript {
+    /// Shows a `delegate` call live until its outcome, from its intent.
+    pub(super) fn delegation(&mut self, intent: &ToolIntent) {
+        if intent.tool != DelegateArgs::NAME {
+            return;
+        }
+        let arg = |key| {
+            intent
+                .args
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        let task = arg("task").lines().next().unwrap_or_default();
+        self.delegations.insert(
+            intent.op,
+            Delegation {
+                call: format!("delegate {}: {task}", arg("agent")),
+                progress: None,
+            },
+        );
+    }
+
+    /// Shows `progress` under the running `delegate` call `op`.
+    pub(crate) fn delegation_progress(&mut self, op: Op, progress: String) {
+        if let Some(delegation) = self.delegations.get_mut(&op) {
+            delegation.progress = Some(progress);
+        }
+    }
+
+    /// Shows a change an agent asks to make, as an approval shows its own.
+    pub(crate) fn agent_change(&mut self, display: &str) {
+        let rows = change_rows(display);
+        self.end_reply();
+        self.finish(rows);
+    }
+
+    /// Shows an error a delegated agent's session recorded, `message`
+    /// naming the agent.
+    pub(crate) fn agent_error(&mut self, message: &str) {
+        self.show(vec![error_row(message)]);
+    }
+
     /// Remembers an operation whose preview is shown when known.
     pub(super) fn tool_call(&mut self, call: &ToolCall) {
         if call.tool == "web_fetch" {
@@ -107,19 +177,23 @@ impl Transcript {
     /// Shows the result a displayed operation ended with.
     pub(super) fn tool_outcome(&mut self, outcome: &ToolOutcome) {
         self.fetches.remove(&outcome.op);
-        if self.operations.remove(&outcome.op).is_none() {
+        let delegation = self.delegations.remove(&outcome.op);
+        if self.operations.remove(&outcome.op).is_none() && delegation.is_none() {
             return;
         }
-        let rows = outcome
-            .result
-            .split('\n')
-            .map(|line| {
+        let call = delegation.iter().flat_map(|delegation| {
+            let mut row = Row::default();
+            row.push(&delegation.call, Style::new().add_modifier(Modifier::BOLD));
+            [row]
+        });
+        let rows = call
+            .chain(outcome.result.split('\n').map(|line| {
                 if outcome.status == ToolStatus::Ok {
                     note_row(line)
                 } else {
                     error_row(line)
                 }
-            })
+            }))
             .collect();
         self.end_reply();
         self.finish(rows);

@@ -6,7 +6,7 @@ The conventions every contributor and every agent follows in this repository. Th
 
 | Path | Holds |
 | --- | --- |
-| `crates/oclank-core` | The engine: commands and events, the session loop, session records, the system prompt, skills, the workspace and its tools, permissions, redaction, and the provider contract |
+| `crates/oclank-core` | The engine: commands and events, the session loop, session records, the system prompt, skills, agents, the workspace and its tools, permissions, redaction, and the provider contract |
 | `crates/oclank-providers` | Provider adapters (OpenAI-compatible, and the built-in echo) and the model catalog |
 | `crates/oclank-tui` | The terminal user interface |
 | `crates/oclank` | The `oclank` binary: argument parsing, setup, keys, configuration, `doctor`, headless mode, the command launchers and process entry points |

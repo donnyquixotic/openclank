@@ -160,6 +160,8 @@ impl Conversation {
                 RecordBody::Repair(_)
                 | RecordBody::FileBefore(_)
                 | RecordBody::TurnFiles(_)
+                | RecordBody::Delegated(_)
+                | RecordBody::ChildOf(_)
                 | RecordBody::Resumed
                 | RecordBody::Shutdown(_)
                 | RecordBody::RequestStarted(_)

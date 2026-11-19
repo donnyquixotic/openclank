@@ -93,3 +93,36 @@ fn a_session_of_another_folder_is_not_resumed_here() {
     assert!(!fresh.quit());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_delegated_agents_session_names_its_parent_instead() {
+    let dir = scratch("resume-agent");
+    exec(&dir, "work", "the question");
+    let header = records(&dir)[0].clone();
+    let parent = header["session"].as_str().unwrap().to_owned();
+    let agent = oclank_core::record::SessionId::generate().to_string();
+    let mut agent_header = header;
+    agent_header["session"] = agent.clone().into();
+    let link = serde_json::json!({
+        "seq": 2,
+        "session": agent,
+        "at": agent_header["at"],
+        "type": "child_of",
+        "parent": parent,
+        "op": 5,
+    });
+    let session = dir.join("data/sessions").join(&agent);
+    fs::create_dir_all(&session).unwrap();
+    fs::write(
+        session.join("session.jsonl"),
+        format!("{agent_header}\n{link}\n"),
+    )
+    .unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--resume", &agent]);
+    terminal.wait_for(&format!(
+        "That session belongs to a delegated agent; resume {parent} instead."
+    ));
+    assert!(!terminal.quit());
+    assert!(terminal.cooked());
+    fs::remove_dir_all(dir).unwrap();
+}

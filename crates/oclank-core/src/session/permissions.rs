@@ -2,7 +2,7 @@
 //! "yes for this session" change from the next decision on, and the rules,
 //! reloaded from their files as each turn starts.
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use super::commands::Refusal;
 use super::{Session, SessionError};
@@ -25,17 +25,17 @@ impl Session {
 
     /// Records `mode` as the mode from now on, unless it already is.
     pub(super) fn change_mode(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
-        if mode == self.mode {
+        if mode == self.mode() {
             return Ok(());
         }
-        self.mode = mode;
+        *self.mode.lock().unwrap_or_else(PoisonError::into_inner) = mode;
         self.append(RecordBody::Mode(ModeSet { mode }))?;
         Ok(())
     }
 
     /// Shows the mode and every rule with where it came from, the hosts
     /// `web_fetch` reaches without asking among them.
-    pub(super) fn show_permissions(&mut self) {
+    pub(super) fn show_permissions(&self) {
         let built_in = BUILT_IN_RULES.iter().map(|&(decision, rule)| ListedRule {
             decision,
             rule: rule.to_owned(),
@@ -57,7 +57,7 @@ impl Session {
             source: Some(source.display().to_string()),
         });
         let permissions = Permissions {
-            mode: self.mode,
+            mode: self.mode(),
             rules: built_in
                 .chain([documentation])
                 .chain(configured)
@@ -84,7 +84,7 @@ impl Session {
     ) -> Context<'a> {
         Context {
             locate,
-            mode: self.mode,
+            mode: self.mode(),
             rules: &self.rules,
             workspace,
             project_rules: self

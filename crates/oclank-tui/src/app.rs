@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use oclank_core::frontend::{Command, Event, EventKind, Submission};
 use oclank_core::provider::ModelRef;
+use std::collections::HashMap;
+
 use oclank_core::record::{
-    Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record, RecordBody, SessionId,
-    TurnEnd,
+    ApprovalRequested, Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record,
+    RecordBody, SessionId, TurnEnd,
 };
 use oclank_core::redact::Redactor;
 use ratatui::Frame;
@@ -28,6 +30,8 @@ use crate::prompt::{Kind, Prompt};
 use crate::screen;
 use crate::status::Status;
 use crate::transcript::Transcript;
+
+mod agents;
 
 /// One session's interface.
 #[derive(Default)]
@@ -60,6 +64,8 @@ pub struct App {
     /// Whether `/plan` asked for a plan that is not yet accepted, so each
     /// turn that completes offers to accept it.
     planning: bool,
+    /// The agents the session delegated to, by their sessions.
+    agents: HashMap<SessionId, agents::Agent>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -68,8 +74,9 @@ pub struct App {
 /// input typed before it, before keys may answer it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Question {
-    /// The approval prompt of this operation.
-    Prompt(Op),
+    /// The approval prompt of this operation, in the session of the agent
+    /// that asks, if one does.
+    Prompt(Option<SessionId>, Op),
     /// A confirmation a list asks, `/undo`'s or the offer to accept a
     /// plan, counted from 1.
     Confirmation(u32),
@@ -93,6 +100,23 @@ struct View {
     /// Where the cursor sits among the input's lines, if anywhere.
     cursor: Option<Position>,
     status: Line<'static>,
+}
+
+/// What a prompt for `requested` is about: a command or a fetch as the
+/// call's tool says, and otherwise what a "yes for this session" would
+/// allow.
+fn kind(requested: &ApprovalRequested, command: bool, fetch: bool) -> Kind {
+    match &requested.for_session {
+        _ if command => Kind::Command {
+            always: requested.always.clone(),
+        },
+        _ if fetch => Kind::Fetch {
+            host: requested.always.first().cloned(),
+        },
+        Some(ForSession::Edits) => Kind::Edit,
+        Some(ForSession::Reads { .. }) => Kind::Outside { read: true },
+        None => Kind::Outside { read: false },
+    }
 }
 
 /// What `/undo`'s confirmation offers, yes first.
@@ -143,6 +167,13 @@ impl App {
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
         for record in records {
+            if self.agents.contains_key(&record.session) {
+                self.status.agent_record(&record.body);
+                continue;
+            }
+            if let RecordBody::Delegated(delegated) = &record.body {
+                self.delegated(delegated);
+            }
             self.transcript.history(&record.body);
             self.status.record(&record.body);
         }
@@ -150,6 +181,9 @@ impl App {
 
     /// Takes in one event from the engine.
     pub fn apply(&mut self, event: &Event) {
+        if self.agent_event(event) {
+            return;
+        }
         self.transcript.apply(event);
         self.status.apply(event);
         if let EventKind::UndoAsks { turn, .. } = &event.kind {
@@ -163,26 +197,20 @@ impl App {
                 // Live only: a session resumed again does not give it back
                 // twice.
                 RecordBody::InputReturned(returned) => self.input.paste(&returned.text),
+                RecordBody::Delegated(delegated) => self.delegated(delegated),
                 RecordBody::ApprovalRequested(requested) => {
                     let op = requested.op;
-                    let kind = match &requested.for_session {
-                        _ if self.transcript.command_prompt(op) => Kind::Command {
-                            always: requested.always.clone(),
-                        },
-                        _ if self.transcript.fetch_prompt(op) => Kind::Fetch {
-                            host: requested.always.first().cloned(),
-                        },
-                        Some(ForSession::Edits) => Kind::Edit,
-                        Some(ForSession::Reads { .. }) => Kind::Outside { read: true },
-                        None => Kind::Outside { read: false },
-                    };
+                    let kind = kind(
+                        requested,
+                        self.transcript.command_prompt(op),
+                        self.transcript.fetch_prompt(op),
+                    );
                     self.prompt = Some(Prompt::new(op, kind));
                 }
                 RecordBody::ApprovalAnswered(answered)
-                    if self
-                        .prompt
-                        .as_ref()
-                        .is_some_and(|prompt| prompt.op() == answered.op) =>
+                    if self.prompt.as_ref().is_some_and(|prompt| {
+                        prompt.agent_session().is_none() && prompt.op() == answered.op
+                    }) =>
                 {
                     self.prompt = None;
                 }
@@ -216,9 +244,9 @@ impl App {
     }
 
     /// The question the keys answer now, if any.
-    pub(crate) const fn question(&self) -> Option<Question> {
+    pub(crate) fn question(&self) -> Option<Question> {
         match (&self.prompt, &self.picker) {
-            (Some(prompt), _) => Some(Question::Prompt(prompt.op())),
+            (Some(prompt), _) => Some(Question::Prompt(prompt.agent_session(), prompt.op())),
             (None, Some((_, Picking::Undo(_) | Picking::Plan))) => {
                 Some(Question::Confirmation(self.confirmations))
             }

@@ -1,0 +1,208 @@
+use super::*;
+use crate::scratch::Scratch;
+
+fn agent(fields: &str, body: &str) -> String {
+    format!("---\n{fields}\n---\n{body}")
+}
+
+fn redactor() -> Redactor {
+    let mut redactor = Redactor::new();
+    redactor.add_key("sk-secret").unwrap();
+    redactor
+}
+
+/// A user agents directory and a project under one scratch directory, with
+/// `files` written there and `sk-secret` as a key.
+fn found(files: &[(&str, &str)]) -> (Scratch, Agents, Vec<String>) {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.join("project")).unwrap();
+    for (path, text) in files {
+        scratch.file(path, text);
+    }
+    let (agents, problems) = discover(&scratch, &Exclusions::default());
+    (scratch, agents, problems)
+}
+
+fn discover(scratch: &Scratch, exclusions: &Exclusions) -> (Agents, Vec<String>) {
+    Agents::discover(&Sources {
+        user: Some(&scratch.join("user")),
+        project: &scratch.join("project"),
+        exclusions,
+        redactor: &redactor(),
+    })
+}
+
+#[test]
+fn the_built_in_agents_lack_the_edit_tools_and_run_on_the_session_model() {
+    let (_scratch, agents, problems) = found(&[]);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(agents.names(), "explorer, reviewer");
+    for name in ["explorer", "reviewer"] {
+        let agent = agents.get(name).unwrap();
+        let tools = agent.tools.as_ref().unwrap();
+        assert!(!tools.contains(&"edit") && !tools.contains(&"write"));
+        assert!(tools.contains(&"shell") && tools.contains(&"read"));
+        assert_eq!(agent.model, None);
+        assert_eq!(agent.path, None);
+    }
+    insta::assert_snapshot!(
+        BUILT_IN
+            .iter()
+            .map(|(name, description, prompt)| format!("{name}: {description}\n{prompt}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+#[test]
+fn agents_come_from_both_directories_and_yours_wins_a_shared_name() {
+    let (scratch, agents, problems) = found(&[
+        (
+            "user/fixer.md",
+            &agent("name: fixer\ndescription: Yours.", "your prompt"),
+        ),
+        (
+            "project/.oclank/agents/fixer.md",
+            &agent("name: fixer\ndescription: The project's.", "theirs"),
+        ),
+        (
+            "project/.oclank/agents/docs.md",
+            &agent("name: docs\ndescription: Writes docs.", "docs prompt"),
+        ),
+        ("project/.oclank/agents/notes.txt", "not an agent"),
+    ]);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(agents.names(), "docs, explorer, fixer, reviewer");
+    let fixer = agents.get("fixer").unwrap();
+    assert_eq!(fixer.description, "Yours.");
+    assert_eq!(fixer.prompt, "your prompt");
+    assert_eq!(fixer.tools, None, "without tools it gets every one");
+    assert_eq!(fixer.path.as_deref(), Some(&*scratch.join("user/fixer.md")));
+    assert_eq!(
+        agents.listing(),
+        "- docs: Writes docs.\n- explorer: Searches and reads the repository to answer a question about it, without changing files.\n- fixer: Yours.\n- reviewer: Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n"
+    );
+}
+
+#[test]
+fn a_file_named_like_a_built_in_replaces_it_with_its_own_tools_and_model() {
+    let (_scratch, agents, _) = found(&[(
+        "project/.oclank/agents/reviewer.md",
+        &agent(
+            "name: reviewer\ndescription: Strict.\ntools: Read, GREP, edit\nmodel: other/strict",
+            "be strict",
+        ),
+    )]);
+    let reviewer = agents.get("reviewer").unwrap();
+    assert_eq!(reviewer.tools, Some(vec!["read", "grep", "edit"]));
+    assert_eq!(reviewer.model.as_deref(), Some("other/strict"));
+    assert_eq!(reviewer.prompt, "be strict");
+}
+
+#[test]
+fn tools_may_be_a_list_unknown_names_are_dropped_and_said_and_other_fields_ignored() {
+    let (_scratch, agents, problems) = found(&[(
+        "user/a.md",
+        &agent(
+            "name: a\ndescription: A.\ntools: [Read, Bash, web_fetch]\nmodel: inherit\npermissionMode: bypassPermissions",
+            "",
+        ),
+    )]);
+    let a = agents.get("a").unwrap();
+    assert_eq!(a.tools, Some(vec!["read", "web_fetch"]));
+    assert_eq!(a.model, None, "inherit is the session's model");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("the agent a in") && problems[0].contains("no tool Bash"),
+        "{}",
+        problems[0]
+    );
+}
+
+#[test]
+fn a_file_without_a_name_or_description_or_too_large_is_left_out_and_said() {
+    let large = agent("name: big\ndescription: Big.", &"x".repeat(101 * 1024));
+    let (_scratch, agents, problems) = found(&[
+        ("user/nameless.md", &agent("description: No name.", "")),
+        ("user/vague.md", &agent("name: vague", "")),
+        ("user/big.md", &large),
+        ("user/plain.md", "no frontmatter"),
+    ]);
+    assert_eq!(agents.names(), "explorer, reviewer");
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    for (file, why) in [
+        ("big.md", "passes 100 KiB"),
+        ("nameless.md", "has no name"),
+        ("plain.md", "no frontmatter"),
+        ("vague.md", "has no description"),
+    ] {
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.contains(file) && problem.contains(why)),
+            "{file}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn a_file_excluded_as_a_secret_is_left_out_and_keys_are_redacted() {
+    let scratch = Scratch::new();
+    fs::create_dir_all(scratch.join("project")).unwrap();
+    scratch.file(
+        "user/keyed.md",
+        &agent("name: keyed\ndescription: Uses sk-secret.", "use sk-secret"),
+    );
+    scratch.file(
+        "user/hidden.md",
+        &agent("name: hidden\ndescription: H.", ""),
+    );
+    let mut exclusions = Exclusions::default();
+    exclusions
+        .add(&scratch.join("user"), &["hidden.md".to_owned()])
+        .unwrap();
+    let (agents, problems) = discover(&scratch, &exclusions);
+    assert!(agents.get("hidden").is_none());
+    assert!(problems[0].contains("excluded as a secret"), "{problems:?}");
+    let keyed = agents.get("keyed").unwrap();
+    assert!(!keyed.description.contains("sk-secret") && !keyed.prompt.contains("sk-secret"));
+}
+
+#[test]
+fn a_delegation_reads_the_file_again_and_says_why_it_can_no_longer_be_used() {
+    let (scratch, agents, _) = found(&[(
+        "user/fixer.md",
+        &agent("name: fixer\ndescription: F.", "first"),
+    )]);
+    let current = |agents: &Agents| agents.current("fixer", &Exclusions::default(), &redactor());
+    scratch.file(
+        "user/fixer.md",
+        &agent("name: fixer\ndescription: F.", "second"),
+    );
+    assert_eq!(current(&agents).unwrap().unwrap().prompt, "second");
+    scratch.file("user/fixer.md", "no frontmatter now");
+    let problem = current(&agents).unwrap().unwrap_err();
+    assert!(
+        problem.contains("fixer.md") && problem.contains("no frontmatter"),
+        "{problem}"
+    );
+    scratch.file("user/fixer.md", &agent("name: other\ndescription: F.", ""));
+    assert!(
+        current(&agents)
+            .unwrap()
+            .unwrap_err()
+            .contains("no longer names it fixer")
+    );
+    assert!(
+        agents
+            .current("unknown", &Exclusions::default(), &redactor())
+            .is_none()
+    );
+    assert_eq!(
+        agents
+            .current("explorer", &Exclusions::default(), &redactor())
+            .unwrap()
+            .unwrap(),
+        *agents.get("explorer").unwrap()
+    );
+}

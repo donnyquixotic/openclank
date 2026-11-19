@@ -38,6 +38,9 @@ pub(crate) struct Transcript {
     operations: BTreeMap<Op, changes::Operation>,
     /// The `web_fetch` calls not yet ended, whose prompts are fetch prompts.
     fetches: BTreeSet<Op>,
+    /// The `delegate` calls running, shown live with their agents'
+    /// progress.
+    delegations: BTreeMap<Op, changes::Delegation>,
 }
 
 /// The text of one attempt's reply, and how much of it is finished.
@@ -80,7 +83,12 @@ impl Transcript {
             .as_ref()
             .map(|reply| markdown::render(&reply.source[reply.finished..]))
             .unwrap_or_default();
-        for entry in iter::once(&tail).chain(&self.queued) {
+        let delegations: Vec<Vec<Row>> = self
+            .delegations
+            .values()
+            .map(changes::Delegation::rows)
+            .collect();
+        for entry in iter::once(&tail).chain(&delegations).chain(&self.queued) {
             if entry.is_empty() {
                 continue;
             }
@@ -175,6 +183,7 @@ impl Transcript {
             RecordBody::ApprovalRequested(requested) => {
                 self.change(requested.op, &requested.display);
             }
+            RecordBody::ToolIntent(intent) => self.delegation(intent),
             RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome),
             // A command holds what is queued behind it, as a turn does.
             RecordBody::TurnStarted(_) | RecordBody::CommandStarted(_) => self.running = true,
@@ -193,9 +202,10 @@ impl Transcript {
             | RecordBody::Mode(_)
             | RecordBody::RequestStarted(_)
             | RecordBody::ApprovalAnswered(_)
-            | RecordBody::ToolIntent(_)
             | RecordBody::FileBefore(_)
-            | RecordBody::TurnFiles(_) => {}
+            | RecordBody::TurnFiles(_)
+            | RecordBody::Delegated(_)
+            | RecordBody::ChildOf(_) => {}
         }
     }
 
@@ -336,13 +346,20 @@ fn undone_lines(undone: &Undone) -> Vec<String> {
             undone.failed.join(", ")
         ));
     }
-    if undone.commands > 0 {
+    let ran = (undone.commands > 0).then(|| {
+        let commands = count(
+            usize::try_from(undone.commands).unwrap_or(usize::MAX),
+            "command",
+        );
+        format!("ran {commands}")
+    });
+    let delegated =
+        (!undone.agents.is_empty()).then(|| format!("delegated to {}", undone.agents.join(", ")));
+    let also: Vec<String> = ran.into_iter().chain(delegated).collect();
+    if !also.is_empty() {
         lines.push(format!(
-            "It also ran {}. Changes they made to other files may remain; see /diff.",
-            count(
-                usize::try_from(undone.commands).unwrap_or(usize::MAX),
-                "command"
-            )
+            "It also {}. Changes they made to other files may remain; see /diff.",
+            also.join(" and ")
         ));
     }
     lines

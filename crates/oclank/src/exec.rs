@@ -6,6 +6,7 @@
 //! events; otherwise the answer streams as text. Anything that would ask is
 //! refused, since nobody can answer, and the exit code says so.
 
+use std::collections::HashSet;
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -216,15 +217,26 @@ impl Output {
 /// Prints what the session emits: every record, and the transient events
 /// with `stream`, as JSON lines, exactly as the session file holds them;
 /// otherwise the answers as text and the errors on standard error, each
-/// error line redacted by `redactor`, the session's. Either way, input a
+/// error line redacted by `redactor`, the session's, and nothing of a
+/// delegated agent's, whose answer the session's model gets. Either way,
+/// input a
 /// resumed session sets aside is said on standard error, since there is no
 /// input box to give it back to.
 fn printer(json: bool, stream: bool, output: Output, redactor: Arc<Redactor>) -> EventSink {
+    // The delegated agents' sessions, whose text isn't the answer.
+    let mut agents = HashSet::new();
     Box::new(move |event: Event| {
-        if let EventKind::Record(appended) = &event.kind
-            && matches!(appended.record.body, RecordBody::ApprovalRequested(_))
-        {
-            output.refused.store(true, Ordering::SeqCst);
+        if let EventKind::Record(appended) = &event.kind {
+            match &appended.record.body {
+                RecordBody::ApprovalRequested(_) => output.refused.store(true, Ordering::SeqCst),
+                RecordBody::Delegated(delegated) => {
+                    agents.insert(delegated.child);
+                }
+                _ => {}
+            }
+        }
+        if !json && agents.contains(&event.session) {
+            return;
         }
         // The screen is a view of the session file: a failed print stops no
         // record, and `exec` reports it once the session ends.
@@ -290,6 +302,8 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_)
             | RecordBody::Undone(_)
+            | RecordBody::Delegated(_)
+            | RecordBody::ChildOf(_)
             | RecordBody::CommandStarted(_)
             | RecordBody::CommandRan(_)
             | RecordBody::RequestStarted(_)

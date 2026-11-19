@@ -105,6 +105,9 @@ pub struct Listed {
     pub started_at: String,
     /// The text of its first input, if it has one.
     pub first_input: Option<String>,
+    /// The session whose `delegate` call started it, for a delegated
+    /// agent's session.
+    pub parent: Option<SessionId>,
 }
 
 /// The one writer of a session's file, holding its lock.
@@ -148,6 +151,13 @@ impl Writer {
     #[must_use]
     pub const fn session(&self) -> SessionId {
         self.session
+    }
+
+    /// The directory that holds this session's directory and its
+    /// neighbours'.
+    #[must_use]
+    pub fn sessions(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
     }
 
     /// The `seq` the next record takes.
@@ -457,10 +467,16 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
     let RecordBody::Header(start) = header.body else {
         return None;
     };
-    // A torn final line is skipped here, as opening would cut it off.
+    // A torn final line is skipped here, as opening would cut it off. An
+    // agent's link to its parent comes before its first input.
+    let mut parent = None;
     let first_input = lines.map_while(Result::ok).find_map(|line| {
         match serde_json::from_str::<Record>(&line).ok()?.body {
             RecordBody::UserInput(input) => Some(input.text),
+            RecordBody::ChildOf(link) => {
+                parent = Some(link.parent);
+                None
+            }
             _ => None,
         }
     });
@@ -469,5 +485,6 @@ fn summary(id: SessionId, path: &Path) -> Option<Listed> {
         workspace: start.workspace,
         started_at: header.at,
         first_input,
+        parent,
     })
 }

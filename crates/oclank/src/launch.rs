@@ -10,10 +10,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use oclank_core::agents::{self, Agents};
 use oclank_core::permissions::{RuleFiles, Rules};
 use oclank_core::provider::{Limits, ModelRefError};
 use oclank_core::record::{
-    Conversation, Listed, OpenError, PermissionMode, Record, SessionId, StoreError, Writer,
+    Conversation, Listed, OpenError, PermissionMode, Record, RecordBody, SessionId, StoreError,
+    Writer,
 };
 use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
@@ -93,6 +95,8 @@ pub(crate) enum LaunchError {
     DataDirectory(io::Error),
     #[error("no earlier session in {}", .0.display())]
     NoSessionHere(PathBuf),
+    #[error("That session belongs to a delegated agent; resume {0} instead.")]
+    Delegated(SessionId),
     #[error("session {id} belongs to {workspace}; run oclank from there to resume it")]
     OtherWorkspace { id: SessionId, workspace: String },
     #[error(transparent)]
@@ -237,7 +241,7 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
             let newest = listed
                 .iter()
                 .rev()
-                .find(|session| session.workspace == root);
+                .find(|session| session.workspace == root && session.parent.is_none());
             let newest =
                 newest.ok_or_else(|| LaunchError::NoSessionHere(workspace.root().to_owned()))?;
             Some(newest.id)
@@ -246,6 +250,9 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
         // says why it cannot be.
         Opening::Resume(id) => {
             let named = listed.iter().find(|session| session.id == id);
+            if let Some(parent) = named.and_then(|session| session.parent) {
+                return Err(LaunchError::Delegated(parent));
+            }
             if let Some(other) = named.filter(|session| session.workspace != root) {
                 return Err(LaunchError::OtherWorkspace {
                     id,
@@ -257,7 +264,9 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     };
     let others = listed
         .into_iter()
-        .filter(|session| session.workspace == root && Some(session.id) != resume)
+        .filter(|session| {
+            session.workspace == root && session.parent.is_none() && Some(session.id) != resume
+        })
         .collect();
     Ok(Place {
         data,
@@ -378,7 +387,14 @@ pub(crate) fn start(
         exclusions: rules.exclusions(),
         redactor: &connection.redactor,
     });
-    interaction::skipped_skills(&skipped, &connection.redactor).map_err(LaunchError::Output)?;
+    let (agents, agent_problems) = Agents::discover(&agents::Sources {
+        user: config.as_ref().map(|dir| dir.join("agents")).as_deref(),
+        project: folder,
+        exclusions: rules.exclusions(),
+        redactor: &connection.redactor,
+    });
+    interaction::left_out(&skipped, &connection.redactor).map_err(LaunchError::Output)?;
+    interaction::left_out(&agent_problems, &connection.redactor).map_err(LaunchError::Output)?;
     interaction::problems(rules.problems(), &connection.redactor).map_err(LaunchError::Output)?;
     if let Some(reason) = workspace.unreadable_git() {
         interaction::unreadable_git(reason, &connection.redactor).map_err(LaunchError::Output)?;
@@ -399,6 +415,7 @@ pub(crate) fn start(
     setup.shell = shell;
     setup.fetcher = Some(Arc::new(oclank_providers::WebFetcher::new()?));
     setup.skills = skills;
+    setup.agents = agents;
     match resume {
         None => {
             let writer = Writer::create(&sessions, redactor)?;
@@ -409,12 +426,34 @@ pub(crate) fn start(
             })
         }
         Some(id) => {
-            let opened = oclank_core::record::open(&sessions, id, redactor)?;
-            let history = opened.records.clone();
+            let opened = oclank_core::record::open(&sessions, id, Arc::clone(&redactor))?;
+            let (history, problems) = with_agents(&sessions, &opened.records);
+            interaction::left_out(&problems, &redactor).map_err(LaunchError::Output)?;
             let session = Session::resume(opened, setup, events)?;
             Ok(Started { session, history })
         }
     }
+}
+
+/// `records`, each `delegated` record followed by the records of the
+/// agent's session, so its requests count again, and a sentence for each
+/// agent's session that can't be read and is left out.
+fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>) {
+    let mut history = Vec::with_capacity(records.len());
+    let mut problems = Vec::new();
+    for record in records {
+        history.push(record.clone());
+        if let RecordBody::Delegated(delegated) = &record.body {
+            match oclank_core::record::read(sessions, delegated.child) {
+                Ok(agent) => history.extend(agent),
+                Err(error) => problems.push(format!(
+                    "the agent {}'s session is left out, so what it spent isn't counted: {error}",
+                    delegated.agent
+                )),
+            }
+        }
+    }
+    (history, problems)
 }
 
 /// The process adapter commands run through, without the variables
@@ -480,6 +519,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         shell: None,
         fetcher: None,
         skills: Skills::default(),
+        agents: Agents::default(),
         pause: Arc::new(Clock),
     }
 }

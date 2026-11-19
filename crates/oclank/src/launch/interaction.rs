@@ -32,8 +32,9 @@ pub(super) fn problems(problems: &[String], redactor: &Redactor) -> io::Result<(
     Ok(())
 }
 
-/// Says on standard error which skills are left out, and why.
-pub(super) fn skipped_skills(skipped: &[String], redactor: &Redactor) -> io::Result<()> {
+/// Says on standard error what is left out of the session, such as a
+/// skill, an agent or a tool an agent names, and why.
+pub(super) fn left_out(skipped: &[String], redactor: &Redactor) -> io::Result<()> {
     let mut out = io::stderr().lock();
     for problem in skipped {
         writeln!(out, "oclank: {}", escaped(&redactor.redact(problem)))?;

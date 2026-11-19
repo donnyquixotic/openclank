@@ -10,7 +10,7 @@ use crate::row::Row;
 use oclank_core::frontend::{Command, PromptAnswer};
 use oclank_core::permissions::Decision;
 use oclank_core::permissions::{MAX_ALWAYS_RULES, Rule};
-use oclank_core::record::Op;
+use oclank_core::record::{Op, SessionId};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
 
@@ -42,6 +42,9 @@ enum Choice {
 pub(crate) struct Prompt {
     op: Op,
     kind: Kind,
+    /// The delegated agent that asks, with its session; `None` for the
+    /// session's own prompt.
+    agent: Option<(SessionId, String)>,
     /// Choices in the order shown, each with its key and label.
     choices: Vec<(Choice, char, String)>,
     selected: usize,
@@ -91,10 +94,24 @@ impl Prompt {
         Self {
             op,
             kind,
+            agent: None,
             choices,
             selected: 0,
             editing: None,
         }
+    }
+
+    /// The prompt as the agent `name`, in the session `session`, asks it.
+    pub(crate) fn asked_by(self, session: SessionId, name: String) -> Self {
+        Self {
+            agent: Some((session, name)),
+            ..self
+        }
+    }
+
+    /// The session of the agent that asks; `None` for the session's own.
+    pub(crate) fn agent_session(&self) -> Option<SessionId> {
+        self.agent.as_ref().map(|(session, _)| *session)
     }
 
     /// Whether the rules "always" saves are being edited.
@@ -182,13 +199,19 @@ impl Prompt {
         if let Some(editing) = &self.editing {
             return editing.rows();
         }
-        let heading = match self.kind {
-            Kind::Edit | Kind::Outside { read: false } => "Make this change?",
-            Kind::Outside { read: true } => "Read outside the workspace?",
-            Kind::Command { .. } => "Run this command?",
-            Kind::Fetch { .. } => "Fetch this page?",
+        let (heading, wants) = match self.kind {
+            Kind::Edit | Kind::Outside { read: false } => ("Make this change?", "make this change"),
+            Kind::Outside { read: true } => {
+                ("Read outside the workspace?", "read outside the workspace")
+            }
+            Kind::Command { .. } => ("Run this command?", "run this command"),
+            Kind::Fetch { .. } => ("Fetch this page?", "fetch this page"),
         };
-        let mut rows = vec![Row::plain(heading)];
+        let heading = match &self.agent {
+            Some((_, name)) => format!("{name} wants to {wants}:"),
+            None => heading.to_owned(),
+        };
+        let mut rows = vec![Row::plain(&heading)];
         for (index, (_, key, text)) in self.choices.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {

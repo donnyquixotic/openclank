@@ -493,6 +493,7 @@ fn listed(id: &str, input: &str) -> oclank_core::record::Listed {
         workspace: "/work".to_owned(),
         started_at: "2026-11-16T10:00:00.000Z".to_owned(),
         first_input: Some(input.to_owned()),
+        parent: None,
     }
 }
 
@@ -958,7 +959,7 @@ mod undo {
     }
 
     #[test]
-    fn an_undo_says_what_it_put_back_and_that_commands_may_have_left_changes() {
+    fn an_undo_says_what_it_put_back_and_that_commands_and_agents_may_have_left_changes() {
         let mut app = app();
         app.apply(&record(RecordBody::Undone(Undone {
             turn: 7,
@@ -968,13 +969,15 @@ mod undo {
             skipped: vec!["d.rs (it is now a link)".to_owned()],
             failed: Vec::new(),
             commands: 3,
+            agents: vec!["fixer".to_owned()],
         })));
         assert_eq!(
             finished(&mut app),
             [
                 "Undid turn 7 (\"add a retry\"): restored 2 files, deleted 1.",
                 "  left as it is: d.rs (it is now a link)",
-                "It also ran 3 commands. Changes they made to other files may remain; see /diff.",
+                "It also ran 3 commands and delegated to fixer. Changes they made to other files",
+                "may remain; see /diff.",
             ]
         );
     }
@@ -1078,4 +1081,273 @@ fn diff_asks_the_engine_and_shows_what_it_sends() {
         finished(&mut app),
         ["diff --git a/x b/x", "@@ -1 +1 @@", "-old", "+new"]
     );
+}
+
+mod delegation {
+    use oclank_core::frontend::{Event, EventKind, PromptAnswer};
+    use oclank_core::record::{
+        Appended, ApprovalRequested, Delegated, JsonObject, Money, RequestOutcome, RequestStarted,
+        RequestStatus, ToolCall, ToolIntent, ToolOutcome, ToolStatus, Usage,
+    };
+    use serde_json::json;
+
+    use super::*;
+
+    /// The session's own id, and its agent's.
+    const PARENT: &str = "019a6d0e-7c00-7000-8000-0000000000a1";
+    const CHILD: &str = "019a6d0e-7c00-7000-8000-0000000000c1";
+
+    fn id(text: &str) -> SessionId {
+        text.parse().unwrap()
+    }
+
+    fn in_session(session: &str, body: RecordBody) -> Event {
+        Event {
+            session: id(session),
+            kind: EventKind::Record(Box::new(Appended {
+                line: String::new(),
+                record: Record {
+                    seq: Seq(1),
+                    session: id(session),
+                    at: String::new(),
+                    body,
+                },
+            })),
+        }
+    }
+
+    fn args(value: &serde_json::Value) -> JsonObject {
+        value.as_object().unwrap().clone()
+    }
+
+    /// The session delegating "Find the retries." to the explorer as op 5.
+    fn delegating() -> Vec<Event> {
+        vec![
+            in_session(
+                PARENT,
+                RecordBody::ToolCall(ToolCall {
+                    op: Seq(5),
+                    call_id: "d".to_owned(),
+                    tool: "delegate".to_owned(),
+                    args_display: String::new(),
+                }),
+            ),
+            in_session(
+                PARENT,
+                RecordBody::ToolIntent(ToolIntent {
+                    op: Seq(5),
+                    tool: "delegate".to_owned(),
+                    args: args(
+                        &json!({ "agent": "explorer", "task": "Find the retries.\nAll of them." }),
+                    ),
+                }),
+            ),
+            in_session(
+                PARENT,
+                RecordBody::Delegated(Delegated {
+                    op: Seq(5),
+                    child: id(CHILD),
+                    agent: "explorer".to_owned(),
+                }),
+            ),
+        ]
+    }
+
+    /// The agent's request as op 4, costing a cent.
+    fn agent_request() -> Vec<Event> {
+        vec![
+            in_session(
+                CHILD,
+                RecordBody::RequestStarted(RequestStarted {
+                    op: Seq(4),
+                    attempt: 1,
+                    endpoint: "openrouter".to_owned(),
+                    model: "vendor/model".to_owned(),
+                }),
+            ),
+            in_session(
+                CHILD,
+                RecordBody::RequestOutcome(RequestOutcome {
+                    op: Seq(4),
+                    attempt: 1,
+                    status: RequestStatus::Completed,
+                    error: None,
+                    usage: Usage {
+                        input: 100,
+                        ..Usage::default()
+                    },
+                    cost_usd: Some("0.01".parse::<Money>().unwrap()),
+                    stop_reason: None,
+                }),
+            ),
+        ]
+    }
+
+    fn grep() -> Event {
+        in_session(
+            CHILD,
+            RecordBody::ToolIntent(ToolIntent {
+                op: Seq(6),
+                tool: "grep".to_owned(),
+                args: args(&json!({ "pattern": "retry" })),
+            }),
+        )
+    }
+
+    fn outcome() -> Event {
+        in_session(
+            PARENT,
+            RecordBody::ToolOutcome(ToolOutcome {
+                op: Seq(5),
+                status: ToolStatus::Ok,
+                reason: None,
+                error: None,
+                exit: None,
+                duration_ms: 0,
+                result: "In src/net.rs.".to_owned(),
+                edit: None,
+            }),
+        )
+    }
+
+    #[test]
+    fn a_delegation_shows_its_call_and_the_agents_progress_then_its_final_message() {
+        let mut app = app();
+        app.apply(&turn_started());
+        for event in delegating().iter().chain(&agent_request()) {
+            app.apply(event);
+        }
+        app.apply(&grep());
+        app.apply(&Event {
+            session: id(CHILD),
+            kind: EventKind::TextDelta {
+                op: Seq(4),
+                attempt: 1,
+                text: "thinking aloud".to_owned(),
+            },
+        });
+        let live = screen(&app);
+        assert!(
+            live.contains("delegate explorer: Find the retries."),
+            "{live}"
+        );
+        assert!(live.contains("└ grep retry · 1 step · $0.01"), "{live}");
+        assert!(
+            !live.contains("thinking aloud") && !live.contains("All of them"),
+            "{live}"
+        );
+        assert_eq!(finished(&mut app), Vec::<String>::new());
+        app.apply(&outcome());
+        assert_eq!(
+            finished(&mut app),
+            ["delegate explorer: Find the retries.", "In src/net.rs."]
+        );
+        assert!(!screen(&app).contains("└"));
+        assert!(
+            app.working(),
+            "the agent's records leave the session's turn running"
+        );
+        let cost = app.status.cost().join("\n");
+        assert!(
+            cost.contains("$0.01") && cost.contains("requests: 1"),
+            "{cost}"
+        );
+    }
+
+    #[test]
+    fn an_agents_approval_names_it_and_is_a_new_question_with_its_own_op() {
+        let mut app = app();
+        app.apply(&turn_started());
+        for event in delegating() {
+            app.apply(&event);
+        }
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::ToolCall(ToolCall {
+                op: Seq(5),
+                call_id: "s".to_owned(),
+                tool: "shell".to_owned(),
+                args_display: String::new(),
+            }),
+        ));
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::ApprovalRequested(ApprovalRequested {
+                op: Seq(5),
+                display: "$ make build".to_owned(),
+                for_session: None,
+                always: Vec::new(),
+            }),
+        ));
+        assert!(finished(&mut app).join("\n").contains("$ make build"));
+        let menu = screen(&app);
+        assert!(
+            menu.contains("explorer wants to run this command:"),
+            "{menu}"
+        );
+        assert_eq!(
+            app.question(),
+            Some(crate::app::Question::Prompt(Some(id(CHILD)), Seq(5))),
+            "not the session's own prompt for op 5"
+        );
+        assert_eq!(
+            app.key(key(KeyCode::Char('y'))),
+            Some(Command::Answer {
+                op: Seq(5),
+                answer: PromptAnswer::Yes,
+            })
+        );
+    }
+
+    #[test]
+    fn an_agents_errors_show_naming_it_and_its_mode_is_the_sessions() {
+        let mut app = app();
+        for event in delegating() {
+            app.apply(&event);
+        }
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::Error(oclank_core::record::EngineError {
+                class: "rules".to_owned(),
+                message: "The rule was not saved: read-only file system".to_owned(),
+            }),
+        ));
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::Mode(oclank_core::record::ModeSet {
+                mode: oclank_core::record::PermissionMode::AutoEdit,
+            }),
+        ));
+        assert!(
+            finished(&mut app)
+                .join("\n")
+                .contains("error: explorer: The rule was not saved: read-only file system")
+        );
+        let (backend, _) = drawn(&app, 80, 4);
+        assert!(format!("{backend:?}").contains("auto-edit"));
+    }
+
+    #[test]
+    fn a_resumed_session_counts_its_agents_spending() {
+        let mut app = app();
+        let records: Vec<Record> = delegating()
+            .into_iter()
+            .chain(agent_request())
+            .chain([outcome()])
+            .map(|event| match event.kind {
+                EventKind::Record(appended) => appended.record,
+                _ => unreachable!(),
+            })
+            .collect();
+        app.history(&records);
+        let cost = app.status.cost().join("\n");
+        assert!(
+            cost.contains("$0.01") && cost.contains("100 input"),
+            "{cost}"
+        );
+        assert_eq!(
+            finished(&mut app),
+            ["delegate explorer: Find the retries.", "In src/net.rs."]
+        );
+    }
 }
