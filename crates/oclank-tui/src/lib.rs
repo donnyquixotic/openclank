@@ -20,6 +20,7 @@ mod transcript;
 
 pub use app::App;
 pub use command::COMMANDS;
+pub use row::inert;
 pub use terminal::{restore, run};
 
 #[cfg(test)]

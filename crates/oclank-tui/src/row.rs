@@ -255,6 +255,26 @@ pub(crate) const fn shown(c: char) -> char {
     }
 }
 
+/// `text` as a terminal shows it without acting on it: every character the
+/// interface would not draw as it is, but a line feed or a tab, as U+FFFD,
+/// for text written straight to a terminal.
+#[must_use]
+pub fn inert(text: &str) -> Cow<'_, str> {
+    let acted_on = |c: char| is_hidden(c) && !matches!(c, '\n' | '\t');
+    if !text.chars().any(acted_on) {
+        return Cow::Borrowed(text);
+    }
+    text.chars()
+        .map(|c| {
+            if acted_on(c) {
+                char::REPLACEMENT_CHARACTER
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 /// Control characters, and the formatting characters that reorder text on
 /// screen without being seen.
 const fn is_hidden(c: char) -> bool {
@@ -405,6 +425,18 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect();
         assert_eq!(shown.replace(' ', ""), "\u{FF8A}\u{FF9E}");
+    }
+
+    #[test]
+    fn inert_text_keeps_its_lines_and_tabs_and_nothing_a_terminal_acts_on() {
+        assert_eq!(
+            super::inert("a\u{1b}[2Jb\rc\u{202E}d\u{9b}e\tf\ng"),
+            "a\u{FFFD}[2Jb\u{FFFD}c\u{FFFD}d\u{FFFD}e\tf\ng"
+        );
+        assert!(matches!(
+            super::inert("plain\n"),
+            std::borrow::Cow::Borrowed(_)
+        ));
     }
 
     #[test]
