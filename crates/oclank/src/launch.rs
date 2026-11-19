@@ -426,8 +426,9 @@ pub(crate) fn start(
             })
         }
         Some(id) => {
-            let opened = oclank_core::record::open(&sessions, id, redactor)?;
-            let history = with_agents(&sessions, &opened.records);
+            let opened = oclank_core::record::open(&sessions, id, Arc::clone(&redactor))?;
+            let (history, problems) = with_agents(&sessions, &opened.records);
+            interaction::left_out(&problems, &redactor).map_err(LaunchError::Output)?;
             let session = Session::resume(opened, setup, events)?;
             Ok(Started { session, history })
         }
@@ -435,18 +436,24 @@ pub(crate) fn start(
 }
 
 /// `records`, each `delegated` record followed by the records of the
-/// agent's session, so its requests count again; an agent's session that
-/// can't be read is left out.
-fn with_agents(sessions: &Path, records: &[Record]) -> Vec<Record> {
+/// agent's session, so its requests count again, and a sentence for each
+/// agent's session that can't be read and is left out.
+fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>) {
     let mut history = Vec::with_capacity(records.len());
+    let mut problems = Vec::new();
     for record in records {
         history.push(record.clone());
         if let RecordBody::Delegated(delegated) = &record.body {
-            history
-                .extend(oclank_core::record::read(sessions, delegated.child).unwrap_or_default());
+            match oclank_core::record::read(sessions, delegated.child) {
+                Ok(agent) => history.extend(agent),
+                Err(error) => problems.push(format!(
+                    "the agent {}'s session is left out, so what it spent isn't counted: {error}",
+                    delegated.agent
+                )),
+            }
         }
     }
-    history
+    (history, problems)
 }
 
 /// The process adapter commands run through, without the variables

@@ -441,7 +441,11 @@ struct Turn<'a> {
     mode: PermissionMode,
     rules: &'a str,
     answers: Vec<PromptAnswer>,
+    /// Sent right after the first answer.
+    after_answer: Option<Command>,
     meanwhile: Option<Command>,
+    /// The rules file's text once the agent's session is created.
+    rules_then: Option<&'a str>,
     ending: Ending,
 }
 
@@ -453,7 +457,9 @@ const TURN: Turn<'static> = Turn {
     mode: PermissionMode::Ask,
     rules: "",
     answers: Vec::new(),
+    after_answer: None,
     meanwhile: None,
+    rules_then: None,
     ending: Ending::Interactive,
 };
 
@@ -487,7 +493,10 @@ fn run(turn: Turn<'_>) -> Asked {
     let parent_id = Arc::clone(&parent);
     let ending = turn.ending;
     let answers = Mutex::new(turn.answers.into_iter());
+    let after_answer = Mutex::new(turn.after_answer);
     let meanwhile = Mutex::new(turn.meanwhile);
+    let rules_then = turn.rules_then.map(str::to_owned);
+    let rules_file = d.root.join("config/rules.toml");
     let seen = Arc::clone(&d.events);
     let sink = move |event: Event| {
         seen.lock().unwrap().push(event.clone());
@@ -508,6 +517,14 @@ fn run(turn: Turn<'_>) -> Asked {
                         answer,
                     })
                     .unwrap();
+                if let Some(command) = after_answer.lock().unwrap().take() {
+                    sender.try_send(command).unwrap();
+                }
+            }
+            RecordBody::Delegated(_) => {
+                if let Some(rules) = &rules_then {
+                    fs::write(&rules_file, rules).unwrap();
+                }
             }
             RecordBody::RequestStarted(_) if child => {
                 if let Some(command) = meanwhile.lock().unwrap().take() {
@@ -802,5 +819,71 @@ fn the_sessions_reads_do_not_count_for_an_agents_edit() {
     assert_eq!(
         fs::read_to_string(d.root.join("repo/kept.txt")).unwrap(),
         "one\n"
+    );
+}
+
+#[test]
+fn a_mode_switch_made_after_an_agents_yes_for_the_session_wins() {
+    let fixer = agent("name: fixer\ndescription: Fixes.", "Fix it.");
+    let files = [("user/fixer.md", fixer.as_str())];
+    let first = json!({ "path": "a.txt", "content": "one\n" }).to_string();
+    let asked = run(Turn {
+        files: &files,
+        name: "fixer",
+        agent_calls: &[("write", &first)],
+        answers: vec![PromptAnswer::ForSession],
+        after_answer: Some(Command::SetMode(PermissionMode::ReadOnly)),
+        ..TURN
+    });
+    let mode = |bodies: &[RecordBody]| {
+        bodies.iter().rev().find_map(|body| match body {
+            RecordBody::Mode(set) => Some(set.mode),
+            _ => None,
+        })
+    };
+    assert_eq!(
+        mode(&asked.child),
+        Some(PermissionMode::ReadOnly),
+        "the agent took it"
+    );
+    assert_eq!(mode(&asked.parent), Some(PermissionMode::ReadOnly));
+}
+
+#[test]
+fn the_agent_keeps_the_rules_as_they_stood_when_it_started() {
+    let make = shell("make build");
+    let asked = run(Turn {
+        agent_calls: &[("shell", &make)],
+        answers: vec![PromptAnswer::Yes],
+        rules_then: Some("deny = [\"make build\"]\n"),
+        ..TURN
+    });
+    assert_eq!(
+        asked.ran,
+        ["make build"],
+        "asked, not denied by the later file"
+    );
+}
+
+#[test]
+fn a_delegated_task_is_passed_on_as_written_and_invokes_no_skill() {
+    let mut d = Delegation::new(
+        &[],
+        vec![
+            delegating("explorer", "/commit"),
+            reply("Not a skill."),
+            reply("Done."),
+        ],
+    );
+    d.say("Go.");
+    let (_, child) = d.records();
+    assert!(
+        !child
+            .iter()
+            .any(|record| matches!(record.body, RecordBody::SkillLoaded(_)))
+    );
+    assert_eq!(
+        d.provider.requests()[1].messages,
+        [text(MessageRole::User, "/commit")]
     );
 }
