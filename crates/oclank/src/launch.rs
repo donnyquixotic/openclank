@@ -409,11 +409,12 @@ pub(crate) fn start(
     ));
     let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);
+    let fetcher = oclank_providers::WebFetcher::new(&connection.proxy)?;
     let mut setup = setup(connection, root, mode, rules);
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
     setup.shell = shell;
-    setup.fetcher = Some(Arc::new(oclank_providers::WebFetcher::new()?));
+    setup.fetcher = Some(Arc::new(fetcher));
     setup.skills = skills;
     setup.agents = agents;
     match resume {

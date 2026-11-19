@@ -303,6 +303,27 @@ fn exec_without_a_prompt_fails_with_a_message() {
 }
 
 #[test]
+fn exec_refuses_a_proxy_that_is_not_a_complete_url_naming_its_variable() {
+    let data = data_dir("exec-proxy");
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
+        .args(["exec", "Hello."])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", data.join("no-config"))
+        .env("OCLANK_MODEL", "echo/echo")
+        .env("HTTPS_PROXY", "proxy.example.com:8080")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap().trim_end(),
+        "oclank: HTTPS_PROXY is not a proxy URL: write it as a complete URL, such as http://proxy.example.com:8080"
+    );
+    assert!(!data.join("sessions").exists());
+}
+
+#[test]
 fn exec_refuses_standard_input_it_cannot_read_before_starting_a_session() {
     let data = data_dir("exec-unreadable");
     let output = exec_bytes(&data, &["--json", "Go."], b"one\n\xff\ntwo\n");

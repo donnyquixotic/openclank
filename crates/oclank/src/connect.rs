@@ -5,17 +5,17 @@
 //! built in and needs neither a configuration nor a key.
 
 use std::collections::BTreeMap;
-use std::iter;
 use std::sync::Arc;
+use std::{env, iter};
 
 use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Protocol, Provider};
 use oclank_core::record::{Binding, PermissionMode};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened};
-use oclank_providers::Echo;
 use oclank_providers::catalog::{Catalog, CatalogError};
 use oclank_providers::http::EndpointError;
 use oclank_providers::openai::OpenAiCompatible;
+use oclank_providers::{Echo, Proxy, ProxyError};
 
 use crate::config::{Config, EndpointConfig};
 use crate::keys::{Key, KeyError, KeyStore};
@@ -33,6 +33,8 @@ pub(crate) struct Connection {
     pub(crate) models: Switchable,
     /// The variables commands are not given.
     pub(crate) excluded_variables: Vec<String>,
+    /// What provider requests and `web_fetch` go through.
+    pub(crate) proxy: Proxy,
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -60,6 +62,8 @@ pub(crate) enum ConnectError {
     Endpoint(EndpointError),
     #[error("the key cannot be redacted: {0}")]
     Redact(#[from] RedactError),
+    #[error(transparent)]
+    Proxy(#[from] ProxyError),
 }
 
 /// Whether `model` is on the built-in echo endpoint.
@@ -124,6 +128,7 @@ pub(crate) fn connect_with(
         .get(&model.endpoint)
         .ok_or_else(|| ConnectError::NotConfigured(model.endpoint.to_string()))?;
     let key = register_key(key(endpoint), redactor)?;
+    let proxy = proxy()?;
     let redactor = Arc::new(redactor.clone());
     let excluded_variables = config.excluded_variables();
     let Config {
@@ -138,6 +143,7 @@ pub(crate) fn connect_with(
         endpoint: model.endpoint.clone(),
         key,
         redactor,
+        proxy: proxy.clone(),
         echo: echo_ref()?,
     };
     let opened = models.opened(model)?;
@@ -149,6 +155,7 @@ pub(crate) fn connect_with(
         models,
         mode,
         excluded_variables,
+        proxy,
     })
 }
 
@@ -182,6 +189,7 @@ pub(crate) struct Switchable {
     key: Option<Key>,
     /// The session's, holding its key.
     redactor: Arc<Redactor>,
+    proxy: Proxy,
     /// The built-in echo, which a switch can always name.
     echo: ModelRef,
 }
@@ -212,9 +220,13 @@ impl Switchable {
             .entry(model)
             .ok_or_else(|| ConnectError::NotInCatalog(model.to_string()))?;
         let described = endpoint.endpoint(model.endpoint.clone(), key.map(Key::into_credential));
-        let provider =
-            OpenAiCompatible::new(described, entry.capabilities(), Arc::clone(&self.redactor))
-                .map_err(ConnectError::Endpoint)?;
+        let provider = OpenAiCompatible::new(
+            described,
+            entry.capabilities(),
+            Arc::clone(&self.redactor),
+            self.proxy.clone(),
+        )
+        .map_err(ConnectError::Endpoint)?;
         Ok(Opened {
             provider: Arc::new(provider),
             prices: entry.prices,
@@ -272,11 +284,18 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
             endpoint: model.endpoint.clone(),
             key: None,
             redactor,
+            proxy: Proxy::default(),
             echo: echo_ref()?,
         },
         mode: None,
         excluded_variables: Vec::new(),
+        proxy: proxy()?,
     })
+}
+
+/// The proxy the environment names, if any.
+fn proxy() -> Result<Proxy, ProxyError> {
+    Proxy::from_variables(|name| env::var_os(name))
 }
 
 /// The built-in echo's model reference.

@@ -1,5 +1,5 @@
-//! The `web_fetch` adapter: one GET per call, straight to the host with no
-//! proxy and no cookies, redirects followed only within the host, the body
+//! The `web_fetch` adapter: one GET per call, through the proxy if one is
+//! set and with no cookies, redirects followed only within the host, the body
 //! read up to the download bound, and HTML rendered as text.
 
 use std::time::Duration;
@@ -11,6 +11,7 @@ use reqwest::redirect::{Attempt, Policy};
 use reqwest::{Client, ClientBuilder, Response, Url};
 use tokio::time::Instant;
 
+use crate::Proxy;
 use crate::http::{Raced, install_crypto_provider, race};
 
 /// The most redirects within the host a fetch follows.
@@ -35,20 +36,19 @@ pub struct WebFetcher {
 pub struct ClientError(String);
 
 impl WebFetcher {
-    /// A fetcher with its own client.
+    /// A fetcher with its own client, sending through `proxy`.
     ///
     /// # Errors
     ///
     /// Returns [`ClientError`] when the HTTP client cannot be set up.
-    pub fn new() -> Result<Self, ClientError> {
-        Self::with(Client::builder())
+    pub fn new(proxy: &Proxy) -> Result<Self, ClientError> {
+        Self::with(proxy.apply(Client::builder()))
     }
 
     fn with(builder: ClientBuilder) -> Result<Self, ClientError> {
         install_crypto_provider();
         let client = builder
             .user_agent(concat!("oclank/", env!("CARGO_PKG_VERSION")))
-            .no_proxy()
             .redirect(Policy::custom(within_host))
             .retry(reqwest::retry::never())
             .connect_timeout(CONNECT_TIMEOUT)
@@ -256,7 +256,8 @@ mod tests {
 
     #[test]
     fn a_stalled_lookup_does_not_hold_a_stopped_fetch() {
-        let fetcher = WebFetcher::with(Client::builder().dns_resolver(Arc::new(Stalled))).unwrap();
+        let fetcher =
+            WebFetcher::with(Client::builder().no_proxy().dns_resolver(Arc::new(Stalled))).unwrap();
         let began = std::time::Instant::now();
         let stop = Stop::new(CancellationToken::new(), began + Duration::from_millis(200));
         let result = fetcher.fetch(&Url::parse("https://stalled.example/").unwrap(), &stop);

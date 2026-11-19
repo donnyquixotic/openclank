@@ -17,6 +17,8 @@ use reqwest::{Client, Response, Url};
 use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
+use crate::Proxy;
+
 /// The most of an error response's body kept as its excerpt, in bytes.
 const MAX_EXCERPT_BYTES: usize = 4 * 1024;
 
@@ -77,14 +79,14 @@ impl Target {
         Ok(Self { url })
     }
 
-    /// The client requests to the target go through: straight to the host,
-    /// with no proxy, following no redirect, so the key goes to no other
-    /// host, and neither retrying nor pooling.
-    pub(crate) fn client(connect_timeout: Duration) -> Result<Client, Failed> {
+    /// The client requests to the target go through: through `proxy` when
+    /// it names one, following no redirect, so the key goes to no host but
+    /// the endpoint and that proxy, and neither retrying nor pooling.
+    pub(crate) fn client(connect_timeout: Duration, proxy: &Proxy) -> Result<Client, Failed> {
         install_crypto_provider();
-        Client::builder()
+        proxy
+            .apply(Client::builder())
             .user_agent(concat!("oclank/", env!("CARGO_PKG_VERSION")))
-            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             // A resend the transport makes on its own is a second request
             // the endpoint may bill; every attempt is the engine's.

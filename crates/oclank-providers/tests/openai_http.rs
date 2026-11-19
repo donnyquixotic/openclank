@@ -19,6 +19,7 @@ use oclank_core::provider::{
 };
 use oclank_core::record::{Seq, SessionId};
 use oclank_core::redact::Redactor;
+use oclank_providers::Proxy;
 use oclank_providers::http::{Credential, EndpointError};
 use oclank_providers::openai::{Dialect, Endpoint, OpenAiCompatible};
 use serde_json::Value;
@@ -46,6 +47,10 @@ fn capabilities() -> Capabilities {
 }
 
 fn adapter_for(base_url: String) -> Result<OpenAiCompatible, EndpointError> {
+    adapter_through(base_url, Proxy::default())
+}
+
+fn adapter_through(base_url: String, proxy: Proxy) -> Result<OpenAiCompatible, EndpointError> {
     let mut redactor = Redactor::new();
     redactor.add_key(KEY).unwrap();
     OpenAiCompatible::new(
@@ -60,7 +65,18 @@ fn adapter_for(base_url: String) -> Result<OpenAiCompatible, EndpointError> {
         },
         capabilities(),
         Arc::new(redactor),
+        proxy,
     )
+}
+
+/// The proxy the variables `set` name.
+fn proxy(set: &[(&str, String)]) -> Proxy {
+    Proxy::from_variables(|name| {
+        set.iter()
+            .find(|(variable, _)| *variable == name)
+            .map(|(_, value)| value.into())
+    })
+    .unwrap()
 }
 
 fn adapter(fixture: &Fixture) -> OpenAiCompatible {
@@ -171,6 +187,42 @@ fn an_ordinary_stream_is_sent_once_and_decoded() {
     assert_eq!(body["stream"], true);
     assert_eq!(body["stream_options"]["include_usage"], true);
     assert!(!String::from_utf8_lossy(&received.body).contains(KEY));
+}
+
+#[test]
+fn a_set_proxy_carries_the_request() {
+    let fixture = Fixture::serve(Reply::stream(OK_STREAM));
+    let through = proxy(&[("HTTPS_PROXY", format!("http://{}", fixture.address))]);
+    let adapter = adapter_through("http://api.example.invalid/v1".to_owned(), through).unwrap();
+    let items = run(&adapter, request("Hi.", Duration::from_secs(5)), None);
+    assert_eq!(texts(&items), "Héllo thére");
+    let [received] = &fixture.received()[..] else {
+        panic!("expected one request");
+    };
+    assert!(
+        received
+            .head
+            .starts_with("POST http://api.example.invalid/v1/chat/completions HTTP/1.1\r\n"),
+        "{}",
+        received.head
+    );
+}
+
+#[test]
+fn a_host_no_proxy_lists_is_reached_directly() {
+    let fixture = Fixture::serve(Reply::stream(OK_STREAM));
+    // Nothing listens at the proxy, so only a direct request succeeds.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let unused = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let bypassing = proxy(&[
+        ("http_proxy", unused),
+        ("NO_PROXY", "example.org localhost,127.0.0.1".to_owned()),
+    ]);
+    let adapter = adapter_through(fixture.base_url(), bypassing).unwrap();
+    let items = run(&adapter, request("Hi.", Duration::from_secs(5)), None);
+    assert_eq!(texts(&items), "Héllo thére");
+    assert_eq!(fixture.received().len(), 1);
 }
 
 #[test]
