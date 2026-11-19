@@ -54,8 +54,9 @@ pub struct App {
     /// The list `/model`, `/resume` or a proposed plan opened, while no
     /// approval is open.
     picker: Option<(Picker, Picking)>,
-    /// How many confirmations `/undo` has asked, so each is a new question.
-    undo_questions: u32,
+    /// How many confirmations a list has asked, `/undo`'s or the offer to
+    /// accept a plan, so each is a new question.
+    confirmations: u32,
     /// Whether `/plan` asked for a plan that is not yet accepted, so each
     /// turn that completes offers to accept it.
     planning: bool,
@@ -69,8 +70,9 @@ pub struct App {
 pub(crate) enum Question {
     /// The approval prompt of this operation.
     Prompt(Op),
-    /// The confirmation `/undo` asked, counted from 1.
-    Undo(u32),
+    /// A confirmation a list asks, `/undo`'s or the offer to accept a
+    /// plan, counted from 1.
+    Confirmation(u32),
 }
 
 /// Which command's list is open.
@@ -152,7 +154,7 @@ impl App {
         self.status.apply(event);
         if let EventKind::UndoAsks { turn, .. } = &event.kind {
             let choices = UNDO_CHOICES.map(str::to_owned).to_vec();
-            self.undo_questions += 1;
+            self.confirmations += 1;
             self.picker =
                 Picker::new("Undo it?", choices, 0).map(|picker| (picker, Picking::Undo(*turn)));
         }
@@ -188,6 +190,7 @@ impl App {
                     self.prompt = None;
                     if self.planning && finished.reason == TurnEnd::Completed {
                         let choices = command::PLAN_CHOICES.map(str::to_owned).to_vec();
+                        self.confirmations += 1;
                         self.picker = Picker::new("Accept the plan?", choices, 0)
                             .map(|picker| (picker, Picking::Plan));
                     }
@@ -216,7 +219,9 @@ impl App {
     pub(crate) const fn question(&self) -> Option<Question> {
         match (&self.prompt, &self.picker) {
             (Some(prompt), _) => Some(Question::Prompt(prompt.op())),
-            (None, Some((_, Picking::Undo(_)))) => Some(Question::Undo(self.undo_questions)),
+            (None, Some((_, Picking::Undo(_) | Picking::Plan))) => {
+                Some(Question::Confirmation(self.confirmations))
+            }
             (None, _) => None,
         }
     }
