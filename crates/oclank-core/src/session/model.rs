@@ -131,9 +131,10 @@ impl Session {
     }
 
     /// Binds the session model to `binding` from the next turn on, or tells
-    /// the user why it cannot be. Naming the model already bound does
-    /// nothing.
-    pub(super) fn set_model(&mut self, binding: Binding) -> Result<(), SessionError> {
+    /// the user why it cannot be; a binding that names no effort keeps the
+    /// session's. Naming the model already bound does nothing.
+    pub(super) fn set_model(&mut self, mut binding: Binding) -> Result<(), SessionError> {
+        binding.effort = binding.effort.or(self.implementer.effort);
         if self.fold()?.model.as_ref() == Some(&binding) {
             return Ok(());
         }

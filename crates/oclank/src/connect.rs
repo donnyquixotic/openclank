@@ -144,6 +144,7 @@ pub(crate) fn connect_with(
         mode,
         endpoints,
         roles,
+        effort,
         ..
     } = config;
     if let Some(key) = key {
@@ -160,7 +161,10 @@ pub(crate) fn connect_with(
     };
     let opened = models.opened(model)?;
     Ok(Connection {
-        binding: binding(model),
+        binding: Binding {
+            effort,
+            ..binding(model)
+        },
         provider: opened.provider,
         prices: opened.prices,
         redactor: Arc::clone(&models.redactor),

@@ -324,3 +324,21 @@ fn a_compaction_after_leaving_planning_runs_on_the_session_model() {
             .starts_with("Summarize")
     );
 }
+
+#[test]
+fn a_switch_that_names_no_effort_keeps_the_sessions() {
+    let planner = Arc::new(FakeProvider::new(Vec::new()));
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let mut h = with_planner(Vec::new(), &planner, &other, Roles::default());
+    h.session.implementer.effort = Some(crate::record::Effort::High);
+    send(&mut h, Command::SetModel(other_model()));
+    let switched = h
+        .bodies()
+        .into_iter()
+        .find_map(|body| match body {
+            RecordBody::Model(set) => Some(set.model),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(switched.effort, Some(crate::record::Effort::High));
+}

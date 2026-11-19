@@ -298,3 +298,27 @@ fn a_switch_reaches_another_endpoint_whose_key_was_read_at_start() {
     ));
     assert!(connection.models.names().contains(&model("leaky", "m")));
 }
+
+#[test]
+fn the_configured_effort_binds_the_session_model() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    let dir = scratch();
+    let mut config = config::load(&dir, None).unwrap().unwrap();
+    config.effort = Some(oclank_core::record::Effort::High);
+    let catalog = Catalog::seed()
+        .unwrap()
+        .with_entries(std::mem::take(&mut config.models));
+    let keys = KeyStore::new(&keychain, &dir, &no_variables);
+    let connection = connect(
+        &model("openrouter", "anthropic/claude-sonnet-5.5"),
+        config,
+        catalog,
+        &keys,
+        &mut Redactor::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        connection.binding.effort,
+        Some(oclank_core::record::Effort::High)
+    );
+}
