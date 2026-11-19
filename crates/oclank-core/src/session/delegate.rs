@@ -4,10 +4,14 @@
 //! final message. The agent sees nothing of this conversation. Its records
 //! and events carry its own session id; while it runs, this session serves
 //! the front-end, passing approval answers on to it and queuing input for
-//! the next turn here, and an answer that allows something for the rest of
-//! the session holds here afterwards too.
+//! the next turn here. The two share one mode, so a switch, `/plan` or an
+//! answer that allows edits for the rest of the session holds for both in
+//! the order they happen; the directories and rules its answers allow hold
+//! here once it ends.
 
+use std::future::poll_fn;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Instant;
 
 use tokio::sync::mpsc;
@@ -22,8 +26,8 @@ use crate::agents::{Agent, Agents};
 use crate::frontend::Command;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
-    ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, Op, PermissionMode,
-    RecordBody, ToolIntent, ToolStatus, TurnEnd, TurnFinished, Writer,
+    ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, ModeSet, Op, RecordBody,
+    ToolIntent, ToolStatus, TurnEnd, TurnFinished, Writer,
 };
 use crate::tools::{DelegateArgs, OutputCollector};
 
@@ -83,9 +87,8 @@ impl Session {
         }))?;
         let mut child = self.child(writer, &agent, model, op)?;
         child.submit(call.task, InputSource::Delegate)?;
-        let mode = child.mode;
         let finished = self.run_child(&mut child, cancel).await?;
-        self.take_answers(&child, mode)?;
+        self.take_answers(&child)?;
         let (status, text) = ending(&child, finished);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let shown = {
@@ -155,7 +158,7 @@ impl Session {
     ) -> Result<Self, SessionError> {
         let setup = Setup {
             workspace: self.workspace.clone(),
-            mode: self.mode,
+            mode: self.mode(),
             rules: (*self.rules).clone(),
             rule_files: self.rule_files.clone(),
             model: model.binding(),
@@ -179,14 +182,16 @@ impl Session {
             pause: Arc::clone(&self.pause),
         };
         let mut child = Self::new(writer, Vec::new(), setup, Arc::clone(&self.events))?;
+        child.mode = Arc::clone(&self.mode);
         child.agent_tools.clone_from(&agent.tools);
         child.outside_reads.clone_from(&self.outside_reads);
         child.ending = self.ending;
         child.quit.clone_from(&self.quit);
-        child.begin(Some(ChildOf {
+        child.parent = Some(ChildOf {
             parent: self.writer.session(),
             op,
-        }))?;
+        });
+        child.begin()?;
         Ok(child)
     }
 
@@ -198,52 +203,63 @@ impl Session {
         child: &mut Self,
         cancel: &CancellationToken,
     ) -> Result<TurnFinished, SessionError> {
-        let (answers, inbox) = mpsc::channel(DRAIN_LIMIT);
+        let (forward, inbox) = mpsc::channel(DRAIN_LIMIT);
         // Without a front-end, the agent has none either.
         child.inbox = self.inbox.is_some().then_some(inbox);
-        let mut answers = Some(answers);
+        let mut forward = Some(forward);
         // Boxed, since a turn may run this delegation's turn in turn.
         let mut running = Box::pin(child.run_turn(cancel));
         loop {
-            match self.inbound_or(|cx| running.as_mut().poll(cx)).await {
+            let inbound = match self.inbound_or(|cx| running.as_mut().poll(cx)).await {
                 Woke::Other(finished) => return finished,
-                Woke::Inbound(Inbound::Command(
+                Woke::Inbound(inbound) => inbound,
+                Woke::Cancelled => continue,
+            };
+            match inbound {
+                Inbound::Command(
                     command @ (Command::Answer { .. } | Command::AnswerAlways { .. }),
-                )) => {
+                ) => {
                     // The agent takes each answer as it comes, so a full
                     // channel means answers no prompt is waiting for.
-                    let sent = answers
+                    let sent = forward
                         .as_ref()
-                        .is_some_and(|answers| answers.try_send(command).is_ok());
+                        .is_some_and(|forward| forward.try_send(command).is_ok());
                     if !sent {
                         self.refuse(Refusal::Answer, "the agent can't take that answer now")?;
                     }
-                }
-                Woke::Inbound(inbound) => {
-                    if matches!(inbound, Inbound::Closed) {
-                        answers = None;
+                    // The agent takes the answer before the next command is
+                    // handled here, so their effects keep the order sent.
+                    if let Poll::Ready(finished) =
+                        poll_fn(|cx| Poll::Ready(running.as_mut().poll(cx))).await
+                    {
+                        return finished;
                     }
-                    self.handle(inbound, Some(cancel))?;
                 }
-                Woke::Cancelled => {}
+                Inbound::Closed => {
+                    forward = None;
+                    self.handle(Inbound::Closed, Some(cancel))?;
+                }
+                inbound @ Inbound::Command(_) => self.handle(inbound, Some(cancel))?,
             }
         }
     }
 
     /// Keeps what the agent's approvals allowed for the rest of the session:
-    /// the edits a switch from `mode` to auto-edit allows, the directories
-    /// read outside the workspace, and the rules "always" saved.
-    fn take_answers(&mut self, child: &Self, mode: PermissionMode) -> Result<(), SessionError> {
+    /// the directories read outside the workspace and the rules "always"
+    /// saved; and records the mode they share, which an answer of its may
+    /// have switched.
+    fn take_answers(&mut self, child: &Self) -> Result<(), SessionError> {
         for directory in &child.outside_reads {
             if !self.outside_reads.contains(directory) {
                 self.outside_reads.push(directory.clone());
             }
         }
         self.rules = Arc::clone(&child.rules);
-        if child.mode == mode {
-            return Ok(());
+        let mode = self.mode();
+        if self.fold()?.mode != Some(mode) {
+            self.append(RecordBody::Mode(ModeSet { mode }))?;
         }
-        self.change_mode(child.mode)
+        Ok(())
     }
 }
 

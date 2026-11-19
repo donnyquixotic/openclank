@@ -84,7 +84,9 @@ impl Session {
                 text,
             }))?;
         }
-        session.append(RecordBody::Mode(ModeSet { mode: session.mode }))?;
+        session.append(RecordBody::Mode(ModeSet {
+            mode: session.mode(),
+        }))?;
         session.emit(EventKind::Meter(left.spent));
         let caps = session.capabilities();
         session.emit_context(left.context, &caps);

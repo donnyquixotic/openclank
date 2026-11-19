@@ -15,7 +15,7 @@ impl Session {
     /// and records `text` as input, queued while a turn runs.
     pub(super) fn plan(&mut self, text: String, running: bool) -> Result<(), SessionError> {
         if self.planned_from.is_none() {
-            self.planned_from = Some(self.mode);
+            self.planned_from = Some(self.mode());
         }
         self.change_mode(PermissionMode::ReadOnly)?;
         let state = if running {

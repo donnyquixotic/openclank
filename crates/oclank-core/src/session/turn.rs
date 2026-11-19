@@ -33,7 +33,9 @@ impl Session {
         if conversation.queued.is_empty() {
             return Err(SessionError::NoInput);
         }
-        self.reload_rules();
+        if self.parent.is_none() {
+            self.reload_rules();
+        }
         self.load_skills(&conversation.queued)?;
         self.load_guidance();
         self.take_next_model();
@@ -113,7 +115,7 @@ impl Session {
                 self.shell.as_ref(),
                 self.fetcher.as_ref(),
                 &self.agents,
-                self.mode,
+                self.mode(),
                 self.agent_tools.as_deref(),
             )
         } else {
@@ -122,7 +124,7 @@ impl Session {
         self.append(RecordBody::TurnStarted(TurnStarted {
             turn,
             inputs,
-            mode: self.mode,
+            mode: self.mode(),
             model: self.active.binding(),
         }))?;
         Ok(())

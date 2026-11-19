@@ -200,13 +200,18 @@ pub struct Session {
     /// The tools a delegated agent may use, from
     /// [`TOOLS`](crate::agents::TOOLS); `None` for every tool.
     agent_tools: Option<Vec<&'static str>>,
+    /// The call that started this session, for a delegated agent's, whose
+    /// turn keeps the rules it was given instead of reading the files.
+    parent: Option<ChildOf>,
     /// The `!command` inputs submitted to this process, as typed.
     typed: HashMap<Seq, String>,
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
-    /// The mode that decides from now on.
-    mode: PermissionMode,
+    /// The mode that decides from now on, shared with the sessions of the
+    /// agents it delegates to, so a switch or an answer in either holds
+    /// for both, in the order they happen.
+    mode: Arc<Mutex<PermissionMode>>,
     /// Shared with the read workers, which skip what the exclusions name.
     rules: Arc<Rules>,
     rule_files: Option<RuleFiles>,
@@ -277,24 +282,30 @@ impl Session {
             return Err(SessionError::NotFresh);
         }
         let mut session = Self::new(writer, Vec::new(), setup, Arc::new(Mutex::new(events)))?;
-        session.begin(None)?;
+        session.begin()?;
         Ok(session)
     }
 
     /// Records the header, the link to the call that started a delegated
     /// agent's session, and the mode.
-    fn begin(&mut self, parent: Option<ChildOf>) -> Result<(), SessionError> {
+    fn begin(&mut self) -> Result<(), SessionError> {
         self.append(RecordBody::Header(Header {
             schema: SCHEMA,
             workspace: self.workspace.clone(),
             model: self.active.binding(),
             oclank: crate::VERSION.to_owned(),
         }))?;
-        if let Some(parent) = parent {
+        if let Some(parent) = self.parent.clone() {
             self.append(RecordBody::ChildOf(parent))?;
         }
-        self.append(RecordBody::Mode(ModeSet { mode: self.mode }))?;
+        self.append(RecordBody::Mode(ModeSet { mode: self.mode() }))?;
         Ok(())
+    }
+
+    /// The mode that decides now.
+    fn mode(&self) -> PermissionMode {
+        // A copy is written whole, so a panicking holder left it valid.
+        *self.mode.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The session on `writer` and its `records`, writing nothing yet.
@@ -341,11 +352,12 @@ impl Session {
             skills: setup.skills,
             agents: setup.agents,
             agent_tools: None,
+            parent: None,
             typed: HashMap::new(),
             offering: None,
             outside_reads: Vec::new(),
             pause: setup.pause,
-            mode: setup.mode,
+            mode: Arc::new(Mutex::new(setup.mode)),
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
             changed_this_turn: BTreeMap::new(),
@@ -395,14 +407,17 @@ impl Session {
 
     /// Loads the skill each of `inputs` invokes as `/name`, under the rules
     /// the turn delivering them has just read, and records its text, or why
-    /// it was not loaded.
+    /// it was not loaded. A delegated agent's task invokes none: the model
+    /// wrote it, and only you invoke a skill.
     fn load_skills(&mut self, inputs: &[Seq]) -> Result<(), SessionError> {
         let texts: Vec<(Seq, String)> = self
             .records
             .iter()
             .filter(|record| inputs.contains(&record.seq))
             .filter_map(|record| match &record.body {
-                RecordBody::UserInput(input) => Some((record.seq, input.text.clone())),
+                RecordBody::UserInput(input) if input.source != InputSource::Delegate => {
+                    Some((record.seq, input.text.clone()))
+                }
                 _ => None,
             })
             .collect();
