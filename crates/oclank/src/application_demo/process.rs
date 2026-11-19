@@ -1,4 +1,4 @@
-//! Independent fixture cleanup confirms waitable child membership before every numeric signal.
+//! Cleanup for the isolated fixtures: each kills only processes it confirms are its own waitable children.
 
 use std::fs;
 use std::process::Child;

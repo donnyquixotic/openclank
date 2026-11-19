@@ -2,13 +2,14 @@
 //! and crashes around a command's intent that resume then closes.
 
 use super::*;
+use crate::application_demo::terminal::binary;
 
 pub(super) fn exercise(case: &str) {
     let scratch = Scratch::created("script-application");
     let root = fs::canonicalize(&scratch).unwrap();
     configure(&root);
     nix::sys::prctl::set_child_subreaper(true).unwrap();
-    let _cleanup = crate::command::fixture_process::Cleanup;
+    let _cleanup = process::Cleanup;
     let mut terminal = launch(&root, case);
     terminal.until(|_| ready(&root, 0));
     terminal.keys("Run the requested script and verify its actual result.\r");
@@ -210,7 +211,7 @@ fn crash(root: &Path, case: &str, op: u64, terminal: &mut Terminal) {
     assert!(!before.iter().any(|record| record["type"] == "tool_outcome"));
     fs::write(root.join("crash-go"), b"go").unwrap();
     assert_eq!(terminal.wait(), 86, "{}", terminal.shown());
-    drop(crate::command::fixture_process::Cleanup);
+    drop(process::Cleanup);
     if started {
         verify_tree_gone(root);
     }

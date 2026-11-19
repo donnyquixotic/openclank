@@ -1,13 +1,14 @@
-//! The portable command runner: the shell runs in its own process group with
-//! its standard output and error on one pipe, and the whole group is killed
-//! when the command is stopped or once the shell exits.
+//! The command runner: the shell runs in its own process group with its
+//! standard output and error on one pipe. A stop interrupts the group, then
+//! kills it once the shell exits or the grace passes; whatever the shell
+//! leaves running when it exits is killed with the group.
 
 use std::io::{self, ErrorKind, PipeReader, Read as _};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oclank_core::record::Exit;
 use oclank_core::tools::Stop;
@@ -20,12 +21,19 @@ use super::environment::Environment;
 /// How often a running command is checked for its stop and its exit.
 const POLL: Duration = Duration::from_millis(10);
 
+/// How long a stopped command has between the interrupt and the kill: long
+/// enough for git to remove its lock file.
+const GRACE: Duration = Duration::from_millis(50);
+
+/// How often the shell is checked for its exit during the grace.
+const GRACE_POLL: Duration = Duration::from_millis(1);
+
 /// Runs `shell -c command` in `workspace` with `environment` until it exits
 /// and its output closes, or `stop` fires.
 ///
 /// # Errors
 ///
-/// Returns [`CommandError::Stopped`] once the group was killed on a stop,
+/// Returns [`CommandError::Stopped`] once the group was stopped,
 /// [`CommandError::Start`] when nothing could start, and
 /// [`CommandError::Unconfirmed`] when the shell could not be waited for.
 pub(super) fn run(
@@ -65,16 +73,15 @@ pub(super) fn run(
             exited = child.try_wait().map_err(|error| unconfirmed(&error))?;
             // What the shell left running in its group goes with it.
             if exited.is_some() {
-                kill(group)?;
+                signal(group, Signal::KILL)?;
             }
         }
         if let (Pipe::Closed, Some(status)) = (pipe, exited) {
             return exit(status);
         }
         if let Err(stopped) = stop.check() {
-            kill(group)?;
             if exited.is_none() {
-                child.wait().map_err(|error| unconfirmed(&error))?;
+                halt(&mut child, group)?;
             }
             return Err(stopped.into());
         }
@@ -109,9 +116,29 @@ fn read(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8]
     }
 }
 
-/// Kills every process left in `group`.
-fn kill(group: Pid) -> Result<(), CommandError> {
-    match kill_process_group(group, Signal::KILL) {
+/// Interrupts `group`, as Ctrl-C at a terminal would, and kills it once
+/// the shell exits or [`GRACE`] passes, returning after the shell is reaped.
+fn halt(child: &mut Child, group: Pid) -> Result<(), CommandError> {
+    signal(group, Signal::INT)?;
+    let deadline = Instant::now() + GRACE;
+    let mut exited = false;
+    while !exited && Instant::now() < deadline {
+        thread::sleep(GRACE_POLL);
+        exited = child
+            .try_wait()
+            .map_err(|error| unconfirmed(&error))?
+            .is_some();
+    }
+    signal(group, Signal::KILL)?;
+    if !exited {
+        child.wait().map_err(|error| unconfirmed(&error))?;
+    }
+    Ok(())
+}
+
+/// Sends `signal` to every process left in `group`.
+fn signal(group: Pid, signal: Signal) -> Result<(), CommandError> {
+    match kill_process_group(group, signal) {
         // macOS answers EPERM for a group whose members are all zombies.
         Ok(()) | Err(Errno::SRCH | Errno::PERM) => Ok(()),
         Err(error) => Err(unconfirmed(&error.into())),

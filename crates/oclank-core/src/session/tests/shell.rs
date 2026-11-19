@@ -591,7 +591,7 @@ fn a_command_whose_end_is_unconfirmed_warns_and_the_turn_goes_on() {
             output: b"partial\n".to_vec(),
             end: || {
                 Err(CommandError::Unconfirmed(
-                    "its supervisor stopped".to_owned(),
+                    "the shell could not be waited for".to_owned(),
                 ))
             },
             ..Backend::default()
@@ -602,7 +602,7 @@ fn a_command_whose_end_is_unconfirmed_warns_and_the_turn_goes_on() {
     assert_eq!((outcome.status, outcome.exit), (ToolStatus::Error, None));
     assert_eq!(
         outcome.result,
-        "The command's end could not be confirmed (its supervisor stopped); a process it started may still be running.\npartial\n"
+        "The command's end could not be confirmed (the shell could not be waited for); a process it started may still be running.\npartial\n"
     );
 }
 

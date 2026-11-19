@@ -1,26 +1,14 @@
 //! Running commands: the shell a session's commands run in, the environment
-//! they get, and how each one runs: under the command supervisor on Linux,
-//! which cleans up everything it started, and through the runner elsewhere.
+//! they get, and the runner that starts each one in its own process group
+//! and stops it.
 
 use std::env;
 use std::io;
 use std::path::{Path, PathBuf};
 
 mod backend;
-#[cfg(target_os = "linux")]
-mod client;
 mod environment;
-#[cfg(all(target_os = "linux", test))]
-#[path = "../tests/command_supervisor/process.rs"]
-pub(crate) mod fixture_process;
-#[cfg(target_os = "linux")]
-pub(crate) mod helper;
-#[cfg(any(not(target_os = "linux"), test))]
 mod runner;
-#[cfg(target_os = "linux")]
-pub(crate) mod supervisor;
-#[cfg(target_os = "linux")]
-pub(crate) mod transport;
 
 pub(crate) use backend::open;
 

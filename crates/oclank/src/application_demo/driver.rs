@@ -1,6 +1,6 @@
 //! Actual terminal actions drive file edits, native tests, cancellation, and a crash then resume of the same session.
 
-use super::terminal::{Terminal, binary};
+use super::terminal::Terminal;
 use super::*;
 use crate::fixture::Scratch;
 use portable_pty::CommandBuilder;
@@ -43,7 +43,6 @@ fn launch(root: &Path, case: &str) -> Terminal {
     ]);
     command.env(ROOT, root);
     command.env(CASE, case);
-    command.env("OCLANK_FIXTURE_COMMAND_BINARY", binary());
     if case.starts_with("script-") {
         command.env("PATH", "/usr/bin");
     }
@@ -102,7 +101,7 @@ pub(super) fn exercise(case: &str) {
     let root = fs::canonicalize(&scratch).unwrap();
     configure(&root);
     nix::sys::prctl::set_child_subreaper(true).unwrap();
-    let _cleanup = crate::command::fixture_process::Cleanup;
+    let _cleanup = process::Cleanup;
     let mut terminal = launch(&root, case);
     terminal.until(|_| ready(&root, 0));
     terminal.keys("Fix the failing arithmetic test; run tests after each attempt.\r");
@@ -145,7 +144,7 @@ pub(super) fn exercise(case: &str) {
             assert_eq!(terminal.wait(), 86, "{}", terminal.shown());
         }
         if case == "crash" {
-            drop(crate::command::fixture_process::Cleanup);
+            drop(process::Cleanup);
             verify_tree_gone(&root);
             reopen(&root);
         } else {
@@ -179,16 +178,18 @@ fn verify_fix(root: &Path, case: &str, prompts: usize) {
     );
     assert_eq!(prompts, if case == "fix-ask" { 3 } else { 1 });
 }
-/// Distinguishes an original fixture process from a later reuse of its numeric pid.
+/// Whether an original fixture process still runs: a later reuse of its
+/// numeric pid doesn't count, and nor does a zombie, which an orphan
+/// becomes under the fixture's subreaper until the fixture reaps it.
 fn original_process_alive(identity: &Value) -> bool {
     fs::read_to_string(format!("/proc/{}/stat", identity["pid"])).is_ok_and(|stat| {
-        stat.rsplit_once(')')
+        let fields: Vec<&str> = stat
+            .rsplit_once(')')
             .unwrap()
             .1
             .split_ascii_whitespace()
-            .nth(19)
-            .unwrap()
-            == identity["start"].as_str().unwrap()
+            .collect();
+        fields[0] != "Z" && fields[19] == identity["start"].as_str().unwrap()
     })
 }
 /// Observes original process disappearance without signalling or reaping a child.
@@ -310,7 +311,7 @@ fn isolated(case: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
-    let mut child = crate::command::fixture_process::Guard(command.spawn().unwrap());
+    let mut child = process::Guard(command.spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {
         if let Some(status) = child.0.try_wait().unwrap() {
