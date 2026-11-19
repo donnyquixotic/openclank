@@ -154,32 +154,39 @@ impl Activity {
     }
 
     /// Shows `display` once for a displayed call; an approval shows it in
-    /// every view, since it is what the user decides from.
+    /// every view, since it is what the user decides from. Its first line
+    /// stands for the call when it ends.
     fn display(&mut self, op: Op, display: &str, approval: bool) -> Option<Shown> {
         let call = self.calls.get_mut(&op)?;
-        if !call.tool.displayed() || call.line.is_some() {
+        if call.line.is_some() {
             return None;
         }
         call.line = Some(display.lines().next().unwrap_or_default().to_owned());
-        (approval || self.view != View::Minimal || call.tool == Tool::Todo)
+        (call.tool.displayed()
+            && (approval || self.view != View::Minimal || call.tool == Tool::Todo))
             .then(|| Shown::Display(display.to_owned()))
     }
 
     fn outcome(&mut self, outcome: &ToolOutcome) -> Option<Shown> {
         let call = self.calls.remove(&outcome.op)?;
         let failed = outcome.status != ToolStatus::Ok;
+        let denied = outcome.status == ToolStatus::Denied;
         match (call.tool, self.view, call.line, outcome.exit) {
             // The display already showed the list, and the minimal view
             // shows a delegation by its line alone.
             (Tool::Todo, ..) | (Tool::Delegate, View::Minimal, ..) if !failed => None,
-            (Tool::Lookup | Tool::Fetch, View::Verbose, Some(covered), _) => Some(if failed {
-                Shown::Result {
-                    text: format!("{covered}: {}", outcome.result),
-                    failed,
-                }
-            } else {
-                Shown::Line(format!("{covered} · {}", lines(&outcome.result)))
-            }),
+            (Tool::Lookup | Tool::Fetch, view, Some(covered), _)
+                if denied || view == View::Verbose =>
+            {
+                Some(if failed {
+                    Shown::Result {
+                        text: format!("{covered}: {}", outcome.result),
+                        failed,
+                    }
+                } else {
+                    Shown::Line(format!("{covered} · {}", lines(&outcome.result)))
+                })
+            }
             (Tool::Lookup | Tool::Fetch, ..) => None,
             (Tool::Command, View::Minimal, Some(line), Some(exit)) => {
                 Some(Shown::Line(format!("{line} ({})", exited(exit))))

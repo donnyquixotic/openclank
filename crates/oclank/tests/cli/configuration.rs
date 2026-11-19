@@ -3,58 +3,52 @@ use super::*;
 /// The fixture endpoint's key.
 const KEY: &str = "fixture-key-0123456789";
 
-/// Serves one chat completion on a loopback port and hands back the request
-/// it was sent, headers and body.
-fn serve_once(stream: &'static str) -> (u16, std::thread::JoinHandle<String>) {
+/// Serves each chat completion of `streams` in turn on a loopback port and
+/// hands back the requests it was sent, headers and body.
+fn serve(streams: Vec<&'static str>) -> (u16, std::thread::JoinHandle<Vec<String>>) {
     use std::io::{BufRead, BufReader, Read};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = std::thread::spawn(move || {
-        let (connection, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(connection);
-        let mut request = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
-                length = value.trim().parse().unwrap();
+        let mut requests = Vec::new();
+        for stream in streams {
+            let (connection, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(connection);
+            let mut request = String::new();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap();
+                }
+                request.push_str(&line);
+                if line == "\r\n" {
+                    break;
+                }
             }
-            request.push_str(&line);
-            if line == "\r\n" {
-                break;
-            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            request.push_str(&String::from_utf8(body).unwrap());
+            let mut connection = reader.into_inner();
+            write!(
+                connection,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{stream}"
+            )
+            .unwrap();
+            requests.push(request);
         }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        request.push_str(&String::from_utf8(body).unwrap());
-        let mut connection = reader.into_inner();
-        write!(
-            connection,
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{stream}"
-        )
-        .unwrap();
-        request
+        requests
     });
     (port, server)
 }
 
-#[test]
-fn exec_talks_to_the_configured_endpoint_with_its_key_in_one_header() {
-    let (port, server) = serve_once(concat!(
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi there.\"},\"finish_reason\":\"stop\"}]}\n\n",
-        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n",
-        "data: [DONE]\n\n",
-    ));
-    let data = data_dir("exec-configured");
-    let config = data.join("config");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("config.toml"),
-        format!(
-            r#"model = "fixture/small"
+/// A `config.toml` whose model is the fixture endpoint's on `port`.
+fn fixture_config(port: u16) -> String {
+    format!(
+        r#"model = "fixture/small"
 
 [endpoints.fixture]
 protocol = "openai_compatible"
@@ -73,9 +67,20 @@ images = false
 tools = true
 reasoning = "none"
 "#
-        ),
     )
-    .unwrap();
+}
+
+#[test]
+fn exec_talks_to_the_configured_endpoint_with_its_key_in_one_header() {
+    let (port, server) = serve(vec![concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi there.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n",
+        "data: [DONE]\n\n",
+    )]);
+    let data = data_dir("exec-configured");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), fixture_config(port)).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
         .current_dir(worktree())
         .args(["exec", &format!("Say hi; the key is {KEY}.")])
@@ -89,7 +94,7 @@ reasoning = "none"
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "Hi there.\n");
-    let request = server.join().unwrap();
+    let request = server.join().unwrap().remove(0);
     assert!(
         request.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"),
         "{request}"
@@ -289,10 +294,10 @@ fn exec_screens_its_whole_error_with_the_key_it_read() {
 
 #[test]
 fn setup_tries_a_local_server_then_writes_the_configuration() {
-    let (port, server) = serve_once(concat!(
+    let (port, server) = serve(vec![concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n",
         "data: [DONE]\n\n",
-    ));
+    )]);
     let data = data_dir("setup-local");
     let config = data.join("config");
     let mut child = Command::new(env!("CARGO_BIN_EXE_oclank"))
@@ -316,7 +321,7 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.contains("It answered."), "{stdout}");
-    let request = server.join().unwrap();
+    let request = server.join().unwrap().remove(0);
     assert!(request.contains("\"model\":\"small-coder\""), "{request}");
     assert!(
         !request.to_ascii_lowercase().contains("authorization:"),
@@ -416,6 +421,53 @@ fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
         "oclank: the working directory's path holds a configured key; nothing was started"
     );
     assert!(!data.join("sessions").exists());
+}
+
+#[test]
+fn a_run_that_completes_after_a_refusal_exits_0_and_says_what_was_refused() {
+    let (port, server) = serve(vec![
+        concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"web_fetch\",\"arguments\":\"{\\\"url\\\":\\\"https://example.com/\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ),
+        concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"It was refused.\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n",
+        ),
+    ]);
+    let data = data_dir("exec-refused-call");
+    let config = data.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), fixture_config(port)).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(worktree())
+        .args(["exec", "What does example.com say?"])
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", &config)
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .env("OCLANK_TEST_KEY", KEY)
+        .env_remove("OCLANK_MODEL")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "It was refused.\n"
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "Fetch https://example.com/: Approval required; a headless session cannot ask"
+        ),
+        "{stderr}"
+    );
+    let requests = server.join().unwrap();
+    assert!(
+        requests[1].contains("a headless session cannot ask"),
+        "{}",
+        requests[1]
+    );
 }
 
 #[test]

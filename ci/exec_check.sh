@@ -10,8 +10,9 @@
 # none of it nor in the session files.
 #
 # Usage: ANTHROPIC_API_KEY=... ci/exec_check.sh <oclank>
-# Exit status: 0 when the runs exit 0, 0 and 3 and the key appears nowhere;
-# 1 otherwise. Each run makes a paid request.
+# Exit status: 0 when the three runs exit 0, README.md is unchanged, the
+# edit's JSON shows a refused call and the key appears nowhere; 1 otherwise.
+# Each run makes a paid request.
 set -euo pipefail
 if [[ $# -ne 1 ]]; then
     echo "usage: ci/exec_check.sh <oclank>" >&2
@@ -78,7 +79,19 @@ run() {
 git diff HEAD~1 > "$root/diff"
 run summary 0 /dev/null "Summarize what the last commit changed."
 run review 0 "$root/diff" "Review this diff."
-run refused 3 /dev/null --json "Add a line saying hello to the end of README.md."
+run refused 0 /dev/null --json "Add a line saying hello to the end of README.md."
+if git diff --quiet HEAD -- README.md; then
+    echo "== README.md is unchanged"
+else
+    echo "== README.md changed"
+    failed=1
+fi
+if jq -se 'any(.[]; .type == "tool_outcome" and .status == "denied")' "$root/out/refused.out" > /dev/null; then
+    echo "== the edit's JSON shows the refused call"
+else
+    echo "== the edit's JSON shows no refused call"
+    failed=1
+fi
 if holds_key "$root/out" "$OCLANK_DATA_DIR"; then
     echo "== the key appears in the output or the session files"
     failed=1

@@ -5,7 +5,8 @@
 //! printed as the session file holds it, `--stream` adding the transient
 //! events; otherwise the answer streams as text, and standard error shows
 //! the errors and what the configured view shows of the rest. Anything that
-//! would ask is refused, since nobody can answer, and the exit code says so.
+//! would ask is refused, since nobody can answer, and the run goes on; the
+//! exit code says whether it completed.
 
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Read, Write};
@@ -31,10 +32,6 @@ mod text;
 /// Headless mode's exit code for a failure, and for a turn that ended at
 /// its step limit or was interrupted.
 const ERROR: u8 = 1;
-
-/// Headless mode's exit code when the task needed an approval, which a
-/// headless run refuses.
-const REFUSED: u8 = 3;
 
 /// What `exec` says when a resumed session sets input queued before it ended
 /// aside.
@@ -67,7 +64,7 @@ pub(crate) struct Args {
     model: Option<String>,
     /// How calls are decided, over the configured `mode`: in `ask`, the
     /// default, anything that would ask is refused, since nobody can answer
-    /// here, and the exit code is 3; `auto-edit` also allows edits.
+    /// here; `auto-edit` also allows edits.
     #[arg(long, value_enum)]
     mode: Option<Mode>,
 }
@@ -193,20 +190,13 @@ fn interrupt() -> io::Result<impl Future<Output = bool> + Send> {
 }
 
 /// The first failure to print, kept so `exec` can report it once the
-/// session has finished recording, and whether an approval was refused.
+/// session has finished recording.
 #[derive(Clone, Default)]
 struct Output {
     failure: Arc<Mutex<Option<io::Error>>>,
-    refused: Arc<AtomicBool>,
 }
 
 impl Output {
-    /// Whether the session asked for an approval, which a headless run
-    /// refuses.
-    fn refused(&self) -> bool {
-        self.refused.load(Ordering::SeqCst)
-    }
-
     fn fail(&self, error: io::Error) {
         if let Ok(mut failure) = self.failure.lock() {
             failure.get_or_insert(error);
@@ -237,14 +227,10 @@ fn printer(args: &Args, view: View, output: Output, redactor: Arc<Redactor>) -> 
         },
     );
     Box::new(move |event: Event| {
-        if let EventKind::Record(appended) = &event.kind {
-            match &appended.record.body {
-                RecordBody::ApprovalRequested(_) => output.refused.store(true, Ordering::SeqCst),
-                RecordBody::Delegated(delegated) => {
-                    agents.insert(delegated.child);
-                }
-                _ => {}
-            }
+        if let EventKind::Record(appended) = &event.kind
+            && let RecordBody::Delegated(delegated) = &appended.record.body
+        {
+            agents.insert(delegated.child);
         }
         if !json && agents.contains(&event.session) {
             return;
