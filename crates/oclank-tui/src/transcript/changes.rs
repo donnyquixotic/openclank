@@ -83,6 +83,12 @@ impl Transcript {
         self.finish(rows);
     }
 
+    /// Shows an error a delegated agent's session recorded, `message`
+    /// naming the agent.
+    pub(crate) fn agent_error(&mut self, message: &str) {
+        self.show(vec![error_row(message)]);
+    }
+
     /// Remembers an operation whose preview is shown when known.
     pub(super) fn tool_call(&mut self, call: &ToolCall) {
         if call.tool == "web_fetch" {

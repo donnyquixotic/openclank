@@ -115,7 +115,7 @@ impl Session {
                 self.shell.as_ref(),
                 self.fetcher.as_ref(),
                 &self.agents,
-                self.mode,
+                self.mode(),
                 self.agent_tools.as_deref(),
             )
         } else {
@@ -124,7 +124,7 @@ impl Session {
         self.append(RecordBody::TurnStarted(TurnStarted {
             turn,
             inputs,
-            mode: self.mode,
+            mode: self.mode(),
             model: self.active.binding(),
         }))?;
         Ok(())

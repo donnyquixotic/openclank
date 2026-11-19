@@ -822,31 +822,57 @@ fn the_sessions_reads_do_not_count_for_an_agents_edit() {
     );
 }
 
+/// The mode `bodies` record last.
+fn last_mode(bodies: &[RecordBody]) -> Option<PermissionMode> {
+    bodies.iter().rev().find_map(|body| match body {
+        RecordBody::Mode(set) => Some(set.mode),
+        _ => None,
+    })
+}
+
 #[test]
-fn a_mode_switch_made_after_an_agents_yes_for_the_session_wins() {
+fn a_mode_switch_or_plan_after_an_agents_yes_for_the_session_wins() {
     let fixer = agent("name: fixer\ndescription: Fixes.", "Fix it.");
     let files = [("user/fixer.md", fixer.as_str())];
     let first = json!({ "path": "a.txt", "content": "one\n" }).to_string();
+    for later in [
+        Command::SetMode(PermissionMode::ReadOnly),
+        Command::Plan("plan the rest".to_owned()),
+    ] {
+        let asked = run(Turn {
+            files: &files,
+            name: "fixer",
+            agent_calls: &[("write", &first)],
+            answers: vec![PromptAnswer::ForSession],
+            after_answer: Some(later),
+            ..TURN
+        });
+        assert_eq!(last_mode(&asked.parent), Some(PermissionMode::ReadOnly));
+    }
+}
+
+#[test]
+fn an_agents_yes_for_the_session_after_a_mode_switch_wins() {
+    let fixer = agent("name: fixer\ndescription: Fixes.", "Fix it.");
+    let files = [("user/fixer.md", fixer.as_str())];
+    let make = shell("make build");
+    let write = json!({ "path": "a.txt", "content": "one\n" }).to_string();
     let asked = run(Turn {
         files: &files,
         name: "fixer",
-        agent_calls: &[("write", &first)],
-        answers: vec![PromptAnswer::ForSession],
-        after_answer: Some(Command::SetMode(PermissionMode::ReadOnly)),
+        agent_calls: &[("shell", &make), ("write", &write)],
+        mode: PermissionMode::AutoEdit,
+        answers: vec![PromptAnswer::Yes, PromptAnswer::ForSession],
+        after_answer: Some(Command::SetMode(PermissionMode::Ask)),
         ..TURN
     });
-    let mode = |bodies: &[RecordBody]| {
-        bodies.iter().rev().find_map(|body| match body {
-            RecordBody::Mode(set) => Some(set.mode),
-            _ => None,
-        })
-    };
-    assert_eq!(
-        mode(&asked.child),
-        Some(PermissionMode::ReadOnly),
-        "the agent took it"
-    );
-    assert_eq!(mode(&asked.parent), Some(PermissionMode::ReadOnly));
+    let prompts = asked
+        .child
+        .iter()
+        .filter(|body| matches!(body, RecordBody::ApprovalRequested(_)))
+        .count();
+    assert_eq!(prompts, 2, "the switch to ask held for the agent's write");
+    assert_eq!(last_mode(&asked.parent), Some(PermissionMode::AutoEdit));
 }
 
 #[test]

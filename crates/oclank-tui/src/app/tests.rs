@@ -1300,6 +1300,34 @@ mod delegation {
     }
 
     #[test]
+    fn an_agents_errors_show_naming_it_and_its_mode_is_the_sessions() {
+        let mut app = app();
+        for event in delegating() {
+            app.apply(&event);
+        }
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::Error(oclank_core::record::EngineError {
+                class: "rules".to_owned(),
+                message: "The rule was not saved: read-only file system".to_owned(),
+            }),
+        ));
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::Mode(oclank_core::record::ModeSet {
+                mode: oclank_core::record::PermissionMode::AutoEdit,
+            }),
+        ));
+        assert!(
+            finished(&mut app)
+                .join("\n")
+                .contains("error: explorer: The rule was not saved: read-only file system")
+        );
+        let (backend, _) = drawn(&app, 80, 4);
+        assert!(format!("{backend:?}").contains("auto-edit"));
+    }
+
+    #[test]
     fn a_resumed_session_counts_its_agents_spending() {
         let mut app = app();
         let records: Vec<Record> = delegating()

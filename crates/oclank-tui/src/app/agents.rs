@@ -1,7 +1,8 @@
 //! The delegated agents' events. An agent's requests count with the
-//! session's, its approvals open as the session's do, naming it, and the
-//! rest shows only as progress under its `delegate` call: what it did
-//! last, how many requests it made and what it spent.
+//! session's, its mode is the session's, its approvals open as the
+//! session's do and its errors show, each naming it, and the rest shows
+//! only as progress under its `delegate` call: what it did last, how many
+//! requests it made and what it spent.
 
 use std::collections::HashMap;
 
@@ -84,6 +85,10 @@ impl App {
                 agent.tools.insert(call.op, call.tool.clone());
             }
             RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
+            RecordBody::Error(error) => {
+                self.transcript
+                    .agent_error(&format!("{}: {}", agent.name, error.message));
+            }
             RecordBody::ApprovalRequested(requested) => {
                 let tool = agent.tools.get(&requested.op).map(String::as_str);
                 let kind = kind(

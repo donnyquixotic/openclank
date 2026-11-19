@@ -97,15 +97,19 @@ impl Status {
     }
 
     /// Takes in one record of a delegated agent's session, whose requests
-    /// count with the session's.
+    /// count with the session's and whose mode is the session's.
     pub(crate) fn agent_record(&mut self, body: &RecordBody) {
-        if let RecordBody::RequestOutcome(outcome) = body {
-            self.used = self.used.saturating_add(outcome.usage);
-            self.requests = self.requests.saturating_add(1);
-            self.agents = self
-                .agents
-                .checked_add(outcome.cost_usd)
-                .unwrap_or(self.agents);
+        match body {
+            RecordBody::RequestOutcome(outcome) => {
+                self.used = self.used.saturating_add(outcome.usage);
+                self.requests = self.requests.saturating_add(1);
+                self.agents = self
+                    .agents
+                    .checked_add(outcome.cost_usd)
+                    .unwrap_or(self.agents);
+            }
+            RecordBody::Mode(set) => self.mode = Some(set.mode),
+            _ => {}
         }
     }
 

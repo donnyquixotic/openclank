@@ -208,8 +208,10 @@ pub struct Session {
     /// The running turn's tools; set when a turn starts.
     offering: Option<Offering>,
     pause: Arc<dyn Pause>,
-    /// The mode that decides from now on.
-    mode: PermissionMode,
+    /// The mode that decides from now on, shared with the sessions of the
+    /// agents it delegates to, so a switch or an answer in either holds
+    /// for both, in the order they happen.
+    mode: Arc<Mutex<PermissionMode>>,
     /// Shared with the read workers, which skip what the exclusions name.
     rules: Arc<Rules>,
     rule_files: Option<RuleFiles>,
@@ -296,8 +298,14 @@ impl Session {
         if let Some(parent) = self.parent.clone() {
             self.append(RecordBody::ChildOf(parent))?;
         }
-        self.append(RecordBody::Mode(ModeSet { mode: self.mode }))?;
+        self.append(RecordBody::Mode(ModeSet { mode: self.mode() }))?;
         Ok(())
+    }
+
+    /// The mode that decides now.
+    fn mode(&self) -> PermissionMode {
+        // A copy is written whole, so a panicking holder left it valid.
+        *self.mode.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The session on `writer` and its `records`, writing nothing yet.
@@ -349,7 +357,7 @@ impl Session {
             offering: None,
             outside_reads: Vec::new(),
             pause: setup.pause,
-            mode: setup.mode,
+            mode: Arc::new(Mutex::new(setup.mode)),
             rules: Arc::new(setup.rules),
             rule_files: setup.rule_files,
             changed_this_turn: BTreeMap::new(),
