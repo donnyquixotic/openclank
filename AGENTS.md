@@ -10,7 +10,7 @@ The conventions every contributor and every agent follows in this repository. Th
 | `crates/oclank-providers` | Provider adapters (OpenAI-compatible, and the built-in echo) and the model catalog |
 | `crates/oclank-tui` | The terminal user interface |
 | `crates/oclank` | The `oclank` binary: argument parsing, setup, keys, configuration, `doctor`, headless mode, the command launchers and process entry points |
-| `ci/` | Scripts the CI workflows run; each one also runs locally |
+| `ci/` | Scripts the CI workflows run, and the one that writes the catalog's models.dev snapshot before a release; each one also runs locally |
 | `.config/` | The nextest configuration |
 | `.github/` | Workflows, templates, Dependabot, code owners |
 

@@ -107,9 +107,12 @@ fn attempt_with(
     redactor: &mut Redactor,
 ) -> Result<Connection, ConnectError> {
     let dir = scratch();
-    let config = config::load(&dir, None).unwrap().unwrap();
+    let mut config = config::load(&dir, None).unwrap().unwrap();
+    let catalog = Catalog::seed()
+        .unwrap()
+        .with_entries(std::mem::take(&mut config.models));
     let keys = KeyStore::new(keychain, &dir, &no_variables);
-    connect(&model(endpoint, name), config, &keys, redactor)
+    connect(&model(endpoint, name), config, catalog, &keys, redactor)
 }
 
 fn failure(endpoint: &str, name: &str) -> ConnectError {

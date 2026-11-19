@@ -12,12 +12,11 @@ use std::process::ExitCode;
 use oclank_core::provider::{EndpointId, ModelRef};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::workspace::Workspace;
-use oclank_providers::catalog::Catalog;
 
 use crate::config::{self, Config, ConfigError, EndpointConfig, check_endpoint};
 use crate::connect::{self, ConnectError};
 use crate::keys::{self, KeyStore, Keychain};
-use crate::{launch, paths};
+use crate::{launch, models, paths};
 
 /// How a check came out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +122,7 @@ fn checks(
     let configured = match model_variable {
         Ok(model_variable) => configuration(
             config_dir,
+            data_dir,
             model_variable,
             &KeyReader { keychain, variable },
             &mut redactor,
@@ -207,6 +207,7 @@ struct KeyReader<'a> {
 
 fn configuration(
     dir: Option<&Path>,
+    data_dir: Option<&Path>,
     model_variable: Option<ModelRef>,
     reader: &KeyReader<'_>,
     redactor: &mut Redactor,
@@ -238,15 +239,16 @@ fn configuration(
         .collect::<Result<Vec<_>, _>>()?;
     let mut checks = vec![
         Check::new(Status::Ok, "configuration", path.display().to_string()),
-        model(config),
+        model(config, data_dir),
     ];
     checks.extend(endpoints);
     Ok(checks)
 }
 
-/// Whether the session's model can be used: chosen and in the catalog, with
-/// its price when the catalog has one.
-fn model(config: Config) -> Check {
+/// Whether the session's model can be used: chosen and in the catalog, the
+/// list refreshed into `data_dir` included, with its price when the catalog
+/// has one.
+fn model(config: Config, data_dir: Option<&Path>) -> Check {
     let fail = |detail: String| Check::new(Status::Fail, "model", detail);
     let Some(model) = config.model else {
         return fail("none chosen: set `model` in the configuration".to_owned());
@@ -262,8 +264,8 @@ fn model(config: Config) -> Check {
             Err(error) => fail(error.to_string()),
         };
     }
-    let catalog = match Catalog::seed() {
-        Ok(catalog) => catalog.with_entries(config.models),
+    let catalog = match models::load(data_dir, config.models) {
+        Ok(catalog) => catalog,
         Err(error) => return fail(error.to_string()),
     };
     let Some(entry) = catalog.entry(&model) else {

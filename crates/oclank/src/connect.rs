@@ -68,7 +68,8 @@ pub(crate) fn is_echo(model: &ModelRef) -> bool {
     model.endpoint.as_str() == Echo::ENDPOINT
 }
 
-/// The connection to `model`, configured by `config` with keys from `keys`.
+/// The connection to `model`, configured by `config` and described by
+/// `catalog`, with keys from `keys`.
 /// Its key, and every other configured endpoint's key that can be read,
 /// join `redactor` before anything else can fail, so the caller can redact
 /// what it shows of a failure with the same redactor.
@@ -81,6 +82,7 @@ pub(crate) fn is_echo(model: &ModelRef) -> bool {
 pub(crate) fn connect(
     model: &ModelRef,
     config: Config,
+    catalog: Catalog,
     keys: &KeyStore<'_>,
     redactor: &mut Redactor,
 ) -> Result<Connection, ConnectError> {
@@ -96,6 +98,7 @@ pub(crate) fn connect(
     connect_with(
         model,
         config,
+        catalog,
         |endpoint| {
             endpoint
                 .key
@@ -107,9 +110,9 @@ pub(crate) fn connect(
     )
 }
 
-/// The connection to `model`, configured by `config`, with the key `key`
-/// gives for its endpoint, asked before anything else can fail; otherwise
-/// as [`connect`].
+/// The connection to `model`, configured by `config` and described by
+/// `catalog`, with the key `key` gives for its endpoint, asked before
+/// anything else can fail; otherwise as [`connect`].
 ///
 /// # Errors
 ///
@@ -117,6 +120,7 @@ pub(crate) fn connect(
 pub(crate) fn connect_with(
     model: &ModelRef,
     config: Config,
+    catalog: Catalog,
     key: impl FnOnce(&EndpointConfig) -> Result<Option<Key>, KeyError>,
     redactor: &mut Redactor,
 ) -> Result<Connection, ConnectError> {
@@ -129,13 +133,10 @@ pub(crate) fn connect_with(
     let redactor = Arc::new(redactor.clone());
     let excluded_variables = config.excluded_variables();
     let Config {
-        mode,
-        endpoints,
-        models,
-        ..
+        mode, endpoints, ..
     } = config;
     let models = Switchable {
-        catalog: Some(Catalog::seed()?.with_entries(models)),
+        catalog: Some(catalog),
         endpoints,
         endpoint: model.endpoint.clone(),
         key,
@@ -285,7 +286,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
 }
 
 /// The proxy the environment names, if any.
-fn proxy() -> Result<Proxy, ProxyError> {
+pub(crate) fn proxy() -> Result<Proxy, ProxyError> {
     Proxy::from_variables(|name| env::var_os(name))
 }
 

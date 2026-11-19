@@ -27,7 +27,7 @@ use oclank_core::workspace::Workspace;
 use crate::config::{self, ConfigError};
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, KeyStore};
-use crate::paths;
+use crate::{models, paths};
 
 mod interaction;
 pub(crate) mod trust;
@@ -67,6 +67,8 @@ pub(crate) const NO_SANDBOX_PROBE: &str = "this build does not probe the sandbox
 pub(crate) enum LaunchError {
     #[error("no data directory: set OCLANK_DATA_DIR")]
     NoDataDir,
+    #[error(transparent)]
+    Catalog(#[from] models::LoadError),
     #[error("no configuration directory: set OCLANK_CONFIG_DIR")]
     NoConfigDir,
     #[error("no configuration at {}", .0.display())]
@@ -313,10 +315,14 @@ pub(crate) fn connection(
         echo.mode = config.mode;
         return Ok(echo);
     }
+    let catalog = models::load(
+        paths::data_dir().as_deref(),
+        std::mem::take(&mut config.models),
+    )?;
     let variable = |name: &str| env::var_os(name);
     let keychain = keys::os_keychain();
     let keys = KeyStore::new(keychain.as_ref(), &dir, &variable);
-    Ok(connect::connect(&model, config, &keys, redactor)?)
+    Ok(connect::connect(&model, config, catalog, &keys, redactor)?)
 }
 
 /// The connection for a session at `place`: the model `flag` names, or

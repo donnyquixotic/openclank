@@ -18,7 +18,7 @@ use std::process::ExitCode;
 
 use oclank_core::provider::{ENDPOINT_ID_RULE, EndpointId, MAX_MODEL_ID_BYTES, ModelId, ModelRef};
 use oclank_core::redact::{RedactError, Redactor};
-use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError, KeyNeed, Preset};
+use oclank_providers::catalog::{Catalog, CatalogEntry, KeyNeed, Preset};
 
 use crate::config::{
     self, BUILT_IN, Change, Config, ConfigError, EndpointConfig, KeySource, NewEntry,
@@ -26,6 +26,7 @@ use crate::config::{
 };
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, Kept, Key, KeyError, KeyStore, Keychain};
+use crate::models::{self, LoadError};
 use crate::{paths, report};
 
 pub(crate) use console::{Console, Terminal};
@@ -45,7 +46,7 @@ pub(crate) enum SetupError {
     #[error("no configuration directory: set OCLANK_CONFIG_DIR")]
     NoConfigDir,
     #[error(transparent)]
-    Catalog(#[from] CatalogError),
+    Catalog(#[from] LoadError),
     #[error(transparent)]
     Config(#[from] ConfigError),
     #[error(transparent)]
@@ -121,7 +122,7 @@ enum KeyAnswer {
 pub(crate) fn main(then: Then) -> ExitCode {
     let keychain = keys::os_keychain();
     let variable = |name: &str| env::var_os(name);
-    let catalog = match Catalog::seed() {
+    let catalog = match models::load(paths::data_dir().as_deref(), Vec::new()) {
         Ok(catalog) => catalog,
         Err(error) => return failed(&SetupError::from(error), &Redactor::new()),
     };
@@ -426,13 +427,18 @@ fn try_model(
         model: Some(model.clone()),
         mode: None,
         endpoints: BTreeMap::from([(model.endpoint.clone(), endpoint.clone())]),
-        models: entry.map(|entry| entry.entry(model)).into_iter().collect(),
+        models: Vec::new(),
         env_exclude: Vec::new(),
     };
+    let catalog = cx
+        .catalog
+        .clone()
+        .with_entries(entry.map(|entry| entry.entry(model)).into_iter().collect());
     let store = cx.keys();
     let connection = connect::connect_with(
         model,
         config,
+        catalog,
         |endpoint| match answer {
             KeyAnswer::Pasted(key) => Ok(Some(key.clone())),
             KeyAnswer::Variable(_) | KeyAnswer::None => endpoint
