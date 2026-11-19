@@ -29,6 +29,9 @@ pub(crate) struct Sandbox {
     temp: PathBuf,
     /// OpenClank's configuration and data directories.
     own: Vec<PathBuf>,
+    /// Every `.oclank` directory in the workspace holding a `config.toml`
+    /// when the sandbox was set up, ignored files left out.
+    projects: Vec<PathBuf>,
     filter: Vec<u8>,
 }
 
@@ -55,9 +58,8 @@ enum Bind {
 }
 
 impl Sandbox {
-    /// The sandbox for `workspace` and `temp`, run by the first `bwrap` on
-    /// `path` whose file, links followed, is outside both, so that no
-    /// command can put its own in its place.
+    /// The sandbox for `workspace` and `temp`, run by the [`launcher`]
+    /// outside both.
     ///
     /// # Errors
     ///
@@ -71,20 +73,10 @@ impl Sandbox {
         own: &[PathBuf],
     ) -> Result<Self, Unavailable> {
         let filter = seccomp::program().ok_or(Unavailable::Processor)?;
-        // A directory that doesn't exist yet holds no link to follow.
-        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let (workspace, temp) = (real(workspace), real(temp));
-        let bwrap = path
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .filter(|directory| directory.is_absolute())
-            .filter_map(|directory| fs::canonicalize(directory.join("bwrap")).ok())
-            .find(|file| {
-                !file.starts_with(&workspace) && !file.starts_with(&temp) && super::executable(file)
-            })
-            .ok_or(Unavailable::Missing)?;
         Ok(Self {
-            bwrap,
+            bwrap: launcher(path, &[&workspace, &temp])?,
+            projects: projects(&workspace),
             workspace,
             temp,
             own: own.iter().map(|directory| real(directory)).collect(),
@@ -202,21 +194,18 @@ impl Sandbox {
     }
 
     /// What is bound over the writable places, in order: the workspace's
-    /// Git directory as [`repository`] binds it, its `.oclank` with
-    /// `config.toml` read-only, and OpenClank's own directories read-only.
+    /// Git directory as [`repository`] binds it, each `.oclank` onto itself
+    /// with its `config.toml` read-only, and OpenClank's own directories
+    /// read-only.
     fn protections(&self) -> io::Result<Vec<Bind>> {
         let mut binds = Vec::new();
         let git = self.workspace.join(".git");
         if git.is_dir() {
             repository(&git, &mut binds)?;
         }
-        let project = self.workspace.join(".oclank");
-        if project.is_dir() {
-            let config = project.join("config.toml");
-            binds.push(Bind::Writable(project));
-            if config.exists() {
-                binds.push(Bind::ReadOnly(config));
-            }
+        for project in &self.projects {
+            binds.push(Bind::Writable(project.clone()));
+            binds.push(Bind::ReadOnly(project.join("config.toml")));
         }
         binds.extend(
             self.own
@@ -232,9 +221,47 @@ impl Sandbox {
     }
 }
 
+/// `path` with its links followed; as it is when it doesn't exist yet, and
+/// so holds no link to follow.
+fn real(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// The first `bwrap` on `path` whose file, links followed, is outside each
+/// of `outside`, so that no command can put its own in its place.
+fn launcher(path: Option<&OsStr>, outside: &[&Path]) -> Result<PathBuf, Unavailable> {
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|directory| directory.is_absolute())
+        .filter_map(|directory| fs::canonicalize(directory.join("bwrap")).ok())
+        .find(|file| {
+            !outside.iter().any(|place| file.starts_with(place)) && super::executable(file)
+        })
+        .ok_or(Unavailable::Missing)
+}
+
+/// Every `.oclank` directory under `workspace` that holds a `config.toml`,
+/// skipping what Git ignores and `.git` itself.
+fn projects(workspace: &Path) -> Vec<PathBuf> {
+    ignore::WalkBuilder::new(workspace)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.file_name() == "config.toml"
+                && entry
+                    .path()
+                    .parent()
+                    .is_some_and(|parent| parent.ends_with(".oclank"))
+        })
+        .filter_map(|entry| Some(entry.path().parent()?.to_owned()))
+        .collect()
+}
+
 /// Binds the Git directory `dir` onto itself, then its hooks, its
-/// configuration files and its `modules` read-only, the first three made
-/// when missing so that a command can't make them. Each submodule's own
+/// configuration files and its `modules` read-only, each made when missing
+/// so that a command can't make it. Each submodule's own
 /// directory under `modules` is bound the same way, and no submodule can be
 /// added inside.
 fn repository(dir: &Path, binds: &mut Vec<Bind>) -> io::Result<()> {
@@ -252,17 +279,32 @@ fn repository(dir: &Path, binds: &mut Vec<Bind>) -> io::Result<()> {
             .open(&config)?;
     }
     binds.extend([Bind::ReadOnly(hooks), Bind::ReadOnly(config)]);
-    let linked = fs::read_dir(dir.join("worktrees"))
+    // A worktree's configuration counts once `extensions.worktreeConfig`
+    // is set, so each is made when missing, and each linked worktree's
+    // directory is bound onto itself, as is the directory that holds them.
+    let worktrees = dir.join("worktrees");
+    let linked: Vec<PathBuf> = fs::read_dir(&worktrees)
         .into_iter()
         .flatten()
-        .filter_map(|entry| Some(entry.ok()?.path()));
-    binds.extend(
-        std::iter::once(dir.to_owned())
-            .chain(linked)
-            .map(|admin| admin.join("config.worktree"))
-            .filter(|config| config.exists())
-            .map(Bind::ReadOnly),
-    );
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    if !linked.is_empty() {
+        binds.push(Bind::Writable(worktrees));
+    }
+    for admin in std::iter::once(dir.to_owned()).chain(linked) {
+        let config = admin.join("config.worktree");
+        if fs::symlink_metadata(&config).is_err() {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&config)?;
+        }
+        if admin != dir {
+            binds.push(Bind::Writable(admin));
+        }
+        binds.push(Bind::ReadOnly(config));
+    }
     binds.push(Bind::ReadOnly(modules.clone()));
     submodules(&modules, binds)
 }
@@ -298,6 +340,11 @@ pub(super) fn members(bwrap: Pid) -> io::Result<Vec<Pid>> {
         .next()
         .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
     let namespace = fs::read_link(format!("/proc/{child}/ns/pid"))?;
+    // A child that shares this process's namespace isn't sandboxed, and
+    // its namespace holds every process of yours.
+    if namespace == fs::read_link("/proc/self/ns/pid")? {
+        return Err(io::Error::from(io::ErrorKind::NotFound));
+    }
     Ok(fs::read_dir("/proc")?
         .filter_map(Result::ok)
         .filter_map(|entry| {
@@ -326,13 +373,22 @@ fn inherit(command: &mut Command, descriptor: OwnedFd) {
 /// `doctor`'s line on the sandbox: whether a command runs in it here, tried
 /// in an empty temp directory with your `PATH`.
 pub(crate) fn status() -> String {
+    let path = std::env::var_os("PATH");
+    let here = std::env::current_dir().unwrap_or_default();
+    status_in(path.as_deref(), &here)
+}
+
+/// [`status`] with `path` as the `PATH`, from `here`, whose `bwrap` it never
+/// runs, as a session there wouldn't.
+fn status_in(path: Option<&OsStr>, here: &Path) -> String {
     let temp = match TempDir::create() {
         Ok(temp) => temp,
         Err(error) => return format!("unavailable: no temp directory to try it in: {error}"),
     };
-    let path = std::env::var_os("PATH");
-    let tried = Sandbox::find(path.as_deref(), temp.path(), temp.path(), &[])
-        .and_then(|sandbox| Ok((sandbox.probe()?, sandbox.bwrap)));
+    let tried = Sandbox::find(path, temp.path(), temp.path(), &[]).and_then(|mut sandbox| {
+        sandbox.bwrap = launcher(path, &[&real(here), temp.path()])?;
+        Ok((sandbox.probe()?, sandbox.bwrap))
+    });
     match tried {
         Ok((version, bwrap)) => format!("works: {version} at {}", bwrap.display()),
         Err(error) => format!("unavailable: {error}"),

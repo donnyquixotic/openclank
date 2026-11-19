@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
+# Finding the project configuration files the sandbox keeps read-only.
+ignore = { workspace = true }
 keyring = { workspace = true }
 oclank-core = { workspace = true }
 oclank-providers = { workspace = true }

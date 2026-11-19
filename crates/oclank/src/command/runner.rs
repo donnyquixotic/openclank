@@ -115,8 +115,12 @@ pub(super) fn run(
         if stopping.is_none()
             && let Err(stopped) = stop.check()
         {
-            interrupt(reach, group)?;
-            stopping = Some((stopped, Instant::now() + GRACE));
+            let grace = if interrupt(reach, group)? {
+                GRACE
+            } else {
+                Duration::ZERO
+            };
+            stopping = Some((stopped, Instant::now() + grace));
         }
         match stopping {
             Some((stopped, kill_at)) if exited.is_some() || Instant::now() >= kill_at => {
@@ -173,19 +177,19 @@ fn drain(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8
 }
 
 /// Sends the interrupt Ctrl-C sends at a terminal to what the command
-/// started, as `reach` says. Processes that can't be listed get only the
-/// kill.
-fn interrupt(reach: Reach, group: Pid) -> Result<(), CommandError> {
+/// started, as `reach` says, and whether it could: processes that can't be
+/// listed get only the kill, at once.
+fn interrupt(reach: Reach, group: Pid) -> Result<bool, CommandError> {
     match reach {
-        Reach::Group => signal(group, Signal::INT),
+        Reach::Group => signal(group, Signal::INT).map(|()| true),
         #[cfg(target_os = "linux")]
-        Reach::Namespace => {
-            for member in super::sandbox::members(group).unwrap_or_default() {
+        Reach::Namespace => Ok(super::sandbox::members(group).is_ok_and(|members| {
+            for member in members {
                 // A member may have exited since it was listed.
                 rustix::process::kill_process(member, Signal::INT).ok();
             }
-            Ok(())
-        }
+            true
+        })),
     }
 }
 

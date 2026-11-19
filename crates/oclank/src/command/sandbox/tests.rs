@@ -52,6 +52,15 @@ impl Fixture {
         }
     }
 
+    /// Sets the sandbox up again, as a new session would, finding what the
+    /// workspace holds now.
+    fn again(&mut self) {
+        let path = std::env::var_os("PATH");
+        let own = self.sandbox.own.clone();
+        self.sandbox =
+            Sandbox::find(path.as_deref(), &self.workspace, self.temp.path(), &own).unwrap();
+    }
+
     /// The variables commands get: your `PATH`, the fixture's home, and
     /// Git kept from any configuration but the repository's own.
     fn environment(&self) -> Environment {
@@ -157,6 +166,25 @@ fn a_bubblewrap_in_the_workspace_never_runs_even_behind_a_link_swapped_later() {
         fs::remove_file(linked.join("bwrap")).unwrap();
         symlink(&installed, linked.join("bwrap")).unwrap();
     }
+}
+
+#[test]
+fn doctor_never_runs_a_bubblewrap_in_the_directory_it_starts_in() {
+    let scratch = Scratch::created("sandbox");
+    let here = fs::canonicalize(&scratch).unwrap();
+    let planted = here.join("bin");
+    fs::create_dir(&planted).unwrap();
+    let fake = planted.join("bwrap");
+    fs::write(&fake, format!("#!/bin/sh\n: > {}/ran\n", here.display())).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let installed = Fixture::new().sandbox.bwrap;
+    let path = std::env::join_paths([&planted, installed.parent().unwrap()]).unwrap();
+    let status = status_in(Some(&path), &here);
+    assert!(
+        status.ends_with(&format!(" at {}", installed.display())),
+        "{status}"
+    );
+    assert!(!here.join("ran").exists());
 }
 
 #[test]

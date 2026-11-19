@@ -80,25 +80,53 @@ fn gits_hooks_and_configuration_are_read_only_present_or_absent_and_in_submodule
 }
 
 #[test]
-fn openclanks_project_configuration_and_its_own_files_are_read_only() {
-    let fixture = Fixture::owning(&["own-config", "own-data"]);
-    let project = fixture.workspace.join(".oclank");
-    fs::create_dir(&project).unwrap();
-    fs::write(project.join("config.toml"), "kept = true\n").unwrap();
+fn every_project_configuration_and_openclanks_own_files_are_read_only() {
+    let mut fixture = Fixture::owning(&["own-config", "own-data"]);
+    for project in [".oclank", "packages/app/.oclank"] {
+        let project = fixture.workspace.join(project);
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("config.toml"), "kept = true\n").unwrap();
+    }
     for own in ["own-config", "own-data"] {
         fs::create_dir(fixture.workspace.join(own)).unwrap();
         fs::write(fixture.workspace.join(own).join("rules.toml"), "").unwrap();
     }
+    fixture.again();
     fixture.refuses(&[
         "echo x >> .oclank/config.toml",
         "mv .oclank .oclank-old",
+        "echo x >> packages/app/.oclank/config.toml",
+        "mv packages/app/.oclank packages/app/.oclank-old",
         "echo x >> own-config/rules.toml",
         "mkdir own-data/sessions",
     ]);
-    assert_eq!(
-        fs::read_to_string(project.join("config.toml")).unwrap(),
-        "kept = true\n"
-    );
+    for project in [".oclank", "packages/app/.oclank"] {
+        assert_eq!(
+            fs::read_to_string(fixture.workspace.join(project).join("config.toml")).unwrap(),
+            "kept = true\n"
+        );
+    }
+}
+
+#[test]
+fn a_worktrees_configuration_is_read_only_present_or_absent() {
+    let fixture = Fixture::new();
+    fixture.git(&["init", "--quiet"]);
+    fixture.git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
+    let linked = fixture.home.join("linked");
+    fixture.git(&["worktree", "add", "--quiet", linked.to_str().unwrap()]);
+    fixture.refuses(&[
+        "echo '[core]' >> .git/config.worktree",
+        "echo '[core]' >> .git/worktrees/linked/config.worktree",
+        "mv .git/worktrees/linked .git/worktrees/other",
+        "mv .git/worktrees .git/other",
+    ]);
+    for config in [
+        ".git/config.worktree",
+        ".git/worktrees/linked/config.worktree",
+    ] {
+        assert_eq!(fs::read(fixture.workspace.join(config)).unwrap(), b"");
+    }
 }
 
 #[test]

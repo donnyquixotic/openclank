@@ -378,3 +378,35 @@ fn a_missing_shell_does_not_start() {
     );
     assert!(matches!(ended, Err(CommandError::Start(_))));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_that_cannot_list_a_namespace_interrupts_nothing_and_kills() {
+    // Outside bubblewrap the shell's child shares this namespace, which a
+    // namespace stop refuses to treat as the command's.
+    let workspace = Scratch::created("runner");
+    let environment = Environment::new([("PATH".into(), "/usr/bin:/bin".into())], &[]);
+    let mut launch = Launch::plain(
+        Path::new("/bin/sh"),
+        "trap 'echo cleaned > cleaned' INT; sleep 30 & : > ready; wait",
+        &workspace,
+        &environment,
+    );
+    launch.reach = Reach::Namespace;
+    let stop = within(20);
+    let token = stop.cancel().clone();
+    let ready = workspace.join("ready");
+    let canceller = thread::spawn(move || {
+        while !ready.exists() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        token.cancel();
+    });
+    let ended = run(launch, &stop, &mut |_| {});
+    canceller.join().unwrap();
+    assert!(matches!(
+        ended,
+        Err(CommandError::Stopped(Stopped::Cancelled))
+    ));
+    assert!(!workspace.join("cleaned").exists());
+}
