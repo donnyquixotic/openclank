@@ -39,6 +39,16 @@ key = "optional"
 confirm_base_url = true
 dialect = { usage_include = true, reasoning_delta_field = "reasoning_content" }
 
+# Ollama listens here by default and streams thinking as `reasoning`.
+[[presets]]
+id = "ollama"
+name = "Ollama"
+protocol = "openai_compatible"
+base_url = "http://127.0.0.1:11434/v1"
+key = "optional"
+confirm_base_url = true
+dialect = { usage_include = true, reasoning_delta_field = "reasoning" }
+
 [[presets]]
 id = "custom"
 name = "Another OpenAI-compatible endpoint"

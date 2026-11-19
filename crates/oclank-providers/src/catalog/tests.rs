@@ -58,7 +58,7 @@ fn the_seed_is_consistent() {
 }
 
 #[test]
-fn the_local_preset_alone_confirms_its_url_and_needs_no_key() {
+fn local_presets_alone_confirm_their_url_and_need_no_key() {
     let catalog = Catalog::seed().unwrap();
     for preset in catalog.presets() {
         assert_eq!(preset.confirm_base_url, preset.key == KeyNeed::Optional);
