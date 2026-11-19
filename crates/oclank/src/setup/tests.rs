@@ -3,6 +3,8 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::Path;
 
+use oclank_providers::openai::ReasoningField;
+
 use super::*;
 use crate::fixture::{KEY, Scratch};
 use crate::keys::fake::FakeKeychain;
@@ -275,6 +277,24 @@ fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
 }
 
 #[test]
+fn ollama_is_offered_at_its_default_address_with_its_reasoning_field() {
+    let keychain = FakeKeychain::default();
+    let run = run_with(&["5", "", "", "", "qwen3-coder"], &keychain);
+    run.result.as_ref().unwrap();
+    assert!(run.script.said.iter().any(|line| line == "  5. Ollama"));
+    let config = run.config();
+    let endpoint = &config.endpoints[&id("ollama")];
+    assert_eq!(endpoint.key, None);
+    assert_eq!(endpoint.base_url, "http://127.0.0.1:11434/v1");
+    assert!(endpoint.dialect.usage_include);
+    assert_eq!(
+        endpoint.dialect.reasoning_delta_field,
+        ReasoningField::Reasoning
+    );
+    assert_eq!(run.tried, [("ollama/qwen3-coder".to_owned(), false)]);
+}
+
+#[test]
 fn a_model_name_past_the_bound_is_asked_for_again() {
     let keychain = FakeKeychain::default();
     let long = "m".repeat(MAX_MODEL_ID_BYTES + 1);
@@ -296,7 +316,7 @@ fn another_endpoint_is_named_and_its_url_checked() {
     let keychain = FakeKeychain::default();
     let run = run_with(
         &[
-            "5",
+            "6",
             "Corp/LLM",
             "echo",
             "corp",
@@ -335,7 +355,7 @@ fn numbers_out_of_range_are_asked_again() {
     );
     run.result.as_ref().unwrap();
     let said = run.script.said.join("\n");
-    assert_eq!(said.matches("Answer with a number from 1 to 5.").count(), 3);
+    assert_eq!(said.matches("Answer with a number from 1 to 6.").count(), 3);
     assert_eq!(said.matches("Answer with a number from 1 to 3.").count(), 1);
     assert_eq!(run.config().model.unwrap().to_string(), "openai/gpt-6-luna");
 }
