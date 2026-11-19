@@ -4,7 +4,7 @@ use oclank_core::record::{
 };
 use oclank_core::redact::Redactor;
 
-use super::Text;
+use super::{Terminals, Text};
 
 fn event(kind: EventKind) -> Event {
     Event {
@@ -60,7 +60,13 @@ fn printed(view: View) -> (String, String) {
             text: "Two entries.".to_owned(),
         }),
     ];
-    let mut text = Text::new(view);
+    let mut text = Text::new(
+        view,
+        Terminals {
+            out: false,
+            err: false,
+        },
+    );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     for event in &events {
         text.print(event, &Redactor::new(), &mut out, &mut err)
@@ -86,5 +92,60 @@ fn the_answer_goes_to_standard_output_and_the_view_to_standard_error() {
     assert_eq!(
         printed(View::Verbose),
         (answer, "Listing first.\n$ ls\nCargo.toml\nsrc\n".to_owned())
+    );
+}
+
+#[test]
+fn a_terminal_shows_control_characters_as_placeholders_and_a_pipe_as_written() {
+    let printed = |terminal: bool| {
+        let mut text = Text::new(
+            View::Normal,
+            Terminals {
+                out: terminal,
+                err: terminal,
+            },
+        );
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        for event in [
+            record(RecordBody::ToolCall(ToolCall {
+                op: Seq(3),
+                call_id: "call".to_owned(),
+                tool: "shell".to_owned(),
+                args_display: String::new(),
+            })),
+            record(RecordBody::ToolOutcome(ToolOutcome {
+                op: Seq(3),
+                status: ToolStatus::Ok,
+                reason: None,
+                error: None,
+                exit: Some(Exit::Code(0)),
+                duration_ms: 1,
+                result: "\u{1b}[2Jcleared".to_owned(),
+                edit: None,
+            })),
+            event(EventKind::TextDelta {
+                op: Seq(4),
+                attempt: 1,
+                text: "Done.\u{7}\n".to_owned(),
+            }),
+        ] {
+            text.print(&event, &Redactor::new(), &mut out, &mut err)
+                .unwrap();
+        }
+        (
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(err).unwrap(),
+        )
+    };
+    assert_eq!(
+        printed(true),
+        (
+            "Done.\u{FFFD}\n".to_owned(),
+            "\u{FFFD}[2Jcleared\n".to_owned()
+        )
+    );
+    assert_eq!(
+        printed(false),
+        ("Done.\u{7}\n".to_owned(), "\u{1b}[2Jcleared\n".to_owned())
     );
 }

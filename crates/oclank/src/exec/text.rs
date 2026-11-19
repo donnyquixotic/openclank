@@ -1,25 +1,38 @@
 //! `exec`'s text output: the answer as it streams on standard output, and
 //! on standard error the errors and what the view shows of the tool calls,
-//! the reasoning and the requests, as the interface shows them.
+//! the reasoning and the requests, as the interface shows them. On a
+//! terminal, control characters show as placeholders, as in the interface.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 use oclank_core::frontend::{Activity, Event, EventKind, Shown, View, delegation_line};
 use oclank_core::record::RecordBody;
 use oclank_core::redact::Redactor;
 
+/// Which streams are terminals, where control characters are shown as
+/// placeholders, as the interface shows them; text piped or redirected
+/// stays as written.
+#[derive(Clone, Copy)]
+pub(super) struct Terminals {
+    pub(super) out: bool,
+    pub(super) err: bool,
+}
+
 /// The text printer of one session.
 pub(super) struct Text {
     activity: Activity,
+    terminals: Terminals,
     /// Whether reasoning was printed since standard error's last line ended.
     reasoning: bool,
 }
 
 impl Text {
-    /// The printer showing what `view` shows.
-    pub(super) const fn new(view: View) -> Self {
+    /// The printer showing what `view` shows on `terminals`.
+    pub(super) const fn new(view: View, terminals: Terminals) -> Self {
         Self {
             activity: Activity::new(view),
+            terminals,
             reasoning: false,
         }
     }
@@ -36,12 +49,12 @@ impl Text {
         match &event.kind {
             EventKind::TextDelta { text, .. } => {
                 self.end_reasoning(err)?;
-                out.write_all(text.as_bytes())?;
+                out.write_all(shown(text, self.terminals.out).as_bytes())?;
                 out.flush()
             }
             EventKind::ReasoningDelta { text, .. } if self.activity.view() == View::Verbose => {
                 self.reasoning = true;
-                err.write_all(text.as_bytes())
+                err.write_all(shown(text, self.terminals.err).as_bytes())
             }
             EventKind::Change { op, display } => {
                 let shown = self.activity.change(*op, display);
@@ -130,6 +143,7 @@ impl Text {
     /// Writes `text` as whole lines, after the reasoning before it.
     fn line(&mut self, err: &mut impl Write, text: &str) -> io::Result<()> {
         self.end_reasoning(err)?;
+        let text = shown(text, self.terminals.err);
         writeln!(err, "{}", text.trim_end_matches('\n'))
     }
 
@@ -138,6 +152,15 @@ impl Text {
             writeln!(err)?;
         }
         Ok(())
+    }
+}
+
+/// `text` as a stream shows it: inert on a terminal.
+fn shown(text: &str, terminal: bool) -> Cow<'_, str> {
+    if terminal {
+        oclank_tui::inert(text)
+    } else {
+        Cow::Borrowed(text)
     }
 }
 

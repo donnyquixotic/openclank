@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launch::{self, LaunchError, Mode, Opening};
 use crate::report;
-use text::Text;
+use text::{Terminals, Text};
 
 mod finish;
 mod text;
@@ -229,7 +229,13 @@ fn printer(args: &Args, view: View, output: Output, redactor: Arc<Redactor>) -> 
     let (json, stream) = (args.json, args.stream);
     // The delegated agents' sessions, whose text isn't the answer.
     let mut agents = HashSet::new();
-    let mut text = Text::new(view);
+    let mut text = Text::new(
+        view,
+        Terminals {
+            out: io::stdout().is_terminal(),
+            err: io::stderr().is_terminal(),
+        },
+    );
     Box::new(move |event: Event| {
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
