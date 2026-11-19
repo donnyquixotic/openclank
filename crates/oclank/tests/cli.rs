@@ -311,15 +311,17 @@ fn exec_refuses_a_proxy_that_is_not_a_complete_url_naming_its_variable() {
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", data.join("no-config"))
         .env("OCLANK_MODEL", "echo/echo")
-        .env_remove("https_proxy")
-        .env("HTTPS_PROXY", "proxy.example.com:8080")
+        // The first name read, which on Windows, where names ignore case,
+        // is the one any spelling of the variable is found under.
+        .env_remove("HTTPS_PROXY")
+        .env("https_proxy", "proxy.example.com:8080")
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8(output.stderr).unwrap().trim_end(),
-        "oclank: HTTPS_PROXY is not a proxy URL: write it as a complete URL, such as http://proxy.example.com:8080"
+        "oclank: https_proxy is not a proxy URL: write it as a complete URL, such as http://proxy.example.com:8080"
     );
     assert!(!data.join("sessions").exists());
 }
