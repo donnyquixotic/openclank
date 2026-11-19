@@ -1,5 +1,3 @@
-use std::sync::atomic::Ordering;
-
 use super::*;
 
 #[test]
@@ -18,19 +16,13 @@ fn an_interrupt_comes_before_how_the_last_turn_ended() {
 }
 
 #[test]
-fn a_finished_task_that_needed_an_approval_exits_with_its_own_code() {
+fn a_completed_turn_exits_0_and_one_that_failed_or_stopped_short_1() {
     let output = Output::default();
     assert_eq!(
         run(Ok(Some(TurnEnd::Completed)), false, &output).unwrap(),
         0
     );
-    output.refused.store(true, Ordering::SeqCst);
-    assert_eq!(
-        run(Ok(Some(TurnEnd::Completed)), false, &output).unwrap(),
-        REFUSED
-    );
-    assert_eq!(
-        run(Ok(Some(TurnEnd::Error)), false, &output).unwrap(),
-        ERROR
-    );
+    for end in [TurnEnd::Error, TurnEnd::MaxSteps, TurnEnd::Interrupted] {
+        assert_eq!(run(Ok(Some(end)), false, &output).unwrap(), ERROR);
+    }
 }

@@ -237,3 +237,31 @@ fn a_view_is_spelled_in_lowercase() {
     assert_eq!(view, View::Verbose);
     assert_eq!(View::default(), View::Normal);
 }
+
+#[test]
+fn every_view_says_which_lookup_or_fetch_was_refused() {
+    for (tool, display) in [
+        ("web_fetch", "Fetch https://example.com/"),
+        ("read", "Read /etc/hosts"),
+    ] {
+        for view in [View::Minimal, View::Normal, View::Verbose] {
+            let mut activity = Activity::new(view);
+            activity.record(&call(1, tool));
+            let requested = RecordBody::ApprovalRequested(ApprovalRequested {
+                op: Seq(1),
+                display: display.to_owned(),
+                for_session: None,
+                always: Vec::new(),
+            });
+            assert_eq!(activity.record(&requested), None, "{tool} in {view:?}");
+            assert_eq!(
+                activity.record(&outcome(1, ToolStatus::Denied, None, "Approval required.")),
+                Some(Shown::Result {
+                    text: format!("{display}: Approval required."),
+                    failed: true,
+                }),
+                "{tool} in {view:?}"
+            );
+        }
+    }
+}
