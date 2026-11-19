@@ -18,6 +18,7 @@ use oclank_core::provider::{
 };
 use oclank_core::record::PermissionMode;
 use oclank_core::redact::Redactor;
+use oclank_core::session::Roles;
 use oclank_providers::catalog::{CatalogEntry, CatalogError};
 use oclank_providers::http::{Credential, EndpointError};
 use oclank_providers::openai::{Dialect, OpenAiCompatible};
@@ -48,6 +49,8 @@ pub(crate) struct Config {
     /// Variables left out of every command's environment, besides the
     /// endpoints' key variables.
     pub(crate) env_exclude: Vec<String>,
+    /// The models for planning and for agents beside the session's own.
+    pub(crate) roles: Roles,
 }
 
 /// An endpoint as the configuration describes it.
@@ -180,6 +183,8 @@ pub(crate) enum Problem {
     BuiltIn,
     #[error("`model`: {0}")]
     Model(ModelRefError),
+    #[error("`roles.{0}`: {1}")]
+    Role(&'static str, ModelRefError),
     #[error("the model names endpoint `{0}`, which is not configured")]
     ModelEndpoint(String),
     #[error("a model entry names endpoint `{0}`, which is not configured")]
@@ -204,6 +209,33 @@ struct RawConfig {
     models: Vec<CatalogEntry>,
     #[serde(default)]
     env_exclude: Vec<String>,
+    #[serde(default)]
+    roles: RawRoles,
+}
+
+/// The `[roles]` table as it is spelled: each a model as `/model` takes it.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRoles {
+    planner: Option<String>,
+    reviewer: Option<String>,
+    agents: Option<String>,
+}
+
+impl RawRoles {
+    fn check(self) -> Result<Roles, Problem> {
+        let parse = |role: &'static str, text: Option<String>| {
+            text.as_deref()
+                .map(str::parse)
+                .transpose()
+                .map_err(|error| Problem::Role(role, error))
+        };
+        Ok(Roles {
+            planner: parse("planner", self.planner)?,
+            reviewer: parse("reviewer", self.reviewer)?,
+            agents: parse("agents", self.agents)?,
+        })
+    }
 }
 
 /// The lock file that serializes changes to the configuration and the keys
@@ -384,6 +416,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         endpoints,
         models: raw.models,
         env_exclude: raw.env_exclude,
+        roles: raw.roles.check()?,
     })
 }
 

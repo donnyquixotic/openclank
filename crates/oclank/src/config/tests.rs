@@ -260,3 +260,31 @@ fn the_mode_is_read_as_the_command_line_spells_it() {
         Err(ConfigError::Parse { line: 1, .. })
     ));
 }
+
+#[test]
+fn roles_name_models_as_model_does_and_nothing_else() {
+    let text = format!(
+        "[roles]\nplanner = \"gw/big\"\nreviewer = \"gw/strict\"\nagents = \"gw/cheap\"\n{}",
+        endpoint("gw")
+    );
+    let roles = load_text(&text, None).unwrap().unwrap().roles;
+    assert_eq!(roles.planner, Some(model("gw", "big")));
+    assert_eq!(roles.reviewer, Some(model("gw", "strict")));
+    assert_eq!(roles.agents, Some(model("gw", "cheap")));
+    let malformed = problem("[roles]\nplanner = \"big\"\n");
+    assert!(
+        matches!(
+            &malformed,
+            Problem::Role("planner", ModelRefError::Shape(_))
+        ),
+        "{malformed:?}"
+    );
+    assert_eq!(
+        malformed.to_string(),
+        "`roles.planner`: `big` is not `endpoint/model`"
+    );
+    assert!(matches!(
+        load_text("[roles]\nimplementer = \"gw/m\"\n", None),
+        Err(ConfigError::Parse { .. })
+    ));
+}

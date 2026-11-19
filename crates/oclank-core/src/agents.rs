@@ -56,6 +56,17 @@ const BUILT_IN: [(&str, &str, &str); 2] = [
 /// What a model may be named in a file to run on the session's model.
 const INHERIT: &str = "inherit";
 
+/// The model an agent's file names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentModel {
+    /// None: the roles decide, then the session's model.
+    Unset,
+    /// `inherit`: the session's model, whatever the roles say.
+    Inherit,
+    /// As `/model` takes it.
+    Named(String),
+}
+
 /// One agent the model can delegate to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
@@ -67,9 +78,8 @@ pub struct Agent {
     /// when none of the tools its file names exist, which no delegation
     /// runs with.
     pub tools: Option<Vec<&'static str>>,
-    /// The model its file names, as `/model` takes it; `None` for the
-    /// session's.
-    pub model: Option<String>,
+    /// The model it runs on.
+    pub model: AgentModel,
     /// Its system prompt, redacted.
     pub prompt: String,
     /// Its file; `None` for a built-in agent.
@@ -224,7 +234,7 @@ fn built_in(name: &str, description: &str, prompt: &str) -> Agent {
                 .filter(|tool| !BUILT_IN_LACKS.contains(tool))
                 .collect(),
         ),
-        model: None,
+        model: AgentModel::Unset,
         prompt: prompt.to_owned(),
         path: None,
     }
@@ -287,10 +297,11 @@ fn load(
         }
     };
     let model = match fields.as_mapping_get("model") {
-        None => None,
-        Some(model) => Some(model.as_str().ok_or("its model is not a string")?)
-            .filter(|model| *model != INHERIT)
-            .map(str::to_owned),
+        None => AgentModel::Unset,
+        Some(model) => match model.as_str().ok_or("its model is not a string")? {
+            INHERIT => AgentModel::Inherit,
+            named => AgentModel::Named(named.to_owned()),
+        },
     };
     let agent = Agent {
         name,

@@ -168,6 +168,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         fetcher: None,
         skills: Skills::default(),
         agents: Agents::default(),
+        roles: Roles::default(),
         pause: waits,
     }
 }

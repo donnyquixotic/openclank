@@ -46,6 +46,7 @@ impl Delegation {
             PermissionMode::Ask,
             None,
             FakeModels::default(),
+            Roles::default(),
         )
     }
 
@@ -55,6 +56,7 @@ impl Delegation {
         mode: PermissionMode,
         shell: Option<shell::Backend>,
         models: FakeModels,
+        roles: Roles,
     ) -> Self {
         let root = Scratch::new();
         root.file("repo/AGENTS.md", "Run the tests with make.\n");
@@ -86,6 +88,7 @@ impl Delegation {
         )));
         setup.shell = shell.map(|backend| Arc::new(backend) as Arc<_>);
         setup.agents = agents;
+        setup.roles = roles;
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&events);
         let session = Session::start(
@@ -306,6 +309,7 @@ fn a_file_replacing_a_built_in_gets_the_tools_it_lists_and_its_own_model() {
         PermissionMode::Ask,
         None,
         models,
+        Roles::default(),
     );
     d.say("Review it.");
     let request = &other.requests()[0];
@@ -486,6 +490,7 @@ fn run(turn: Turn<'_>) -> Asked {
         turn.mode,
         Some(backend),
         FakeModels::default(),
+        Roles::default(),
     );
     d.root.file("config/rules.toml", turn.rules);
     let (sender, receiver) = mpsc::channel(64);
@@ -765,6 +770,7 @@ fn undo_puts_back_an_agents_edit_to_a_file_the_turn_changed_and_leaves_its_other
         PermissionMode::AutoEdit,
         None,
         FakeModels::default(),
+        Roles::default(),
     );
     d.say("Fix it.");
     let read = |path: &str| fs::read_to_string(d.root.join("repo").join(path)).ok();
@@ -805,6 +811,7 @@ fn the_sessions_reads_do_not_count_for_an_agents_edit() {
         PermissionMode::AutoEdit,
         None,
         FakeModels::default(),
+        Roles::default(),
     );
     d.say("Fix it.");
     let (_, child) = d.records();
@@ -912,4 +919,65 @@ fn a_delegated_task_is_passed_on_as_written_and_invokes_no_skill() {
         d.provider.requests()[1].messages,
         [text(MessageRole::User, "/commit")]
     );
+}
+
+/// Which models the agents a session delegates to run on, with the roles
+/// `roles` names among `fake/strict` and `fake/cheap`: the requests each
+/// of those two received, after delegating to `agent`, defined by `files`.
+fn served(roles: &Roles, files: &[(&str, &str)], agent: &str) -> (usize, usize, usize) {
+    let strict = Arc::new(FakeProvider::new(vec![reply("Done.")]));
+    let cheap = Arc::new(FakeProvider::new(vec![reply("Done.")]));
+    let models = FakeModels {
+        models: vec![
+            ("strict".to_owned(), Arc::clone(&strict)),
+            ("cheap".to_owned(), Arc::clone(&cheap)),
+        ],
+        ..FakeModels::default()
+    };
+    // The session's model answers for an agent too when it runs on it; an
+    // answer left over is never asked for.
+    let answers = vec![delegating(agent, "Look."), reply("Done."), reply("Ok.")];
+    let mut d = Delegation::with(
+        files,
+        answers,
+        PermissionMode::Ask,
+        None,
+        models,
+        roles.clone(),
+    );
+    d.say("Go.");
+    (
+        strict.requests().len(),
+        cheap.requests().len(),
+        d.provider.requests().len(),
+    )
+}
+
+#[test]
+fn an_agent_without_a_model_runs_on_its_role_and_a_files_own_model_or_inherit_wins() {
+    let strict = || Some("fake/strict".parse().unwrap());
+    let cheap = || Some("fake/cheap".parse().unwrap());
+    let both = Roles {
+        reviewer: strict(),
+        agents: cheap(),
+        ..Roles::default()
+    };
+    // The reviewer runs on its role, any other agent on the agents role.
+    assert_eq!(served(&both, &[], "reviewer"), (1, 0, 2));
+    assert_eq!(served(&both, &[], "explorer"), (0, 1, 2));
+    // Without a reviewer role, the reviewer falls to the agents role.
+    let agents_only = Roles {
+        agents: cheap(),
+        ..Roles::default()
+    };
+    assert_eq!(served(&agents_only, &[], "reviewer"), (0, 1, 2));
+    // With no roles, as before, the session's model.
+    assert_eq!(served(&Roles::default(), &[], "explorer"), (0, 0, 3));
+    // `inherit` means the session's model, whatever the roles say.
+    let inheriting = agent(
+        "name: reviewer\ndescription: Mine.\nmodel: inherit",
+        "Look closely.",
+    );
+    let files = [("user/reviewer.md", inheriting.as_str())];
+    assert_eq!(served(&both, &files, "reviewer"), (0, 0, 3));
 }
