@@ -3,20 +3,14 @@
 //! configured keys replaced.
 
 use std::borrow::Cow;
-use std::io;
 
-use oclank_core::provider::{
-    Cache, ContentBlock, Message, MessageRole, ModelRequest, ProviderError, RefusedReason,
-    ToolChoice,
-};
+use oclank_core::provider::{Cache, ContentBlock, Message, MessageRole, ModelRequest, ToolChoice};
 use oclank_core::record::{Effort, JsonObject};
 use oclank_core::redact::Redactor;
 use serde::Serialize;
 
 use super::{Dialect, ReasoningParam};
-
-/// The most bytes a request body may take.
-pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+use crate::body::{Budget, RequestError, written};
 
 #[derive(Serialize)]
 struct Body<'a> {
@@ -113,28 +107,6 @@ struct WireFunction<'a> {
     parameters: &'a JsonObject,
 }
 
-/// Why a request was not built; nothing was sent.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum RequestError {
-    /// The body passes its bound or carries a credential.
-    #[error("the request was refused before it was sent: {0:?}")]
-    Refused(RefusedReason),
-    /// The request holds something this adapter cannot send.
-    #[error("the adapter cannot send {0}")]
-    Unsupported(&'static str),
-}
-
-impl From<RequestError> for ProviderError {
-    fn from(error: RequestError) -> Self {
-        match error {
-            RequestError::Refused(reason) => Self::Refused { reason },
-            RequestError::Unsupported(capability) => Self::Unsupported {
-                capability: capability.to_owned(),
-            },
-        }
-    }
-}
-
 /// The body of `request` in `dialect`, with every key `redactor` holds
 /// replaced.
 ///
@@ -142,16 +114,14 @@ impl From<RequestError> for ProviderError {
 ///
 /// Returns [`RequestError::Unsupported`] for an image, which this adapter
 /// does not send, and [`RequestError::Refused`] for a body past
-/// [`MAX_REQUEST_BYTES`].
+/// [`MAX_REQUEST_BYTES`](crate::body::MAX_REQUEST_BYTES).
 pub fn body(
     request: &ModelRequest,
     dialect: Dialect,
     cache: Cache,
     redactor: &Redactor,
 ) -> Result<Vec<u8>, RequestError> {
-    let mut budget = Budget {
-        left: MAX_REQUEST_BYTES,
-    };
+    let mut budget = Budget::new();
     let system_len = request.system.iter().map(|block| block.text.len()).sum();
     budget.take(system_len)?;
     let system: String = request
@@ -201,25 +171,8 @@ pub fn body(
             .map(|effort| ReasoningObject { effort }),
         cache_control: (cache == Cache::Requested).then_some(CacheControl { kind: "ephemeral" }),
     };
-    let mut writer = Bounded::new(MAX_REQUEST_BYTES);
-    // Borrowed strings and maps serialize without fail; the writer's bound is
-    // the one failure left.
-    serde_json::to_writer(&mut writer, &body).map_err(|_| TOO_LARGE)?;
-    let text = String::from_utf8(writer.bytes).map_err(|_| TOO_LARGE)?;
-    // A key's characters serialize as they are and the marker needs no
-    // escape, so the replaced body is still the same JSON.
-    let redacted = match redactor.redact(&text) {
-        Cow::Borrowed(_) => text,
-        Cow::Owned(redacted) => redacted,
-    };
-    if redacted.len() > MAX_REQUEST_BYTES {
-        return Err(TOO_LARGE);
-    }
-    Ok(redacted.into_bytes())
+    written(&body, redactor)
 }
-
-/// A body past the bound, or one the bound cut short.
-const TOO_LARGE: RequestError = RequestError::Refused(RefusedReason::RequestTooLarge);
 
 /// `Max` asks for the most the protocol names.
 const fn effort_name(effort: Effort) -> &'static str {
@@ -299,58 +252,6 @@ fn wire_messages<'a>(
         tool_call_id: None,
     });
     Ok(())
-}
-
-/// What the strings a body is built from may still allocate, so preparing a
-/// request cannot take much more memory than the body itself may.
-struct Budget {
-    left: usize,
-}
-
-impl Budget {
-    fn take(&mut self, bytes: usize) -> Result<(), RequestError> {
-        self.left = self.left.checked_sub(bytes).ok_or(TOO_LARGE)?;
-        Ok(())
-    }
-
-    /// A call's arguments as the JSON string the protocol carries, written
-    /// within what is left.
-    fn arguments(&mut self, args: &JsonObject) -> Result<String, RequestError> {
-        let mut writer = Bounded::new(self.left);
-        // Only the bound can fail a map with string keys.
-        serde_json::to_writer(&mut writer, args).map_err(|_| TOO_LARGE)?;
-        self.take(writer.bytes.len())?;
-        String::from_utf8(writer.bytes).map_err(|_| TOO_LARGE)
-    }
-}
-
-/// A writer that refuses to grow past its limit.
-struct Bounded {
-    bytes: Vec<u8>,
-    limit: usize,
-}
-
-impl Bounded {
-    const fn new(limit: usize) -> Self {
-        Self {
-            bytes: Vec::new(),
-            limit,
-        }
-    }
-}
-
-impl io::Write for Bounded {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if self.bytes.len() + buf.len() > self.limit {
-            return Err(io::Error::other("the request passes its bound"));
-        }
-        self.bytes.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

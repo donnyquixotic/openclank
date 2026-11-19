@@ -1,17 +1,11 @@
 //! The `openai_compatible` adapter against the offline fixture server: what
 //! it sends, and what each kind of response comes to.
 
-// The crate only compiles as a test, and the attribute lets the test
-// exemptions for `unwrap`, `expect` and `panic` apply to the helpers too.
-#![cfg(test)]
-
-mod fixture;
-
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fixture::{Fixture, Piece, Reply};
+use super::fixture::{Fixture, Piece, Reply};
 use oclank_core::provider::{
     Cache, Capabilities, ContentBlock, EndpointId, InvalidReason, Limits, Message, MessageRole,
     ModelId, ModelRef, ModelRequest, Provider, ProviderError, Reasoning, RefusedReason, StopReason,

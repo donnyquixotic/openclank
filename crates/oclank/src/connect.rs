@@ -8,13 +8,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::{env, iter};
 
-use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Protocol, Provider};
+use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider};
 use oclank_core::record::{Binding, PermissionMode};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened};
 use oclank_providers::catalog::{Catalog, CatalogError};
 use oclank_providers::http::EndpointError;
-use oclank_providers::openai::OpenAiCompatible;
 use oclank_providers::{Echo, Proxy, ProxyError};
 
 use crate::config::{Config, EndpointConfig};
@@ -46,8 +45,6 @@ pub(crate) enum ConnectError {
     NotInCatalog(String),
     #[error("`{0}` is not configured")]
     NotConfigured(String),
-    #[error("endpoint `{0}` speaks anthropic_messages, which is not in this build")]
-    Protocol(String),
     #[error(
         "endpoint `{0}` takes a key, and a session reads keys only as it starts: start a new session on it"
     )]
@@ -213,22 +210,20 @@ impl Switchable {
         } else {
             return Err(ConnectError::KeyAtStart(model.endpoint.to_string()));
         };
-        if endpoint.protocol == Protocol::AnthropicMessages {
-            return Err(ConnectError::Protocol(model.endpoint.to_string()));
-        }
         let entry = catalog
             .entry(model)
             .ok_or_else(|| ConnectError::NotInCatalog(model.to_string()))?;
-        let described = endpoint.endpoint(model.endpoint.clone(), key.map(Key::into_credential));
-        let provider = OpenAiCompatible::new(
-            described,
-            entry.capabilities(),
-            Arc::clone(&self.redactor),
-            self.proxy.clone(),
-        )
-        .map_err(ConnectError::Endpoint)?;
+        let provider = endpoint
+            .adapter(
+                model.endpoint.clone(),
+                key.map(Key::into_credential),
+                entry.capabilities(),
+                Arc::clone(&self.redactor),
+                self.proxy.clone(),
+            )
+            .map_err(ConnectError::Endpoint)?;
         Ok(Opened {
-            provider: Arc::new(provider),
+            provider,
             prices: entry.prices,
         })
     }
@@ -243,11 +238,7 @@ impl Switchable {
         let others = self
             .endpoints
             .iter()
-            .filter(|(id, endpoint)| {
-                **id != self.endpoint
-                    && endpoint.key.is_none()
-                    && endpoint.protocol == Protocol::OpenAiCompatible
-            })
+            .filter(|(id, endpoint)| **id != self.endpoint && endpoint.key.is_none())
             .map(|(id, _)| id);
         iter::once(&self.endpoint)
             .chain(others)

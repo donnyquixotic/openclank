@@ -64,7 +64,8 @@ impl Session {
         let caps = self.capabilities();
         let op = self.writer.next_seq();
         let mut request = self.request(messages, &caps, op);
-        request.tools = Vec::new();
+        // The tools stay, since a protocol may refuse earlier calls without
+        // them and the cached prefix holds them; none may be called.
         request.tool_choice = ToolChoice::None;
         // Attempts as a turn's request makes them, under the same retry
         // policy; each is recorded under the one operation.

@@ -7,6 +7,8 @@ use oclank_core::record::{Seq, SessionId};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::body::{MAX_REQUEST_BYTES, RequestError};
+use oclank_core::provider::RefusedReason;
 
 fn request(messages: Vec<Message>) -> ModelRequest {
     ModelRequest {
@@ -280,26 +282,6 @@ fn parts_too_large_for_any_body_are_refused_before_they_are_built() {
             &Redactor::new()
         ),
         too_large
-    );
-}
-
-#[test]
-fn the_budget_refuses_what_it_cannot_hold_before_it_is_built() {
-    let mut budget = Budget { left: 10 };
-    budget.take(4).unwrap();
-    assert_eq!(budget.left, 6);
-    assert_eq!(
-        budget.take(7),
-        Err(RequestError::Refused(RefusedReason::RequestTooLarge))
-    );
-    let args: JsonObject = serde_json::from_value(json!({"k": "v"})).unwrap();
-    let mut budget = Budget { left: 9 };
-    assert_eq!(budget.arguments(&args).unwrap(), r#"{"k":"v"}"#);
-    assert_eq!(budget.left, 0);
-    let mut budget = Budget { left: 8 };
-    assert_eq!(
-        budget.arguments(&args),
-        Err(RequestError::Refused(RefusedReason::RequestTooLarge))
     );
 }
 

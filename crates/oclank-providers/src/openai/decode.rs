@@ -11,6 +11,7 @@ use oclank_core::provider::{
 use serde::Deserialize;
 
 use super::ReasoningField;
+use crate::exchange::Decode;
 use crate::sse::Frame;
 
 /// One streamed chunk; every field the decoder does not read is ignored.
@@ -181,53 +182,6 @@ impl Decoder {
             done: false,
             calls: BTreeMap::new(),
             usage: None,
-        }
-    }
-
-    /// The usage seen so far: what a failure of the stream carries.
-    #[must_use]
-    pub fn usage_seen(&self) -> UsageSeen {
-        UsageSeen(self.usage.map(WireUsage::pending))
-    }
-
-    /// The events one frame stands for.
-    ///
-    /// # Errors
-    ///
-    /// Returns why the stream broke the protocol: a chunk that is not JSON
-    /// or carries an error, content after the finish reason, a second finish
-    /// reason that differs from the first, a call that never named itself,
-    /// or argument text past its bound before its call could start.
-    pub fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, InvalidReason> {
-        let mut events = Vec::new();
-        match frame {
-            Frame::Data(text) => {
-                let chunk: Chunk =
-                    serde_json::from_str(&text).map_err(|_| InvalidReason::Protocol)?;
-                self.chunk(chunk, &mut events)?;
-            }
-            Frame::Done => self.terminate(&mut events)?,
-        }
-        Ok(events)
-    }
-
-    /// Whether `[DONE]` was decoded, after which nothing can change the
-    /// response.
-    #[must_use]
-    pub const fn is_done(&self) -> bool {
-        self.done
-    }
-
-    /// Checks that the stream reached `[DONE]` before it ended.
-    ///
-    /// # Errors
-    ///
-    /// Returns `EofBeforeDone` when it did not.
-    pub const fn end(&self) -> Result<(), InvalidReason> {
-        if self.done {
-            Ok(())
-        } else {
-            Err(InvalidReason::EofBeforeDone)
         }
     }
 
@@ -417,6 +371,42 @@ impl Decoder {
         });
         events.push(StreamEvent::Done);
         Ok(())
+    }
+}
+
+/// A frame breaks the protocol when it is not JSON or carries an error,
+/// brings content after the finish reason or a second finish reason that
+/// differs from the first, or holds argument text past its bound before
+/// its call could start; a call that never named itself breaks it at the
+/// stop.
+impl Decode for Decoder {
+    fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, InvalidReason> {
+        let mut events = Vec::new();
+        match frame {
+            Frame::Data(text) => {
+                let chunk: Chunk =
+                    serde_json::from_str(&text).map_err(|_| InvalidReason::Protocol)?;
+                self.chunk(chunk, &mut events)?;
+            }
+            Frame::Done => self.terminate(&mut events)?,
+        }
+        Ok(events)
+    }
+
+    fn is_done(&self) -> bool {
+        self.done
+    }
+
+    fn end(&self) -> Result<(), InvalidReason> {
+        if self.done {
+            Ok(())
+        } else {
+            Err(InvalidReason::EofBeforeDone)
+        }
+    }
+
+    fn usage_seen(&self) -> UsageSeen {
+        UsageSeen(self.usage.map(WireUsage::pending))
     }
 }
 

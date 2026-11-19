@@ -151,14 +151,18 @@ base_url = "ftp://llm.example/v1"
 [endpoints.native]
 protocol = "anthropic_messages"
 base_url = "https://api.anthropic.com"
+
+[endpoints.native-ftp]
+protocol = "anthropic_messages"
+base_url = "ftp://api.example"
 "#;
     let checks = report(Some(text), None);
     let plain = line(&checks, "endpoint plain");
     assert_eq!(plain.status, Status::Fail);
     assert!(plain.detail.contains("`ftp`"), "{plain:?}");
     let native = line(&checks, "endpoint native");
-    assert_eq!(native.status, Status::Fail);
-    assert!(native.detail.contains("anthropic_messages"), "{native:?}");
+    assert_eq!(native.status, Status::Ok, "{native:?}");
+    assert_eq!(line(&checks, "endpoint native-ftp").status, Status::Fail);
 }
 
 #[test]

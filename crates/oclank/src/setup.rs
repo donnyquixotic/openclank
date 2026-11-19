@@ -19,10 +19,10 @@ use std::process::ExitCode;
 use oclank_core::provider::{ENDPOINT_ID_RULE, EndpointId, MAX_MODEL_ID_BYTES, ModelId, ModelRef};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError, KeyNeed, Preset};
-use oclank_providers::openai::Endpoint;
 
 use crate::config::{
     self, BUILT_IN, Change, Config, ConfigError, EndpointConfig, KeySource, NewEntry,
+    check_endpoint,
 };
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, Kept, Key, KeyError, KeyStore, Keychain};
@@ -290,14 +290,8 @@ fn base_url(cx: &mut Context<'_>, preset: &Preset, id: &EndpointId) -> Result<St
             (None, true) => continue,
             (_, false) => answer,
         };
-        let candidate = Endpoint {
-            id: id.clone(),
-            base_url: url,
-            credential: None,
-            dialect: preset.dialect,
-        };
-        match candidate.check() {
-            Ok(()) => return Ok(candidate.base_url),
+        match check_endpoint(id, preset.protocol, &url) {
+            Ok(()) => return Ok(url),
             Err(error) => cx.say(&format!("That URL cannot be used: {error}."))?,
         }
     }

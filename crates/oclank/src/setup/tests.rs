@@ -258,7 +258,7 @@ fn a_keychain_that_cannot_take_the_key_leaves_it_in_a_private_file() {
 #[test]
 fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
     let keychain = FakeKeychain::default();
-    let run = run_with(&["3", "", "", "", "qwen3-coder"], &keychain);
+    let run = run_with(&["4", "", "", "", "qwen3-coder"], &keychain);
     run.result.as_ref().unwrap();
     let config = run.config();
     let endpoint = &config.endpoints[&id("local")];
@@ -278,7 +278,7 @@ fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
 fn a_model_name_past_the_bound_is_asked_for_again() {
     let keychain = FakeKeychain::default();
     let long = "m".repeat(MAX_MODEL_ID_BYTES + 1);
-    let run = run_with(&["3", "", "", "", &long, "qwen3-coder"], &keychain);
+    let run = run_with(&["4", "", "", "", &long, "qwen3-coder"], &keychain);
     run.result.as_ref().unwrap();
     assert_eq!(
         run.config().models[0].model.to_string(),
@@ -296,7 +296,7 @@ fn another_endpoint_is_named_and_its_url_checked() {
     let keychain = FakeKeychain::default();
     let run = run_with(
         &[
-            "4",
+            "5",
             "Corp/LLM",
             "echo",
             "corp",
@@ -335,7 +335,7 @@ fn numbers_out_of_range_are_asked_again() {
     );
     run.result.as_ref().unwrap();
     let said = run.script.said.join("\n");
-    assert_eq!(said.matches("Answer with a number from 1 to 4.").count(), 3);
+    assert_eq!(said.matches("Answer with a number from 1 to 5.").count(), 3);
     assert_eq!(said.matches("Answer with a number from 1 to 3.").count(), 1);
     assert_eq!(run.config().model.unwrap().to_string(), "openai/gpt-6-luna");
 }
@@ -444,7 +444,7 @@ fn a_pasted_key_is_taken_as_typed_but_for_its_line_ending() {
 fn a_pasted_answer_of_whitespace_is_refused() {
     let spaces = " ".repeat(8);
     let model = format!("a{spaces}b");
-    let run = run_with(&["3", "", &spaces, "", &model], &FakeKeychain::default());
+    let run = run_with(&["4", "", &spaces, "", &model], &FakeKeychain::default());
     run.result.as_ref().unwrap();
     let said = run.script.said.join("\n");
     assert!(

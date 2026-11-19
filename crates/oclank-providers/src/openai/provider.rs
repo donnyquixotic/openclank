@@ -1,30 +1,23 @@
 //! The `openai_compatible` adapter: one chat-completions request per
 //! attempt, sent to the configured base URL, its credential in the
-//! `Authorization` header and nowhere else, and its response read in bounded
-//! chunks through the framer and the decoder. The adapter never retries:
+//! `Authorization` header and nowhere else. The adapter never retries:
 //! every failure is reported as the variant that says what it proves.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
-use std::time::Duration;
 
 use oclank_core::provider::{
-    BoxStream, Capabilities, EndpointId, InvalidReason, ModelId, ModelRequest, Protocol, Provider,
-    ProviderError, RefusedReason, StreamEvent, UsageSeen,
+    BoxStream, Capabilities, EndpointId, ModelId, ModelRequest, Protocol, Provider, ProviderError,
+    StreamEvent,
 };
 use oclank_core::redact::Redactor;
-use reqwest::Response;
+use reqwest::RequestBuilder;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{Decoder, Dialect, body};
 use crate::Proxy;
-use crate::http::{
-    Credential, EndpointError, Failed, Raced, Target, cancelled, race, refused, status_failure,
-    transport,
-};
-use crate::sse::{Framer, MAX_CHUNK_BYTES};
+use crate::exchange::{self, Wire};
+use crate::http::{Credential, EndpointError, Failed, Target};
 
 /// An `openai_compatible` endpoint, as setup describes it.
 #[derive(Clone, Debug)]
@@ -112,192 +105,33 @@ impl Provider for OpenAiCompatible {
         request: ModelRequest,
         cancel: CancellationToken,
     ) -> BoxStream<'_, Result<StreamEvent, ProviderError>> {
-        let exchange = Exchange {
-            adapter: self,
-            cancel,
-            phase: Phase::Start(Box::new(request)),
-            pending: VecDeque::new(),
-        };
-        Box::pin(futures_util::stream::unfold(exchange, Exchange::next))
+        exchange::stream(self, request, cancel)
     }
 }
 
-/// One request and its response, as the stream walks them.
-struct Exchange<'a> {
-    adapter: &'a OpenAiCompatible,
-    cancel: CancellationToken,
-    phase: Phase,
-    /// Decoded items not yet yielded, a failure last.
-    pending: VecDeque<Result<StreamEvent, ProviderError>>,
-}
+impl Wire for OpenAiCompatible {
+    type Decoder = Decoder;
 
-enum Phase {
-    Start(Box<ModelRequest>),
-    Reading(Box<Reading>),
-    Ended,
-}
-
-/// A response being read.
-struct Reading {
-    response: Response,
-    framer: Framer,
-    decoder: Decoder,
-    idle: Duration,
-    deadline: Instant,
-}
-
-impl Exchange<'_> {
-    async fn next(mut self) -> Option<(Result<StreamEvent, ProviderError>, Self)> {
-        loop {
-            if let Some(item) = self.pending.pop_front() {
-                return Some((item, self));
-            }
-            self.phase = match std::mem::replace(&mut self.phase, Phase::Ended) {
-                Phase::Ended => return None,
-                Phase::Start(request) => match self.open(*request).await {
-                    Ok(reading) => Phase::Reading(Box::new(reading)),
-                    Err(error) => {
-                        self.pending.push_back(Err(*error));
-                        Phase::Ended
-                    }
-                },
-                Phase::Reading(reading) => self.read(reading).await,
-            };
-        }
-    }
-
-    /// Builds and sends the request, and returns its response once it is a
-    /// success.
-    async fn open(&self, request: ModelRequest) -> Result<Reading, Failed> {
-        let adapter = self.adapter;
+    fn prepare(&self, request: &ModelRequest) -> Result<(RequestBuilder, Decoder), Failed> {
         let body = body(
-            &request,
-            adapter.dialect,
-            adapter.capabilities.cache,
-            &adapter.redactor,
+            request,
+            self.dialect,
+            self.capabilities.cache,
+            &self.redactor,
         )
         .map_err(|error| Box::new(error.into()))?;
-        let (idle, deadline) = (
-            request.limits.idle_timeout,
-            Instant::now() + request.limits.total_timeout,
-        );
-        let mut post = Target::client(idle, &adapter.proxy)?
-            .post(adapter.target.url.clone())
+        let mut post = Target::client(request.limits.idle_timeout, &self.proxy)?
+            .post(self.target.url.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "text/event-stream")
             .body(body);
-        if let Some(credential) = &adapter.credential {
+        if let Some(credential) = &self.credential {
             post = post.bearer_auth(&credential.0);
         }
-        let response = match race(post.send(), &self.cancel, idle, deadline).await {
-            Raced::Done(Ok(response)) => response,
-            // A connection that never opened, refused or unresolved, carried
-            // no byte of the request.
-            Raced::Done(Err(error)) if error.is_connect() => {
-                return Err(Box::new(refused(RefusedReason::ConnectionRefused)));
-            }
-            Raced::Done(Err(_)) => {
-                return Err(Box::new(transport(
-                    "the request failed",
-                    UsageSeen::default(),
-                )));
-            }
-            Raced::TimedOut => {
-                return Err(Box::new(transport(
-                    "no response in time",
-                    UsageSeen::default(),
-                )));
-            }
-            Raced::Cancelled => return Err(Box::new(cancelled(UsageSeen::default()))),
-        };
-        if !response.status().is_success() {
-            let failure =
-                status_failure(response, &adapter.redactor, &self.cancel, idle, deadline).await;
-            return Err(Box::new(failure));
-        }
-        Ok(Reading {
-            response,
-            framer: Framer::new(),
-            decoder: Decoder::new(adapter.dialect.reasoning_delta_field),
-            idle,
-            deadline,
-        })
+        Ok((post, Decoder::new(self.dialect.reasoning_delta_field)))
     }
 
-    /// Reads the next chunk and queues what it decodes to; the response ends
-    /// at `[DONE]`, at its end, or at a failure, which is queued last.
-    async fn read(&mut self, mut reading: Box<Reading>) -> Phase {
-        let (idle, deadline) = (reading.idle, reading.deadline);
-        let failure = match race(reading.response.chunk(), &self.cancel, idle, deadline).await {
-            Raced::Done(Ok(Some(bytes))) => bytes
-                .chunks(MAX_CHUNK_BYTES)
-                .try_for_each(|piece| self.decode(&mut reading, piece))
-                .err()
-                .map(|reason| invalid(reason, &reading.decoder)),
-            Raced::Done(Ok(None)) => self
-                .finish(&mut reading)
-                .err()
-                .map(|reason| invalid(reason, &reading.decoder)),
-            Raced::Done(Err(_)) => Some(transport(
-                "the response broke off",
-                reading.decoder.usage_seen(),
-            )),
-            Raced::TimedOut => Some(transport(
-                "the response went silent",
-                reading.decoder.usage_seen(),
-            )),
-            Raced::Cancelled => Some(cancelled(reading.decoder.usage_seen())),
-        };
-        if let Some(failure) = failure {
-            self.pending.push_back(Err(failure));
-            return Phase::Ended;
-        }
-        // Nothing after `[DONE]` can change the outcome, so the response is
-        // not read further.
-        if reading.decoder.is_done() {
-            Phase::Ended
-        } else {
-            Phase::Reading(reading)
-        }
-    }
-
-    /// Frames and decodes one piece of at most a chunk, queuing every event
-    /// before any failure. Nothing after `[DONE]` is a failure, so the
-    /// outcome does not depend on where the reads fall.
-    fn decode(&mut self, reading: &mut Reading, piece: &[u8]) -> Result<(), InvalidReason> {
-        if reading.decoder.is_done() {
-            return Ok(());
-        }
-        let mut completed = Vec::new();
-        let framed = reading.framer.push(piece, &mut completed);
-        for frame in completed {
-            let events = reading.decoder.frame(frame)?;
-            self.pending.extend(events.into_iter().map(Ok));
-            if reading.decoder.is_done() {
-                return Ok(());
-            }
-        }
-        framed
-    }
-
-    /// Ends the response at its end: a last frame, then `[DONE]` or not.
-    fn finish(&mut self, reading: &mut Reading) -> Result<(), InvalidReason> {
-        if let Some(frame) = reading.framer.finish()?
-            && !reading.decoder.is_done()
-        {
-            let events = reading.decoder.frame(frame)?;
-            self.pending.extend(events.into_iter().map(Ok));
-        }
-        reading.decoder.end()
+    fn redactor(&self) -> &Redactor {
+        &self.redactor
     }
 }
-
-fn invalid(reason: InvalidReason, decoder: &Decoder) -> ProviderError {
-    ProviderError::InvalidDelivery {
-        reason,
-        usage: decoder.usage_seen(),
-    }
-}
-
-#[cfg(test)]
-mod tests;

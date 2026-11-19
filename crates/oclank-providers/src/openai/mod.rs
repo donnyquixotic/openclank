@@ -10,7 +10,7 @@ mod request;
 
 pub use decode::Decoder;
 pub use provider::{Endpoint, OpenAiCompatible};
-pub use request::{MAX_REQUEST_BYTES, RequestError, body};
+pub use request::body;
 use serde::Deserialize;
 
 /// How an endpoint's chat-completions dialect differs from the reference;

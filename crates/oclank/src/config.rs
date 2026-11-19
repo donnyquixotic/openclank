@@ -11,13 +11,17 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use oclank_core::provider::{EndpointId, IdError, ModelRef, ModelRefError, Protocol};
+use oclank_core::provider::{
+    Capabilities, EndpointId, IdError, ModelRef, ModelRefError, Protocol, Provider,
+};
 use oclank_core::record::PermissionMode;
-use oclank_providers::Echo;
+use oclank_core::redact::Redactor;
 use oclank_providers::catalog::{CatalogEntry, CatalogError};
-use oclank_providers::http::Credential;
-use oclank_providers::openai::{Dialect, Endpoint};
+use oclank_providers::http::{Credential, EndpointError};
+use oclank_providers::openai::{Dialect, OpenAiCompatible};
+use oclank_providers::{Echo, Proxy, anthropic, openai};
 use serde::Deserialize;
 
 /// The file's name in the configuration directory.
@@ -59,15 +63,65 @@ pub(crate) struct EndpointConfig {
 }
 
 impl EndpointConfig {
-    /// The adapter's description of this endpoint, named `id`, sending
-    /// `credential`.
-    pub(crate) fn endpoint(&self, id: EndpointId, credential: Option<Credential>) -> Endpoint {
-        Endpoint {
+    /// The adapter for this endpoint, named `id`, sending `credential`
+    /// through `proxy`, for models that can do what `capabilities` says.
+    pub(crate) fn adapter(
+        &self,
+        id: EndpointId,
+        credential: Option<Credential>,
+        capabilities: Capabilities,
+        redactor: Arc<Redactor>,
+        proxy: Proxy,
+    ) -> Result<Arc<dyn Provider>, EndpointError> {
+        let base_url = self.base_url.clone();
+        Ok(match self.protocol {
+            Protocol::OpenAiCompatible => Arc::new(OpenAiCompatible::new(
+                openai::Endpoint {
+                    id,
+                    base_url,
+                    credential,
+                    dialect: self.dialect,
+                },
+                capabilities,
+                redactor,
+                proxy,
+            )?),
+            Protocol::AnthropicMessages => Arc::new(anthropic::AnthropicMessages::new(
+                anthropic::Endpoint {
+                    id,
+                    base_url,
+                    credential,
+                },
+                capabilities,
+                redactor,
+                proxy,
+            )?),
+        })
+    }
+}
+
+/// Checks that an endpoint named `id` speaking `protocol` at `base_url` can
+/// be sent to.
+pub(crate) fn check_endpoint(
+    id: &EndpointId,
+    protocol: Protocol,
+    base_url: &str,
+) -> Result<(), EndpointError> {
+    let (id, base_url) = (id.clone(), base_url.to_owned());
+    match protocol {
+        Protocol::OpenAiCompatible => openai::Endpoint {
             id,
-            base_url: self.base_url.clone(),
-            credential,
-            dialect: self.dialect,
+            base_url,
+            credential: None,
+            dialect: Dialect::default(),
         }
+        .check(),
+        Protocol::AnthropicMessages => anthropic::Endpoint {
+            id,
+            base_url,
+            credential: None,
+        }
+        .check(),
     }
 }
 
