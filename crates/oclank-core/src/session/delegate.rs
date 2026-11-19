@@ -20,9 +20,9 @@ use tokio_util::sync::CancellationToken;
 use super::commands::{DRAIN_LIMIT, Refusal};
 use super::compact::text_of;
 use super::inbox::{Inbound, Woke};
-use super::model::Active;
+use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
-use crate::agents::{Agent, Agents};
+use crate::agents::{Agent, AgentModel, Agents};
 use crate::frontend::Command;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
@@ -108,32 +108,31 @@ impl Session {
         self.finish_call(op, ToolStatus::Error, None, Some(error), 0, text)
     }
 
-    /// The model `agent` runs on: its file's, or the session's when it names
-    /// none or the one it names can't be used, which a notice then says.
+    /// The model `agent` runs on: its file's, or for none the reviewer role
+    /// (for the reviewer) and then the agents role, or the session's; and
+    /// the session's for `inherit`, or when its file's can't be used, with
+    /// a notice naming both.
     fn model_of(&mut self, agent: &Agent) -> Result<Active, SessionError> {
-        let session = self.active.clone();
-        let Some(named) = &agent.model else {
-            return Ok(session);
+        let session = self.implementer.clone();
+        let named = match &agent.model {
+            AgentModel::Inherit => return Ok(session),
+            AgentModel::Unset => {
+                let reviewer = self
+                    .roles
+                    .reviewer
+                    .as_ref()
+                    .filter(|_| agent.name == "reviewer");
+                return Ok(reviewer
+                    .or(self.roles.agents.as_ref())
+                    .cloned()
+                    .unwrap_or(session));
+            }
+            AgentModel::Named(named) => named,
         };
         let opened = named
             .parse::<ModelRef>()
             .map_err(|error| error.to_string())
-            .and_then(|model| {
-                let opened = self
-                    .models
-                    .open(&model)
-                    .map_err(|error| error.to_string())?;
-                if *opened.provider.endpoint() == model.endpoint {
-                    Ok(Active {
-                        model,
-                        effort: None,
-                        provider: opened.provider,
-                        prices: opened.prices,
-                    })
-                } else {
-                    Err("its endpoint is served by another adapter".to_owned())
-                }
-            });
+            .and_then(|model| self.open_model(&model));
         match opened {
             Ok(active) => Ok(active),
             Err(why) => {
@@ -179,6 +178,7 @@ impl Session {
             fetcher: self.fetcher.clone(),
             skills: self.skills.clone(),
             agents: Agents::default(),
+            roles: Roles::default(),
             pause: Arc::clone(&self.pause),
         };
         let mut child = Self::new(writer, Vec::new(), setup, Arc::clone(&self.events))?;

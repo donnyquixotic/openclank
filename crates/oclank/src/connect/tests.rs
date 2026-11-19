@@ -6,6 +6,7 @@ use oclank_core::provider::{EndpointId, ModelId, Protocol};
 use super::*;
 use crate::config;
 use crate::fixture::{KEY, Scratch};
+use crate::keys::Keychain;
 use crate::keys::fake::FakeKeychain;
 
 const CONFIG: &str = r#"
@@ -126,7 +127,7 @@ fn failure(endpoint: &str, name: &str) -> ConnectError {
 fn every_configured_key_is_redacted_and_nothing_else() {
     let keychain = FakeKeychain::with("openrouter", KEY);
     let other = "leaky-key-0123456789";
-    crate::keys::Keychain::write(&keychain, "leaky", other).unwrap();
+    keychain.write("leaky", other).unwrap();
     let mut redactor = Redactor::new();
     let connection = attempt_with(
         &keychain,
@@ -282,4 +283,18 @@ fn a_session_on_the_echo_can_switch_only_to_the_echo() {
         Err(ConnectError::NotConfigured(name)) if name == "openrouter"
     ));
     assert_eq!(connection.models.names(), Vec::<ModelRef>::new());
+}
+
+#[test]
+fn a_switch_reaches_another_endpoint_whose_key_was_read_at_start() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    keychain.write("leaky", "another-key-0123456789").unwrap();
+    let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
+    // Its key was read, so the switch gets as far as the endpoint's address,
+    // which in this configuration cannot be used.
+    assert!(matches!(
+        connection.models.opened(&model("leaky", "m")),
+        Err(ConnectError::Endpoint(_))
+    ));
+    assert!(connection.models.names().contains(&model("leaky", "m")));
 }

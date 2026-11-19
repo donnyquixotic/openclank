@@ -42,7 +42,7 @@ fn the_built_in_agents_lack_the_edit_tools_and_run_on_the_session_model() {
         let tools = agent.tools.as_ref().unwrap();
         assert!(!tools.contains(&"edit") && !tools.contains(&"write"));
         assert!(tools.contains(&"shell") && tools.contains(&"read"));
-        assert_eq!(agent.model, None);
+        assert_eq!(agent.model, AgentModel::Unset);
         assert_eq!(agent.path, None);
     }
     insta::assert_snapshot!(
@@ -95,7 +95,7 @@ fn a_file_named_like_a_built_in_replaces_it_with_its_own_tools_and_model() {
     )]);
     let reviewer = agents.get("reviewer").unwrap();
     assert_eq!(reviewer.tools, Some(vec!["read", "grep", "edit"]));
-    assert_eq!(reviewer.model.as_deref(), Some("other/strict"));
+    assert_eq!(reviewer.model, AgentModel::Named("other/strict".to_owned()));
     assert_eq!(reviewer.prompt, "be strict");
 }
 
@@ -110,7 +110,7 @@ fn tools_may_be_a_list_unknown_names_are_dropped_and_said_and_other_fields_ignor
     )]);
     let a = agents.get("a").unwrap();
     assert_eq!(a.tools, Some(vec!["read", "web_fetch"]));
-    assert_eq!(a.model, None, "inherit is the session's model");
+    assert_eq!(a.model, AgentModel::Inherit);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].contains("the agent a in") && problems[0].contains("no tool Bash"),

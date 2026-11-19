@@ -35,6 +35,9 @@ impl Session {
         if !std::mem::take(&mut self.compact_asked) || self.quitting {
             return Ok(());
         }
+        // Between turns, on the model the next turn would run on: a planner
+        // only while planning.
+        self.take_next_model();
         self.compact(&quit.child_token()).await.map(drop)
     }
 
