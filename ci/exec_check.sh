@@ -62,7 +62,8 @@ holds_key() {
 run() {
     local name=$1 want=$2 input=$3 got=0
     shift 3
-    "$oclank" exec "$@" < "$input" > "$root/out/$name.out" 2> "$root/out/$name.err" || got=$?
+    # --model wins over an OCLANK_MODEL the caller may have exported.
+    "$oclank" exec --model anthropic/claude-haiku-5-5 "$@" < "$input" > "$root/out/$name.out" 2> "$root/out/$name.err" || got=$?
     echo "== $name: exit $got, expected $want"
     if holds_key "$root/out/$name.out" "$root/out/$name.err"; then
         echo "(output withheld: it holds the key)"
