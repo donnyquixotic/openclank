@@ -36,6 +36,7 @@ pub struct Opened {
 }
 
 /// The model a turn runs on, with its adapter and what it costs.
+#[derive(Clone)]
 pub(super) struct Active {
     pub(super) model: ModelRef,
     pub(super) effort: Option<Effort>,

@@ -60,7 +60,7 @@ pub(crate) const HELP: [&str; 26] = [
     "  /config              the settings and the files they come from",
     "  /compact             summarize the earlier turns to free context",
     "  /undo                put back the files the last turn changed; again for the turn before",
-    "                       (a command's changes stay, except to a file the turn's edits changed)",
+    "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)",
     "  /diff                the working tree's changes, untracked files included",
     "  /init [text]         have the model draft an AGENTS.md",
     "  /plan <task>         explore read-only and propose a plan to accept",
@@ -408,6 +408,7 @@ mod tests {
             workspace: "/work".to_owned(),
             started_at: at.to_owned(),
             first_input: input.map(str::to_owned),
+            parent: None,
         };
         let sessions = [
             session(

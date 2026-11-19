@@ -5,8 +5,8 @@ use oclank_core::frontend::Permissions;
 use oclank_core::permissions::Decision;
 use oclank_core::record::{Op, ToolCall, ToolIntent, ToolOutcome, ToolStatus};
 use oclank_core::tools::DelegateArgs;
-use serde_json::Value;
 use ratatui::style::{Color, Modifier, Style};
+use serde_json::Value;
 
 use super::{Transcript, error_row, note_row};
 use crate::row::Row;
@@ -36,7 +36,10 @@ impl Delegation {
         let mut rows = vec![call];
         rows.extend(self.progress.as_deref().map(|progress| {
             let mut row = Row::default();
-            row.push(&format!("  └ {progress}"), Style::new().add_modifier(Modifier::DIM));
+            row.push(
+                &format!("  └ {progress}"),
+                Style::new().add_modifier(Modifier::DIM),
+            );
             row
         }));
         rows
@@ -49,7 +52,13 @@ impl Transcript {
         if intent.tool != DelegateArgs::NAME {
             return;
         }
-        let arg = |key| intent.args.get(key).and_then(Value::as_str).unwrap_or_default();
+        let arg = |key| {
+            intent
+                .args
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
         let task = arg("task").lines().next().unwrap_or_default();
         self.delegations.insert(
             intent.op,
@@ -171,10 +180,8 @@ impl Transcript {
             row.push(&delegation.call, Style::new().add_modifier(Modifier::BOLD));
             [row]
         });
-        let rows = call.chain(outcome
-            .result
-            .split('\n')
-            .map(|line| {
+        let rows = call
+            .chain(outcome.result.split('\n').map(|line| {
                 if outcome.status == ToolStatus::Ok {
                     note_row(line)
                 } else {

@@ -108,12 +108,7 @@ impl Session {
     /// The model `agent` runs on: its file's, or the session's when it names
     /// none or the one it names can't be used, which a notice then says.
     fn model_of(&mut self, agent: &Agent) -> Result<Active, SessionError> {
-        let session = Active {
-            model: self.active.model.clone(),
-            effort: self.active.effort,
-            provider: Arc::clone(&self.active.provider),
-            prices: self.active.prices,
-        };
+        let session = self.active.clone();
         let Some(named) = &agent.model else {
             return Ok(session);
         };
@@ -121,7 +116,10 @@ impl Session {
             .parse::<ModelRef>()
             .map_err(|error| error.to_string())
             .and_then(|model| {
-                let opened = self.models.open(&model).map_err(|error| error.to_string())?;
+                let opened = self
+                    .models
+                    .open(&model)
+                    .map_err(|error| error.to_string())?;
                 if *opened.provider.endpoint() == model.endpoint {
                     Ok(Active {
                         model,
@@ -255,7 +253,10 @@ fn ending(child: &Session, finished: TurnFinished) -> (ToolStatus, String) {
     match finished.reason {
         TurnEnd::Completed => {
             let text = final_message(child);
-            (ToolStatus::Ok, text.unwrap_or_else(|| NO_MESSAGE.to_owned()))
+            (
+                ToolStatus::Ok,
+                text.unwrap_or_else(|| NO_MESSAGE.to_owned()),
+            )
         }
         TurnEnd::Cancelled => (ToolStatus::Cancelled, STOPPED.to_owned()),
         TurnEnd::MaxSteps => (
@@ -269,7 +270,8 @@ fn ending(child: &Session, finished: TurnFinished) -> (ToolStatus, String) {
             ToolStatus::Error,
             format!(
                 "The agent failed: {}. Any changes it made remain.",
-                failure(child).unwrap_or("its turn ended in an error")
+                failure(child).map_or("its turn ended in an error", |why| why
+                    .trim_end_matches('.'))
             ),
         ),
     }
@@ -290,9 +292,15 @@ fn final_message(child: &Session) -> Option<String> {
 
 /// Why the agent's turn ended in an error, as its records say last.
 fn failure(child: &Session) -> Option<&str> {
-    child.records.iter().rev().find_map(|record| match &record.body {
-        RecordBody::RequestOutcome(outcome) => outcome.error.as_ref().map(|error| error.message.as_str()),
-        RecordBody::Error(error) => Some(error.message.as_str()),
-        _ => None,
-    })
+    child
+        .records
+        .iter()
+        .rev()
+        .find_map(|record| match &record.body {
+            RecordBody::RequestOutcome(outcome) => {
+                outcome.error.as_ref().map(|error| error.message.as_str())
+            }
+            RecordBody::Error(error) => Some(error.message.as_str()),
+            _ => None,
+        })
 }

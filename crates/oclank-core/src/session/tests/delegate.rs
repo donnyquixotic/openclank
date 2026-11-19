@@ -40,7 +40,13 @@ struct Delegation {
 
 impl Delegation {
     fn new(files: &[(&str, &str)], responses: Vec<Vec<Scripted>>) -> Self {
-        Self::with(files, responses, PermissionMode::Ask, None, FakeModels::default())
+        Self::with(
+            files,
+            responses,
+            PermissionMode::Ask,
+            None,
+            FakeModels::default(),
+        )
     }
 
     fn with(
@@ -155,14 +161,24 @@ fn an_agent_gets_its_prompt_the_guidance_and_the_task_and_the_model_only_its_fin
     d.say("Where are retries configured? The secret word is plover.");
     let requests = d.provider.requests();
     let agent = &requests[1];
-    assert!(agent.system[0].text.starts_with("You are explorer"), "{:?}", agent.system);
+    assert!(
+        agent.system[0].text.starts_with("You are explorer"),
+        "{:?}",
+        agent.system
+    );
     assert!(agent.system[1].text.contains("Run the tests with make."));
     assert_eq!(
         agent.messages,
-        [text(MessageRole::User, "Find where retries are configured.")]
+        [text(
+            MessageRole::User,
+            "Find where retries are configured."
+        )]
     );
     let seen = format!("{:?}", &requests[1..3]);
-    assert!(!seen.contains("plover"), "the agent sees nothing of the conversation");
+    assert!(
+        !seen.contains("plover"),
+        "the agent sees nothing of the conversation"
+    );
     let outcome = d.outcome();
     assert_eq!(outcome.status, ToolStatus::Ok);
     assert_eq!(outcome.result, "In src/net.rs, line 12.");
@@ -177,7 +193,11 @@ fn an_agent_gets_its_prompt_the_guidance_and_the_task_and_the_model_only_its_fin
 fn the_agent_runs_in_its_own_session_linked_both_ways_and_listed_as_a_child() {
     let mut d = Delegation::new(
         &[],
-        vec![delegating("explorer", "Look."), reply("Found it."), reply("Done.")],
+        vec![
+            delegating("explorer", "Look."),
+            reply("Found it."),
+            reply("Done."),
+        ],
     );
     d.say("Go.");
     let (parent, child) = d.records();
@@ -234,7 +254,11 @@ fn the_built_in_agents_lack_the_edit_tools_and_an_agent_without_tools_lacks_only
     let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
     let mut d = Delegation::new(
         &files,
-        vec![delegating("reviewer", "Review."), reply("Fine."), reply("Ok.")],
+        vec![
+            delegating("reviewer", "Review."),
+            reply("Fine."),
+            reply("Ok."),
+        ],
     );
     d.say("Review it.");
     let parent: Vec<String> = d.provider.requests()[0]
@@ -250,7 +274,11 @@ fn the_built_in_agents_lack_the_edit_tools_and_an_agent_without_tools_lacks_only
     assert!(reviewer.contains(&"read".to_owned()));
     let mut d = Delegation::new(
         &files,
-        vec![delegating("helper", "Help."), reply("Helped."), reply("Ok.")],
+        vec![
+            delegating("helper", "Help."),
+            reply("Helped."),
+            reply("Ok."),
+        ],
     );
     d.say("Get help.");
     let mut helper = d.agent_tools();
@@ -283,7 +311,11 @@ fn a_file_replacing_a_built_in_gets_the_tools_it_lists_and_its_own_model() {
     let request = &other.requests()[0];
     assert_eq!(request.system[0].text, "Be strict.");
     assert_eq!(request.model.model.as_str(), "strict");
-    let tools: Vec<&str> = request.tools.iter().map(|tool| tool.name.as_str()).collect();
+    let tools: Vec<&str> = request
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
     assert_eq!(tools, ["edit", "read"]);
     assert_eq!(d.outcome().result, "Strictly fine.");
 }
@@ -319,7 +351,10 @@ fn an_unknown_agent_an_unusable_file_and_an_empty_tool_list_fail_the_call_and_sa
     let empty = agent("name: idle\ndescription: Idle.\ntools: Bash", "");
     let broken = agent("name: broken\ndescription: Broken.", "");
     for (name, expected) in [
-        ("nobody", "No agent is named \"nobody\"; the agents are broken, explorer, idle, reviewer."),
+        (
+            "nobody",
+            "No agent is named \"nobody\"; the agents are broken, explorer, idle, reviewer.",
+        ),
         ("idle", "none of the tools its file names exist"),
         ("broken", "broken.md: it starts with no frontmatter"),
     ] {
@@ -378,7 +413,11 @@ fn an_agent_that_ends_without_text_says_so_and_a_long_message_is_cut() {
     );
     d.say("Go.");
     let result = d.outcome().result;
-    assert!(result.len() < long.len() && result.contains("omitted"), "{}", result.len());
+    assert!(
+        result.len() < long.len() && result.contains("omitted"),
+        "{}",
+        result.len()
+    );
 }
 
 /// What an interactive turn recorded and ran: the model delegates to the
@@ -458,7 +497,11 @@ fn run(turn: Turn<'_>) -> Asked {
         let child = parent_id.get() != Some(&event.session);
         match &appended.record.body {
             RecordBody::ApprovalRequested(requested) if ending == Ending::Interactive => {
-                let answer = answers.lock().unwrap().next().expect("an unexpected prompt");
+                let answer = answers
+                    .lock()
+                    .unwrap()
+                    .next()
+                    .expect("an unexpected prompt");
                 sender
                     .try_send(Command::Answer {
                         op: requested.op,
@@ -481,9 +524,7 @@ fn run(turn: Turn<'_>) -> Asked {
     d.session.events = Arc::new(Mutex::new(Box::new(sink)));
     let id = d.session.writer.session();
     parent.set(id).unwrap();
-    d.session
-        .submit("go".to_owned(), InputSource::Tui)
-        .unwrap();
+    d.session.submit("go".to_owned(), InputSource::Tui).unwrap();
     let Delegation {
         session,
         store,
@@ -543,15 +584,14 @@ fn an_agents_command_asks_in_the_session_under_the_agents_id_and_the_answer_reac
                 if matches!(appended.record.body, RecordBody::ApprovalRequested(_)))
         })
         .unwrap();
-    let child = match &asked.parent[..] {
-        bodies => bodies
-            .iter()
-            .find_map(|body| match body {
-                RecordBody::Delegated(delegated) => Some(delegated.child),
-                _ => None,
-            })
-            .unwrap(),
-    };
+    let child = asked
+        .parent
+        .iter()
+        .find_map(|body| match body {
+            RecordBody::Delegated(delegated) => Some(delegated.child),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(prompt.session, child);
     assert_eq!(outcomes(&asked.parent)[0].result, "Did it.");
 }
@@ -564,7 +604,7 @@ fn a_deny_rule_denies_an_agents_command_without_asking() {
         rules: "deny = [\"make clean\"]\n",
         ..TURN
     });
-    assert!(asked.ran.is_empty());
+    assert_eq!(asked.ran, Vec::<String>::new());
     assert_eq!(outcomes(&asked.child)[0].status, ToolStatus::Denied);
 }
 
@@ -595,7 +635,11 @@ fn yes_for_the_session_to_an_agents_edit_then_holds_for_the_session_itself() {
         .iter()
         .map(|outcome| outcome.status)
         .collect();
-    assert_eq!(statuses, [ToolStatus::Ok, ToolStatus::Ok], "one prompt for both");
+    assert_eq!(
+        statuses,
+        [ToolStatus::Ok, ToolStatus::Ok],
+        "one prompt for both"
+    );
 }
 
 #[test]
@@ -606,7 +650,7 @@ fn a_headless_agents_command_that_would_ask_is_refused() {
         ending: Ending::Exec,
         ..TURN
     });
-    assert!(asked.ran.is_empty());
+    assert_eq!(asked.ran, Vec::<String>::new());
     let outcome = outcomes(&asked.child)[0];
     assert_eq!(outcome.status, ToolStatus::Denied);
     assert!(outcome.result.contains("headless"), "{}", outcome.result);
@@ -627,10 +671,9 @@ fn a_message_typed_while_the_agent_runs_is_queued_for_the_session() {
     });
     assert!(queued);
     assert!(
-        !asked
-            .child
-            .iter()
-            .any(|body| matches!(body, RecordBody::UserInput(input) if input.text.contains("docs")))
+        !asked.child.iter().any(
+            |body| matches!(body, RecordBody::UserInput(input) if input.text.contains("docs"))
+        )
     );
 }
 
@@ -638,7 +681,11 @@ fn a_message_typed_while_the_agent_runs_is_queued_for_the_session() {
 fn ctrl_c_stops_the_agent_with_the_turn() {
     let mut d = Delegation::new(
         &[],
-        vec![delegating("explorer", "Look."), reply("Found it."), reply("Done.")],
+        vec![
+            delegating("explorer", "Look."),
+            reply("Found it."),
+            reply("Done."),
+        ],
     );
     let id = d.session.writer.session();
     let turn = CancellationToken::new();
@@ -662,22 +709,39 @@ fn ctrl_c_stops_the_agent_with_the_turn() {
         outcome.result,
         "The agent was stopped with the turn. Any changes it made remain."
     );
-    assert_eq!(d.provider.requests().len(), 2, "nothing is asked after the stop");
+    assert_eq!(
+        d.provider.requests().len(),
+        2,
+        "nothing is asked after the stop"
+    );
 }
 
 #[test]
 fn undo_puts_back_an_agents_edit_to_a_file_the_turn_changed_and_leaves_its_other_files() {
     let fixer = agent("name: fixer\ndescription: Fixes.", "Fix it.");
-    let call = |id: &str, tool: &str, args: serde_json::Value| calls(&[(id, tool, &args.to_string())]);
+    let call =
+        |id: &str, tool: &str, args: serde_json::Value| calls(&[(id, tool, &args.to_string())]);
     let mut d = Delegation::with(
         &[("user/fixer.md", &fixer), ("repo/kept.txt", "one\n")],
         vec![
             call("r", "read", json!({ "path": "kept.txt" })),
-            call("e", "edit", json!({ "path": "kept.txt", "old_string": "one", "new_string": "two" })),
+            call(
+                "e",
+                "edit",
+                json!({ "path": "kept.txt", "old_string": "one", "new_string": "two" }),
+            ),
             delegating("fixer", "Fix it more."),
             call("ar", "read", json!({ "path": "kept.txt" })),
-            call("ae", "edit", json!({ "path": "kept.txt", "old_string": "two", "new_string": "three" })),
-            call("aw", "write", json!({ "path": "other.txt", "content": "new\n" })),
+            call(
+                "ae",
+                "edit",
+                json!({ "path": "kept.txt", "old_string": "two", "new_string": "three" }),
+            ),
+            call(
+                "aw",
+                "write",
+                json!({ "path": "other.txt", "content": "new\n" }),
+            ),
             reply("Fixed."),
             reply("Done."),
         ],
@@ -706,4 +770,37 @@ fn undo_puts_back_an_agents_edit_to_a_file_the_turn_changed_and_leaves_its_other
         .unwrap();
     assert_eq!(undone.agents, ["fixer"]);
     assert_eq!(undone.restored, ["kept.txt"]);
+}
+
+#[test]
+fn the_sessions_reads_do_not_count_for_an_agents_edit() {
+    let fixer = agent("name: fixer\ndescription: Fixes.", "Fix it.");
+    let edit = json!({ "path": "kept.txt", "old_string": "one", "new_string": "two" }).to_string();
+    let mut d = Delegation::with(
+        &[("user/fixer.md", &fixer), ("repo/kept.txt", "one\n")],
+        vec![
+            calls(&[("r", "read", r#"{"path":"kept.txt"}"#)]),
+            delegating("fixer", "Change one to two in kept.txt."),
+            calls(&[("ae", "edit", &edit)]),
+            reply("Couldn't."),
+            reply("Done."),
+        ],
+        PermissionMode::AutoEdit,
+        None,
+        FakeModels::default(),
+    );
+    d.say("Fix it.");
+    let (_, child) = d.records();
+    let edited = child
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::ToolOutcome(outcome) => Some(outcome.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(edited.status, ToolStatus::Error, "{}", edited.result);
+    assert_eq!(
+        fs::read_to_string(d.root.join("repo/kept.txt")).unwrap(),
+        "one\n"
+    );
 }

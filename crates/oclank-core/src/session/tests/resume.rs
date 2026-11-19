@@ -184,11 +184,13 @@ fn a_delegation_cut_after_its_intent_may_have_changed_files_and_does_not_run_aga
     };
     assert_eq!(outcome.status, ToolStatus::Interrupted);
     assert!(
-        outcome.result.contains("may have completed and changed files"),
+        outcome
+            .result
+            .contains("may have completed and changed files"),
         "{}",
         outcome.result
     );
-    assert!(h.provider.requests().is_empty());
+    assert_eq!(h.provider.requests().len(), 0, "nothing reruns");
 }
 
 #[test]

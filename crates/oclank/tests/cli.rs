@@ -476,3 +476,44 @@ fn a_bad_rules_file_is_shown_and_the_session_still_starts() {
         "{stderr}"
     );
 }
+
+/// Writes a delegated agent's session, newer than every other, as the
+/// `delegate` call 5 of the session `parent` would have started it, and
+/// returns its id.
+fn agent_session(data: &Path, parent: &str) -> String {
+    let id = oclank_core::record::SessionId::generate().to_string();
+    let header: Value = serde_json::from_str(&session_lines(data)[0]).unwrap();
+    let mut header = header;
+    header["session"] = id.clone().into();
+    let link = serde_json::json!({
+        "seq": 2,
+        "session": id,
+        "at": header["at"],
+        "type": "child_of",
+        "parent": parent,
+        "op": 5,
+    });
+    let dir = data.join("sessions").join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("session.jsonl"), format!("{header}\n{link}\n")).unwrap();
+    id
+}
+
+#[test]
+fn exec_continue_passes_over_a_delegated_agents_newer_session() {
+    let data = data_dir("exec-continue-agent");
+    assert!(exec(&data, &["First."], "").status.success());
+    let first: Value = serde_json::from_str(&session_lines(&data)[0]).unwrap();
+    let parent = first["session"].as_str().unwrap().to_owned();
+    let agent = agent_session(&data, &parent);
+    let output = exec(&data, &["--continue", "Second."], "");
+    assert!(output.status.success(), "{output:?}");
+    let parent_file = data.join("sessions").join(&parent).join("session.jsonl");
+    let text = std::fs::read_to_string(parent_file).unwrap();
+    assert!(text.contains("\"text\":\"Second.\""), "{text}");
+    let agent_file = data.join("sessions").join(&agent).join("session.jsonl");
+    assert_eq!(
+        std::fs::read_to_string(agent_file).unwrap().lines().count(),
+        2
+    );
+}

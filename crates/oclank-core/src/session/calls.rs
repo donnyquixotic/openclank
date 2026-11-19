@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use super::admit::{Admitted, Ran, STOPPING};
 use super::edit::AdmittedWrite;
 use super::{Session, SessionError};
+use crate::agents::Agents;
 use crate::frontend::EventKind;
 use crate::provider::{ContentBlock, Disposition, RejectReason, ToolSpec};
 use crate::record::{
@@ -22,10 +23,8 @@ use crate::record::{
 };
 use crate::tools::command::CommandBackend;
 use crate::tools::web_fetch::Fetcher;
-use crate::agents::Agents;
 use crate::tools::{
-    DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WebFetchArgs,
-    WriteTool,
+    DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WebFetchArgs, WriteTool,
 };
 
 /// The tools a session can offer a model, by name, which tells a call
@@ -152,11 +151,7 @@ impl Offering {
         tools.extend(writes.into_iter().flatten());
         tools.extend(shell.iter().flat_map(|_| [Tool::Shell, Tool::ReadOutput]));
         tools.extend(fetcher.map(|_| Tool::WebFetch));
-        tools.extend(
-            files
-                .filter(|_| !agents.is_empty())
-                .map(|_| Tool::Delegate),
-        );
+        tools.extend(files.filter(|_| !agents.is_empty()).map(|_| Tool::Delegate));
         // The list of steps goes with the tools that do the steps.
         if !tools.is_empty() {
             tools.push(Tool::Todo);

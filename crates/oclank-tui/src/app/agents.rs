@@ -75,7 +75,10 @@ impl App {
         match body {
             RecordBody::RequestStarted(started) if started.attempt == 1 => agent.steps += 1,
             RecordBody::RequestOutcome(outcome) => {
-                agent.spent = agent.spent.checked_add(outcome.cost_usd).unwrap_or(agent.spent);
+                agent.spent = agent
+                    .spent
+                    .checked_add(outcome.cost_usd)
+                    .unwrap_or(agent.spent);
             }
             RecordBody::ToolCall(call) => {
                 agent.tools.insert(call.op, call.tool.clone());

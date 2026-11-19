@@ -175,17 +175,19 @@ impl Agents {
     /// tool's description.
     #[must_use]
     pub fn listing(&self) -> String {
-        self.agents.iter().fold(String::new(), |mut listing, agent| {
-            let description: String = agent
-                .description
-                .trim_end()
-                .chars()
-                .take(MAX_DESCRIPTION_CHARS)
-                .collect();
-            // Writing to a `String` cannot fail.
-            writeln!(listing, "- {}: {description}", agent.name).ok();
-            listing
-        })
+        self.agents
+            .iter()
+            .fold(String::new(), |mut listing, agent| {
+                let description: String = agent
+                    .description
+                    .trim_end()
+                    .chars()
+                    .take(MAX_DESCRIPTION_CHARS)
+                    .collect();
+                // Writing to a `String` cannot fail.
+                writeln!(listing, "- {}: {description}", agent.name).ok();
+                listing
+            })
     }
 
     /// The agent called `name` as its file says now, read again under

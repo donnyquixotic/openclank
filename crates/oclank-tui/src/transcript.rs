@@ -346,13 +346,20 @@ fn undone_lines(undone: &Undone) -> Vec<String> {
             undone.failed.join(", ")
         ));
     }
-    if undone.commands > 0 {
+    let ran = (undone.commands > 0).then(|| {
+        let commands = count(
+            usize::try_from(undone.commands).unwrap_or(usize::MAX),
+            "command",
+        );
+        format!("ran {commands}")
+    });
+    let delegated =
+        (!undone.agents.is_empty()).then(|| format!("delegated to {}", undone.agents.join(", ")));
+    let also: Vec<String> = ran.into_iter().chain(delegated).collect();
+    if !also.is_empty() {
         lines.push(format!(
-            "It also ran {}. Changes they made to other files may remain; see /diff.",
-            count(
-                usize::try_from(undone.commands).unwrap_or(usize::MAX),
-                "command"
-            )
+            "It also {}. Changes they made to other files may remain; see /diff.",
+            also.join(" and ")
         ));
     }
     lines

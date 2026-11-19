@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
-use crate::tools::DelegateArgs;
 use crate::record::{
     CommandRan, InputReturned, ModeSet, ModelSet, OpenCall, Opened, RecordBody, Seq, Spending,
     ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
+use crate::tools::DelegateArgs;
 
 /// What the model is told of a call that may have run.
 const INTERRUPTED: &str = "The session ended while this call was running, so it may have completed. Check its effect before running it again.";

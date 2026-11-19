@@ -102,7 +102,10 @@ impl Status {
         if let RecordBody::RequestOutcome(outcome) = body {
             self.used = self.used.saturating_add(outcome.usage);
             self.requests = self.requests.saturating_add(1);
-            self.agents = self.agents.checked_add(outcome.cost_usd).unwrap_or(self.agents);
+            self.agents = self
+                .agents
+                .checked_add(outcome.cost_usd)
+                .unwrap_or(self.agents);
         }
     }
 
