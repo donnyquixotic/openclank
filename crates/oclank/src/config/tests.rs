@@ -288,3 +288,14 @@ fn roles_name_models_as_model_does_and_nothing_else() {
         Err(ConfigError::Parse { .. })
     ));
 }
+
+#[test]
+fn effort_is_one_of_four_levels_or_left_to_the_model() {
+    assert_eq!(load_text("", None).unwrap().unwrap().effort, None);
+    let config = load_text("effort = \"max\"\n", None).unwrap().unwrap();
+    assert_eq!(config.effort, Some(Effort::Max));
+    assert!(matches!(
+        load_text("effort = \"extreme\"\n", None),
+        Err(ConfigError::Parse { .. })
+    ));
+}

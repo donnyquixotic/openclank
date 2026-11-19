@@ -5,7 +5,7 @@ use std::path::Path;
 
 use oclank_core::permissions::RuleFiles;
 use oclank_core::provider::Protocol;
-use oclank_core::record::PermissionMode;
+use oclank_core::record::{Effort, PermissionMode};
 
 use super::{Config, KeySource};
 
@@ -60,6 +60,15 @@ fn settings(config: &Config) -> Vec<String> {
         .map_or_else(|| "none".to_owned(), ToString::to_string);
     let mode = mode_name(config.mode.unwrap_or(PermissionMode::Ask));
     let mut lines = vec![format!("  model: {model}"), format!("  mode: {mode}")];
+    if let Some(effort) = config.effort {
+        let effort = match effort {
+            Effort::Low => "low",
+            Effort::Medium => "medium",
+            Effort::High => "high",
+            Effort::Max => "max",
+        };
+        lines.push(format!("  effort: {effort}"));
+    }
     let roles = [
         ("planner", &config.roles.planner),
         ("reviewer", &config.roles.reviewer),
@@ -119,6 +128,7 @@ mod tests {
     const CONFIG: &str = r#"
 model = "openrouter/vendor/model"
 mode = "auto-edit"
+effort = "high"
 env_exclude = ["DEPLOY_TOKEN"]
 
 [endpoints.openrouter]
@@ -151,6 +161,7 @@ agents = "ci/cheap"
             format!("configuration: {}", file.display()),
             "  model: openrouter/vendor/model".to_owned(),
             "  mode: auto-edit".to_owned(),
+            "  effort: high".to_owned(),
             "  roles.planner: openrouter/vendor/planner".to_owned(),
             "  roles.agents: ci/cheap".to_owned(),
             "  endpoint ci: openai_compatible at https://ci.example/v1, key from $CI_LLM_KEY".to_owned(),

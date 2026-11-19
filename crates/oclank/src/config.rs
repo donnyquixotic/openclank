@@ -16,7 +16,7 @@ use std::sync::Arc;
 use oclank_core::provider::{
     Capabilities, EndpointId, IdError, ModelRef, ModelRefError, Protocol, Provider,
 };
-use oclank_core::record::PermissionMode;
+use oclank_core::record::{Effort, PermissionMode};
 use oclank_core::redact::Redactor;
 use oclank_core::session::Roles;
 use oclank_providers::catalog::{CatalogEntry, CatalogError};
@@ -51,6 +51,9 @@ pub(crate) struct Config {
     pub(crate) env_exclude: Vec<String>,
     /// The models for planning and for agents beside the session's own.
     pub(crate) roles: Roles,
+    /// How hard the session's model reasons, where it can be told; `None`
+    /// for its own default.
+    pub(crate) effort: Option<Effort>,
 }
 
 /// An endpoint as the configuration describes it.
@@ -203,6 +206,7 @@ pub(crate) enum Problem {
 struct RawConfig {
     model: Option<String>,
     mode: Option<PermissionMode>,
+    effort: Option<Effort>,
     #[serde(default)]
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
@@ -417,6 +421,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         models: raw.models,
         env_exclude: raw.env_exclude,
         roles: raw.roles.check()?,
+        effort: raw.effort,
     })
 }
 

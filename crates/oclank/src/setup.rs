@@ -431,6 +431,7 @@ fn try_model(
         models: Vec::new(),
         env_exclude: Vec::new(),
         roles: Roles::default(),
+        effort: None,
     };
     let catalog = cx
         .catalog
