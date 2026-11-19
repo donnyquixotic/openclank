@@ -68,14 +68,20 @@ struct WireMessage<'a> {
 #[serde(untagged)]
 enum Content<'a> {
     Text(Cow<'a, str>),
-    Parts(Vec<TextPart<'a>>),
+    Parts(Vec<Part<'a>>),
 }
 
 #[derive(Serialize)]
-struct TextPart<'a> {
-    #[serde(rename = "type")]
-    kind: &'static str,
-    text: &'a str,
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Part<'a> {
+    Text { text: &'a str },
+    ImageUrl { image_url: ImageUrl },
+}
+
+#[derive(Serialize)]
+struct ImageUrl {
+    /// A `data:` URL holding the image.
+    url: String,
 }
 
 #[derive(Serialize)]
@@ -191,19 +197,27 @@ const fn choice(choice: ToolChoice) -> &'static str {
 }
 
 /// The wire messages one conversation message becomes: tool results each a
-/// `tool` message of their own. Reasoning summaries are never sent back, and
-/// this adapter produces no provider state of its own, so opaque blocks are
-/// left out too.
+/// `tool` message of their own, and a user's images as data URLs beside
+/// the text. Reasoning summaries are never sent back, and this adapter
+/// produces no provider state of its own, so opaque blocks are left out
+/// too.
 fn wire_messages<'a>(
     message: &'a Message,
     out: &mut Vec<WireMessage<'a>>,
     budget: &mut Budget,
 ) -> Result<(), RequestError> {
-    let mut texts = Vec::new();
+    let mut parts = Vec::new();
     let mut calls = Vec::new();
     for block in &message.content {
         match block {
-            ContentBlock::Text { text } => texts.push(text.as_str()),
+            ContentBlock::Text { text } => parts.push(Part::Text { text }),
+            ContentBlock::Image { kind, data } => {
+                let url = format!("data:{};base64,{data}", kind.media_type());
+                budget.take(url.len())?;
+                parts.push(Part::ImageUrl {
+                    image_url: ImageUrl { url },
+                });
+            }
             ContentBlock::ToolUse { id, name, args, .. } => calls.push(WireCall {
                 id,
                 kind: "function",
@@ -228,22 +242,15 @@ fn wire_messages<'a>(
         MessageRole::Assistant => "assistant",
         MessageRole::Tool => return Ok(()),
     };
-    if texts.is_empty() && calls.is_empty() {
+    if parts.is_empty() && calls.is_empty() {
         return Ok(());
     }
-    let content = match (message.role, &texts[..]) {
-        (MessageRole::Assistant, []) => None,
-        (_, [text]) => Some(Content::Text(Cow::Borrowed(text))),
-        (MessageRole::Assistant, _) => {
-            budget.take(texts.iter().map(|text| text.len()).sum())?;
-            Some(Content::Text(Cow::Owned(texts.concat())))
-        }
-        _ => Some(Content::Parts(
-            texts
-                .iter()
-                .map(|text| TextPart { kind: "text", text })
-                .collect(),
-        )),
+    let content = if message.role == MessageRole::Assistant {
+        assistant_text(&parts, budget)?
+    } else if let [Part::Text { text }] = parts[..] {
+        Some(Content::Text(Cow::Borrowed(text)))
+    } else {
+        Some(Content::Parts(parts))
     };
     out.push(WireMessage {
         role,
@@ -252,6 +259,29 @@ fn wire_messages<'a>(
         tool_call_id: None,
     });
     Ok(())
+}
+
+/// An assistant message's text, as one string: `None` for one that only
+/// calls tools.
+fn assistant_text<'a>(
+    parts: &[Part<'a>],
+    budget: &mut Budget,
+) -> Result<Option<Content<'a>>, RequestError> {
+    let texts: Vec<&'a str> = parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text { text } => Some(*text),
+            Part::ImageUrl { .. } => None,
+        })
+        .collect();
+    Ok(match texts[..] {
+        [] => None,
+        [text] => Some(Content::Text(Cow::Borrowed(text))),
+        _ => {
+            budget.take(texts.iter().map(|text| text.len()).sum())?;
+            Some(Content::Text(Cow::Owned(texts.concat())))
+        }
+    })
 }
 
 #[cfg(test)]

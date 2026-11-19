@@ -116,7 +116,7 @@ pub enum RefusedReason {
     /// The connection never opened: refused, or the host did not resolve;
     /// retryable.
     ConnectionRefused,
-    /// The request body passes its 4 MiB bound.
+    /// The request body passes its bound.
     RequestTooLarge,
 }
 

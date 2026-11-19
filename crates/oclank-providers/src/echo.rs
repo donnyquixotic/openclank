@@ -71,7 +71,9 @@ fn input_tokens(request: &ModelRequest) -> u64 {
             ContentBlock::Text { text }
             | ContentBlock::ReasoningSummary { text }
             | ContentBlock::ToolResult { text, .. } => text.len(),
-            ContentBlock::ToolUse { .. } | ContentBlock::Opaque { .. } => 0,
+            ContentBlock::ToolUse { .. }
+            | ContentBlock::Image { .. }
+            | ContentBlock::Opaque { .. } => 0,
         })
         .sum();
     tokens(system + messages)

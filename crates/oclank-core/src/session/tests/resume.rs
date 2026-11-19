@@ -376,3 +376,48 @@ fn a_resumed_session_runs_in_the_current_mode_and_records_a_changed_model() {
         }))
     );
 }
+
+#[test]
+fn an_image_from_before_goes_to_a_model_that_takes_none_as_a_note() {
+    let store = Store::new();
+    {
+        let mut writer = writer(&store);
+        let mut append = |body| writer.append(body).unwrap().record.seq;
+        append(RecordBody::Header(Header {
+            schema: SCHEMA,
+            workspace: "/work/proj".to_owned(),
+            model: binding("fake"),
+            oclank: "0.0.0".to_owned(),
+        }));
+        let first = append(input("What is in shot.png?", InputState::Immediate));
+        append(RecordBody::TurnStarted(TurnStarted {
+            turn: 1,
+            inputs: vec![first],
+            mode: PermissionMode::Ask,
+            model: binding("fake"),
+        }));
+        append(RecordBody::ImageAttached(crate::record::ImageAttached {
+            input: first,
+            path: "shot.png".to_owned(),
+            kind: crate::provider::ImageKind::Png,
+            data: "iVBORw0K".to_owned(),
+        }));
+    }
+    let mut h = resume(&store, vec![reply("A chart.")]);
+    h.say("And now?");
+    let request = &h.provider.requests()[0];
+    let blocks: Vec<&ContentBlock> = request
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .collect();
+    assert!(
+        !blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::Image { .. }))
+    );
+    assert!(blocks.iter().any(|block| matches!(
+        block,
+        ContentBlock::Text { text } if text.contains("this model takes no images")
+    )));
+}

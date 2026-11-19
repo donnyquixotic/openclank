@@ -142,7 +142,8 @@ impl Session {
     }
 
     /// The request for the first attempt of `op`, carrying `messages`,
-    /// each tool result within a quarter of the model's window.
+    /// each tool result within a quarter of the model's window, and each
+    /// image replaced by a note for a model that takes none.
     pub(super) fn request(
         &self,
         mut messages: Vec<Message>,
@@ -150,6 +151,9 @@ impl Session {
         op: Op,
     ) -> ModelRequest {
         super::bound::bound_results(&mut messages, caps.max_context);
+        if !caps.images {
+            super::bound::leave_out_images(&mut messages);
+        }
         ModelRequest {
             model: self.active.model.clone(),
             system: self.prefix.clone(),

@@ -300,3 +300,26 @@ fn a_model_whose_endpoint_caches_when_asked_gets_the_one_marker() {
         assert!(sent(cache).get("cache_control").is_none(), "{cache:?}");
     }
 }
+
+#[test]
+fn a_users_image_goes_as_a_data_url_beside_the_text() {
+    let request = request(vec![message(
+        MessageRole::User,
+        vec![
+            text("What is this?"),
+            ContentBlock::Image {
+                kind: oclank_core::provider::ImageKind::Jpeg,
+                data: "/9j/4AAQ".to_owned(),
+            },
+        ],
+    )]);
+    let bytes = body(&request, Dialect::default(), Cache::None, &Redactor::new()).unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        body["messages"][1]["content"],
+        json!([
+            {"type": "text", "text": "What is this?"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/4AAQ"}}
+        ])
+    );
+}

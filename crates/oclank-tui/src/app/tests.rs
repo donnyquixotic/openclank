@@ -172,6 +172,29 @@ fn an_attached_file_shows_as_a_note_not_as_its_text() {
         !shown.iter().any(|line| line.contains("secret plan")),
         "{shown:?}"
     );
+    app.apply(&record(RecordBody::ImageAttached(
+        oclank_core::record::ImageAttached {
+            input: Seq(4),
+            path: "shot.png".to_owned(),
+            kind: oclank_core::provider::ImageKind::Png,
+            data: "iVBORw0K".to_owned(),
+        },
+    )));
+    let shown: Vec<String> = app
+        .take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("attached image shot.png")),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|line| line.contains("iVBOR")),
+        "{shown:?}"
+    );
 }
 
 #[test]

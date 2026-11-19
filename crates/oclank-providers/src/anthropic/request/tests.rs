@@ -287,3 +287,26 @@ fn a_body_is_redacted_and_bounded() {
 fn request_with(content: &str) -> ModelRequest {
     request(vec![message(MessageRole::User, vec![text(content)])])
 }
+
+#[test]
+fn a_users_image_goes_as_a_base64_source_and_can_end_the_cache() {
+    let request = request(vec![message(
+        MessageRole::User,
+        vec![
+            text("What is this?"),
+            ContentBlock::Image {
+                kind: oclank_core::provider::ImageKind::Png,
+                data: "iVBORw0K".to_owned(),
+            },
+        ],
+    )]);
+    let body = sent(&request, &capabilities(Reasoning::None, Cache::Breakpoints));
+    assert_eq!(
+        body["messages"][0]["content"][1],
+        json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0K"},
+            "cache_control": {"type": "ephemeral"}
+        })
+    );
+}

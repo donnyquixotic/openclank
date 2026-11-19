@@ -35,6 +35,7 @@ pub(super) enum Scripted {
 pub(super) struct FakeProvider {
     endpoint: EndpointId,
     max_output: u32,
+    images: bool,
     responses: Mutex<VecDeque<Vec<Scripted>>>,
     pub(super) requests: Mutex<Vec<ModelRequest>>,
 }
@@ -44,6 +45,7 @@ impl FakeProvider {
         Self {
             endpoint: "fake".parse::<EndpointId>().unwrap(),
             max_output: MAX_OUTPUT,
+            images: false,
             responses: Mutex::new(responses.into()),
             requests: Mutex::new(Vec::new()),
         }
@@ -53,6 +55,14 @@ impl FakeProvider {
     pub(super) fn with_max_output(responses: Vec<Vec<Scripted>>, max_output: u32) -> Self {
         Self {
             max_output,
+            ..Self::new(responses)
+        }
+    }
+
+    /// A provider whose model takes images.
+    pub(super) fn seeing(responses: Vec<Vec<Scripted>>) -> Self {
+        Self {
+            images: true,
             ..Self::new(responses)
         }
     }
@@ -74,7 +84,7 @@ impl Provider for FakeProvider {
     fn capabilities(&self, _: &ModelId) -> Capabilities {
         Capabilities {
             tools: true,
-            images: false,
+            images: self.images,
             reasoning: Reasoning::None,
             cache: Cache::Automatic,
             max_context: 128_000,
