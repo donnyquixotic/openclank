@@ -31,7 +31,7 @@ fn configure(root: &Path) {
     fs::write(root.join("work/test_calc.py"), "import unittest\nfrom calc import add\nclass Arithmetic(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n").unwrap();
     fs::write(root.join("work/tree.py"), "import json, os, pathlib, subprocess, time\nchild = subprocess.Popen(['/usr/bin/python3', '-c', 'import time; time.sleep(120)'])\ndef identity(pid):\n    return {'pid': pid, 'start': pathlib.Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[19]}\npathlib.Path('tree.json').write_text(json.dumps([identity(os.getpid()), identity(child.pid)]))\ntime.sleep(120)\n").unwrap();
 }
-/// Starts the real terminal loop with only the model and helper pathname supplied by the fixture.
+/// Starts the real terminal loop on the fixture's root and case, with the model the fixture supplies.
 fn launch(root: &Path, case: &str) -> Terminal {
     let mut command = CommandBuilder::new(std::env::current_exe().unwrap());
     command.env_clear();
