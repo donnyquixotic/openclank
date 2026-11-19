@@ -31,10 +31,11 @@ const ARGUMENTS: &str = "$ARGUMENTS";
 /// The built-in skills' names and texts. Like Claude Code's skills with
 /// side effects, they run only when you type them, so the prompt leaves
 /// them out.
-const BUILT_IN: [(&str, &str); 4] = [
+const BUILT_IN: [(&str, &str); 5] = [
     ("commit", include_str!("skills/built_in/commit.md")),
     ("fix", include_str!("skills/built_in/fix.md")),
     ("pr", include_str!("skills/built_in/pr.md")),
+    ("review", include_str!("skills/built_in/review.md")),
     ("test", include_str!("skills/built_in/test.md")),
 ];
 
