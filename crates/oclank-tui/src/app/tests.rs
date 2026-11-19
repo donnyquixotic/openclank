@@ -940,7 +940,7 @@ mod undo {
             text: "Undo turn 2?".to_owned(),
         }));
         let first = app.question();
-        assert_eq!(first, Some(crate::app::Question::Undo(1)));
+        assert_eq!(first, Some(crate::app::Question::Confirmation(1)));
         // The terminal blocks answers while the question is new to it.
         app.block_answers(true);
         assert_eq!(app.key(key(KeyCode::Up)), None);
@@ -1039,6 +1039,22 @@ mod plan {
         })));
         app.apply(&turn_finished(TurnEnd::Completed));
         assert_eq!(app.key(key(KeyCode::Enter)), None);
+    }
+
+    #[test]
+    fn keys_typed_before_the_offer_appeared_cannot_accept_the_plan() {
+        let mut app = planning();
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let first = app.question();
+        assert_eq!(first, Some(crate::app::Question::Confirmation(1)));
+        // The terminal blocks answers while the question is new to it.
+        app.block_answers(true);
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+        app.block_answers(false);
+        app.key(key(KeyCode::End));
+        assert_eq!(app.key(key(KeyCode::Enter)), None, "keeps planning");
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert_ne!(app.question(), first, "each offer is a new question");
     }
 
     #[test]
