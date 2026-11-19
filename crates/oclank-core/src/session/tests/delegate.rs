@@ -1,4 +1,4 @@
-//! Delegation (D78): a `delegate` call runs an agent in a session of its
+//! Delegation: a `delegate` call runs an agent in a session of its
 //! own, and its final message is the call's result.
 
 use std::fs;
