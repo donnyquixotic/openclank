@@ -14,6 +14,7 @@ mod fixture;
 mod interactive;
 mod keys;
 mod launch;
+mod models;
 mod paths;
 mod report;
 mod setup;
@@ -59,6 +60,11 @@ enum Commands {
     Doctor,
     /// Picks an endpoint and a model and stores the endpoint's key.
     Setup,
+    /// Updates the model catalog.
+    Models {
+        #[command(subcommand)]
+        action: models::Action,
+    },
 }
 
 /// Parses the command line, runs the selected command and returns its exit code.
@@ -86,6 +92,7 @@ pub fn run() -> ExitCode {
         Some(Commands::Exec(args)) => exec::main(&args),
         Some(Commands::Doctor) => doctor::main(),
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
+        Some(Commands::Models { action }) => models::main(&action),
         None => match bare(Streams::now(), configured()) {
             Bare::Setup => first_run(cli.mode),
             Bare::Session => interactive::main(Opening::New, cli.mode),

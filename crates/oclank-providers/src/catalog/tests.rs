@@ -300,3 +300,84 @@ fn the_seed_asks_openrouter_to_cache_claude_and_leaves_openai_to_cache_itself() 
     }
     assert_eq!(cache("openrouter", "openai/gpt-6.1-sol"), Cache::Automatic);
 }
+
+#[test]
+fn the_snapshot_fills_in_what_the_shortlist_leaves_out() {
+    let catalog = Catalog::seed().unwrap();
+    for preset in ["anthropic", "openai", "openrouter"] {
+        let endpoint = preset.parse::<EndpointId>().unwrap();
+        let known = catalog
+            .models
+            .iter()
+            .filter(|entry| entry.model.endpoint == endpoint)
+            .count();
+        let listed = catalog.shortlist(&endpoint).count();
+        assert!(
+            known > listed && listed > 0,
+            "{preset}: {known} known, {listed} listed"
+        );
+    }
+    // A model only the snapshot has is known, unlisted and checked like
+    // any other.
+    let only_snapshot = model("anthropic", "claude-opus-5");
+    assert!(catalog.entry(&only_snapshot).is_some());
+    assert!(!catalog.listed.contains(&only_snapshot));
+    for entry in &catalog.models {
+        entry.check().unwrap();
+        assert!(catalog.preset(&entry.model.endpoint).is_some());
+    }
+    // The shortlist wins: OpenRouter's Claude is asked to cache only there.
+    let sonnet = catalog
+        .entry(&model("openrouter", "anthropic/claude-sonnet-5.5"))
+        .unwrap();
+    assert!(sonnet.recommended && sonnet.cache_requested);
+    let keys: BTreeSet<_> = catalog.models.iter().map(|entry| &entry.model).collect();
+    assert_eq!(keys.len(), catalog.models.len(), "a model is held twice");
+}
+
+#[test]
+fn a_refresh_updates_what_the_listing_knows_and_keeps_what_only_the_seed_does() {
+    let listing = r#"{"data": [
+        {"id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5",
+         "context_length": 2000000,
+         "pricing": {"prompt": "0.000003", "completion": "0.000015"},
+         "supported_parameters": ["tools"]},
+        {"id": "vendor/brand-new", "name": "Brand new", "context_length": 8192,
+         "pricing": {"prompt": "0", "completion": "0"}}
+    ]}"#;
+    let catalog = Catalog::seed().unwrap().with_openrouter(listing).unwrap();
+    let sonnet = catalog
+        .entry(&model("openrouter", "anthropic/claude-sonnet-5.5"))
+        .unwrap();
+    assert_eq!(sonnet.context, 2_000_000);
+    assert_eq!(sonnet.prices.unwrap().input, "3".parse().unwrap());
+    assert_eq!(sonnet.reasoning, Reasoning::None);
+    assert_eq!(sonnet.name, "Claude Sonnet 5.5");
+    assert!(sonnet.recommended && sonnet.cache_requested);
+    let new = model("openrouter", "vendor/brand-new");
+    assert_eq!(catalog.entry(&new).unwrap().context, 8192);
+    let openrouter = "openrouter".parse::<EndpointId>().unwrap();
+    assert!(
+        catalog
+            .shortlist(&openrouter)
+            .all(|entry| entry.model != new)
+    );
+    // The user's word still wins, and lists the model.
+    let user = Catalog::parse(&format!(
+        "{}{}",
+        PRESET.replace("gateway", "openrouter"),
+        entry("openrouter", "vendor/brand-new", "")
+    ))
+    .unwrap();
+    let catalog = catalog.with_entries(user.models);
+    assert_eq!(catalog.entry(&new).unwrap().context, 1000);
+    assert!(
+        catalog
+            .shortlist(&openrouter)
+            .any(|entry| entry.model == new)
+    );
+    assert!(matches!(
+        Catalog::seed().unwrap().with_openrouter("not json"),
+        Err(CatalogError::Refresh(_))
+    ));
+}

@@ -1,7 +1,10 @@
-//! The model catalog's built-in seed: the endpoints setup offers, and a
-//! curated shortlist of models on each with their prices, limits and
-//! capabilities, keyed by endpoint and model. The seed is data embedded at
-//! build time; the code reads it and never names a provider or a model.
+//! The model catalog: the endpoints setup offers, and the models on each
+//! with their prices, limits and capabilities, keyed by endpoint and model.
+//! Four sources make it, each winning over the ones before: a snapshot of
+//! models.dev, the seed's curated shortlist, OpenRouter's own list when it
+//! has been refreshed, and the user's entries. Setup and the model picker
+//! list the shortlist and the user's entries. The snapshot and the seed are
+//! data embedded at build time.
 
 use std::collections::BTreeSet;
 
@@ -13,14 +16,22 @@ use serde::Deserialize;
 
 use crate::openai::Dialect;
 
+pub use openrouter::{RefreshError, download};
+
 /// The seed as it ships.
 const SEED: &str = include_str!("catalog/seed.toml");
+
+/// The models.dev snapshot as it ships, one entry per line in the seed's
+/// fields; `ci/catalog_snapshot.sh` writes it.
+const SNAPSHOT: &str = include_str!("catalog/models_dev.jsonl");
 
 /// The endpoints setup offers and the models the catalog describes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Catalog {
     presets: Vec<Preset>,
     models: Vec<CatalogEntry>,
+    /// The models setup and the picker list.
+    listed: BTreeSet<ModelRef>,
 }
 
 /// An endpoint setup can offer, with the fields setup copies into the
@@ -100,17 +111,33 @@ pub enum CatalogError {
     Recommended(EndpointId),
     #[error("the catalog gives `{}` on `{}` a negative price", .0.model, .0.endpoint)]
     NegativePrice(ModelRef),
+    #[error("the models.dev snapshot does not parse, line {line}: {message}")]
+    Snapshot { line: usize, message: String },
+    /// The parser's own message, which quotes no part of the listing.
+    #[error("OpenRouter's list of models does not parse: {0}")]
+    Refresh(String),
 }
 
 impl Catalog {
-    /// The catalog as it ships.
+    /// The catalog as it ships: the seed over the snapshot.
     ///
     /// # Errors
     ///
-    /// Returns [`CatalogError`] when the embedded seed does not parse or is
-    /// inconsistent, which the crate's tests rule out.
+    /// Returns [`CatalogError`] when the embedded seed or snapshot does not
+    /// parse, or the seed is inconsistent, which the crate's tests rule out.
     pub fn seed() -> Result<Self, CatalogError> {
-        Self::parse(SEED)
+        let mut catalog = Self::parse(SEED)?;
+        for (index, line) in SNAPSHOT.lines().enumerate() {
+            let entry: CatalogEntry =
+                serde_json::from_str(line).map_err(|error| CatalogError::Snapshot {
+                    line: index + 1,
+                    message: error.to_string(),
+                })?;
+            if !catalog.listed.contains(&entry.model) {
+                catalog.models.push(entry);
+            }
+        }
+        Ok(catalog)
     }
 
     /// The catalog `text` describes, checked for consistency.
@@ -129,7 +156,12 @@ impl Catalog {
                     .map_or(1, |span| text[..span.start].matches('\n').count() + 1),
                 message: error.message().to_owned(),
             })?;
-        let catalog = Self { presets, models };
+        let listed = models.iter().map(|entry| entry.model.clone()).collect();
+        let catalog = Self {
+            presets,
+            models,
+            listed,
+        };
         catalog.check()?;
         Ok(catalog)
     }
@@ -170,11 +202,12 @@ impl Catalog {
         self.presets.iter().find(|preset| &preset.id == id)
     }
 
-    /// The models listed on `endpoint`, in the catalog's order.
+    /// The models setup and the picker list on `endpoint`, the seed's
+    /// shortlist and the user's entries, in the catalog's order.
     pub fn shortlist(&self, endpoint: &EndpointId) -> impl Iterator<Item = &CatalogEntry> {
-        self.models
-            .iter()
-            .filter(move |entry| &entry.model.endpoint == endpoint)
+        self.models.iter().filter(move |entry| {
+            &entry.model.endpoint == endpoint && self.listed.contains(&entry.model)
+        })
     }
 
     /// The entry for `model`.
@@ -183,11 +216,37 @@ impl Catalog {
         self.models.iter().find(|entry| &entry.model == model)
     }
 
+    /// The catalog with OpenRouter's `listing`, as its models API returns
+    /// it, over what shipped: each model it lists takes the listing's
+    /// prices, limits and capabilities, and keeps the name and the facts
+    /// only the seed knows. A model the listing describes too poorly to use
+    /// is passed over.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::Refresh`] for a listing that is not the
+    /// API's JSON.
+    pub fn with_openrouter(mut self, listing: &str) -> Result<Self, CatalogError> {
+        for fresh in openrouter::entries(listing)? {
+            match self
+                .models
+                .iter_mut()
+                .find(|held| held.model == fresh.model)
+            {
+                Some(held) => held.refresh(&fresh),
+                None => self.models.push(fresh),
+            }
+        }
+        Ok(self)
+    }
+
     /// The catalog with the user's `entries`, each replacing any entry with
-    /// the same key, since the user's word wins over the shipped data.
+    /// the same key, since the user's word wins over the shipped data, and
+    /// each listed.
     #[must_use]
     pub fn with_entries(mut self, entries: Vec<CatalogEntry>) -> Self {
         for entry in entries {
+            self.listed.insert(entry.model.clone());
             match self
                 .models
                 .iter_mut()
@@ -220,6 +279,17 @@ impl CatalogEntry {
             return Err(CatalogError::NegativePrice(self.model.clone()));
         }
         Ok(())
+    }
+
+    /// This entry with what `fresh` says of the model's prices, limits and
+    /// capabilities.
+    const fn refresh(&mut self, fresh: &Self) {
+        self.context = fresh.context;
+        self.max_output = fresh.max_output;
+        self.prices = fresh.prices;
+        self.images = fresh.images;
+        self.tools = fresh.tools;
+        self.reasoning = fresh.reasoning;
     }
 
     /// What the model can take, as far as the catalog knows; the adapter
@@ -307,5 +377,6 @@ impl From<RawEntry> for CatalogEntry {
     }
 }
 
+mod openrouter;
 #[cfg(test)]
 mod tests;
