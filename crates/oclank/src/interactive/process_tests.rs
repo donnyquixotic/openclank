@@ -227,8 +227,12 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
         restore_start = terminal.output().len();
         terminal.send(b"check\r");
     }
-    assert_eq!(line(&mut control), "I\n", "the intended injection must run");
-    let checkpoint = line(&mut control);
+    assert_eq!(
+        line(&mut control, &mut terminal),
+        "I\n",
+        "the intended injection must run"
+    );
+    let checkpoint = line(&mut control, &mut terminal);
     let role = if point == Point::Engine {
         "engine"
     } else {
@@ -240,7 +244,7 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
         .trim_end();
     if resize {
         terminal.resize();
-        let returned = line(&mut control);
+        let returned = line(&mut control, &mut terminal);
         if returned != "U:ok\n" {
             // The terminal's state as the failure left it, for diagnosis.
             let state = format!(
@@ -273,7 +277,30 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
     check_record(&scratch, point);
 }
 
-fn line(control: &mut BufReader<UnixStream>) -> String {
+/// The child's next control line, waited for while the terminal answers
+/// the cursor queries the interface makes whenever its viewport changes,
+/// which it would otherwise wait on until it fails.
+fn line(control: &mut BufReader<UnixStream>, terminal: &mut Terminal) -> String {
+    control
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(10)))
+        .unwrap();
+    until(|| {
+        terminal.answer();
+        match control.fill_buf() {
+            Ok(_) => true,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                false
+            }
+            Err(error) => panic!("reading control: {error}"),
+        }
+    });
+    control.get_ref().set_read_timeout(Some(PATIENCE)).unwrap();
     let mut line = String::new();
     assert!(
         control.take(1024).read_line(&mut line).unwrap() > 0,

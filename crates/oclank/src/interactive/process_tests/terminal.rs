@@ -144,6 +144,11 @@ impl Terminal {
         });
     }
 
+    /// Reads what the child wrote so far, answering its cursor queries.
+    pub(super) fn answer(&mut self) {
+        self.drain().unwrap();
+    }
+
     pub(super) fn wait(&mut self) -> u32 {
         let mut status = None;
         until(|| {
