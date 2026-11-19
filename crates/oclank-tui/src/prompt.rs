@@ -22,9 +22,12 @@ pub(crate) enum Kind {
     /// A file tool reaching outside the workspace: a read may be allowed for
     /// the session, an edit only once.
     Outside { read: bool },
-    /// A command, with the rules "always" saves; none when it is not
-    /// offered.
-    Command { always: Vec<String> },
+    /// A command, with the rules "always" saves, none when it is not
+    /// offered, and whether it would run outside the sandbox.
+    Command {
+        always: Vec<String>,
+        outside_sandbox: bool,
+    },
     /// A fetch, with the host "always" saves; `None` when it is not offered.
     Fetch { host: Option<String> },
 }
@@ -73,7 +76,7 @@ impl Prompt {
                 Choice::Answer(PromptAnswer::ForSession),
                 "Yes, and allow reads in this directory for the rest of this session".to_owned(),
             )),
-            Kind::Command { always } if !always.is_empty() => {
+            Kind::Command { always, .. } if !always.is_empty() => {
                 let rules: Vec<String> = always.iter().map(|rule| format!("`{rule}`")).collect();
                 Some((
                     Choice::Always,
@@ -175,7 +178,7 @@ impl Prompt {
                 answer,
             }),
             Choice::Always => match &self.kind {
-                Kind::Command { always } => {
+                Kind::Command { always, .. } => {
                     let text = always.join("; ");
                     self.editing = Some(Editing {
                         cursor: text.len(),
@@ -204,6 +207,10 @@ impl Prompt {
             Kind::Outside { read: true } => {
                 ("Read outside the workspace?", "read outside the workspace")
             }
+            Kind::Command {
+                outside_sandbox: true,
+                ..
+            } => ("Run outside the sandbox?", "run this outside the sandbox"),
             Kind::Command { .. } => ("Run this command?", "run this command"),
             Kind::Fetch { .. } => ("Fetch this page?", "fetch this page"),
         };
@@ -374,7 +381,13 @@ mod tests {
     #[test]
     fn always_opens_the_rules_for_editing_and_enter_saves_them() {
         let always = vec!["npm run".to_owned()];
-        let mut prompt = Prompt::new(Seq(7), Kind::Command { always });
+        let mut prompt = Prompt::new(
+            Seq(7),
+            Kind::Command {
+                always,
+                outside_sandbox: false,
+            },
+        );
         assert_eq!(command(&mut prompt, KeyCode::Char('a')), None);
         assert_eq!(labels(&prompt)[1], "› npm run▏");
         for c in " build".chars() {
@@ -392,7 +405,13 @@ mod tests {
     #[test]
     fn an_edit_that_is_not_a_rule_is_explained_and_esc_goes_back() {
         let always = vec!["make".to_owned()];
-        let mut prompt = Prompt::new(Seq(7), Kind::Command { always });
+        let mut prompt = Prompt::new(
+            Seq(7),
+            Kind::Command {
+                always,
+                outside_sandbox: false,
+            },
+        );
         command(&mut prompt, KeyCode::Char('a'));
         for code in [
             KeyCode::Home,
@@ -444,7 +463,13 @@ mod tests {
     #[test]
     fn a_command_offers_always_naming_the_rules_it_saves() {
         let always = vec!["cargo build".to_owned(), "npm test".to_owned()];
-        let mut prompt = Prompt::new(Seq(7), Kind::Command { always });
+        let mut prompt = Prompt::new(
+            Seq(7),
+            Kind::Command {
+                always,
+                outside_sandbox: false,
+            },
+        );
         assert_eq!(
             labels(&prompt),
             [
@@ -456,8 +481,26 @@ mod tests {
         );
         assert_eq!(command(&mut prompt, KeyCode::Char('a')), None);
         assert!(labels(&prompt)[0].starts_with("Save these rules?"));
-        let mut plain = Prompt::new(Seq(7), Kind::Command { always: Vec::new() });
+        let mut plain = Prompt::new(
+            Seq(7),
+            Kind::Command {
+                always: Vec::new(),
+                outside_sandbox: false,
+            },
+        );
         assert_eq!(labels(&plain).len(), 3);
         assert_eq!(answer(&mut plain, KeyCode::Char('a')), None);
+    }
+
+    #[test]
+    fn a_command_to_run_outside_the_sandbox_says_so() {
+        let prompt = Prompt::new(
+            Seq(7),
+            Kind::Command {
+                always: Vec::new(),
+                outside_sandbox: true,
+            },
+        );
+        assert_eq!(labels(&prompt)[0], "Run outside the sandbox?");
     }
 }

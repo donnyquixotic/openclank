@@ -4,7 +4,7 @@
 
 use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::record::{Money, PermissionMode, RecordBody, Spending, Usage};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::{row, screen};
@@ -18,6 +18,9 @@ pub(crate) struct Status {
     /// The model the open turn runs on, which a planner can make another.
     running: Option<String>,
     mode: Option<PermissionMode>,
+    /// Whether full-auto runs commands without the sandbox, as
+    /// `--no-sandbox` says.
+    pub(crate) sandbox_off: bool,
     /// The session's own, from the meter.
     spent: Spending,
     /// What the agents it delegated to spent, from their records.
@@ -183,8 +186,10 @@ impl Status {
         if let Some(model) = self.running.as_ref().or(self.model.as_ref()) {
             parts.push(model.as_str());
         }
+        let warned =
+            (self.mode == Some(PermissionMode::FullAuto) && self.sandbox_off).then_some(NO_SANDBOX);
         if let Some(mode) = self.mode {
-            parts.push(mode_name(mode));
+            parts.push(warned.unwrap_or_else(|| mode_name(mode)));
         }
         parts.push(&spent);
         if let Some(context) = &context {
@@ -197,12 +202,24 @@ impl Status {
         // and would skip a grapheme wider than the line.
         let text = row::sanitize(&parts.join(" · ")).into_owned();
         let fitting = screen::fitting_prefix(&text, width);
-        Line::from(Span::styled(
-            fitting.to_owned(),
-            Style::new().add_modifier(Modifier::DIM),
-        ))
+        let dim =
+            |text: &str| Span::styled(text.to_owned(), Style::new().add_modifier(Modifier::DIM));
+        match warned.and_then(|label| Some((fitting.find(label)?, label.len()))) {
+            Some((at, len)) => Line::from(vec![
+                dim(&fitting[..at]),
+                Span::styled(
+                    fitting[at..at + len].to_owned(),
+                    Style::new().fg(Color::Yellow),
+                ),
+                dim(&fitting[at + len..]),
+            ]),
+            None => Line::from(dim(fitting)),
+        }
     }
 }
+
+/// The status line's mode when full-auto runs commands without the sandbox.
+const NO_SANDBOX: &str = "full-auto (no sandbox)";
 
 /// The command-line spelling of each mode, as the status line and notices show it.
 pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {

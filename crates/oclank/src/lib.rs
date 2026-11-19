@@ -25,7 +25,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use oclank_core::record::SessionId;
 
-use crate::launch::{Mode, Opening};
+use crate::launch::{Mode, Opening, Sandboxing};
 
 /// OpenClank, a terminal coding harness.
 #[derive(Debug, Parser)]
@@ -49,6 +49,9 @@ struct Cli {
     /// default.
     #[arg(long, value_enum)]
     mode: Option<Mode>,
+    /// Runs full-auto's commands as you, without the sandbox or asking.
+    #[arg(long)]
+    no_sandbox: bool,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -72,11 +75,12 @@ enum Commands {
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
     let opening = cli.opening();
+    let sandboxing = Sandboxing::from_flag(cli.no_sandbox);
     if opening != Opening::New {
         // A session to resume was set up already, so a missing
         // configuration is the error the launch reports, not a setup.
         return match bare(Streams::now(), true) {
-            Bare::Session => interactive::main(opening, cli.mode),
+            Bare::Session => interactive::main(opening, cli.mode, sandboxing),
             Bare::Setup | Bare::NeedsTerminal => needs_terminal(),
         };
     }
@@ -86,8 +90,8 @@ pub fn run() -> ExitCode {
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
         Some(Commands::Models { action }) => models::main(&action),
         None => match bare(Streams::now(), configured()) {
-            Bare::Setup => first_run(cli.mode),
-            Bare::Session => interactive::main(Opening::New, cli.mode),
+            Bare::Setup => first_run(cli.mode, sandboxing),
+            Bare::Session => interactive::main(Opening::New, cli.mode, sandboxing),
             Bare::NeedsTerminal => needs_terminal(),
         },
     }
@@ -150,11 +154,11 @@ const fn bare(streams: Streams, configured: bool) -> Bare {
 /// The first `oclank` at a terminal: setup, then the session it set up in
 /// this directory, as other coding assistants open one after their first
 /// sign-in, in `mode` when one was named.
-fn first_run(mode: Option<Mode>) -> ExitCode {
+fn first_run(mode: Option<Mode>, sandboxing: Sandboxing) -> ExitCode {
     set_up_then_open(
         || setup::main(setup::Then::OpenSession),
         || bare(Streams::now(), configured()),
-        || interactive::main(Opening::New, mode),
+        || interactive::main(Opening::New, mode, sandboxing),
     )
 }
 

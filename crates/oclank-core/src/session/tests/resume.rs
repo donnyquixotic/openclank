@@ -83,6 +83,7 @@ fn intent(op: u64) -> RecordBody {
         op: Seq(op),
         tool: "shell".to_owned(),
         args,
+        sandbox: None,
     })
 }
 
@@ -203,6 +204,7 @@ fn calls_that_never_reached_their_intent_are_answered_as_not_run() {
         display: "$ make deploy".to_owned(),
         for_session: None,
         always: Vec::new(),
+        outside_sandbox: false,
     });
     crashed(&store, &["c1", "c2"], vec![call(5, "c1"), asked]);
     let h = resume(&store, Vec::new());

@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Session, SessionError};
 use crate::frontend::EventKind;
+use crate::record::Sandbox;
 use crate::tools::{DEFAULT_TIMEOUT_S, OutputCollector, ShellCall, Stop};
 
 /// From the repository's top: the changes against `HEAD`, or against the
@@ -36,7 +37,9 @@ impl Session {
         let (ended, output) = self
             .on_worker(&cancel, move || {
                 let mut output = OutputCollector::new(&redactor);
-                let ended = backend.run(&call, &stop, &mut |bytes| output.push(bytes));
+                let ended = backend.run(&call, Sandbox::Outside, &stop, &mut |bytes| {
+                    output.push(bytes);
+                });
                 (ended, output.finish())
             })
             .await?;

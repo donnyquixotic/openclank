@@ -584,6 +584,7 @@ fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
                 display: "$ make".to_owned(),
                 for_session: None,
                 always: Vec::new(),
+                outside_sandbox: false,
             }),
         ),
     ]);
@@ -635,6 +636,7 @@ mod prompt {
             display: DISPLAY.to_owned(),
             for_session: Some(oclank_core::record::ForSession::Edits),
             always: Vec::new(),
+            outside_sandbox: false,
         })
     }
 
@@ -652,6 +654,7 @@ mod prompt {
             display: "$ cargo test --release".into(),
             for_session: None,
             always: always.iter().map(|&rule| rule.to_owned()).collect(),
+            outside_sandbox: false,
         })
     }
 
@@ -687,6 +690,7 @@ mod prompt {
             display: "Fetch https://example.com/".into(),
             for_session: None,
             always: vec!["example.com".to_owned()],
+            outside_sandbox: false,
         })));
         let menu = screen(&app);
         assert!(menu.contains("Fetch this page?"), "{menu}");
@@ -1163,6 +1167,7 @@ mod delegation {
                     args: args(
                         &json!({ "agent": "explorer", "task": "Find the retries.\nAll of them." }),
                     ),
+                    sandbox: None,
                 }),
             ),
             in_session(
@@ -1213,6 +1218,7 @@ mod delegation {
                 op: Seq(6),
                 tool: "grep".to_owned(),
                 args: args(&json!({ "pattern": "retry" })),
+                sandbox: None,
             }),
         )
     }
@@ -1300,6 +1306,7 @@ mod delegation {
                 display: "$ make build".to_owned(),
                 for_session: None,
                 always: Vec::new(),
+                outside_sandbox: false,
             }),
         ));
         assert!(finished(&mut app).join("\n").contains("$ make build"));
@@ -1373,4 +1380,34 @@ mod delegation {
             ["delegate explorer: Find the retries.", "In src/net.rs."]
         );
     }
+}
+
+#[test]
+fn full_auto_with_the_sandbox_off_says_so_each_time_it_starts() {
+    use oclank_core::record::{ModeSet, PermissionMode};
+    let full_auto = || {
+        record(RecordBody::Mode(ModeSet {
+            mode: PermissionMode::FullAuto,
+        }))
+    };
+    let mut on = app();
+    on.apply(&full_auto());
+    assert!(
+        !finished(&mut on)
+            .iter()
+            .any(|line| line.contains("sandbox"))
+    );
+    let mut off = app().with_sandbox_off();
+    for _ in 0..2 {
+        off.apply(&full_auto());
+        let shown = finished(&mut off);
+        assert_eq!(
+            shown.last().map(String::as_str),
+            Some("The sandbox is off: commands run as you, without asking.")
+        );
+        off.apply(&record(RecordBody::Mode(ModeSet {
+            mode: PermissionMode::Ask,
+        })));
+    }
+    assert!(screen(&off).contains("ask"));
 }

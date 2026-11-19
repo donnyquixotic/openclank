@@ -9,7 +9,7 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{Session, SessionError};
-use crate::record::{CommandRan, CommandStarted, Exit, RecordBody, Seq};
+use crate::record::{CommandRan, CommandStarted, Exit, RecordBody, Sandbox, Seq};
 use crate::tools::{DEFAULT_TIMEOUT_S, OutputCollector, ShellCall, Stop};
 
 impl Session {
@@ -50,11 +50,13 @@ impl Session {
         let (ended, output) = self
             .on_worker(cancel, move || {
                 let mut output = OutputCollector::new(&redactor);
-                let ended = backend.run(&call, &stop, &mut |bytes| output.push(bytes));
+                let ended = backend.run(&call, Sandbox::Outside, &stop, &mut |bytes| {
+                    output.push(bytes);
+                });
                 (ended, output.finish())
             })
             .await?;
-        let described = self.describe(input, ended, &output);
+        let described = self.describe(input, ended, Sandbox::Outside, &output);
         self.append_ran(input, described.exit, described.text)
     }
 

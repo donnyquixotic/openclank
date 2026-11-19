@@ -16,10 +16,10 @@ use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
 use crate::permissions::{Decision, decide};
 use crate::record::{
-    DenyReason, ErrorClass, ErrorInfo, Exit, JsonObject, Op, RecordBody, ToolIntent, ToolOutcome,
-    ToolStatus,
+    DenyReason, ErrorClass, ErrorInfo, Exit, JsonObject, Op, PermissionMode, RecordBody, Sandbox,
+    ToolIntent, ToolOutcome, ToolStatus,
 };
-use crate::tools::command::{CommandBackend, CommandError};
+use crate::tools::command::{CommandBackend, CommandError, FullAuto};
 use crate::tools::{CommandOutput, FileTools, OutputCollector, ShellCall, Stop, Stopped};
 
 impl Session {
@@ -35,7 +35,22 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
         let locate = |program: &str| backend.locate(program);
-        let verdict = decide(call.command(), &self.context(files.workspace(), &locate));
+        let sandboxed = self.mode() == PermissionMode::FullAuto
+            && backend.full_auto() == Ok(FullAuto::Sandboxed);
+        let mut context = self.context(files.workspace(), &locate);
+        // Leaving the sandbox is decided as in ask mode.
+        if sandboxed && call.outside_sandbox() {
+            context.mode = PermissionMode::Ask;
+        }
+        let verdict = decide(call.command(), &context);
+        // What you approve runs as you; an allow rule removes only the
+        // prompt.
+        let sandbox = if sandboxed && !call.outside_sandbox() && verdict.decision == Decision::Allow
+        {
+            Sandbox::Sandboxed
+        } else {
+            Sandbox::Outside
+        };
         let display = if verdict.decision == Decision::Ask && !verdict.reason.is_empty() {
             format!("$ {}\n{}", call.command(), verdict.reason)
         } else {
@@ -56,14 +71,22 @@ impl Session {
                     Offer::Always(verdict.always)
                 };
                 if let Err(settled) = self
-                    .approve(op, display, &verdict.reason, offer, cancel)
+                    .approve(
+                        op,
+                        display,
+                        &verdict.reason,
+                        offer,
+                        sandboxed && call.outside_sandbox(),
+                        cancel,
+                    )
                     .await?
                 {
                     return Ok(settled.into());
                 }
             }
         }
-        self.run_command(op, backend, args, call, cancel).await
+        self.run_command(op, backend, args, call, sandbox, cancel)
+            .await
     }
 
     /// Syncs the command's intent, runs it, and records how it ended.
@@ -73,12 +96,14 @@ impl Session {
         backend: Arc<dyn CommandBackend>,
         args: JsonObject,
         call: ShellCall,
+        sandbox: Sandbox,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
         self.append_synced(RecordBody::ToolIntent(ToolIntent {
             op,
             tool: "shell".into(),
             args,
+            sandbox: Some(sandbox),
         }))?;
         let began = Instant::now();
         let stop = Stop::new(cancel.clone(), began + call.timeout());
@@ -86,12 +111,12 @@ impl Session {
         let (ended, output) = self
             .on_worker(cancel, move || {
                 let mut output = OutputCollector::new(&redactor);
-                let ended = backend.run(&call, &stop, &mut |bytes| output.push(bytes));
+                let ended = backend.run(&call, sandbox, &stop, &mut |bytes| output.push(bytes));
                 (ended, output.finish())
             })
             .await?;
         let duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.record_command(op, ended, &output, duration_ms)
+        self.record_command(op, ended, sandbox, &output, duration_ms)
     }
 
     /// How a command that ran under `op` ended, saving the whole of output
@@ -100,9 +125,14 @@ impl Session {
         &self,
         op: Op,
         ended: Result<Exit, CommandError>,
+        sandbox: Sandbox,
         output: &CommandOutput,
     ) -> Described {
         let (status, exit, class, mut heading) = ending(ended);
+        // Said, never guessed at: a failure inside may be the sandbox's.
+        if sandbox == Sandbox::Sandboxed && status == ToolStatus::Error && exit.is_some() {
+            heading.push_str(" It ran in the sandbox.");
+        }
         if let Some(saved) = &output.saved {
             heading = match self.writer.save_output(op, saved) {
                 Ok(()) => format!(
@@ -131,6 +161,7 @@ impl Session {
         &mut self,
         op: Op,
         ended: Result<Exit, CommandError>,
+        sandbox: Sandbox,
         output: &CommandOutput,
         duration_ms: u64,
     ) -> Result<Ran, SessionError> {
@@ -140,7 +171,7 @@ impl Session {
             class,
             heading,
             text,
-        } = self.describe(op, ended, output);
+        } = self.describe(op, ended, sandbox, output);
         let error = class.map(|class| ErrorInfo {
             class,
             message: error_message(&self.redactor, &heading),

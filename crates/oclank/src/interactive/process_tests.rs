@@ -183,7 +183,13 @@ fn child() {
     panic::set_hook(Box::new(|_| {
         let _ = writeln!(io::stderr().lock(), "{PREVIOUS}");
     }));
-    let result = panic::catch_unwind(|| super::main(crate::launch::Opening::New, None));
+    let result = panic::catch_unwind(|| {
+        super::main(
+            crate::launch::Opening::New,
+            None,
+            crate::launch::Sandboxing::On,
+        )
+    });
     let expected = match result {
         Ok(code) => point == Point::Engine && code == ExitCode::FAILURE,
         Err(_) => point != Point::Engine,

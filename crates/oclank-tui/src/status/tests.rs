@@ -1,5 +1,6 @@
 use oclank_core::frontend::EventKind;
-use oclank_core::record::{Money, Spending, TurnEnd};
+use oclank_core::record::{ModeSet, Money, PermissionMode, RecordBody, Spending, TurnEnd};
+use ratatui::style::Color;
 
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
@@ -253,4 +254,24 @@ fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
     assert_eq!(status.model(), Some("openrouter/vendor/next"));
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(shown(&status).starts_with("openrouter/vendor/next · "));
+}
+
+#[test]
+fn full_auto_without_the_sandbox_shows_it_in_the_warning_color() {
+    let mut status = Status::default();
+    let full_auto = RecordBody::Mode(ModeSet {
+        mode: PermissionMode::FullAuto,
+    });
+    status.apply(&record(full_auto));
+    assert_eq!(shown(&status), "full-auto · $0");
+    status.sandbox_off = true;
+    let line = status.line(120);
+    assert_eq!(line.to_string(), "full-auto (no sandbox) · $0");
+    let warned: Vec<_> = line
+        .spans
+        .iter()
+        .filter(|span| span.style.fg == Some(Color::Yellow))
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(warned, ["full-auto (no sandbox)"]);
 }

@@ -118,7 +118,7 @@ impl Session {
                 );
                 let directory = location.directory().display().to_string();
                 let scope = Offer::ForSession(ForSession::Reads { directory });
-                if let Err(settled) = self.approve(op, display, "", scope, cancel).await? {
+                if let Err(settled) = self.approve(op, display, "", scope, false, cancel).await? {
                     return Ok(settled.into());
                 }
             }
@@ -128,6 +128,7 @@ impl Session {
             op,
             tool: tool.name().to_owned(),
             args,
+            sandbox: None,
         }))?;
         if cancel.is_cancelled() {
             self.stopped(op, Stopped::Cancelled, 0)?;

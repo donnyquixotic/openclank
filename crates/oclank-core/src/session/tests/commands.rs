@@ -276,29 +276,6 @@ fn a_front_end_that_goes_away_ends_the_session_with_its_input_kept() {
 }
 
 #[test]
-fn a_switch_to_full_auto_is_answered_with_an_error() {
-    let ran = drive(
-        Vec::new(),
-        vec![
-            Command::SetMode(PermissionMode::FullAuto),
-            Command::Cancel,
-            Command::Quit,
-        ],
-        None,
-    );
-    let errors = ran.errors();
-    let classes: Vec<&str> = errors.iter().map(|(class, _)| class.as_str()).collect();
-    assert_eq!(classes, ["mode"]);
-    assert_eq!(
-        errors[0].1,
-        "full-auto runs commands in the sandbox, which is not available here"
-    );
-    assert_eq!(ran.inputs(), []);
-    assert_eq!(ran.turns(), []);
-    assert!(ran.ends_with_shutdown());
-}
-
-#[test]
 fn in_exec_the_end_of_input_cancels_nothing_and_delivers_every_queued_input() {
     let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![reply("First."), reply("Second.")]));

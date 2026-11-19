@@ -78,6 +78,7 @@ impl Session {
             op,
             tool: DelegateArgs::NAME.to_owned(),
             args,
+            sandbox: None,
         }))?;
         let writer = Writer::create(self.writer.sessions(), Arc::clone(&self.redactor))?;
         self.append_synced(RecordBody::Delegated(Delegated {

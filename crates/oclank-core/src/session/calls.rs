@@ -408,6 +408,7 @@ impl Session {
             op,
             tool: TodoArgs::NAME.to_owned(),
             args,
+            sandbox: None,
         }))?;
         let display = todo.render();
         self.emit(EventKind::Change {

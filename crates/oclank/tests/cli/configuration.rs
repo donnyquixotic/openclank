@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+
 use super::*;
 
 /// The fixture endpoint's key.
@@ -489,18 +491,77 @@ fn exec_starts_in_the_configured_mode_unless_the_flag_names_one() {
     assert!(mode_record(&flagged).contains(r#""mode":"ask""#));
 }
 
+/// Runs `exec` in full-auto with `extra` arguments and `variables`, from
+/// `dir`, on the echo model.
+#[cfg(unix)]
+fn full_auto(name: &str, dir: &Path, extra: &[&str], variables: &[(&str, &OsStr)]) -> Output {
+    let data = data_dir(name);
+    Command::new(env!("CARGO_BIN_EXE_oclank"))
+        .current_dir(dir)
+        .args(["exec", "--mode", "full-auto"])
+        .args(extra)
+        .arg("Hello.")
+        .env("OCLANK_DATA_DIR", &data)
+        .env("OCLANK_CONFIG_DIR", data.join("no-config"))
+        .env("OCLANK_MODEL", "echo/echo")
+        .env("OCLANK_NO_KEYCHAIN", "1")
+        .envs(variables.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
 #[test]
-fn exec_refuses_to_start_in_full_auto() {
-    let refused = exec_configured(
-        "exec-mode-full-auto",
-        "model = \"echo/echo\"\n",
-        &["--mode", "full-auto"],
-        None,
+fn full_auto_without_a_sandbox_refuses_with_doctors_line() {
+    let refused = full_auto(
+        "exec-full-auto-refused",
+        &worktree(),
+        &[],
+        &[("PATH", OsStr::new("/nonexistent"))],
     );
     assert_eq!(refused.status.code(), Some(1));
+    let said = String::from_utf8(refused.stderr).unwrap();
+    #[cfg(target_os = "linux")]
     assert_eq!(
-        String::from_utf8(refused.stderr).unwrap().trim_end(),
-        "oclank: full-auto runs commands in the sandbox, which is not available here"
+        said.trim_end(),
+        "oclank: sandbox unavailable: bubblewrap isn't installed (sudo apt install bubblewrap). Full-auto needs --no-sandbox"
+    );
+    assert!(said.ends_with("Full-auto needs --no-sandbox\n"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn full_auto_with_no_sandbox_says_so_and_runs() {
+    let ran = full_auto(
+        "exec-full-auto-no-sandbox",
+        &worktree(),
+        &["--no-sandbox"],
+        &[],
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        String::from_utf8(ran.stderr).unwrap(),
+        "The sandbox is off: commands run as you, without asking.\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn full_auto_refuses_to_start_in_your_home_directory() {
+    let home = data_dir("exec-full-auto-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let refused = full_auto(
+        "exec-full-auto-home-data",
+        &home,
+        &["--no-sandbox"],
+        &[("HOME", home.as_os_str())],
+    );
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8(refused.stderr)
+            .unwrap()
+            .contains("Full-auto doesn't start in your home directory or /"),
     );
 }
 

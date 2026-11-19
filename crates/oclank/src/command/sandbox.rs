@@ -383,7 +383,11 @@ pub(crate) fn status() -> String {
 fn status_in(path: Option<&OsStr>, here: &Path) -> String {
     let temp = match TempDir::create() {
         Ok(temp) => temp,
-        Err(error) => return format!("unavailable: no temp directory to try it in: {error}"),
+        Err(error) => {
+            return format!(
+                "unavailable: no temp directory to try it in: {error}. Full-auto needs --no-sandbox"
+            );
+        }
     };
     let tried = Sandbox::find(path, temp.path(), temp.path(), &[]).and_then(|mut sandbox| {
         sandbox.bwrap = launcher(path, &[&real(here), temp.path()])?;
@@ -391,8 +395,14 @@ fn status_in(path: Option<&OsStr>, here: &Path) -> String {
     });
     match tried {
         Ok((version, bwrap)) => format!("works: {version} at {}", bwrap.display()),
-        Err(error) => format!("unavailable: {error}"),
+        Err(error) => unavailable(&error),
     }
+}
+
+/// How `doctor` and full-auto say that the sandbox can't run, and what
+/// full-auto needs then.
+pub(crate) fn unavailable(error: &Unavailable) -> String {
+    format!("unavailable: {error}. Full-auto needs --no-sandbox")
 }
 
 #[cfg(test)]

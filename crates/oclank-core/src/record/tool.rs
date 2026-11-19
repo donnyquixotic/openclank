@@ -40,6 +40,9 @@ pub struct ApprovalRequested {
     /// host; empty when the prompt does not offer one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub always: Vec<String>,
+    /// Whether it asks to run a command outside the sandbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_sandbox: bool,
 }
 
 /// The answer to an approval prompt.
@@ -68,6 +71,20 @@ pub struct ToolIntent {
     pub op: Op,
     pub tool: String,
     pub args: JsonObject,
+    /// Where a command runs; `None` for every other tool, and in records
+    /// older than the sandbox, whose commands ran outside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<Sandbox>,
+}
+
+/// Where a command runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sandbox {
+    /// In the sandbox, as full-auto runs what it doesn't ask about.
+    Sandboxed,
+    /// As you.
+    Outside,
 }
 
 /// How a tool operation ended.

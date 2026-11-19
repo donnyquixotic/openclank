@@ -1,5 +1,5 @@
-//! The `shell` tool's arguments: the command text a shell runs and its
-//! timeout.
+//! The `shell` tool's arguments: the command text a shell runs, its
+//! timeout, and whether full-auto runs it outside the sandbox.
 
 use std::time::Duration;
 
@@ -18,25 +18,32 @@ const MAX_TIMEOUT_S: u64 = 600;
 pub struct ShellCall {
     command: String,
     timeout_s: u64,
+    outside_sandbox: bool,
 }
 
 impl ShellCall {
-    /// A call running `command` for at most `timeout_s` seconds.
+    /// A call running `command` for at most `timeout_s` seconds, where the
+    /// mode puts it.
     #[must_use]
     pub const fn new(command: String, timeout_s: u64) -> Self {
-        Self { command, timeout_s }
+        Self {
+            command,
+            timeout_s,
+            outside_sandbox: false,
+        }
     }
 
     /// Checks the arguments against the schema.
     ///
     /// # Errors
     ///
-    /// Rejects unknown fields, an empty command or one holding NUL, and a
-    /// timeout outside 1 to 600 seconds.
+    /// Rejects unknown fields, an empty command or one holding NUL, a
+    /// timeout outside 1 to 600 seconds, and an `outside_sandbox` that isn't
+    /// a boolean.
     pub fn validate(fields: &JsonObject) -> Result<Self, InvalidArguments> {
         if fields
             .keys()
-            .any(|key| !matches!(key.as_str(), "command" | "timeout_s"))
+            .any(|key| !matches!(key.as_str(), "command" | "timeout_s" | "outside_sandbox"))
         {
             return Err(InvalidArguments);
         }
@@ -53,7 +60,20 @@ impl ShellCall {
                     .filter(|seconds| (1..=MAX_TIMEOUT_S).contains(seconds))
                     .ok_or(InvalidArguments)
             })?;
-        Ok(Self::new(command.to_owned(), timeout_s))
+        let outside_sandbox = fields
+            .get("outside_sandbox")
+            .map_or(Ok(false), |value| value.as_bool().ok_or(InvalidArguments))?;
+        Ok(Self {
+            command: command.to_owned(),
+            timeout_s,
+            outside_sandbox,
+        })
+    }
+
+    /// Whether the model asked full-auto to run this outside the sandbox.
+    #[must_use]
+    pub const fn outside_sandbox(&self) -> bool {
+        self.outside_sandbox
     }
 
     /// The command text, as the model wrote it.
@@ -85,6 +105,10 @@ impl ShellCall {
                     "minimum": 1,
                     "maximum": MAX_TIMEOUT_S,
                     "description": "Seconds before the command is stopped; defaults to 120."
+                },
+                "outside_sandbox": {
+                    "type": "boolean",
+                    "description": "In full-auto, run as the user outside the sandbox, after asking the user. Only for a command the sandbox blocks."
                 }
             }),
         );
@@ -92,7 +116,7 @@ impl ShellCall {
         parameters.insert("additionalProperties".into(), json!(false));
         ToolSpec {
             name: "shell".into(),
-            description: "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have.".into(),
+            description: "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network and no Unix socket, and can't change Git's hooks or configuration; a command that needs more sets outside_sandbox.".into(),
             parameters,
         }
     }
@@ -113,6 +137,9 @@ mod tests {
         assert_eq!(call.timeout(), Duration::from_secs(120));
         let call = validate(&json!({"command": "ls", "timeout_s": 600})).unwrap();
         assert_eq!(call.timeout(), Duration::from_secs(600));
+        assert!(!call.outside_sandbox());
+        let call = validate(&json!({"command": "npm install", "outside_sandbox": true})).unwrap();
+        assert!(call.outside_sandbox());
     }
 
     #[test]
@@ -125,6 +152,7 @@ mod tests {
             json!({"command": "ls", "timeout_s": 0}),
             json!({"command": "ls", "timeout_s": 601}),
             json!({"command": "ls", "cwd": "/"}),
+            json!({"command": "ls", "outside_sandbox": "yes"}),
             json!({"argv": ["ls"]}),
         ] {
             assert_eq!(validate(&value), Err(InvalidArguments), "{value}");

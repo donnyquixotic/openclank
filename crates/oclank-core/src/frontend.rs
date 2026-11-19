@@ -117,6 +117,10 @@ pub struct ContextUse {
     pub window: u32,
 }
 
+/// What the interface and `exec` say when full-auto starts with the sandbox
+/// turned off.
+pub const SANDBOX_OFF: &str = "The sandbox is off: commands run as you, without asking.";
+
 /// The mode and the rules in force.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Permissions {

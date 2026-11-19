@@ -55,6 +55,7 @@ fn child() {
     let place = crate::launch::place(crate::launch::Opening::New).unwrap();
     let started = crate::launch::start(place, connection,
         if matches!(case.as_str(), "fix-auto-edit" | "script-auto-edit") {PermissionMode::AutoEdit} else {PermissionMode::Ask},
+        crate::launch::Sandboxing::On,
         Box::new(move |event| {
             if !identified {
                 fs::write(event_root.join("id.next"), event.session.to_string()).unwrap();

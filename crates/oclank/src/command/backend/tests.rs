@@ -8,8 +8,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
-/// A backend for `shell` in `work`, given a provider key it must not pass.
-fn backend(shell: &Path, work: &Path) -> Backend {
+/// A backend for `shell` in `work`, given a provider key it must not pass,
+/// with full-auto's sandbox as `sandboxing` says.
+fn sandboxed(shell: &Path, work: &Path, sandboxing: Sandboxing) -> Backend {
     Backend {
         shell: shell.to_owned(),
         workspace: work.to_owned(),
@@ -22,14 +23,25 @@ fn backend(shell: &Path, work: &Path) -> Backend {
             .map(|(name, value): (&str, OsString)| (name.into(), value)),
             &["OPENROUTER_API_KEY".to_owned()],
         ),
+        sandboxing,
+        own: Vec::new(),
+        #[cfg(target_os = "linux")]
+        temp: TempDir::create().unwrap(),
+        full_auto: OnceLock::new(),
     }
+}
+
+fn backend(shell: &Path, work: &Path) -> Backend {
+    sandboxed(shell, work, Sandboxing::On)
 }
 
 fn run(backend: &Backend, command: &str, seconds: u64) -> (Result<Exit, CommandError>, String) {
     let call = ShellCall::new(command.to_owned(), seconds);
     let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
     let mut printed = Vec::new();
-    let ended = backend.run(&call, &stop, &mut |bytes| printed.extend_from_slice(bytes));
+    let ended = backend.run(&call, Sandbox::Outside, &stop, &mut |bytes| {
+        printed.extend_from_slice(bytes);
+    });
     (ended, String::from_utf8(printed).unwrap())
 }
 
@@ -151,4 +163,63 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
     context.mode = PermissionMode::AutoEdit;
     let staged = "mkdir stage && cp payload/cargo stage/cargo && cargo --version";
     assert_eq!(decide(staged, &context).decision, Decision::Ask);
+}
+
+/// Runs `command` where `sandbox` says, returning how it exited.
+fn placed(backend: &Backend, command: &str, sandbox: Sandbox) -> Result<Exit, CommandError> {
+    let call = ShellCall::new(command.to_owned(), 20);
+    let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+    backend.run(&call, sandbox, &stop, &mut |_| {})
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you() {
+    let root = crate::fixture::Scratch::created("backend");
+    let root = fs::canonicalize(&root).unwrap();
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut backend = backend(Path::new("/bin/sh"), &work);
+    backend.environment =
+        Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    let outside = root.join("outside");
+    let write = format!("echo x > {}", outside.display());
+    assert_eq!(
+        placed(&backend, &write, Sandbox::Sandboxed).unwrap(),
+        Exit::Code(2)
+    );
+    assert!(!outside.exists());
+    assert_eq!(
+        placed(&backend, &write, Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+    assert!(outside.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn full_auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
+    let root = crate::fixture::Scratch::created("backend");
+    let mut backend = backend(Path::new("/bin/sh"), &root);
+    backend.environment = Environment::new([("PATH".into(), "/nonexistent".into())], &[]);
+    assert_eq!(
+        backend.full_auto(),
+        Err("sandbox unavailable: bubblewrap isn't installed (sudo apt install bubblewrap). Full-auto needs --no-sandbox".to_owned())
+    );
+    assert!(matches!(
+        placed(&backend, "true", Sandbox::Sandboxed),
+        Err(CommandError::Start(_))
+    ));
+}
+
+#[test]
+fn full_auto_with_the_sandbox_off_runs_as_you() {
+    let root = crate::fixture::Scratch::created("backend");
+    let backend = sandboxed(Path::new("/bin/sh"), &root, Sandboxing::Off);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Unsandboxed));
+    assert_eq!(
+        placed(&backend, "true", Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
 }
