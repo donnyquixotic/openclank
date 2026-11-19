@@ -297,3 +297,30 @@ fn a_planner_that_cannot_be_used_is_named_and_planning_runs_on_the_session_model
     run(&mut h);
     assert_eq!(h.provider.requests().len(), 1);
 }
+
+#[test]
+fn a_compaction_after_leaving_planning_runs_on_the_session_model() {
+    let planner = Arc::new(FakeProvider::new(vec![reply("1. Add x.")]));
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let mut h = with_planner(
+        vec![reply("One."), reply("Two."), reply("The summary.")],
+        &planner,
+        &other,
+        planner_role(),
+    );
+    h.say("a");
+    h.say("b");
+    send(&mut h, Command::Plan("Plan: add x".to_owned()));
+    run(&mut h);
+    send(&mut h, Command::SetMode(PermissionMode::Ask));
+    send(&mut h, Command::Compact);
+    block_on(h.session.compact_if_asked(&CancellationToken::new())).unwrap();
+    assert_eq!(planner.requests().len(), 1, "the planner only planned");
+    let summary = h.provider.requests().pop().unwrap();
+    assert!(
+        texts(&summary.messages)
+            .last()
+            .unwrap()
+            .starts_with("Summarize")
+    );
+}

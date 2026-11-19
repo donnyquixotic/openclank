@@ -231,3 +231,26 @@ fn cost_breaks_the_spending_down_by_model_once_there_are_several() {
         ]
     );
 }
+
+#[test]
+fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
+    use oclank_core::record::{Binding, ModelSet, RecordBody};
+    let mut status = Status::default();
+    status.apply(&record(header("vendor/session")));
+    // `turn_started` runs on openrouter/vendor/model, as a planner would.
+    status.apply(&turn_started());
+    assert!(shown(&status).starts_with("openrouter/vendor/model · "));
+    assert_eq!(status.model(), Some("openrouter/vendor/session"));
+    // A switch while the planner runs shows once that turn ends.
+    status.apply(&record(RecordBody::Model(ModelSet {
+        model: Binding {
+            endpoint: "openrouter".to_owned(),
+            model: "vendor/next".to_owned(),
+            effort: None,
+        },
+    })));
+    assert!(shown(&status).starts_with("openrouter/vendor/model · "));
+    assert_eq!(status.model(), Some("openrouter/vendor/next"));
+    status.apply(&turn_finished(TurnEnd::Completed));
+    assert!(shown(&status).starts_with("openrouter/vendor/next · "));
+}

@@ -12,9 +12,11 @@ use crate::{row, screen};
 /// What the status line shows.
 #[derive(Debug, Default)]
 pub(crate) struct Status {
-    /// As `endpoint/model`, from the header, the latest switch or the turn
-    /// running.
+    /// The session's model, as `endpoint/model`, from the header or the
+    /// latest switch.
     model: Option<String>,
+    /// The model the open turn runs on, which a planner can make another.
+    running: Option<String>,
     mode: Option<PermissionMode>,
     /// The session's own, from the meter.
     spent: Spending,
@@ -69,9 +71,12 @@ impl Status {
             }
             RecordBody::TurnStarted(started) => {
                 self.turn = true;
-                self.model = Some(started.model.to_string());
+                self.running = Some(started.model.to_string());
             }
-            RecordBody::TurnFinished(_) => self.turn = false,
+            RecordBody::TurnFinished(_) => {
+                self.turn = false;
+                self.running = None;
+            }
             // Outside a turn, a request is a compaction's summary, which a
             // cancel stops as it stops a turn.
             RecordBody::CommandStarted(_) => self.working = true,
@@ -91,6 +96,7 @@ impl Status {
             // Nothing that was running when the session ended runs again.
             RecordBody::Shutdown(_) | RecordBody::Resumed => {
                 self.turn = false;
+                self.running = None;
                 self.working = false;
             }
             RecordBody::Repair(_)
@@ -174,7 +180,7 @@ impl Status {
         let spent = spent(self.total());
         let context = self.context.map(context);
         let mut parts = Vec::new();
-        if let Some(model) = &self.model {
+        if let Some(model) = self.running.as_ref().or(self.model.as_ref()) {
             parts.push(model.as_str());
         }
         if let Some(mode) = self.mode {
@@ -209,7 +215,8 @@ pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
 }
 
 impl Status {
-    /// The session model, as `endpoint/model`, once the records name it.
+    /// The session model, as `endpoint/model`, once the records name it;
+    /// not a planner's, which only the line shows.
     pub(crate) fn model(&self) -> Option<&str> {
         self.model.as_deref()
     }
