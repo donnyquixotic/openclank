@@ -311,6 +311,7 @@ fn exec_refuses_a_proxy_that_is_not_a_complete_url_naming_its_variable() {
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", data.join("no-config"))
         .env("OCLANK_MODEL", "echo/echo")
+        .env_remove("https_proxy")
         .env("HTTPS_PROXY", "proxy.example.com:8080")
         .stdin(Stdio::null())
         .output()

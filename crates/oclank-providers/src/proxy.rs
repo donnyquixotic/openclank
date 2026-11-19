@@ -52,16 +52,22 @@ impl Proxy {
             .and_then(|text| Url::parse(text).ok())
             .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
             .ok_or(ProxyError(name))?;
-        let bypassed = first_set(&NO_PROXY_VARIABLES).and_then(|(_, hosts)| {
-            let hosts = hosts.to_string_lossy();
-            let hosts: Vec<&str> = hosts
-                .split([',', ' ', '\t'])
-                .filter(|host| !host.is_empty())
-                .collect();
-            NoProxy::from_string(&hosts.join(","))
-        });
+        let hosts = first_set(&NO_PROXY_VARIABLES)
+            .map(|(_, hosts)| hosts.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let hosts: Vec<&str> = hosts
+            .split([',', ' ', '\t'])
+            .filter(|host| !host.is_empty())
+            .collect();
+        // The matcher checks an address against its address entries alone,
+        // so `*` would not reach a server named by its address.
+        if hosts.contains(&"*") {
+            return Ok(Self(None));
+        }
         let proxy = reqwest::Proxy::all(url).map_err(|_| ProxyError(name))?;
-        Ok(Self(Some(proxy.no_proxy(bypassed))))
+        Ok(Self(Some(
+            proxy.no_proxy(NoProxy::from_string(&hosts.join(","))),
+        )))
     }
 
     /// `builder` sending through this proxy, or straight to the host.
@@ -102,6 +108,11 @@ mod tests {
         assert!(from(&[]).unwrap().0.is_none());
         assert!(from(&[("HTTPS_PROXY", "")]).unwrap().0.is_none());
         assert!(from(&[("NO_PROXY", "*")]).unwrap().0.is_none());
+        let everything = from(&[
+            ("HTTPS_PROXY", "http://p.example"),
+            ("no_proxy", "a.example, *"),
+        ]);
+        assert!(everything.unwrap().0.is_none());
     }
 
     #[test]

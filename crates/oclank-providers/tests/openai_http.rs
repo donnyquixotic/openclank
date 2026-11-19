@@ -226,6 +226,18 @@ fn a_host_no_proxy_lists_is_reached_directly() {
 }
 
 #[test]
+fn no_proxy_star_reaches_a_server_named_by_its_address_directly() {
+    let fixture = Fixture::serve(Reply::stream(OK_STREAM));
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let unused = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    let bypassing = proxy(&[("HTTPS_PROXY", unused), ("NO_PROXY", "*".to_owned())]);
+    let adapter = adapter_through(fixture.base_url(), bypassing).unwrap();
+    let items = run(&adapter, request("Hi.", Duration::from_secs(5)), None);
+    assert_eq!(texts(&items), "Héllo thére");
+}
+
+#[test]
 fn frames_and_characters_split_across_reads_decode_the_same() {
     let bytes = OK_STREAM.as_bytes();
     // Inside the first `é`, between two frames, and inside the second `é`.
