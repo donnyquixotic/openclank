@@ -60,6 +60,16 @@ fn settings(config: &Config) -> Vec<String> {
         .map_or_else(|| "none".to_owned(), ToString::to_string);
     let mode = mode_name(config.mode.unwrap_or(PermissionMode::Ask));
     let mut lines = vec![format!("  model: {model}"), format!("  mode: {mode}")];
+    let roles = [
+        ("planner", &config.roles.planner),
+        ("reviewer", &config.roles.reviewer),
+        ("agents", &config.roles.agents),
+    ];
+    lines.extend(
+        roles
+            .iter()
+            .filter_map(|(role, model)| Some(format!("  roles.{role}: {}", model.as_ref()?))),
+    );
     lines.extend(config.endpoints.iter().map(|(id, endpoint)| {
         let protocol = match endpoint.protocol {
             Protocol::OpenAiCompatible => "openai_compatible",
@@ -120,6 +130,10 @@ key = "keychain"
 protocol = "openai_compatible"
 base_url = "https://ci.example/v1"
 key = { env = "CI_LLM_KEY" }
+
+[roles]
+planner = "openrouter/vendor/planner"
+agents = "ci/cheap"
 "#;
 
     #[test]
@@ -137,6 +151,8 @@ key = { env = "CI_LLM_KEY" }
             format!("configuration: {}", file.display()),
             "  model: openrouter/vendor/model".to_owned(),
             "  mode: auto-edit".to_owned(),
+            "  roles.planner: openrouter/vendor/planner".to_owned(),
+            "  roles.agents: ci/cheap".to_owned(),
             "  endpoint ci: openai_compatible at https://ci.example/v1, key from $CI_LLM_KEY".to_owned(),
             "  endpoint openrouter: openai_compatible at https://openrouter.ai/api/v1, key in the keychain".to_owned(),
             "  left out of commands: DEPLOY_TOKEN".to_owned(),

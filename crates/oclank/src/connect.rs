@@ -11,7 +11,7 @@ use std::{env, iter};
 use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider};
 use oclank_core::record::{Binding, PermissionMode};
 use oclank_core::redact::{RedactError, Redactor};
-use oclank_core::session::{ModelUnavailable, Models, Opened};
+use oclank_core::session::{ModelUnavailable, Models, Opened, Roles};
 use oclank_providers::catalog::{Catalog, CatalogError};
 use oclank_providers::http::EndpointError;
 use oclank_providers::{Echo, Proxy, ProxyError};
@@ -34,6 +34,8 @@ pub(crate) struct Connection {
     pub(crate) excluded_variables: Vec<String>,
     /// What provider requests and `web_fetch` go through.
     pub(crate) proxy: Proxy,
+    /// The models for planning and for agents beside the session's own.
+    pub(crate) roles: Roles,
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -46,7 +48,7 @@ pub(crate) enum ConnectError {
     #[error("`{0}` is not configured")]
     NotConfigured(String),
     #[error(
-        "endpoint `{0}` takes a key, and a session reads keys only as it starts: start a new session on it"
+        "endpoint `{0}` takes a key this session could not read as it started: fix it, then start a new session"
     )]
     KeyAtStart(String),
     #[error("the built-in echo endpoint serves only `echo/echo`")]
@@ -86,19 +88,23 @@ pub(crate) fn connect(
     keys: &KeyStore<'_>,
     redactor: &mut Redactor,
 ) -> Result<Connection, ConnectError> {
-    // Every configured key is replaced, not only the session's. One that
-    // cannot be read is in no use, so there is nothing of it to replace.
+    // Every configured key is replaced, not only the session's, and kept for
+    // switching to its endpoint. One that cannot be read is in no use, so
+    // there is nothing of it to replace.
+    let mut others = BTreeMap::new();
     for (id, endpoint) in &config.endpoints {
         if *id != model.endpoint
             && let Some(Ok(key)) = endpoint.key.as_ref().map(|source| keys.read(id, source))
         {
             key.register(redactor)?;
+            others.insert(id.clone(), key);
         }
     }
     connect_with(
         model,
         config,
         catalog,
+        others,
         |endpoint| {
             endpoint
                 .key
@@ -112,7 +118,8 @@ pub(crate) fn connect(
 
 /// The connection to `model`, configured by `config` and described by
 /// `catalog`, with the key `key` gives for its endpoint, asked before
-/// anything else can fail; otherwise as [`connect`].
+/// anything else can fail, and the `others` keys read for the other
+/// endpoints; otherwise as [`connect`].
 ///
 /// # Errors
 ///
@@ -121,6 +128,7 @@ pub(crate) fn connect_with(
     model: &ModelRef,
     config: Config,
     catalog: Catalog,
+    mut others: BTreeMap<EndpointId, Key>,
     key: impl FnOnce(&EndpointConfig) -> Result<Option<Key>, KeyError>,
     redactor: &mut Redactor,
 ) -> Result<Connection, ConnectError> {
@@ -133,13 +141,19 @@ pub(crate) fn connect_with(
     let redactor = Arc::new(redactor.clone());
     let excluded_variables = config.excluded_variables();
     let Config {
-        mode, endpoints, ..
+        mode,
+        endpoints,
+        roles,
+        ..
     } = config;
+    if let Some(key) = key {
+        others.insert(model.endpoint.clone(), key);
+    }
     let models = Switchable {
         catalog: Some(catalog),
         endpoints,
         endpoint: model.endpoint.clone(),
-        key,
+        keys: others,
         redactor,
         proxy: proxy.clone(),
         echo: echo_ref()?,
@@ -154,6 +168,7 @@ pub(crate) fn connect_with(
         mode,
         excluded_variables,
         proxy,
+        roles,
     })
 }
 
@@ -173,18 +188,19 @@ pub(crate) fn register_key(
     Ok(key)
 }
 
-/// The models a session can switch to: those the catalog has on the
-/// session's endpoint, reached with the key the session started with; those
-/// on a configured endpoint that takes no key; and the built-in echo. Keys
-/// are read only as a session starts, so a model on another endpoint that
-/// takes a key needs a new session.
+/// The models a session can switch to: those the catalog has on a
+/// configured endpoint that takes no key, or whose key the session read as
+/// it started; and the built-in echo. Keys are read only as a session
+/// starts, so an endpoint whose key could not be read then needs a new
+/// session.
 pub(crate) struct Switchable {
     /// `None` for a session on the echo, which started without the
     /// configuration.
     catalog: Option<Catalog>,
     endpoints: BTreeMap<EndpointId, EndpointConfig>,
     endpoint: EndpointId,
-    key: Option<Key>,
+    /// The keys read as the session started, by endpoint.
+    keys: BTreeMap<EndpointId, Key>,
     /// The session's, holding its key.
     redactor: Arc<Redactor>,
     proxy: Proxy,
@@ -204,13 +220,10 @@ impl Switchable {
             .endpoints
             .get(&model.endpoint)
             .ok_or_else(not_configured)?;
-        let key = if model.endpoint == self.endpoint {
-            self.key.clone()
-        } else if endpoint.key.is_none() {
-            None
-        } else {
+        let key = self.keys.get(&model.endpoint).cloned();
+        if endpoint.key.is_some() && key.is_none() {
             return Err(ConnectError::KeyAtStart(model.endpoint.to_string()));
-        };
+        }
         let entry = catalog
             .entry(model)
             .ok_or_else(|| ConnectError::NotInCatalog(model.to_string()))?;
@@ -230,7 +243,7 @@ impl Switchable {
     }
 
     /// The usable models a switch can name: the session's endpoint first,
-    /// then the other endpoints that take no key and that this build speaks,
+    /// then the other endpoints that take no key or whose key was read,
     /// then the built-in echo.
     pub(crate) fn names(&self) -> Vec<ModelRef> {
         let Some(catalog) = &self.catalog else {
@@ -239,7 +252,9 @@ impl Switchable {
         let others = self
             .endpoints
             .iter()
-            .filter(|(id, endpoint)| **id != self.endpoint && endpoint.key.is_none())
+            .filter(|(id, endpoint)| {
+                **id != self.endpoint && (endpoint.key.is_none() || self.keys.contains_key(*id))
+            })
             .map(|(id, _)| id);
         iter::once(&self.endpoint)
             .chain(others)
@@ -274,7 +289,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
             catalog: None,
             endpoints: BTreeMap::new(),
             endpoint: model.endpoint.clone(),
-            key: None,
+            keys: BTreeMap::new(),
             redactor,
             proxy: Proxy::default(),
             echo: echo_ref()?,
@@ -282,6 +297,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         mode: None,
         excluded_variables: Vec::new(),
         proxy: proxy()?,
+        roles: Roles::default(),
     })
 }
 

@@ -527,6 +527,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         fetcher: None,
         skills: Skills::default(),
         agents: Agents::default(),
+        roles: connection.roles,
         pause: Arc::new(Clock),
     }
 }

@@ -64,8 +64,8 @@ use crate::tools::FileTools;
 use calls::{Offering, Registry, registry};
 pub use commands::Ending;
 use error::error_message;
-use model::Active;
-pub use model::{ModelUnavailable, Models, Opened};
+use model::{Active, RoleModels};
+pub use model::{ModelUnavailable, Models, Opened, Roles};
 
 /// Receives every event the session emits, in order.
 pub type EventSink = Box<dyn FnMut(Event) + Send>;
@@ -119,6 +119,8 @@ pub struct Setup {
     /// The agents `delegate` hands tasks to; with none, or without the file
     /// tools, a turn offers no `delegate`.
     pub agents: Agents,
+    /// The models for planning and for agents beside the session's own.
+    pub roles: Roles,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -183,6 +185,10 @@ pub struct Session {
     redactor: Arc<Redactor>,
     /// The model every step of the running turn uses.
     active: Active,
+    /// The session's model, which `/model` switches.
+    implementer: Active,
+    /// The roles' models, opened as the session starts or resumes.
+    roles: RoleModels,
     models: Arc<dyn Models>,
     /// Set by a switch, and taken by the next turn.
     next: Option<Active>,
@@ -281,8 +287,10 @@ impl Session {
         if writer.next_seq() != Seq(1) {
             return Err(SessionError::NotFresh);
         }
+        let roles = setup.roles.clone();
         let mut session = Self::new(writer, Vec::new(), setup, Arc::new(Mutex::new(events)))?;
         session.begin()?;
+        session.open_roles(&roles)?;
         Ok(session)
     }
 
@@ -292,7 +300,7 @@ impl Session {
         self.append(RecordBody::Header(Header {
             schema: SCHEMA,
             workspace: self.workspace.clone(),
-            model: self.active.binding(),
+            model: self.implementer.binding(),
             oclank: crate::VERSION.to_owned(),
         }))?;
         if let Some(parent) = self.parent.clone() {
@@ -323,18 +331,21 @@ impl Session {
                 bound: model_ref.endpoint,
             });
         }
+        let implementer = Active {
+            model: model_ref,
+            effort: setup.model.effort,
+            provider: setup.provider,
+            prices: setup.prices,
+        };
         Ok(Self {
             redactor: Arc::clone(writer.redactor()),
             writer,
             workspace: setup.workspace,
             records,
             events,
-            active: Active {
-                model: model_ref,
-                effort: setup.model.effort,
-                provider: setup.provider,
-                prices: setup.prices,
-            },
+            active: implementer.clone(),
+            implementer,
+            roles: RoleModels::default(),
             models: setup.models,
             next: None,
             prefix: setup.system.clone(),

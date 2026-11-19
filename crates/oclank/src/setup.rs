@@ -18,6 +18,7 @@ use std::process::ExitCode;
 
 use oclank_core::provider::{ENDPOINT_ID_RULE, EndpointId, MAX_MODEL_ID_BYTES, ModelId, ModelRef};
 use oclank_core::redact::{RedactError, Redactor};
+use oclank_core::session::Roles;
 use oclank_providers::catalog::{Catalog, CatalogEntry, KeyNeed, Preset};
 
 use crate::config::{
@@ -429,6 +430,7 @@ fn try_model(
         endpoints: BTreeMap::from([(model.endpoint.clone(), endpoint.clone())]),
         models: Vec::new(),
         env_exclude: Vec::new(),
+        roles: Roles::default(),
     };
     let catalog = cx
         .catalog
@@ -439,6 +441,7 @@ fn try_model(
         model,
         config,
         catalog,
+        BTreeMap::new(),
         |endpoint| match answer {
             KeyAnswer::Pasted(key) => Ok(Some(key.clone())),
             KeyAnswer::Variable(_) | KeyAnswer::None => endpoint

@@ -165,3 +165,135 @@ fn a_running_session_accepts_the_plan_once_the_planning_turn_ends() {
         "{after_plan:?}"
     );
 }
+
+/// A session whose `roles.planner` is `fake/planner` on `planner`, with
+/// `other` also able to open as `fake/other`, its own model answering
+/// `responses`.
+fn with_planner(
+    responses: Vec<Vec<Scripted>>,
+    planner: &Arc<FakeProvider>,
+    other: &Arc<FakeProvider>,
+    roles: Roles,
+) -> Harness {
+    let store = Store::new();
+    let provider = Arc::new(FakeProvider::new(responses));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let waits = Arc::new(Waits::default());
+    let mut setup = setup_with(Arc::clone(&provider), &PLAIN, Arc::clone(&waits));
+    setup.models = Arc::new(FakeModels {
+        models: vec![
+            ("planner".to_owned(), Arc::clone(planner)),
+            ("other".to_owned(), Arc::clone(other)),
+        ],
+        ..FakeModels::default()
+    });
+    setup.roles = roles;
+    let session = Session::start(
+        writer(&store),
+        setup,
+        Box::new(move |event| sink.lock().unwrap().push(event)),
+    )
+    .unwrap();
+    Harness {
+        store,
+        provider,
+        events,
+        waits,
+        session,
+    }
+}
+
+fn planner_role() -> Roles {
+    Roles {
+        planner: Some("fake/planner".parse().unwrap()),
+        ..Roles::default()
+    }
+}
+
+/// The fake endpoint's `other` model.
+fn other_model() -> Binding {
+    Binding {
+        endpoint: "fake".to_owned(),
+        model: "other".to_owned(),
+        effort: None,
+    }
+}
+
+fn turn_models(h: &Harness) -> Vec<String> {
+    h.bodies()
+        .into_iter()
+        .filter_map(|body| match body {
+            RecordBody::TurnStarted(started) => Some(started.model.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_planner_plans_and_the_session_model_implements_what_is_accepted() {
+    let planner = Arc::new(FakeProvider::new(vec![reply("1. Add x.")]));
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let mut h = with_planner(vec![reply("Done.")], &planner, &other, planner_role());
+    send(&mut h, Command::Plan("Plan: add x".to_owned()));
+    run(&mut h);
+    assert_eq!(planner.requests().len(), 1);
+    assert_eq!(h.provider.requests().len(), 0);
+    send(&mut h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+    run(&mut h);
+    assert_eq!(h.provider.requests().len(), 1);
+    assert_eq!(turn_models(&h), ["fake/planner", "fake/vendor/model"]);
+}
+
+#[test]
+fn a_switch_while_a_planner_plans_says_who_takes_over_after_acceptance() {
+    let planner = Arc::new(FakeProvider::new(vec![reply("1."), reply("2.")]));
+    let other = Arc::new(FakeProvider::new(vec![reply("Done.")]));
+    let mut h = with_planner(Vec::new(), &planner, &other, planner_role());
+    send(&mut h, Command::Plan("Plan: add x".to_owned()));
+    run(&mut h);
+    send(&mut h, Command::SetModel(other_model()));
+    assert!(errors(&h).iter().any(|error| error
+        == "Planning continues on fake/planner; fake/other takes over when you accept."));
+    send(&mut h, Command::Plan("And y".to_owned()));
+    run(&mut h);
+    assert_eq!(planner.requests().len(), 2);
+    send(&mut h, Command::AcceptPlan { clear: false });
+    h.session.accept_plan_if_asked().unwrap();
+    run(&mut h);
+    assert_eq!(other.requests().len(), 1);
+}
+
+#[test]
+fn without_a_planner_a_switch_moves_the_planning_too_and_says_nothing() {
+    let planner = Arc::new(FakeProvider::new(Vec::new()));
+    let other = Arc::new(FakeProvider::new(vec![reply("2.")]));
+    let mut h = with_planner(vec![reply("1.")], &planner, &other, Roles::default());
+    send(&mut h, Command::Plan("Plan: add x".to_owned()));
+    run(&mut h);
+    send(&mut h, Command::SetModel(other_model()));
+    send(&mut h, Command::Plan("And y".to_owned()));
+    run(&mut h);
+    assert_eq!(other.requests().len(), 1);
+    assert!(errors(&h).is_empty(), "{:?}", errors(&h));
+}
+
+#[test]
+fn a_planner_that_cannot_be_used_is_named_and_planning_runs_on_the_session_model() {
+    let planner = Arc::new(FakeProvider::new(Vec::new()));
+    let other = Arc::new(FakeProvider::new(Vec::new()));
+    let roles = Roles {
+        planner: Some("fake/gone".parse().unwrap()),
+        ..Roles::default()
+    };
+    let mut h = with_planner(vec![reply("1.")], &planner, &other, roles);
+    let notice = &errors(&h)[0];
+    assert!(
+        notice.starts_with("roles.planner names fake/gone, which can't be used"),
+        "{notice}"
+    );
+    send(&mut h, Command::Plan("Plan: add x".to_owned()));
+    run(&mut h);
+    assert_eq!(h.provider.requests().len(), 1);
+}

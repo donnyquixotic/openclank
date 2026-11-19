@@ -1,6 +1,6 @@
-//! The status line under the input: the session model, the permission mode,
-//! what the session has spent, and whether a turn is running, each taken
-//! from the records and the meter as they arrive.
+//! The status line under the input: the model the turn runs on, the
+//! permission mode, what the session has spent, and whether a turn is
+//! running, each taken from the records and the meter as they arrive.
 
 use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::record::{Money, PermissionMode, RecordBody, Spending, Usage};
@@ -12,7 +12,8 @@ use crate::{row, screen};
 /// What the status line shows.
 #[derive(Debug, Default)]
 pub(crate) struct Status {
-    /// As `endpoint/model`, from the header or the latest switch.
+    /// As `endpoint/model`, from the header, the latest switch or the turn
+    /// running.
     model: Option<String>,
     mode: Option<PermissionMode>,
     /// The session's own, from the meter.
@@ -25,6 +26,13 @@ pub(crate) struct Status {
     /// agents' included.
     used: Usage,
     requests: u64,
+    /// What each model spent, the agents' included, and on how many
+    /// requests, in the order first used.
+    by_model: Vec<(String, Spending, u64)>,
+    /// The model of the session's request in flight.
+    requesting: Option<String>,
+    /// The model of an agent's request in flight.
+    agent_requesting: Option<String>,
     /// A turn is open.
     turn: bool,
     /// A `!command` or a compaction's summary is running outside a turn.
@@ -56,13 +64,23 @@ impl Status {
             RecordBody::RequestOutcome(outcome) => {
                 self.used = self.used.saturating_add(outcome.usage);
                 self.requests = self.requests.saturating_add(1);
+                let model = self.requesting.clone();
+                self.count(model, outcome.cost_usd);
             }
-            RecordBody::TurnStarted(_) => self.turn = true,
+            RecordBody::TurnStarted(started) => {
+                self.turn = true;
+                self.model = Some(started.model.to_string());
+            }
             RecordBody::TurnFinished(_) => self.turn = false,
             // Outside a turn, a request is a compaction's summary, which a
             // cancel stops as it stops a turn.
             RecordBody::CommandStarted(_) => self.working = true,
-            RecordBody::RequestStarted(_) if !self.turn => self.working = true,
+            RecordBody::RequestStarted(started) => {
+                self.requesting = Some(format!("{}/{}", started.endpoint, started.model));
+                if !self.turn {
+                    self.working = true;
+                }
+            }
             RecordBody::Compacted(_) => {
                 self.working = false;
                 self.context = None;
@@ -76,7 +94,6 @@ impl Status {
                 self.working = false;
             }
             RecordBody::Repair(_)
-            | RecordBody::RequestStarted(_)
             | RecordBody::Error(_)
             | RecordBody::UserInput(_)
             | RecordBody::InputReturned(_)
@@ -100,6 +117,9 @@ impl Status {
     /// count with the session's and whose mode is the session's.
     pub(crate) fn agent_record(&mut self, body: &RecordBody) {
         match body {
+            RecordBody::RequestStarted(started) => {
+                self.agent_requesting = Some(format!("{}/{}", started.endpoint, started.model));
+            }
             RecordBody::RequestOutcome(outcome) => {
                 self.used = self.used.saturating_add(outcome.usage);
                 self.requests = self.requests.saturating_add(1);
@@ -107,9 +127,25 @@ impl Status {
                     .agents
                     .checked_add(outcome.cost_usd)
                     .unwrap_or(self.agents);
+                let model = self.agent_requesting.clone();
+                self.count(model, outcome.cost_usd);
             }
             RecordBody::Mode(set) => self.mode = Some(set.mode),
             _ => {}
+        }
+    }
+
+    /// Counts one request of `model` that cost `cost`.
+    fn count(&mut self, model: Option<String>, cost: Option<Money>) {
+        let Some(model) = model else { return };
+        if let Some((_, spent, requests)) =
+            self.by_model.iter_mut().find(|(held, ..)| *held == model)
+        {
+            *spent = spent.checked_add(cost).unwrap_or(*spent);
+            *requests = requests.saturating_add(1);
+        } else {
+            let spent = Spending::default().checked_add(cost).unwrap_or_default();
+            self.by_model.push((model, spent, 1));
         }
     }
 
@@ -177,22 +213,44 @@ impl Status {
         self.model.as_deref()
     }
 
-    /// What `/cost` shows: the amount spent, then the tokens and requests
-    /// behind it.
-    pub(crate) fn cost(&self) -> [String; 3] {
+    /// What `/cost` shows: the amount spent, by model when there were
+    /// several, then the tokens and requests behind it.
+    pub(crate) fn cost(&self) -> Vec<String> {
         let Usage {
             input,
             output,
             cache_read,
             cache_write,
         } = self.used;
-        [
-            format!("spent this session: {}", spent(self.total())),
-            format!(
-                "tokens: {input} input, {output} output, {cache_read} read from cache, {cache_write} written to cache"
-            ),
-            format!("requests: {}", self.requests),
-        ]
+        let mut lines = vec![format!("spent this session: {}", spent(self.total()))];
+        if self.by_model.len() > 1 {
+            let amounts: Vec<String> = self
+                .by_model
+                .iter()
+                .map(|(_, cost, _)| spent(*cost))
+                .collect();
+            let model_width = self
+                .by_model
+                .iter()
+                .map(|(model, ..)| model.len())
+                .max()
+                .unwrap_or(0);
+            let amount_width = amounts.iter().map(String::len).max().unwrap_or(0);
+            let rows = self.by_model.iter().zip(&amounts);
+            lines.extend(rows.map(|((model, _, requests), amount)| {
+                let noun = if *requests == 1 {
+                    "request"
+                } else {
+                    "requests"
+                };
+                format!("  {model:<model_width$}  {amount:<amount_width$}  {requests} {noun}")
+            }));
+        }
+        lines.push(format!(
+            "tokens: {input} input, {output} output, {cache_read} read from cache, {cache_write} written to cache"
+        ));
+        lines.push(format!("requests: {}", self.requests));
+        lines
     }
 }
 

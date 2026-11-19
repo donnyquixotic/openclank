@@ -29,6 +29,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
         shown(&status),
         "openrouter/anthropic/claude-haiku-5.5 · $0.0000038"
     );
+    // A turn shows the model it runs on, which a planner makes another.
     status.apply(&turn_started());
     assert!(status.working());
     status.apply(&event(EventKind::Meter(Spending {
@@ -37,7 +38,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "openrouter/anthropic/claude-haiku-5.5 · $0.01 + price unknown · working, Esc to stop"
+        "openrouter/vendor/model · $0.01 + price unknown · working, Esc to stop"
     );
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(!status.working());
@@ -187,4 +188,46 @@ fn a_compaction_inside_a_turn_leaves_the_turn_running() {
     }));
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(!status.working(), "a turn's own request ends with the turn");
+}
+
+#[test]
+fn cost_breaks_the_spending_down_by_model_once_there_are_several() {
+    use oclank_core::record::{
+        RecordBody, RequestOutcome, RequestStarted, RequestStatus, Seq, Usage,
+    };
+    let started = |model: &str| {
+        RecordBody::RequestStarted(RequestStarted {
+            op: Seq(1),
+            attempt: 1,
+            endpoint: "openrouter".to_owned(),
+            model: model.to_owned(),
+        })
+    };
+    let outcome = |cost: &str| {
+        RecordBody::RequestOutcome(RequestOutcome {
+            op: Seq(1),
+            attempt: 1,
+            status: RequestStatus::Completed,
+            error: None,
+            usage: Usage::default(),
+            cost_usd: Some(money(cost)),
+            stop_reason: None,
+        })
+    };
+    let mut status = Status::default();
+    status.record(&started("vendor/opus"));
+    status.record(&outcome("0.3"));
+    assert_eq!(status.cost().len(), 3, "one model, no breakdown");
+    status.record(&started("vendor/sonnet"));
+    status.record(&outcome("0.1"));
+    // An agent's requests count by their own model too.
+    status.agent_record(&started("vendor/sonnet"));
+    status.agent_record(&outcome("0.02"));
+    assert_eq!(
+        status.cost()[1..3],
+        [
+            "  openrouter/vendor/opus    $0.3   1 request",
+            "  openrouter/vendor/sonnet  $0.12  2 requests",
+        ]
+    );
 }

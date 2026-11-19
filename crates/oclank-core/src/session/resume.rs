@@ -38,9 +38,11 @@ impl Session {
     /// [`SessionError::Write`] when a record cannot be written.
     pub fn resume(opened: Opened, setup: Setup, events: EventSink) -> Result<Self, SessionError> {
         let Opened { writer, records } = opened;
+        let roles = setup.roles.clone();
         let mut session = Self::new(writer, records, setup, Arc::new(Mutex::new(events)))?;
         let left = session.fold()?;
         session.append(RecordBody::Resumed)?;
+        session.open_roles(&roles)?;
         for call in left.open_calls {
             session.close(call)?;
         }
