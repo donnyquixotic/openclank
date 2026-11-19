@@ -427,7 +427,7 @@ fn exec_starts_no_session_in_a_directory_whose_path_holds_the_key() {
 fn a_run_that_completes_after_a_refusal_exits_0_and_says_what_was_refused() {
     let (port, server) = serve(vec![
         concat!(
-            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"echo $(pwd)\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"web_fetch\",\"arguments\":\"{\\\"url\\\":\\\"https://example.com/\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
             "data: [DONE]\n\n",
         ),
         concat!(
@@ -441,7 +441,7 @@ fn a_run_that_completes_after_a_refusal_exits_0_and_says_what_was_refused() {
     std::fs::write(config.join("config.toml"), fixture_config(port)).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_oclank"))
         .current_dir(worktree())
-        .args(["exec", "Where am I?"])
+        .args(["exec", "What does example.com say?"])
         .env("OCLANK_DATA_DIR", &data)
         .env("OCLANK_CONFIG_DIR", &config)
         .env("OCLANK_NO_KEYCHAIN", "1")
@@ -456,8 +456,12 @@ fn a_run_that_completes_after_a_refusal_exits_0_and_says_what_was_refused() {
         "It was refused.\n"
     );
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("echo $(pwd)"), "{stderr}");
-    assert!(stderr.contains("a headless session cannot ask"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "Fetch https://example.com/: Approval required; a headless session cannot ask"
+        ),
+        "{stderr}"
+    );
     let requests = server.join().unwrap();
     assert!(
         requests[1].contains("a headless session cannot ask"),
