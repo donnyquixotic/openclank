@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::process::Child;
 use std::time::Instant;
 
 use oclank_core::tools::Stopped;
@@ -134,6 +135,14 @@ fn a_command_that_never_stops_printing_still_times_out() {
     assert!(began.elapsed() < Duration::from_secs(5));
 }
 
+/// How a command cancelled once it was ready ended.
+struct Cancelled {
+    ended: Result<Exit, CommandError>,
+    /// From the cancel to the run's return.
+    took: Duration,
+    printed: Vec<u8>,
+}
+
 /// Runs `command` in `workspace` under `shell` with your `PATH` and `extra`,
 /// cancelling it once the file `ready` appears there.
 fn cancelled_once_ready(
@@ -141,7 +150,7 @@ fn cancelled_once_ready(
     workspace: &Path,
     command: &str,
     extra: &[(&str, &OsStr)],
-) -> (Result<Exit, CommandError>, Duration) {
+) -> Cancelled {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let environment = Environment::new(
         std::iter::once(&("PATH", path.as_os_str()))
@@ -153,21 +162,39 @@ fn cancelled_once_ready(
     let token = stop.cancel().clone();
     let ready = workspace.join("ready");
     let canceller = thread::spawn(move || {
-        while !ready.exists() {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
         token.cancel();
-        Instant::now()
+        ready.exists().then(Instant::now)
     });
-    let ended = run(shell, command, workspace, &environment, &stop, &mut |_| {});
-    let cancelled_at = canceller.join().unwrap();
-    (ended, cancelled_at.elapsed())
+    let mut printed = Vec::new();
+    let ended = run(
+        shell,
+        command,
+        workspace,
+        &environment,
+        &stop,
+        &mut |bytes| {
+            printed.extend_from_slice(bytes);
+        },
+    );
+    let cancelled_at = canceller
+        .join()
+        .unwrap()
+        .expect("the command never got ready");
+    Cancelled {
+        ended,
+        took: cancelled_at.elapsed(),
+        printed,
+    }
 }
 
 #[test]
 fn a_cancel_kills_the_whole_group_within_the_grace_when_the_interrupt_is_ignored() {
     let workspace = Scratch::created("runner");
-    let (ended, took) = cancelled_once_ready(
+    let Cancelled { ended, took, .. } = cancelled_once_ready(
         Path::new("/bin/sh"),
         &workspace,
         "trap '' INT TERM; sleep 30 & echo $! > pid; : > ready; sleep 30",
@@ -181,23 +208,44 @@ fn a_cancel_kills_the_whole_group_within_the_grace_when_the_interrupt_is_ignored
     assert!(gone(&workspace.join("pid")));
 }
 
+/// A shell that, interrupted, prints 128 KiB, more than a pipe holds,
+/// before it marks itself cleaned up.
+const CLEANUP: &str = "trap 'head -c 131072 /dev/zero; echo cleaned > cleaned; exit 1' INT";
+
 #[test]
-fn a_stop_interrupts_first_so_a_cleanup_handler_runs_before_the_kill() {
+fn a_cancel_interrupts_first_and_passes_on_what_the_cleanup_prints() {
     let workspace = Scratch::created("runner");
-    let (ended, _) = cancelled_once_ready(
+    let Cancelled { ended, printed, .. } = cancelled_once_ready(
         Path::new("/bin/sh"),
         &workspace,
-        "sh -c 'trap \"echo cleaned > cleaned; exit 1\" INT; sleep 30 & : > ready; wait'",
+        &format!("sh -c \"{CLEANUP}; sleep 30 & : > ready; wait\""),
         &[],
     );
     assert!(matches!(
         ended,
         Err(CommandError::Stopped(Stopped::Cancelled))
     ));
+    assert_eq!(printed.len(), 131_072);
     assert_eq!(
         fs::read_to_string(workspace.join("cleaned")).unwrap(),
         "cleaned\n"
     );
+}
+
+#[test]
+fn a_timeout_interrupts_first_and_passes_on_what_the_cleanup_prints() {
+    let workspace = Scratch::created("runner");
+    let stop = Stop::new(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_millis(500),
+    );
+    let (ended, printed) = run_in(&workspace, &format!("{CLEANUP}; sleep 30 & wait"), &stop);
+    assert!(matches!(
+        ended,
+        Err(CommandError::Stopped(Stopped::TimedOut))
+    ));
+    assert_eq!(printed.len(), 131_072);
+    assert!(workspace.join("cleaned").exists());
 }
 
 /// A repository in `workspace` with one commit, a changed file and a
@@ -245,7 +293,7 @@ fn a_git_commit_stopped_in_its_hook_leaves_no_index_lock() {
             let workspace = scratch.join(format!("{}-{}", shell.len(), command.len()));
             fs::create_dir(&workspace).unwrap();
             repository_with_a_slow_hook(&workspace, &environment);
-            let (ended, _) =
+            let Cancelled { ended, .. } =
                 cancelled_once_ready(Path::new(shell), &workspace, command, &environment);
             assert!(
                 matches!(ended, Err(CommandError::Stopped(Stopped::Cancelled))),
@@ -289,7 +337,7 @@ impl Drop for Outside {
 fn a_stop_reaches_no_process_outside_the_command() {
     let workspace = Scratch::created("runner");
     let mut outside = Outside::start();
-    let (ended, _) =
+    let Cancelled { ended, .. } =
         cancelled_once_ready(Path::new("/bin/sh"), &workspace, ": > ready; sleep 30", &[]);
     assert!(matches!(
         ended,

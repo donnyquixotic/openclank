@@ -1,12 +1,13 @@
 //! The command runner: the shell runs in its own process group with its
 //! standard output and error on one pipe. A stop interrupts the group, then
-//! kills it once the shell exits or the grace passes; whatever the shell
-//! leaves running when it exits is killed with the group.
+//! kills it once the shell exits or the grace passes, reading output
+//! throughout; whatever the shell leaves running when it exits is killed
+//! with the group.
 
 use std::io::{self, ErrorKind, PipeReader, Read as _};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,7 @@ pub(super) fn run(
     let group = Pid::from_child(&child);
     let mut pipe = Pipe::Waiting;
     let mut exited = None;
+    let mut stopping = None;
     let mut buffer = vec![0; 64 * 1024];
     loop {
         if pipe != Pipe::Closed {
@@ -76,17 +78,34 @@ pub(super) fn run(
                 signal(group, Signal::KILL)?;
             }
         }
-        if let (Pipe::Closed, Some(status)) = (pipe, exited) {
-            return exit(status);
+        if stopping.is_none()
+            && let Err(stopped) = stop.check()
+        {
+            signal(group, Signal::INT)?;
+            stopping = Some((stopped, Instant::now() + GRACE));
         }
-        if let Err(stopped) = stop.check() {
-            if exited.is_none() {
-                halt(&mut child, group)?;
+        match stopping {
+            Some((stopped, kill_at)) if exited.is_some() || Instant::now() >= kill_at => {
+                signal(group, Signal::KILL)?;
+                if exited.is_none() {
+                    child.wait().map_err(|error| unconfirmed(&error))?;
+                }
+                // The group is gone, so what it wrote is all in the pipe; a
+                // process that left the group may still hold it open.
+                while pipe == Pipe::Read {
+                    pipe = read(&mut reader, &mut buffer, output);
+                }
+                return Err(stopped.into());
             }
-            return Err(stopped.into());
+            Some(_) => {}
+            None => {
+                if let (Pipe::Closed, Some(status)) = (pipe, exited) {
+                    return exit(status);
+                }
+            }
         }
         if pipe != Pipe::Read {
-            thread::sleep(POLL);
+            thread::sleep(if stopping.is_some() { GRACE_POLL } else { POLL });
         }
     }
 }
@@ -114,26 +133,6 @@ fn read(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8]
         }
         Err(_) => Pipe::Closed,
     }
-}
-
-/// Interrupts `group`, as Ctrl-C at a terminal would, and kills it once
-/// the shell exits or [`GRACE`] passes, returning after the shell is reaped.
-fn halt(child: &mut Child, group: Pid) -> Result<(), CommandError> {
-    signal(group, Signal::INT)?;
-    let deadline = Instant::now() + GRACE;
-    let mut exited = false;
-    while !exited && Instant::now() < deadline {
-        thread::sleep(GRACE_POLL);
-        exited = child
-            .try_wait()
-            .map_err(|error| unconfirmed(&error))?
-            .is_some();
-    }
-    signal(group, Signal::KILL)?;
-    if !exited {
-        child.wait().map_err(|error| unconfirmed(&error))?;
-    }
-    Ok(())
 }
 
 /// Sends `signal` to every process left in `group`.
