@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use oclank_core::tools::web_fetch::{FetchError, Fetched, Fetcher, MAX_DOWNLOAD_BYTES};
 use oclank_core::tools::{Stop, Stopped};
-use oclank_providers::WebFetcher;
+use oclank_providers::{Proxy, WebFetcher};
 use reqwest::Url;
 use tokio_util::sync::CancellationToken;
 
@@ -98,7 +98,9 @@ fn fetch_within(
     within: Duration,
 ) -> Result<Fetched, FetchError> {
     let stop = Stop::new(cancel, Instant::now() + within);
-    WebFetcher::new().unwrap().fetch(url, &stop)
+    WebFetcher::new(&Proxy::default())
+        .unwrap()
+        .fetch(url, &stop)
 }
 
 fn fetch(url: &Url) -> Result<Fetched, FetchError> {
@@ -132,6 +134,30 @@ fn html_is_rendered_as_text_without_scripts_or_styles() {
     assert!(!page.cut);
     let head = server.heads()[0].to_ascii_lowercase();
     assert!(head.contains("accept: text/markdown"), "{head}");
+}
+
+#[test]
+fn a_set_proxy_carries_the_fetch() {
+    let server = Server::serve(|_| Some(ok("text/plain", "through the proxy")));
+    let proxy = Proxy::from_variables(|name| {
+        (name == "HTTP_PROXY").then(|| format!("http://{}", server.address).into())
+    })
+    .unwrap();
+    let stop = Stop::new(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_secs(10),
+    );
+    let url = Url::parse("http://docs.example.invalid/page").unwrap();
+    let fetched = WebFetcher::new(&proxy).unwrap().fetch(&url, &stop);
+    assert!(
+        matches!(&fetched, Ok(Fetched::Page(page)) if page.text.contains("through the proxy")),
+        "{fetched:?}"
+    );
+    assert!(
+        server.heads()[0].starts_with("GET http://docs.example.invalid/page HTTP/1.1\r\n"),
+        "{:?}",
+        server.heads()
+    );
 }
 
 #[test]

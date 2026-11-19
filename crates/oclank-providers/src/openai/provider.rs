@@ -19,6 +19,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::{Decoder, Dialect, body};
+use crate::Proxy;
 use crate::http::{
     Credential, EndpointError, Failed, Raced, Target, cancelled, race, refused, status_failure,
     transport,
@@ -63,12 +64,13 @@ pub struct OpenAiCompatible {
     dialect: Dialect,
     capabilities: Capabilities,
     redactor: Arc<Redactor>,
+    proxy: Proxy,
 }
 
 impl OpenAiCompatible {
     /// The adapter for `endpoint`, whose models can do what `capabilities`
-    /// says, replacing the keys `redactor` holds in its requests and error
-    /// excerpts.
+    /// says, sending through `proxy` and replacing the keys `redactor` holds
+    /// in its requests and error excerpts.
     ///
     /// # Errors
     ///
@@ -78,6 +80,7 @@ impl OpenAiCompatible {
         endpoint: Endpoint,
         capabilities: Capabilities,
         redactor: Arc<Redactor>,
+        proxy: Proxy,
     ) -> Result<Self, EndpointError> {
         Ok(Self {
             target: endpoint.target()?,
@@ -86,6 +89,7 @@ impl OpenAiCompatible {
             dialect: endpoint.dialect,
             capabilities,
             redactor,
+            proxy,
         })
     }
 }
@@ -177,7 +181,7 @@ impl Exchange<'_> {
             request.limits.idle_timeout,
             Instant::now() + request.limits.total_timeout,
         );
-        let mut post = Target::client(idle)?
+        let mut post = Target::client(idle, &adapter.proxy)?
             .post(adapter.target.url.clone())
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, "text/event-stream")
