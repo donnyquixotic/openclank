@@ -432,6 +432,7 @@ fn try_model(
         env_exclude: Vec::new(),
         roles: Roles::default(),
         effort: None,
+        view: oclank_core::frontend::View::default(),
     };
     let catalog = cx
         .catalog

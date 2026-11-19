@@ -6,7 +6,7 @@ use std::io;
 use std::time::Duration;
 
 use memchr::memmem;
-use similar::TextDiff;
+use similar::{ChangeTag, TextDiff};
 
 use super::{EditArgs, WriteCall};
 use crate::record::EditClass;
@@ -121,26 +121,35 @@ pub(crate) fn too_large_to_edit() -> WriteFailure {
 }
 
 /// The description of `call`'s change from `before`, `None` for a new
-/// file, to `after`: a header naming the tool and the path as the model
-/// wrote it, then a unified diff of the changed lines with three lines of
+/// file, to `after`: a header naming the tool, the path as the model
+/// wrote it and the lines added and removed, or a new file's lines, then a
+/// unified diff of the changed lines with three lines of
 /// context. Lines are compared after lossy UTF-8 decoding, which only the
 /// description sees.
 #[must_use]
 pub(crate) fn describe(call: &WriteCall, before: Option<&[u8]>, after: &[u8]) -> String {
     let path = call.path();
+    let old = String::from_utf8_lossy(before.unwrap_or_default());
+    let new = String::from_utf8_lossy(after);
+    let diff = TextDiff::configure()
+        .timeout(DIFF_TIME)
+        .diff_lines(&*old, &*new);
+    let (mut added, mut removed) = (0, 0);
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            ChangeTag::Insert => added += 1,
+            ChangeTag::Delete => removed += 1,
+            ChangeTag::Equal => {}
+        }
+    }
     let mut description = match (call, before) {
-        (WriteCall::Edit(_), _) => format!("edit {path}\n"),
-        (WriteCall::Write(_), Some(_)) => format!("write {path}\n"),
+        (WriteCall::Edit(_), _) => format!("edit {path} (+{added} -{removed})\n"),
+        (WriteCall::Write(_), Some(_)) => format!("write {path} (+{added} -{removed})\n"),
         (WriteCall::Write(_), None) => match line_count(after) {
             1 => format!("write {path} (new file, 1 line)\n"),
             lines => format!("write {path} (new file, {lines} lines)\n"),
         },
     };
-    let before = String::from_utf8_lossy(before.unwrap_or_default());
-    let after = String::from_utf8_lossy(after);
-    let diff = TextDiff::configure()
-        .timeout(DIFF_TIME)
-        .diff_lines(&*before, &*after);
     description.push_str(
         &diff
             .unified_diff()

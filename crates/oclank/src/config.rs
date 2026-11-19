@@ -13,6 +13,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use oclank_core::frontend::View;
 use oclank_core::provider::{
     Capabilities, EndpointId, IdError, ModelRef, ModelRefError, Protocol, Provider,
 };
@@ -54,6 +55,8 @@ pub(crate) struct Config {
     /// How hard the session's model reasons, where it can be told; `None`
     /// for its own default.
     pub(crate) effort: Option<Effort>,
+    /// How much the interface and `exec`'s text output show.
+    pub(crate) view: View,
 }
 
 /// An endpoint as the configuration describes it.
@@ -207,6 +210,8 @@ struct RawConfig {
     model: Option<String>,
     mode: Option<PermissionMode>,
     effort: Option<Effort>,
+    #[serde(default)]
+    view: View,
     #[serde(default)]
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
@@ -422,6 +427,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         env_exclude: raw.env_exclude,
         roles: raw.roles.check()?,
         effort: raw.effort,
+        view: raw.view,
     })
 }
 

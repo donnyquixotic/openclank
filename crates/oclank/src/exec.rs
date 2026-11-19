@@ -3,8 +3,9 @@
 //! argument; piped standard input is read to its end and attached to it, or
 //! is the prompt when there is no argument. With `--json` every record is
 //! printed as the session file holds it, `--stream` adding the transient
-//! events; otherwise the answer streams as text. Anything that would ask is
-//! refused, since nobody can answer, and the exit code says so.
+//! events; otherwise the answer streams as text, and standard error shows
+//! the errors and what the configured view shows of the rest. Anything that
+//! would ask is refused, since nobody can answer, and the exit code says so.
 
 use std::collections::HashSet;
 use std::io::{self, IsTerminal, Read, Write};
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use oclank_core::frontend::{Command, Event, EventKind, Submission};
+use oclank_core::frontend::{Command, Event, EventKind, Submission, View};
 use oclank_core::record::{InputSource, RecordBody};
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
@@ -22,8 +23,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::launch::{self, LaunchError, Mode, Opening};
 use crate::report;
+use text::Text;
 
 mod finish;
+mod text;
 
 /// Headless mode's exit code for a failure, and for a turn that ended at
 /// its step limit or was interrupted.
@@ -124,11 +127,12 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let mode = launch::mode(args.mode, connection.mode)?;
     let output = Output::default();
     let lines = Arc::clone(&connection.redactor);
+    let view = connection.view;
     let started = launch::start(
         place,
         connection,
         mode,
-        printer(args.json, args.stream, output.clone(), lines),
+        printer(args, view, output.clone(), lines),
         launch::Interaction::Headless,
     )?;
     // The interrupt listener runs on the worker, so a session that never
@@ -215,16 +219,17 @@ impl Output {
 }
 
 /// Prints what the session emits: every record, and the transient events
-/// with `stream`, as JSON lines, exactly as the session file holds them;
-/// otherwise the answers as text and the errors on standard error, each
-/// error line redacted by `redactor`, the session's, and nothing of a
-/// delegated agent's, whose answer the session's model gets. Either way,
-/// input a
-/// resumed session sets aside is said on standard error, since there is no
-/// input box to give it back to.
-fn printer(json: bool, stream: bool, output: Output, redactor: Arc<Redactor>) -> EventSink {
+/// with `--stream`, as JSON lines, exactly as the session file holds them;
+/// otherwise the answers as text, and on standard error the errors, each
+/// line redacted by `redactor`, the session's, and what `view` shows, but
+/// nothing of a delegated agent's, whose answer the session's model gets.
+/// Either way, input a resumed session sets aside is said on standard
+/// error, since there is no input box to give it back to.
+fn printer(args: &Args, view: View, output: Output, redactor: Arc<Redactor>) -> EventSink {
+    let (json, stream) = (args.json, args.stream);
     // The delegated agents' sessions, whose text isn't the answer.
     let mut agents = HashSet::new();
+    let mut text = Text::new(view);
     Box::new(move |event: Event| {
         if let EventKind::Record(appended) = &event.kind {
             match &appended.record.body {
@@ -253,7 +258,12 @@ fn printer(json: bool, stream: bool, output: Output, redactor: Arc<Redactor>) ->
         } else if json {
             print_json(&event, stream)
         } else {
-            print_text(&event, &redactor)
+            text.print(
+                &event,
+                &redactor,
+                &mut io::stdout().lock(),
+                &mut io::stderr().lock(),
+            )
         };
         if let Err(error) = printed {
             output.fail(error);
@@ -267,60 +277,4 @@ fn print_json(event: &Event, stream: bool) -> io::Result<()> {
     }
     let line = event.json_line().map_err(io::Error::other)?;
     writeln!(io::stdout().lock(), "{line}")
-}
-
-fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
-    let error_line = |message: &str| {
-        let line = format!("{}\n", redactor.redact(&format!("oclank: {message}")));
-        io::stderr().lock().write_all(line.as_bytes())
-    };
-    match &event.kind {
-        EventKind::TextDelta { text, .. } => {
-            let mut out = io::stdout().lock();
-            out.write_all(text.as_bytes())?;
-            out.flush()
-        }
-        EventKind::Record(appended) => match &appended.record.body {
-            RecordBody::TurnFinished(_) => writeln!(io::stdout().lock()),
-            RecordBody::Error(error) => error_line(&error.message),
-            RecordBody::RequestOutcome(outcome) => match &outcome.error {
-                Some(error) => error_line(&error.message),
-                None => Ok(()),
-            },
-            RecordBody::Header(_)
-            | RecordBody::Repair(_)
-            | RecordBody::Resumed
-            | RecordBody::Shutdown(_)
-            | RecordBody::Mode(_)
-            | RecordBody::Model(_)
-            | RecordBody::TurnStarted(_)
-            | RecordBody::UserInput(_)
-            | RecordBody::InputReturned(_)
-            | RecordBody::SkillLoaded(_)
-            | RecordBody::FileAttached(_)
-            | RecordBody::ImageAttached(_)
-            | RecordBody::Compacted(_)
-            | RecordBody::FileBefore(_)
-            | RecordBody::TurnFiles(_)
-            | RecordBody::Undone(_)
-            | RecordBody::Delegated(_)
-            | RecordBody::ChildOf(_)
-            | RecordBody::CommandStarted(_)
-            | RecordBody::CommandRan(_)
-            | RecordBody::RequestStarted(_)
-            | RecordBody::ModelOutput(_)
-            | RecordBody::ToolCall(_)
-            | RecordBody::ApprovalRequested(_)
-            | RecordBody::ApprovalAnswered(_)
-            | RecordBody::ToolIntent(_)
-            | RecordBody::ToolOutcome(_) => Ok(()),
-        },
-        EventKind::ReasoningDelta { .. }
-        | EventKind::Meter(_)
-        | EventKind::Context(_)
-        | EventKind::Change { .. }
-        | EventKind::Permissions(_)
-        | EventKind::UndoAsks { .. }
-        | EventKind::Diff(_) => Ok(()),
-    }
 }

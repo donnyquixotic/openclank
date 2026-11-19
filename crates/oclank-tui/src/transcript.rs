@@ -8,10 +8,10 @@
 //! piece is rendered on its own, so the rows a reply ends with depend only on
 //! its text, never on how the text was split into deltas.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::{iter, mem};
 
-use oclank_core::frontend::{Event, EventKind};
+use oclank_core::frontend::{Activity, Event, EventKind, View};
 use oclank_core::provider::ContentBlock;
 use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, Undone, UserInput};
 use ratatui::style::{Color, Modifier, Style};
@@ -34,13 +34,21 @@ pub(crate) struct Transcript {
     /// until the turn ends.
     queued: Vec<Vec<Row>>,
     running: bool,
-    /// Displayed operations keep their tool class and whether their preview was shown.
-    operations: BTreeMap<Op, changes::Operation>,
-    /// The `web_fetch` calls not yet ended, whose prompts are fetch prompts.
-    fetches: BTreeSet<Op>,
+    /// The tool calls under way, as the view shows them.
+    activity: Activity,
+    /// The reasoning summary streaming, which the verbose view shows until
+    /// anything else is finished.
+    reasoning: Option<Reasoning>,
     /// The `delegate` calls running, shown live with their agents'
     /// progress.
     delegations: BTreeMap<Op, changes::Delegation>,
+}
+
+/// The reasoning summary of one attempt, as it streams.
+struct Reasoning {
+    op: Op,
+    attempt: u32,
+    text: String,
 }
 
 /// The text of one attempt's reply, and how much of it is finished.
@@ -54,6 +62,14 @@ struct Reply {
 }
 
 impl Transcript {
+    /// The transcript as `view` shows it.
+    pub(crate) fn new(view: View) -> Self {
+        Self {
+            activity: Activity::new(view),
+            ..Self::default()
+        }
+    }
+
     /// Takes in one event.
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
@@ -63,7 +79,10 @@ impl Transcript {
             EventKind::Permissions(permissions) => self.permissions(permissions),
             EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
             EventKind::Diff(text) => self.diff(text),
-            EventKind::ReasoningDelta { .. } | EventKind::Meter(_) | EventKind::Context(_) => {}
+            EventKind::ReasoningDelta { op, attempt, text } => {
+                self.reason(*op, *attempt, text);
+            }
+            EventKind::Meter(_) | EventKind::Context(_) => {}
         }
     }
 
@@ -78,6 +97,11 @@ impl Transcript {
     pub(crate) fn live(&self) -> Vec<Vec<Row>> {
         let mut units = Vec::new();
         let mut started = self.started;
+        let reasoning = self
+            .reasoning
+            .as_ref()
+            .map(|reasoning| reasoning_rows(&reasoning.text))
+            .unwrap_or_default();
         let tail = self
             .reply
             .as_ref()
@@ -88,7 +112,11 @@ impl Transcript {
             .values()
             .map(changes::Delegation::rows)
             .collect();
-        for entry in iter::once(&tail).chain(&delegations).chain(&self.queued) {
+        for entry in iter::once(&reasoning)
+            .chain(iter::once(&tail))
+            .chain(&delegations)
+            .chain(&self.queued)
+        {
             if entry.is_empty() {
                 continue;
             }
@@ -108,8 +136,12 @@ impl Transcript {
     pub(crate) fn history(&mut self, body: &RecordBody) {
         if let RecordBody::ModelOutput(output) = body {
             for block in &output.content {
-                if let ContentBlock::Text { text } = block {
-                    self.stream(output.op, output.attempt, text);
+                match block {
+                    ContentBlock::Text { text } => self.stream(output.op, output.attempt, text),
+                    ContentBlock::ReasoningSummary { text } => {
+                        self.reason(output.op, output.attempt, text);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -140,6 +172,7 @@ impl Transcript {
                 if let Some(error) = &outcome.error {
                     self.error(&error.message);
                 }
+                self.show_activity(body);
             }
             // An engine error names a command it refused, or a step that
             // ends the turn; either way the reply is left whole.
@@ -182,12 +215,12 @@ impl Transcript {
                 compacted.kept_from - 1
             )),
             RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
-            RecordBody::ToolCall(call) => self.tool_call(call),
-            RecordBody::ApprovalRequested(requested) => {
-                self.change(requested.op, &requested.display);
+            RecordBody::ToolCall(_) | RecordBody::ApprovalRequested(_) => self.show_activity(body),
+            RecordBody::ToolIntent(intent) => {
+                self.show_activity(body);
+                self.delegation(intent);
             }
-            RecordBody::ToolIntent(intent) => self.delegation(intent),
-            RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome),
+            RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome.op, body),
             // A command holds what is queued behind it, as a turn does.
             RecordBody::TurnStarted(_) | RecordBody::CommandStarted(_) => self.running = true,
             RecordBody::TurnFinished(finished) => {
@@ -209,6 +242,32 @@ impl Transcript {
             | RecordBody::TurnFiles(_)
             | RecordBody::Delegated(_)
             | RecordBody::ChildOf(_) => {}
+        }
+    }
+
+    /// Streams reasoning summary text, which only the verbose view shows.
+    fn reason(&mut self, op: Op, attempt: u32, text: &str) {
+        if self.activity.view() != View::Verbose {
+            return;
+        }
+        match &mut self.reasoning {
+            Some(reasoning) if (reasoning.op, reasoning.attempt) == (op, attempt) => {
+                reasoning.text.push_str(text);
+            }
+            _ => {
+                self.end_reasoning();
+                self.reasoning = Some(Reasoning {
+                    op,
+                    attempt,
+                    text: text.to_owned(),
+                });
+            }
+        }
+    }
+
+    fn end_reasoning(&mut self) {
+        if let Some(reasoning) = self.reasoning.take() {
+            self.finish(reasoning_rows(&reasoning.text));
         }
     }
 
@@ -290,6 +349,8 @@ impl Transcript {
     /// Adds one entry's rows to the finished ones as a unit, after a blank
     /// row when an entry came before.
     pub(super) fn finish(&mut self, rows: Vec<Row>) {
+        // Reasoning comes before whatever follows it.
+        self.end_reasoning();
         if rows.is_empty() {
             return;
         }
@@ -307,6 +368,10 @@ pub(super) fn error_row(message: &str) -> Row {
     let mut row = Row::default();
     row.push(&format!("error: {message}"), Style::new().fg(Color::Red));
     row
+}
+
+fn reasoning_rows(text: &str) -> Vec<Row> {
+    text.trim().lines().map(note_row).collect()
 }
 
 pub(super) fn note_row(text: &str) -> Row {

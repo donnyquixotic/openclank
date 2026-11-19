@@ -239,3 +239,112 @@ fn an_engine_error_during_a_turn_leaves_the_reply_whole_and_follows_it() {
     ]);
     assert_eq!(shown(true), expected);
 }
+
+fn tool_call(op: u64, tool: &str) -> Event {
+    record(RecordBody::ToolCall(oclank_core::record::ToolCall {
+        op: oclank_core::record::Seq(op),
+        call_id: format!("call-{op}"),
+        tool: tool.to_owned(),
+        args_display: String::new(),
+    }))
+}
+
+fn tool_outcome(op: u64, exit: Option<i32>, result: &str) -> Event {
+    use oclank_core::record::{Exit, Seq, ToolOutcome, ToolStatus};
+    record(RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(op),
+        status: ToolStatus::Ok,
+        reason: None,
+        error: None,
+        exit: exit.map(Exit::Code),
+        duration_ms: 1,
+        result: result.to_owned(),
+        edit: None,
+    }))
+}
+
+fn change(op: u64, display: &str) -> Event {
+    crate::testing::event(oclank_core::frontend::EventKind::Change {
+        op: oclank_core::record::Seq(op),
+        display: display.to_owned(),
+    })
+}
+
+/// What `view` shows of an allowed edit, then a command, then the todo list.
+fn tools_shown(view: oclank_core::frontend::View) -> Vec<String> {
+    let mut transcript = Transcript::new(view);
+    for event in [
+        tool_call(1, "edit"),
+        change(1, "edit src/lib.rs (+1 -0)\n@@ -1 +1,2 @@\n a\n+b"),
+        tool_outcome(1, None, "Wrote src/lib.rs (4 bytes)."),
+        tool_call(2, "shell"),
+        change(2, "$ ls"),
+        tool_outcome(2, Some(0), "lib.rs"),
+        tool_call(3, "todo"),
+        change(3, "Todo\n[x] one"),
+        tool_outcome(3, None, "Todo\n[x] one"),
+    ] {
+        transcript.apply(&event);
+    }
+    finished(&mut transcript)
+}
+
+#[test]
+fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() {
+    use oclank_core::frontend::View;
+    assert_eq!(
+        tools_shown(View::Minimal),
+        [
+            "edit src/lib.rs (+1 -0)",
+            "",
+            "$ ls (exit 0)",
+            "",
+            "Todo",
+            "[x] one",
+        ]
+    );
+    assert_eq!(
+        tools_shown(View::Normal),
+        [
+            "edit src/lib.rs (+1 -0)",
+            "@@ -1 +1,2 @@",
+            " a",
+            "+b",
+            "",
+            "Wrote src/lib.rs (4 bytes).",
+            "",
+            "$ ls",
+            "",
+            "lib.rs",
+            "",
+            "Todo",
+            "[x] one",
+        ]
+    );
+}
+
+#[test]
+fn verbose_streams_the_reasoning_before_the_reply() {
+    use oclank_core::frontend::{EventKind, View};
+    let reasoning = |text: &str| {
+        crate::testing::event(EventKind::ReasoningDelta {
+            op: OP,
+            attempt: 1,
+            text: text.to_owned(),
+        })
+    };
+    let mut transcript = Transcript::new(View::Verbose);
+    transcript.apply(&reasoning("Checking the "));
+    transcript.apply(&reasoning("tests."));
+    assert_eq!(live(&transcript), ["Checking the tests."]);
+    assert_eq!(finished(&mut transcript), NONE);
+    transcript.apply(&delta(1, "Done."));
+    transcript.apply(&output(1));
+    assert_eq!(
+        finished(&mut transcript),
+        ["Checking the tests.", "", "Done."]
+    );
+    let mut normal = Transcript::new(View::Normal);
+    normal.apply(&reasoning("Checking."));
+    assert_eq!(live(&normal), NONE);
+}
