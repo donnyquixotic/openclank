@@ -46,12 +46,7 @@ const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_STEPS: u32 = 32;
 
 /// What commands can do on this platform, as doctor says it.
-#[cfg(target_os = "linux")]
-pub(crate) const COMMANDS: &str =
-    "available; Ctrl-C and a timeout stop every process a command started";
-
-/// What commands can do on this platform, as doctor says it.
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(unix)]
 pub(crate) const COMMANDS: &str =
     "available; Ctrl-C and a timeout stop the command's process group";
 
