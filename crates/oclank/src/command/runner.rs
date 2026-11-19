@@ -90,11 +90,7 @@ pub(super) fn run(
                 if exited.is_none() {
                     child.wait().map_err(|error| unconfirmed(&error))?;
                 }
-                // The group is gone, so what it wrote is all in the pipe; a
-                // process that left the group may still hold it open.
-                while pipe == Pipe::Read {
-                    pipe = read(&mut reader, &mut buffer, output);
-                }
+                drain(&mut reader, &mut buffer, output);
                 return Err(stopped.into());
             }
             Some(_) => {}
@@ -133,6 +129,13 @@ fn read(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8]
         }
         Err(_) => Pipe::Closed,
     }
+}
+
+/// Passes on everything in the pipe, however the last read came out, once
+/// the group is gone and so has written all it will; a process that left
+/// the group may still hold the pipe open, so this stops at an empty pipe.
+fn drain(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8])) {
+    while read(reader, buffer, output) == Pipe::Read {}
 }
 
 /// Sends `signal` to every process left in `group`.

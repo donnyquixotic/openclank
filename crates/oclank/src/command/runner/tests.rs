@@ -248,6 +248,21 @@ fn a_timeout_interrupts_first_and_passes_on_what_the_cleanup_prints() {
     assert!(workspace.join("cleaned").exists());
 }
 
+#[test]
+fn a_drain_passes_on_what_is_buffered_and_stops_at_an_empty_pipe_still_held_open() {
+    let (mut reader, mut writer) = io::pipe().unwrap();
+    rustix::io::ioctl_fionbio(&reader, true).unwrap();
+    let mut buffer = vec![0; 4];
+    let mut printed = Vec::new();
+    // The last read found nothing; what was written since still comes back.
+    assert!(read(&mut reader, &mut buffer, &mut |_| {}) == Pipe::Waiting);
+    io::Write::write_all(&mut writer, b"cleaned up").unwrap();
+    drain(&mut reader, &mut buffer, &mut |bytes| {
+        printed.extend_from_slice(bytes);
+    });
+    assert_eq!(printed, b"cleaned up");
+}
+
 /// A repository in `workspace` with one commit, a changed file and a
 /// pre-commit hook that marks itself started and then sleeps, configured
 /// only by `environment`.
