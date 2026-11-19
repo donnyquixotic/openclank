@@ -1,6 +1,6 @@
 //! The process adapter a session runs commands through. The adapter runs a
-//! command to its end, or stops it and everything it started, and passes
-//! its combined output on as it arrives.
+//! command to its end, or stops it, and passes its combined output on as it
+//! arrives.
 
 use std::path::PathBuf;
 
@@ -15,7 +15,7 @@ pub trait CommandBackend: Send + Sync {
     /// # Errors
     ///
     /// Returns [`CommandError::Stopped`] once `stop` fires, after the command
-    /// and everything it started were stopped, and the other variants when
+    /// was stopped, and the other variants when
     /// the command could not start or its end could not be confirmed.
     fn run(
         &self,

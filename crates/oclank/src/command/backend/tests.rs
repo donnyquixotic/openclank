@@ -9,12 +9,10 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 /// A backend for `shell` in `work`, given a provider key it must not pass.
-fn backend(shell: &Path, work: &Path, executable: &Path) -> Backend {
-    #[cfg(not(target_os = "linux"))]
-    let _ = executable;
+fn backend(shell: &Path, work: &Path) -> Backend {
     Backend {
-        shell: shell.to_str().unwrap().to_owned(),
-        workspace: work.to_str().unwrap().to_owned(),
+        shell: shell.to_owned(),
+        workspace: work.to_owned(),
         environment: Environment::new(
             [
                 ("PATH", "/usr/bin:/bin".into()),
@@ -24,8 +22,6 @@ fn backend(shell: &Path, work: &Path, executable: &Path) -> Backend {
             .map(|(name, value): (&str, OsString)| (name.into(), value)),
             &["OPENROUTER_API_KEY".to_owned()],
         ),
-        #[cfg(target_os = "linux")]
-        self_exe: executable.into(),
     }
 }
 
@@ -37,10 +33,12 @@ fn run(backend: &Backend, command: &str, seconds: u64) -> (Result<Exit, CommandE
     (ended, String::from_utf8(printed).unwrap())
 }
 
-pub(in crate::command) fn native(root: &Path, executable: &Path) {
+#[test]
+fn a_command_runs_in_the_workspace_without_provider_keys_and_reports_how_it_ended() {
+    let root = crate::fixture::Scratch::created("backend");
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
-    let shell = backend(Path::new("/bin/sh"), &work, executable);
+    let shell = backend(Path::new("/bin/sh"), &work);
     let (ended, printed) = run(
         &shell,
         "printf '%s:%s:' \"$CI\" \"${OPENROUTER_API_KEY-unset}\"; pwd; printf err >&2; exit 7",
@@ -48,12 +46,9 @@ pub(in crate::command) fn native(root: &Path, executable: &Path) {
     );
     assert_eq!(ended.unwrap(), Exit::Code(7));
     let work = fs::canonicalize(&work).unwrap();
-    // The supervisor reads the two streams apart, so they keep their order
-    // only within each.
-    let expected = format!("adapter-fixture:unset:{}\n", work.display());
-    assert!(
-        [format!("{expected}err"), format!("err{expected}")].contains(&printed),
-        "{printed}"
+    assert_eq!(
+        printed,
+        format!("adapter-fixture:unset:{}\nerr", work.display())
     );
     let began = Instant::now();
     let (ended, _) = run(&shell, "sleep 30", 1);
@@ -62,63 +57,10 @@ pub(in crate::command) fn native(root: &Path, executable: &Path) {
         "{ended:?}"
     );
     assert!(began.elapsed() < Duration::from_secs(10));
-    let missing = backend(&work.join("no-shell"), &work, executable);
+    let missing = backend(&work.join("no-shell"), &work);
     assert!(matches!(
         run(&missing, "true", 5).0,
         Err(CommandError::Start(_))
-    ));
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_command_runs_in_the_workspace_without_provider_keys_and_reports_how_it_ended() {
-    client::tests::driver("backend");
-}
-
-#[cfg(not(target_os = "linux"))]
-#[test]
-fn a_command_runs_in_the_workspace_without_provider_keys_and_reports_how_it_ended() {
-    let root = crate::fixture::Scratch::created("backend");
-    native(&root, Path::new(""));
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_report_with_unknown_cleanup_is_unconfirmed_however_the_command_ended() {
-    use super::super::transport::{Completion, Ownership, RunReport, StreamReport};
-
-    let report = |completion, ownership| {
-        Ok(Account::Report(RunReport {
-            exit: Exit::Code(0),
-            completion,
-            ownership,
-            stdout: StreamReport {
-                bytes: 0,
-                input_failed: false,
-            },
-            stderr: StreamReport {
-                bytes: 0,
-                input_failed: false,
-            },
-        }))
-    };
-    for completion in [
-        Completion::Exited,
-        Completion::TimedOut,
-        Completion::Cancelled,
-    ] {
-        assert!(matches!(
-            ended(report(completion, Ownership::Unknown)),
-            Err(CommandError::Unconfirmed(_))
-        ));
-    }
-    assert_eq!(
-        ended(report(Completion::Exited, Ownership::Known)).unwrap(),
-        Exit::Code(0)
-    );
-    assert!(matches!(
-        ended(report(Completion::TimedOut, Ownership::Known)),
-        Err(CommandError::Stopped(Stopped::TimedOut))
     ));
 }
 
@@ -138,7 +80,7 @@ fn a_program_is_located_in_the_first_path_directory_holding_it_as_an_executable(
         fs::write(dir.join(name), "").unwrap();
         fs::set_permissions(dir.join(name), fs::Permissions::from_mode(mode)).unwrap();
     }
-    let mut backend = backend(Path::new("/bin/sh"), &work, Path::new("/unused"));
+    let mut backend = backend(Path::new("/bin/sh"), &work);
     let path = std::env::join_paths([Path::new("bin"), &one, &two]).unwrap();
     backend.environment = Environment::new([(OsString::from("PATH"), path)], &[]);
     assert_eq!(backend.locate("tool"), Some(one.join("tool")));
@@ -174,7 +116,7 @@ fn a_version_check_runs_for_an_installed_program_and_asks_for_one_the_project_su
     }
     // A link outside the workspace that leads back into it.
     symlink(&work, root.join("alias")).unwrap();
-    let mut backend = backend(Path::new("/bin/sh"), &work, Path::new("/unused"));
+    let mut backend = backend(Path::new("/bin/sh"), &work);
     // `stage` is empty until a command copies a program into it.
     let path =
         std::env::join_paths([Path::new("stage"), &root.join("alias/bin"), &installed]).unwrap();

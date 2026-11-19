@@ -1,5 +1,0 @@
-# The command supervisor's timing tests take seconds each; started first, they
-# overlap the rest of the suite instead of trailing it.
-[[profile.default.overrides]]
-filter = 'test(/command::supervisor::runner::tests/) | test(/command::client::tests/)'
-priority = 50

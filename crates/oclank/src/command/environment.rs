@@ -35,22 +35,9 @@ impl Environment {
             .map(OsString::as_os_str)
     }
 
-    /// The variables as the portable runner passes them.
-    #[cfg(any(not(target_os = "linux"), test))]
+    /// The variables as the runner passes them.
     pub(super) const fn variables(&self) -> &BTreeMap<OsString, OsString> {
         &self.variables
-    }
-
-    /// The variables whose names and values are text, which is what the
-    /// command supervisor passes.
-    #[cfg(target_os = "linux")]
-    pub(super) fn text(&self) -> BTreeMap<String, String> {
-        self.variables
-            .iter()
-            .filter_map(|(name, value)| {
-                Some((name.to_str()?.to_owned(), value.to_str()?.to_owned()))
-            })
-            .collect()
     }
 }
 
@@ -81,7 +68,7 @@ mod tests {
     }
 
     #[test]
-    fn variables_that_are_not_text_pass_the_runner_but_not_the_supervisor() {
+    fn variables_that_are_not_text_pass_unchanged() {
         use std::os::unix::ffi::OsStringExt;
         let raw = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
         let environment = Environment::new(
@@ -95,7 +82,5 @@ mod tests {
         );
         let names: Vec<&OsString> = environment.variables().keys().collect();
         assert_eq!(names, [&raw(b"DATA"), &raw(b"LANG_\xff"), &raw(b"PATH")]);
-        #[cfg(target_os = "linux")]
-        assert_eq!(environment.text().into_keys().collect::<Vec<_>>(), ["PATH"]);
     }
 }

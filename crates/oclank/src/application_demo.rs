@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 mod driver;
+mod process;
 mod provider;
 mod script_support;
 mod terminal;

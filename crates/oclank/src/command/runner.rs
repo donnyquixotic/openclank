@@ -1,13 +1,15 @@
-//! The portable command runner: the shell runs in its own process group with
-//! its standard output and error on one pipe, and the whole group is killed
-//! when the command is stopped or once the shell exits.
+//! The command runner: the shell runs in its own process group with its
+//! standard output and error on one pipe. A stop interrupts the group, then
+//! kills it once the shell exits or the grace passes, reading output
+//! throughout; whatever the shell leaves running when it exits is killed
+//! with the group.
 
 use std::io::{self, ErrorKind, PipeReader, Read as _};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oclank_core::record::Exit;
 use oclank_core::tools::Stop;
@@ -20,12 +22,19 @@ use super::environment::Environment;
 /// How often a running command is checked for its stop and its exit.
 const POLL: Duration = Duration::from_millis(10);
 
+/// How long a stopped command has between the interrupt and the kill: long
+/// enough for git to remove its lock file.
+const GRACE: Duration = Duration::from_millis(50);
+
+/// How often the shell is checked for its exit during the grace.
+const GRACE_POLL: Duration = Duration::from_millis(1);
+
 /// Runs `shell -c command` in `workspace` with `environment` until it exits
 /// and its output closes, or `stop` fires.
 ///
 /// # Errors
 ///
-/// Returns [`CommandError::Stopped`] once the group was killed on a stop,
+/// Returns [`CommandError::Stopped`] once the group was stopped,
 /// [`CommandError::Start`] when nothing could start, and
 /// [`CommandError::Unconfirmed`] when the shell could not be waited for.
 pub(super) fn run(
@@ -56,6 +65,7 @@ pub(super) fn run(
     let group = Pid::from_child(&child);
     let mut pipe = Pipe::Waiting;
     let mut exited = None;
+    let mut stopping = None;
     let mut buffer = vec![0; 64 * 1024];
     loop {
         if pipe != Pipe::Closed {
@@ -65,21 +75,33 @@ pub(super) fn run(
             exited = child.try_wait().map_err(|error| unconfirmed(&error))?;
             // What the shell left running in its group goes with it.
             if exited.is_some() {
-                kill(group)?;
+                signal(group, Signal::KILL)?;
             }
         }
-        if let (Pipe::Closed, Some(status)) = (pipe, exited) {
-            return exit(status);
+        if stopping.is_none()
+            && let Err(stopped) = stop.check()
+        {
+            signal(group, Signal::INT)?;
+            stopping = Some((stopped, Instant::now() + GRACE));
         }
-        if let Err(stopped) = stop.check() {
-            kill(group)?;
-            if exited.is_none() {
-                child.wait().map_err(|error| unconfirmed(&error))?;
+        match stopping {
+            Some((stopped, kill_at)) if exited.is_some() || Instant::now() >= kill_at => {
+                signal(group, Signal::KILL)?;
+                if exited.is_none() {
+                    child.wait().map_err(|error| unconfirmed(&error))?;
+                }
+                drain(&mut reader, &mut buffer, output);
+                return Err(stopped.into());
             }
-            return Err(stopped.into());
+            Some(_) => {}
+            None => {
+                if let (Pipe::Closed, Some(status)) = (pipe, exited) {
+                    return exit(status);
+                }
+            }
         }
         if pipe != Pipe::Read {
-            thread::sleep(POLL);
+            thread::sleep(if stopping.is_some() { GRACE_POLL } else { POLL });
         }
     }
 }
@@ -109,9 +131,16 @@ fn read(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8]
     }
 }
 
-/// Kills every process left in `group`.
-fn kill(group: Pid) -> Result<(), CommandError> {
-    match kill_process_group(group, Signal::KILL) {
+/// Passes on everything in the pipe, however the last read came out, once
+/// the group is gone and so has written all it will; a process that left
+/// the group may still hold the pipe open, so this stops at an empty pipe.
+fn drain(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8])) {
+    while read(reader, buffer, output) == Pipe::Read {}
+}
+
+/// Sends `signal` to every process left in `group`.
+fn signal(group: Pid, signal: Signal) -> Result<(), CommandError> {
+    match kill_process_group(group, signal) {
         // macOS answers EPERM for a group whose members are all zombies.
         Ok(()) | Err(Errno::SRCH | Errno::PERM) => Ok(()),
         Err(error) => Err(unconfirmed(&error.into())),
