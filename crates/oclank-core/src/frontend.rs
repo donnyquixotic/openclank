@@ -12,6 +12,10 @@ use serde::Serialize;
 use crate::permissions::Decision;
 use crate::record::{Appended, Binding, InputSource, Op, PermissionMode, SessionId, Spending};
 
+mod view;
+
+pub use view::{Activity, Shown, View, delegation_line};
+
 /// What a front-end asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {

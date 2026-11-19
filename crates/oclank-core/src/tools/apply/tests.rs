@@ -130,7 +130,7 @@ fn an_edit_is_described_by_its_changed_lines_with_context() {
     let after = apply_edit(&edit("5", "five"), before).unwrap();
     assert_eq!(
         describe(&call, Some(before), &after),
-        "edit src/lib.rs\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n"
+        "edit src/lib.rs (+1 -1)\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n"
     );
 }
 
@@ -164,6 +164,6 @@ fn a_replaced_file_is_described_by_its_diff() {
     );
     assert_eq!(
         describe(&call, Some(b"a\nb\nd\n"), b"a\nc\n"),
-        "write a.txt\n@@ -1,3 +1,2 @@\n a\n-b\n-d\n+c\n"
+        "write a.txt (+1 -2)\n@@ -1,3 +1,2 @@\n a\n-b\n-d\n+c\n"
     );
 }

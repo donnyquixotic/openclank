@@ -1,0 +1,239 @@
+use serde_json::json;
+
+use super::{Activity, Shown, View};
+use crate::record::{
+    ApprovalRequested, Exit, RecordBody, RequestOutcome, RequestStatus, Seq, ToolCall, ToolIntent,
+    ToolOutcome, ToolStatus, Usage,
+};
+
+const EDIT: &str = "edit src/lib.rs (+1 -1)\n@@ -1 +1 @@\n-old\n+new\n";
+
+fn call(op: u64, tool: &str) -> RecordBody {
+    RecordBody::ToolCall(ToolCall {
+        op: Seq(op),
+        call_id: format!("call-{op}"),
+        tool: tool.to_owned(),
+        args_display: String::new(),
+    })
+}
+
+fn intent(op: u64, tool: &str, args: &serde_json::Value) -> ToolIntent {
+    ToolIntent {
+        op: Seq(op),
+        tool: tool.to_owned(),
+        args: args.as_object().cloned().unwrap_or_default(),
+    }
+}
+
+fn outcome(op: u64, status: ToolStatus, exit: Option<Exit>, result: &str) -> RecordBody {
+    RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(op),
+        status,
+        reason: None,
+        error: None,
+        exit,
+        duration_ms: 1,
+        result: result.to_owned(),
+        edit: None,
+    })
+}
+
+/// What `view` shows of an edit allowed without a prompt, then of a
+/// command, each ending as given.
+fn edit_and_command(view: View) -> Vec<Shown> {
+    let mut activity = Activity::new(view);
+    let mut shown = Vec::new();
+    activity.record(&call(1, "edit"));
+    shown.extend(activity.change(Seq(1), EDIT));
+    shown.extend(activity.record(&outcome(1, ToolStatus::Ok, None, "Wrote src/lib.rs.")));
+    activity.record(&call(2, "shell"));
+    shown.extend(activity.change(Seq(2), "$ cargo test"));
+    shown.extend(activity.record(&outcome(
+        2,
+        ToolStatus::Error,
+        Some(Exit::Code(101)),
+        "test failed",
+    )));
+    shown
+}
+
+#[test]
+fn minimal_shows_one_line_per_edit_and_command_and_normal_their_diff_and_output() {
+    assert_eq!(
+        edit_and_command(View::Minimal),
+        [
+            Shown::Line("edit src/lib.rs (+1 -1)".to_owned()),
+            Shown::Line("$ cargo test (exit 101)".to_owned()),
+        ]
+    );
+    let normal = [
+        Shown::Display(EDIT.to_owned()),
+        Shown::Result {
+            text: "Wrote src/lib.rs.".to_owned(),
+            failed: false,
+        },
+        Shown::Display("$ cargo test".to_owned()),
+        Shown::Result {
+            text: "test failed".to_owned(),
+            failed: true,
+        },
+    ];
+    assert_eq!(edit_and_command(View::Normal), normal);
+    assert_eq!(edit_and_command(View::Verbose), normal);
+}
+
+#[test]
+fn an_approval_shows_its_diff_in_every_view_and_a_failed_edit_its_error() {
+    let mut activity = Activity::new(View::Minimal);
+    activity.record(&call(1, "edit"));
+    let requested = RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(1),
+        display: EDIT.to_owned(),
+        for_session: None,
+        always: Vec::new(),
+    });
+    assert_eq!(
+        activity.record(&requested),
+        Some(Shown::Display(EDIT.to_owned()))
+    );
+    assert_eq!(activity.change(Seq(1), EDIT), None, "shown once");
+    assert_eq!(
+        activity.record(&outcome(1, ToolStatus::Error, None, "disk full")),
+        Some(Shown::Result {
+            text: "disk full".to_owned(),
+            failed: true,
+        })
+    );
+}
+
+#[test]
+fn every_view_shows_the_todo_list_once() {
+    for view in [View::Minimal, View::Normal, View::Verbose] {
+        let mut activity = Activity::new(view);
+        activity.record(&call(1, "todo"));
+        let list = "Todo\n[ ] one";
+        assert_eq!(
+            activity.change(Seq(1), list),
+            Some(Shown::Display(list.to_owned()))
+        );
+        assert_eq!(
+            activity.record(&outcome(1, ToolStatus::Ok, None, list)),
+            None
+        );
+    }
+}
+
+#[test]
+fn minimal_keeps_a_delegations_line_and_drops_what_it_returned() {
+    let returned = |view| {
+        let mut activity = Activity::new(view);
+        activity.record(&call(1, "delegate"));
+        activity.record(&outcome(1, ToolStatus::Ok, None, "the answer"))
+    };
+    assert_eq!(returned(View::Minimal), None);
+    assert_eq!(
+        returned(View::Normal),
+        Some(Shown::Result {
+            text: "the answer".to_owned(),
+            failed: false,
+        })
+    );
+    let delegated = intent(
+        1,
+        "delegate",
+        &json!({"agent": "reviewer", "task": "Check it.\nThoroughly."}),
+    );
+    assert_eq!(
+        super::delegation_line(&delegated).as_deref(),
+        Some("delegate reviewer: Check it.")
+    );
+}
+
+#[test]
+fn verbose_names_what_each_lookup_covered_and_how_much_came_back() {
+    let lookups = [
+        (
+            "read",
+            json!({"path": "src/lib.rs"}),
+            "read src/lib.rs · 2 lines",
+        ),
+        ("list", json!({}), "list . · 2 lines"),
+        (
+            "grep",
+            json!({"pattern": "fn main", "path": "src"}),
+            "grep fn main in src · 2 lines",
+        ),
+        (
+            "web_fetch",
+            json!({"url": "https://example.com/"}),
+            "fetch https://example.com/ · 2 lines",
+        ),
+    ];
+    for (tool, args, line) in &lookups {
+        let shown = |view| {
+            let mut activity = Activity::new(view);
+            activity.record(&call(1, tool));
+            activity.record(&RecordBody::ToolIntent(intent(1, tool, args)));
+            activity.record(&outcome(1, ToolStatus::Ok, None, "one\ntwo"))
+        };
+        assert_eq!(shown(View::Verbose), Some(Shown::Line((*line).to_owned())));
+        assert_eq!(shown(View::Normal), None, "{tool}");
+    }
+    let mut activity = Activity::new(View::Verbose);
+    activity.record(&call(1, "read"));
+    activity.record(&RecordBody::ToolIntent(intent(
+        1,
+        "read",
+        &json!({"path": "gone.rs"}),
+    )));
+    assert_eq!(
+        activity.record(&outcome(1, ToolStatus::Error, None, "not found")),
+        Some(Shown::Result {
+            text: "read gone.rs: not found".to_owned(),
+            failed: true,
+        })
+    );
+}
+
+#[test]
+fn verbose_shows_each_requests_tokens_and_cost() {
+    let request = |cost: Option<&str>| {
+        RecordBody::RequestOutcome(RequestOutcome {
+            op: Seq(1),
+            attempt: 1,
+            status: RequestStatus::Completed,
+            error: None,
+            usage: Usage {
+                input: 120,
+                output: 20,
+                cache_read: 900,
+                cache_write: 0,
+            },
+            cost_usd: cost.and_then(|cost| cost.parse().ok()),
+            stop_reason: None,
+        })
+    };
+    let mut verbose = Activity::new(View::Verbose);
+    assert_eq!(
+        verbose.record(&request(Some("0.0012"))),
+        Some(Shown::Line(
+            "request: 120 input, 20 output, 900 read from cache, 0 written to cache tokens, $0.0012"
+                .to_owned()
+        ))
+    );
+    assert!(matches!(
+        verbose.record(&request(None)),
+        Some(Shown::Line(line)) if line.ends_with("tokens, price unknown")
+    ));
+    assert_eq!(
+        Activity::new(View::Normal).record(&request(Some("0.0012"))),
+        None
+    );
+}
+
+#[test]
+fn a_view_is_spelled_in_lowercase() {
+    let view: View = serde_json::from_str("\"verbose\"").unwrap_or_default();
+    assert_eq!(view, View::Verbose);
+    assert_eq!(View::default(), View::Normal);
+}
