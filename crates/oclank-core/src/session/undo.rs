@@ -1,4 +1,4 @@
-//! `/undo` (D77): puts back the files the newest turn not yet undone
+//! `/undo`: puts back the files the newest turn not yet undone
 //! changed with `edit` or `write`, from the copies kept before the turn's
 //! first change of each, and deletes the files it created. It reads only
 //! the records and the copies, so it works after a resume or a compaction.

@@ -1,4 +1,4 @@
-//! `/undo` (D77): the newest turn's file changes are put back from the
+//! `/undo`: the newest turn's file changes are put back from the
 //! records and the kept copies, with one confirmation when a file changed
 //! after the turn ended.
 
