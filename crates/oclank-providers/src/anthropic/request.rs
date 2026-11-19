@@ -97,6 +97,11 @@ enum Part<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_control: Option<Kind>,
     },
+    Image {
+        source: ImageSource<'a>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_control: Option<Kind>,
+    },
     /// A block of this protocol's, sent back exactly as it arrived.
     #[serde(untagged)]
     Verbatim(&'a Value),
@@ -109,10 +114,20 @@ impl Part<'_> {
         match self {
             Self::Text { cache_control, .. }
             | Self::ToolUse { cache_control, .. }
-            | Self::ToolResult { cache_control, .. } => *cache_control = Some(EPHEMERAL),
+            | Self::ToolResult { cache_control, .. }
+            | Self::Image { cache_control, .. } => *cache_control = Some(EPHEMERAL),
             Self::Verbatim(_) => {}
         }
     }
+}
+
+#[derive(Serialize)]
+struct ImageSource<'a> {
+    /// Always `base64`.
+    #[serde(rename = "type")]
+    kind: &'static str,
+    media_type: &'static str,
+    data: &'a str,
 }
 
 #[derive(Serialize)]
@@ -291,6 +306,14 @@ fn part(block: &ContentBlock) -> Option<Part<'_>> {
             tool_use_id,
             content: text,
             is_error: *is_error,
+            cache_control: None,
+        }),
+        ContentBlock::Image { kind, data } => Some(Part::Image {
+            source: ImageSource {
+                kind: "base64",
+                media_type: kind.media_type(),
+                data,
+            },
             cache_control: None,
         }),
         ContentBlock::Opaque {

@@ -1,7 +1,8 @@
-//! The bound on each tool result a request carries: about a quarter of the
-//! model's context window, so one result cannot crowd out the rest of the
-//! conversation. The records keep the whole result; a request built for
-//! another model is bounded by that model's window.
+//! What a request carries of the conversation for its model: each tool
+//! result within about a quarter of the model's context window, so one
+//! result cannot crowd out the rest, and no image for a model that takes
+//! none. The records keep everything; a request built for another model is
+//! shaped for that model.
 
 use crate::provider::{ContentBlock, Message};
 
@@ -18,6 +19,20 @@ pub(super) fn bound_results(messages: &mut [Message], max_context: u32) {
             && text.len() > bound
         {
             *text = cut(text, bound);
+        }
+    }
+}
+
+/// What a model that takes no images reads where an image was attached.
+const IMAGE_LEFT_OUT: &str = "[The user attached an image here; this model takes no images.]";
+
+/// Replaces each image in `messages` with [`IMAGE_LEFT_OUT`].
+pub(super) fn leave_out_images(messages: &mut [Message]) {
+    for block in messages.iter_mut().flat_map(|message| &mut message.content) {
+        if matches!(block, ContentBlock::Image { .. }) {
+            *block = ContentBlock::Text {
+                text: IMAGE_LEFT_OUT.to_owned(),
+            };
         }
     }
 }
@@ -41,7 +56,35 @@ fn cut(text: &str, bound: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::MessageRole;
+    use crate::provider::{ImageKind, MessageRole};
+
+    #[test]
+    fn an_image_becomes_a_note_for_a_model_that_takes_none() {
+        let mut messages = vec![Message {
+            role: MessageRole::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "look".to_owned(),
+                },
+                ContentBlock::Image {
+                    kind: ImageKind::Png,
+                    data: "iVBORw0K".to_owned(),
+                },
+            ],
+        }];
+        leave_out_images(&mut messages);
+        assert_eq!(
+            messages[0].content,
+            [
+                ContentBlock::Text {
+                    text: "look".to_owned()
+                },
+                ContentBlock::Text {
+                    text: IMAGE_LEFT_OUT.to_owned()
+                }
+            ]
+        );
+    }
 
     fn result(text: &str) -> Message {
         Message {

@@ -14,6 +14,7 @@ use oclank_core::provider::{
 use oclank_core::record::{Seq, SessionId};
 use oclank_core::redact::Redactor;
 use oclank_providers::Proxy;
+use oclank_providers::body::MAX_REQUEST_BYTES;
 use oclank_providers::http::{Credential, EndpointError};
 use oclank_providers::openai::{Dialect, Endpoint, OpenAiCompatible};
 use serde_json::Value;
@@ -383,7 +384,7 @@ fn a_base_url_that_is_not_http_or_https_is_refused() {
 #[test]
 fn a_request_too_large_opens_no_connection() {
     let fixture = Fixture::serve(Reply::stream(OK_STREAM));
-    let huge = "x".repeat(4 * 1024 * 1024);
+    let huge = "x".repeat(MAX_REQUEST_BYTES);
     let items = run(
         &adapter(&fixture),
         request(&huge, Duration::from_secs(5)),

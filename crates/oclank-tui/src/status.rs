@@ -82,6 +82,7 @@ impl Status {
             | RecordBody::InputReturned(_)
             | RecordBody::SkillLoaded(_)
             | RecordBody::FileAttached(_)
+            | RecordBody::ImageAttached(_)
             | RecordBody::ModelOutput(_)
             | RecordBody::ToolCall(_)
             | RecordBody::ApprovalRequested(_)

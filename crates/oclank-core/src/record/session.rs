@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::tool::Exit;
 use super::types::{Op, Seq, SessionId, Spending, Usage};
+use crate::provider::ImageKind;
 
 /// The first record of a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +268,19 @@ pub struct FileAttached {
     /// As the input named it.
     pub path: String,
     pub text: String,
+}
+
+/// An image a `user_input` named by its path, sent to the model after that
+/// input.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageAttached {
+    /// The `user_input` record that named it.
+    pub input: Seq,
+    /// As the input named it.
+    pub path: String,
+    pub kind: ImageKind,
+    /// The file's bytes, base64-encoded.
+    pub data: String,
 }
 
 /// The skill a `user_input` invoked as `/name`, with the text the model

@@ -101,14 +101,16 @@ impl Conversation {
                     ran.insert(command.input, command.text.as_str());
                 }
                 RecordBody::FileAttached(attached) => {
-                    if let Some(message) = delivered
-                        .get(&attached.input)
-                        .and_then(|&at: &usize| state.messages.get_mut(at))
-                    {
-                        message.content.push(ContentBlock::Text {
-                            text: attached.text.clone(),
-                        });
-                    }
+                    let text = attached.text.clone();
+                    state.attach(&delivered, attached.input, ContentBlock::Text { text });
+                }
+                RecordBody::ImageAttached(attached) => {
+                    let (kind, data) = (attached.kind, attached.data.clone());
+                    state.attach(
+                        &delivered,
+                        attached.input,
+                        ContentBlock::Image { kind, data },
+                    );
                 }
                 RecordBody::SkillLoaded(loaded) => {
                     skills.insert(loaded.input, loaded.text.as_str());
@@ -209,6 +211,17 @@ impl Conversation {
     pub fn before_turn(&self, turn: u32) -> Option<&[Message]> {
         let at = *self.starts.get(&turn)?;
         (at > 0).then(|| &self.messages[..at])
+    }
+
+    /// Adds `block` to the message `input` became, once `delivered` says
+    /// where that is; before then nothing attaches.
+    fn attach(&mut self, delivered: &BTreeMap<Seq, usize>, input: Seq, block: ContentBlock) {
+        if let Some(message) = delivered
+            .get(&input)
+            .and_then(|&at| self.messages.get_mut(at))
+        {
+            message.content.push(block);
+        }
     }
 
     /// Replaces the messages before `compacted.kept_from` with its summary;

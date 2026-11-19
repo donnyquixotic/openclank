@@ -65,6 +65,7 @@ pub enum RecordBody {
     InputReturned(InputReturned),
     SkillLoaded(SkillLoaded),
     FileAttached(FileAttached),
+    ImageAttached(ImageAttached),
     CommandStarted(CommandStarted),
     CommandRan(CommandRan),
     TurnStarted(TurnStarted),
