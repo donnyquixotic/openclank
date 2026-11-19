@@ -20,6 +20,7 @@ use commands::Refusal;
 mod attach;
 mod bound;
 mod compact;
+mod delegate;
 mod diff;
 mod edit;
 mod error;
@@ -42,17 +43,19 @@ mod worker;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 
+use crate::agents::Agents;
 use crate::frontend::{Command, Event, EventKind};
 use crate::permissions::{RuleFiles, Rules, Written};
 use crate::provider::{EndpointId, IdError, Limits, ModelRef, Prices, Provider, SystemBlock};
 use crate::record::{
-    Binding, Conversation, Header, InputSource, InputState, ModeSet, Money, Op, PermissionMode,
+    Binding, ChildOf, Conversation, Header, InputSource, InputState, ModeSet, Money, Op,
+    PermissionMode,
     Record, RecordBody, SCHEMA, Seq, SkillLoaded, Spending, SpendingOverflow, StoreError, Usage,
     UserInput, Writer,
 };
@@ -114,6 +117,9 @@ pub struct Setup {
     pub fetcher: Option<Arc<dyn Fetcher>>,
     /// The skills the prompt lists and `/name` invokes.
     pub skills: Skills,
+    /// The agents `delegate` hands tasks to; with none, or without the file
+    /// tools, a turn offers no `delegate`.
+    pub agents: Agents,
     /// How a retry waits.
     pub pause: Arc<dyn Pause>,
 }
@@ -168,9 +174,13 @@ impl From<SpendingOverflow> for SessionError {
 /// One session, driven by its engine task.
 pub struct Session {
     writer: Writer,
+    /// The directory the session works in, as its header records it.
+    workspace: String,
     /// Every record of the session, which the fold reads.
     records: Vec<Record>,
-    events: EventSink,
+    /// Shared with the sessions of the agents it delegates to, whose
+    /// events go out beside its own.
+    events: Arc<Mutex<EventSink>>,
     redactor: Arc<Redactor>,
     /// The model every step of the running turn uses.
     active: Active,
@@ -187,6 +197,10 @@ pub struct Session {
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
     fetcher: Option<Arc<dyn Fetcher>>,
     skills: Skills,
+    agents: Agents,
+    /// The tools a delegated agent may use, from
+    /// [`TOOLS`](crate::agents::TOOLS); `None` for every tool.
+    agent_tools: Option<Vec<&'static str>>,
     /// The `!command` inputs submitted to this process, as typed.
     typed: HashMap<Seq, String>,
     /// The running turn's tools; set when a turn starts.
@@ -263,16 +277,25 @@ impl Session {
         if writer.next_seq() != Seq(1) {
             return Err(SessionError::NotFresh);
         }
-        let header = Header {
-            schema: SCHEMA,
-            workspace: setup.workspace.clone(),
-            model: setup.model.clone(),
-            oclank: crate::VERSION.to_owned(),
-        };
-        let mut session = Self::new(writer, Vec::new(), setup, events)?;
-        session.append(RecordBody::Header(header))?;
-        session.append(RecordBody::Mode(ModeSet { mode: session.mode }))?;
+        let mut session = Self::new(writer, Vec::new(), setup, Arc::new(Mutex::new(events)))?;
+        session.begin(None)?;
         Ok(session)
+    }
+
+    /// Records the header, the link to the call that started a delegated
+    /// agent's session, and the mode.
+    fn begin(&mut self, parent: Option<ChildOf>) -> Result<(), SessionError> {
+        self.append(RecordBody::Header(Header {
+            schema: SCHEMA,
+            workspace: self.workspace.clone(),
+            model: self.active.binding(),
+            oclank: crate::VERSION.to_owned(),
+        }))?;
+        if let Some(parent) = parent {
+            self.append(RecordBody::ChildOf(parent))?;
+        }
+        self.append(RecordBody::Mode(ModeSet { mode: self.mode }))?;
+        Ok(())
     }
 
     /// The session on `writer` and its `records`, writing nothing yet.
@@ -280,7 +303,7 @@ impl Session {
         writer: Writer,
         records: Vec<Record>,
         setup: Setup,
-        events: EventSink,
+        events: Arc<Mutex<EventSink>>,
     ) -> Result<Self, SessionError> {
         let model_ref = ModelRef::try_from(&setup.model)?;
         let served = setup.provider.endpoint();
@@ -293,6 +316,7 @@ impl Session {
         Ok(Self {
             redactor: Arc::clone(writer.redactor()),
             writer,
+            workspace: setup.workspace,
             records,
             events,
             active: Active {
@@ -307,11 +331,17 @@ impl Session {
             system: setup.system,
             limits: setup.limits,
             max_steps: setup.max_steps,
-            tools: registry(setup.files.is_some(), setup.shell.is_some()),
+            tools: registry(
+                setup.files.is_some(),
+                setup.shell.is_some(),
+                !setup.agents.is_empty(),
+            ),
             files: setup.files,
             shell: setup.shell,
             fetcher: setup.fetcher,
             skills: setup.skills,
+            agents: setup.agents,
+            agent_tools: None,
             typed: HashMap::new(),
             offering: None,
             outside_reads: Vec::new(),
@@ -405,7 +435,7 @@ impl Session {
     }
 
     /// Sets the turn's prefix to the system prompt with the session's
-    /// guidance and then its skills before its last block.
+    /// guidance and then its skills after its first block.
     fn load_guidance(&mut self) {
         self.prefix.clone_from(&self.system);
         let guidance = self
@@ -413,9 +443,9 @@ impl Session {
             .as_ref()
             .map(|files| files.guidance().to_owned())
             .unwrap_or_default();
+        let mut at = 1.min(self.prefix.len());
         for text in [guidance, self.skills.listing()] {
             if !text.is_empty() {
-                let at = self.prefix.len().saturating_sub(1);
                 self.prefix.insert(
                     at,
                     SystemBlock {
@@ -423,6 +453,7 @@ impl Session {
                         cache_boundary: false,
                     },
                 );
+                at += 1;
             }
         }
     }
@@ -452,11 +483,13 @@ impl Session {
         seq
     }
 
-    fn emit(&mut self, kind: EventKind) {
-        (self.events)(Event {
+    fn emit(&self, kind: EventKind) {
+        let event = Event {
             session: self.writer.session(),
             kind,
-        });
+        };
+        // A sink that panicked holds nothing a later event could break.
+        (self.events.lock().unwrap_or_else(PoisonError::into_inner))(event);
     }
 }
 

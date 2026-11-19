@@ -173,6 +173,7 @@ fn an_edited_file_is_restored_and_a_created_one_deleted() {
             skipped: Vec::new(),
             failed: Vec::new(),
             commands: 0,
+            agents: Vec::new(),
         }
     );
     project.undo(None);

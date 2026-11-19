@@ -17,11 +17,15 @@ fn input(text: &str, state: InputState) -> RecordBody {
 }
 
 fn shell_use(id: &str) -> ContentBlock {
+    tool_use("shell", id)
+}
+
+fn tool_use(tool: &str, id: &str) -> ContentBlock {
     let mut args = JsonObject::new();
     args.insert("command".to_owned(), json!("make deploy"));
     ContentBlock::ToolUse {
         id: id.to_owned(),
-        name: "shell".to_owned(),
+        name: tool.to_owned(),
         disposition: Disposition::Executable,
         args,
         display: None,
@@ -31,6 +35,11 @@ fn shell_use(id: &str) -> ContentBlock {
 /// A session that ended during its first turn: the model asked for the
 /// shell calls `ids`, then `after` was written, and nothing more.
 fn crashed(store: &Store, ids: &[&str], after: Vec<RecordBody>) {
+    crashed_calling(store, "shell", ids, after);
+}
+
+/// As [`crashed`], the calls naming `tool`.
+fn crashed_calling(store: &Store, tool: &str, ids: &[&str], after: Vec<RecordBody>) {
     let mut writer = writer(store);
     let mut append = |body| writer.append(body).unwrap().record.seq;
     append(RecordBody::Header(Header {
@@ -49,7 +58,7 @@ fn crashed(store: &Store, ids: &[&str], after: Vec<RecordBody>) {
     append(RecordBody::ModelOutput(ModelOutput {
         op: Seq(4),
         attempt: 1,
-        content: ids.iter().map(|id| shell_use(id)).collect(),
+        content: ids.iter().map(|id| tool_use(tool, id)).collect(),
         partial: false,
         truncated_output: false,
     }));
@@ -163,6 +172,23 @@ fn a_call_cut_after_its_intent_is_interrupted_and_the_model_is_told() {
         })
         .collect();
     assert_eq!(turns, [1, 2]);
+}
+
+#[test]
+fn a_delegation_cut_after_its_intent_may_have_changed_files_and_does_not_run_again() {
+    let store = Store::new();
+    crashed_calling(&store, "delegate", &["d1"], vec![call(5, "d1"), intent(5)]);
+    let h = resume(&store, Vec::new());
+    let [outcome] = &outcomes(&h)[..] else {
+        panic!("expected one outcome");
+    };
+    assert_eq!(outcome.status, ToolStatus::Interrupted);
+    assert!(
+        outcome.result.contains("may have completed and changed files"),
+        "{}",
+        outcome.result
+    );
+    assert!(h.provider.requests().is_empty());
 }
 
 #[test]

@@ -112,7 +112,9 @@ impl Session {
                 self.files.as_ref(),
                 self.shell.as_ref(),
                 self.fetcher.as_ref(),
+                &self.agents,
                 self.mode,
+                self.agent_tools.as_deref(),
             )
         } else {
             None

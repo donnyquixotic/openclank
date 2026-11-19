@@ -17,13 +17,13 @@ use crate::permissions::Exclusions;
 use crate::redact::Redactor;
 
 /// The most a `SKILL.md` file may hold.
-const MAX_BYTES: u64 = 100 * 1024;
+pub(crate) const MAX_BYTES: u64 = 100 * 1024;
 
 /// The longest name, as the Agent Skills format allows.
-const MAX_NAME_CHARS: usize = 64;
+pub(crate) const MAX_NAME_CHARS: usize = 64;
 
 /// The most of a description the prompt lists.
-const MAX_DESCRIPTION_CHARS: usize = 1024;
+pub(crate) const MAX_DESCRIPTION_CHARS: usize = 1024;
 
 /// Where `/name` puts its arguments in a skill's text.
 const ARGUMENTS: &str = "$ARGUMENTS";
@@ -347,7 +347,7 @@ fn with_arguments(body: &str, arguments: &str) -> String {
 
 /// The frontmatter's lines and the text after it: a first line of `---`,
 /// then everything up to the next.
-fn frontmatter(text: &str) -> Option<(Vec<&str>, &str)> {
+pub(crate) fn frontmatter(text: &str) -> Option<(Vec<&str>, &str)> {
     let rest = text
         .strip_prefix("---\n")
         .or_else(|| text.strip_prefix("---\r\n"))?;
@@ -365,11 +365,11 @@ fn frontmatter(text: &str) -> Option<(Vec<&str>, &str)> {
 }
 
 /// The string `key` holds in the frontmatter, if it holds a string.
-fn field(frontmatter: &Yaml<'_>, key: &str) -> Option<String> {
+pub(crate) fn field(frontmatter: &Yaml<'_>, key: &str) -> Option<String> {
     frontmatter.as_mapping_get(key)?.as_str().map(str::to_owned)
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     (1..=MAX_NAME_CHARS).contains(&name.chars().count())
         && name
             .chars()

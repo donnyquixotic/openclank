@@ -5,6 +5,7 @@
 mod apply;
 mod arguments;
 pub mod command;
+mod delegate;
 mod files;
 mod output;
 mod read_output;
@@ -26,6 +27,7 @@ pub use arguments::{
     GlobArgs, GrepArgs, InvalidArguments, ListArgs, MAX_LINES, MAX_PATH_CHARS, MAX_PATTERN_CHARS,
     ReadArgs, ReadCall,
 };
+pub use delegate::DelegateArgs;
 pub use files::{Change, FileTools, ReadFailure};
 pub(crate) use output::{CommandOutput, OutputCollector};
 pub use read_output::ReadOutputArgs;

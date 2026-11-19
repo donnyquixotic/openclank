@@ -35,7 +35,7 @@ impl Session {
 
     /// Shows the mode and every rule with where it came from, the hosts
     /// `web_fetch` reaches without asking among them.
-    pub(super) fn show_permissions(&mut self) {
+    pub(super) fn show_permissions(&self) {
         let built_in = BUILT_IN_RULES.iter().map(|&(decision, rule)| ListedRule {
             decision,
             rule: rule.to_owned(),

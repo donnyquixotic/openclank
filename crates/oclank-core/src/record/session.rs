@@ -6,7 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::tool::Exit;
-use super::types::{Op, Seq, Spending, Usage};
+use super::types::{Op, Seq, SessionId, Spending, Usage};
 
 /// The first record of a session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +109,8 @@ pub enum InputSource {
     /// Piped to `exec` with no prompt argument.
     Stdin,
     ExecArg,
+    /// The task a `delegate` call gave a delegated agent.
+    Delegate,
 }
 
 /// Whether input arrived between turns or during one.
@@ -221,6 +223,28 @@ pub struct Undone {
     pub failed: Vec<String>,
     /// The commands the turn ran, whose changes to other files remain.
     pub commands: u32,
+    /// The agents the turn delegated to, in order, whose changes to other
+    /// files remain.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
+}
+
+/// The `delegate` call `op` started the agent `agent` in its own session,
+/// `child`; synced before the agent starts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delegated {
+    pub op: Op,
+    pub child: SessionId,
+    pub agent: String,
+}
+
+/// This session is a delegated agent's, which the `delegate` call `op` of
+/// the session `parent` started; it follows the header, and no resume
+/// opens the session on its own.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildOf {
+    pub parent: SessionId,
+    pub op: Op,
 }
 
 /// Earlier turns replaced by a summary the model wrote, freeing room in

@@ -49,6 +49,8 @@ pub(super) enum Refusal {
     Undo,
     /// A plan that could not be accepted.
     Plan,
+    /// An agent that runs on the session's model instead of its own.
+    Delegate,
 }
 
 impl Refusal {
@@ -63,12 +65,13 @@ impl Refusal {
             Self::Compact => "compact",
             Self::Undo => "undo",
             Self::Plan => "plan",
+            Self::Delegate => "delegate",
         }
     }
 }
 
 /// The most commands one drain handles: a full channel's worth.
-const DRAIN_LIMIT: usize = 64;
+pub(super) const DRAIN_LIMIT: usize = 64;
 
 impl Session {
     /// Runs the session on `commands` until a quit, sent on the channel or

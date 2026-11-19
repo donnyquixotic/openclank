@@ -22,8 +22,10 @@ use crate::record::{
 };
 use crate::tools::command::CommandBackend;
 use crate::tools::web_fetch::Fetcher;
+use crate::agents::Agents;
 use crate::tools::{
-    FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WebFetchArgs, WriteTool,
+    DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WebFetchArgs,
+    WriteTool,
 };
 
 /// The tools a session can offer a model, by name, which tells a call
@@ -47,8 +49,9 @@ impl Registry {
     }
 }
 
-/// The file tools when `files` is set, and the shell when `shell` is.
-pub(super) fn registry(files: bool, shell: bool) -> Registry {
+/// The file tools when `files` is set, the shell when `shell` is, and
+/// `delegate` with the file tools when `delegate` is.
+pub(super) fn registry(files: bool, shell: bool, delegate: bool) -> Registry {
     let mut tools = Registry::default();
     if files {
         let names = ReadTool::ALL
@@ -59,6 +62,9 @@ pub(super) fn registry(files: bool, shell: bool) -> Registry {
     }
     if shell {
         tools.names.insert("shell".into());
+    }
+    if files && delegate {
+        tools.names.insert(DelegateArgs::NAME.into());
     }
     tools
 }
@@ -81,6 +87,7 @@ pub(super) enum Tool {
     Todo,
     ReadOutput,
     WebFetch,
+    Delegate,
 }
 
 impl Tool {
@@ -92,10 +99,12 @@ impl Tool {
             Self::Todo => TodoArgs::NAME,
             Self::ReadOutput => ReadOutputArgs::NAME,
             Self::WebFetch => WebFetchArgs::NAME,
+            Self::Delegate => DelegateArgs::NAME,
         }
     }
 
-    fn spec(self) -> ToolSpec {
+    /// Its definition, `delegate`'s listing `agents`.
+    fn spec(self, agents: &Agents) -> ToolSpec {
         match self {
             Self::Read(tool) => tool.spec(),
             Self::Write(tool) => tool.spec(),
@@ -103,6 +112,7 @@ impl Tool {
             Self::Todo => TodoArgs::spec(),
             Self::ReadOutput => ReadOutputArgs::spec(),
             Self::WebFetch => WebFetchArgs::spec(),
+            Self::Delegate => DelegateArgs::spec(&agents.listing()),
         }
     }
 }
@@ -119,15 +129,19 @@ pub(super) struct Offering {
 }
 
 impl Offering {
-    /// The tools `mode` offers, or `None` when there are none. Read-only
-    /// offers no edit tool. The shell runs in the file tools' workspace, so
-    /// it is offered only with them; `web_fetch` is offered in every mode,
-    /// since it asks outside the documentation list.
+    /// The tools `mode` offers among those `allowed` names, all when it is
+    /// `None`, or `None` when there are none. Read-only offers no edit tool.
+    /// The shell runs in the file tools' workspace, so it is offered only
+    /// with them, and so is `delegate`, when there are `agents`;
+    /// `web_fetch` is offered in every mode, since it asks outside the
+    /// documentation list.
     pub(super) fn of(
         files: Option<&Arc<FileTools>>,
         shell: Option<&Arc<dyn CommandBackend>>,
         fetcher: Option<&Arc<dyn Fetcher>>,
+        agents: &Agents,
         mode: PermissionMode,
+        allowed: Option<&[&str]>,
     ) -> Option<Self> {
         let shell = shell.filter(|_| files.is_some());
         let reads = files.map(|_| ReadTool::ALL.map(Tool::Read));
@@ -138,16 +152,24 @@ impl Offering {
         tools.extend(writes.into_iter().flatten());
         tools.extend(shell.iter().flat_map(|_| [Tool::Shell, Tool::ReadOutput]));
         tools.extend(fetcher.map(|_| Tool::WebFetch));
+        tools.extend(
+            files
+                .filter(|_| !agents.is_empty())
+                .map(|_| Tool::Delegate),
+        );
         // The list of steps goes with the tools that do the steps.
         if !tools.is_empty() {
             tools.push(Tool::Todo);
+        }
+        if let Some(allowed) = allowed {
+            tools.retain(|tool| allowed.contains(&tool.name()));
         }
         tools.sort_by_key(|tool| tool.name().as_bytes());
         (!tools.is_empty()).then(|| Self {
             files: files.cloned(),
             shell: shell.cloned(),
             fetcher: fetcher.cloned(),
-            specs: tools.iter().map(|tool| tool.spec()).collect(),
+            specs: tools.iter().map(|tool| tool.spec(agents)).collect(),
             tools,
         })
     }
@@ -175,6 +197,7 @@ impl Offering {
             Tool::Todo => Some(Offered::Todo),
             Tool::ReadOutput => Some(Offered::ReadOutput),
             Tool::WebFetch => self.fetcher.clone().map(Offered::WebFetch),
+            Tool::Delegate => Some(Offered::Delegate),
         }
     }
 }
@@ -187,6 +210,7 @@ enum Offered {
     Todo,
     ReadOutput,
     WebFetch(Arc<dyn Fetcher>),
+    Delegate,
 }
 
 /// Whether `mode` offers the edit tools.
@@ -220,6 +244,7 @@ enum Route {
     Todo(JsonObject),
     ReadOutput(JsonObject),
     WebFetch(Arc<dyn Fetcher>, JsonObject),
+    Delegate(JsonObject),
 }
 
 /// The tool uses of `content`, in block order, as `offering` answers them
@@ -279,6 +304,7 @@ impl Offered {
             Self::Todo => Route::Todo(args),
             Self::ReadOutput => Route::ReadOutput(args),
             Self::WebFetch(fetcher) => Route::WebFetch(fetcher, args),
+            Self::Delegate => Route::Delegate(args),
         }
     }
 }
@@ -310,6 +336,7 @@ impl Session {
                 | Route::ReadOutput(_)
                 | Route::Todo(_)
                 | Route::WebFetch(..)
+                | Route::Delegate(_)
                     if stopping =>
                 {
                     Route::Stopping
@@ -361,6 +388,10 @@ impl Session {
                 Route::WebFetch(fetcher, args) => {
                     ran = self.web_fetch(op, fetcher, args, cancel).await?;
                 }
+                Route::Delegate(args) => match DelegateArgs::validate(&args) {
+                    Ok(call) => self.delegate(op, args, call, cancel).await?,
+                    Err(_) => self.invalid_arguments(op, DelegateArgs::NAME)?,
+                },
                 Route::Write(tool, backend, args) => match tool.validate(&args) {
                     Ok(call) => {
                         let admitted = AdmittedWrite { op, args, call };

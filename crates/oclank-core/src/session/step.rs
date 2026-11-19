@@ -127,7 +127,7 @@ impl Ended {
 impl Session {
     /// Tells the front-end how full the window of the model `caps`
     /// describes is, with `tokens` in it; nothing before the first request.
-    pub(super) fn emit_context(&mut self, tokens: u64, caps: &Capabilities) {
+    pub(super) fn emit_context(&self, tokens: u64, caps: &Capabilities) {
         if tokens > 0 {
             self.emit(EventKind::Context(ContextUse {
                 tokens,

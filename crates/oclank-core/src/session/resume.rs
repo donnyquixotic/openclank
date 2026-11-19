@@ -5,8 +5,11 @@
 //! and input queued before the end is given back, unsent. The session then
 //! goes on in the current mode, on the current model.
 
+use std::sync::{Arc, Mutex};
+
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
+use crate::tools::DelegateArgs;
 use crate::record::{
     CommandRan, InputReturned, ModeSet, ModelSet, OpenCall, Opened, RecordBody, Seq, Spending,
     ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
@@ -18,6 +21,9 @@ const INTERRUPTED: &str = "The session ended while this call was running, so it 
 /// What a `!command` the session ended during says: you and the model see
 /// it, and it never runs again by itself.
 const INTERRUPTED_COMMAND: &str = "The session ended while it was running, so it may have completed. Check its effect before running it again.";
+
+/// What the model is told of a delegation that may have run.
+const INTERRUPTED_DELEGATION: &str = "The session ended while this agent was running, so it may have completed and changed files. Check them before delegating again.";
 
 /// What the model is told of a call that never ran.
 const NOT_RUN: &str = "The session ended before this call ran.";
@@ -32,7 +38,7 @@ impl Session {
     /// [`SessionError::Write`] when a record cannot be written.
     pub fn resume(opened: Opened, setup: Setup, events: EventSink) -> Result<Self, SessionError> {
         let Opened { writer, records } = opened;
-        let mut session = Self::new(writer, records, setup, events)?;
+        let mut session = Self::new(writer, records, setup, Arc::new(Mutex::new(events)))?;
         let left = session.fold()?;
         session.append(RecordBody::Resumed)?;
         for call in left.open_calls {
@@ -109,6 +115,7 @@ impl Session {
 
     /// Answers a call the session ended without answering.
     fn close(&mut self, call: OpenCall) -> Result<(), SessionError> {
+        let delegation = call.tool == DelegateArgs::NAME;
         let op = if let Some(op) = call.op {
             op
         } else {
@@ -121,7 +128,12 @@ impl Session {
             }))?
         };
         let (status, result) = if call.started {
-            (ToolStatus::Interrupted, INTERRUPTED)
+            let result = if delegation {
+                INTERRUPTED_DELEGATION
+            } else {
+                INTERRUPTED
+            };
+            (ToolStatus::Interrupted, result)
         } else {
             (ToolStatus::NotExecuted, NOT_RUN)
         };

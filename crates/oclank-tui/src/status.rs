@@ -15,10 +15,14 @@ pub(crate) struct Status {
     /// As `endpoint/model`, from the header or the latest switch.
     model: Option<String>,
     mode: Option<PermissionMode>,
+    /// The session's own, from the meter.
     spent: Spending,
+    /// What the agents it delegated to spent, from their records.
+    agents: Spending,
     /// How full the window was after the last request; `None` before one.
     context: Option<ContextUse>,
-    /// The tokens of every request the records hold, resumed ones included.
+    /// The tokens of every request the records hold, resumed ones and the
+    /// agents' included.
     used: Usage,
     requests: u64,
     /// A turn is open.
@@ -86,7 +90,31 @@ impl Status {
             | RecordBody::ToolOutcome(_)
             | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_)
-            | RecordBody::Undone(_) => {}
+            | RecordBody::Undone(_)
+            | RecordBody::Delegated(_)
+            | RecordBody::ChildOf(_) => {}
+        }
+    }
+
+    /// Takes in one record of a delegated agent's session, whose requests
+    /// count with the session's.
+    pub(crate) fn agent_record(&mut self, body: &RecordBody) {
+        if let RecordBody::RequestOutcome(outcome) = body {
+            self.used = self.used.saturating_add(outcome.usage);
+            self.requests = self.requests.saturating_add(1);
+            self.agents = self.agents.checked_add(outcome.cost_usd).unwrap_or(self.agents);
+        }
+    }
+
+    /// What the session and its agents spent.
+    fn total(&self) -> Spending {
+        Spending {
+            usd: self
+                .spent
+                .usd
+                .checked_add(self.agents.usd)
+                .unwrap_or(self.spent.usd),
+            unpriced: self.spent.unpriced || self.agents.unpriced,
         }
     }
 
@@ -99,7 +127,7 @@ impl Status {
     /// The line at `width`, cut to the start of it that fits.
     #[must_use]
     pub(crate) fn line(&self, width: u16) -> Line<'static> {
-        let spent = spent(self.spent);
+        let spent = spent(self.total());
         let context = self.context.map(context);
         let mut parts = Vec::new();
         if let Some(model) = &self.model {
@@ -152,7 +180,7 @@ impl Status {
             cache_write,
         } = self.used;
         [
-            format!("spent this session: {}", spent(self.spent)),
+            format!("spent this session: {}", spent(self.total())),
             format!(
                 "tokens: {input} input, {output} output, {cache_read} read from cache, {cache_write} written to cache"
             ),
@@ -170,7 +198,7 @@ fn context(context: ContextUse) -> String {
 }
 
 /// The amount spent, and whether some of it has no price.
-fn spent(spent: Spending) -> String {
+pub(crate) fn spent(spent: Spending) -> String {
     match spent {
         Spending {
             unpriced: false,

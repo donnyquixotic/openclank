@@ -16,6 +16,7 @@ mod attach;
 mod behavior;
 mod commands;
 mod compact;
+mod delegate;
 mod diff;
 mod fake;
 mod files;
@@ -166,6 +167,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         shell: None,
         fetcher: None,
         skills: Skills::default(),
+        agents: Agents::default(),
         pause: waits,
     }
 }

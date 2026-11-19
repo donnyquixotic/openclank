@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use oclank_core::agents::{self, Agents};
 use oclank_core::permissions::{RuleFiles, Rules};
 use oclank_core::provider::{Limits, ModelRefError};
 use oclank_core::record::{
@@ -480,6 +481,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         shell: None,
         fetcher: None,
         skills: Skills::default(),
+        agents: Agents::default(),
         pause: Arc::new(Clock),
     }
 }

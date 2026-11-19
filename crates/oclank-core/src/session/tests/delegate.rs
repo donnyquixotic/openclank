@@ -1,0 +1,709 @@
+//! Delegation (D78): a `delegate` call runs an agent in a session of its
+//! own, and its final message is the call's result.
+
+use std::fs;
+use std::sync::OnceLock;
+
+use tokio::sync::mpsc;
+
+use super::*;
+use crate::agents::{Agents, Sources};
+use crate::frontend::{Command, PromptAnswer};
+use crate::permissions::{Exclusions, RuleFiles};
+use crate::record::{ChildOf, Delegated, ToolOutcome, ToolStatus};
+use crate::scratch::Scratch;
+use crate::tools::FileTools;
+use crate::workspace::Workspace;
+
+/// An agent file's text.
+fn agent(fields: &str, prompt: &str) -> String {
+    format!("---\n{fields}\n---\n{prompt}")
+}
+
+/// A `delegate` call of `agent` with `task`.
+fn delegating(agent: &str, task: &str) -> Vec<Scripted> {
+    let args = json!({ "agent": agent, "task": task }).to_string();
+    calls(&[("d1", "delegate", &args)])
+}
+
+/// A session in `mode` over a scratch repository with an `AGENTS.md`, the
+/// agents of `files` found in its user and project directories, and the
+/// rules in `config/rules.toml`; the session model answers with
+/// `responses` in order, and so does an agent on the session's model.
+struct Delegation {
+    root: Scratch,
+    store: Store,
+    provider: Arc<FakeProvider>,
+    events: Arc<Mutex<Vec<Event>>>,
+    session: Session,
+}
+
+impl Delegation {
+    fn new(files: &[(&str, &str)], responses: Vec<Vec<Scripted>>) -> Self {
+        Self::with(files, responses, PermissionMode::Ask, None, FakeModels::default())
+    }
+
+    fn with(
+        files: &[(&str, &str)],
+        responses: Vec<Vec<Scripted>>,
+        mode: PermissionMode,
+        shell: Option<shell::Backend>,
+        models: FakeModels,
+    ) -> Self {
+        let root = Scratch::new();
+        root.file("repo/AGENTS.md", "Run the tests with make.\n");
+        root.file("config/rules.toml", "");
+        fs::create_dir_all(root.join("repo/.git")).unwrap();
+        for (path, text) in files {
+            root.file(path, text);
+        }
+        let workspace = Workspace::open(&root.join("repo"), &[]).unwrap();
+        let rule_files = RuleFiles::new(&workspace, Some(&root.join("config")), &root.join("data"));
+        let (agents, _) = Agents::discover(&Sources {
+            user: Some(&root.join("user")),
+            project: &root.join("repo"),
+            exclusions: &Exclusions::default(),
+            redactor: &Redactor::new(),
+        });
+        let store = Store::new();
+        let provider = Arc::new(FakeProvider::new(responses));
+        let mut setup = setup(Arc::clone(&provider), &PLAIN);
+        setup.mode = mode;
+        setup.rules = rule_files.load();
+        setup.rule_files = Some(rule_files);
+        setup.models = Arc::new(models);
+        setup.files = Some(Arc::new(FileTools::new(
+            workspace,
+            None,
+            &Exclusions::default(),
+            Arc::default(),
+        )));
+        setup.shell = shell.map(|backend| Arc::new(backend) as Arc<_>);
+        setup.agents = agents;
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let session = Session::start(
+            writer(&store),
+            setup,
+            Box::new(move |event| sink.lock().unwrap().push(event)),
+        )
+        .unwrap();
+        Self {
+            root,
+            store,
+            provider,
+            events,
+            session,
+        }
+    }
+
+    fn say(&mut self, text: &str) -> TurnFinished {
+        self.session
+            .submit(text.to_owned(), InputSource::Tui)
+            .unwrap();
+        block_on(self.session.run_turn(&CancellationToken::new())).unwrap()
+    }
+
+    /// The records of this session, then of the agent's, if one ran.
+    fn records(&self) -> (Vec<Record>, Vec<Record>) {
+        let id = self.session.writer.session();
+        let parent = crate::record::read(&self.store.0, id).unwrap();
+        let child = parent
+            .iter()
+            .find_map(|record| match &record.body {
+                RecordBody::Delegated(delegated) => Some(delegated.child),
+                _ => None,
+            })
+            .map(|child| crate::record::read(&self.store.0, child).unwrap())
+            .unwrap_or_default();
+        (parent, child)
+    }
+
+    /// The outcome of the `delegate` call.
+    fn outcome(&self) -> ToolOutcome {
+        let (parent, _) = self.records();
+        parent
+            .into_iter()
+            .find_map(|record| match record.body {
+                RecordBody::ToolOutcome(outcome) => Some(outcome),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// The names of the tools the agent's first request offered.
+    fn agent_tools(&self) -> Vec<String> {
+        self.provider.requests()[1]
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect()
+    }
+}
+
+#[test]
+fn an_agent_gets_its_prompt_the_guidance_and_the_task_and_the_model_only_its_final_message() {
+    let mut d = Delegation::new(
+        &[],
+        vec![
+            delegating("explorer", "Find where retries are configured."),
+            calls(&[("r1", "glob", r#"{"pattern":"*.rs"}"#)]),
+            reply("In src/net.rs, line 12."),
+            reply("Retries are in src/net.rs."),
+        ],
+    );
+    d.say("Where are retries configured? The secret word is plover.");
+    let requests = d.provider.requests();
+    let agent = &requests[1];
+    assert!(agent.system[0].text.starts_with("You are explorer"), "{:?}", agent.system);
+    assert!(agent.system[1].text.contains("Run the tests with make."));
+    assert_eq!(
+        agent.messages,
+        [text(MessageRole::User, "Find where retries are configured.")]
+    );
+    let seen = format!("{:?}", &requests[1..3]);
+    assert!(!seen.contains("plover"), "the agent sees nothing of the conversation");
+    let outcome = d.outcome();
+    assert_eq!(outcome.status, ToolStatus::Ok);
+    assert_eq!(outcome.result, "In src/net.rs, line 12.");
+    let last = requests[3].messages.last().unwrap();
+    assert!(
+        matches!(&last.content[..], [ContentBlock::ToolResult { text, .. }] if text == "In src/net.rs, line 12."),
+        "{last:?}"
+    );
+}
+
+#[test]
+fn the_agent_runs_in_its_own_session_linked_both_ways_and_listed_as_a_child() {
+    let mut d = Delegation::new(
+        &[],
+        vec![delegating("explorer", "Look."), reply("Found it."), reply("Done.")],
+    );
+    d.say("Go.");
+    let (parent, child) = d.records();
+    let id = d.session.writer.session();
+    let delegated = parent
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::Delegated(delegated) => Some(delegated.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let call = parent
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::ToolCall(call) => Some(call.op),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        delegated,
+        Delegated {
+            op: call,
+            child: child[0].session,
+            agent: "explorer".to_owned(),
+        }
+    );
+    assert!(matches!(child[0].body, RecordBody::Header(_)));
+    assert_eq!(
+        child[1].body,
+        RecordBody::ChildOf(ChildOf {
+            parent: id,
+            op: call,
+        })
+    );
+    assert!(child.iter().all(|record| record.session != id));
+    let listed = crate::record::list(&d.store.0).unwrap();
+    let parents: Vec<_> = listed.iter().map(|session| session.parent).collect();
+    assert!(parents.contains(&Some(id)) && parents.contains(&None));
+    let events = d.events.lock().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.session == child[0].session && event.is_record()),
+        "the agent's events go out with its session id"
+    );
+}
+
+#[test]
+fn the_built_in_agents_lack_the_edit_tools_and_an_agent_without_tools_lacks_only_delegate() {
+    let files = [(
+        "user/helper.md",
+        agent("name: helper\ndescription: Helps.", "Help."),
+    )];
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let mut d = Delegation::new(
+        &files,
+        vec![delegating("reviewer", "Review."), reply("Fine."), reply("Ok.")],
+    );
+    d.say("Review it.");
+    let parent: Vec<String> = d.provider.requests()[0]
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    assert!(parent.contains(&"delegate".to_owned()));
+    let reviewer = d.agent_tools();
+    for tool in ["edit", "write", "delegate"] {
+        assert!(!reviewer.contains(&tool.to_owned()), "{reviewer:?}");
+    }
+    assert!(reviewer.contains(&"read".to_owned()));
+    let mut d = Delegation::new(
+        &files,
+        vec![delegating("helper", "Help."), reply("Helped."), reply("Ok.")],
+    );
+    d.say("Get help.");
+    let mut helper = d.agent_tools();
+    helper.push("delegate".to_owned());
+    helper.sort();
+    let mut expected = parent;
+    expected.sort();
+    assert_eq!(helper, expected);
+}
+
+#[test]
+fn a_file_replacing_a_built_in_gets_the_tools_it_lists_and_its_own_model() {
+    let other = Arc::new(FakeProvider::new(vec![reply("Strictly fine.")]));
+    let models = FakeModels {
+        models: vec![("strict".to_owned(), Arc::clone(&other))],
+        ..FakeModels::default()
+    };
+    let file = agent(
+        "name: reviewer\ndescription: Strict.\ntools: Read, EDIT\nmodel: fake/strict",
+        "Be strict.",
+    );
+    let mut d = Delegation::with(
+        &[("repo/.oclank/agents/reviewer.md", &file)],
+        vec![delegating("reviewer", "Review."), reply("Ok.")],
+        PermissionMode::Ask,
+        None,
+        models,
+    );
+    d.say("Review it.");
+    let request = &other.requests()[0];
+    assert_eq!(request.system[0].text, "Be strict.");
+    assert_eq!(request.model.model.as_str(), "strict");
+    let tools: Vec<&str> = request.tools.iter().map(|tool| tool.name.as_str()).collect();
+    assert_eq!(tools, ["edit", "read"]);
+    assert_eq!(d.outcome().result, "Strictly fine.");
+}
+
+#[test]
+fn an_agent_whose_model_is_not_configured_runs_on_the_session_model_with_a_notice() {
+    let file = agent(
+        "name: fixer\ndescription: Fixes.\nmodel: fake/gone",
+        "Fix it.",
+    );
+    let mut d = Delegation::new(
+        &[("user/fixer.md", &file)],
+        vec![delegating("fixer", "Fix."), reply("Fixed."), reply("Ok.")],
+    );
+    d.say("Fix it.");
+    assert_eq!(d.outcome().result, "Fixed.");
+    let (parent, _) = d.records();
+    let notice = parent
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::Error(error) if error.class == "delegate" => Some(error.message.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        notice.contains("fake/gone") && notice.contains("fake/vendor/model"),
+        "{notice}"
+    );
+}
+
+#[test]
+fn an_unknown_agent_an_unusable_file_and_an_empty_tool_list_fail_the_call_and_say_why() {
+    let empty = agent("name: idle\ndescription: Idle.\ntools: Bash", "");
+    let broken = agent("name: broken\ndescription: Broken.", "");
+    for (name, expected) in [
+        ("nobody", "No agent is named \"nobody\"; the agents are broken, explorer, idle, reviewer."),
+        ("idle", "none of the tools its file names exist"),
+        ("broken", "broken.md: it starts with no frontmatter"),
+    ] {
+        let mut d = Delegation::new(
+            &[("user/idle.md", &empty), ("user/broken.md", &broken)],
+            vec![delegating(name, "Go."), reply("Ok.")],
+        );
+        d.root.file("user/broken.md", "no frontmatter now");
+        d.say("Go.");
+        let outcome = d.outcome();
+        assert_eq!(outcome.status, ToolStatus::Error);
+        assert!(outcome.result.contains(expected), "{}", outcome.result);
+        assert!(d.records().1.is_empty(), "no agent ran");
+    }
+}
+
+#[test]
+fn a_provider_failure_inside_the_agent_fails_the_call_and_the_turn_goes_on() {
+    let mut d = Delegation::new(
+        &[],
+        vec![
+            delegating("explorer", "Look."),
+            fake::failing(crate::provider::ProviderError::Unsupported {
+                capability: "tools".to_owned(),
+            }),
+            reply("The agent failed, so I looked myself."),
+        ],
+    );
+    let finished = d.say("Go.");
+    assert_eq!(finished.reason, TurnEnd::Completed);
+    let outcome = d.outcome();
+    assert_eq!(outcome.status, ToolStatus::Error);
+    assert!(
+        outcome.result.starts_with("The agent failed:")
+            && outcome.result.ends_with("Any changes it made remain."),
+        "{}",
+        outcome.result
+    );
+}
+
+#[test]
+fn an_agent_that_ends_without_text_says_so_and_a_long_message_is_cut() {
+    let mut d = Delegation::new(
+        &[],
+        vec![delegating("explorer", "Look."), reply(""), reply("Ok.")],
+    );
+    d.say("Go.");
+    assert_eq!(
+        d.outcome().result,
+        "The agent finished without a final message."
+    );
+    let long = "word ".repeat(10_000);
+    let mut d = Delegation::new(
+        &[],
+        vec![delegating("explorer", "Look."), reply(&long), reply("Ok.")],
+    );
+    d.say("Go.");
+    let result = d.outcome().result;
+    assert!(result.len() < long.len() && result.contains("omitted"), "{}", result.len());
+}
+
+/// What an interactive turn recorded and ran: the model delegates to the
+/// agent `name`, which makes each call of `agent_calls`, then the model
+/// makes each of `then`; each prompt is answered with the next of
+/// `answers`, and `meanwhile` is sent once the agent's first request
+/// starts.
+struct Asked {
+    events: Vec<Event>,
+    ran: Vec<String>,
+    parent: Vec<RecordBody>,
+    child: Vec<RecordBody>,
+}
+
+/// One interactive turn as [`Asked`] says, in `mode` under `rules`.
+struct Turn<'a> {
+    files: &'a [(&'a str, &'a str)],
+    name: &'a str,
+    agent_calls: &'a [(&'a str, &'a str)],
+    then: &'a [(&'a str, &'a str)],
+    mode: PermissionMode,
+    rules: &'a str,
+    answers: Vec<PromptAnswer>,
+    meanwhile: Option<Command>,
+    ending: Ending,
+}
+
+const TURN: Turn<'static> = Turn {
+    files: &[],
+    name: "explorer",
+    agent_calls: &[],
+    then: &[],
+    mode: PermissionMode::Ask,
+    rules: "",
+    answers: Vec::new(),
+    meanwhile: None,
+    ending: Ending::Interactive,
+};
+
+/// A call of `tool` with `args` for each of `pairs`, a response each.
+fn each_call(pairs: &[(&str, &str)], prefix: &str) -> Vec<Vec<Scripted>> {
+    pairs
+        .iter()
+        .enumerate()
+        .map(|(index, (tool, args))| calls(&[(&format!("{prefix}{index}"), tool, args)]))
+        .collect()
+}
+
+fn run(turn: Turn<'_>) -> Asked {
+    let mut responses = vec![delegating(turn.name, "Do it.")];
+    responses.extend(each_call(turn.agent_calls, "a"));
+    responses.push(reply("Did it."));
+    responses.extend(each_call(turn.then, "p"));
+    responses.push(reply("Done."));
+    let backend = shell::Backend::default();
+    let ran = Arc::clone(&backend.ran);
+    let mut d = Delegation::with(
+        turn.files,
+        responses,
+        turn.mode,
+        Some(backend),
+        FakeModels::default(),
+    );
+    d.root.file("config/rules.toml", turn.rules);
+    let (sender, receiver) = mpsc::channel(64);
+    let parent = Arc::new(OnceLock::new());
+    let parent_id = Arc::clone(&parent);
+    let ending = turn.ending;
+    let answers = Mutex::new(turn.answers.into_iter());
+    let meanwhile = Mutex::new(turn.meanwhile);
+    let seen = Arc::clone(&d.events);
+    let sink = move |event: Event| {
+        seen.lock().unwrap().push(event.clone());
+        let EventKind::Record(appended) = &event.kind else {
+            return;
+        };
+        let child = parent_id.get() != Some(&event.session);
+        match &appended.record.body {
+            RecordBody::ApprovalRequested(requested) if ending == Ending::Interactive => {
+                let answer = answers.lock().unwrap().next().expect("an unexpected prompt");
+                sender
+                    .try_send(Command::Answer {
+                        op: requested.op,
+                        answer,
+                    })
+                    .unwrap();
+            }
+            RecordBody::RequestStarted(_) if child => {
+                if let Some(command) = meanwhile.lock().unwrap().take() {
+                    sender.try_send(command).unwrap();
+                }
+            }
+            RecordBody::TurnFinished(_) if !child => {
+                // A headless run's channel is closed already.
+                let _ = sender.try_send(Command::Quit);
+            }
+            _ => {}
+        }
+    };
+    d.session.events = Arc::new(Mutex::new(Box::new(sink)));
+    let id = d.session.writer.session();
+    parent.set(id).unwrap();
+    d.session
+        .submit("go".to_owned(), InputSource::Tui)
+        .unwrap();
+    let Delegation {
+        session,
+        store,
+        events,
+        root: _root,
+        ..
+    } = d;
+    block_on(session.run(receiver, ending, CancellationToken::new())).unwrap();
+    let bodies = |records: Vec<Record>| records.into_iter().map(|record| record.body).collect();
+    let parent = crate::record::read(&store.0, id).unwrap();
+    let child = parent
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::Delegated(delegated) => Some(delegated.child),
+            _ => None,
+        })
+        .map(|child| crate::record::read(&store.0, child).unwrap())
+        .unwrap_or_default();
+    let events = events.lock().unwrap().clone();
+    let ran = ran.lock().unwrap().clone();
+    Asked {
+        events,
+        ran,
+        parent: bodies(parent),
+        child: bodies(child),
+    }
+}
+
+fn shell(command: &str) -> String {
+    json!({ "command": command }).to_string()
+}
+
+fn outcomes(bodies: &[RecordBody]) -> Vec<&ToolOutcome> {
+    bodies
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::ToolOutcome(outcome) => Some(outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_agents_command_asks_in_the_session_under_the_agents_id_and_the_answer_reaches_it() {
+    let make = shell("make build");
+    let asked = run(Turn {
+        agent_calls: &[("shell", &make)],
+        answers: vec![PromptAnswer::Yes],
+        ..TURN
+    });
+    assert_eq!(asked.ran, ["make build"]);
+    let prompt = asked
+        .events
+        .iter()
+        .find(|event| {
+            matches!(&event.kind, EventKind::Record(appended)
+                if matches!(appended.record.body, RecordBody::ApprovalRequested(_)))
+        })
+        .unwrap();
+    let child = match &asked.parent[..] {
+        bodies => bodies
+            .iter()
+            .find_map(|body| match body {
+                RecordBody::Delegated(delegated) => Some(delegated.child),
+                _ => None,
+            })
+            .unwrap(),
+    };
+    assert_eq!(prompt.session, child);
+    assert_eq!(outcomes(&asked.parent)[0].result, "Did it.");
+}
+
+#[test]
+fn a_deny_rule_denies_an_agents_command_without_asking() {
+    let clean = shell("make clean");
+    let asked = run(Turn {
+        agent_calls: &[("shell", &clean)],
+        rules: "deny = [\"make clean\"]\n",
+        ..TURN
+    });
+    assert!(asked.ran.is_empty());
+    assert_eq!(outcomes(&asked.child)[0].status, ToolStatus::Denied);
+}
+
+#[test]
+fn yes_for_the_session_to_an_agents_edit_then_holds_for_the_session_itself() {
+    let fixer = agent("name: fixer\ndescription: Fixes.", "Fix it.");
+    let files = [("user/fixer.md", fixer.as_str())];
+    let first = json!({ "path": "a.txt", "content": "one\n" }).to_string();
+    let second = json!({ "path": "b.txt", "content": "two\n" }).to_string();
+    let asked = run(Turn {
+        files: &files,
+        name: "fixer",
+        agent_calls: &[("write", &first)],
+        then: &[("write", &second)],
+        answers: vec![PromptAnswer::ForSession],
+        ..TURN
+    });
+    let modes: Vec<PermissionMode> = asked
+        .parent
+        .iter()
+        .filter_map(|body| match body {
+            RecordBody::Mode(set) => Some(set.mode),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(modes.last(), Some(&PermissionMode::AutoEdit));
+    let statuses: Vec<ToolStatus> = outcomes(&asked.parent)
+        .iter()
+        .map(|outcome| outcome.status)
+        .collect();
+    assert_eq!(statuses, [ToolStatus::Ok, ToolStatus::Ok], "one prompt for both");
+}
+
+#[test]
+fn a_headless_agents_command_that_would_ask_is_refused() {
+    let make = shell("make build");
+    let asked = run(Turn {
+        agent_calls: &[("shell", &make)],
+        ending: Ending::Exec,
+        ..TURN
+    });
+    assert!(asked.ran.is_empty());
+    let outcome = outcomes(&asked.child)[0];
+    assert_eq!(outcome.status, ToolStatus::Denied);
+    assert!(outcome.result.contains("headless"), "{}", outcome.result);
+}
+
+#[test]
+fn a_message_typed_while_the_agent_runs_is_queued_for_the_session() {
+    let asked = run(Turn {
+        meanwhile: Some(Command::Submit(crate::frontend::Submission {
+            text: "also check the docs".to_owned(),
+            source: InputSource::Tui,
+        })),
+        ..TURN
+    });
+    let queued = asked.parent.iter().any(|body| {
+        matches!(body, RecordBody::UserInput(input)
+            if input.text == "also check the docs" && input.state == InputState::Queued)
+    });
+    assert!(queued);
+    assert!(
+        !asked
+            .child
+            .iter()
+            .any(|body| matches!(body, RecordBody::UserInput(input) if input.text.contains("docs")))
+    );
+}
+
+#[test]
+fn ctrl_c_stops_the_agent_with_the_turn() {
+    let mut d = Delegation::new(
+        &[],
+        vec![delegating("explorer", "Look."), reply("Found it."), reply("Done.")],
+    );
+    let id = d.session.writer.session();
+    let turn = CancellationToken::new();
+    let cancel = turn.clone();
+    d.session.events = Arc::new(Mutex::new(Box::new(move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind
+            && event.session != id
+            && matches!(appended.record.body, RecordBody::RequestStarted(_))
+        {
+            cancel.cancel();
+        }
+    })));
+    d.session
+        .submit("Go.".to_owned(), InputSource::Tui)
+        .unwrap();
+    let finished = block_on(d.session.run_turn(&turn)).unwrap();
+    assert_eq!(finished.reason, TurnEnd::Cancelled);
+    let outcome = d.outcome();
+    assert_eq!(outcome.status, ToolStatus::Cancelled);
+    assert_eq!(
+        outcome.result,
+        "The agent was stopped with the turn. Any changes it made remain."
+    );
+    assert_eq!(d.provider.requests().len(), 2, "nothing is asked after the stop");
+}
+
+#[test]
+fn undo_puts_back_an_agents_edit_to_a_file_the_turn_changed_and_leaves_its_other_files() {
+    let fixer = agent("name: fixer\ndescription: Fixes.", "Fix it.");
+    let call = |id: &str, tool: &str, args: serde_json::Value| calls(&[(id, tool, &args.to_string())]);
+    let mut d = Delegation::with(
+        &[("user/fixer.md", &fixer), ("repo/kept.txt", "one\n")],
+        vec![
+            call("r", "read", json!({ "path": "kept.txt" })),
+            call("e", "edit", json!({ "path": "kept.txt", "old_string": "one", "new_string": "two" })),
+            delegating("fixer", "Fix it more."),
+            call("ar", "read", json!({ "path": "kept.txt" })),
+            call("ae", "edit", json!({ "path": "kept.txt", "old_string": "two", "new_string": "three" })),
+            call("aw", "write", json!({ "path": "other.txt", "content": "new\n" })),
+            reply("Fixed."),
+            reply("Done."),
+        ],
+        PermissionMode::AutoEdit,
+        None,
+        FakeModels::default(),
+    );
+    d.say("Fix it.");
+    let read = |path: &str| fs::read_to_string(d.root.join("repo").join(path)).ok();
+    assert_eq!(read("kept.txt").as_deref(), Some("three\n"));
+    d.session
+        .handle(
+            inbox::Inbound::Command(Command::Undo { confirmed: None }),
+            None,
+        )
+        .unwrap();
+    assert_eq!(read("kept.txt").as_deref(), Some("one\n"));
+    assert_eq!(read("other.txt").as_deref(), Some("new\n"));
+    let (parent, _) = d.records();
+    let undone = parent
+        .into_iter()
+        .find_map(|record| match record.body {
+            RecordBody::Undone(undone) => Some(undone),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(undone.agents, ["fixer"]);
+    assert_eq!(undone.restored, ["kept.txt"]);
+}
