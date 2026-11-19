@@ -10,8 +10,9 @@ use oclank_core::record::JsonObject;
 use oclank_core::redact::Redactor;
 use serde::Serialize;
 
-/// The most bytes a request body may take.
-pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+/// The most bytes a request body may take: room for several images, and
+/// within what Anthropic's Messages API takes.
+pub const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 
 /// Why a request was not built; nothing was sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

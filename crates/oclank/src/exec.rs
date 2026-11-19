@@ -298,6 +298,7 @@ fn print_text(event: &Event, redactor: &Redactor) -> io::Result<()> {
             | RecordBody::InputReturned(_)
             | RecordBody::SkillLoaded(_)
             | RecordBody::FileAttached(_)
+            | RecordBody::ImageAttached(_)
             | RecordBody::Compacted(_)
             | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_)

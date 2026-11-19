@@ -93,6 +93,12 @@ pub enum ContentBlock {
         text: String,
         is_error: bool,
     },
+    /// An image the user attached, in their message.
+    Image {
+        kind: ImageKind,
+        /// The file's bytes, base64-encoded.
+        data: String,
+    },
     /// For display and the record, never sent back.
     ReasoningSummary {
         text: String,
@@ -102,6 +108,56 @@ pub enum ContentBlock {
         protocol: Protocol,
         payload: Value,
     },
+}
+
+/// The image formats a model is sent.
+#[expect(missing_docs, reason = "plain data: names carry the meaning")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageKind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+impl ImageKind {
+    /// The format `bytes` begin with, or `None` for none of these.
+    #[must_use]
+    pub const fn of(bytes: &[u8]) -> Option<Self> {
+        match bytes {
+            [0x89, b'P', b'N', b'G', ..] => Some(Self::Png),
+            [0xFF, 0xD8, 0xFF, ..] => Some(Self::Jpeg),
+            [b'G', b'I', b'F', b'8', ..] => Some(Self::Gif),
+            [
+                b'R',
+                b'I',
+                b'F',
+                b'F',
+                _,
+                _,
+                _,
+                _,
+                b'W',
+                b'E',
+                b'B',
+                b'P',
+                ..,
+            ] => Some(Self::Webp),
+            _ => None,
+        }
+    }
+
+    /// Its media type, such as `image/png`.
+    #[must_use]
+    pub const fn media_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
 }
 
 /// Who a message is from.
