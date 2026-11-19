@@ -20,7 +20,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 /// The endpoint's key, which the redactor holds.
-const KEY: &str = "sk-ant-fixture-key-0123456789";
+const KEY: &str = "fixture-anthropic-key-0123456789";
 
 const OK_STREAM: &str = concat!(
     "event: message_start\n",

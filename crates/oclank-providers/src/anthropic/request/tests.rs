@@ -270,13 +270,13 @@ fn a_model_told_by_budget_thinks_only_with_an_effort_within_its_cap() {
 #[test]
 fn a_body_is_redacted_and_bounded() {
     let mut redactor = Redactor::new();
-    redactor.add_key("sk-ant-secret-key-0123456789").unwrap();
+    redactor.add_key("fixture-secret-0123456789").unwrap();
     let request = request(vec![message(
         MessageRole::User,
-        vec![text("The key is sk-ant-secret-key-0123456789.")],
+        vec![text("The key is fixture-secret-0123456789.")],
     )]);
     let bytes = body(&request, &plain(), &redactor).unwrap();
-    assert!(!String::from_utf8(bytes).unwrap().contains("sk-ant-secret"));
+    assert!(!String::from_utf8(bytes).unwrap().contains("fixture-secret"));
     let over = request_with(&"x".repeat(MAX_REQUEST_BYTES));
     assert_eq!(
         body(&over, &plain(), &Redactor::new()),
