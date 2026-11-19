@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use oclank_core::frontend::View;
 use oclank_core::permissions::RuleFiles;
 use oclank_core::provider::Protocol;
 use oclank_core::record::{Effort, PermissionMode};
@@ -59,7 +60,16 @@ fn settings(config: &Config) -> Vec<String> {
         .as_ref()
         .map_or_else(|| "none".to_owned(), ToString::to_string);
     let mode = mode_name(config.mode.unwrap_or(PermissionMode::Ask));
-    let mut lines = vec![format!("  model: {model}"), format!("  mode: {mode}")];
+    let view = match config.view {
+        View::Minimal => "minimal",
+        View::Normal => "normal",
+        View::Verbose => "verbose",
+    };
+    let mut lines = vec![
+        format!("  model: {model}"),
+        format!("  mode: {mode}"),
+        format!("  view: {view}"),
+    ];
     if let Some(effort) = config.effort {
         let effort = match effort {
             Effort::Low => "low",
@@ -129,6 +139,7 @@ mod tests {
 model = "openrouter/vendor/model"
 mode = "auto-edit"
 effort = "high"
+view = "minimal"
 env_exclude = ["DEPLOY_TOKEN"]
 
 [endpoints.openrouter]
@@ -161,6 +172,7 @@ agents = "ci/cheap"
             format!("configuration: {}", file.display()),
             "  model: openrouter/vendor/model".to_owned(),
             "  mode: auto-edit".to_owned(),
+            "  view: minimal".to_owned(),
             "  effort: high".to_owned(),
             "  roles.planner: openrouter/vendor/planner".to_owned(),
             "  roles.agents: ci/cheap".to_owned(),

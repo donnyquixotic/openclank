@@ -1,24 +1,13 @@
 //! Tool previews and outcomes, each shown once per operation: an edit's
 //! change or a command, then how it ended.
 
-use oclank_core::frontend::Permissions;
+use oclank_core::frontend::{Permissions, Shown, delegation_line};
 use oclank_core::permissions::Decision;
-use oclank_core::record::{Op, ToolCall, ToolIntent, ToolOutcome, ToolStatus};
-use oclank_core::tools::DelegateArgs;
+use oclank_core::record::{Op, RecordBody, ToolIntent};
 use ratatui::style::{Color, Modifier, Style};
-use serde_json::Value;
 
 use super::{Transcript, error_row, note_row};
 use crate::row::Row;
-
-/// The operations whose complete preview and result are shown in the transcript.
-const DISPLAYED_TOOLS: [&str; 4] = ["edit", "write", "shell", "todo"];
-
-/// A displayed operation keeps its tool class and whether the preview was already shown.
-pub(super) struct Operation {
-    shown: bool,
-    shell: bool,
-}
 
 /// A `delegate` call while its agent runs.
 pub(super) struct Delegation {
@@ -49,24 +38,15 @@ impl Delegation {
 impl Transcript {
     /// Shows a `delegate` call live until its outcome, from its intent.
     pub(super) fn delegation(&mut self, intent: &ToolIntent) {
-        if intent.tool != DelegateArgs::NAME {
-            return;
+        if let Some(call) = delegation_line(intent) {
+            self.delegations.insert(
+                intent.op,
+                Delegation {
+                    call,
+                    progress: None,
+                },
+            );
         }
-        let arg = |key| {
-            intent
-                .args
-                .get(key)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-        };
-        let task = arg("task").lines().next().unwrap_or_default();
-        self.delegations.insert(
-            intent.op,
-            Delegation {
-                call: format!("delegate {}: {task}", arg("agent")),
-                progress: None,
-            },
-        );
     }
 
     /// Shows `progress` under the running `delegate` call `op`.
@@ -89,45 +69,66 @@ impl Transcript {
         self.show(vec![error_row(message)]);
     }
 
-    /// Remembers an operation whose preview is shown when known.
-    pub(super) fn tool_call(&mut self, call: &ToolCall) {
-        if call.tool == "web_fetch" {
-            self.fetches.insert(call.op);
-        }
-        if DISPLAYED_TOOLS.contains(&call.tool.as_str()) {
-            self.operations.insert(
-                call.op,
-                Operation {
-                    shown: false,
-                    shell: call.tool == "shell",
-                },
-            );
-        }
-    }
-
     /// Whether this operation's approval is for a fetch.
     pub(crate) fn fetch_prompt(&self, op: Op) -> bool {
-        self.fetches.contains(&op)
+        self.activity.is_fetch(op)
     }
 
     /// Whether this operation's approval is for a command rather than an edit.
     pub(crate) fn command_prompt(&self, op: Op) -> bool {
-        self.operations
-            .get(&op)
-            .is_some_and(|operation| operation.shell)
+        self.activity.is_command(op)
     }
 
-    /// Shows the complete approval or edit display for `op`, once.
+    /// Shows what the view shows of a change allowed without a prompt.
     pub(super) fn change(&mut self, op: Op, display: &str) {
-        let Some(operation) = self.operations.get_mut(&op) else {
-            return;
-        };
-        if std::mem::replace(&mut operation.shown, true) {
-            return;
+        let shown = self.activity.change(op, display);
+        self.shown(shown, None);
+    }
+
+    /// Shows what the view shows of a tool call's record.
+    pub(super) fn show_activity(&mut self, body: &RecordBody) {
+        let shown = self.activity.record(body);
+        self.shown(shown, None);
+    }
+
+    /// Shows how a call ended, after a delegation's call line.
+    pub(super) fn tool_outcome(&mut self, op: Op, body: &RecordBody) {
+        let delegation = self.delegations.remove(&op);
+        let shown = self.activity.record(body);
+        self.shown(
+            shown,
+            delegation
+                .as_ref()
+                .map(|delegation| delegation.call.as_str()),
+        );
+    }
+
+    /// Finishes `shown`'s rows after a bold `call` line, if any.
+    fn shown(&mut self, shown: Option<Shown>, call: Option<&str>) {
+        let mut rows: Vec<Row> = call
+            .iter()
+            .map(|call| {
+                let mut row = Row::default();
+                row.push(call, Style::new().add_modifier(Modifier::BOLD));
+                row
+            })
+            .collect();
+        match shown {
+            Some(Shown::Display(display)) => rows.extend(change_rows(&display)),
+            Some(Shown::Line(line)) => rows.push(note_row(&line)),
+            Some(Shown::Result { text, failed }) => rows.extend(text.split('\n').map(|line| {
+                if failed {
+                    error_row(line)
+                } else {
+                    note_row(line)
+                }
+            })),
+            None => {}
         }
-        let rows = change_rows(display);
-        self.end_reply();
-        self.finish(rows);
+        if !rows.is_empty() {
+            self.end_reply();
+            self.finish(rows);
+        }
     }
 
     /// Shows the working tree's changes `/diff` asked for, each file's
@@ -172,31 +173,6 @@ impl Transcript {
         );
         lines.push(crate::command::PERMISSIONS_USAGE.to_owned());
         self.notice(&lines);
-    }
-
-    /// Shows the result a displayed operation ended with.
-    pub(super) fn tool_outcome(&mut self, outcome: &ToolOutcome) {
-        self.fetches.remove(&outcome.op);
-        let delegation = self.delegations.remove(&outcome.op);
-        if self.operations.remove(&outcome.op).is_none() && delegation.is_none() {
-            return;
-        }
-        let call = delegation.iter().flat_map(|delegation| {
-            let mut row = Row::default();
-            row.push(&delegation.call, Style::new().add_modifier(Modifier::BOLD));
-            [row]
-        });
-        let rows = call
-            .chain(outcome.result.split('\n').map(|line| {
-                if outcome.status == ToolStatus::Ok {
-                    note_row(line)
-                } else {
-                    error_row(line)
-                }
-            }))
-            .collect();
-        self.end_reply();
-        self.finish(rows);
     }
 }
 

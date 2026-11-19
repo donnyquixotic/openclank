@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::{env, iter};
 
+use oclank_core::frontend::View;
 use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider};
 use oclank_core::record::{Binding, PermissionMode};
 use oclank_core::redact::{RedactError, Redactor};
@@ -36,6 +37,8 @@ pub(crate) struct Connection {
     pub(crate) proxy: Proxy,
     /// The models for planning and for agents beside the session's own.
     pub(crate) roles: Roles,
+    /// How much the interface and `exec`'s text output show.
+    pub(crate) view: View,
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -145,6 +148,7 @@ pub(crate) fn connect_with(
         endpoints,
         roles,
         effort,
+        view,
         ..
     } = config;
     if let Some(key) = key {
@@ -173,6 +177,7 @@ pub(crate) fn connect_with(
         excluded_variables,
         proxy,
         roles,
+        view,
     })
 }
 
@@ -302,6 +307,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         excluded_variables: Vec::new(),
         proxy: proxy()?,
         roles: Roles::default(),
+        view: View::default(),
     })
 }
 

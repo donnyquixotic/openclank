@@ -142,6 +142,13 @@ impl App {
         self
     }
 
+    /// The interface showing as much as `view` does.
+    #[must_use]
+    pub fn with_view(mut self, view: oclank_core::frontend::View) -> Self {
+        self.transcript = Transcript::new(view);
+        self
+    }
+
     /// The interface with `settings` as what `/config` shows.
     #[must_use]
     pub fn with_settings(mut self, settings: Vec<String>) -> Self {
