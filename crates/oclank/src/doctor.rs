@@ -9,12 +9,12 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-use oclank_core::provider::{EndpointId, ModelRef, Protocol};
+use oclank_core::provider::{EndpointId, ModelRef};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::workspace::Workspace;
 use oclank_providers::catalog::Catalog;
 
-use crate::config::{self, Config, ConfigError, EndpointConfig};
+use crate::config::{self, Config, ConfigError, EndpointConfig, check_endpoint};
 use crate::connect::{self, ConnectError};
 use crate::keys::{self, KeyStore, Keychain};
 use crate::{launch, paths};
@@ -301,18 +301,12 @@ fn endpoint(
         },
         None => "no key".to_owned(),
     };
-    if endpoint.protocol == Protocol::AnthropicMessages {
-        return Ok(Check::new(
-            Status::Fail,
-            subject,
-            "the anthropic_messages protocol is not in this build",
-        ));
-    }
-    let described = endpoint.endpoint(id.clone(), None);
-    Ok(match described.check() {
-        Ok(()) => Check::new(Status::Ok, subject, format!("{}, {key}", endpoint.base_url)),
-        Err(error) => Check::new(Status::Fail, subject, error.to_string()),
-    })
+    Ok(
+        match check_endpoint(id, endpoint.protocol, &endpoint.base_url) {
+            Ok(()) => Check::new(Status::Ok, subject, format!("{}, {key}", endpoint.base_url)),
+            Err(error) => Check::new(Status::Fail, subject, error.to_string()),
+        },
+    )
 }
 
 #[cfg(test)]

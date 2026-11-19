@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 
-use oclank_core::provider::{EndpointId, ModelId};
+use oclank_core::provider::{EndpointId, ModelId, Protocol};
 
 use super::*;
 use crate::config;
@@ -168,10 +168,6 @@ fn what_cannot_be_used_is_refused() {
         failure("openrouter", "no/such-model"),
         ConnectError::NotInCatalog(name) if name == "openrouter/no/such-model"
     ));
-    assert!(matches!(
-        failure("native", "m"),
-        ConnectError::Protocol(name) if name == "native"
-    ));
     assert!(matches!(failure("broken", "m"), ConnectError::Endpoint(_)));
     assert!(matches!(
         failure("elsewhere", "m"),
@@ -241,10 +237,8 @@ fn a_session_switches_on_its_endpoint_with_its_key_and_to_endpoints_without_one(
         models.opened(&model("leaky", "m")),
         Err(ConnectError::KeyAtStart(name)) if name == "leaky"
     ));
-    assert!(matches!(
-        models.opened(&model("native", "m")),
-        Err(ConnectError::Protocol(name)) if name == "native"
-    ));
+    let native = models.opened(&model("native", "m")).unwrap();
+    assert_eq!(native.provider.protocol(), Protocol::AnthropicMessages);
     assert!(matches!(
         models.opened(&model("elsewhere", "m")),
         Err(ConnectError::NotConfigured(name)) if name == "elsewhere"
@@ -270,7 +264,10 @@ fn the_models_a_switch_can_name_start_on_the_sessions_endpoint() {
         .map(String::as_str)
         .filter(|name| !name.starts_with("openrouter/"))
         .collect();
-    assert_eq!(elsewhere, ["broken/m", "local/unpriced", "echo/echo"]);
+    assert_eq!(
+        elsewhere,
+        ["broken/m", "local/unpriced", "native/m", "echo/echo"]
+    );
 }
 
 #[test]

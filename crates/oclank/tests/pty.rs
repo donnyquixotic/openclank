@@ -346,7 +346,7 @@ fn the_first_oclank_sets_up_and_then_opens_the_session_it_set_up() {
     let dir = scratch("first-run");
     let mut terminal = Terminal::bare(&dir);
     terminal.wait_for("Endpoints:");
-    terminal.answer("3");
+    terminal.answer("4");
     terminal.wait_for("Base URL");
     terminal.answer(&failing_server());
     terminal.wait_for("nothing for none");

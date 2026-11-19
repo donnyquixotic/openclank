@@ -218,24 +218,4 @@ fn excerpt(redactor: &Redactor, body: Option<&[u8]>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_target_is_any_http_or_https_url_with_a_host() {
-        let target = Target::new("https://api.example/v1/", "chat/completions").unwrap();
-        assert_eq!(
-            target.url.as_str(),
-            "https://api.example/v1/chat/completions"
-        );
-        assert!(Target::new("http://127.0.0.1:8080/v1", "p").is_ok());
-        assert!(matches!(
-            Target::new("ftp://files.example", "p"),
-            Err(EndpointError::Scheme(scheme)) if scheme == "ftp"
-        ));
-        assert!(matches!(
-            Target::new("not a url", "p"),
-            Err(EndpointError::Url(_))
-        ));
-    }
-}
+mod tests;

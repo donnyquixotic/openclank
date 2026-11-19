@@ -260,7 +260,12 @@ fn exec_withholds_a_key_it_read_from_a_later_error() {
 #[test]
 fn exec_screens_its_whole_error_with_the_key_it_read() {
     // A key that is also a word of the message that follows.
-    let text = "model = \"native/m\"\n\n[endpoints.native]\nprotocol = \"anthropic_messages\"\nbase_url = \"https://api.anthropic.com\"\nkey = { env = \"OCLANK_TEST_KEY\" }\n";
+    let text = concat!(
+        "model = \"native/m\"\n\n[endpoints.native]\nprotocol = \"anthropic_messages\"\n",
+        "base_url = \"ftp://api.example\"\nkey = { env = \"OCLANK_TEST_KEY\" }\n\n",
+        "[[models]]\nendpoint = \"native\"\nmodel = \"m\"\nname = \"M\"\ncontext = 10\n",
+        "max_output = 5\nimages = false\ntools = true\nreasoning = \"none\"\n",
+    );
     let data = data_dir("exec-word-key");
     let config = data.join("config");
     std::fs::create_dir_all(&config).unwrap();
@@ -300,7 +305,7 @@ fn setup_tries_a_local_server_then_writes_the_configuration() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let answers = format!("3\nhttp://127.0.0.1:{port}/v1\n\nsmall-coder\n");
+    let answers = format!("4\nhttp://127.0.0.1:{port}/v1\n\nsmall-coder\n");
     child
         .stdin
         .take()

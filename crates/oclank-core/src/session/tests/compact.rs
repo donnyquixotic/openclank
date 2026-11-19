@@ -53,7 +53,6 @@ fn the_turns_before_the_last_two_become_the_summary() {
     assert_eq!(record.summary, "The summary.");
     let requests = h.provider.requests();
     let summary_request = &requests[3];
-    assert_eq!(summary_request.tools, []);
     assert_eq!(summary_request.tool_choice, ToolChoice::None);
     assert_eq!(summary_request.messages.len(), 3, "turn 1 and the prompt");
     assert!(first_text(summary_request.messages.last().unwrap()).starts_with("Summarize"));
@@ -542,7 +541,14 @@ fn a_compaction_between_steps_keeps_the_open_turns_calls_and_results() {
     }
     let [record] = compacted(&h).try_into().unwrap();
     assert_eq!(record.kept_from, 2);
-    let after = &h.provider.requests()[4];
+    // The summary is asked for with the turn's tools, none of which may be
+    // called, since earlier calls need them.
+    let requests = h.provider.requests();
+    let summary = &requests[3];
+    assert_ne!(summary.tools, []);
+    assert_eq!(summary.tools, requests[2].tools);
+    assert_eq!(summary.tool_choice, ToolChoice::None);
+    let after = &requests[4];
     let blocks: Vec<&ContentBlock> = after
         .messages
         .iter()
