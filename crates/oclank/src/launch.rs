@@ -54,10 +54,6 @@ pub(crate) const COMMANDS: &str =
 #[cfg(not(unix))]
 pub(crate) const COMMANDS: &str = "not in this build; the Windows beta adds them";
 
-/// Why the sandbox is unavailable in this build, as doctor says it.
-#[cfg(all(unix, not(target_os = "linux")))]
-pub(crate) const NO_SANDBOX_PROBE: &str = "this build does not probe the sandbox";
-
 /// Doctor's line on the sandbox on Windows, which has none.
 #[cfg(not(unix))]
 pub(crate) const NO_WINDOWS_SANDBOX: &str = "none on Windows. Full-auto needs --no-sandbox";

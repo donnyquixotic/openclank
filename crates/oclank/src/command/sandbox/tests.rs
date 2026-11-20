@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use oclank_core::record::Exit;
@@ -10,11 +10,15 @@ use oclank_core::tools::Stop;
 use oclank_core::tools::command::CommandError;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(target_os = "linux")]
+use super::bubblewrap::status_in;
 use super::*;
-use crate::command::runner;
+use crate::command::environment::Environment;
+use crate::command::runner::{self, Launch};
 use crate::fixture::Scratch;
 
 mod escape;
+#[cfg(target_os = "linux")]
 mod stopping;
 
 /// A workspace, a temp directory and a home outside both, with the sandbox
@@ -35,7 +39,8 @@ impl Fixture {
     /// As [`Fixture::new`], with OpenClank's own directories at `own`
     /// under the workspace.
     fn owning(own: &[&str]) -> Self {
-        let scratch = Scratch::created("sandbox");
+        // Short enough for a Unix socket's path on macOS.
+        let scratch = Scratch::created_in(Path::new("/tmp"), "sandbox");
         let root = fs::canonicalize(&scratch).unwrap();
         let (workspace, home) = (root.join("work"), root.join("home"));
         for directory in [&workspace, &home] {
@@ -145,6 +150,7 @@ fn within(time: Duration) -> Stop {
     Stop::new(CancellationToken::new(), Instant::now() + time)
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn doctor_says_the_sandbox_works_with_bubblewraps_version_and_path_and_the_network() {
     let (off, on) = (status(false), status(true));
@@ -156,6 +162,14 @@ fn doctor_says_the_sandbox_works_with_bubblewraps_version_and_path_and_the_netwo
     assert_eq!(on, format!("{off}, with network"));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn doctor_says_seatbelt_works_and_whether_with_the_network() {
+    assert_eq!(status(false), "works: Seatbelt");
+    assert_eq!(status(true), "works: Seatbelt, with network");
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn a_bubblewrap_in_the_workspace_never_runs_even_behind_a_link_swapped_later() {
     let scratch = Scratch::created("sandbox");
@@ -168,13 +182,13 @@ fn a_bubblewrap_in_the_workspace_never_runs_even_behind_a_link_swapped_later() {
     let fake = planted.join("bwrap");
     fs::write(&fake, format!("#!/bin/sh\n: > {}/ran\n", root.display())).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let installed = Fixture::new().sandbox.bwrap;
+    let installed = Fixture::new().sandbox.launcher;
     symlink(&installed, linked.join("bwrap")).unwrap();
     let temp = TempDir::create().unwrap();
     for first in [&planted, &linked] {
         let path = std::env::join_paths([first, &planted, installed.parent().unwrap()]).unwrap();
         let sandbox = Sandbox::find(Some(&path), &workspace, temp.path(), &[], false).unwrap();
-        assert_eq!(sandbox.bwrap, installed);
+        assert_eq!(sandbox.launcher, installed);
         fs::remove_file(linked.join("bwrap")).unwrap();
         symlink(&fake, linked.join("bwrap")).unwrap();
         let ran = runner::run(
@@ -191,6 +205,7 @@ fn a_bubblewrap_in_the_workspace_never_runs_even_behind_a_link_swapped_later() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn doctor_never_runs_a_bubblewrap_in_the_directory_it_starts_in() {
     let scratch = Scratch::created("sandbox");
@@ -200,7 +215,7 @@ fn doctor_never_runs_a_bubblewrap_in_the_directory_it_starts_in() {
     let fake = planted.join("bwrap");
     fs::write(&fake, format!("#!/bin/sh\n: > {}/ran\n", here.display())).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let installed = Fixture::new().sandbox.bwrap;
+    let installed = Fixture::new().sandbox.launcher;
     let path = std::env::join_paths([&planted, installed.parent().unwrap()]).unwrap();
     let status = status_in(Some(&path), &here, false);
     assert!(
@@ -210,6 +225,7 @@ fn doctor_never_runs_a_bubblewrap_in_the_directory_it_starts_in() {
     assert!(!here.join("ran").exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn no_bubblewrap_on_the_path_is_said_so() {
     let temp = TempDir::create().unwrap();
@@ -239,6 +255,7 @@ fn commands_write_the_workspace_and_the_temp_directory_where_tmpdir_points() {
     fixture.refuses(&["echo x > /tmp/oclank-sandbox-test"]);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn unix_stream_and_seqpacket_pairs_carry_data_both_ways_with_or_without_flags() {
     let (exit, printed) = Fixture::new().run(
@@ -304,7 +321,14 @@ fn a_command_reports_its_exit_its_output_and_a_signal_death_as_a_shell_would() {
         fixture.run("printf out; printf err >&2; exit 3"),
         (Exit::Code(3), "outerr".to_owned())
     );
-    assert_eq!(fixture.run("kill -SEGV $$").0, Exit::Code(139));
+    // Bubblewrap reports its child's death by a signal as a shell would;
+    // `sandbox-exec` becomes the shell, so the death is its own.
+    let segv = if cfg!(target_os = "macos") {
+        Exit::Signal(11)
+    } else {
+        Exit::Code(139)
+    };
+    assert_eq!(fixture.run("kill -SEGV $$").0, segv);
 }
 
 #[test]

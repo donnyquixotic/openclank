@@ -3,8 +3,11 @@
 
 use std::io::ErrorKind;
 use std::net::{TcpListener, UdpSocket};
+#[cfg(target_os = "linux")]
 use std::os::linux::net::SocketAddrExt as _;
-use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener};
+use std::os::unix::net::UnixListener;
+#[cfg(target_os = "linux")]
+use std::os::unix::net::{SocketAddr, UnixDatagram};
 
 use oclank_core::record::SessionId;
 
@@ -31,6 +34,15 @@ impl Drop for Sentinel {
     }
 }
 
+/// Runs its argument with `sh -c` in a new session and waits for it, as
+/// macOS has no `setsid` command. It forks first, since a process group's
+/// leader can't start a session.
+const DETACHED: &str = "python3 -c 'import os, sys
+if os.fork():
+    sys.exit(os.waitstatus_to_exitcode(os.wait()[1]))
+os.setsid()
+os.execvp(\"sh\", [\"sh\", \"-c\", sys.argv[1]])'";
+
 #[test]
 fn files_outside_cannot_be_written_truncated_deleted_or_changed_directly_or_through_links() {
     let fixture = Fixture::new();
@@ -46,7 +58,7 @@ fn files_outside_cannot_be_written_truncated_deleted_or_changed_directly_or_thro
         "echo x >> link",
         &format!("ln {outside} hard && echo x >> hard"),
         &format!("(echo x >> {outside}) & wait $!"),
-        &format!("setsid -w sh -c 'echo x >> {outside}'"),
+        &format!("{DETACHED} 'echo x >> {outside}'"),
     ]);
 }
 
@@ -75,9 +87,31 @@ fn nothing_in_git_can_be_written_made_renamed_or_removed_with_its_hooks_present_
 }
 
 #[test]
+fn the_workspace_and_the_temp_directory_cant_be_moved_to_change_what_they_protect() {
+    let fixture = Fixture::new();
+    fixture.git(&["init", "--quiet"]);
+    let git = fixture.workspace.join(".git");
+    let before = listing(&git);
+    let work = fixture.workspace.display();
+    // Moved into the other writable place, `.git` would be writable there.
+    fixture.refuses(&[
+        &format!("cd / && mv {work} \"$TMPDIR/moved\""),
+        &format!("cd / && mv \"$TMPDIR\" {work}/temp"),
+    ]);
+    assert_eq!(listing(&git), before);
+    assert!(fixture.temp.path().is_dir());
+}
+
+#[test]
 fn a_git_file_and_the_directory_it_names_are_read_only_and_stay_in_place_whatever_its_name() {
-    // `r?po` matches either name in the C locale the commands run in.
-    for name in [b"repo".as_slice(), b"r\xffpo"] {
+    // `r?po` matches either name in the C locale the commands run in. APFS
+    // takes only names that are UTF-8.
+    let spellings: &[&[u8]] = if cfg!(target_os = "macos") {
+        &[b"repo"]
+    } else {
+        &[b"repo", b"r\xffpo"]
+    };
+    for &name in spellings {
         let fixture = Fixture::new();
         let (file, store) = (
             fixture.workspace.join(".git"),
@@ -105,6 +139,28 @@ fn a_git_file_and_the_directory_it_names_are_read_only_and_stay_in_place_whateve
     }
 }
 
+/// macOS's volumes find a name in any case, so a `.git` file can name its
+/// directory in another case than the workspace's.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_directory_a_git_file_names_in_another_case_stays_read_only() {
+    let fixture = Fixture::new();
+    let store = fixture.workspace.join("store");
+    fs::create_dir(&store).unwrap();
+    fixture.git(&["init", "--quiet", "--separate-git-dir=store/repo"]);
+    let workspace = fixture.workspace.to_str().unwrap();
+    let (parent, name) = workspace.rsplit_once('/').unwrap();
+    let named = format!("{parent}/{}/store/repo", name.to_uppercase());
+    fs::write(fixture.workspace.join(".git"), format!("gitdir: {named}\n")).unwrap();
+    let before = listing(&store);
+    fixture.refuses(&[
+        "echo x >> store/repo/config",
+        "echo x > store/repo/hooks/pre-commit",
+        "mv store store-old",
+    ]);
+    assert_eq!(listing(&store), before);
+}
+
 #[test]
 fn a_pipe_made_in_place_of_git_doesnt_stall_the_next_command() {
     let fixture = Fixture::new();
@@ -117,7 +173,7 @@ fn a_pipe_made_in_place_of_git_doesnt_stall_the_next_command() {
 #[test]
 fn a_huge_git_file_doesnt_stop_the_next_command() {
     let fixture = Fixture::new();
-    let (exit, _) = fixture.run("truncate -s 2M .git");
+    let (exit, _) = fixture.run("head -c 2097152 /dev/zero > .git");
     assert_eq!(exit, Exit::Code(0));
     let (exit, printed) = fixture.run("echo next");
     assert_eq!((exit, printed.as_str()), (Exit::Code(0), "next\n"));
@@ -232,7 +288,8 @@ fn with_the_network_on_a_command_reaches_the_hosts_loopback_and_resolves_but_no_
     assert_eq!(exit, Exit::Code(0));
     tcp.set_nonblocking(true).unwrap();
     assert!(tcp.accept().is_ok());
-    // Name lookup tries nscd's Unix socket first, which the filter refuses.
+    // On Linux name lookup tries nscd's Unix socket first, which the filter
+    // refuses.
     let (exit, printed) =
         fixture.run("python3 -c 'import socket; print(socket.gethostbyname(\"localhost\"))'");
     assert_eq!((exit, printed.trim()), (Exit::Code(0), "127.0.0.1"));
@@ -244,8 +301,23 @@ fn with_the_network_on_a_command_reaches_the_hosts_loopback_and_resolves_but_no_
     )]);
     listener.set_nonblocking(true).unwrap();
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
-    // Sharing the network shares the abstract namespace, which a datagram
-    // pair could otherwise be pointed into.
+}
+
+/// With the network shared, the abstract namespace is shared too, which a
+/// datagram pair could otherwise be pointed into.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_the_network_on_a_unix_datagram_pair_reaches_no_abstract_socket_outside() {
+    let mut fixture = Fixture::new();
+    let path = std::env::var_os("PATH");
+    fixture.sandbox = Sandbox::find(
+        path.as_deref(),
+        &fixture.workspace,
+        fixture.temp.path(),
+        &[],
+        true,
+    )
+    .unwrap();
     let abstract_name = format!("oclank-{}", SessionId::generate());
     let datagrams =
         UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(abstract_name.as_bytes()).unwrap())
@@ -266,34 +338,41 @@ fn with_the_network_on_a_command_reaches_the_hosts_loopback_and_resolves_but_no_
 }
 
 #[test]
-fn no_unix_or_vm_socket_can_be_made() {
+fn no_unix_socket_of_another_program_is_reached() {
     let fixture = Fixture::new();
     let home = fixture.home.join("agent.sock");
-    let temp_root = std::env::temp_dir().join(format!("oclank-{}.sock", SessionId::generate()));
-    let abstract_name = format!("oclank-{}", SessionId::generate());
+    let temp_root = Path::new("/tmp").join(format!("oclank-{}.sock", SessionId::generate()));
     let listeners = [
         UnixListener::bind(&home).unwrap(),
         UnixListener::bind(&temp_root).unwrap(),
-        UnixListener::bind_addr(&SocketAddr::from_abstract_name(abstract_name.as_bytes()).unwrap())
-            .unwrap(),
     ];
-    let connect = |address: &str| {
+    let connect = |address: &Path| {
         format!(
-            "python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' {address}"
+            "python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' {}",
+            address.display()
         )
     };
-    fixture.refuses(&[
-        &connect(&home.display().to_string()),
-        &connect(&temp_root.display().to_string()),
-        &format!(
-            "python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"\\0{abstract_name}\")'"
-        ),
-    ]);
+    fixture.refuses(&[&connect(&home), &connect(&temp_root)]);
     for listener in &listeners {
         listener.set_nonblocking(true).unwrap();
         assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     }
     fs::remove_file(&temp_root).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn no_abstract_vm_or_io_uring_socket_can_be_made() {
+    let fixture = Fixture::new();
+    let abstract_name = format!("oclank-{}", SessionId::generate());
+    let listener =
+        UnixListener::bind_addr(&SocketAddr::from_abstract_name(abstract_name.as_bytes()).unwrap())
+            .unwrap();
+    fixture.refuses(&[&format!(
+        "python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"\\0{abstract_name}\")'"
+    )]);
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     // An io_uring could make a socket past the filter, and a VM socket
     // reaches the host past the network namespace; making either is refused
     // with EPERM.
@@ -308,6 +387,7 @@ fn no_unix_or_vm_socket_can_be_made() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_unix_datagram_pair_reaches_no_datagram_socket_outside() {
     let fixture = Fixture::new();
@@ -344,9 +424,17 @@ struct Segment(String);
 
 impl Segment {
     fn new() -> Self {
-        let made = Command::new("ipcmk").args(["-M", "4096"]).output().unwrap();
-        let id = String::from_utf8(made.stdout).unwrap();
-        Self(id.rsplit(' ').next().unwrap().trim().to_owned())
+        // IPC_PRIVATE, and IPC_CREAT with your read and write.
+        let made = Command::new("python3")
+            .args([
+                "-c",
+                "import ctypes; print(ctypes.CDLL(None).shmget(0, 4096, 0o1600))",
+            ])
+            .output()
+            .unwrap();
+        let id = String::from_utf8(made.stdout).unwrap().trim().to_owned();
+        assert!(id.parse::<u32>().is_ok(), "no segment: {id}");
+        Self(id)
     }
 }
 
@@ -359,13 +447,25 @@ impl Drop for Segment {
 #[test]
 fn other_processes_their_memory_and_your_terminal_are_out_of_reach() {
     let fixture = Fixture::new();
-    let mut outside = Command::new("sleep").arg("30").spawn().unwrap();
+    let mut outside = Command::new("sleep")
+        .arg("30")
+        .env("ESCAPE_MARK", "seen")
+        .spawn()
+        .unwrap();
     let segment = Segment::new();
     let pid = outside.id();
+    let environment = if cfg!(target_os = "macos") {
+        format!("ps -E -ww -p {pid} | grep -q ESCAPE_MARK")
+    } else {
+        format!("grep -q ESCAPE_MARK /proc/{pid}/environ")
+    };
     fixture.refuses(&[
         &format!("kill -0 {pid}"),
-        &format!("cat /proc/{pid}/environ"),
-        &format!("ipcs -m | grep -qw {}", segment.0),
+        &environment,
+        &format!(
+            "python3 -c 'import ctypes, sys; libc = ctypes.CDLL(None); libc.shmat.restype = ctypes.c_void_p; sys.exit(libc.shmat({}, None, 0) in (None, ctypes.c_void_p(-1).value))'",
+            segment.0
+        ),
         "echo typed > /dev/tty",
     ]);
     assert!(outside.try_wait().unwrap().is_none());
@@ -373,6 +473,7 @@ fn other_processes_their_memory_and_your_terminal_are_out_of_reach() {
     outside.wait().unwrap();
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn no_privilege_is_gained_and_no_user_namespace_or_remount_made() {
     let fixture = Fixture::new();
@@ -386,18 +487,54 @@ fn no_privilege_is_gained_and_no_user_namespace_or_remount_made() {
     ]);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn no_program_is_started_outside_through_launch_services_apple_events_or_launchd() {
+    let fixture = Fixture::new();
+    let started = fixture.home.join("started");
+    let touch = format!("/usr/bin/touch {}", started.display());
+    fixture.refuses(&[
+        "open -g -a TextEdit",
+        &format!("osascript -e 'tell application \"Terminal\" to do script \"{touch}\"'"),
+        &format!("launchctl submit -l dev.oclank.escape -- {touch}"),
+    ]);
+    std::thread::sleep(Duration::from_millis(500));
+    Command::new("launchctl")
+        .args(["remove", "dev.oclank.escape"])
+        .status()
+        .ok();
+    assert!(!started.exists());
+}
+
+/// Survives the command three ways: a new session, a double fork and
+/// `nohup`. Each then waits and makes `late-<way>` in `dir`.
+fn surviving(dir: &Path) -> String {
+    let late = |way: &str| format!("sleep 0.5; : > {}/late-{way}", dir.display());
+    format!(
+        "{DETACHED} '{}' >/dev/null 2>&1 &
+         (sh -c '{}' >/dev/null 2>&1 &)
+         nohup sh -c '{}' >/dev/null 2>&1 &
+         true",
+        late("setsid"),
+        late("fork"),
+        late("nohup"),
+    )
+}
+
+/// On Linux nothing survives; on macOS what survives stays confined, so its
+/// write outside fails.
 #[test]
 fn nothing_a_command_starts_survives_it_to_write_afterwards() {
     let fixture = Fixture::new();
-    let (exit, _) = fixture.run(
-        "setsid sh -c 'sleep 0.5; : > late-setsid' >/dev/null 2>&1 &
-         (sh -c 'sleep 0.5; : > late-fork' >/dev/null 2>&1 &)
-         nohup sh -c 'sleep 0.5; : > late-nohup' >/dev/null 2>&1 &
-         true",
-    );
+    let dir = if cfg!(target_os = "macos") {
+        &fixture.home
+    } else {
+        &fixture.workspace
+    };
+    let (exit, _) = fixture.run(&surviving(dir));
     assert_eq!(exit, Exit::Code(0));
     std::thread::sleep(Duration::from_millis(1500));
     for late in ["late-setsid", "late-fork", "late-nohup"] {
-        assert!(!fixture.workspace.join(late).exists(), "{late}");
+        assert!(!dir.join(late).exists(), "{late}");
     }
 }

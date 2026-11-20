@@ -150,18 +150,9 @@ fn checks(
 
 /// Whether a command runs in the sandbox here, with the `network` or
 /// without.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn sandbox(network: bool) -> String {
     crate::command::sandbox::status(network)
-}
-
-/// Whether a command runs in the sandbox here.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn sandbox(_network: bool) -> String {
-    format!(
-        "unavailable: {}. Full-auto needs --no-sandbox",
-        launch::NO_SANDBOX_PROBE
-    )
 }
 
 /// Whether a command runs in the sandbox here.

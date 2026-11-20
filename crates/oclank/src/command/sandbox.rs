@@ -1,43 +1,47 @@
-//! The Linux sandbox full-auto's commands run in. Bubblewrap gives each
-//! command its own user, PID and IPC namespaces, its own network unless
-//! your configuration shares yours, no nested user namespaces, a new session
-//! and no life past its parent. Everything is
-//! read-only but the workspace and the session's temp directory, and within
-//! those the workspace's `.git` and `.oclank` and OpenClank's own files stay
-//! read-only, so a Git command that writes `.git` has to run outside. A
-//! command doesn't run when the path to one of these goes through a link
-//! inside the writable places, which a command could change. A seccomp filter
-//! refuses Unix and VM sockets, and every Unix socket pair but a stream or
-//! seqpacket one.
+//! The sandbox full-auto's commands run in: bubblewrap on Linux, Seatbelt
+//! on macOS. Everything is read-only but the workspace and the session's temp
+//! directory, and within those the workspace's `.git` and `.oclank` and
+//! OpenClank's own files stay read-only, so a Git command that writes `.git`
+//! has to run outside. A command doesn't run when the path to one of these
+//! goes through a link inside the writable places, which a command could
+//! change. Commands reach no network unless your configuration shares yours,
+//! and no other program's socket either way.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write as _};
-use std::os::fd::{AsRawFd as _, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::io;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
 
-use rustix::process::Pid;
-
-use super::environment::Environment;
-use super::runner::{Launch, Reach};
 use super::temp::TempDir;
 
+#[cfg(target_os = "linux")]
+mod bubblewrap;
+#[cfg(target_os = "macos")]
+mod seatbelt;
+#[cfg(target_os = "linux")]
 mod seccomp;
 
-/// The sandbox for one workspace: the bubblewrap found for it, and the two
+#[cfg(target_os = "linux")]
+pub(in crate::command) use bubblewrap::members;
+#[cfg(target_os = "linux")]
+pub(crate) use bubblewrap::status;
+#[cfg(target_os = "macos")]
+pub(crate) use seatbelt::status;
+
+/// The sandbox for one workspace: the launcher found for it, and the two
 /// places its commands may write, links followed.
 pub(crate) struct Sandbox {
-    bwrap: PathBuf,
+    launcher: PathBuf,
     workspace: PathBuf,
     temp: PathBuf,
     /// OpenClank's configuration and data directories, as written.
     own: Vec<PathBuf>,
     /// Whether commands share your network, as your configuration says.
     network: bool,
+    #[cfg(target_os = "linux")]
     filter: Vec<u8>,
 }
 
@@ -52,6 +56,7 @@ pub(crate) enum NotRun {
         link.display()
     )]
     Linked { path: PathBuf, link: PathBuf },
+    #[cfg(target_os = "linux")]
     #[error("the sandbox could not take its socket filter: {0}")]
     Filter(#[from] io::Error),
 }
@@ -59,131 +64,33 @@ pub(crate) enum NotRun {
 /// Why commands can't run in the sandbox here.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unavailable {
+    #[cfg(target_os = "linux")]
     #[error("bubblewrap isn't installed (sudo apt install bubblewrap)")]
     Missing,
+    #[cfg(target_os = "linux")]
     #[error(
         "this system stops bubblewrap creating a user namespace (Ubuntu's AppArmor restriction, or a container)"
     )]
     Namespaces,
+    #[cfg(target_os = "linux")]
     #[error("bubblewrap at {} failed: {message}", bwrap.display())]
     Failed { bwrap: PathBuf, message: String },
+    #[cfg(target_os = "linux")]
     #[error("the sandbox has no socket filter for this processor")]
     Processor,
+    #[cfg(target_os = "macos")]
+    #[error("Seatbelt failed: {0}")]
+    Seatbelt(String),
     #[error(transparent)]
     NotRun(#[from] NotRun),
 }
 
 impl Sandbox {
-    /// The sandbox for `workspace` and `temp`, run by the [`launcher`]
-    /// outside both, its commands sharing your network when `network`
-    /// says.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Unavailable::Missing`] when no such `bwrap` is on `path`,
-    /// and [`Unavailable::Processor`] on a processor the filter has no
-    /// numbers for.
-    pub(crate) fn find(
-        path: Option<&OsStr>,
-        workspace: &Path,
-        temp: &Path,
-        own: &[PathBuf],
-        network: bool,
-    ) -> Result<Self, Unavailable> {
-        let filter = seccomp::program().ok_or(Unavailable::Processor)?;
-        let (workspace, temp) = (real(workspace), real(temp));
-        Ok(Self {
-            bwrap: launcher(path, &[&workspace, &temp])?,
-            workspace,
-            temp,
-            own: own.to_vec(),
-            network,
-            filter,
-        })
-    }
-
-    /// Bubblewrap's version, once a command ran in this sandbox.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Unavailable::Namespaces`] when bubblewrap could not make
-    /// its namespaces, [`Unavailable::NotRun`] when the command could not
-    /// start, and [`Unavailable::Failed`] with its first line of complaint
-    /// for any other failure.
-    pub(crate) fn probe(&self) -> Result<String, Unavailable> {
-        let failed = |message: String| Unavailable::Failed {
-            bwrap: self.bwrap.clone(),
-            message,
-        };
-        let version = Command::new(&self.bwrap)
-            .arg("--version")
-            .output()
-            .map_err(|error| failed(error.to_string()))?;
-        let mut launch = self.launch(Path::new("/bin/sh"), "true", &Environment::new([], &[]))?;
-        let ran = launch
-            .command
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|error| failed(error.to_string()))?;
-        if ran.status.success() {
-            return Ok(String::from_utf8_lossy(&version.stdout).trim().to_owned());
-        }
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        let complaint = stderr.lines().next().unwrap_or_default().trim();
-        // Bubblewrap's words when the kernel, AppArmor or a container's
-        // filter refuses it a namespace or the loopback in one.
-        Err(
-            if ["namespace", "uid map", "RTM_NEWADDR"]
-                .iter()
-                .any(|word| complaint.contains(word))
-            {
-                Unavailable::Namespaces
-            } else {
-                failed(complaint.to_owned())
-            },
-        )
-    }
-
-    /// `shell -c command` in this sandbox, in the workspace with
-    /// `environment` and `$TMPDIR` at the temp directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`NotRun::Linked`] when a protected folder is reached through
-    /// a link a command could change, and the failure to pass the filter on.
-    pub(super) fn launch(
-        &self,
-        shell: &Path,
-        command: &str,
-        environment: &Environment,
-    ) -> Result<Launch, NotRun> {
-        let protected = self.protected()?;
-        let (filter, mut writer) = io::pipe()?;
-        writer.write_all(&self.filter)?;
-        drop(writer);
-        let mut launched = Command::new(&self.bwrap);
-        launched.args([
-            "--unshare-user",
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--disable-userns",
-            "--new-session",
-            "--die-with-parent",
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-        ]);
-        if !self.network {
-            launched.arg("--unshare-net");
-        }
-        // A mount point can't be renamed or removed, so binding each folder
-        // above a protected path onto itself keeps a command from moving
-        // that folder away and putting a writable path in its place.
-        let pinned: BTreeSet<&Path> = protected
+    /// The folders between each of `protected` and the writable place that
+    /// holds it, which a command mustn't rename or remove, since that would
+    /// move the protected path away and let a writable one take its place.
+    fn pinned<'a>(&self, protected: &'a [PathBuf]) -> BTreeSet<&'a Path> {
+        protected
             .iter()
             .flat_map(|path| {
                 let place = self.place(path);
@@ -191,36 +98,7 @@ impl Sandbox {
                     .take_while(move |folder| Some(*folder) != place)
                     .skip(1)
             })
-            .collect();
-        let writable = [self.workspace.as_path(), &self.temp]
-            .into_iter()
-            .chain(pinned);
-        for path in writable {
-            launched.arg("--bind").arg(path).arg(path);
-        }
-        for path in &protected {
-            launched.arg("--ro-bind").arg(path).arg(path);
-        }
-        launched
-            .arg("--setenv")
-            .arg("TMPDIR")
-            .arg(&self.temp)
-            .arg("--seccomp")
-            .arg(filter.as_raw_fd().to_string())
-            .arg("--chdir")
-            .arg(&self.workspace)
-            .arg("--")
-            .arg(shell)
-            .arg("-c")
-            .arg(command)
-            .current_dir(&self.workspace)
-            .env_clear()
-            .envs(environment.variables());
-        inherit(&mut launched, filter.into());
-        Ok(Launch {
-            command: launched,
-            reach: Reach::Namespace,
-        })
+            .collect()
     }
 
     /// What stays read-only within the writable places, as far as it
@@ -282,7 +160,10 @@ impl Sandbox {
                 return Ok(None);
             };
             if !found.is_symlink() {
-                real = next;
+                // As the filesystem spells it, since macOS's volumes find a
+                // name in any case and a writable place is compared by its
+                // spelling. With no link on the way, nothing else changes.
+                real = fs::canonicalize(&next).unwrap_or(next);
                 continue;
             }
             if self.place(&next).is_some() {
@@ -334,75 +215,9 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
 
-/// The first `bwrap` on `path` whose file, links followed, is outside each
-/// of `outside`, so that no command can put its own in its place.
-fn launcher(path: Option<&OsStr>, outside: &[&Path]) -> Result<PathBuf, Unavailable> {
-    path.into_iter()
-        .flat_map(std::env::split_paths)
-        .filter(|directory| directory.is_absolute())
-        .filter_map(|directory| fs::canonicalize(directory.join("bwrap")).ok())
-        .find(|file| {
-            !outside.iter().any(|place| file.starts_with(place)) && super::executable(file)
-        })
-        .ok_or(Unavailable::Missing)
-}
-
-/// The processes in the PID namespace that the bubblewrap whose pid is
-/// `bwrap` made: its own child, the command and everything it started.
-///
-/// # Errors
-///
-/// Returns the failure to read `/proc` for bubblewrap or its child.
-pub(super) fn members(bwrap: Pid) -> io::Result<Vec<Pid>> {
-    let bwrap = bwrap.as_raw_nonzero();
-    let children = fs::read_to_string(format!("/proc/{bwrap}/task/{bwrap}/children"))?;
-    let child = children
-        .split_ascii_whitespace()
-        .next()
-        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-    let namespace = fs::read_link(format!("/proc/{child}/ns/pid"))?;
-    // A child that shares this process's namespace isn't sandboxed, and
-    // its namespace holds every process of yours.
-    if namespace == fs::read_link("/proc/self/ns/pid")? {
-        return Err(io::Error::from(io::ErrorKind::NotFound));
-    }
-    Ok(fs::read_dir("/proc")?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let pid = Pid::from_raw(entry.file_name().to_str()?.parse().ok()?)?;
-            (fs::read_link(entry.path().join("ns/pid")).ok()? == namespace).then_some(pid)
-        })
-        .collect())
-}
-
-/// Keeps `descriptor` open in `command`'s program, and in no other child.
-#[expect(
-    unsafe_code,
-    reason = "only a pre-exec hook, which runs between fork and exec, can hand a descriptor to one child"
-)]
-fn inherit(command: &mut Command, descriptor: OwnedFd) {
-    // SAFETY: the hook makes one fcntl call, which is async-signal-safe, and
-    // allocates nothing.
-    unsafe {
-        command.pre_exec(move || {
-            rustix::io::fcntl_setfd(&descriptor, rustix::io::FdFlags::empty())
-                .map_err(io::Error::from)
-        });
-    }
-}
-
-/// `doctor`'s line on the sandbox: whether a command runs in it here, with
-/// the `network` or without, tried in an empty temp directory with your
-/// `PATH`.
-pub(crate) fn status(network: bool) -> String {
-    let path = std::env::var_os("PATH");
-    let here = std::env::current_dir().unwrap_or_default();
-    status_in(path.as_deref(), &here, network)
-}
-
-/// [`status`] with `path` as the `PATH`, from `here`, whose `bwrap` it never
-/// runs, as a session there wouldn't.
-fn status_in(path: Option<&OsStr>, here: &Path, network: bool) -> String {
+/// `doctor`'s line on the sandbox, with the `network` or without, from what
+/// `tried` says of a command run in it in an empty temp directory.
+fn status_line(network: bool, tried: impl FnOnce(&Path) -> Result<String, Unavailable>) -> String {
     let temp = match TempDir::create() {
         Ok(temp) => temp,
         Err(error) => {
@@ -411,16 +226,9 @@ fn status_in(path: Option<&OsStr>, here: &Path, network: bool) -> String {
             );
         }
     };
-    let tried =
-        Sandbox::find(path, temp.path(), temp.path(), &[], network).and_then(|mut sandbox| {
-            sandbox.bwrap = launcher(path, &[&real(here), temp.path()])?;
-            Ok((sandbox.probe()?, sandbox.bwrap))
-        });
-    match tried {
-        Ok((version, bwrap)) if network => {
-            format!("works: {version} at {}, with network", bwrap.display())
-        }
-        Ok((version, bwrap)) => format!("works: {version} at {}", bwrap.display()),
+    match tried(temp.path()) {
+        Ok(works) if network => format!("works: {works}, with network"),
+        Ok(works) => format!("works: {works}"),
         Err(error) => unavailable(&error),
     }
 }

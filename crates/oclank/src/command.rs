@@ -1,6 +1,6 @@
 //! Running commands: the shell a session's commands run in, the environment
 //! they get, the runner that starts each one in its own process group and
-//! stops it, and on Linux the sandbox it can run in.
+//! stops it, and on Linux and macOS the sandbox it can run in.
 
 use std::env;
 use std::io;
@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 mod backend;
 mod environment;
 mod runner;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) mod sandbox;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 mod temp;
 
 pub(crate) use backend::open;

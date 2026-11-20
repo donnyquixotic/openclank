@@ -14,9 +14,9 @@ use oclank_core::workspace::Workspace;
 
 use super::environment::Environment;
 use super::runner::Launch;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use super::sandbox;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use super::temp::TempDir;
 
 /// What every command of a session runs with.
@@ -27,10 +27,10 @@ pub(super) struct Backend {
     /// How full-auto runs commands once it starts.
     pub(super) runs: FullAuto,
     /// OpenClank's configuration and data directories.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub(super) own: Vec<PathBuf>,
     /// The session's temp directory, where sandboxed commands write.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     pub(super) temp: TempDir,
     /// How full-auto runs commands, settled the first time it starts.
     pub(super) full_auto: OnceLock<Placing>,
@@ -38,7 +38,7 @@ pub(super) struct Backend {
 
 /// Where full-auto runs the commands it doesn't ask about.
 pub(super) enum Placing {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     Sandbox(sandbox::Sandbox),
     Unsandboxed,
 }
@@ -46,19 +46,19 @@ pub(super) enum Placing {
 /// The backend for commands in `workspace`: the shell found on the `PATH`,
 /// your environment without the variables `excluded` names, and for
 /// full-auto as `runs` says, with a sandbox that keeps `own` read-only. On
-/// Linux the session's temp directory, where sandboxed commands write,
-/// becomes part of `workspace`.
+/// Linux and macOS the session's temp directory, where sandboxed commands
+/// write, becomes part of `workspace`.
 ///
 /// # Errors
 ///
 /// Returns the failure to find a shell or to make the session's temp
 /// directory.
 #[cfg_attr(
-    not(target_os = "linux"),
+    not(unix),
     expect(
         unused_variables,
         clippy::needless_pass_by_ref_mut,
-        reason = "only the Linux sandbox keeps OpenClank's own directories read-only and adds its temp directory to the workspace"
+        reason = "only the sandbox on Linux and macOS keeps OpenClank's own directories read-only and adds its temp directory to the workspace"
     )
 )]
 pub(crate) fn open(
@@ -67,18 +67,18 @@ pub(crate) fn open(
     runs: FullAuto,
     own: &[PathBuf],
 ) -> io::Result<Arc<dyn CommandBackend>> {
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     let temp = TempDir::create()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     workspace.add_temp(temp.path())?;
     Ok(Arc::new(Backend {
         shell: super::shell(std::env::var_os("PATH").as_deref())?,
         workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded),
         runs,
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         own: own.to_vec(),
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         temp,
         full_auto: OnceLock::new(),
     }))
@@ -104,7 +104,7 @@ impl Backend {
     }
 
     /// The sandbox for full-auto, with the `network` or without.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn sandbox(&self, network: bool) -> Result<Placing, String> {
         sandbox::Sandbox::find(
             self.environment.path(),
@@ -122,16 +122,13 @@ impl Backend {
         })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     #[expect(
         clippy::unused_self,
-        reason = "the same signature as the Linux sandbox's"
+        reason = "the same signature as the sandbox's on Linux and macOS"
     )]
     fn sandbox(&self, _network: bool) -> Result<Placing, String> {
-        Err(format!(
-            "sandbox unavailable: {}. Full-auto needs --no-sandbox",
-            crate::launch::NO_SANDBOX_PROBE
-        ))
+        Err(format!("sandbox {}", crate::launch::NO_WINDOWS_SANDBOX))
     }
 
     /// How `call` starts where `sandbox` says.
@@ -143,13 +140,14 @@ impl Backend {
                 &self.workspace,
                 &self.environment,
             )),
-            #[cfg(target_os = "linux")]
+            #[cfg(unix)]
             (
                 Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork,
                 Some(Placing::Sandbox(sandbox)),
             ) => sandbox
                 .launch(&self.shell, call.command(), &self.environment)
                 .map_err(|error| match error {
+                    #[cfg(target_os = "linux")]
                     sandbox::NotRun::Filter(error) => CommandError::Start(error),
                     linked @ sandbox::NotRun::Linked { .. } => {
                         CommandError::NotRun(linked.to_string())

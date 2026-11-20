@@ -24,9 +24,9 @@ fn sandboxed(shell: &Path, work: &Path, runs: FullAuto) -> Backend {
             &["OPENROUTER_API_KEY".to_owned()],
         ),
         runs,
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         own: Vec::new(),
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         temp: TempDir::create().unwrap(),
         full_auto: OnceLock::new(),
     }
@@ -173,7 +173,7 @@ fn placed(backend: &Backend, command: &str, sandbox: Sandbox) -> Result<Exit, Co
     backend.run(&call, sandbox, &stop, &mut |_| {})
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_tools_use() {
     let root = crate::fixture::Scratch::created("backend");
@@ -198,7 +198,7 @@ fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_to
     assert_eq!(fs::read_to_string(located.path()).unwrap(), "x\n");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn full_auto_with_the_network_on_reaches_the_network_from_the_sandbox() {
     let root = crate::fixture::Scratch::created("backend");
@@ -223,7 +223,7 @@ fn full_auto_with_the_network_on_reaches_the_network_from_the_sandbox() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_included() {
     let root = crate::fixture::Scratch::created("backend");
@@ -236,9 +236,9 @@ fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_inclu
     assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
     let outside = root.join("outside");
     let write = format!("echo x > {}", outside.display());
-    assert_eq!(
+    assert_ne!(
         placed(&backend, &write, Sandbox::Sandboxed).unwrap(),
-        Exit::Code(2)
+        Exit::Code(0)
     );
     assert!(!outside.exists());
     assert_eq!(
@@ -263,7 +263,7 @@ fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_inclu
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn a_protected_folder_reached_through_a_link_inside_stops_full_auto_and_its_commands_alone() {
     use std::os::unix::fs::symlink;
@@ -326,7 +326,7 @@ fn full_auto_with_the_sandbox_off_runs_as_you() {
 }
 
 /// Copies the sample `name` to `to`, outside the sandbox.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn place(name: &str, to: &Path) {
     let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/samples")
@@ -339,7 +339,7 @@ fn place(name: &str, to: &Path) {
     assert!(copied.success());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[test]
 fn full_auto_builds_and_tests_the_rust_and_node_samples_with_dependencies_put_in_place_outside() {
     let root = crate::fixture::Scratch::created("backend");
