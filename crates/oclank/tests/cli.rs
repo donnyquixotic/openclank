@@ -42,6 +42,29 @@ fn help_is_pinned() {
 }
 
 #[test]
+fn completion_prints_a_script_for_each_shell_bash_by_default() {
+    let scripts = [
+        (&["completion"][..], "_oclank()"),
+        (&["completion", "zsh"][..], "#compdef oclank"),
+        (&["completion", "fish"][..], "complete -c oclank"),
+        (
+            &["completion", "powershell"][..],
+            "Register-ArgumentCompleter",
+        ),
+    ];
+    for (args, marker) in scripts {
+        let output = oclank(args);
+        assert!(output.status.success(), "{args:?}");
+        let script = String::from_utf8(output.stdout).unwrap();
+        assert!(script.contains(marker), "{args:?}: {script}");
+        assert!(
+            script.contains("doctor") && script.contains("continue"),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
 fn no_arguments_fails_with_a_message() {
     let output = oclank(&[]);
     assert!(!output.status.success());
