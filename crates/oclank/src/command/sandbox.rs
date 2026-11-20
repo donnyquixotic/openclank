@@ -14,6 +14,7 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::temp::TempDir;
 
@@ -39,8 +40,9 @@ pub(crate) struct Sandbox {
     temp: PathBuf,
     /// OpenClank's configuration and data directories, as written.
     own: Vec<PathBuf>,
-    /// Whether commands share your network, as your configuration says.
-    network: bool,
+    /// Whether commands share your network, as your configuration or the
+    /// `/config` panel says.
+    network: AtomicBool,
     #[cfg(target_os = "linux")]
     filter: Vec<u8>,
 }
@@ -86,6 +88,16 @@ pub(crate) enum Unavailable {
 }
 
 impl Sandbox {
+    /// Whether the next commands share your network.
+    pub(in crate::command) fn share_network(&self, network: bool) {
+        self.network.store(network, Ordering::Relaxed);
+    }
+
+    /// Whether commands share your network now.
+    fn network(&self) -> bool {
+        self.network.load(Ordering::Relaxed)
+    }
+
     /// The folders between each of `protected` and the writable place that
     /// holds it, which a command mustn't rename or remove, since that would
     /// move the protected path away and let a writable one take its place.

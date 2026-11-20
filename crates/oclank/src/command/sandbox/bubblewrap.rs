@@ -43,7 +43,7 @@ impl Sandbox {
             workspace,
             temp,
             own: own.to_vec(),
-            network,
+            network: network.into(),
             filter,
         })
     }
@@ -125,7 +125,7 @@ impl Sandbox {
             "--proc",
             "/proc",
         ]);
-        if !self.network {
+        if !self.network() {
             launched.arg("--unshare-net");
         }
         // A mount point can't be renamed or removed, so each folder above a

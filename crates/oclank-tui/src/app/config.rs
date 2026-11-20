@@ -1,0 +1,206 @@
+//! `/config`'s panel: the eight settings with their values in your
+//! configuration file. Enter on one lists its choices, and picking one saves
+//! it at once; effort, the view and the network also apply to this session,
+//! and the rest at the next. Esc closes the choices, then the panel.
+
+use std::iter;
+
+use oclank_core::frontend::{Command, View};
+use oclank_core::provider::ModelRef;
+use oclank_core::record::{Binding, Effort, PermissionMode};
+use oclank_core::tools::command::FullAuto;
+
+use super::{App, Picking};
+use crate::picker::Picker;
+use crate::settings::{Change, Setting, effort_name, mode_name, view_name};
+
+const MODES: [PermissionMode; 4] = [
+    PermissionMode::ReadOnly,
+    PermissionMode::Ask,
+    PermissionMode::AutoEdit,
+    PermissionMode::FullAuto,
+];
+
+const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::High, Effort::Max];
+
+const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
+
+/// How wide a setting's name is on its line.
+const LABEL_WIDTH: usize = 17;
+
+impl App {
+    /// Opens the panel on `selected`, from the file as it is now; a file
+    /// that can't be read is reported, and nothing opens.
+    pub(super) fn open_panel(&mut self, selected: Setting) {
+        let Some(personal) = &self.personal else {
+            return;
+        };
+        match personal.read() {
+            Ok(values) => {
+                self.values = values;
+                let items = Setting::ALL
+                    .iter()
+                    .map(|&setting| {
+                        let value = self
+                            .current(setting)
+                            .map_or_else(|| "not set".to_owned(), |current| self.label(&current));
+                        format!("{:<LABEL_WIDTH$}{value}", setting.label())
+                    })
+                    .collect();
+                let index = Setting::ALL.iter().position(|&setting| setting == selected);
+                self.picker = Picker::new("Settings:", items, index.unwrap_or(0))
+                    .map(|picker| (picker, Picking::Settings));
+            }
+            Err(error) => self.transcript.notice(&[&format!(
+                "The settings can't be changed until the file is fixed: {error}"
+            )]),
+        }
+    }
+
+    /// Lists the choices for `setting`, or goes back to the panel when it
+    /// has none.
+    pub(super) fn open_choices(&mut self, setting: Setting) {
+        let choices = self.choices(setting);
+        let current = self.current(setting);
+        let index = choices
+            .iter()
+            .position(|choice| Some(choice) == current.as_ref());
+        let items = choices.iter().map(|choice| self.label(choice)).collect();
+        self.picker = Picker::new(setting.label(), items, index.unwrap_or(0))
+            .map(|picker| (picker, Picking::Setting(setting)));
+        if self.picker.is_none() {
+            self.open_panel(setting);
+        }
+    }
+
+    /// Saves the choice at `index` for `setting` and applies it as the
+    /// panel says, then goes back to the panel; a failed save changes
+    /// nothing and says why.
+    pub(super) fn choose(&mut self, setting: Setting, index: usize) -> Option<Command> {
+        let change = self.choices(setting).into_iter().nth(index)?;
+        let saved = self.personal.as_ref()?.save(&change);
+        self.open_panel(setting);
+        match saved {
+            Ok(()) => self.take_effect(&change),
+            Err(error) => {
+                self.transcript.notice(&[&format!("Not saved: {error}")]);
+                None
+            }
+        }
+    }
+
+    /// What a saved `change` does to this session.
+    fn take_effect(&mut self, change: &Change) -> Option<Command> {
+        match *change {
+            Change::Effort(effort) => self.session_model().map(|model| {
+                Command::SetModel(Binding {
+                    effort,
+                    ..binding(model)
+                })
+            }),
+            Change::View(view) => {
+                self.transcript.set_view(view);
+                None
+            }
+            Change::Network(network) => {
+                if self.status.full_auto != FullAuto::Unsandboxed {
+                    self.status.full_auto = if network {
+                        FullAuto::SandboxedWithNetwork
+                    } else {
+                        FullAuto::Sandboxed
+                    };
+                }
+                Some(Command::SetNetwork(network))
+            }
+            Change::Model(_)
+            | Change::Mode(_)
+            | Change::Planner(_)
+            | Change::Reviewer(_)
+            | Change::Agents(_) => None,
+        }
+    }
+
+    /// What `setting` can be set to; effort's levels only for a session
+    /// model that reasons.
+    fn choices(&self, setting: Setting) -> Vec<Change> {
+        let models = || self.models.iter().cloned();
+        let roles = || iter::once(None).chain(models().map(Some));
+        match setting {
+            Setting::Model => models().map(Change::Model).collect(),
+            Setting::Mode => MODES.map(Change::Mode).to_vec(),
+            Setting::Effort => {
+                let reasons = self
+                    .session_model()
+                    .is_some_and(|model| self.reasoning.contains(model));
+                let levels = EFFORTS.into_iter().filter(|_| reasons).map(Some);
+                iter::once(None).chain(levels).map(Change::Effort).collect()
+            }
+            Setting::View => VIEWS.map(Change::View).to_vec(),
+            Setting::Planner => roles().map(Change::Planner).collect(),
+            Setting::Reviewer => roles().map(Change::Reviewer).collect(),
+            Setting::Agents => roles().map(Change::Agents).collect(),
+            Setting::Network => [false, true].map(Change::Network).to_vec(),
+        }
+    }
+
+    /// `setting`'s value in the file, as the choice that would set it;
+    /// `None` for a default model not yet chosen.
+    fn current(&self, setting: Setting) -> Option<Change> {
+        let values = &self.values;
+        Some(match setting {
+            Setting::Model => Change::Model(values.model.clone()?),
+            Setting::Mode => Change::Mode(values.mode.unwrap_or(PermissionMode::Ask)),
+            Setting::Effort => Change::Effort(values.effort),
+            Setting::View => Change::View(values.view),
+            Setting::Planner => Change::Planner(values.planner.clone()),
+            Setting::Reviewer => Change::Reviewer(values.reviewer.clone()),
+            Setting::Agents => Change::Agents(values.agents.clone()),
+            Setting::Network => Change::Network(values.network),
+        })
+    }
+
+    /// How `change` reads in the panel and its choices; a role without
+    /// its key names what D79's order gives instead.
+    fn label(&self, change: &Change) -> String {
+        let model = |model: &ModelRef| self.redactor.redact(&model.to_string()).into_owned();
+        match change {
+            Change::Model(chosen)
+            | Change::Planner(Some(chosen))
+            | Change::Reviewer(Some(chosen))
+            | Change::Agents(Some(chosen)) => model(chosen),
+            Change::Reviewer(None) => match &self.values.agents {
+                Some(agents) => format!("use fallback: agents model ({})", model(agents)),
+                None => "use fallback: session model".to_owned(),
+            },
+            Change::Planner(None) | Change::Agents(None) => {
+                "use fallback: session model".to_owned()
+            }
+            Change::Mode(mode) => mode_name(*mode).to_owned(),
+            Change::Effort(None) => "model default".to_owned(),
+            Change::Effort(Some(effort)) => effort_name(*effort).to_owned(),
+            Change::View(view) => view_name(*view).to_owned(),
+            Change::Network(true) => "on".to_owned(),
+            Change::Network(false) => "off".to_owned(),
+        }
+    }
+
+    /// The session's model, among the ones `/model` lists.
+    fn session_model(&self) -> Option<&ModelRef> {
+        let current = self.status.model()?;
+        self.models
+            .iter()
+            .find(|model| model.to_string() == current)
+    }
+}
+
+/// `model` bound with its own effort.
+fn binding(model: &ModelRef) -> Binding {
+    Binding {
+        endpoint: model.endpoint.clone().into(),
+        model: model.model.clone().into(),
+        effort: None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

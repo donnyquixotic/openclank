@@ -5,6 +5,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use oclank_core::record::{Exit, Sandbox};
@@ -24,8 +25,11 @@ pub(super) struct Backend {
     pub(super) shell: PathBuf,
     pub(super) workspace: PathBuf,
     pub(super) environment: Environment,
-    /// How full-auto runs commands once it starts.
-    pub(super) runs: FullAuto,
+    /// Whether you turned the sandbox off, so full-auto runs commands as
+    /// you.
+    pub(super) unsandboxed: bool,
+    /// Whether sandboxed commands share your network.
+    pub(super) network: AtomicBool,
     /// OpenClank's configuration and data directories.
     #[cfg(unix)]
     pub(super) own: Vec<PathBuf>,
@@ -75,7 +79,8 @@ pub(crate) fn open(
         shell: super::shell(std::env::var_os("PATH").as_deref())?,
         workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded),
-        runs,
+        unsandboxed: runs == FullAuto::Unsandboxed,
+        network: (runs == FullAuto::SandboxedWithNetwork).into(),
         #[cfg(unix)]
         own: own.to_vec(),
         #[cfg(unix)]
@@ -85,6 +90,17 @@ pub(crate) fn open(
 }
 
 impl Backend {
+    /// How full-auto runs commands now.
+    fn runs(&self) -> FullAuto {
+        if self.unsandboxed {
+            FullAuto::Unsandboxed
+        } else if self.network.load(Ordering::Relaxed) {
+            FullAuto::SandboxedWithNetwork
+        } else {
+            FullAuto::Sandboxed
+        }
+    }
+
     /// Starts full-auto: never in your home directory or `/`, where the
     /// sandbox would protect nothing, and only once one command ran in the
     /// sandbox, unless it is off.
@@ -96,7 +112,7 @@ impl Backend {
         {
             return Err("Full-auto doesn't start in your home directory or /, where the sandbox would protect nothing. Start it in a project folder.".to_owned());
         }
-        match self.runs {
+        match self.runs() {
             FullAuto::Unsandboxed => Ok(Placing::Unsandboxed),
             FullAuto::Sandboxed => self.sandbox(false),
             FullAuto::SandboxedWithNetwork => self.sandbox(true),
@@ -183,7 +199,15 @@ impl CommandBackend for Backend {
             let started = self.start_full_auto()?;
             self.full_auto.get_or_init(|| started);
         }
-        Ok(self.runs)
+        Ok(self.runs())
+    }
+
+    fn set_network(&self, network: bool) {
+        self.network.store(network, Ordering::Relaxed);
+        #[cfg(unix)]
+        if let Some(Placing::Sandbox(sandbox)) = self.full_auto.get() {
+            sandbox.share_network(network);
+        }
     }
 }
 

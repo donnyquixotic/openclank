@@ -230,6 +230,12 @@ impl Session {
                 self.planned_from = None;
                 self.set_mode(mode)
             }
+            Command::SetNetwork(network) => {
+                if let Some(shell) = &self.shell {
+                    shell.set_network(network);
+                }
+                Ok(())
+            }
             Command::ShowPermissions => {
                 self.show_permissions();
                 Ok(())

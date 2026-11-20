@@ -2,7 +2,7 @@
 //!
 //! The interface renders engine events in an inline viewport, collects input
 //! and approvals, and decides no policy: every action it offers is a command
-//! the engine answers.
+//! the engine answers, or a setting `/config` hands the program to save.
 
 mod app;
 mod command;
@@ -12,6 +12,11 @@ mod picker;
 mod prompt;
 mod row;
 mod screen;
+#[expect(
+    missing_docs,
+    reason = "plain data whose names are the documentation: the settings and their values"
+)]
+pub mod settings;
 mod status;
 mod terminal;
 #[cfg(feature = "test-support")]

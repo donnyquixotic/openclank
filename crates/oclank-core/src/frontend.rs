@@ -33,6 +33,8 @@ pub enum Command {
     SetModel(Binding),
     /// Changes the permission mode from the next decision on.
     SetMode(PermissionMode),
+    /// Whether sandboxed commands share your network, from the next one on.
+    SetNetwork(bool),
     /// Asks for the mode and the rules in force.
     ShowPermissions,
     /// Asks for the working tree's changes, shown once no turn runs.

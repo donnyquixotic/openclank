@@ -1,0 +1,136 @@
+use std::fs;
+
+use oclank_core::frontend::View;
+use oclank_core::record::{Effort, PermissionMode};
+use oclank_tui::settings::{Change, Personal, Values};
+
+use super::PersonalFile;
+use crate::config::FILE;
+use crate::fixture::Scratch;
+
+const WRITTEN: &str = r#"# Picked by setup.
+model = "openrouter/vendor/model"
+effort = "high" # Thinks hard.
+
+[endpoints.openrouter]
+protocol = "openai_compatible"
+base_url = "https://openrouter.ai/api/v1"
+
+[roles]
+# For /plan.
+planner = "openrouter/vendor/next"
+"#;
+
+/// A configuration directory holding `text` as its file.
+fn holding(text: &str) -> (Scratch, PersonalFile) {
+    let dir = Scratch::created("panel");
+    fs::write(dir.join(FILE), text).unwrap();
+    let file = PersonalFile::new(&dir);
+    (dir, file)
+}
+
+#[test]
+fn the_panel_reads_your_settings_and_their_defaults() {
+    let (_dir, file) = holding(WRITTEN);
+    assert_eq!(
+        file.read().unwrap(),
+        Values {
+            model: Some("openrouter/vendor/model".parse().unwrap()),
+            effort: Some(Effort::High),
+            planner: Some("openrouter/vendor/next".parse().unwrap()),
+            ..Values::default()
+        }
+    );
+    let empty = Scratch::created("panel");
+    assert_eq!(PersonalFile::new(&empty).read().unwrap(), Values::default());
+}
+
+#[test]
+fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() {
+    let (dir, file) = holding(WRITTEN);
+    let next = "openrouter/vendor/next".parse().unwrap();
+    for change in [
+        Change::Model(next),
+        Change::Mode(PermissionMode::AutoEdit),
+        Change::Effort(Some(Effort::Low)),
+        Change::View(View::Verbose),
+        Change::Reviewer(Some("openrouter/vendor/model".parse().unwrap())),
+        Change::Agents(Some("openrouter/vendor/model".parse().unwrap())),
+        Change::Network(true),
+    ] {
+        file.save(&change).unwrap();
+    }
+    let text = fs::read_to_string(dir.join(FILE)).unwrap();
+    for kept in [
+        "# Picked by setup.",
+        "# For /plan.",
+        "[endpoints.openrouter]",
+    ] {
+        assert!(text.contains(kept), "{text}");
+    }
+    for saved in [
+        "model = \"openrouter/vendor/next\"",
+        "mode = \"auto-edit\"",
+        "effort = \"low\"",
+        "view = \"verbose\"",
+        "reviewer = \"openrouter/vendor/model\"",
+        "[sandbox]\nnetwork = true",
+    ] {
+        assert!(text.contains(saved), "{saved}: {text}");
+    }
+    let values = file.read().unwrap();
+    assert_eq!(values.mode, Some(PermissionMode::AutoEdit));
+    assert_eq!(values.view, View::Verbose);
+    assert!(values.network);
+}
+
+#[test]
+fn the_model_default_and_a_roles_fallback_remove_their_keys() {
+    let (dir, file) = holding(WRITTEN);
+    file.save(&Change::Effort(None)).unwrap();
+    file.save(&Change::Planner(None)).unwrap();
+    let text = fs::read_to_string(dir.join(FILE)).unwrap();
+    assert!(!text.contains("effort"), "{text}");
+    assert!(!text.contains("planner"), "{text}");
+    assert!(
+        text.contains("model = \"openrouter/vendor/model\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_key_edited_outside_the_session_survives_a_change_to_another() {
+    let (dir, file) = holding(WRITTEN);
+    file.read().unwrap();
+    let outside = WRITTEN.replace("effort = \"high\"", "effort = \"max\"");
+    fs::write(dir.join(FILE), outside).unwrap();
+    file.save(&Change::View(View::Minimal)).unwrap();
+    let values = file.read().unwrap();
+    assert_eq!(
+        (values.effort, values.view),
+        (Some(Effort::Max), View::Minimal)
+    );
+}
+
+#[test]
+fn an_invalid_file_is_reported_and_left_as_it_is() {
+    let broken = "model = \"openrouter/vendor/model\"\nview = \n";
+    let (dir, file) = holding(broken);
+    let error = file.read().unwrap_err();
+    assert!(error.contains(FILE), "{error}");
+    let error = file.save(&Change::View(View::Verbose)).unwrap_err();
+    assert!(error.contains(FILE), "{error}");
+    assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), broken);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_written_is_reported_and_left_as_it_is() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (dir, file) = holding(WRITTEN);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let saved = file.save(&Change::Network(true));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(saved.unwrap_err().contains(FILE));
+    assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), WRITTEN);
+}

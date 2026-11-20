@@ -32,10 +32,12 @@ use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen;
+use crate::settings::{Personal, Setting, Values};
 use crate::status::Status;
 use crate::transcript::Transcript;
 
 mod agents;
+mod config;
 
 /// One session's interface.
 #[derive(Default)]
@@ -56,13 +58,20 @@ pub struct App {
     sessions: Vec<Listed>,
     /// What `/config` shows, one line each.
     settings: Vec<String>,
+    /// Your configuration file, which `/config`'s panel reads and saves;
+    /// `None` without a configuration directory.
+    personal: Option<Box<dyn Personal>>,
+    /// The file's settings as the panel last read them.
+    values: Values,
+    /// The models `/model` lists that take an effort level.
+    reasoning: Vec<ModelRef>,
     /// The session `/resume` picked, which the program opens once this one
     /// has ended.
     resume: Option<SessionId>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
-    /// The list `/model`, `/resume` or a proposed plan opened, while no
-    /// approval is open.
+    /// The list `/model`, `/resume`, `/config` or a proposed plan opened,
+    /// while no approval is open.
     picker: Option<(Picker, Picking)>,
     /// How many confirmations a list has asked, `/undo`'s or the offer to
     /// accept a plan, so each is a new question.
@@ -96,6 +105,10 @@ enum Picking {
     /// The confirmation about this turn.
     Undo(u32),
     Plan,
+    /// `/config`'s panel.
+    Settings,
+    /// The choices for one of the panel's settings.
+    Setting(Setting),
 }
 
 /// The viewport's contents at one width, before they are fitted to its
@@ -160,6 +173,21 @@ impl App {
     #[must_use]
     pub fn with_models(mut self, models: Vec<ModelRef>) -> Self {
         self.models = models;
+        self
+    }
+
+    /// The interface whose `/config` panel reads and saves `personal`.
+    #[must_use]
+    pub fn with_personal(mut self, personal: Box<dyn Personal>) -> Self {
+        self.personal = Some(personal);
+        self
+    }
+
+    /// The interface offering effort levels for `reasoning`, the models
+    /// `/model` lists that take one.
+    #[must_use]
+    pub fn with_reasoning(mut self, reasoning: Vec<ModelRef>) -> Self {
+        self.reasoning = reasoning;
         self
     }
 
@@ -350,7 +378,11 @@ impl App {
             return match picker.key(key.code) {
                 Picked::Open => None,
                 Picked::Closed => {
+                    let picking = *picking;
                     self.picker = None;
+                    if let Picking::Setting(setting) = picking {
+                        self.open_panel(setting);
+                    }
                     None
                 }
                 Picked::Chosen(index) => {
@@ -413,6 +445,11 @@ impl App {
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
             Picking::Plan => None,
+            Picking::Settings => {
+                self.open_choices(Setting::ALL.get(index).copied()?);
+                None
+            }
+            Picking::Setting(setting) => self.choose(setting, index),
         }
     }
 
@@ -461,6 +498,7 @@ impl App {
             Typed::Diff => Some(Command::ShowDiff),
             Typed::Config => {
                 self.transcript.notice(&self.settings);
+                self.open_panel(Setting::Model);
                 None
             }
             Typed::Help => {

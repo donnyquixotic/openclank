@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::{env, iter};
 
 use oclank_core::frontend::View;
-use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider};
+use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider, Reasoning};
 use oclank_core::record::{Binding, PermissionMode};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened, Roles};
@@ -264,6 +264,16 @@ impl Switchable {
             entries
                 .map(|entry| entry.model.clone())
                 .chain(iter::once(self.echo.clone()))
+                .collect()
+        })
+    }
+
+    /// The models [`Self::names`] lists that take an effort level.
+    pub(crate) fn reasoning(&self) -> Vec<ModelRef> {
+        self.usable().map_or_else(Vec::new, |entries| {
+            entries
+                .filter(|entry| entry.reasoning != Reasoning::None)
+                .map(|entry| entry.model.clone())
                 .collect()
         })
     }

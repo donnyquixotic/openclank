@@ -27,6 +27,8 @@ pub(super) struct Backend {
     pub(super) output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
     pub(super) full_auto: Result<FullAuto, String>,
+    /// What the last [`CommandBackend::set_network`] asked for.
+    network: Mutex<Option<bool>>,
 }
 
 impl Default for Backend {
@@ -38,6 +40,7 @@ impl Default for Backend {
             output: Vec::new(),
             end: || Ok(Exit::Code(0)),
             full_auto: Ok(FullAuto::Sandboxed),
+            network: Mutex::default(),
         }
     }
 }
@@ -64,7 +67,18 @@ impl CommandBackend for Backend {
     }
 
     fn full_auto(&self) -> Result<FullAuto, String> {
-        self.full_auto.clone()
+        let network = *self.network.lock().unwrap();
+        self.full_auto
+            .clone()
+            .map(|full_auto| match (full_auto, network) {
+                (FullAuto::Unsandboxed, _) | (_, None) => full_auto,
+                (_, Some(true)) => FullAuto::SandboxedWithNetwork,
+                (_, Some(false)) => FullAuto::Sandboxed,
+            })
+    }
+
+    fn set_network(&self, network: bool) {
+        *self.network.lock().unwrap() = Some(network);
     }
 }
 
@@ -753,6 +767,31 @@ fn full_auto_sandboxes_what_it_does_not_ask_about_and_runs_what_you_approve_as_y
     // as in ask mode, while the allow rule takes `npm install` out unasked.
     assert_eq!(ran.outside_prompts(), [false, true]);
     assert_eq!(ran.outcomes()[4].status, ToolStatus::Denied);
+}
+
+#[test]
+fn turning_the_network_on_or_off_reaches_the_next_sandboxed_command() {
+    let project = Project::new("");
+    for (starts, network, placed) in [
+        (FullAuto::Sandboxed, true, Sandbox::SandboxedWithNetwork),
+        (FullAuto::SandboxedWithNetwork, false, Sandbox::Sandboxed),
+        (FullAuto::Unsandboxed, true, Sandbox::Outside),
+    ] {
+        let ran = turn_with(
+            &project,
+            PermissionMode::FullAuto,
+            Ending::Interactive,
+            &["cargo test"],
+            Vec::new(),
+            &[Command::SetNetwork(network)],
+            &|| {},
+            Backend {
+                full_auto: Ok(starts),
+                ..Backend::default()
+            },
+        );
+        assert_eq!(ran.placed, [placed], "{starts:?}");
+    }
 }
 
 #[test]
