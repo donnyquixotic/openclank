@@ -56,14 +56,7 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
-        run: cargo nextest run --workspace --locked --no-fail-fast
-      - name: By hand, temporary
-        if: always()
-        env:
-          BY_HAND_LOG: ${{ runner.temp }}/by-hand.log
-        run: |
-          cargo nextest run -p oclank --locked --run-ignored only -E 'test(by_hand)' --test-threads 1 || true
-          cat "$BY_HAND_LOG"
+        run: cargo nextest run --workspace --locked
       - name: Doctests
         run: cargo test --doc --workspace --locked
       - name: Documentation

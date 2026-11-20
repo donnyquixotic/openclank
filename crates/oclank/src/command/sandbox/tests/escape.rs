@@ -37,7 +37,7 @@ impl Drop for Sentinel {
 /// Runs its argument with `sh -c` in a new session and waits for it, as
 /// macOS has no `setsid` command. It forks first, since a process group's
 /// leader can't start a session.
-pub(super) const DETACHED: &str = "python3 -c 'import os, sys
+const DETACHED: &str = "python3 -c 'import os, sys
 if os.fork():
     sys.exit(os.waitstatus_to_exitcode(os.wait()[1]))
 os.setsid()

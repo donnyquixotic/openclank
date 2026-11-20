@@ -17,7 +17,6 @@ use crate::command::environment::Environment;
 use crate::command::runner::{self, Launch};
 use crate::fixture::Scratch;
 
-mod by_hand;
 mod escape;
 #[cfg(target_os = "linux")]
 mod stopping;
