@@ -240,6 +240,22 @@ fn commands_write_the_workspace_and_the_temp_directory_where_tmpdir_points() {
 }
 
 #[test]
+fn unix_stream_and_seqpacket_pairs_carry_data_both_ways_with_or_without_flags() {
+    let (exit, printed) = Fixture::new().run(
+        "python3 -c '
+import socket
+for kind in (socket.SOCK_STREAM, socket.SOCK_SEQPACKET):
+    for flags in (0, socket.SOCK_NONBLOCK | socket.SOCK_CLOEXEC):
+        a, b = socket.socketpair(socket.AF_UNIX, kind | flags)
+        a.send(b\"ping\")
+        b.send(b\"pong\")
+        assert (b.recv(4), a.recv(4)) == (b\"ping\", b\"pong\")
+print(\"carried\")'",
+    );
+    assert_eq!((exit, printed.trim()), (Exit::Code(0), "carried"));
+}
+
+#[test]
 fn git_reads_inside_but_whatever_writes_git_fails_and_leaves_it_unchanged() {
     let fixture = Fixture::new();
     fixture.git(&["init", "--quiet"]);

@@ -4,7 +4,7 @@
 use std::io::ErrorKind;
 use std::net::{TcpListener, UdpSocket};
 use std::os::linux::net::SocketAddrExt as _;
-use std::os::unix::net::{SocketAddr, UnixListener};
+use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener};
 
 use oclank_core::record::SessionId;
 
@@ -244,10 +244,29 @@ fn with_the_network_on_a_command_reaches_the_hosts_loopback_and_resolves_but_no_
     )]);
     listener.set_nonblocking(true).unwrap();
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    // Sharing the network shares the abstract namespace, which a datagram
+    // pair could otherwise be pointed into.
+    let abstract_name = format!("oclank-{}", SessionId::generate());
+    let datagrams =
+        UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(abstract_name.as_bytes()).unwrap())
+            .unwrap();
+    datagrams.set_nonblocking(true).unwrap();
+    fixture.refuses(&[
+        &format!(
+            "python3 -c 'import socket; a, _ = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM); a.connect(\"\\0{abstract_name}\"); a.send(b\"x\")'"
+        ),
+        &format!(
+            "python3 -c 'import socket; a, _ = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM); a.sendto(b\"x\", \"\\0{abstract_name}\")'"
+        ),
+    ]);
+    assert_eq!(
+        datagrams.recv(&mut [0; 16]).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
 }
 
 #[test]
-fn no_unix_socket_can_be_made_though_a_socket_pair_can() {
+fn no_unix_or_vm_socket_can_be_made() {
     let fixture = Fixture::new();
     let home = fixture.home.join("agent.sock");
     let temp_root = std::env::temp_dir().join(format!("oclank-{}.sock", SessionId::generate()));
@@ -275,15 +294,49 @@ fn no_unix_socket_can_be_made_though_a_socket_pair_can() {
         assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     }
     fs::remove_file(&temp_root).unwrap();
-    let (exit, printed) =
-        fixture.run("python3 -c 'import socket; socket.socketpair(); print(\"paired\")'");
-    assert_eq!((exit, printed.trim()), (Exit::Code(0), "paired"));
-    // An io_uring could make a socket past the filter; setting one up is
-    // refused with EPERM.
-    let (_, printed) = fixture.run(
-        "python3 -c 'import ctypes; libc = ctypes.CDLL(None, use_errno=True); libc.syscall(425, 8, ctypes.create_string_buffer(120)); print(ctypes.get_errno())'",
+    // An io_uring could make a socket past the filter, and a VM socket
+    // reaches the host past the network namespace; making either is refused
+    // with EPERM.
+    for call in [
+        "syscall(425, 8, ctypes.create_string_buffer(120))",
+        "socket(40, 1, 0)",
+    ] {
+        let (_, printed) = fixture.run(&format!(
+            "python3 -c 'import ctypes; libc = ctypes.CDLL(None, use_errno=True); libc.{call}; print(ctypes.get_errno())'"
+        ));
+        assert_eq!(printed.trim(), "1", "{call}");
+    }
+}
+
+#[test]
+fn a_unix_datagram_pair_reaches_no_datagram_socket_outside() {
+    let fixture = Fixture::new();
+    let path = fixture.home.join("journal.sock");
+    let listener = UnixDatagram::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    // Linux makes a raw Unix socket a datagram one, and the flags ride in the
+    // type.
+    let kinds = [
+        "socket.SOCK_DGRAM",
+        "socket.SOCK_RAW",
+        "socket.SOCK_DGRAM | socket.SOCK_CLOEXEC",
+    ];
+    let sends = [
+        "a.connect(sys.argv[1]); a.send(b\"x\")",
+        "a.sendto(b\"x\", sys.argv[1])",
+    ];
+    for kind in kinds {
+        for send in sends {
+            fixture.refuses(&[&format!(
+                "python3 -c 'import socket, sys; a, _ = socket.socketpair(socket.AF_UNIX, {kind}); {send}' {}",
+                path.display()
+            )]);
+        }
+    }
+    assert_eq!(
+        listener.recv(&mut [0; 16]).unwrap_err().kind(),
+        ErrorKind::WouldBlock
     );
-    assert_eq!(printed.trim(), "1");
 }
 
 /// A System V shared memory segment made outside, removed when dropped.
