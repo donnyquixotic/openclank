@@ -23,7 +23,8 @@ fn sandboxed(shell: &Path, work: &Path, runs: FullAuto) -> Backend {
             .map(|(name, value): (&str, OsString)| (name.into(), value)),
             &["OPENROUTER_API_KEY".to_owned()],
         ),
-        runs,
+        unsandboxed: runs == FullAuto::Unsandboxed,
+        network: (runs == FullAuto::SandboxedWithNetwork).into(),
         #[cfg(unix)]
         own: Vec::new(),
         #[cfg(unix)]
@@ -221,6 +222,38 @@ fn full_auto_with_the_network_on_reaches_the_network_from_the_sandbox() {
         placed(&backend, &connect, Sandbox::SandboxedWithNetwork).unwrap(),
         Exit::Code(0)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_network_turned_on_or_off_mid_session_reaches_the_next_sandboxed_command() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut backend = sandboxed(Path::new("/bin/bash"), &work, FullAuto::Sandboxed);
+    backend.environment =
+        Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let connect = format!(
+        "exec 3<>/dev/tcp/127.0.0.1/{}",
+        listener.local_addr().unwrap().port()
+    );
+    let reaches = |sandbox| placed(&backend, &connect, sandbox).unwrap() == Exit::Code(0);
+    assert!(!reaches(Sandbox::Sandboxed));
+    backend.set_network(true);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::SandboxedWithNetwork));
+    assert!(reaches(Sandbox::SandboxedWithNetwork));
+    backend.set_network(false);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    assert!(!reaches(Sandbox::Sandboxed));
+}
+
+#[test]
+fn the_network_setting_leaves_full_auto_without_the_sandbox_as_you() {
+    let backend = sandboxed(Path::new("/bin/sh"), Path::new("."), FullAuto::Unsandboxed);
+    backend.set_network(true);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Unsandboxed));
 }
 
 #[cfg(unix)]

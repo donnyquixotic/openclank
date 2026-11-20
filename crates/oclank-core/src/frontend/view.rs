@@ -102,6 +102,11 @@ impl Activity {
         self.view
     }
 
+    /// Shows as much as `view` does from the next call or request on.
+    pub const fn set_view(&mut self, view: View) {
+        self.view = view;
+    }
+
     /// Whether the call `op` runs a command.
     #[must_use]
     pub fn is_command(&self, op: Op) -> bool {

@@ -1,8 +1,9 @@
-//! Setup's change to the configuration: the chosen model, the endpoint it
-//! is on, and an entry for a model the catalog lacks. The change is made in
-//! the file's own text, so whatever else the user wrote, comments included,
-//! stays as it was; the result is checked exactly as the configuration is
-//! read, and only then replaces the file, whole, through a rename.
+//! Changes to the configuration: setup's, the chosen model, the endpoint it
+//! is on, and an entry for a model the catalog lacks, and the `/config`
+//! panel's. A change is made in the file's own text, so whatever else the
+//! user wrote, comments included, stays as it was; the result is checked
+//! exactly as the configuration is read, and only then replaces the file,
+//! whole, through a rename.
 
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -60,9 +61,22 @@ impl NewEntry {
 ///
 /// As [`edited`], and when the file cannot be written.
 pub(crate) fn write(dir: &Path, change: &Change<'_>) -> Result<PathBuf, ConfigError> {
+    rewrite(dir, |document| apply(document, change))
+}
+
+/// Makes the change `apply` makes to the configuration in `dir`, as it is
+/// on disk now, creating it if need be, and returns the file's path.
+///
+/// # Errors
+///
+/// As [`write`], with `apply`'s reason when it can't make the change.
+pub(crate) fn rewrite(
+    dir: &Path,
+    apply: impl FnOnce(&mut DocumentMut) -> Result<(), &'static str>,
+) -> Result<PathBuf, ConfigError> {
     let path = dir.join(FILE);
     let before = read(&path)?;
-    let edited = edit(&path, before.as_deref().unwrap_or_default(), change)?;
+    let edited = edit(&path, before.as_deref().unwrap_or_default(), apply)?;
     if let Err(source) = replace(dir, &path, &edited) {
         // The write may have replaced the file before it failed, so what
         // was there goes back, or the new file goes.
@@ -99,17 +113,21 @@ fn remove(path: &Path) -> io::Result<()> {
 pub(crate) fn edited(dir: &Path, change: &Change<'_>) -> Result<String, ConfigError> {
     let path = dir.join(FILE);
     let text = read(&path)?.unwrap_or_default();
-    edit(&path, &text, change)
+    edit(&path, &text, |document| apply(document, change))
 }
 
-/// `text`, the file at `path`, with `change` made, checked as it would be
-/// read.
-fn edit(path: &Path, text: &str, change: &Change<'_>) -> Result<String, ConfigError> {
+/// `text`, the file at `path`, with the change `apply` makes, checked as it
+/// would be read.
+fn edit(
+    path: &Path,
+    text: &str,
+    apply: impl FnOnce(&mut DocumentMut) -> Result<(), &'static str>,
+) -> Result<String, ConfigError> {
     let path = path.to_owned();
     let mut document: DocumentMut = text.parse().map_err(|error: toml_edit::TomlError| {
         parse_error(&path, text, error.message(), error.span())
     })?;
-    apply(&mut document, change).map_err(|reason| ConfigError::Edit {
+    apply(&mut document).map_err(|reason| ConfigError::Edit {
         path: path.clone(),
         reason,
     })?;

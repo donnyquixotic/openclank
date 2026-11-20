@@ -60,7 +60,7 @@ pub(crate) const HELP: [&str; 28] = [
     "  /permissions [mode]  show the mode and the rules, or switch the mode",
     "  /resume [number]     pick one of this folder's other sessions to resume",
     "  /cost                what this session has spent",
-    "  /config              the settings and the files they come from",
+    "  /config              change your settings; lists the files they come from",
     "  /compact             summarize the earlier turns to free context",
     "  /undo                put back the files the last turn changed; again for the turn before",
     "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)",

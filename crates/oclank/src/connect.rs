@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::{env, iter};
 
 use oclank_core::frontend::View;
-use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider};
+use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider, Reasoning};
 use oclank_core::record::{Binding, PermissionMode};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened, Roles};
@@ -266,6 +266,17 @@ impl Switchable {
                 .chain(iter::once(self.echo.clone()))
                 .collect()
         })
+    }
+
+    /// Whether a model takes an effort level, as the catalog says.
+    pub(crate) fn reasoning(&self) -> impl Fn(&ModelRef) -> bool + use<> {
+        let catalog = self.catalog.clone();
+        move |model| {
+            catalog
+                .as_ref()
+                .and_then(|catalog| catalog.entry(model))
+                .is_some_and(|entry| entry.reasoning != Reasoning::None)
+        }
     }
 
     /// What `/models` shows: one line for each model [`Self::names`]

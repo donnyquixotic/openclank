@@ -122,9 +122,14 @@ fn run(
     }
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Published);
-    let mut app = App::new(Arc::clone(&connection.redactor))
+    let mut app = App::new(Arc::clone(&connection.redactor));
+    if let Some(personal) = place.personal() {
+        app = app.with_personal(Box::new(personal));
+    }
+    let mut app = app
         .with_full_auto(sandboxing.full_auto(connection.network))
         .with_models(connection.models.names())
+        .with_reasoning(connection.models.reasoning())
         .with_listing(connection.models.listing())
         .with_view(connection.view)
         .with_settings(place.settings())

@@ -1,0 +1,336 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use oclank_core::frontend::{Command, EventKind, View};
+use oclank_core::provider::ModelRef;
+use oclank_core::record::{Effort, ModeSet, PermissionMode, RecordBody};
+use oclank_core::tools::command::FullAuto;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+use crate::app::App;
+use crate::row::Row;
+use crate::settings::{Change, Personal, Values};
+use crate::testing::{OP, event, header, record};
+
+const MODEL: &str = "openrouter/vendor/model";
+const NEXT: &str = "openrouter/vendor/next";
+/// A model that reasons but isn't among the ones `/model` lists.
+const OTHER: &str = "openrouter/vendor/other";
+
+/// A configuration file in memory: what it holds, what was saved to it,
+/// and whether saving fails.
+#[derive(Clone)]
+struct File {
+    holds: Rc<RefCell<Result<Values, String>>>,
+    saved: Rc<RefCell<Vec<Change>>>,
+    refuses: Option<&'static str>,
+}
+
+impl File {
+    fn holding(values: Values) -> Self {
+        Self {
+            holds: Rc::new(RefCell::new(Ok(values))),
+            saved: Rc::default(),
+            refuses: None,
+        }
+    }
+
+    fn saved(&self) -> Vec<Change> {
+        self.saved.borrow().clone()
+    }
+}
+
+impl Personal for File {
+    fn read(&self) -> Result<Values, String> {
+        self.holds.borrow().clone()
+    }
+
+    fn save(&self, change: &Change) -> Result<(), String> {
+        if let Some(reason) = self.refuses {
+            return Err(reason.to_owned());
+        }
+        self.saved.borrow_mut().push(change.clone());
+        let mut holds = self.holds.borrow_mut();
+        let values = holds.as_mut().unwrap();
+        match change.clone() {
+            Change::Model(model) => values.model = Some(model),
+            Change::Mode(mode) => values.mode = Some(mode),
+            Change::Effort(effort) => values.effort = effort,
+            Change::View(view) => values.view = view,
+            Change::Planner(model) => values.planner = model,
+            Change::Reviewer(model) => values.reviewer = model,
+            Change::Agents(model) => values.agents = model,
+            Change::Network(network) => values.network = network,
+        }
+        Ok(())
+    }
+}
+
+fn model(name: &str) -> ModelRef {
+    name.parse().unwrap()
+}
+
+/// A session on [`MODEL`], which reasons, that can switch to [`NEXT`],
+/// which doesn't, with `file` as its configuration; [`OTHER`] reasons too.
+fn app(file: &File) -> App {
+    let mut app = App::new(Arc::default())
+        .with_personal(Box::new(file.clone()))
+        .with_models(vec![model(MODEL), model(NEXT)])
+        .with_reasoning(|reasons| [model(MODEL), model(OTHER)].contains(reasons))
+        .with_settings(vec![
+            "configuration: ~/.config/oclank/config.toml".to_owned(),
+        ]);
+    app.apply(&record(header("vendor/model")));
+    app
+}
+
+fn press(app: &mut App, code: KeyCode) -> Option<Command> {
+    app.key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+/// Opens `/config`.
+fn open(app: &mut App) {
+    app.paste("/config");
+    assert_eq!(press(app, KeyCode::Enter), None);
+}
+
+/// Moves `down` lines in the open list and presses Enter.
+fn pick(app: &mut App, down: usize) -> Option<Command> {
+    for _ in 0..down {
+        assert_eq!(press(app, KeyCode::Down), None);
+    }
+    press(app, KeyCode::Enter)
+}
+
+/// The open list, as drawn.
+fn list(app: &App) -> Vec<String> {
+    app.picker
+        .as_ref()
+        .map(|(picker, _)| picker.rows().iter().map(Row::text).collect())
+        .unwrap_or_default()
+}
+
+fn notices(app: &mut App) -> Vec<String> {
+    app.take_finished(100)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn config_opens_a_panel_of_the_eight_settings_under_the_files_it_read() {
+    let file = File::holding(Values {
+        model: Some(model(MODEL)),
+        agents: Some(model(NEXT)),
+        ..Values::default()
+    });
+    let mut app = app(&file);
+    open(&mut app);
+    assert!(notices(&mut app).contains(&"configuration: ~/.config/oclank/config.toml".into()));
+    assert_eq!(
+        list(&app),
+        [
+            "Settings:",
+            "› Default model    openrouter/vendor/model",
+            "  Default mode     ask",
+            "  Effort           model default",
+            "  View             normal",
+            "  Planner          use fallback: session model",
+            "  Reviewer         use fallback: agents model (openrouter/vendor/next)",
+            "  Agents           openrouter/vendor/next",
+            "  Sandbox network  off",
+            "↑↓ to move, Enter to pick, Esc to close",
+        ]
+    );
+}
+
+#[test]
+fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(list(&app)[1], "› Default model    not set");
+    assert_eq!(pick(&mut app, 1), None);
+    assert_eq!(
+        list(&app),
+        [
+            "Default mode",
+            "  read-only",
+            "› ask",
+            "  auto-edit",
+            "  full-auto",
+            "↑↓ to move, Enter to pick, Esc to close",
+        ]
+    );
+    assert_eq!(
+        pick(&mut app, 2),
+        None,
+        "the mode applies at the next session"
+    );
+    assert_eq!(file.saved(), [Change::Mode(PermissionMode::FullAuto)]);
+    assert_eq!(list(&app)[2], "› Default mode     full-auto");
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(list(&app)[0], "Default mode");
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert_eq!(list(&app)[2], "› Default mode     full-auto");
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    assert!(app.picker.is_none());
+    assert_eq!(file.saved().len(), 1);
+}
+
+#[test]
+fn effort_offers_the_levels_of_a_model_that_reasons_and_applies_from_the_next_turn() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 2), None);
+    assert_eq!(
+        list(&app)[1..6],
+        ["› model default", "  low", "  medium", "  high", "  max"]
+    );
+    assert_eq!(
+        pick(&mut app, 3),
+        Some(Command::SetEffort(Some(Effort::High)))
+    );
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(press(&mut app, KeyCode::Home), None);
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::SetEffort(None))
+    );
+    assert_eq!(
+        file.saved(),
+        [Change::Effort(Some(Effort::High)), Change::Effort(None)]
+    );
+    assert_eq!(press(&mut app, KeyCode::Esc), None);
+    app.apply(&record(header("vendor/next")));
+    open(&mut app);
+    assert_eq!(pick(&mut app, 2), None);
+    assert_eq!(
+        list(&app)[1..],
+        ["› model default", "↑↓ to move, Enter to pick, Esc to close"]
+    );
+}
+
+#[test]
+fn effort_offers_the_levels_of_a_session_model_that_reasons_outside_the_model_list() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    app.apply(&record(header("vendor/other")));
+    open(&mut app);
+    assert_eq!(pick(&mut app, 2), None);
+    assert_eq!(list(&app)[5], "  max");
+    assert_eq!(
+        pick(&mut app, 4),
+        Some(Command::SetEffort(Some(Effort::Max)))
+    );
+}
+
+#[test]
+fn the_view_applies_at_once() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 3), None);
+    assert_eq!(pick(&mut app, 1), None);
+    assert_eq!(file.saved(), [Change::View(View::Verbose)]);
+    app.apply(&event(EventKind::ReasoningDelta {
+        op: OP,
+        attempt: 1,
+        text: "Checking the tests.".to_owned(),
+    }));
+    assert_eq!(app.transcript.live()[0][1].text(), "Checking the tests.");
+}
+
+#[test]
+fn a_role_set_to_its_fallback_has_its_key_removed() {
+    let file = File::holding(Values {
+        agents: Some(model(NEXT)),
+        ..Values::default()
+    });
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 6), None);
+    assert_eq!(
+        list(&app)[1..4],
+        [
+            "  use fallback: session model",
+            "  openrouter/vendor/model",
+            "› openrouter/vendor/next"
+        ]
+    );
+    assert_eq!(press(&mut app, KeyCode::Home), None);
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(file.saved(), [Change::Agents(None)]);
+    assert_eq!(
+        list(&app)[7],
+        "› Agents           use fallback: session model"
+    );
+}
+
+#[test]
+fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file).with_full_auto(FullAuto::Sandboxed);
+    app.apply(&record(RecordBody::Mode(ModeSet {
+        mode: PermissionMode::FullAuto,
+    })));
+    open(&mut app);
+    assert_eq!(pick(&mut app, 7), None);
+    assert_eq!(pick(&mut app, 1), Some(Command::SetNetwork(true)));
+    assert_eq!(file.saved(), [Change::Network(true)]);
+    assert!(
+        app.status
+            .line(120)
+            .to_string()
+            .contains("full-auto (network)")
+    );
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(press(&mut app, KeyCode::Home), None);
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::SetNetwork(false))
+    );
+    assert!(!app.status.line(120).to_string().contains("network"));
+}
+
+#[test]
+fn a_failed_save_changes_nothing_and_says_why() {
+    let file = File {
+        refuses: Some("config.toml: Permission denied"),
+        ..File::holding(Values::default())
+    };
+    let mut app = app(&file).with_full_auto(FullAuto::Sandboxed);
+    open(&mut app);
+    notices(&mut app);
+    assert_eq!(pick(&mut app, 7), None);
+    assert_eq!(pick(&mut app, 1), None, "the network isn't turned on");
+    assert_eq!(app.status.full_auto, FullAuto::Sandboxed);
+    assert_eq!(
+        notices(&mut app),
+        ["", "Not saved: config.toml: Permission denied"]
+    );
+    assert_eq!(list(&app)[8], "› Sandbox network  off");
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(pick(&mut app, 2), None);
+    app.apply(&event(EventKind::ReasoningDelta {
+        op: OP,
+        attempt: 1,
+        text: "Checking.".to_owned(),
+    }));
+    assert!(app.transcript.live().is_empty(), "the view stays normal");
+}
+
+#[test]
+fn a_file_that_cant_be_read_is_reported_and_nothing_opens() {
+    let file = File::holding(Values::default());
+    *file.holds.borrow_mut() = Err("config.toml, line 3: expected `=`".to_owned());
+    let mut app = app(&file);
+    open(&mut app);
+    assert!(app.picker.is_none());
+    assert!(notices(&mut app).contains(
+        &"The settings can't be changed until the file is fixed: config.toml, line 3: expected `=`"
+            .to_owned()
+    ));
+}

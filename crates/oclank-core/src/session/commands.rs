@@ -226,9 +226,16 @@ impl Session {
             Command::Answer { op, answer } => self.answer_prompt(op, answer),
             Command::AnswerAlways { op, rules } => self.answer_always(op, &rules),
             Command::SetModel(binding) => self.set_model(binding),
+            Command::SetEffort(effort) => self.set_effort(effort),
             Command::SetMode(mode) => {
                 self.planned_from = None;
                 self.set_mode(mode)
+            }
+            Command::SetNetwork(network) => {
+                if let Some(shell) = &self.shell {
+                    shell.set_network(network);
+                }
+                Ok(())
             }
             Command::ShowPermissions => {
                 self.show_permissions();

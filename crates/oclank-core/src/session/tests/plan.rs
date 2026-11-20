@@ -3,8 +3,8 @@
 //! conversation or from the plan alone.
 
 use super::*;
-use crate::frontend::Command;
-use crate::record::{Compacted, ModeSet, PermissionMode, UserInput};
+use crate::frontend::{Command, Submission};
+use crate::record::{Binding, Compacted, InputSource, ModeSet, PermissionMode, UserInput};
 use crate::session::inbox::Inbound;
 
 fn send(h: &mut Harness, command: Command) {
@@ -323,6 +323,71 @@ fn a_compaction_after_leaving_planning_runs_on_the_session_model() {
             .unwrap()
             .starts_with("Summarize")
     );
+}
+
+#[test]
+fn an_effort_set_to_the_models_default_reaches_the_next_request_without_one() {
+    let planner = Arc::new(FakeProvider::new(Vec::new()));
+    let other = Arc::new(FakeProvider::reasoning(vec![reply("One."), reply("Two.")]));
+    let mut h = with_planner(Vec::new(), &planner, &other, Roles::default());
+    let high = Binding {
+        effort: Some(crate::record::Effort::High),
+        ..other_model()
+    };
+    for effort in [Command::SetModel(high), Command::SetEffort(None)] {
+        send(&mut h, effort);
+        send(
+            &mut h,
+            Command::Submit(Submission {
+                text: "Go.".to_owned(),
+                source: InputSource::Tui,
+            }),
+        );
+        run(&mut h);
+    }
+    let efforts: Vec<_> = other
+        .requests()
+        .iter()
+        .map(|request| request.effort)
+        .collect();
+    assert_eq!(efforts, [Some(crate::record::Effort::High), None]);
+}
+
+#[test]
+fn a_switch_after_an_effort_is_set_keeps_that_effort() {
+    let planner = Arc::new(FakeProvider::reasoning(vec![reply("Two.")]));
+    let other = Arc::new(FakeProvider::reasoning(vec![reply("One.")]));
+    let mut h = with_planner(Vec::new(), &planner, &other, Roles::default());
+    let go = || {
+        Command::Submit(Submission {
+            text: "Go.".to_owned(),
+            source: InputSource::Tui,
+        })
+    };
+    send(
+        &mut h,
+        Command::SetModel(Binding {
+            effort: Some(crate::record::Effort::High),
+            ..other_model()
+        }),
+    );
+    send(&mut h, go());
+    run(&mut h);
+    send(&mut h, Command::SetEffort(None));
+    send(
+        &mut h,
+        Command::SetModel(Binding {
+            model: "planner".to_owned(),
+            ..other_model()
+        }),
+    );
+    send(&mut h, go());
+    run(&mut h);
+    assert_eq!(
+        other.requests()[0].effort,
+        Some(crate::record::Effort::High)
+    );
+    assert_eq!(planner.requests()[0].effort, None);
 }
 
 #[test]
