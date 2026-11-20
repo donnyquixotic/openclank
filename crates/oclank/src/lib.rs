@@ -106,8 +106,8 @@ pub fn run() -> ExitCode {
 
 /// Prints `shell`'s completion script on standard output.
 fn completion(shell: Shell) -> ExitCode {
-    // Generated whole first: clap_complete panics on a failed write, and a
-    // reader that stops early, such as `head`, is not a crash.
+    // Generated whole first, since clap_complete panics on a failed write,
+    // such as to a reader that has gone.
     let mut script = Vec::new();
     clap_complete::generate(shell, &mut Cli::command(), "oclank", &mut script);
     match io::stdout().lock().write_all(&script) {
