@@ -208,6 +208,11 @@ impl Place {
         )
     }
 
+    /// The top of the workspace's Git working tree, if it lies in one.
+    pub(crate) fn git_root(&self) -> Option<&Path> {
+        self.workspace.git_root()
+    }
+
     /// The model the resumed session names last, when its records can be
     /// read; opening it says why they cannot.
     fn recorded_model(&self) -> Option<String> {
