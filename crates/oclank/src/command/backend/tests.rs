@@ -230,13 +230,12 @@ fn a_protected_folder_reached_through_a_link_inside_stops_full_auto_and_its_comm
         "Not run: the sandbox can't protect `{0}`, because `{0}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
         link.display()
     );
-    let mut refused = backend(Path::new("/bin/sh"), &work);
-    refused.environment = path();
-    symlink(&elsewhere, &link).unwrap();
-    assert_eq!(refused.full_auto(), Err(message.clone()));
-    fs::remove_file(&link).unwrap();
     let mut entered = backend(Path::new("/bin/sh"), &work);
     entered.environment = path();
+    symlink(&elsewhere, &link).unwrap();
+    assert_eq!(entered.full_auto(), Err(message.clone()));
+    // Once the link is replaced as the message says, the next try enters.
+    fs::remove_file(&link).unwrap();
     assert_eq!(entered.full_auto(), Ok(FullAuto::Sandboxed));
     symlink(&elsewhere, &link).unwrap();
     assert!(matches!(

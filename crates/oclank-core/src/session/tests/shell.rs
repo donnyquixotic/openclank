@@ -784,26 +784,25 @@ fn an_ask_ruled_command_runs_outside_on_yes() {
 #[test]
 fn only_your_allow_rule_lets_a_command_leave_the_sandbox_unasked() {
     let project = Project::new("allow = [\"npm install\"]\n");
-    let (list, version) = (outside("ls"), outside("cargo --version"));
-    let ran = turn(
-        &project,
-        PermissionMode::FullAuto,
-        &[&list, &version],
-        vec![NO, NO],
-    );
+    // None of these runs a program your rules name, but each starts a
+    // shell outside, which a sandboxed command could have replaced.
+    let calls = ["ls", "cargo --version", "# nothing", "CI=1"].map(outside);
+    let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+    let ran = turn(&project, PermissionMode::FullAuto, &calls, vec![NO; 4]);
     assert_eq!(ran.commands, Vec::<String>::new());
-    assert_eq!(ran.outside_prompts(), [true, true]);
+    assert_eq!(ran.outside_prompts(), [true; 4]);
 }
 
 #[test]
 fn headless_full_auto_runs_an_allowed_call_outside_and_refuses_one_that_would_ask() {
     let project = Project::new("allow = [\"npm install\"]\n");
-    let (install, list) = (outside("npm install"), outside("ls"));
+    let calls = ["npm install", "ls", "# nothing", "CI=1"].map(outside);
+    let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
     let ran = turn_with(
         &project,
         PermissionMode::FullAuto,
         Ending::Exec,
-        &[&install, &list],
+        &calls,
         Vec::new(),
         &[],
         &|| {},
@@ -811,11 +810,12 @@ fn headless_full_auto_runs_an_allowed_call_outside_and_refuses_one_that_would_as
     );
     assert_eq!(ran.commands, ["npm install"]);
     assert_eq!(ran.placed, [Sandbox::Outside]);
-    let refused = ran.outcomes()[1];
-    assert_eq!(
-        (refused.status, refused.reason),
-        (ToolStatus::Denied, Some(DenyReason::User))
-    );
+    for refused in &ran.outcomes()[1..] {
+        assert_eq!(
+            (refused.status, refused.reason),
+            (ToolStatus::Denied, Some(DenyReason::User))
+        );
+    }
 }
 
 #[test]

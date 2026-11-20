@@ -152,30 +152,6 @@ enum Need {
 /// Decides `command` under `context`.
 #[must_use]
 pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
-    decide_with(command, context, Allowances::RulesAndBuiltIns)
-}
-
-/// Decides `command` for a call that asks to leave the sandbox: as in ask
-/// mode, except that only your allow rules let it run without asking.
-#[must_use]
-pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
-    let context = Context {
-        mode: PermissionMode::Ask,
-        ..*context
-    };
-    decide_with(command, &context, Allowances::Rules)
-}
-
-/// What lets a part run without asking, beside the mode.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Allowances {
-    RulesAndBuiltIns,
-    /// Your allow rules alone, not the built-in read-only commands and
-    /// version checks.
-    Rules,
-}
-
-fn decide_with(command: &str, context: &Context<'_>, allowances: Allowances) -> Verdict {
     let Some(line) = CommandLine::parse(command) else {
         return asks("The command uses syntax OpenClank does not read, so it asks.");
     };
@@ -202,7 +178,7 @@ fn decide_with(command: &str, context: &Context<'_>, allowances: Allowances) -> 
         // Nested parts escape no ask: a secret or a push inside a subshell
         // still asks.
         for part in line.nested() {
-            if let Need::Asks { reason, .. } = context.need(part, false, false, false, allowances) {
+            if let Need::Asks { reason, .. } = context.need(part, false, false, false) {
                 return asks(&reason.unwrap_or_default());
             }
         }
@@ -227,10 +203,34 @@ fn decide_with(command: &str, context: &Context<'_>, allowances: Allowances) -> 
     let needs = line.parts().iter().map(|part| {
         (
             part,
-            context.need(part, changes_directory, only_reads, alone, allowances),
+            context.need(part, changes_directory, only_reads, alone),
         )
     });
     verdict(needs, context.mode)
+}
+
+/// Decides `command` for a call that asks to leave the sandbox: as in ask
+/// mode, except that it runs without asking only when your allow rules
+/// cover every part of it. Nothing else does, not a built-in read-only
+/// command, a version check or a line with no command, since a sandboxed
+/// command could have replaced the program or shell they start.
+#[must_use]
+pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
+    let asked = Context {
+        mode: PermissionMode::Ask,
+        ..*context
+    };
+    let verdict = decide(command, &asked);
+    let covered = CommandLine::parse(command).is_some_and(|line| {
+        !line.parts().is_empty()
+            && line.all().all(|part| {
+                !part.words().is_empty() && context.rules.matching(Decision::Allow, part).is_some()
+            })
+    });
+    if verdict.decision == Decision::Allow && !covered {
+        return asks("Only your allow rules run a command outside the sandbox without asking.");
+    }
+    verdict
 }
 
 /// Combines what each part needs: the command runs only if every part does.
@@ -385,16 +385,9 @@ fn basename(program: &str) -> &str {
 
 impl Context<'_> {
     /// What one top-level part needs under the mode and the rules, when the
-    /// command changes directory, when its every part only reads, when the
-    /// part is the whole command, and with `allowances`.
-    fn need(
-        &self,
-        part: &Part,
-        changes_directory: bool,
-        only_reads: bool,
-        alone: bool,
-        allowances: Allowances,
-    ) -> Need {
+    /// command changes directory, when its every part only reads, and when
+    /// the part is the whole command.
+    fn need(&self, part: &Part, changes_directory: bool, only_reads: bool, alone: bool) -> Need {
         let safe = !part.assignment_expands()
             && part
                 .assignments()
@@ -452,9 +445,6 @@ impl Context<'_> {
         }
         if self.mode == PermissionMode::FullAuto {
             return Need::Runs("Full-auto runs commands without asking.".to_owned());
-        }
-        if allowances == Allowances::Rules {
-            return self.asks(part, None);
         }
         if !safe {
             return unsafe_assignment();

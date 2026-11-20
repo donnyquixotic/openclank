@@ -32,7 +32,7 @@ pub(super) struct Backend {
     #[cfg(target_os = "linux")]
     pub(super) temp: TempDir,
     /// How full-auto runs commands, settled the first time it starts.
-    pub(super) full_auto: OnceLock<Result<Placing, String>>,
+    pub(super) full_auto: OnceLock<Placing>,
 }
 
 /// Where full-auto runs the commands it doesn't ask about.
@@ -130,7 +130,7 @@ impl Backend {
                 &self.environment,
             )),
             #[cfg(target_os = "linux")]
-            (Sandbox::Sandboxed, Some(Ok(Placing::Sandbox(sandbox)))) => sandbox
+            (Sandbox::Sandboxed, Some(Placing::Sandbox(sandbox))) => sandbox
                 .launch(&self.shell, call.command(), &self.environment)
                 .map_err(|error| match error {
                     sandbox::NotRun::Filter(error) => CommandError::Start(error),
@@ -163,12 +163,18 @@ impl CommandBackend for Backend {
     }
 
     fn full_auto(&self) -> Result<FullAuto, String> {
-        match self.full_auto.get_or_init(|| self.start_full_auto()) {
+        // A refusal isn't kept, so the next try sees what you fixed.
+        let placing = if let Some(placing) = self.full_auto.get() {
+            placing
+        } else {
+            let started = self.start_full_auto()?;
+            self.full_auto.get_or_init(|| started)
+        };
+        Ok(match placing {
             #[cfg(target_os = "linux")]
-            Ok(Placing::Sandbox(_)) => Ok(FullAuto::Sandboxed),
-            Ok(Placing::Unsandboxed) => Ok(FullAuto::Unsandboxed),
-            Err(why) => Err(why.clone()),
-        }
+            Placing::Sandbox(_) => FullAuto::Sandboxed,
+            Placing::Unsandboxed => FullAuto::Unsandboxed,
+        })
     }
 }
 
