@@ -113,6 +113,7 @@ impl Backend {
     }
 
     #[cfg(not(target_os = "linux"))]
+    #[expect(clippy::unused_self, reason = "the same signature as the Linux sandbox's")]
     fn sandbox(&self) -> Result<Placing, String> {
         Err(format!(
             "sandbox unavailable: {}. Full-auto needs --no-sandbox",
