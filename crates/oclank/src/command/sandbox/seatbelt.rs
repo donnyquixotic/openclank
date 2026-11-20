@@ -129,10 +129,14 @@ impl Sandbox {
             let rule = format!("(deny file-write* (subpath (param \"{key}\")))\n");
             (key, rule, path.as_path())
         });
-        // Renaming or removing a folder above a protected path would move it
-        // away, and a rename is an unlink of its old name.
+        // Renaming or removing a writable place, or a folder between one and
+        // a protected path, would move that path away from its rule, and a
+        // rename is an unlink of its old name.
         let pinned = self.pinned(&protected);
-        let fixed = pinned.into_iter().enumerate().map(|(index, path)| {
+        let places_and_pinned = [self.workspace.as_path(), &self.temp]
+            .into_iter()
+            .chain(pinned);
+        let fixed = places_and_pinned.enumerate().map(|(index, path)| {
             let key = format!("PINNED_{index}");
             let rule = format!(
                 "(deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal (param \"{key}\"))))\n"

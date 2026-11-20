@@ -87,6 +87,22 @@ fn nothing_in_git_can_be_written_made_renamed_or_removed_with_its_hooks_present_
 }
 
 #[test]
+fn the_workspace_and_the_temp_directory_cant_be_moved_to_change_what_they_protect() {
+    let fixture = Fixture::new();
+    fixture.git(&["init", "--quiet"]);
+    let git = fixture.workspace.join(".git");
+    let before = listing(&git);
+    let work = fixture.workspace.display();
+    // Moved into the other writable place, `.git` would be writable there.
+    fixture.refuses(&[
+        &format!("cd / && mv {work} \"$TMPDIR/moved\""),
+        &format!("cd / && mv \"$TMPDIR\" {work}/temp"),
+    ]);
+    assert_eq!(listing(&git), before);
+    assert!(fixture.temp.path().is_dir());
+}
+
+#[test]
 fn a_git_file_and_the_directory_it_names_are_read_only_and_stay_in_place_whatever_its_name() {
     // `r?po` matches either name in the C locale the commands run in. APFS
     // takes only names that are UTF-8.
@@ -394,7 +410,9 @@ impl Segment {
             ])
             .output()
             .unwrap();
-        Self(String::from_utf8(made.stdout).unwrap().trim().to_owned())
+        let id = String::from_utf8(made.stdout).unwrap().trim().to_owned();
+        assert!(id.parse::<u32>().is_ok(), "no segment: {id}");
+        Self(id)
     }
 }
 
