@@ -1,6 +1,6 @@
 //! The `web_fetch` adapter against an offline loopback server: HTML
-//! rendered as text, redirects within the host followed and others named,
-//! the download bound, and failures.
+//! rendered as text, a declared charset decoded, redirects within the host
+//! followed and others named, the download bound, and failures.
 
 // The crate only compiles as a test, and the attribute lets the test
 // exemptions for `unwrap`, `expect` and `panic` apply to the helpers too.
@@ -134,6 +134,35 @@ fn html_is_rendered_as_text_without_scripts_or_styles() {
     assert!(!page.cut);
     let head = server.heads()[0].to_ascii_lowercase();
     assert!(head.contains("accept: text/markdown"), "{head}");
+}
+
+#[test]
+fn a_page_is_decoded_from_the_charset_its_server_declares() {
+    let pages: [(&str, &[u8], &str); 6] = [
+        (
+            "text/html; charset=windows-1252",
+            b"<p>\xe9t\xe9</p>",
+            "été",
+        ),
+        ("text/plain; charset=Shift_JIS", b"\x93\xfa\x96\x7b", "日本"),
+        ("text/plain; charset=\"ISO-8859-1\"", b"na\xefve", "naïve"),
+        (
+            "text/plain; charset=latin1",
+            b"\xef\xbb\xbf\xc3\xa9t\xc3\xa9",
+            "été",
+        ),
+        (
+            "text/plain; charset=no-such-charset",
+            "café".as_bytes(),
+            "café",
+        ),
+        ("text/plain", "café".as_bytes(), "café"),
+    ];
+    for (content_type, body, text) in pages {
+        let server = Server::serve(move |_| Some(ok(content_type, body)));
+        let page = page(fetch(&server.url("/")));
+        assert_eq!(page.text.trim(), text, "{content_type}");
+    }
 }
 
 #[test]

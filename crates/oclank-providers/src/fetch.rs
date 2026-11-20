@@ -1,9 +1,11 @@
 //! The `web_fetch` adapter: one GET per call, through the proxy if one is
 //! set and with no cookies, redirects followed only within the host, the body
-//! read up to the download bound, and HTML rendered as text.
+//! read up to the download bound and decoded from the charset it declares,
+//! and HTML rendered as text.
 
 use std::time::Duration;
 
+use encoding_rs::{Encoding, UTF_8};
 use oclank_core::tools::web_fetch::{FetchError, Fetched, Fetcher, MAX_DOWNLOAD_BYTES, Page};
 use oclank_core::tools::{Stop, Stopped};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
@@ -62,16 +64,18 @@ impl WebFetcher {
     /// task raced under the same stop, so a long render cannot outlast it.
     async fn fetch_under(&self, url: &Url, stop: &Stop) -> Result<Fetched, FetchError> {
         let deadline = Instant::from_std(stop.deadline());
-        let (page_url, kind, body, cut) = match within(self.download(url), stop, deadline).await?? {
-            Downloaded::Redirect(target) => return Ok(Fetched::Redirect(target)),
-            Downloaded::Body {
-                url,
-                kind,
-                body,
-                cut,
-            } => (url, kind, body, cut),
-        };
-        let rendering = tokio::task::spawn_blocking(move || render(&kind, &body));
+        let (page_url, kind, charset, body, cut) =
+            match within(self.download(url), stop, deadline).await?? {
+                Downloaded::Redirect(target) => return Ok(Fetched::Redirect(target)),
+                Downloaded::Body {
+                    url,
+                    kind,
+                    charset,
+                    body,
+                    cut,
+                } => (url, kind, charset, body, cut),
+            };
+        let rendering = tokio::task::spawn_blocking(move || render(&kind, charset, &body));
         let text = within(rendering, stop, deadline)
             .await?
             .map_err(|error| FetchError::Failed(error.to_string()))??;
@@ -100,7 +104,7 @@ impl WebFetcher {
         if !status.is_success() {
             return Err(FetchError::Status(status.to_string()));
         }
-        let kind = kind(&response)?;
+        let (kind, charset) = content_type(&response)?;
         let page_url = response.url().clone();
         let mut body = Vec::new();
         let mut cut = false;
@@ -116,6 +120,7 @@ impl WebFetcher {
         Ok(Downloaded::Body {
             url: page_url,
             kind,
+            charset,
             body,
             cut,
         })
@@ -141,6 +146,7 @@ enum Downloaded {
     Body {
         url: Url,
         kind: Kind,
+        charset: &'static Encoding,
         body: Vec<u8>,
         /// Whether it stopped at [`MAX_DOWNLOAD_BYTES`].
         cut: bool,
@@ -163,12 +169,14 @@ async fn within<F: Future>(
     }
 }
 
-/// The body as text: HTML rendered, other text as sent.
-fn render(kind: &Kind, body: &[u8]) -> Result<String, FetchError> {
+/// The body as text, decoded from `charset` unless it starts with a byte
+/// order mark: HTML rendered, other text as sent.
+fn render(kind: &Kind, charset: &'static Encoding, body: &[u8]) -> Result<String, FetchError> {
+    let (text, _, _) = charset.decode(body);
     match kind {
-        Kind::Html => html2text::from_read(body, RENDER_WIDTH)
+        Kind::Html => html2text::from_read(text.as_bytes(), RENDER_WIDTH)
             .map_err(|error| FetchError::Failed(error.to_string())),
-        Kind::Text => Ok(String::from_utf8_lossy(body).into_owned()),
+        Kind::Text => Ok(text.into_owned()),
     }
 }
 
@@ -198,13 +206,24 @@ enum Kind {
     Text,
 }
 
-/// The kind the response's content type names; none is taken as text.
-fn kind(response: &Response) -> Result<Kind, FetchError> {
+/// The kind and the charset the response's content type names: none is
+/// taken as text, and a charset missing or unknown as UTF-8.
+fn content_type(response: &Response) -> Result<(Kind, &'static Encoding), FetchError> {
     let Some(value) = response.headers().get(CONTENT_TYPE) else {
-        return Ok(Kind::Text);
+        return Ok((Kind::Text, UTF_8));
     };
     let value = value.to_str().unwrap_or_default().to_ascii_lowercase();
-    let essence = value.split(';').next().unwrap_or_default().trim();
+    let mut parts = value.split(';');
+    let essence = parts.next().unwrap_or_default().trim();
+    let charset = parts
+        .filter_map(|part| part.trim().strip_prefix("charset="))
+        .find_map(|label| Encoding::for_label(label.trim_matches('"').as_bytes()))
+        .unwrap_or(UTF_8);
+    Ok((kind(essence)?, charset))
+}
+
+/// The kind a content type's essence names.
+fn kind(essence: &str) -> Result<Kind, FetchError> {
     match essence {
         "text/html" | "application/xhtml+xml" => Ok(Kind::Html),
         "application/json" | "application/xml" | "application/javascript" => Ok(Kind::Text),

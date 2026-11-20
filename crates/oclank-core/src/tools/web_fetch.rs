@@ -44,7 +44,7 @@ pub enum Fetched {
 pub struct Page {
     /// Where the page was found, after redirects within the host.
     pub url: Url,
-    /// HTML rendered as text; other text as the server sent it.
+    /// Decoded from the charset the server declared, HTML rendered as text.
     pub text: String,
     /// Whether the download stopped at [`MAX_DOWNLOAD_BYTES`].
     pub cut: bool,

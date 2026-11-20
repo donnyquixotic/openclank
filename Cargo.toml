@@ -39,6 +39,8 @@ futures-util = { version = "0.3.34", default-features = false }
 url = "2.5.8"
 # HTML rendered as text for `web_fetch`.
 html2text = { version = "0.17.4", default-features = false }
+# Decodes a fetched page from the charset its server declares.
+encoding_rs = "0.8.44"
 # Typed command-line parsing.
 clap = { version = "4.6.7", features = ["derive"] }
 # The base64 an attached image travels in, already in the tree through the
