@@ -148,9 +148,10 @@ fn offered(
         .into_iter()
         .filter(|tool| enabled.is_none_or(|enabled| enabled.contains(&tool.name)))
         .map(|tool| {
-            let name = format!("{PREFIX}{}__{}", plain(server), plain(&tool.name));
+            let server = format!("{PREFIX}{}", plain(server));
             let offered = McpTool {
-                name,
+                name: format!("{server}__{}", plain(&tool.name)),
+                server,
                 description: tool.description,
                 parameters: tool.parameters,
             };
@@ -235,7 +236,9 @@ struct Listed {
 /// its answers.
 struct Client {
     child: Mutex<Child>,
-    input: Mutex<Option<ChildStdin>>,
+    /// Lines for the thread that writes the server's input, so a server
+    /// that stops reading never blocks a request; `None` once closed.
+    input: Mutex<Option<Sender<String>>>,
     waiting: Arc<Mutex<HashMap<u64, Sender<Answer>>>>,
     next_id: AtomicU64,
     /// Whether requests carry the current protocol's version.
@@ -274,7 +277,7 @@ impl Client {
         let (input, output) = (child.stdin.take(), child.stdout.take());
         let client = Self {
             child: Mutex::new(child),
-            input: Mutex::new(input),
+            input: Mutex::new(input.map(|input| write(name, input))),
             waiting: Arc::default(),
             next_id: AtomicU64::new(1),
             current: AtomicBool::new(true),
@@ -391,13 +394,14 @@ impl Client {
         waited
     }
 
-    /// Writes `message` as one line to the server's input.
+    /// Queues `message` as one line for the server's input.
     fn send(&self, message: &Value) -> Result<(), McpError> {
-        let line = format!("{message}\n");
-        let mut input = lock(&self.input);
         let gone = || McpError::Failed("the server exited".to_owned());
-        let input = input.as_mut().ok_or_else(gone)?;
-        input.write_all(line.as_bytes()).map_err(|_| gone())
+        lock(&self.input)
+            .as_ref()
+            .ok_or_else(gone)?
+            .send(format!("{message}\n"))
+            .map_err(|_| gone())
     }
 
     /// Reads the server's messages on a thread of its own, passing each
@@ -441,6 +445,23 @@ impl Drop for Client {
         }
         child.wait().ok();
     }
+}
+
+/// Starts the thread that writes the lines it is sent to `input`, until the
+/// sender is dropped or the server stops taking them.
+fn write(name: &str, mut input: ChildStdin) -> Sender<String> {
+    let (lines, queued) = mpsc::channel::<String>();
+    // Without the thread every send fails, as if the server had exited.
+    let _ = thread::Builder::new()
+        .name(format!("mcp-{name}-input"))
+        .spawn(move || {
+            for line in queued {
+                if input.write_all(line.as_bytes()).is_err() {
+                    break;
+                }
+            }
+        });
+    lines
 }
 
 /// The request a response answers, and its result or error; `None` for a

@@ -1,7 +1,8 @@
 //! A call of an MCP server's tool. A server runs as you, outside the
 //! sandbox, so a call asks unless an allow rule names the tool or its
 //! server, full-auto included; in read-only mode every call asks and offers
-//! no "always", and a deny rule refuses a call in every mode. The call runs
+//! no "always", and a deny rule refuses a call in every mode. While a rules
+//! file can't be read, every call asks, as every command does. The call runs
 //! on a worker thread while the session keeps serving input.
 
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use crate::record::{
     DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, PermissionMode, RecordBody, ToolIntent,
     ToolStatus,
 };
-use crate::tools::mcp::{McpError, McpServers};
+use crate::tools::mcp::{McpError, McpServers, McpTool};
 use crate::tools::{Stop, Stopped};
 
 /// How long a call may take (Codex's default).
@@ -28,17 +29,18 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const ASKS: &str = "A server's tool runs as you, outside the sandbox.";
 
 impl Session {
-    /// Decides the call of `name` with `args`, asking unless a rule allows
+    /// Decides the call of `tool` with `args`, asking unless a rule allows
     /// it, then calls it and writes the intent and outcome.
     pub(super) async fn mcp_call(
         &mut self,
         op: Op,
         servers: Arc<dyn McpServers>,
-        name: &str,
+        tool: &McpTool,
         args: JsonObject,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
-        if let Some(rule) = self.rules.matching_tool(Decision::Deny, name) {
+        let name = tool.name.as_str();
+        if let Some(rule) = self.rules.matching_tool(Decision::Deny, tool) {
             let text = format!("The rule `{rule}` denies this tool.");
             self.finish_call(
                 op,
@@ -52,8 +54,9 @@ impl Session {
         }
         let read_only = self.mode() == PermissionMode::ReadOnly;
         let allowed = !read_only
-            && self.rules.matching_tool(Decision::Ask, name).is_none()
-            && self.rules.matching_tool(Decision::Allow, name).is_some();
+            && self.rules.problems().is_empty()
+            && self.rules.matching_tool(Decision::Ask, tool).is_none()
+            && self.rules.matching_tool(Decision::Allow, tool).is_some();
         if !allowed {
             let display = change_display(
                 &self.redactor,

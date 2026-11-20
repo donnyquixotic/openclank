@@ -197,11 +197,11 @@ impl Offering {
 
     /// The offered tool named exactly `name`, with the backend it runs on.
     fn offered(&self, name: &str) -> Option<Offered> {
-        if self.mcp_tools.iter().any(|tool| tool.name == name) {
+        if let Some(tool) = self.mcp_tools.iter().find(|tool| tool.name == name) {
             return self
                 .mcp
                 .clone()
-                .map(|servers| Offered::Mcp(servers, name.to_owned()));
+                .map(|servers| Offered::Mcp(servers, tool.clone()));
         }
         let tool = self
             .tools
@@ -233,8 +233,8 @@ enum Offered {
     ReadOutput,
     WebFetch(Arc<dyn Fetcher>),
     Delegate,
-    /// A server's tool, by its name.
-    Mcp(Arc<dyn McpServers>, String),
+    /// A server's tool.
+    Mcp(Arc<dyn McpServers>, McpTool),
 }
 
 /// Whether `mode` offers the edit tools.
@@ -269,7 +269,7 @@ enum Route {
     ReadOutput(JsonObject),
     WebFetch(Arc<dyn Fetcher>, JsonObject),
     Delegate(JsonObject),
-    Mcp(Arc<dyn McpServers>, String, JsonObject),
+    Mcp(Arc<dyn McpServers>, McpTool, JsonObject),
 }
 
 /// The tool uses of `content`, in block order, as `offering` answers them
@@ -330,7 +330,7 @@ impl Offered {
             Self::ReadOutput => Route::ReadOutput(args),
             Self::WebFetch(fetcher) => Route::WebFetch(fetcher, args),
             Self::Delegate => Route::Delegate(args),
-            Self::Mcp(servers, name) => Route::Mcp(servers, name, args),
+            Self::Mcp(servers, tool) => Route::Mcp(servers, tool, args),
         }
     }
 }
@@ -415,8 +415,8 @@ impl Session {
                 Route::WebFetch(fetcher, args) => {
                     ran = self.web_fetch(op, fetcher, args, cancel).await?;
                 }
-                Route::Mcp(servers, name, args) => {
-                    ran = self.mcp_call(op, servers, &name, args, cancel).await?;
+                Route::Mcp(servers, tool, args) => {
+                    ran = self.mcp_call(op, servers, &tool, args, cancel).await?;
                 }
                 Route::Delegate(args) => match DelegateArgs::validate(&args) {
                     Ok(call) => self.delegate(op, args, call, cancel).await?,

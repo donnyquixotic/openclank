@@ -15,6 +15,8 @@ pub struct McpTool {
     /// `mcp__<server>__<tool>`, every character outside `[A-Za-z0-9_-]`
     /// made `_`.
     pub name: String,
+    /// `mcp__<server>`, the rule that names its whole server.
+    pub server: String,
     /// The server's own description.
     pub description: String,
     /// The JSON Schema of its arguments, as the server gives it.

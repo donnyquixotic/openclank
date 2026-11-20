@@ -14,21 +14,23 @@ use crate::fixture::Scratch;
 
 /// A stdio server for the tests. Its first argument picks the protocol:
 /// `current` answers `server/discover`, `legacy` refuses it and needs
-/// `initialize` first. Its tools are `echo`, which returns its arguments,
+/// `initialize` first, and `stall` is `current` but stops reading its input
+/// once `slow` is called. Its tools are `echo`, which returns its arguments,
 /// on one page and `slow`, which never answers, on a second; with `exit`
 /// it exits before answering anything. It writes the methods it was sent,
 /// with whether each carried the protocol version, to the file its second
 /// argument names, and the process ID of a child it leaves running, which
 /// ignores an interrupt.
 const SERVER: &str = r#"
-import json, subprocess, sys
+import json, subprocess, sys, time
 mode, log = sys.argv[1], sys.argv[2]
 child = subprocess.Popen(["sh", "-c", "trap '' INT; exec sleep 30"])
 with open(log + ".child", "w") as f:
     f.write(str(child.pid))
 if mode == "exit":
     sys.exit(1)
-ready = mode == "current"
+current = mode in ("current", "stall")
+ready = current
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
@@ -43,7 +45,7 @@ for line in sys.stdin:
             ready = True
         continue
     if method == "server/discover":
-        if mode == "current":
+        if current:
             send({"jsonrpc": "2.0", "id": id, "result": {"supportedVersions": ["2026-07-28"]}})
         else:
             send({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "no such method"}})
@@ -57,6 +59,8 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "slow", "description": "Never answers.", "inputSchema": schema}]}})
         else:
             send({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "echo", "description": "Echoes.", "inputSchema": schema}], "nextCursor": "two"}})
+    elif method == "tools/call" and message["params"]["name"] == "slow" and mode == "stall":
+        time.sleep(3600)
     elif method == "tools/call" and message["params"]["name"] == "echo":
         text = json.dumps(message["params"]["arguments"])
         send({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}]}})
@@ -239,4 +243,30 @@ fn ending_the_session_leaves_no_process_in_a_servers_group() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!alive(), "the server's child still runs");
+}
+
+#[test]
+fn a_server_that_stops_reading_its_input_still_lets_a_call_stop_on_time() {
+    let dir = Scratch::created("mcp");
+    let (servers, _) = started(&dir, &[("srv", server(&dir, "stall"))]);
+    let soon = || {
+        Stop::new(
+            CancellationToken::new(),
+            Instant::now() + Duration::from_millis(300),
+        )
+    };
+    let stalled = servers.call("mcp__srv__slow", &serde_json::Map::new(), &soon());
+    assert!(matches!(stalled, Err(McpError::Stopped(Stopped::TimedOut))));
+    // More than a pipe holds, which the stalled server never reads.
+    let large = json!({ "text": "x".repeat(1 << 20) })
+        .as_object()
+        .unwrap()
+        .clone();
+    let began = Instant::now();
+    let stopped = servers.call("mcp__srv__echo", &large, &soon());
+    assert!(matches!(stopped, Err(McpError::Stopped(Stopped::TimedOut))));
+    assert!(began.elapsed() < Duration::from_secs(5));
+    let ending = Instant::now();
+    drop(servers);
+    assert!(ending.elapsed() < Duration::from_secs(5));
 }

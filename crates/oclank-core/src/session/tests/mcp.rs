@@ -21,17 +21,14 @@ const TOOL: &str = "mcp__github__search";
 /// One server with one tool, answering each call as `answer` says and
 /// keeping the arguments it was called with.
 struct FakeServers {
+    tool: McpTool,
     answer: fn() -> Result<McpResult, McpError>,
     called: Mutex<Vec<String>>,
 }
 
 impl McpServers for FakeServers {
     fn tools(&self) -> Vec<McpTool> {
-        vec![McpTool {
-            name: TOOL.to_owned(),
-            description: "Searches GitHub.".to_owned(),
-            parameters: serde_json::from_str(r#"{"type":"object"}"#).unwrap(),
-        }]
+        vec![self.tool.clone()]
     }
 
     fn call(&self, name: &str, args: &JsonObject, _stop: &Stop) -> Result<McpResult, McpError> {
@@ -67,14 +64,14 @@ struct Turned {
 /// answered `answer`, and `rule_files` for "always".
 fn call(
     mode: PermissionMode,
-    rules: &[(Decision, &str)],
+    rules: Rules,
     answer: PromptAnswer,
     servers: FakeServers,
     rule_files: Option<RuleFiles>,
 ) -> Turned {
     let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![
-        calls(&[("c0", TOOL, r#"{"query":"bug"}"#)]),
+        calls(&[("c0", &servers.tool.name, r#"{"query":"bug"}"#)]),
         reply("done"),
     ]));
     let servers = Arc::new(servers);
@@ -82,13 +79,7 @@ fn call(
     setup.mode = mode;
     setup.mcp = Some(Arc::clone(&servers) as Arc<dyn McpServers>);
     setup.rule_files = rule_files;
-    let mut loaded = Rules::default();
-    loaded.extend(
-        rules
-            .iter()
-            .map(|(decision, text)| Rule::parse(*decision, text, Path::new("rules.toml")).unwrap()),
-    );
-    setup.rules = loaded;
+    setup.rules = rules;
     let (sender, commands) = mpsc::channel(8);
     let sink = move |event: Event| {
         if let EventKind::Record(appended) = &event.kind {
@@ -137,10 +128,32 @@ fn call(
 }
 
 fn servers(answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
+    named(TOOL, "mcp__github", answer)
+}
+
+/// A server `server` whose one tool is `name`.
+fn named(name: &str, server: &str, answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
     FakeServers {
+        tool: McpTool {
+            name: name.to_owned(),
+            server: server.to_owned(),
+            description: "Searches GitHub.".to_owned(),
+            parameters: serde_json::from_str(r#"{"type":"object"}"#).unwrap(),
+        },
         answer,
         called: Mutex::default(),
     }
+}
+
+/// The rules `listed` gives.
+fn rules(listed: &[(Decision, &str)]) -> Rules {
+    let mut rules = Rules::default();
+    rules.extend(
+        listed
+            .iter()
+            .map(|(decision, text)| Rule::parse(*decision, text, Path::new("rules.toml")).unwrap()),
+    );
+    rules
 }
 
 #[test]
@@ -151,7 +164,7 @@ fn a_servers_tool_is_offered_and_asks_in_every_mode_full_auto_included() {
         PermissionMode::AutoEdit,
         PermissionMode::FullAuto,
     ] {
-        let called = call(mode, &[], PromptAnswer::Yes, servers(found), None);
+        let called = call(mode, rules(&[]), PromptAnswer::Yes, servers(found), None);
         assert!(called.offered.contains(&TOOL.to_owned()), "{mode:?}");
         assert_eq!(called.prompts.len(), 1, "{mode:?}");
         assert!(called.prompts[0].display.starts_with(TOOL), "{mode:?}");
@@ -164,7 +177,7 @@ fn a_servers_tool_is_offered_and_asks_in_every_mode_full_auto_included() {
 fn a_no_calls_nothing() {
     let called = call(
         PermissionMode::Ask,
-        &[],
+        rules(&[]),
         PromptAnswer::No,
         servers(found),
         None,
@@ -178,7 +191,7 @@ fn an_allow_rule_for_the_tool_or_its_server_removes_the_prompt_but_not_in_read_o
     for rule in [TOOL, "mcp__github"] {
         let called = call(
             PermissionMode::FullAuto,
-            &[(Decision::Allow, rule)],
+            rules(&[(Decision::Allow, rule)]),
             PromptAnswer::No,
             servers(found),
             None,
@@ -187,7 +200,7 @@ fn an_allow_rule_for_the_tool_or_its_server_removes_the_prompt_but_not_in_read_o
         assert_eq!(called.called.len(), 1, "{rule}");
         let read_only = call(
             PermissionMode::ReadOnly,
-            &[(Decision::Allow, rule)],
+            rules(&[(Decision::Allow, rule)]),
             PromptAnswer::No,
             servers(found),
             None,
@@ -196,7 +209,7 @@ fn an_allow_rule_for_the_tool_or_its_server_removes_the_prompt_but_not_in_read_o
     }
     let other = call(
         PermissionMode::FullAuto,
-        &[(Decision::Allow, "mcp__git")],
+        rules(&[(Decision::Allow, "mcp__git")]),
         PromptAnswer::No,
         servers(found),
         None,
@@ -213,7 +226,7 @@ fn always_is_offered_for_the_tool_except_in_read_only() {
     };
     let ask = call(
         PermissionMode::Ask,
-        &[],
+        rules(&[]),
         PromptAnswer::No,
         servers(found),
         files(),
@@ -221,7 +234,7 @@ fn always_is_offered_for_the_tool_except_in_read_only() {
     assert_eq!(ask.prompts[0].always, [TOOL]);
     let read_only = call(
         PermissionMode::ReadOnly,
-        &[],
+        rules(&[]),
         PromptAnswer::No,
         servers(found),
         files(),
@@ -233,7 +246,7 @@ fn always_is_offered_for_the_tool_except_in_read_only() {
 fn a_deny_or_ask_rule_wins_over_an_allow_rule() {
     let denied = call(
         PermissionMode::FullAuto,
-        &[(Decision::Allow, TOOL), (Decision::Deny, "mcp__github")],
+        rules(&[(Decision::Allow, TOOL), (Decision::Deny, "mcp__github")]),
         PromptAnswer::Yes,
         servers(found),
         None,
@@ -242,7 +255,7 @@ fn a_deny_or_ask_rule_wins_over_an_allow_rule() {
     assert_eq!(denied.called, Vec::<String>::new());
     let asked = call(
         PermissionMode::FullAuto,
-        &[(Decision::Allow, TOOL), (Decision::Ask, TOOL)],
+        rules(&[(Decision::Allow, TOOL), (Decision::Ask, TOOL)]),
         PromptAnswer::Yes,
         servers(found),
         None,
@@ -254,7 +267,7 @@ fn a_deny_or_ask_rule_wins_over_an_allow_rule() {
 fn a_stopped_call_says_it_may_still_take_effect_and_a_failure_says_why() {
     let stopped = call(
         PermissionMode::FullAuto,
-        &[(Decision::Allow, TOOL)],
+        rules(&[(Decision::Allow, TOOL)]),
         PromptAnswer::Yes,
         servers(|| Err(McpError::Stopped(Stopped::TimedOut))),
         None,
@@ -263,7 +276,7 @@ fn a_stopped_call_says_it_may_still_take_effect_and_a_failure_says_why() {
     assert!(stopped.outcome.result.contains("may still take effect"));
     let failed = call(
         PermissionMode::FullAuto,
-        &[(Decision::Allow, TOOL)],
+        rules(&[(Decision::Allow, TOOL)]),
         PromptAnswer::Yes,
         servers(|| Err(McpError::Failed("github exited".to_owned()))),
         None,
@@ -316,5 +329,61 @@ fn always_saves_the_tools_rule_so_its_next_call_does_not_ask() {
         .count();
     assert_eq!(prompts, 1);
     assert_eq!(servers.called.lock().unwrap().len(), 2);
-    assert!(files.load().matching_tool(Decision::Allow, TOOL).is_some());
+    assert!(
+        files
+            .load()
+            .matching_tool(Decision::Allow, &servers.tool)
+            .is_some()
+    );
+}
+
+#[test]
+fn a_rule_names_one_tool_exactly_or_one_whole_server() {
+    for (tool, server, rule) in [
+        ("mcp__github__search__delete", "mcp__github", TOOL),
+        ("mcp__git__admin__wipe", "mcp__git__admin", "mcp__git"),
+    ] {
+        let called = call(
+            PermissionMode::FullAuto,
+            rules(&[(Decision::Allow, rule)]),
+            PromptAnswer::No,
+            named(tool, server, found),
+            None,
+        );
+        assert_eq!(called.prompts.len(), 1, "{rule} reached {tool}");
+    }
+    let whole = call(
+        PermissionMode::FullAuto,
+        rules(&[(Decision::Allow, "mcp__git__admin")]),
+        PromptAnswer::No,
+        named("mcp__git__admin__wipe", "mcp__git__admin", found),
+        None,
+    );
+    assert_eq!(whole.prompts.len(), 0);
+}
+
+#[test]
+fn an_allow_rule_asks_while_a_rules_file_cant_be_read() {
+    let scratch = Scratch::new();
+    scratch.file("config/rules.toml", "allow = [\"mcp__github\"]\n");
+    scratch.file(
+        "repo/.oclank/config.toml",
+        "[mcp_servers.tool]\ncommand = \"x\"\n",
+    );
+    let workspace = Workspace::open(&scratch.join("repo"), &[]).unwrap();
+    let files = RuleFiles::new(
+        &workspace,
+        Some(&scratch.join("config")),
+        &scratch.join("data"),
+    );
+    let loaded = files.load();
+    assert_eq!(loaded.problems().len(), 1);
+    let called = call(
+        PermissionMode::FullAuto,
+        loaded,
+        PromptAnswer::No,
+        servers(found),
+        None,
+    );
+    assert_eq!(called.prompts.len(), 1);
 }
