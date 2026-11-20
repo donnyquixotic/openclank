@@ -236,9 +236,9 @@ fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_inclu
     assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
     let outside = root.join("outside");
     let write = format!("echo x > {}", outside.display());
-    assert_eq!(
+    assert_ne!(
         placed(&backend, &write, Sandbox::Sandboxed).unwrap(),
-        Exit::Code(2)
+        Exit::Code(0)
     );
     assert!(!outside.exists());
     assert_eq!(

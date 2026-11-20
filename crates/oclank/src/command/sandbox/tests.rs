@@ -17,6 +17,7 @@ use crate::command::environment::Environment;
 use crate::command::runner::{self, Launch};
 use crate::fixture::Scratch;
 
+mod by_hand;
 mod escape;
 #[cfg(target_os = "linux")]
 mod stopping;
@@ -321,7 +322,14 @@ fn a_command_reports_its_exit_its_output_and_a_signal_death_as_a_shell_would() {
         fixture.run("printf out; printf err >&2; exit 3"),
         (Exit::Code(3), "outerr".to_owned())
     );
-    assert_eq!(fixture.run("kill -SEGV $$").0, Exit::Code(139));
+    // Bubblewrap reports its child's death by a signal as a shell would;
+    // `sandbox-exec` becomes the shell, so the death is its own.
+    let segv = if cfg!(target_os = "macos") {
+        Exit::Signal(11)
+    } else {
+        Exit::Code(139)
+    };
+    assert_eq!(fixture.run("kill -SEGV $$").0, segv);
 }
 
 #[test]

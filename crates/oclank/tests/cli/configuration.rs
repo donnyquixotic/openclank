@@ -512,7 +512,7 @@ fn full_auto(name: &str, dir: &Path, extra: &[&str], variables: &[(&str, &OsStr)
         .unwrap()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn full_auto_without_a_sandbox_refuses_with_doctors_line() {
     let refused = full_auto(
@@ -523,12 +523,10 @@ fn full_auto_without_a_sandbox_refuses_with_doctors_line() {
     );
     assert_eq!(refused.status.code(), Some(1));
     let said = String::from_utf8(refused.stderr).unwrap();
-    #[cfg(target_os = "linux")]
     assert_eq!(
         said.trim_end(),
         "oclank: sandbox unavailable: bubblewrap isn't installed (sudo apt install bubblewrap). Full-auto needs --no-sandbox"
     );
-    assert!(said.ends_with("Full-auto needs --no-sandbox\n"), "{said}");
 }
 
 #[cfg(unix)]

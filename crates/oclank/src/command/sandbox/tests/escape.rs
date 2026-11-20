@@ -34,10 +34,14 @@ impl Drop for Sentinel {
     }
 }
 
-/// Runs its argument with `sh -c` in a new session, as macOS has no
-/// `setsid` command.
-const DETACHED: &str =
-    "python3 -c 'import os, sys; os.setsid(); os.execvp(\"sh\", [\"sh\", \"-c\", sys.argv[1]])'";
+/// Runs its argument with `sh -c` in a new session and waits for it, as
+/// macOS has no `setsid` command. It forks first, since a process group's
+/// leader can't start a session.
+pub(super) const DETACHED: &str = "python3 -c 'import os, sys
+if os.fork():
+    sys.exit(os.waitstatus_to_exitcode(os.wait()[1]))
+os.setsid()
+os.execvp(\"sh\", [\"sh\", \"-c\", sys.argv[1]])'";
 
 #[test]
 fn files_outside_cannot_be_written_truncated_deleted_or_changed_directly_or_through_links() {
