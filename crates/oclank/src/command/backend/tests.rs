@@ -174,7 +174,7 @@ fn placed(backend: &Backend, command: &str, sandbox: Sandbox) -> Result<Exit, Co
 
 #[cfg(target_os = "linux")]
 #[test]
-fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you() {
+fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_included() {
     let root = crate::fixture::Scratch::created("backend");
     let root = fs::canonicalize(&root).unwrap();
     let work = root.join("work");
@@ -195,6 +195,21 @@ fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you() {
         Exit::Code(0)
     );
     assert!(outside.exists());
+    let init = "git init --quiet && echo one > file";
+    assert_eq!(
+        placed(&backend, init, Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+    assert_ne!(
+        placed(&backend, "git add file", Sandbox::Sandboxed).unwrap(),
+        Exit::Code(0)
+    );
+    let commit =
+        "git add file && git -c user.name=a -c user.email=a@example.com commit --quiet -m one";
+    assert_eq!(
+        placed(&backend, commit, Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
 }
 
 #[cfg(target_os = "linux")]

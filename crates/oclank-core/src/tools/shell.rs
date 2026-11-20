@@ -116,7 +116,7 @@ impl ShellCall {
         parameters.insert("additionalProperties".into(), json!(false));
         ToolSpec {
             name: "shell".into(),
-            description: "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network and no Unix socket, and can't change Git's hooks or configuration; a command that needs more sets outside_sandbox.".into(),
+            description: "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network and no Unix socket, and can't write .git. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch.".into(),
             parameters,
         }
     }
