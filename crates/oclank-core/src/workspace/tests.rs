@@ -45,6 +45,21 @@ fn paths_resolve_against_the_workspace_and_say_whether_they_are_inside() {
 }
 
 #[test]
+fn the_sessions_temp_directory_is_inside_and_shown_absolute() {
+    let root = Scratch::new();
+    root.file("work/src/lib.rs", "");
+    root.file("temp/notes.txt", "");
+    let mut workspace = Workspace::open(&root.join("work"), &[]).unwrap();
+    workspace.add_temp(&root.join("temp")).unwrap();
+    let temp = root.join("temp").join("notes.txt");
+    let located = workspace.locate(temp.to_str().unwrap()).unwrap();
+    assert!(located.inside());
+    assert_eq!(located.shown(), temp.display().to_string());
+    assert!(!workspace.locate("..").unwrap().inside());
+    assert!(!workspace.locate("../tempest").unwrap().inside());
+}
+
+#[test]
 fn exclusions_match_built_in_names_and_configured_patterns() {
     let root = Scratch::new();
     let workspace = Workspace::open(&root, &[]).unwrap();

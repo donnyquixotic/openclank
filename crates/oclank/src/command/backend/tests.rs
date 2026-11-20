@@ -175,6 +175,31 @@ fn placed(backend: &Backend, command: &str, sandbox: Sandbox) -> Result<Exit, Co
 
 #[cfg(target_os = "linux")]
 #[test]
+fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_tools_use() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut workspace = Workspace::open(&work, &[]).unwrap();
+    let backend = open(&mut workspace, &[], Sandboxing::On, &[]).unwrap();
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    let call = ShellCall::new(
+        "echo x > \"$TMPDIR/made\" && printf %s \"$TMPDIR\"".to_owned(),
+        20,
+    );
+    let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+    let mut printed = Vec::new();
+    let ended = backend.run(&call, Sandbox::Sandboxed, &stop, &mut |bytes| {
+        printed.extend_from_slice(bytes);
+    });
+    assert_eq!(ended.unwrap(), Exit::Code(0));
+    let made = Path::new(std::str::from_utf8(&printed).unwrap()).join("made");
+    let located = workspace.locate(made.to_str().unwrap()).unwrap();
+    assert!(located.inside());
+    assert_eq!(fs::read_to_string(located.path()).unwrap(), "x\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_included() {
     let root = crate::fixture::Scratch::created("backend");
     let root = fs::canonicalize(&root).unwrap();

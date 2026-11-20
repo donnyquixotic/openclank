@@ -1,7 +1,9 @@
-//! The workspace is the directory a session starts in. Every path a file tool
-//! receives is resolved against it with links followed, and the same checks
-//! apply to every tool: whether the path lies inside the workspace, whether a
-//! secret exclusion names it, and whether it is protected from writes.
+//! The workspace is the directory a session starts in, with the session's
+//! temp directory, where sandboxed commands write. Every path a file tool
+//! receives is resolved against the start directory with links followed, and
+//! the same checks apply to every tool: whether the path lies inside the
+//! workspace, whether a secret exclusion names it, and whether it is
+//! protected from writes.
 
 use std::fs;
 use std::io;
@@ -9,11 +11,14 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::permissions::Exclusions;
 
-/// The directory a session works in, the Git repository around it, and the
-/// directories OpenClank keeps its own configuration and data in.
+/// The directory a session works in, its temp directory, the Git
+/// repository around it, and the directories OpenClank keeps its own
+/// configuration and data in.
 #[derive(Clone, Debug)]
 pub struct Workspace {
     root: PathBuf,
+    /// The session's temp directory, links resolved; part of the workspace.
+    temp: Option<PathBuf>,
     /// The top of the Git working tree around the workspace: the nearest
     /// directory holding a `.git`.
     git_root: Option<PathBuf>,
@@ -54,6 +59,7 @@ impl Workspace {
             .collect::<io::Result<_>>()?;
         Ok(Self {
             root,
+            temp: None,
             git_root,
             unreadable_git,
             own,
@@ -65,6 +71,16 @@ impl Workspace {
     #[must_use]
     pub fn unreadable_git(&self) -> Option<&str> {
         self.unreadable_git.as_deref()
+    }
+
+    /// Makes `temp`, the session's temp directory, part of the workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a `temp` that cannot be resolved.
+    pub fn add_temp(&mut self, temp: &Path) -> io::Result<()> {
+        self.temp = Some(fs::canonicalize(temp)?);
+        Ok(())
     }
 
     /// The directory the session started in, with links resolved.
@@ -96,7 +112,11 @@ impl Workspace {
     pub fn locate(&self, requested: &str) -> io::Result<Location> {
         let requested = Path::new(requested);
         let path = resolve(&self.root.join(requested))?;
-        let inside = path.starts_with(&self.root);
+        let inside = path.starts_with(&self.root)
+            || self
+                .temp
+                .as_ref()
+                .is_some_and(|temp| path.starts_with(temp));
         let shown = match path.strip_prefix(&self.root) {
             Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
             Ok(relative) => relative.display().to_string(),
@@ -136,14 +156,15 @@ impl Location {
         &self.path
     }
 
-    /// Relative to the workspace when inside it, absolute otherwise: how
-    /// results and records name the path.
+    /// Relative to the start directory when inside it, absolute otherwise:
+    /// how results and records name the path.
     #[must_use]
     pub fn shown(&self) -> &str {
         &self.shown
     }
 
-    /// Whether the path lies inside the workspace.
+    /// Whether the path lies inside the workspace: the start directory or
+    /// the session's temp directory.
     #[must_use]
     pub const fn inside(&self) -> bool {
         self.inside

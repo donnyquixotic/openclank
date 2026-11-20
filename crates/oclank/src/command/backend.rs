@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 use oclank_core::record::{Exit, Sandbox};
 use oclank_core::tools::command::{CommandBackend, CommandError, FullAuto};
 use oclank_core::tools::{ShellCall, Stop};
+use oclank_core::workspace::Workspace;
 
 use super::environment::Environment;
 use super::runner::Launch;
@@ -45,7 +46,8 @@ pub(super) enum Placing {
 /// The backend for commands in `workspace`: the shell found on the `PATH`,
 /// your environment without the variables `excluded` names, and for
 /// full-auto the sandbox unless `sandboxing` is off, which keeps `own`
-/// read-only.
+/// read-only. On Linux the session's temp directory, where sandboxed
+/// commands write, becomes part of `workspace`.
 ///
 /// # Errors
 ///
@@ -55,24 +57,29 @@ pub(super) enum Placing {
     not(target_os = "linux"),
     expect(
         unused_variables,
-        reason = "only the Linux sandbox keeps OpenClank's own directories read-only"
+        clippy::needless_pass_by_ref_mut,
+        reason = "only the Linux sandbox keeps OpenClank's own directories read-only and adds its temp directory to the workspace"
     )
 )]
 pub(crate) fn open(
-    workspace: &Path,
+    workspace: &mut Workspace,
     excluded: &[String],
     sandboxing: Sandboxing,
     own: &[PathBuf],
 ) -> io::Result<Arc<dyn CommandBackend>> {
+    #[cfg(target_os = "linux")]
+    let temp = TempDir::create()?;
+    #[cfg(target_os = "linux")]
+    workspace.add_temp(temp.path())?;
     Ok(Arc::new(Backend {
         shell: super::shell(std::env::var_os("PATH").as_deref())?,
-        workspace: workspace.to_owned(),
+        workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded),
         sandboxing,
         #[cfg(target_os = "linux")]
         own: own.to_vec(),
         #[cfg(target_os = "linux")]
-        temp: TempDir::create()?,
+        temp,
         full_auto: OnceLock::new(),
     }))
 }
