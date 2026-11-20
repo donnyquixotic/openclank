@@ -143,3 +143,43 @@ fn starting_inside_an_excluded_directory_keeps_it_excluded() {
         );
     }
 }
+
+#[test]
+fn the_branch_is_read_from_head_in_a_repository_and_a_linked_worktree() {
+    let root = Scratch::new();
+    root.file(".git/HEAD", "ref: refs/heads/feat/status\n");
+    assert_eq!(branch(&root).as_deref(), Some("feat/status"));
+
+    root.file(".git/HEAD", "0123456789abcdef0123456789abcdef01234567\n");
+    assert_eq!(branch(&root).as_deref(), Some("0123456"));
+
+    let linked = Scratch::new();
+    linked.file(
+        ".git",
+        &format!("gitdir: {}\n", root.join(".git").display()),
+    );
+    root.file(".git/HEAD", "ref: refs/heads/main\n");
+    assert_eq!(branch(&linked).as_deref(), Some("main"));
+
+    let relative = Scratch::new();
+    relative.file("store/HEAD", "ref: refs/heads/topic\n");
+    relative.file(".git", "gitdir: store\n");
+    assert_eq!(branch(&relative).as_deref(), Some("topic"));
+}
+
+#[test]
+fn no_branch_is_read_outside_git_or_from_a_head_that_isnt_one() {
+    let root = Scratch::new();
+    assert_eq!(branch(&root), None);
+    root.file(".git/HEAD", "not a head\n");
+    assert_eq!(branch(&root), None);
+    root.file(".git/HEAD", &"x".repeat(5000));
+    assert_eq!(branch(&root), None);
+}
+
+#[test]
+fn a_head_that_isnt_a_regular_file_is_not_read() {
+    let root = Scratch::new();
+    fs::create_dir_all(root.join(".git/HEAD")).unwrap();
+    assert_eq!(branch(&root), None);
+}

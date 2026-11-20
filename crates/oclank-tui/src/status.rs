@@ -1,6 +1,9 @@
 //! The status line under the input: the model the turn runs on, the
-//! permission mode, what the session has spent, and whether a turn is
-//! running, each taken from the records and the meter as they arrive.
+//! permission mode, what the session has spent, how full the context is,
+//! the Git branch and whether a turn is running, each taken from the
+//! records and the meter as they arrive.
+
+use std::path::PathBuf;
 
 use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::record::{Money, PermissionMode, RecordBody, Spending, Usage};
@@ -43,6 +46,11 @@ pub(crate) struct Status {
     turn: bool,
     /// A `!command` or a compaction's summary is running outside a turn.
     working: bool,
+    /// The top of the workspace's Git working tree; `None` outside Git.
+    pub(crate) git_root: Option<PathBuf>,
+    /// As `HEAD` named it when the session opened, or when the last turn or
+    /// `!command` ended, which may have switched it.
+    branch: Option<String>,
 }
 
 impl Status {
@@ -80,6 +88,7 @@ impl Status {
             RecordBody::TurnFinished(_) => {
                 self.turn = false;
                 self.running = None;
+                self.read_branch();
             }
             // Outside a turn, a request is a compaction's summary, which a
             // cancel stops as it stops a turn.
@@ -96,7 +105,10 @@ impl Status {
             }
             // A compaction that did not happen ends with its own error.
             RecordBody::Error(error) if error.class == "compact" => self.working = false,
-            RecordBody::CommandRan(_) => self.working = false,
+            RecordBody::CommandRan(_) => {
+                self.working = false;
+                self.read_branch();
+            }
             // Nothing that was running when the session ended runs again.
             RecordBody::Shutdown(_) | RecordBody::Resumed => {
                 self.turn = false;
@@ -172,6 +184,14 @@ impl Status {
         }
     }
 
+    /// Reads the branch again from the working tree's `HEAD`.
+    pub(crate) fn read_branch(&mut self) {
+        self.branch = self
+            .git_root
+            .as_deref()
+            .and_then(oclank_core::workspace::branch);
+    }
+
     /// Whether a turn is running.
     #[must_use]
     pub(crate) const fn working(&self) -> bool {
@@ -197,6 +217,9 @@ impl Status {
         parts.push(&spent);
         if let Some(context) = &context {
             parts.push(context);
+        }
+        if let Some(branch) = &self.branch {
+            parts.push(branch);
         }
         if self.working() {
             parts.push("working, Esc to stop");

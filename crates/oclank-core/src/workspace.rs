@@ -5,8 +5,8 @@
 //! workspace, whether a secret exclusion names it, and whether it is
 //! protected from writes.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 use crate::permissions::Exclusions;
@@ -193,6 +193,48 @@ fn git_root(start: &Path) -> io::Result<Option<PathBuf>> {
         }
     }
     Ok(None)
+}
+
+/// The most a `.git` file or a `HEAD` read for the branch may hold, in bytes.
+const MAX_HEAD_BYTES: u64 = 4096;
+
+/// The branch checked out in the Git working tree at `git_root`, or the
+/// first seven characters of its commit when detached; none when its
+/// `HEAD` can't be read.
+#[must_use]
+pub fn branch(git_root: &Path) -> Option<String> {
+    let dot_git = git_root.join(".git");
+    let dir = if fs::metadata(&dot_git).ok()?.is_dir() {
+        dot_git
+    } else {
+        // A linked worktree's `.git` is a file naming its Git directory.
+        let file = small_file(&dot_git)?;
+        git_root.join(file.strip_prefix("gitdir:")?.trim())
+    };
+    let head = small_file(&dir.join("HEAD"))?;
+    let head = head.trim();
+    if let Some(name) = head.strip_prefix("ref: refs/heads/") {
+        return Some(name.to_owned());
+    }
+    let detached = head.len() >= 7 && head.bytes().all(|byte| byte.is_ascii_hexdigit());
+    detached.then(|| head[..7].to_owned())
+}
+
+/// The text of `path` when it is a regular file of at most
+/// [`MAX_HEAD_BYTES`]: a command may have made it a pipe, which a read
+/// would wait on, or a large file.
+fn small_file(path: &Path) -> Option<String> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_HEAD_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    File::open(path)
+        .ok()?
+        .take(MAX_HEAD_BYTES)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
 }
 
 /// `path` made absolute with links resolved, through its deepest existing
