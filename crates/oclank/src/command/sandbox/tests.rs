@@ -281,3 +281,109 @@ fn a_command_reports_its_exit_its_output_and_a_signal_death_as_a_shell_would() {
     );
     assert_eq!(fixture.run("kill -SEGV $$").0, Exit::Code(139));
 }
+
+#[test]
+fn nothing_runs_and_the_probe_refuses_when_a_protected_folder_is_reached_through_a_link_inside() {
+    let fixture = Fixture::new();
+    let (work, temp) = (&fixture.workspace, fixture.temp.path());
+    let elsewhere = fixture.home.join("elsewhere");
+    for folder in ["repo", "data"] {
+        fs::create_dir_all(elsewhere.join(folder)).unwrap();
+    }
+    let sandbox = |own: &[PathBuf]| {
+        let path = std::env::var_os("PATH");
+        Sandbox::find(path.as_deref(), work, temp, own).unwrap()
+    };
+    // Each case: what it plants, OpenClank's own directories, the protected
+    // path as written and the link on its way.
+    let cases = [
+        (
+            work.join(".git"),
+            vec![],
+            work.join(".git"),
+            work.join(".git"),
+        ),
+        (
+            work.join(".oclank"),
+            vec![],
+            work.join(".oclank"),
+            work.join(".oclank"),
+        ),
+        (
+            work.join("store"),
+            vec![],
+            work.join("store/repo"),
+            work.join("store"),
+        ),
+        (
+            work.join("linked"),
+            vec![work.join("linked/data")],
+            work.join("linked/data"),
+            work.join("linked"),
+        ),
+        (
+            temp.join("linked"),
+            vec![temp.join("linked/data")],
+            temp.join("linked/data"),
+            temp.join("linked"),
+        ),
+    ];
+    for (planted, own, path, link) in cases {
+        symlink(&elsewhere, &planted).unwrap();
+        let git_file = path.starts_with(work.join("store"));
+        if git_file {
+            fs::write(work.join(".git"), "gitdir: store/repo\n").unwrap();
+        }
+        let sandbox = sandbox(&own);
+        let refused = sandbox.launch(Path::new("/bin/sh"), "true", &fixture.environment());
+        assert!(
+            matches!(&refused, Err(NotRun::Linked { path: p, link: l }) if *p == path && *l == link),
+            "{}",
+            planted.display()
+        );
+        assert_eq!(
+            sandbox.probe().unwrap_err().to_string(),
+            format!(
+                "Not run: the sandbox can't protect `{}`, because `{}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
+                path.display(),
+                link.display()
+            )
+        );
+        fs::remove_file(&planted).unwrap();
+        if git_file {
+            fs::remove_file(work.join(".git")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn links_above_the_writable_places_and_from_configuration_inside_or_out_of_oclank_still_run() {
+    let fixture = Fixture::new();
+    let (work, temp) = (&fixture.workspace, fixture.temp.path());
+    let (linked_work, linked_temp) = (fixture.home.join("work"), fixture.home.join("temp"));
+    symlink(work, &linked_work).unwrap();
+    symlink(temp, &linked_temp).unwrap();
+    fixture.git(&["init", "--quiet"]);
+    fs::create_dir(work.join(".oclank")).unwrap();
+    fs::write(work.join("policy.toml"), "deny = [\"make deploy\"]\n").unwrap();
+    symlink("policy.toml", work.join("active.toml")).unwrap();
+    symlink("../active.toml", work.join(".oclank/config.toml")).unwrap();
+    // OpenClank's data directory, reached through the link outside, is
+    // protected where it leads.
+    fs::create_dir(work.join("own-data")).unwrap();
+    let path = std::env::var_os("PATH");
+    let own = [linked_work.join("own-data")];
+    let sandbox = Sandbox::find(path.as_deref(), &linked_work, &linked_temp, &own).unwrap();
+    let ran = |command: &str| {
+        let launch = sandbox
+            .launch(Path::new("/bin/sh"), command, &fixture.environment())
+            .unwrap();
+        runner::run(launch, &within(Duration::from_secs(20)), &mut |_| {}).unwrap()
+    };
+    assert_eq!(
+        ran("echo a > in-workspace && echo b > \"$TMPDIR/in-temp\""),
+        Exit::Code(0)
+    );
+    assert!(work.join("in-workspace").exists() && temp.join("in-temp").exists());
+    assert_ne!(ran("mkdir own-data/sessions"), Exit::Code(0));
+}

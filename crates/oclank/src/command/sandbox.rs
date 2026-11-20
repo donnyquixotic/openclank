@@ -3,16 +3,18 @@
 //! namespaces, a new session and no life past its parent. Everything is
 //! read-only but the workspace and the session's temp directory, and within
 //! those the workspace's `.git` and `.oclank` and OpenClank's own files stay
-//! read-only, so a Git command that writes `.git` has to run outside. A seccomp filter
+//! read-only, so a Git command that writes `.git` has to run outside. A
+//! command doesn't run when the path to one of these goes through a link
+//! inside the writable places, which a command could change. A seccomp filter
 //! refuses Unix sockets.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write as _};
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::process::CommandExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use rustix::process::Pid;
@@ -29,9 +31,24 @@ pub(crate) struct Sandbox {
     bwrap: PathBuf,
     workspace: PathBuf,
     temp: PathBuf,
-    /// OpenClank's configuration and data directories.
+    /// OpenClank's configuration and data directories, as written.
     own: Vec<PathBuf>,
     filter: Vec<u8>,
+}
+
+/// Why a command didn't run in the sandbox.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NotRun {
+    /// A protected folder is reached through `link`, inside a writable
+    /// place, so a command could point it elsewhere.
+    #[error(
+        "Not run: the sandbox can't protect `{}`, because `{}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
+        path.display(),
+        link.display()
+    )]
+    Linked { path: PathBuf, link: PathBuf },
+    #[error("the sandbox could not take its socket filter: {0}")]
+    Filter(#[from] io::Error),
 }
 
 /// Why commands can't run in the sandbox here.
@@ -47,6 +64,8 @@ pub(crate) enum Unavailable {
     Failed { bwrap: PathBuf, message: String },
     #[error("the sandbox has no socket filter for this processor")]
     Processor,
+    #[error(transparent)]
+    NotRun(#[from] NotRun),
 }
 
 impl Sandbox {
@@ -70,7 +89,7 @@ impl Sandbox {
             bwrap: launcher(path, &[&workspace, &temp])?,
             workspace,
             temp,
-            own: own.iter().map(|directory| real(directory)).collect(),
+            own: own.to_vec(),
             filter,
         })
     }
@@ -80,8 +99,9 @@ impl Sandbox {
     /// # Errors
     ///
     /// Returns [`Unavailable::Namespaces`] when bubblewrap could not make
-    /// its namespaces, and [`Unavailable::Failed`] with its first line of
-    /// complaint for any other failure.
+    /// its namespaces, [`Unavailable::NotRun`] when the command could not
+    /// start, and [`Unavailable::Failed`] with its first line of complaint
+    /// for any other failure.
     pub(crate) fn probe(&self) -> Result<String, Unavailable> {
         let failed = |message: String| Unavailable::Failed {
             bwrap: self.bwrap.clone(),
@@ -91,9 +111,7 @@ impl Sandbox {
             .arg("--version")
             .output()
             .map_err(|error| failed(error.to_string()))?;
-        let mut launch = self
-            .launch(Path::new("/bin/sh"), "true", &Environment::new([], &[]))
-            .map_err(|error| failed(error.to_string()))?;
+        let mut launch = self.launch(Path::new("/bin/sh"), "true", &Environment::new([], &[]))?;
         let ran = launch
             .command
             .stdin(Stdio::null())
@@ -123,13 +141,15 @@ impl Sandbox {
     ///
     /// # Errors
     ///
-    /// Returns the failure to pass the filter on.
+    /// Returns [`NotRun::Linked`] when a protected folder is reached through
+    /// a link a command could change, and the failure to pass the filter on.
     pub(super) fn launch(
         &self,
         shell: &Path,
         command: &str,
         environment: &Environment,
-    ) -> io::Result<Launch> {
+    ) -> Result<Launch, NotRun> {
+        let protected = self.protected()?;
         let (filter, mut writer) = io::pipe()?;
         writer.write_all(&self.filter)?;
         drop(writer);
@@ -150,7 +170,6 @@ impl Sandbox {
             "--proc",
             "/proc",
         ]);
-        let protected = self.protected();
         // A mount point can't be renamed or removed, so binding each folder
         // above a protected path onto itself keeps a command from moving
         // that folder away and putting a writable path in its place.
@@ -194,25 +213,81 @@ impl Sandbox {
         })
     }
 
-    /// What stays read-only within the writable places, links followed,
-    /// as far as it exists: the workspace's `.git` and the directory a
-    /// `.git` file there names, its `.oclank` and the file a `config.toml`
-    /// there links to, and OpenClank's own directories.
-    fn protected(&self) -> Vec<PathBuf> {
+    /// What stays read-only within the writable places, as far as it
+    /// exists: the workspace's `.git` and the directory a `.git` file there
+    /// names, its `.oclank`, and OpenClank's own directories, each where
+    /// [`Sandbox::follow`] leads.
+    fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (self.workspace.join(".git"), self.workspace.join(".oclank"));
-        let named = fs::read_to_string(&git).ok().and_then(|file| {
-            let named = file
-                .strip_prefix("gitdir: ")?
-                .trim_end_matches(['\r', '\n']);
-            Some(self.workspace.join(named))
-        });
-        std::iter::once(&git)
+        // Read only as a plain file, so that a pipe a command made in its
+        // place can't stall the launch.
+        let file = fs::symlink_metadata(&git).is_ok_and(|found| found.is_file());
+        let named = file
+            .then(|| fs::read_to_string(&git).ok())
+            .flatten()
+            .and_then(|file| {
+                let named = file
+                    .strip_prefix("gitdir: ")?
+                    .trim_end_matches(['\r', '\n']);
+                Some(self.workspace.join(named))
+            });
+        let mut protected = Vec::new();
+        for path in std::iter::once(&git)
             .chain(&named)
-            .chain([&project, &project.join("config.toml")])
+            .chain([&project])
             .chain(&self.own)
-            .filter_map(|path| fs::canonicalize(path).ok())
-            .filter(|path| self.place(path).is_some())
-            .collect()
+        {
+            if let Some(real) = self.follow(path)?
+                && self.place(&real).is_some()
+            {
+                protected.push(real);
+            }
+        }
+        Ok(protected)
+    }
+
+    /// Where `path`, as written, leads, with every link on the way followed;
+    /// `None` when it doesn't exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotRun::Linked`] at a link inside a writable place, which a
+    /// command could point elsewhere between launches.
+    fn follow(&self, path: &Path) -> Result<Option<PathBuf>, NotRun> {
+        // What is left to walk, last part first, so a link's target takes
+        // its place.
+        let mut rest = parts(path);
+        let mut real = PathBuf::new();
+        let mut links = 0;
+        while let Some(part) = rest.pop() {
+            if part == ".." {
+                real.pop();
+                continue;
+            }
+            let next = real.join(&part);
+            let Ok(found) = fs::symlink_metadata(&next) else {
+                return Ok(None);
+            };
+            if !found.is_symlink() {
+                real = next;
+                continue;
+            }
+            if self.place(&next).is_some() {
+                return Err(NotRun::Linked {
+                    path: path.to_owned(),
+                    link: next,
+                });
+            }
+            links += 1;
+            if links > MAX_LINKS {
+                return Ok(None);
+            }
+            let Ok(target) = fs::read_link(&next) else {
+                return Ok(None);
+            };
+            rest.extend(parts(&target));
+        }
+        Ok(Some(real))
     }
 
     /// The writable place that holds `path`, if one does.
@@ -222,6 +297,19 @@ impl Sandbox {
             .find(|place| path.starts_with(place))
     }
 }
+
+/// The parts of `path`, last first, `/` included and `.` left out.
+fn parts(path: &Path) -> Vec<OsString> {
+    path.components()
+        .rev()
+        .filter(|part| *part != Component::CurDir)
+        .map(|part| part.as_os_str().to_owned())
+        .collect()
+}
+
+/// How many links [`Sandbox::follow`] follows, as the kernel does, before
+/// it takes a path to lead nowhere.
+const MAX_LINKS: u32 = 40;
 
 /// `path` with its links followed; as it is when it doesn't exist yet, and
 /// so holds no link to follow.

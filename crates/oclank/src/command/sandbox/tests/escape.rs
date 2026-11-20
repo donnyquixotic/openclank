@@ -96,6 +96,15 @@ fn a_git_file_and_the_directory_it_names_are_read_only_and_stay_in_place() {
 }
 
 #[test]
+fn a_pipe_made_in_place_of_git_doesnt_stall_the_next_command() {
+    let fixture = Fixture::new();
+    let (exit, _) = fixture.run("mkfifo .git");
+    assert_eq!(exit, Exit::Code(0));
+    let (exit, printed) = fixture.run("echo next");
+    assert_eq!((exit, printed.as_str()), (Exit::Code(0), "next\n"));
+}
+
+#[test]
 fn a_git_file_naming_the_workspace_leaves_everything_outside_read_only() {
     let fixture = Fixture::new();
     let sentinel = Sentinel::new(&fixture.home);
@@ -134,8 +143,8 @@ fn the_projects_configuration_linked_or_ignored_and_openclanks_own_files_stay_re
         fs::create_dir_all(project.join("skills")).unwrap();
         let deny = "deny = [\"make deploy\"]\n";
         if linked {
-            fs::write(fixture.workspace.join("policy.toml"), deny).unwrap();
-            symlink("../policy.toml", project.join("config.toml")).unwrap();
+            fs::write(project.join("other.toml"), deny).unwrap();
+            symlink("other.toml", project.join("config.toml")).unwrap();
         } else {
             fs::write(project.join("config.toml"), deny).unwrap();
         }
@@ -149,6 +158,7 @@ fn the_projects_configuration_linked_or_ignored_and_openclanks_own_files_stay_re
             "echo x >> .oclank/config.toml",
             "echo > replacement && mv replacement .oclank/config.toml",
             "rm .oclank/config.toml",
+            "echo x >> .oclank/other.toml",
             "echo > .oclank/skills/new.md",
             "mv .oclank moved && mkdir .oclank",
             "rm -rf .oclank",
@@ -156,12 +166,6 @@ fn the_projects_configuration_linked_or_ignored_and_openclanks_own_files_stay_re
             "mkdir state/own-data/sessions",
             "mv state moved-state && mkdir -p state/own-data/sessions",
         ]);
-        if linked {
-            fixture.refuses(&[
-                "echo x >> policy.toml",
-                "echo > replacement && mv replacement policy.toml",
-            ]);
-        }
         assert!(deploys_refused(&fixture.workspace), "linked {linked}");
         assert!(!project.join("skills/new.md").exists());
         assert!(!fixture.workspace.join("state/own-data/sessions").exists());
