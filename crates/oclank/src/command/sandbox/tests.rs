@@ -54,15 +54,6 @@ impl Fixture {
         }
     }
 
-    /// Sets the sandbox up again, as a new session would, finding what the
-    /// workspace holds now.
-    fn again(&mut self) {
-        let path = std::env::var_os("PATH");
-        let own = self.sandbox.own.clone();
-        self.sandbox =
-            Sandbox::find(path.as_deref(), &self.workspace, self.temp.path(), &own).unwrap();
-    }
-
     /// The variables commands get: your `PATH`, the fixture's home, and
     /// Git kept from any configuration but the repository's own.
     fn environment(&self) -> Environment {

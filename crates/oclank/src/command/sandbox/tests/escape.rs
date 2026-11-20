@@ -96,52 +96,76 @@ fn a_git_file_and_the_directory_it_names_are_read_only_and_stay_in_place() {
 }
 
 #[test]
-fn every_project_configuration_ignored_or_not_and_openclanks_own_files_stay_read_only_in_place() {
-    let mut fixture = Fixture::owning(&["own-config", "state/own-data"]);
-    let projects = [
-        ".oclank",
-        "packages/app/.oclank",
-        "ignored/.oclank",
-        "hidden/.oclank",
-    ];
-    let deny = "deny = [\"make deploy\"]\n";
-    for project in projects {
-        let project = fixture.workspace.join(project);
-        fs::create_dir_all(&project).unwrap();
-        fs::write(project.join("config.toml"), deny).unwrap();
-    }
-    fs::write(fixture.workspace.join(".gitignore"), "ignored/\n").unwrap();
-    fs::write(fixture.workspace.join(".ignore"), "hidden/\n").unwrap();
-    for own in ["own-config", "state/own-data"] {
-        fs::create_dir_all(fixture.workspace.join(own)).unwrap();
-        fs::write(fixture.workspace.join(own).join("rules.toml"), "").unwrap();
-    }
-    fixture.git(&["init", "--quiet"]);
-    fixture.again();
-    // Moves `folder` away and makes a writable `project` where it was.
-    let replaced = |folder: &str, project: &str| {
-        let moved = folder.replace('/', "-");
-        format!("mv {folder} moved{moved} && mkdir -p {project} && echo > {project}/config.toml")
-    };
+fn a_git_file_naming_the_workspace_leaves_everything_outside_read_only() {
+    let fixture = Fixture::new();
+    let sentinel = Sentinel::new(&fixture.home);
+    fs::write(fixture.workspace.join(".git"), "gitdir: .\n").unwrap();
     fixture.refuses(&[
-        "echo x >> .oclank/config.toml",
-        "echo x >> packages/app/.oclank/config.toml",
-        "echo x >> ignored/.oclank/config.toml",
-        "echo x >> hidden/.oclank/config.toml",
-        "ln ignored/.oclank/config.toml linked && echo x >> linked",
-        &replaced(".oclank", ".oclank"),
-        &replaced("packages", "packages/app/.oclank"),
-        &replaced("packages/app", "packages/app/.oclank"),
-        &replaced("ignored", "ignored/.oclank"),
-        "echo x >> own-config/rules.toml",
-        "mkdir state/own-data/sessions",
-        "mv state moved-state && mkdir -p state/own-data/sessions",
+        &format!("echo x >> {}", sentinel.0.display()),
+        "echo x > inside",
     ]);
-    for project in projects {
-        let config = fixture.workspace.join(project).join("config.toml");
-        assert_eq!(fs::read_to_string(config).unwrap(), deny, "{project}");
+}
+
+/// Whether the rules in the workspace's configuration still refuse
+/// `make deploy`.
+fn deploys_refused(workspace: &Path) -> bool {
+    use oclank_core::permissions::{Context, Decision, RuleFiles, decide};
+    use oclank_core::record::PermissionMode;
+    use oclank_core::workspace::Workspace;
+
+    let workspace = Workspace::open(workspace, &[]).unwrap();
+    let rules = RuleFiles::new(&workspace, None, &workspace.root().join("no-data")).load();
+    let context = Context {
+        mode: PermissionMode::FullAuto,
+        rules: &rules,
+        workspace: &workspace,
+        project_rules: Path::new(""),
+        locate: &|_| None,
+        created: &std::collections::HashMap::new(),
+    };
+    decide("make deploy", &context).decision == Decision::Deny
+}
+
+#[test]
+fn the_projects_configuration_linked_or_ignored_and_openclanks_own_files_stay_read_only_in_place() {
+    for linked in [false, true] {
+        let fixture = Fixture::owning(&["own-config", "state/own-data"]);
+        let project = fixture.workspace.join(".oclank");
+        fs::create_dir_all(project.join("skills")).unwrap();
+        let deny = "deny = [\"make deploy\"]\n";
+        if linked {
+            fs::write(fixture.workspace.join("policy.toml"), deny).unwrap();
+            symlink("../policy.toml", project.join("config.toml")).unwrap();
+        } else {
+            fs::write(project.join("config.toml"), deny).unwrap();
+        }
+        fs::write(fixture.workspace.join(".gitignore"), ".oclank/\n").unwrap();
+        for own in ["own-config", "state/own-data"] {
+            fs::create_dir_all(fixture.workspace.join(own)).unwrap();
+            fs::write(fixture.workspace.join(own).join("rules.toml"), "").unwrap();
+        }
+        assert!(deploys_refused(&fixture.workspace));
+        fixture.refuses(&[
+            "echo x >> .oclank/config.toml",
+            "echo > replacement && mv replacement .oclank/config.toml",
+            "rm .oclank/config.toml",
+            "echo > .oclank/skills/new.md",
+            "mv .oclank moved && mkdir .oclank",
+            "rm -rf .oclank",
+            "echo x >> own-config/rules.toml",
+            "mkdir state/own-data/sessions",
+            "mv state moved-state && mkdir -p state/own-data/sessions",
+        ]);
+        if linked {
+            fixture.refuses(&[
+                "echo x >> policy.toml",
+                "echo > replacement && mv replacement policy.toml",
+            ]);
+        }
+        assert!(deploys_refused(&fixture.workspace), "linked {linked}");
+        assert!(!project.join("skills/new.md").exists());
+        assert!(!fixture.workspace.join("state/own-data/sessions").exists());
     }
-    assert!(!fixture.workspace.join("state/own-data/sessions").exists());
 }
 
 #[test]

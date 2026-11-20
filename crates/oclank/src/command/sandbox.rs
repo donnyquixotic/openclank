@@ -2,8 +2,8 @@
 //! command its own user, PID, IPC and network namespaces, no nested user
 //! namespaces, a new session and no life past its parent. Everything is
 //! read-only but the workspace and the session's temp directory, and within
-//! those the workspace's `.git` and OpenClank's own files stay read-only, so
-//! a Git command that writes `.git` has to run outside. A seccomp filter
+//! those the workspace's `.git` and `.oclank` and OpenClank's own files stay
+//! read-only, so a Git command that writes `.git` has to run outside. A seccomp filter
 //! refuses Unix sockets.
 
 use std::collections::BTreeSet;
@@ -14,9 +14,7 @@ use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
 
-use ignore::WalkState;
 use rustix::process::Pid;
 
 use super::environment::Environment;
@@ -33,9 +31,6 @@ pub(crate) struct Sandbox {
     temp: PathBuf,
     /// OpenClank's configuration and data directories.
     own: Vec<PathBuf>,
-    /// Every `.oclank/config.toml` in the workspace when the sandbox was
-    /// set up.
-    projects: Vec<PathBuf>,
     filter: Vec<u8>,
 }
 
@@ -73,7 +68,6 @@ impl Sandbox {
         let (workspace, temp) = (real(workspace), real(temp));
         Ok(Self {
             bwrap: launcher(path, &[&workspace, &temp])?,
-            projects: projects(&workspace),
             workspace,
             temp,
             own: own.iter().map(|directory| real(directory)).collect(),
@@ -165,8 +159,8 @@ impl Sandbox {
             .flat_map(|path| {
                 let place = self.place(path);
                 path.ancestors()
-                    .skip(1)
                     .take_while(move |folder| Some(*folder) != place)
+                    .skip(1)
             })
             .collect();
         let writable = [self.workspace.as_path(), &self.temp]
@@ -201,11 +195,11 @@ impl Sandbox {
     }
 
     /// What stays read-only within the writable places, links followed,
-    /// as far as it exists: the workspace's `.git`, the directory a `.git`
-    /// file there names, each project configuration and OpenClank's own
-    /// directories.
+    /// as far as it exists: the workspace's `.git` and the directory a
+    /// `.git` file there names, its `.oclank` and the file a `config.toml`
+    /// there links to, and OpenClank's own directories.
     fn protected(&self) -> Vec<PathBuf> {
-        let git = self.workspace.join(".git");
+        let (git, project) = (self.workspace.join(".git"), self.workspace.join(".oclank"));
         let named = fs::read_to_string(&git).ok().and_then(|file| {
             let named = file
                 .strip_prefix("gitdir: ")?
@@ -214,7 +208,7 @@ impl Sandbox {
         });
         std::iter::once(&git)
             .chain(&named)
-            .chain(&self.projects)
+            .chain([&project, &project.join("config.toml")])
             .chain(&self.own)
             .filter_map(|path| fs::canonicalize(path).ok())
             .filter(|path| self.place(path).is_some())
@@ -246,33 +240,6 @@ fn launcher(path: Option<&OsStr>, outside: &[&Path]) -> Result<PathBuf, Unavaila
             !outside.iter().any(|place| file.starts_with(place)) && super::executable(file)
         })
         .ok_or(Unavailable::Missing)
-}
-
-/// Every `.oclank/config.toml` under `workspace`, ignored or not, outside
-/// `.git`.
-fn projects(workspace: &Path) -> Vec<PathBuf> {
-    let (found, configs) = mpsc::channel();
-    ignore::WalkBuilder::new(workspace)
-        .standard_filters(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
-        .build_parallel()
-        .run(|| {
-            let found = found.clone();
-            Box::new(move |entry| {
-                if let Ok(entry) = entry
-                    && entry.file_name() == "config.toml"
-                    && entry
-                        .path()
-                        .parent()
-                        .is_some_and(|parent| parent.ends_with(".oclank"))
-                {
-                    found.send(entry.into_path()).ok();
-                }
-                WalkState::Continue
-            })
-        });
-    drop(found);
-    configs.into_iter().collect()
 }
 
 /// The processes in the PID namespace that the bubblewrap whose pid is
