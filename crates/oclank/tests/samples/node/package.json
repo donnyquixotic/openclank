@@ -1,0 +1,11 @@
+{
+  "name": "sample",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "greeting": "1.0.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

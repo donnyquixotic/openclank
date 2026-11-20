@@ -324,3 +324,55 @@ fn full_auto_with_the_sandbox_off_runs_as_you() {
         Exit::Code(0)
     );
 }
+
+/// Copies the sample `name` to `to`, outside the sandbox.
+#[cfg(target_os = "linux")]
+fn place(name: &str, to: &Path) {
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/samples")
+        .join(name);
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .args([&sample, to])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn full_auto_builds_and_tests_the_rust_and_node_samples_with_dependencies_put_in_place_outside() {
+    let root = crate::fixture::Scratch::created("backend");
+    let root = fs::canonicalize(&root).unwrap();
+    let (work, deps, home) = (root.join("work"), root.join("deps"), root.join("home"));
+    for directory in [&work, &deps, &home] {
+        fs::create_dir(directory).unwrap();
+    }
+    place("rust", &work);
+    place("node", &work);
+    // Cargo reads its dependency outside the workspace, as from its cache;
+    // npm's sits in `node_modules`, where an install outside puts it.
+    place("greeting-rs", &deps.join("greeting"));
+    fs::create_dir(work.join("node/node_modules")).unwrap();
+    place("greeting-js", &work.join("node/node_modules/greeting"));
+    let mut backend = backend(Path::new("/bin/sh"), &work);
+    // Rustup's proxies find the toolchain through these.
+    let passed = ["PATH", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN"]
+        .into_iter()
+        .filter_map(|name| Some((name.into(), std::env::var_os(name)?)));
+    backend.environment = Environment::new(passed.chain([("HOME".into(), home.into())]), &[]);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
+    for build in [
+        "cd rust && cargo build && cargo test",
+        "cd node && npm test",
+    ] {
+        let call = ShellCall::new(build.to_owned(), 300);
+        let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+        let mut printed = Vec::new();
+        let ended = backend.run(&call, Sandbox::Sandboxed, &stop, &mut |bytes| {
+            printed.extend_from_slice(bytes);
+        });
+        let printed = String::from_utf8_lossy(&printed);
+        assert_eq!(ended.unwrap(), Exit::Code(0), "{build}: {printed}");
+    }
+}
