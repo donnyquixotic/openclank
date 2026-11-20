@@ -354,6 +354,43 @@ fn an_effort_set_to_the_models_default_reaches_the_next_request_without_one() {
 }
 
 #[test]
+fn a_switch_after_an_effort_is_set_keeps_that_effort() {
+    let planner = Arc::new(FakeProvider::reasoning(vec![reply("Two.")]));
+    let other = Arc::new(FakeProvider::reasoning(vec![reply("One.")]));
+    let mut h = with_planner(Vec::new(), &planner, &other, Roles::default());
+    let go = || {
+        Command::Submit(Submission {
+            text: "Go.".to_owned(),
+            source: InputSource::Tui,
+        })
+    };
+    send(
+        &mut h,
+        Command::SetModel(Binding {
+            effort: Some(crate::record::Effort::High),
+            ..other_model()
+        }),
+    );
+    send(&mut h, go());
+    run(&mut h);
+    send(&mut h, Command::SetEffort(None));
+    send(
+        &mut h,
+        Command::SetModel(Binding {
+            model: "planner".to_owned(),
+            ..other_model()
+        }),
+    );
+    send(&mut h, go());
+    run(&mut h);
+    assert_eq!(
+        other.requests()[0].effort,
+        Some(crate::record::Effort::High)
+    );
+    assert_eq!(planner.requests()[0].effort, None);
+}
+
+#[test]
 fn a_switch_that_names_no_effort_keeps_the_sessions() {
     let planner = Arc::new(FakeProvider::new(Vec::new()));
     let other = Arc::new(FakeProvider::new(Vec::new()));
