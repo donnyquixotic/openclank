@@ -115,6 +115,15 @@ fn a_pipe_made_in_place_of_git_doesnt_stall_the_next_command() {
 }
 
 #[test]
+fn a_huge_git_file_doesnt_stop_the_next_command() {
+    let fixture = Fixture::new();
+    let (exit, _) = fixture.run("truncate -s 2M .git");
+    assert_eq!(exit, Exit::Code(0));
+    let (exit, printed) = fixture.run("echo next");
+    assert_eq!((exit, printed.as_str()), (Exit::Code(0), "next\n"));
+}
+
+#[test]
 fn a_git_file_naming_the_workspace_leaves_everything_outside_read_only() {
     let fixture = Fixture::new();
     let sentinel = Sentinel::new(&fixture.home);

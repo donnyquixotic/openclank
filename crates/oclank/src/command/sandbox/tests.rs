@@ -55,13 +55,19 @@ impl Fixture {
     }
 
     /// The variables commands get: your `PATH`, the fixture's home, and
-    /// Git kept from any configuration but the repository's own.
+    /// Git kept from any configuration but the repository's own and from
+    /// maintenance.
     fn environment(&self) -> Environment {
-        let variables: [(&str, OsString); 8] = [
+        let variables: [(&str, OsString); 11] = [
             ("PATH", std::env::var_os("PATH").unwrap_or_default()),
             ("HOME", self.home.clone().into()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
+            // A commit would otherwise start Git's maintenance in the
+            // background, which changes `.git` after the command returns.
+            ("GIT_CONFIG_COUNT", "1".into()),
+            ("GIT_CONFIG_KEY_0", "maintenance.auto".into()),
+            ("GIT_CONFIG_VALUE_0", "false".into()),
             ("GIT_AUTHOR_NAME", "a".into()),
             ("GIT_AUTHOR_EMAIL", "a@example.com".into()),
             ("GIT_COMMITTER_NAME", "a".into()),

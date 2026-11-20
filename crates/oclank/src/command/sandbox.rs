@@ -220,9 +220,10 @@ impl Sandbox {
     /// [`Sandbox::follow`] leads.
     fn protected(&self) -> Result<Vec<PathBuf>, NotRun> {
         let (git, project) = (self.workspace.join(".git"), self.workspace.join(".oclank"));
-        // Read only as a plain file, so that a pipe a command made in its
-        // place can't stall the launch.
-        let file = fs::symlink_metadata(&git).is_ok_and(|found| found.is_file());
+        // Read only as a plain file no larger than Git reads, so that a pipe
+        // or a huge file a command made in its place can't stall the launch.
+        let file = fs::symlink_metadata(&git)
+            .is_ok_and(|found| found.is_file() && found.len() <= MAX_GIT_FILE);
         let named = file
             .then(|| fs::read(&git).ok())
             .flatten()
@@ -309,6 +310,10 @@ fn parts(path: &Path) -> Vec<OsString> {
         .map(|part| part.as_os_str().to_owned())
         .collect()
 }
+
+/// The largest `.git` file read for the directory it names, as Git reads
+/// none larger.
+const MAX_GIT_FILE: u64 = 1024 * 1024;
 
 /// How many links [`Sandbox::follow`] follows, as the kernel does, before
 /// it takes a path to lead nowhere.
