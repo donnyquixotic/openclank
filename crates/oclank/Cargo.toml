@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
+clap_complete = { workspace = true }
 keyring = { workspace = true }
 oclank-core = { workspace = true }
 oclank-providers = { workspace = true }
