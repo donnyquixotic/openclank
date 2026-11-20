@@ -77,7 +77,8 @@ check "a folder on PATH gets no line" "$(echo "$out" | wc -l | tr -d ' ')" "1"
 
 mkdir "$work/bad"
 release 3.0.0 $target "$work/bad"
-sed 's/^./0/' "$work/bad/SHA256SUMS" >"$work/bad/sums" && mv "$work/bad/sums" "$work/bad/SHA256SUMS"
+# The archive changes after it was summed.
+printf x >>"$work/bad/oclank-3.0.0-$target.tar.gz"
 status=0
 out=$(install "$work/bad" "$bin" "$system_path") || status=$?
 check "a mismatched sum fails" "$status" "1"
