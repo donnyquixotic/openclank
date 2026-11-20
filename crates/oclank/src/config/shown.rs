@@ -79,6 +79,9 @@ fn settings(config: &Config) -> Vec<String> {
         };
         lines.push(format!("  effort: {effort}"));
     }
+    if config.network {
+        lines.push("  sandbox.network: on".to_owned());
+    }
     let roles = [
         ("planner", &config.roles.planner),
         ("reviewer", &config.roles.reviewer),
@@ -155,6 +158,9 @@ key = { env = "CI_LLM_KEY" }
 [roles]
 planner = "openrouter/vendor/planner"
 agents = "ci/cheap"
+
+[sandbox]
+network = true
 "#;
 
     #[test]
@@ -174,6 +180,7 @@ agents = "ci/cheap"
             "  mode: auto-edit".to_owned(),
             "  view: minimal".to_owned(),
             "  effort: high".to_owned(),
+            "  sandbox.network: on".to_owned(),
             "  roles.planner: openrouter/vendor/planner".to_owned(),
             "  roles.agents: ci/cheap".to_owned(),
             "  endpoint ci: openai_compatible at https://ci.example/v1, key from $CI_LLM_KEY".to_owned(),

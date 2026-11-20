@@ -21,7 +21,7 @@ use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
 use oclank_core::skills::{Skills, Sources};
 use oclank_core::tools::FileTools;
-use oclank_core::tools::command::CommandBackend;
+use oclank_core::tools::command::{CommandBackend, FullAuto};
 use oclank_core::workspace::Workspace;
 
 use crate::config::{self, ConfigError};
@@ -153,6 +153,16 @@ impl Sandboxing {
     /// What `--no-sandbox`'s presence says.
     pub(crate) const fn from_flag(no_sandbox: bool) -> Self {
         if no_sandbox { Self::Off } else { Self::On }
+    }
+
+    /// How full-auto runs commands: in the sandbox, with your network when
+    /// `network` says, or as you when the sandbox is off.
+    pub(crate) const fn full_auto(self, network: bool) -> FullAuto {
+        match (self, network) {
+            (Self::Off, _) => FullAuto::Unsandboxed,
+            (Self::On, false) => FullAuto::Sandboxed,
+            (Self::On, true) => FullAuto::SandboxedWithNetwork,
+        }
     }
 }
 
@@ -303,12 +313,14 @@ pub(crate) fn connection(
     };
     if let Some(model) = chosen.as_ref().filter(|model| connect::is_echo(model)) {
         // The echo needs no configuration, but one there still sets the
-        // mode, a resumed echo session's included.
+        // mode and the network, a resumed echo session's included.
         let mut echo = connect::echo(model)?;
-        echo.mode = match paths::config_dir() {
-            Some(dir) => config::load(&dir, chosen)?.and_then(|config| config.mode),
+        let config = match paths::config_dir() {
+            Some(dir) => config::load(&dir, chosen)?,
             None => None,
         };
+        echo.mode = config.as_ref().and_then(|config| config.mode);
+        echo.network = config.is_some_and(|config| config.network);
         return Ok(echo);
     }
     let dir = paths::config_dir().ok_or(LaunchError::NoConfigDir)?;
@@ -319,6 +331,7 @@ pub(crate) fn connection(
     if connect::is_echo(&model) {
         let mut echo = connect::echo(&model)?;
         echo.mode = config.mode;
+        echo.network = config.network;
         return Ok(echo);
     }
     let catalog = models::load(
@@ -416,7 +429,7 @@ pub(crate) fn start(
     let shell = commands(
         &mut workspace,
         &connection.excluded_variables,
-        sandboxing,
+        sandboxing.full_auto(connection.network),
         &own,
     )?;
     let without_shell = full_auto_without_shell(sandboxing);
@@ -487,16 +500,16 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
 }
 
 /// The process adapter commands run in `workspace` through, without the
-/// variables `excluded` names, with full-auto's sandbox as `sandboxing`
-/// says, keeping `own` read-only.
+/// variables `excluded` names, running full-auto as `full_auto` says, in a
+/// sandbox that keeps `own` read-only.
 #[cfg(unix)]
 fn commands(
     workspace: &mut Workspace,
     excluded: &[String],
-    sandboxing: Sandboxing,
+    full_auto: FullAuto,
     own: &[PathBuf],
 ) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
-    crate::command::open(workspace, excluded, sandboxing, own)
+    crate::command::open(workspace, excluded, full_auto, own)
         .map(Some)
         .map_err(LaunchError::Commands)
 }
@@ -510,7 +523,7 @@ fn commands(
 fn commands(
     _workspace: &mut Workspace,
     _excluded: &[String],
-    _sandboxing: Sandboxing,
+    _full_auto: FullAuto,
     _own: &[PathBuf],
 ) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
     Ok(None)
@@ -596,6 +609,16 @@ impl Pause for Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_auto_has_the_network_only_in_the_sandbox_and_only_when_turned_on() {
+        assert_eq!(Sandboxing::On.full_auto(false), FullAuto::Sandboxed);
+        assert_eq!(
+            Sandboxing::On.full_auto(true),
+            FullAuto::SandboxedWithNetwork
+        );
+        assert_eq!(Sandboxing::Off.full_auto(true), FullAuto::Unsandboxed);
+    }
 
     #[test]
     fn only_a_model_no_longer_configured_gives_way_to_the_configured_one() {

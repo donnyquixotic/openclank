@@ -1397,7 +1397,7 @@ fn full_auto_with_the_sandbox_off_says_so_each_time_it_starts() {
             .iter()
             .any(|line| line.contains("sandbox"))
     );
-    let mut off = app().with_sandbox_off();
+    let mut off = app().with_full_auto(oclank_core::tools::command::FullAuto::Unsandboxed);
     for _ in 0..2 {
         off.apply(&full_auto());
         let shown = finished(&mut off);

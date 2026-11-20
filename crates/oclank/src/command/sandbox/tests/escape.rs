@@ -215,6 +215,57 @@ fn nothing_on_the_hosts_network_is_reached_by_tcp_or_udp() {
 }
 
 #[test]
+fn with_the_network_on_a_command_reaches_the_hosts_loopback_and_resolves_but_no_unix_socket() {
+    let mut fixture = Fixture::new();
+    let path = std::env::var_os("PATH");
+    fixture.sandbox = Sandbox::find(
+        path.as_deref(),
+        &fixture.workspace,
+        fixture.temp.path(),
+        &[],
+        true,
+    )
+    .unwrap();
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let (exit, _) = fixture.run(&format!("exec 3<>/dev/tcp/127.0.0.1/{port}"));
+    assert_eq!(exit, Exit::Code(0));
+    tcp.set_nonblocking(true).unwrap();
+    assert!(tcp.accept().is_ok());
+    // Name lookup tries nscd's Unix socket first, which the filter refuses.
+    let (exit, printed) =
+        fixture.run("python3 -c 'import socket; print(socket.gethostbyname(\"localhost\"))'");
+    assert_eq!((exit, printed.trim()), (Exit::Code(0), "127.0.0.1"));
+    let socket = fixture.home.join("agent.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    fixture.refuses(&[&format!(
+        "python3 -c 'import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])' {}",
+        socket.display()
+    )]);
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    // Sharing the network shares the abstract namespace, which a datagram
+    // pair could otherwise be pointed into.
+    let abstract_name = format!("oclank-{}", SessionId::generate());
+    let datagrams =
+        UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(abstract_name.as_bytes()).unwrap())
+            .unwrap();
+    datagrams.set_nonblocking(true).unwrap();
+    fixture.refuses(&[
+        &format!(
+            "python3 -c 'import socket; a, _ = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM); a.connect(\"\\0{abstract_name}\"); a.send(b\"x\")'"
+        ),
+        &format!(
+            "python3 -c 'import socket; a, _ = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM); a.sendto(b\"x\", \"\\0{abstract_name}\")'"
+        ),
+    ]);
+    assert_eq!(
+        datagrams.recv(&mut [0; 16]).unwrap_err().kind(),
+        ErrorKind::WouldBlock
+    );
+}
+
+#[test]
 fn no_unix_or_vm_socket_can_be_made() {
     let fixture = Fixture::new();
     let home = fixture.home.join("agent.sock");

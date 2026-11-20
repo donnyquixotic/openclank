@@ -18,14 +18,14 @@ use super::runner::Launch;
 use super::sandbox;
 #[cfg(target_os = "linux")]
 use super::temp::TempDir;
-use crate::launch::Sandboxing;
 
 /// What every command of a session runs with.
 pub(super) struct Backend {
     pub(super) shell: PathBuf,
     pub(super) workspace: PathBuf,
     pub(super) environment: Environment,
-    pub(super) sandboxing: Sandboxing,
+    /// How full-auto runs commands once it starts.
+    pub(super) runs: FullAuto,
     /// OpenClank's configuration and data directories.
     #[cfg(target_os = "linux")]
     pub(super) own: Vec<PathBuf>,
@@ -45,9 +45,9 @@ pub(super) enum Placing {
 
 /// The backend for commands in `workspace`: the shell found on the `PATH`,
 /// your environment without the variables `excluded` names, and for
-/// full-auto the sandbox unless `sandboxing` is off, which keeps `own`
-/// read-only. On Linux the session's temp directory, where sandboxed
-/// commands write, becomes part of `workspace`.
+/// full-auto as `runs` says, with a sandbox that keeps `own` read-only. On
+/// Linux the session's temp directory, where sandboxed commands write,
+/// becomes part of `workspace`.
 ///
 /// # Errors
 ///
@@ -64,7 +64,7 @@ pub(super) enum Placing {
 pub(crate) fn open(
     workspace: &mut Workspace,
     excluded: &[String],
-    sandboxing: Sandboxing,
+    runs: FullAuto,
     own: &[PathBuf],
 ) -> io::Result<Arc<dyn CommandBackend>> {
     #[cfg(target_os = "linux")]
@@ -75,7 +75,7 @@ pub(crate) fn open(
         shell: super::shell(std::env::var_os("PATH").as_deref())?,
         workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded),
-        sandboxing,
+        runs,
         #[cfg(target_os = "linux")]
         own: own.to_vec(),
         #[cfg(target_os = "linux")]
@@ -96,19 +96,22 @@ impl Backend {
         {
             return Err("Full-auto doesn't start in your home directory or /, where the sandbox would protect nothing. Start it in a project folder.".to_owned());
         }
-        if self.sandboxing == Sandboxing::Off {
-            return Ok(Placing::Unsandboxed);
+        match self.runs {
+            FullAuto::Unsandboxed => Ok(Placing::Unsandboxed),
+            FullAuto::Sandboxed => self.sandbox(false),
+            FullAuto::SandboxedWithNetwork => self.sandbox(true),
         }
-        self.sandbox()
     }
 
+    /// The sandbox for full-auto, with the `network` or without.
     #[cfg(target_os = "linux")]
-    fn sandbox(&self) -> Result<Placing, String> {
+    fn sandbox(&self, network: bool) -> Result<Placing, String> {
         sandbox::Sandbox::find(
             self.environment.path(),
             &self.workspace,
             self.temp.path(),
             &self.own,
+            network,
         )
         .and_then(|found| found.probe().map(|_| Placing::Sandbox(found)))
         .map_err(|error| match error {
@@ -124,7 +127,7 @@ impl Backend {
         clippy::unused_self,
         reason = "the same signature as the Linux sandbox's"
     )]
-    fn sandbox(&self) -> Result<Placing, String> {
+    fn sandbox(&self, _network: bool) -> Result<Placing, String> {
         Err(format!(
             "sandbox unavailable: {}. Full-auto needs --no-sandbox",
             crate::launch::NO_SANDBOX_PROBE
@@ -141,7 +144,10 @@ impl Backend {
                 &self.environment,
             )),
             #[cfg(target_os = "linux")]
-            (Sandbox::Sandboxed, Some(Placing::Sandbox(sandbox))) => sandbox
+            (
+                Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork,
+                Some(Placing::Sandbox(sandbox)),
+            ) => sandbox
                 .launch(&self.shell, call.command(), &self.environment)
                 .map_err(|error| match error {
                     sandbox::NotRun::Filter(error) => CommandError::Start(error),
@@ -149,9 +155,9 @@ impl Backend {
                         CommandError::NotRun(linked.to_string())
                     }
                 }),
-            (Sandbox::Sandboxed, _) => Err(CommandError::Start(io::Error::other(
-                "full-auto has no sandbox running",
-            ))),
+            (Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork, _) => Err(CommandError::Start(
+                io::Error::other("full-auto has no sandbox running"),
+            )),
         }
     }
 }
@@ -175,17 +181,11 @@ impl CommandBackend for Backend {
 
     fn full_auto(&self) -> Result<FullAuto, String> {
         // A refusal isn't kept, so the next try sees what you fixed.
-        let placing = if let Some(placing) = self.full_auto.get() {
-            placing
-        } else {
+        if self.full_auto.get().is_none() {
             let started = self.start_full_auto()?;
-            self.full_auto.get_or_init(|| started)
-        };
-        Ok(match placing {
-            #[cfg(target_os = "linux")]
-            Placing::Sandbox(_) => FullAuto::Sandboxed,
-            Placing::Unsandboxed => FullAuto::Unsandboxed,
-        })
+            self.full_auto.get_or_init(|| started);
+        }
+        Ok(self.runs)
     }
 }
 

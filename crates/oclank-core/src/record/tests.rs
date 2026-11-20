@@ -584,4 +584,13 @@ fn a_command_intent_says_where_it_runs_and_an_older_one_reads_as_outside() {
             .unwrap()
             .contains(r#""sandbox":"outside""#)
     );
+    let networked = ToolIntent {
+        sandbox: Some(Sandbox::SandboxedWithNetwork),
+        ..outside
+    };
+    assert!(
+        serde_json::to_string(&networked)
+            .unwrap()
+            .contains(r#""sandbox":"sandboxed_with_network""#)
+    );
 }

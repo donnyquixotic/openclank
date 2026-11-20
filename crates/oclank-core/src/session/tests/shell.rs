@@ -819,6 +819,30 @@ fn headless_full_auto_runs_an_allowed_call_outside_and_refuses_one_that_would_as
 }
 
 #[test]
+fn with_the_network_on_each_command_records_whether_it_had_it() {
+    let project = Project::new("");
+    let backend = Backend {
+        full_auto: Ok(FullAuto::SandboxedWithNetwork),
+        ..Backend::default()
+    };
+    let install = outside("npm install");
+    let ran = turn_with(
+        &project,
+        PermissionMode::FullAuto,
+        Ending::Interactive,
+        &["cargo test", &install],
+        vec![YES],
+        &[],
+        &|| {},
+        backend,
+    );
+    assert_eq!(
+        ran.intended(),
+        [Some(Sandbox::SandboxedWithNetwork), Some(Sandbox::Outside)]
+    );
+}
+
+#[test]
 fn full_auto_without_the_sandbox_runs_everything_as_you() {
     let project = Project::new("");
     let backend = Backend {

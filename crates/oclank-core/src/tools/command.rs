@@ -42,10 +42,14 @@ pub trait CommandBackend: Send + Sync {
 }
 
 /// How full-auto runs the commands it doesn't ask about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FullAuto {
     /// In the sandbox.
+    #[default]
     Sandboxed,
+    /// In the sandbox, with the network, since your configuration turns it
+    /// on.
+    SandboxedWithNetwork,
     /// As you, since you turned the sandbox off.
     Unsandboxed,
 }

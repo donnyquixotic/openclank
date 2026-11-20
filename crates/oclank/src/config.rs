@@ -57,6 +57,8 @@ pub(crate) struct Config {
     pub(crate) effort: Option<Effort>,
     /// How much the interface and `exec`'s text output show.
     pub(crate) view: View,
+    /// Whether sandboxed commands get your network: `[sandbox] network`.
+    pub(crate) network: bool,
 }
 
 /// An endpoint as the configuration describes it.
@@ -220,6 +222,16 @@ struct RawConfig {
     env_exclude: Vec<String>,
     #[serde(default)]
     roles: RawRoles,
+    #[serde(default)]
+    sandbox: RawSandbox,
+}
+
+/// The `[sandbox]` table.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSandbox {
+    #[serde(default)]
+    network: bool,
 }
 
 /// The `[roles]` table as it is spelled: each a model as `/model` takes it.
@@ -428,6 +440,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         roles: raw.roles.check()?,
         effort: raw.effort,
         view: raw.view,
+        network: raw.sandbox.network,
     })
 }
 

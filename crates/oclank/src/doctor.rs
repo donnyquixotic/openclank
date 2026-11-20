@@ -127,33 +127,37 @@ fn checks(
             &KeyReader { keychain, variable },
             &mut redactor,
         ),
-        Err(error) => Ok(vec![Check::new(
-            Status::Fail,
-            "configuration",
-            error.to_string(),
-        )]),
+        Err(error) => Ok((
+            vec![Check::new(Status::Fail, "configuration", error.to_string())],
+            false,
+        )),
     };
-    let mut checks = configured
-        .unwrap_or_else(|error| vec![Check::new(Status::Fail, "configuration", error.to_string())]);
+    let (mut checks, network) = configured.unwrap_or_else(|error| {
+        (
+            vec![Check::new(Status::Fail, "configuration", error.to_string())],
+            false,
+        )
+    });
     checks.push(match keychain.unavailable() {
         None => Check::new(Status::Note, "keychain", "available"),
         Some(error) => Check::new(Status::Note, "keychain", error.to_string()),
     });
     checks.push(data(data_dir));
     checks.push(Check::new(Status::Note, "commands", launch::COMMANDS));
-    checks.push(Check::new(Status::Note, "sandbox", sandbox()));
+    checks.push(Check::new(Status::Note, "sandbox", sandbox(network)));
     Report { checks, redactor }
 }
 
-/// Whether a command runs in the sandbox here.
+/// Whether a command runs in the sandbox here, with the `network` or
+/// without.
 #[cfg(target_os = "linux")]
-fn sandbox() -> String {
-    crate::command::sandbox::status()
+fn sandbox(network: bool) -> String {
+    crate::command::sandbox::status(network)
 }
 
 /// Whether a command runs in the sandbox here.
 #[cfg(all(unix, not(target_os = "linux")))]
-fn sandbox() -> String {
+fn sandbox(_network: bool) -> String {
     format!(
         "unavailable: {}. Full-auto needs --no-sandbox",
         launch::NO_SANDBOX_PROBE
@@ -162,7 +166,7 @@ fn sandbox() -> String {
 
 /// Whether a command runs in the sandbox here.
 #[cfg(not(unix))]
-fn sandbox() -> String {
+fn sandbox(_network: bool) -> String {
     launch::NO_WINDOWS_SANDBOX.to_owned()
 }
 
@@ -222,32 +226,44 @@ struct KeyReader<'a> {
     variable: &'a dyn Fn(&str) -> Option<OsString>,
 }
 
+/// The configuration's checks, and whether it gives sandboxed commands the
+/// network.
 fn configuration(
     dir: Option<&Path>,
     data_dir: Option<&Path>,
     model_variable: Option<ModelRef>,
     reader: &KeyReader<'_>,
     redactor: &mut Redactor,
-) -> Result<Vec<Check>, RedactError> {
+) -> Result<(Vec<Check>, bool), RedactError> {
     let Some(dir) = dir else {
-        return Ok(vec![Check::new(
-            Status::Fail,
-            "configuration",
-            "no configuration directory: set OCLANK_CONFIG_DIR",
-        )]);
+        return Ok((
+            vec![Check::new(
+                Status::Fail,
+                "configuration",
+                "no configuration directory: set OCLANK_CONFIG_DIR",
+            )],
+            false,
+        ));
     };
     let path = dir.join(config::FILE);
     let config = match config::load(dir, model_variable) {
         Ok(Some(config)) => config,
         Ok(None) => {
             let detail = format!("none at {}", path.display());
-            return Ok(vec![Check::new(Status::Fail, "configuration", detail)]);
+            return Ok((
+                vec![Check::new(Status::Fail, "configuration", detail)],
+                false,
+            ));
         }
         Err(error) => {
             let detail = error.to_string();
-            return Ok(vec![Check::new(Status::Fail, "configuration", detail)]);
+            return Ok((
+                vec![Check::new(Status::Fail, "configuration", detail)],
+                false,
+            ));
         }
     };
+    let network = config.network;
     let keys = KeyStore::new(reader.keychain, dir, reader.variable);
     let endpoints = config
         .endpoints
@@ -259,7 +275,7 @@ fn configuration(
         model(config, data_dir),
     ];
     checks.extend(endpoints);
-    Ok(checks)
+    Ok((checks, network))
 }
 
 /// Whether the session's model can be used: chosen and in the catalog, the

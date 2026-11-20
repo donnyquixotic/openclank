@@ -6,7 +6,7 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
 use ratatui::widgets::{Paragraph, Widget};
 
-use super::Status;
+use super::{FullAuto, Status};
 use crate::testing::{event, header, record, turn_finished, turn_started};
 
 fn money(text: &str) -> Money {
@@ -257,14 +257,18 @@ fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
 }
 
 #[test]
-fn full_auto_without_the_sandbox_shows_it_in_the_warning_color() {
+fn full_auto_shows_the_network_and_without_the_sandbox_says_so_in_the_warning_color() {
     let mut status = Status::default();
     let full_auto = RecordBody::Mode(ModeSet {
         mode: PermissionMode::FullAuto,
     });
     status.apply(&record(full_auto));
     assert_eq!(shown(&status), "full-auto · $0");
-    status.sandbox_off = true;
+    status.full_auto = FullAuto::SandboxedWithNetwork;
+    let line = status.line(120);
+    assert_eq!(line.to_string(), "full-auto (network) · $0");
+    assert!(line.spans.iter().all(|span| span.style.fg.is_none()));
+    status.full_auto = FullAuto::Unsandboxed;
     let line = status.line(120);
     assert_eq!(line.to_string(), "full-auto (no sandbox) · $0");
     let warned: Vec<_> = line

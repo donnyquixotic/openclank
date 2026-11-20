@@ -83,6 +83,8 @@ pub struct ToolIntent {
 pub enum Sandbox {
     /// In the sandbox, as full-auto runs what it doesn't ask about.
     Sandboxed,
+    /// In the sandbox with the network, which your configuration turns on.
+    SandboxedWithNetwork,
     /// As you.
     Outside,
 }
