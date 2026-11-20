@@ -48,7 +48,10 @@ impl Session {
             } else {
                 Offer::None
             };
-            if let Err(settled) = self.approve(op, display, &why, offer, cancel).await? {
+            if let Err(settled) = self
+                .approve(op, display, &why, offer, false, cancel)
+                .await?
+            {
                 return Ok(settled.into());
             }
         }
@@ -56,6 +59,7 @@ impl Session {
             op,
             tool: WebFetchArgs::NAME.to_owned(),
             args,
+            sandbox: None,
         }))?;
         let began = Instant::now();
         let stop = Stop::new(cancel.clone(), began + FETCH_TIMEOUT);

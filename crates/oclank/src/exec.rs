@@ -15,14 +15,14 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use oclank_core::frontend::{Command, Event, EventKind, Submission, View};
-use oclank_core::record::{InputSource, RecordBody};
+use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
+use oclank_core::record::{InputSource, PermissionMode, RecordBody};
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::launch::{self, LaunchError, Mode, Opening};
+use crate::launch::{self, LaunchError, Mode, Opening, Sandboxing};
 use crate::report;
 use text::{Terminals, Text};
 
@@ -44,6 +44,10 @@ const CANCELLED: u8 = 130;
 
 /// Runs a prompt without the interface and prints what happens.
 #[derive(Debug, clap::Args)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent command-line flag"
+)]
 pub(crate) struct Args {
     /// The prompt; piped standard input is attached to it, or is the prompt
     /// when this is absent.
@@ -67,6 +71,9 @@ pub(crate) struct Args {
     /// here; `auto-edit` also allows edits.
     #[arg(long, value_enum)]
     mode: Option<Mode>,
+    /// Runs full-auto's commands as you, without the sandbox.
+    #[arg(long)]
+    no_sandbox: bool,
 }
 
 /// Why `exec` could not run its session.
@@ -121,14 +128,19 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     };
     let place = launch::place(opening)?;
     let connection = launch::connection_at(&place, args.model.as_deref(), redactor)?;
-    let mode = launch::mode(args.mode, connection.mode)?;
+    let mode = launch::mode(args.mode, connection.mode);
     let output = Output::default();
     let lines = Arc::clone(&connection.redactor);
     let view = connection.view;
+    let sandboxing = Sandboxing::from_flag(args.no_sandbox);
+    if mode == PermissionMode::FullAuto && sandboxing == Sandboxing::Off {
+        writeln!(io::stderr().lock(), "{SANDBOX_OFF}").map_err(ExecError::Output)?;
+    }
     let started = launch::start(
         place,
         connection,
         mode,
+        sandboxing,
         printer(args, view, output.clone(), lines),
         launch::Interaction::Headless,
     )?;

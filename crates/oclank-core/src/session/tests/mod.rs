@@ -165,6 +165,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         max_steps: options.max_steps,
         files: None,
         shell: None,
+        full_auto_without_shell: None,
         fetcher: None,
         skills: Skills::default(),
         agents: Agents::default(),

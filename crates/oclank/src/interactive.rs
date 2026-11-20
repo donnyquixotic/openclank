@@ -18,7 +18,7 @@ use oclank_tui::App;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::launch::{self, LaunchError, Mode, Opening};
+use crate::launch::{self, LaunchError, Mode, Opening, Sandboxing};
 use crate::report;
 
 /// Why the interactive session could not run.
@@ -42,7 +42,7 @@ type Known = RwLock<Option<Redactor>>;
 /// Runs the interactive session `opening` names, then each one `/resume`
 /// picks, each starting in the mode `mode` names or the configuration's,
 /// and returns the exit code.
-pub(crate) fn main(opening: Opening, mode: Option<Mode>) -> ExitCode {
+pub(crate) fn main(opening: Opening, mode: Option<Mode>, sandboxing: Sandboxing) -> ExitCode {
     // As in `exec`: every key read joins this redactor, and a failure is
     // redacted with what was known when it happened.
     let mut redactor = Redactor::new();
@@ -50,7 +50,7 @@ pub(crate) fn main(opening: Opening, mode: Option<Mode>) -> ExitCode {
     install_panic_hook(Arc::clone(&known));
     let mut opening = opening;
     loop {
-        match run(opening, mode, &mut redactor, &known) {
+        match run(opening, mode, sandboxing, &mut redactor, &known) {
             Ok(None) => return ExitCode::SUCCESS,
             Ok(Some(picked)) => opening = Opening::Resume(picked),
             Err(error) => {
@@ -105,12 +105,13 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
 fn run(
     opening: Opening,
     mode: Option<Mode>,
+    sandboxing: Sandboxing,
     redactor: &mut Redactor,
     known: &Known,
 ) -> Result<Option<SessionId>, InteractiveError> {
     let mut place = launch::place(opening)?;
     let connection = launch::connection_at(&place, None, redactor)?;
-    let mode = launch::mode(mode, connection.mode)?;
+    let mode = launch::mode(mode, connection.mode);
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Unpublished);
     // No key is read after this until the next session, so the hook's copy
@@ -120,7 +121,11 @@ fn run(
     }
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Published);
-    let mut app = App::new(Arc::clone(&connection.redactor))
+    let mut app = App::new(Arc::clone(&connection.redactor));
+    if sandboxing == Sandboxing::Off {
+        app = app.with_sandbox_off();
+    }
+    let mut app = app
         .with_models(connection.models.names())
         .with_view(connection.view)
         .with_settings(place.settings())
@@ -136,6 +141,7 @@ fn run(
         place,
         connection,
         mode,
+        sandboxing,
         events_sink,
         launch::Interaction::Terminal,
     )?;

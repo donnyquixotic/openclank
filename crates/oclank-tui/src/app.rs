@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use oclank_core::frontend::{Command, Event, EventKind, Submission};
+use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use oclank_core::provider::ModelRef;
 use std::collections::HashMap;
 
@@ -109,6 +109,7 @@ fn kind(requested: &ApprovalRequested, command: bool, fetch: bool) -> Kind {
     match &requested.for_session {
         _ if command => Kind::Command {
             always: requested.always.clone(),
+            outside_sandbox: requested.outside_sandbox,
         },
         _ if fetch => Kind::Fetch {
             host: requested.always.first().cloned(),
@@ -146,6 +147,14 @@ impl App {
     #[must_use]
     pub fn with_view(mut self, view: oclank_core::frontend::View) -> Self {
         self.transcript = Transcript::new(view);
+        self
+    }
+
+    /// The interface for a session whose full-auto runs commands without
+    /// the sandbox, which the status line and a notice say.
+    #[must_use]
+    pub const fn with_sandbox_off(mut self) -> Self {
+        self.status.sandbox_off = true;
         self
     }
 
@@ -230,9 +239,14 @@ impl App {
                             .map(|picker| (picker, Picking::Plan));
                     }
                 }
-                // Switching the mode leaves planning.
-                RecordBody::Mode(set) if set.mode != PermissionMode::ReadOnly => {
-                    self.planning = false;
+                RecordBody::Mode(set) => {
+                    // Switching the mode leaves planning.
+                    if set.mode != PermissionMode::ReadOnly {
+                        self.planning = false;
+                    }
+                    if set.mode == PermissionMode::FullAuto && self.status.sandbox_off {
+                        self.transcript.notice(&[SANDBOX_OFF]);
+                    }
                 }
                 _ => {}
             }

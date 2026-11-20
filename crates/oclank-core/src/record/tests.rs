@@ -88,6 +88,7 @@ fn a_configured_key_never_reaches_the_file_in_any_field() {
             op: Seq(2),
             tool: "shell".to_owned(),
             args,
+            sandbox: None,
         }))
         .unwrap();
     assert!(!appended.line.contains(KEY));
@@ -341,6 +342,7 @@ fn the_fold_delivers_inputs_at_their_turn_and_answers_calls_in_order() {
                 op: Seq(6),
                 tool: "shell".to_owned(),
                 args: JsonObject::new(),
+                sandbox: None,
             }),
         ),
     ];
@@ -558,5 +560,28 @@ fn an_attached_file_is_replayed_from_its_record() {
                 text: "The user attached notes.md:\nas it was then".to_owned()
             },
         ]
+    );
+}
+
+#[test]
+fn a_command_intent_says_where_it_runs_and_an_older_one_reads_as_outside() {
+    let intent = ToolIntent {
+        op: Seq(2),
+        tool: "shell".to_owned(),
+        args: JsonObject::new(),
+        sandbox: Some(Sandbox::Sandboxed),
+    };
+    let line = serde_json::to_string(&intent).unwrap();
+    assert!(line.ends_with(r#","sandbox":"sandboxed"}"#), "{line}");
+    let older: ToolIntent = serde_json::from_str(r#"{"op":2,"tool":"shell","args":{}}"#).unwrap();
+    assert_eq!(older.sandbox, None);
+    let outside = ToolIntent {
+        sandbox: Some(Sandbox::Outside),
+        ..intent
+    };
+    assert!(
+        serde_json::to_string(&outside)
+            .unwrap()
+            .contains(r#""sandbox":"outside""#)
     );
 }

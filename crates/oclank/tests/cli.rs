@@ -161,10 +161,14 @@ fn exec_starts_in_the_mode_it_is_given() {
             .success()
     );
     assert_eq!(mode_of(&data), "auto-edit");
-    let data = data_dir("exec-mode-refused");
-    let refused = exec(&data, &["--mode", "full-auto", "Hello."], "");
-    assert!(!refused.status.success());
-    assert!(!data.join("sessions").exists(), "no session starts");
+    let data = data_dir("exec-mode-full-auto");
+    let ran = exec(
+        &data,
+        &["--mode", "full-auto", "--no-sandbox", "Hello."],
+        "",
+    );
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(mode_of(&data), "full-auto");
 }
 
 #[test]

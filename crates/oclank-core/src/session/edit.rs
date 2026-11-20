@@ -143,7 +143,7 @@ impl Session {
         };
         match offer {
             Some(offer) => {
-                if let Err(settled) = self.approve(op, display, "", offer, cancel).await? {
+                if let Err(settled) = self.approve(op, display, "", offer, false, cancel).await? {
                     return Ok(settled.into());
                 }
             }
@@ -156,6 +156,7 @@ impl Session {
             op,
             tool: tool.name().to_owned(),
             args,
+            sandbox: None,
         }))?;
         if cancel.is_cancelled() {
             self.write_outcome(stopped(op))?;

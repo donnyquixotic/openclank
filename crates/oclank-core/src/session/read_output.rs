@@ -21,6 +21,7 @@ impl Session {
             op,
             tool: ReadOutputArgs::NAME.to_owned(),
             args,
+            sandbox: None,
         }))?;
         match self.writer.saved_output(Seq(u64::from(call.id()))) {
             Ok(output) => {

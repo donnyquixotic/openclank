@@ -55,8 +55,12 @@ pub(crate) const COMMANDS: &str =
 pub(crate) const COMMANDS: &str = "not in this build; the Windows beta adds them";
 
 /// Why the sandbox is unavailable in this build, as doctor says it.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) const NO_SANDBOX_PROBE: &str = "this build does not probe the sandbox";
+
+/// Doctor's line on the sandbox on Windows, which has none.
+#[cfg(not(unix))]
+pub(crate) const NO_WINDOWS_SANDBOX: &str = "none on Windows. Full-auto needs --no-sandbox";
 
 /// Why a session could not start.
 #[derive(Debug, thiserror::Error)]
@@ -81,8 +85,8 @@ pub(crate) enum LaunchError {
     WorkingDir(io::Error),
     #[error(transparent)]
     Fetcher(#[from] oclank_providers::ClientError),
-    #[error("full-auto runs commands in the sandbox, which is not available here")]
-    FullAuto,
+    #[error("{0}")]
+    FullAuto(String),
     #[error("the working directory's path holds a configured key; nothing was started")]
     KeyInPath,
     #[error("{} is not trusted; nothing was started", .0.display())]
@@ -132,17 +136,23 @@ impl From<Mode> for PermissionMode {
 
 /// The mode a session starts in: the one `flag` names, or else the
 /// configuration's, or else ask.
-///
-/// # Errors
-///
-/// Returns [`LaunchError::FullAuto`] for full-auto, which needs the sandbox.
-pub(crate) fn mode(
-    flag: Option<Mode>,
-    configured: Option<PermissionMode>,
-) -> Result<PermissionMode, LaunchError> {
-    match flag.map_or(configured, |flag| Some(flag.into())) {
-        Some(PermissionMode::FullAuto) => Err(LaunchError::FullAuto),
-        mode => Ok(mode.unwrap_or(PermissionMode::Ask)),
+pub(crate) fn mode(flag: Option<Mode>, configured: Option<PermissionMode>) -> PermissionMode {
+    flag.map_or(configured, |flag| Some(flag.into()))
+        .unwrap_or(PermissionMode::Ask)
+}
+
+/// Whether full-auto's commands run in the sandbox, as `--no-sandbox` says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sandboxing {
+    On,
+    /// `--no-sandbox`: full-auto runs commands as you, without asking.
+    Off,
+}
+
+impl Sandboxing {
+    /// What `--no-sandbox`'s presence says.
+    pub(crate) const fn from_flag(no_sandbox: bool) -> Self {
+        if no_sandbox { Self::Off } else { Self::On }
     }
 }
 
@@ -363,6 +373,7 @@ pub(crate) fn start(
     place: Place,
     connection: Connection,
     mode: PermissionMode,
+    sandboxing: Sandboxing,
     events: EventSink,
     interaction: Interaction,
 ) -> Result<Started, LaunchError> {
@@ -401,7 +412,22 @@ pub(crate) fn start(
     if let Some(reason) = workspace.unreadable_git() {
         interaction::unreadable_git(reason, &connection.redactor).map_err(LaunchError::Output)?;
     }
-    let shell = commands(workspace.root(), &connection.excluded_variables)?;
+    let own: Vec<PathBuf> = config.iter().cloned().chain([data.clone()]).collect();
+    let shell = commands(
+        workspace.root(),
+        &connection.excluded_variables,
+        sandboxing,
+        &own,
+    )?;
+    let without_shell = full_auto_without_shell(sandboxing);
+    if mode == PermissionMode::FullAuto
+        && let Some(why) = match &shell {
+            Some(shell) => shell.full_auto().err(),
+            None => without_shell.clone(),
+        }
+    {
+        return Err(LaunchError::FullAuto(why));
+    }
     let personal = config.map(|dir| dir.join("AGENTS.md"));
     let files = Arc::new(FileTools::new(
         workspace,
@@ -416,6 +442,7 @@ pub(crate) fn start(
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
     setup.shell = shell;
+    setup.full_auto_without_shell = without_shell;
     setup.fetcher = Some(Arc::new(fetcher));
     setup.skills = skills;
     setup.agents = agents;
@@ -460,13 +487,16 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
 }
 
 /// The process adapter commands run through, without the variables
-/// `excluded` names.
+/// `excluded` names, with full-auto's sandbox as `sandboxing` says,
+/// keeping `own` read-only.
 #[cfg(unix)]
 fn commands(
     workspace: &Path,
     excluded: &[String],
+    sandboxing: Sandboxing,
+    own: &[PathBuf],
 ) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
-    crate::command::open(workspace, excluded)
+    crate::command::open(workspace, excluded, sandboxing, own)
         .map(Some)
         .map_err(LaunchError::Commands)
 }
@@ -480,8 +510,24 @@ fn commands(
 fn commands(
     _workspace: &Path,
     _excluded: &[String],
+    _sandboxing: Sandboxing,
+    _own: &[PathBuf],
 ) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
     Ok(None)
+}
+
+/// Why full-auto can't start where no command runs: never on Unix, where
+/// commands always run and their backend says.
+#[cfg(unix)]
+const fn full_auto_without_shell(_sandboxing: Sandboxing) -> Option<String> {
+    None
+}
+
+/// Why full-auto can't start where no command runs: on Windows, unless the
+/// sandbox is off.
+#[cfg(not(unix))]
+fn full_auto_without_shell(sandboxing: Sandboxing) -> Option<String> {
+    (sandboxing == Sandboxing::On).then(|| format!("sandbox: {NO_WINDOWS_SANDBOX}"))
 }
 
 /// Asks whether you trust `folder` unless it is listed already, and lists
@@ -520,6 +566,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         max_steps: MAX_STEPS,
         files: None,
         shell: None,
+        full_auto_without_shell: None,
         fetcher: None,
         skills: Skills::default(),
         agents: Agents::default(),
@@ -571,22 +618,15 @@ mod tests {
     }
 
     #[test]
-    fn the_flag_wins_over_the_configured_mode_and_full_auto_is_refused() {
-        assert_eq!(mode(None, None).unwrap(), PermissionMode::Ask);
+    fn the_flag_wins_over_the_configured_mode() {
+        assert_eq!(mode(None, None), PermissionMode::Ask);
         let configured = Some(PermissionMode::ReadOnly);
-        assert_eq!(mode(None, configured).unwrap(), PermissionMode::ReadOnly);
+        assert_eq!(mode(None, configured), PermissionMode::ReadOnly);
         assert_eq!(
-            mode(Some(Mode::AutoEdit), configured).unwrap(),
+            mode(Some(Mode::AutoEdit), configured),
             PermissionMode::AutoEdit
         );
-        assert!(matches!(
-            mode(Some(Mode::FullAuto), None),
-            Err(LaunchError::FullAuto)
-        ));
-        assert!(matches!(
-            mode(None, Some(PermissionMode::FullAuto)),
-            Err(LaunchError::FullAuto)
-        ));
+        assert_eq!(mode(Some(Mode::FullAuto), None), PermissionMode::FullAuto);
     }
 
     #[test]

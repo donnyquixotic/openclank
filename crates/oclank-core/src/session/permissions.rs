@@ -11,16 +11,24 @@ use crate::permissions::{BUILT_IN_RULES, Context, DOCUMENTATION_HOSTS, Decision,
 use crate::record::{ModeSet, PermissionMode, RecordBody};
 
 impl Session {
-    /// Switches to `mode`, recording the change. Full-auto runs commands
-    /// in the sandbox, which this build does not have, so it is refused.
+    /// Switches to `mode`, recording the change. Full-auto is refused, with
+    /// why, where it can't start.
     pub(super) fn set_mode(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
-        if mode == PermissionMode::FullAuto {
-            return self.refuse(
-                Refusal::Mode,
-                "full-auto runs commands in the sandbox, which is not available here",
-            );
+        if mode == PermissionMode::FullAuto
+            && let Some(why) = self.full_auto_refused()
+        {
+            return self.refuse(Refusal::Mode, &why);
         }
         self.change_mode(mode)
+    }
+
+    /// Why full-auto can't start, as the command backend says or, without
+    /// one, as the session was set up to say.
+    fn full_auto_refused(&self) -> Option<String> {
+        match &self.shell {
+            Some(shell) => shell.full_auto().err(),
+            None => self.full_auto_without_shell.clone(),
+        }
     }
 
     /// Records `mode` as the mode from now on, unless it already is.

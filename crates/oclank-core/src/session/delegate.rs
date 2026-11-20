@@ -78,6 +78,7 @@ impl Session {
             op,
             tool: DelegateArgs::NAME.to_owned(),
             args,
+            sandbox: None,
         }))?;
         let writer = Writer::create(self.writer.sessions(), Arc::clone(&self.redactor))?;
         self.append_synced(RecordBody::Delegated(Delegated {
@@ -175,6 +176,7 @@ impl Session {
                 .as_ref()
                 .map(|files| Arc::new(files.for_new_session())),
             shell: self.shell.clone(),
+            full_auto_without_shell: self.full_auto_without_shell.clone(),
             fetcher: self.fetcher.clone(),
             skills: self.skills.clone(),
             agents: Agents::default(),

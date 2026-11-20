@@ -5,12 +5,13 @@
 use std::path::PathBuf;
 
 use super::{ShellCall, Stop, Stopped};
-use crate::record::Exit;
+use crate::record::{Exit, Sandbox};
 
 /// Runs commands for a session, configured when it starts.
 pub trait CommandBackend: Send + Sync {
-    /// Runs `call` in the workspace and returns how it exited, passing its
-    /// standard output and error, interleaved as they arrive, to `output`.
+    /// Runs `call` in the workspace, in the sandbox or outside as `sandbox`
+    /// says, and returns how it exited, passing its standard output and
+    /// error, interleaved as they arrive, to `output`.
     ///
     /// # Errors
     ///
@@ -20,6 +21,7 @@ pub trait CommandBackend: Send + Sync {
     fn run(
         &self,
         call: &ShellCall,
+        sandbox: Sandbox,
         stop: &Stop,
         output: &mut dyn FnMut(&[u8]),
     ) -> Result<Exit, CommandError>;
@@ -29,6 +31,23 @@ pub trait CommandBackend: Send + Sync {
     /// executable, a relative directory taken from the workspace; `None`
     /// when no directory holds it.
     fn locate(&self, program: &str) -> Option<PathBuf>;
+
+    /// Whether full-auto may start here, and how it runs the commands it
+    /// doesn't ask about; the same answer for the whole session.
+    ///
+    /// # Errors
+    ///
+    /// Returns why full-auto can't start, in words for the user.
+    fn full_auto(&self) -> Result<FullAuto, String>;
+}
+
+/// How full-auto runs the commands it doesn't ask about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FullAuto {
+    /// In the sandbox.
+    Sandboxed,
+    /// As you, since you turned the sandbox off.
+    Unsandboxed,
 }
 
 /// Why a command has no exit status.
@@ -40,6 +59,10 @@ pub enum CommandError {
     /// Nothing ran.
     #[error("the command could not start: {0}")]
     Start(#[source] std::io::Error),
+    /// Nothing ran, for a reason the adapter words in full, which the
+    /// result shows as it is.
+    #[error("{0}")]
+    NotRun(String),
     /// The adapter lost track of the command; a process it started may still
     /// be running.
     #[error(

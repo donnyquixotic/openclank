@@ -75,6 +75,7 @@ impl Session {
         display: String,
         why: &str,
         offer: Offer,
+        outside_sandbox: bool,
         cancel: &CancellationToken,
     ) -> Result<Result<(), Settled>, SessionError> {
         let (for_session, proposed, fetch_host) = match offer {
@@ -89,6 +90,7 @@ impl Session {
             display,
             for_session: for_session.clone(),
             always: proposed,
+            outside_sandbox,
         }))?;
         let can_ask = self.ending == Ending::Interactive && self.inbox.is_some();
         let answered = if can_ask {

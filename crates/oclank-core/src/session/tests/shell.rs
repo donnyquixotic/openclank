@@ -11,28 +11,33 @@ use super::*;
 use crate::frontend::{Command, Permissions, PromptAnswer};
 use crate::permissions::Decision;
 use crate::permissions::RuleFiles;
-use crate::record::{DenyReason, Exit, ToolIntent, ToolOutcome, ToolStatus};
+use crate::record::{DenyReason, Exit, Sandbox, ToolIntent, ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
-use crate::tools::command::{CommandBackend, CommandError};
+use crate::tools::command::{CommandBackend, CommandError, FullAuto};
 use crate::tools::{FileTools, ShellCall, Stop, Stopped};
 use crate::workspace::Workspace;
 
-/// Runs nothing: remembers each command it was asked to run, does to the
-/// files what `effect` does for it, prints `output` and ends as `end` says.
+/// Runs nothing: remembers each command it was asked to run and where,
+/// does to the files what `effect` does for it, prints `output` and ends as
+/// `end` says. Full-auto starts as `full_auto` says.
 pub(super) struct Backend {
     pub(super) ran: Arc<Mutex<Vec<String>>>,
+    pub(super) placed: Arc<Mutex<Vec<Sandbox>>>,
     pub(super) effect: Arc<dyn Fn(&str) + Send + Sync>,
     pub(super) output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
+    pub(super) full_auto: Result<FullAuto, String>,
 }
 
 impl Default for Backend {
     fn default() -> Self {
         Self {
             ran: Arc::default(),
+            placed: Arc::default(),
             effect: Arc::new(|_| {}),
             output: Vec::new(),
             end: || Ok(Exit::Code(0)),
+            full_auto: Ok(FullAuto::Sandboxed),
         }
     }
 }
@@ -41,10 +46,12 @@ impl CommandBackend for Backend {
     fn run(
         &self,
         call: &ShellCall,
+        sandbox: Sandbox,
         _: &Stop,
         output: &mut dyn FnMut(&[u8]),
     ) -> Result<Exit, CommandError> {
         self.ran.lock().unwrap().push(call.command().to_owned());
+        self.placed.lock().unwrap().push(sandbox);
         (self.effect)(call.command());
         for chunk in self.output.chunks(4096) {
             output(chunk);
@@ -54,6 +61,10 @@ impl CommandBackend for Backend {
 
     fn locate(&self, _: &str) -> Option<PathBuf> {
         None
+    }
+
+    fn full_auto(&self) -> Result<FullAuto, String> {
+        self.full_auto.clone()
     }
 }
 
@@ -105,6 +116,8 @@ struct Ran {
     provider: Arc<FakeProvider>,
     bodies: Vec<RecordBody>,
     commands: Vec<String>,
+    /// Where each command ran, in order.
+    placed: Vec<Sandbox>,
     events: Vec<Event>,
 }
 
@@ -138,9 +151,16 @@ fn turn_with(
     started: &dyn Fn(),
     backend: Backend,
 ) -> Ran {
+    // A command written as a JSON object is a call's whole arguments.
     let args: Vec<String> = commands
         .iter()
-        .map(|command| serde_json::json!({ "command": command }).to_string())
+        .map(|command| {
+            if command.starts_with('{') {
+                (*command).to_owned()
+            } else {
+                serde_json::json!({ "command": command }).to_string()
+            }
+        })
         .collect();
     let calls: Vec<(String, &str, &str)> = args
         .iter()
@@ -154,6 +174,7 @@ fn turn_with(
     let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![fake::calls(&calls), reply("done")]));
     let ran = Arc::clone(&backend.ran);
+    let placed = Arc::clone(&backend.placed);
     let mut setup = setup(Arc::clone(&provider), &PLAIN);
     setup.mode = mode;
     setup.rules = project.files.load();
@@ -211,12 +232,14 @@ fn turn_with(
     session.submit("go".to_owned(), InputSource::Tui).unwrap();
     block_on(session.run(receiver, ending, CancellationToken::new())).unwrap();
     let commands = ran.lock().unwrap().clone();
+    let placed = placed.lock().unwrap().clone();
     let events = events.lock().unwrap().clone();
     Ran {
         bodies: files::bodies_of(&store),
         store,
         provider,
         commands,
+        placed,
         events,
     }
 }
@@ -228,6 +251,28 @@ impl Ran {
             .iter()
             .filter_map(|body| match body {
                 RecordBody::ApprovalRequested(requested) => Some(requested.always.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether each prompt asked to run outside the sandbox.
+    fn outside_prompts(&self) -> Vec<bool> {
+        self.bodies
+            .iter()
+            .filter_map(|body| match body {
+                RecordBody::ApprovalRequested(requested) => Some(requested.outside_sandbox),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Where each command's intent says it runs.
+    fn intended(&self) -> Vec<Option<Sandbox>> {
+        self.bodies
+            .iter()
+            .filter_map(|body| match body {
+                RecordBody::ToolIntent(intent) if intent.tool == "shell" => Some(intent.sandbox),
                 _ => None,
             })
             .collect()
@@ -607,6 +652,16 @@ fn a_command_whose_end_is_unconfirmed_warns_and_the_turn_goes_on() {
 }
 
 #[test]
+fn a_command_that_was_not_run_shows_the_reason_as_the_adapter_words_it() {
+    let (_, _, outcome) = ran_alone(Backend {
+        end: || Err(CommandError::NotRun("Not run: because.".to_owned())),
+        ..Backend::default()
+    });
+    assert_eq!((outcome.status, outcome.exit), (ToolStatus::Error, None));
+    assert_eq!(outcome.result, "Not run: because. No output.");
+}
+
+#[test]
 fn read_output_returns_any_part_of_a_saved_output_without_asking() {
     let store = Store::new();
     let writer = writer(&store);
@@ -661,4 +716,209 @@ fn read_output_returns_any_part_of_a_saved_output_without_asking() {
         "{}",
         outcomes[1].1
     );
+}
+
+const YES: Reply = Reply::Answer(PromptAnswer::Yes);
+
+/// A call that asks full-auto to run `command` outside the sandbox.
+fn outside(command: &str) -> String {
+    serde_json::json!({ "command": command, "outside_sandbox": true }).to_string()
+}
+
+#[test]
+fn full_auto_sandboxes_what_it_does_not_ask_about_and_runs_what_you_approve_as_you() {
+    use Sandbox::{Outside, Sandboxed};
+    let project = Project::new("allow = [\"npm install\"]\n");
+    let (install, deploy, wipe) = (
+        outside("npm install"),
+        outside("make deploy"),
+        outside("rm -rf /"),
+    );
+    let ran = turn(
+        &project,
+        PermissionMode::FullAuto,
+        &["cargo test", "git push", &install, &deploy, &wipe],
+        vec![YES, YES],
+    );
+    assert_eq!(
+        ran.commands,
+        ["cargo test", "git push", "npm install", "make deploy"]
+    );
+    assert_eq!(ran.placed, [Sandboxed, Outside, Outside, Outside]);
+    assert_eq!(
+        ran.intended(),
+        [Some(Sandboxed), Some(Outside), Some(Outside), Some(Outside)]
+    );
+    // `git push` asks as itself; `make deploy` asks to leave the sandbox,
+    // as in ask mode, while the allow rule takes `npm install` out unasked.
+    assert_eq!(ran.outside_prompts(), [false, true]);
+    assert_eq!(ran.outcomes()[4].status, ToolStatus::Denied);
+}
+
+#[test]
+fn an_allow_rule_removes_only_the_prompt_and_a_no_runs_nothing() {
+    let project = Project::new("ask = [\"make\"]\nallow = [\"cargo test\"]\n");
+    let ran = turn(
+        &project,
+        PermissionMode::FullAuto,
+        &["cargo test", "make check"],
+        vec![NO],
+    );
+    assert_eq!(ran.commands, ["cargo test"]);
+    assert_eq!(ran.placed, [Sandbox::Sandboxed]);
+}
+
+#[test]
+fn an_ask_ruled_command_runs_outside_on_yes() {
+    let project = Project::new("ask = [\"make\"]\n");
+    let ran = turn(
+        &project,
+        PermissionMode::FullAuto,
+        &["make check"],
+        vec![YES],
+    );
+    assert_eq!(ran.commands, ["make check"]);
+    assert_eq!(ran.placed, [Sandbox::Outside]);
+}
+
+#[test]
+fn only_your_allow_rule_lets_a_command_leave_the_sandbox_unasked() {
+    let project = Project::new("allow = [\"npm install\"]\n");
+    // None of these runs a program your rules name, but each starts a
+    // shell outside, which a sandboxed command could have replaced.
+    let calls = ["ls", "cargo --version", "# nothing", "CI=1"].map(outside);
+    let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+    let ran = turn(&project, PermissionMode::FullAuto, &calls, vec![NO; 4]);
+    assert_eq!(ran.commands, Vec::<String>::new());
+    assert_eq!(ran.outside_prompts(), [true; 4]);
+}
+
+#[test]
+fn headless_full_auto_runs_an_allowed_call_outside_and_refuses_one_that_would_ask() {
+    let project = Project::new("allow = [\"npm install\"]\n");
+    let calls = ["npm install", "ls", "# nothing", "CI=1"].map(outside);
+    let calls: Vec<&str> = calls.iter().map(String::as_str).collect();
+    let ran = turn_with(
+        &project,
+        PermissionMode::FullAuto,
+        Ending::Exec,
+        &calls,
+        Vec::new(),
+        &[],
+        &|| {},
+        Backend::default(),
+    );
+    assert_eq!(ran.commands, ["npm install"]);
+    assert_eq!(ran.placed, [Sandbox::Outside]);
+    for refused in &ran.outcomes()[1..] {
+        assert_eq!(
+            (refused.status, refused.reason),
+            (ToolStatus::Denied, Some(DenyReason::User))
+        );
+    }
+}
+
+#[test]
+fn full_auto_without_the_sandbox_runs_everything_as_you() {
+    let project = Project::new("");
+    let backend = Backend {
+        full_auto: Ok(FullAuto::Unsandboxed),
+        ..Backend::default()
+    };
+    let install = outside("npm install");
+    let ran = turn_with(
+        &project,
+        PermissionMode::FullAuto,
+        Ending::Interactive,
+        &["cargo test", &install],
+        Vec::new(),
+        &[],
+        &|| {},
+        backend,
+    );
+    assert_eq!(ran.placed, [Sandbox::Outside, Sandbox::Outside]);
+    assert_eq!(ran.outside_prompts(), Vec::<bool>::new());
+}
+
+#[test]
+fn a_switch_to_full_auto_is_refused_with_why_it_cannot_start_and_taken_when_it_can() {
+    let project = Project::new("");
+    let refusing = Backend {
+        full_auto: Err("sandbox unavailable: bubblewrap isn't installed".to_owned()),
+        ..Backend::default()
+    };
+    for (backend, entered) in [(refusing, false), (Backend::default(), true)] {
+        let ran = turn_with(
+            &project,
+            PermissionMode::Ask,
+            Ending::Interactive,
+            &[],
+            Vec::new(),
+            &[Command::SetMode(PermissionMode::FullAuto)],
+            &|| {},
+            backend,
+        );
+        let switched = ran.bodies.iter().any(
+            |body| matches!(body, RecordBody::Mode(set) if set.mode == PermissionMode::FullAuto),
+        );
+        assert_eq!(switched, entered);
+        let refused = ran.bodies.iter().any(|body| {
+            matches!(body, RecordBody::Error(error) if error.class == "mode" && error.message == "sandbox unavailable: bubblewrap isn't installed")
+        });
+        assert_eq!(refused, !entered);
+    }
+}
+
+#[test]
+fn without_commands_full_auto_starts_only_as_the_session_was_set_up_to_allow() {
+    let why = "sandbox: none on Windows. Full-auto needs --no-sandbox";
+    for (refusal, entered) in [(Some(why), false), (None, true)] {
+        let store = Store::new();
+        let mut setup = setup(Arc::new(FakeProvider::new(Vec::new())), &PLAIN);
+        setup.full_auto_without_shell = refusal.map(str::to_owned);
+        let mut session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
+        let switch = Command::SetMode(PermissionMode::FullAuto);
+        session
+            .handle(inbox::Inbound::Command(switch), None)
+            .unwrap();
+        assert_eq!(session.mode() == PermissionMode::FullAuto, entered);
+        let refused = files::bodies_of(&store)
+            .into_iter()
+            .any(|body| matches!(body, RecordBody::Error(error) if error.message == why));
+        assert_eq!(refused, !entered);
+    }
+}
+
+#[test]
+fn a_sandboxed_command_that_fails_says_it_ran_in_the_sandbox() {
+    let project = Project::new("");
+    let failing = || Backend {
+        end: || Ok(Exit::Code(1)),
+        ..Backend::default()
+    };
+    let sandboxed = turn_with(
+        &project,
+        PermissionMode::FullAuto,
+        Ending::Interactive,
+        &["cargo test"],
+        Vec::new(),
+        &[],
+        &|| {},
+        failing(),
+    );
+    assert_eq!(
+        sandboxed.outcomes()[0].result,
+        "Exit code 1. It ran in the sandbox. No output."
+    );
+    let outside = turn_with(
+        &project,
+        PermissionMode::AutoEdit,
+        Ending::Interactive,
+        &["ls"],
+        Vec::new(),
+        &[],
+        &|| {},
+        failing(),
+    );
+    assert_eq!(outside.outcomes()[0].result, "Exit code 1. No output.");
 }
