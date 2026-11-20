@@ -6,7 +6,8 @@
 //! read-only, so a Git command that writes `.git` has to run outside. A
 //! command doesn't run when the path to one of these goes through a link
 //! inside the writable places, which a command could change. A seccomp filter
-//! refuses Unix sockets.
+//! refuses Unix and VM sockets, and every Unix socket pair but a stream or
+//! seqpacket one.
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
