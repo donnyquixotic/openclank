@@ -40,7 +40,14 @@ impl Session {
     ) -> Result<Ran, SessionError> {
         if let Some(rule) = self.rules.matching_tool(Decision::Deny, name) {
             let text = format!("The rule `{rule}` denies this tool.");
-            self.finish_call(op, ToolStatus::Denied, Some(DenyReason::Rule), None, 0, &text)?;
+            self.finish_call(
+                op,
+                ToolStatus::Denied,
+                Some(DenyReason::Rule),
+                None,
+                0,
+                &text,
+            )?;
             return Ok(Ran::Finished);
         }
         let read_only = self.mode() == PermissionMode::ReadOnly;

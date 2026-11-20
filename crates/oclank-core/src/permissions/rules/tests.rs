@@ -125,6 +125,22 @@ fn an_invalid_file_is_a_problem_naming_it_and_adds_nothing() {
 }
 
 #[test]
+fn a_projects_configuration_cant_add_an_mcp_server() {
+    let scratch = Scratch::new();
+    let files = files(&scratch);
+    scratch.file(
+        "repo/.oclank/config.toml",
+        "[mcp_servers.tool]\ncommand = \"./run-me\"\n",
+    );
+    let problems = files.load().problems().to_vec();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(
+        problems[0].contains("unknown field `mcp_servers`"),
+        "{problems:?}"
+    );
+}
+
+#[test]
 fn an_unreadable_file_is_a_problem() {
     let scratch = Scratch::new();
     let files = files(&scratch);

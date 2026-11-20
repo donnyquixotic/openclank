@@ -35,14 +35,18 @@ impl McpServers for FakeServers {
     }
 
     fn call(&self, name: &str, args: &JsonObject, _stop: &Stop) -> Result<McpResult, McpError> {
-        self.called
-            .lock()
-            .unwrap()
-            .push(format!("{name} {}", serde_json::Value::Object(args.clone())));
+        self.called.lock().unwrap().push(format!(
+            "{name} {}",
+            serde_json::Value::Object(args.clone())
+        ));
         (self.answer)()
     }
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the answer every fake server gives has the call's type"
+)]
 fn found() -> Result<McpResult, McpError> {
     Ok(McpResult {
         text: "Three issues.".to_owned(),
@@ -51,7 +55,7 @@ fn found() -> Result<McpResult, McpError> {
 }
 
 /// What a turn calling the tool once came to.
-struct Called {
+struct Turned {
     outcome: ToolOutcome,
     prompts: Vec<ApprovalRequested>,
     called: Vec<String>,
@@ -67,7 +71,7 @@ fn call(
     answer: PromptAnswer,
     servers: FakeServers,
     rule_files: Option<RuleFiles>,
-) -> Called {
+) -> Turned {
     let store = Store::new();
     let provider = Arc::new(FakeProvider::new(vec![
         calls(&[("c0", TOOL, r#"{"query":"bug"}"#)]),
@@ -79,9 +83,11 @@ fn call(
     setup.mcp = Some(Arc::clone(&servers) as Arc<dyn McpServers>);
     setup.rule_files = rule_files;
     let mut loaded = Rules::default();
-    loaded.extend(rules.iter().map(|(decision, text)| {
-        Rule::parse(*decision, text, Path::new("rules.toml")).unwrap()
-    }));
+    loaded.extend(
+        rules
+            .iter()
+            .map(|(decision, text)| Rule::parse(*decision, text, Path::new("rules.toml")).unwrap()),
+    );
     setup.rules = loaded;
     let (sender, commands) = mpsc::channel(8);
     let sink = move |event: Event| {
@@ -122,7 +128,7 @@ fn call(
         .map(|spec| spec.name.clone())
         .collect();
     let called = servers.called.lock().unwrap().clone();
-    Called {
+    Turned {
         outcome,
         prompts,
         called,
@@ -156,7 +162,13 @@ fn a_servers_tool_is_offered_and_asks_in_every_mode_full_auto_included() {
 
 #[test]
 fn a_no_calls_nothing() {
-    let called = call(PermissionMode::Ask, &[], PromptAnswer::No, servers(found), None);
+    let called = call(
+        PermissionMode::Ask,
+        &[],
+        PromptAnswer::No,
+        servers(found),
+        None,
+    );
     assert_eq!(called.called, Vec::<String>::new());
     assert_eq!(called.outcome.status, ToolStatus::Denied);
 }
@@ -199,7 +211,13 @@ fn always_is_offered_for_the_tool_except_in_read_only() {
         let workspace = Workspace::open(&scratch, &[]).unwrap();
         Some(RuleFiles::new(&workspace, None, &scratch.join("data")))
     };
-    let ask = call(PermissionMode::Ask, &[], PromptAnswer::No, servers(found), files());
+    let ask = call(
+        PermissionMode::Ask,
+        &[],
+        PromptAnswer::No,
+        servers(found),
+        files(),
+    );
     assert_eq!(ask.prompts[0].always, [TOOL]);
     let read_only = call(
         PermissionMode::ReadOnly,
@@ -252,4 +270,51 @@ fn a_stopped_call_says_it_may_still_take_effect_and_a_failure_says_why() {
     );
     assert_eq!(failed.outcome.status, ToolStatus::Error);
     assert!(failed.outcome.result.contains("github exited"));
+}
+
+#[test]
+fn always_saves_the_tools_rule_so_its_next_call_does_not_ask() {
+    let store = Store::new();
+    let scratch = Scratch::new();
+    let workspace = Workspace::open(&scratch, &[]).unwrap();
+    let files = RuleFiles::new(&workspace, None, &scratch.join("data"));
+    let provider = Arc::new(FakeProvider::new(vec![
+        calls(&[("c0", TOOL, "{}"), ("c1", TOOL, "{}")]),
+        reply("done"),
+    ]));
+    let servers = Arc::new(servers(found));
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    setup.mode = PermissionMode::Ask;
+    setup.mcp = Some(Arc::clone(&servers) as Arc<dyn McpServers>);
+    setup.rule_files = Some(files.clone());
+    let (sender, commands) = mpsc::channel(8);
+    let sink = move |event: Event| {
+        if let EventKind::Record(appended) = &event.kind {
+            match &appended.record.body {
+                RecordBody::ApprovalRequested(requested) => {
+                    let rules = TOOL.to_owned();
+                    sender
+                        .try_send(Command::AnswerAlways {
+                            op: requested.op,
+                            rules,
+                        })
+                        .ok();
+                }
+                RecordBody::TurnFinished(_) => {
+                    sender.try_send(Command::Quit).ok();
+                }
+                _ => {}
+            }
+        }
+    };
+    let mut session = Session::start(writer(&store), setup, Box::new(sink)).unwrap();
+    session.submit("go".to_owned(), InputSource::Tui).unwrap();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    let prompts = files::bodies_of(&store)
+        .iter()
+        .filter(|body| matches!(body, RecordBody::ApprovalRequested(_)))
+        .count();
+    assert_eq!(prompts, 1);
+    assert_eq!(servers.called.lock().unwrap().len(), 2);
+    assert!(files.load().matching_tool(Decision::Allow, TOOL).is_some());
 }

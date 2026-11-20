@@ -5,9 +5,9 @@
 mod apply;
 mod arguments;
 pub mod command;
-pub mod mcp;
 mod delegate;
 mod files;
+pub mod mcp;
 mod output;
 mod read_output;
 mod shell;

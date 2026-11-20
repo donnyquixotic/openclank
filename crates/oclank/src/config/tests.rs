@@ -312,3 +312,33 @@ fn the_sandbox_has_the_network_only_when_the_file_turns_it_on() {
         Err(ConfigError::Parse { .. })
     ));
 }
+
+#[test]
+fn an_mcp_server_reads_as_written_and_lists_its_folders_absolute_or_under_home() {
+    let text = r#"
+[mcp_servers.github]
+command = "github-mcp-server"
+args = ["stdio"]
+env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" }
+enabled_tools = ["search"]
+folders = ["~/dev/shop", "/srv/site"]
+"#;
+    let config = load_text(text, None).unwrap().unwrap();
+    let server = &config.mcp_servers["github"];
+    assert_eq!(server.command, "github-mcp-server");
+    assert_eq!(server.args, ["stdio"]);
+    assert_eq!(server.env["GITHUB_TOKEN"], "${GITHUB_TOKEN}");
+    assert_eq!(
+        server.enabled_tools.as_deref(),
+        Some(&["search".to_owned()][..])
+    );
+    assert_eq!(
+        server.folders.as_deref(),
+        Some(&["~/dev/shop".to_owned(), "/srv/site".to_owned()][..])
+    );
+    let relative = "[mcp_servers.github]\ncommand = \"x\"\nfolders = [\"dev/shop\"]\n";
+    assert_eq!(
+        problem(relative).to_string(),
+        "MCP server `github`: `dev/shop` in `folders` is neither an absolute path nor under `~/`"
+    );
+}

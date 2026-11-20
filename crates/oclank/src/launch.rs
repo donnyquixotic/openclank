@@ -22,6 +22,7 @@ use oclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
 use oclank_core::skills::{Skills, Sources};
 use oclank_core::tools::FileTools;
 use oclank_core::tools::command::{CommandBackend, FullAuto};
+use oclank_core::tools::mcp::McpServers;
 use oclank_core::workspace::Workspace;
 
 use crate::config::panel::PersonalFile;
@@ -328,7 +329,10 @@ pub(crate) fn connection(
             None => None,
         };
         echo.mode = config.as_ref().and_then(|config| config.mode);
-        echo.network = config.is_some_and(|config| config.network);
+        if let Some(config) = config {
+            echo.network = config.network;
+            echo.mcp_servers = config.mcp_servers;
+        }
         return Ok(echo);
     }
     let dir = paths::config_dir().ok_or(LaunchError::NoConfigDir)?;
@@ -340,6 +344,7 @@ pub(crate) fn connection(
         let mut echo = connect::echo(&model)?;
         echo.mode = config.mode;
         echo.network = config.network;
+        echo.mcp_servers = config.mcp_servers;
         return Ok(echo);
     }
     let catalog = models::load(
@@ -449,6 +454,7 @@ pub(crate) fn start(
     {
         return Err(LaunchError::FullAuto(why));
     }
+    let mcp = mcp_servers(&connection, workspace.root())?;
     let personal = config.map(|dir| dir.join("AGENTS.md"));
     let files = Arc::new(FileTools::new(
         workspace,
@@ -465,6 +471,7 @@ pub(crate) fn start(
     setup.shell = shell;
     setup.full_auto_without_shell = without_shell;
     setup.fetcher = Some(Arc::new(fetcher));
+    setup.mcp = mcp;
     setup.skills = skills;
     setup.agents = agents;
     match resume {
@@ -595,6 +602,38 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         roles: connection.roles,
         pause: Arc::new(Clock),
     }
+}
+
+/// The MCP servers the configuration starts in `workspace`, with a line
+/// said for each problem; none without a configured server.
+#[cfg(unix)]
+fn mcp_servers(
+    connection: &Connection,
+    workspace: &Path,
+) -> Result<Option<Arc<dyn McpServers>>, LaunchError> {
+    if connection.mcp_servers.is_empty() {
+        return Ok(None);
+    }
+    let (servers, problems) = crate::mcp::start(
+        &connection.mcp_servers,
+        workspace,
+        &connection.excluded_variables,
+    );
+    interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
+    Ok(Some(Arc::new(servers)))
+}
+
+/// No MCP server starts on Windows until its beta, as no command runs.
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as on Linux and macOS, which can fail"
+)]
+fn mcp_servers(
+    _connection: &Connection,
+    _workspace: &Path,
+) -> Result<Option<Arc<dyn McpServers>>, LaunchError> {
+    Ok(None)
 }
 
 /// Waits on the runtime's clock.

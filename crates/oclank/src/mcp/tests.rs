@@ -1,0 +1,242 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use oclank_core::tools::mcp::{McpError, McpServers};
+use oclank_core::tools::{Stop, Stopped};
+use serde_json::json;
+use tokio_util::sync::CancellationToken;
+
+use super::{Servers, plain, start};
+use crate::config::McpServer;
+use crate::fixture::Scratch;
+
+/// A stdio server for the tests. Its first argument picks the protocol:
+/// `current` answers `server/discover`, `legacy` refuses it and needs
+/// `initialize` first. Its tools are `echo`, which returns its arguments,
+/// on one page and `slow`, which never answers, on a second; with `exit`
+/// it exits before answering anything. It writes the methods it was sent,
+/// with whether each carried the protocol version, to the file its second
+/// argument names, and the process ID of a child it leaves running, which
+/// ignores an interrupt.
+const SERVER: &str = r#"
+import json, subprocess, sys
+mode, log = sys.argv[1], sys.argv[2]
+child = subprocess.Popen(["sh", "-c", "trap '' INT; exec sleep 30"])
+with open(log + ".child", "w") as f:
+    f.write(str(child.pid))
+if mode == "exit":
+    sys.exit(1)
+ready = mode == "current"
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    message = json.loads(line)
+    method, id = message.get("method"), message.get("id")
+    meta = "io.modelcontextprotocol/protocolVersion" in message.get("params", {}).get("_meta", {})
+    with open(log, "a") as f:
+        f.write(f"{method} {meta}\n")
+    if id is None:
+        if method == "notifications/initialized":
+            ready = True
+        continue
+    if method == "server/discover":
+        if mode == "current":
+            send({"jsonrpc": "2.0", "id": id, "result": {"supportedVersions": ["2026-07-28"]}})
+        else:
+            send({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "no such method"}})
+    elif method == "initialize":
+        send({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}}}})
+    elif not ready:
+        send({"jsonrpc": "2.0", "id": id, "error": {"code": -32600, "message": "not initialized"}})
+    elif method == "tools/list":
+        schema = {"type": "object"}
+        if message["params"].get("cursor") == "two":
+            send({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "slow", "description": "Never answers.", "inputSchema": schema}]}})
+        else:
+            send({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "echo", "description": "Echoes.", "inputSchema": schema}], "nextCursor": "two"}})
+    elif method == "tools/call" and message["params"]["name"] == "echo":
+        text = json.dumps(message["params"]["arguments"])
+        send({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}]}})
+"#;
+
+/// A test server in `mode`, logging to `log` in `dir`.
+fn server(dir: &Path, mode: &str) -> McpServer {
+    let script = dir.join("server.py");
+    fs::write(&script, SERVER).unwrap();
+    McpServer {
+        command: "python3".to_owned(),
+        args: vec![
+            script.display().to_string(),
+            mode.to_owned(),
+            dir.join(format!("{mode}.log")).display().to_string(),
+        ],
+        env: BTreeMap::new(),
+        cwd: None,
+        enabled_tools: None,
+        folders: None,
+    }
+}
+
+fn started(dir: &Path, servers: &[(&str, McpServer)]) -> (Servers, Vec<String>) {
+    let servers = servers
+        .iter()
+        .map(|(name, server)| ((*name).to_owned(), server.clone()))
+        .collect();
+    start(&servers, dir, &[])
+}
+
+fn names(servers: &Servers) -> Vec<String> {
+    servers.tools().into_iter().map(|tool| tool.name).collect()
+}
+
+fn within(seconds: u64) -> Stop {
+    Stop::new(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_secs(seconds),
+    )
+}
+
+#[test]
+fn a_server_of_either_protocol_offers_its_tools_from_every_page_under_mcp_names() {
+    for mode in ["current", "legacy"] {
+        let dir = Scratch::created("mcp");
+        let (servers, problems) = started(&dir, &[("test.srv", server(&dir, mode))]);
+        assert_eq!(problems, Vec::<String>::new(), "{mode}");
+        assert_eq!(
+            names(&servers),
+            ["mcp__test_srv__echo", "mcp__test_srv__slow"]
+        );
+        let args = json!({ "query": "bug" }).as_object().unwrap().clone();
+        let result = servers
+            .call("mcp__test_srv__echo", &args, &within(10))
+            .unwrap();
+        assert_eq!(result.text, r#"{"query": "bug"}"#);
+        let log = fs::read_to_string(dir.join(format!("{mode}.log"))).unwrap();
+        let carried = mode == "current";
+        assert!(
+            log.contains(&format!(
+                "tools/call {}",
+                if carried { "True" } else { "False" }
+            )),
+            "{log}"
+        );
+    }
+}
+
+#[test]
+fn enabled_tools_keeps_only_the_tools_it_names() {
+    let dir = Scratch::created("mcp");
+    let mut only_echo = server(&dir, "current");
+    only_echo.enabled_tools = Some(vec!["echo".to_owned()]);
+    let (servers, _) = started(&dir, &[("srv", only_echo)]);
+    assert_eq!(names(&servers), ["mcp__srv__echo"]);
+}
+
+#[test]
+fn a_server_that_cant_start_or_exits_is_named_and_the_others_run() {
+    let dir = Scratch::created("mcp");
+    let missing = McpServer {
+        command: "oclank-no-such-server".to_owned(),
+        ..server(&dir, "current")
+    };
+    let (servers, problems) = started(
+        &dir,
+        &[
+            ("gone", missing),
+            ("quits", server(&dir, "exit")),
+            ("works", server(&dir, "current")),
+        ],
+    );
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].starts_with("MCP server `gone` didn't start: `oclank-no-such-server`"));
+    assert!(
+        problems[1].starts_with("MCP server `quits` didn't start:"),
+        "{problems:?}"
+    );
+    assert_eq!(names(&servers), ["mcp__works__echo", "mcp__works__slow"]);
+}
+
+#[test]
+fn tools_whose_names_come_out_the_same_are_both_left_out() {
+    let dir = Scratch::created("mcp");
+    let (servers, problems) = started(
+        &dir,
+        &[
+            ("a.b", server(&dir, "current")),
+            ("a_b", server(&dir, "legacy")),
+        ],
+    );
+    assert_eq!(names(&servers), Vec::<String>::new());
+    assert_eq!(
+        problems,
+        [
+            "MCP tools left out: more than one is named `mcp__a_b__echo`",
+            "MCP tools left out: more than one is named `mcp__a_b__slow`",
+        ]
+    );
+    assert_eq!(plain("gh.search v2"), "gh_search_v2");
+}
+
+#[test]
+fn a_call_past_its_deadline_is_stopped_and_cancelled_and_the_server_runs_on() {
+    let dir = Scratch::created("mcp");
+    let (servers, _) = started(&dir, &[("srv", server(&dir, "current"))]);
+    let stop = Stop::new(
+        CancellationToken::new(),
+        Instant::now() + Duration::from_millis(200),
+    );
+    let stopped = servers.call("mcp__srv__slow", &serde_json::Map::new(), &stop);
+    assert!(matches!(stopped, Err(McpError::Stopped(Stopped::TimedOut))));
+    let echoed = servers.call("mcp__srv__echo", &serde_json::Map::new(), &within(10));
+    assert_eq!(echoed.unwrap().text, "{}");
+    let log = fs::read_to_string(dir.join("current.log")).unwrap();
+    assert!(log.contains("notifications/cancelled"), "{log}");
+}
+
+#[test]
+fn a_server_starts_only_in_a_folder_it_lists_or_one_inside_it() {
+    let dir = Scratch::created("mcp");
+    let (inside, sibling) = (dir.join("shop/web"), dir.join("shop2"));
+    fs::create_dir_all(&inside).unwrap();
+    fs::create_dir_all(&sibling).unwrap();
+    let mut listed = server(&dir, "current");
+    listed.folders = Some(vec![dir.join("shop").display().to_string()]);
+    let servers = BTreeMap::from([("srv".to_owned(), listed)]);
+    let (here, _) = start(&servers, &inside, &[]);
+    assert_eq!(names(&here).len(), 2);
+    let (elsewhere, problems) = start(&servers, &sibling, &[]);
+    assert_eq!(names(&elsewhere), Vec::<String>::new());
+    assert_eq!(problems, Vec::<String>::new());
+    #[cfg(unix)]
+    {
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(dir.join("shop"), &link).unwrap();
+        let (through, _) = start(&servers, &link, &[]);
+        assert_eq!(names(&through).len(), 2);
+    }
+}
+
+#[test]
+fn ending_the_session_leaves_no_process_in_a_servers_group() {
+    let dir = Scratch::created("mcp");
+    let (servers, _) = started(&dir, &[("srv", server(&dir, "current"))]);
+    let child: i32 = fs::read_to_string(dir.join("current.log.child"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let alive = || {
+        rustix::process::Pid::from_raw(child)
+            .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+    };
+    assert!(alive());
+    drop(servers);
+    // The child is reaped by its own parent's exit, which may take a moment.
+    let gone = Instant::now() + Duration::from_secs(5);
+    while alive() && Instant::now() < gone {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(), "the server's child still runs");
+}

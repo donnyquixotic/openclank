@@ -1,0 +1,489 @@
+//! The MCP servers in your own configuration: each a program started in its
+//! own process group and spoken to over its standard input and output, one
+//! JSON-RPC message a line. A server answering `server/discover` speaks the
+//! current protocol, every request carrying its version; any other answer
+//! falls back to the `initialize` handshake of earlier versions. Only tools
+//! are used. When the session ends, each server's group gets an interrupt,
+//! then a kill 50 ms later, as a stopped command does.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
+
+use oclank_core::record::JsonObject;
+use oclank_core::tools::Stop;
+use oclank_core::tools::mcp::{McpError, McpResult, McpServers, McpTool, PREFIX};
+use rustix::process::{Pid, Signal, kill_process_group};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use crate::config::McpServer;
+
+mod content;
+
+/// How long a server has to start and list its tools (Codex's default).
+const STARTUP: Duration = Duration::from_secs(10);
+
+/// How long a stopped server has between the interrupt and the kill.
+const GRACE: Duration = Duration::from_millis(50);
+
+/// How often a waiting request checks its stop.
+const POLL: Duration = Duration::from_millis(20);
+
+/// The protocol version asked for first, and the one the handshake names.
+const CURRENT: &str = "2026-07-28";
+const LEGACY: &str = "2025-11-25";
+
+/// The servers a session started, with the tools each offers.
+pub(crate) struct Servers {
+    running: Vec<Running>,
+}
+
+/// One started server and its tools, by the names the session offers.
+struct Running {
+    client: Client,
+    /// Offered name, then the server's own.
+    tools: Vec<(McpTool, String)>,
+}
+
+/// Starts the servers that start in `workspace`, and returns them with a
+/// line for each one that couldn't start and each pair of tools left out
+/// for sharing a name. Servers start in parallel.
+pub(crate) fn start(
+    servers: &BTreeMap<String, McpServer>,
+    workspace: &Path,
+    excluded: &[String],
+) -> (Servers, Vec<String>) {
+    let started: Vec<_> = thread::scope(|scope| {
+        let handles: Vec<_> = servers
+            .iter()
+            .filter(|(_, server)| starts_in(server, workspace))
+            .map(|(name, server)| {
+                scope.spawn(move || (name, Client::start(name, server, workspace, excluded)))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
+    let mut problems = Vec::new();
+    let mut running = Vec::new();
+    for (name, started) in started {
+        match started {
+            Ok((client, listed)) => {
+                let tools = offered(name, servers[name].enabled_tools.as_deref(), listed);
+                running.push(Running { client, tools });
+            }
+            Err(why) => problems.push(format!("MCP server `{name}` didn't start: {why}")),
+        }
+    }
+    problems.extend(leave_out_shared_names(&mut running));
+    (Servers { running }, problems)
+}
+
+/// What `doctor` says of each server in `workspace`: the tools it offers,
+/// or that its folders leave it out here, or why it didn't start.
+pub(crate) fn status(
+    servers: &BTreeMap<String, McpServer>,
+    workspace: &Path,
+) -> Vec<(String, Result<String, String>)> {
+    servers
+        .iter()
+        .map(|(name, server)| {
+            let said = if starts_in(server, workspace) {
+                Client::start(name, server, workspace, &[]).map(|(_client, listed)| {
+                    let tools: Vec<String> = offered(name, server.enabled_tools.as_deref(), listed)
+                        .into_iter()
+                        .map(|(tool, _)| tool.name)
+                        .collect();
+                    format!("{} tools: {}", tools.len(), tools.join(", "))
+                })
+            } else {
+                Ok("not started here: outside its folders".to_owned())
+            };
+            (name.clone(), said)
+        })
+        .collect()
+}
+
+/// Whether `server` starts in `workspace`: always without `folders`, and
+/// otherwise when the workspace is one of them or inside one, links
+/// resolved in both.
+fn starts_in(server: &McpServer, workspace: &Path) -> bool {
+    let Some(folders) = &server.folders else {
+        return true;
+    };
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    let Some(workspace) = real(workspace) else {
+        return false;
+    };
+    let home = env::home_dir();
+    folders.iter().any(|folder| {
+        let path = match folder.strip_prefix("~/") {
+            Some(under) => home.as_ref().map(|home| home.join(under)),
+            None => Some(PathBuf::from(folder)),
+        };
+        path.as_deref()
+            .and_then(real)
+            .is_some_and(|folder| workspace.starts_with(folder))
+    })
+}
+
+/// `listed`'s tools under their offered names, only those `enabled` names
+/// when it is set.
+fn offered(
+    server: &str,
+    enabled: Option<&[String]>,
+    listed: Vec<Listed>,
+) -> Vec<(McpTool, String)> {
+    listed
+        .into_iter()
+        .filter(|tool| enabled.is_none_or(|enabled| enabled.contains(&tool.name)))
+        .map(|tool| {
+            let name = format!("{PREFIX}{}__{}", plain(server), plain(&tool.name));
+            let offered = McpTool {
+                name,
+                description: tool.description,
+                parameters: tool.parameters,
+            };
+            (offered, tool.name)
+        })
+        .collect()
+}
+
+/// `name` with every character outside `[A-Za-z0-9_-]` made `_`.
+fn plain(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// Leaves out every tool whose offered name another tool shares, so a call
+/// or a rule can't reach the wrong one, and says which.
+fn leave_out_shared_names(running: &mut [Running]) -> Vec<String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (tool, _) in running.iter().flat_map(|server| &server.tools) {
+        *counts.entry(tool.name.clone()).or_default() += 1;
+    }
+    let shared: Vec<String> = counts
+        .into_iter()
+        .filter(|(_, count)| *count > 1)
+        .map(|(name, _)| name)
+        .collect();
+    for server in running.iter_mut() {
+        server
+            .tools
+            .retain(|(tool, _)| !shared.contains(&tool.name));
+    }
+    let mut shared = shared;
+    shared.sort();
+    shared
+        .into_iter()
+        .map(|name| format!("MCP tools left out: more than one is named `{name}`"))
+        .collect()
+}
+
+impl McpServers for Servers {
+    fn tools(&self) -> Vec<McpTool> {
+        self.running
+            .iter()
+            .filter(|server| server.client.alive())
+            .flat_map(|server| server.tools.iter().map(|(tool, _)| tool.clone()))
+            .collect()
+    }
+
+    fn call(&self, name: &str, args: &JsonObject, stop: &Stop) -> Result<McpResult, McpError> {
+        let (server, own) = self
+            .running
+            .iter()
+            .find_map(|server| {
+                let (_, own) = server.tools.iter().find(|(tool, _)| tool.name == name)?;
+                Some((server, own))
+            })
+            .ok_or_else(|| McpError::Failed(format!("no server offers `{name}`")))?;
+        let result = server.client.request(
+            "tools/call",
+            json!({ "name": own, "arguments": args }),
+            stop,
+        )?;
+        Ok(content::result(&result))
+    }
+}
+
+/// A tool as a server lists it.
+struct Listed {
+    name: String,
+    description: String,
+    parameters: JsonObject,
+}
+
+/// A started server: its process, its input, and the requests waiting for
+/// its answers.
+struct Client {
+    child: Mutex<Child>,
+    input: Mutex<Option<ChildStdin>>,
+    waiting: Arc<Mutex<HashMap<u64, Sender<Answer>>>>,
+    next_id: AtomicU64,
+    /// Whether requests carry the current protocol's version.
+    current: AtomicBool,
+}
+
+/// A server's answer to one request.
+type Answer = Result<Value, String>;
+
+impl Client {
+    /// Starts `server`, agrees on a protocol and lists its tools, all within
+    /// [`STARTUP`].
+    fn start(
+        name: &str,
+        server: &McpServer,
+        workspace: &Path,
+        excluded: &[String],
+    ) -> Result<(Self, Vec<Listed>), String> {
+        let mut command = Command::new(&server.command);
+        command
+            .args(&server.args)
+            .current_dir(server.cwd.as_deref().unwrap_or(workspace))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0);
+        for variable in excluded {
+            command.env_remove(variable);
+        }
+        for (variable, value) in &server.env {
+            command.env(variable, expand(value));
+        }
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("`{}`: {error}", server.command))?;
+        let (input, output) = (child.stdin.take(), child.stdout.take());
+        let client = Self {
+            child: Mutex::new(child),
+            input: Mutex::new(input),
+            waiting: Arc::default(),
+            next_id: AtomicU64::new(1),
+            current: AtomicBool::new(true),
+        };
+        if let Some(output) = output {
+            client.read(name, BufReader::new(output));
+        }
+        let stop = Stop::new(CancellationToken::new(), Instant::now() + STARTUP);
+        let failed = |error: McpError| match error {
+            McpError::Stopped(_) => format!("no answer within {} seconds", STARTUP.as_secs()),
+            McpError::Failed(why) => why,
+        };
+        client.agree(&stop).map_err(failed)?;
+        let tools = client.list(&stop).map_err(failed)?;
+        Ok((client, tools))
+    }
+
+    /// Asks for the current protocol, and falls back to the handshake when
+    /// the server answers with anything but the protocol's discovery.
+    fn agree(&self, stop: &Stop) -> Result<(), McpError> {
+        if let Ok(found) = self.request("server/discover", json!({}), stop)
+            && found["supportedVersions"]
+                .as_array()
+                .is_some_and(|versions| versions.iter().any(|version| version == CURRENT))
+        {
+            return Ok(());
+        }
+        stop.check().map_err(McpError::Stopped)?;
+        self.current.store(false, Ordering::Relaxed);
+        self.request(
+            "initialize",
+            json!({
+                "protocolVersion": LEGACY,
+                "capabilities": {},
+                "clientInfo": client_info(),
+            }),
+            stop,
+        )?;
+        self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+    }
+
+    /// Every tool the server lists, page by page.
+    fn list(&self, stop: &Stop) -> Result<Vec<Listed>, McpError> {
+        let mut tools = Vec::new();
+        let mut cursor: Option<String> = None;
+        loop {
+            let params = cursor.map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
+            let page = self.request("tools/list", params, stop)?;
+            for tool in page["tools"].as_array().into_iter().flatten() {
+                let (Some(name), Some(parameters)) =
+                    (tool["name"].as_str(), tool["inputSchema"].as_object())
+                else {
+                    continue;
+                };
+                tools.push(Listed {
+                    name: name.to_owned(),
+                    description: tool["description"].as_str().unwrap_or_default().to_owned(),
+                    parameters: parameters.clone(),
+                });
+            }
+            match page["nextCursor"].as_str() {
+                Some(next) => cursor = Some(next.to_owned()),
+                None => return Ok(tools),
+            }
+        }
+    }
+
+    /// Sends `method` with `params` and waits for its answer until `stop`
+    /// fires, when the server is told the request is cancelled.
+    fn request(&self, method: &str, mut params: Value, stop: &Stop) -> Result<Value, McpError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        if self.current.load(Ordering::Relaxed)
+            && let Some(params) = params.as_object_mut()
+        {
+            params.insert(
+                "_meta".to_owned(),
+                json!({
+                    "io.modelcontextprotocol/protocolVersion": CURRENT,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": client_info(),
+                }),
+            );
+        }
+        let (answered, answer) = mpsc::channel();
+        lock(&self.waiting).insert(id, answered);
+        let sent =
+            self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        let waited = sent.and_then(|()| {
+            loop {
+                if let Err(stopped) = stop.check() {
+                    break Err(McpError::Stopped(stopped));
+                }
+                match answer.recv_timeout(POLL) {
+                    Ok(Ok(result)) => break Ok(result),
+                    Ok(Err(error)) => break Err(McpError::Failed(error)),
+                    // A child it left can hold its output open after it exits.
+                    Err(RecvTimeoutError::Timeout) if self.alive() => {}
+                    Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => {
+                        break Err(McpError::Failed("the server exited".to_owned()));
+                    }
+                }
+            }
+        });
+        lock(&self.waiting).remove(&id);
+        if matches!(waited, Err(McpError::Stopped(_))) {
+            // A late answer finds nothing waiting, and is dropped.
+            self.send(&json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/cancelled",
+                "params": { "requestId": id, "reason": "The user or the call's timeout stopped it." },
+            }))
+            .ok();
+        }
+        waited
+    }
+
+    /// Writes `message` as one line to the server's input.
+    fn send(&self, message: &Value) -> Result<(), McpError> {
+        let line = format!("{message}\n");
+        let mut input = lock(&self.input);
+        let gone = || McpError::Failed("the server exited".to_owned());
+        let input = input.as_mut().ok_or_else(gone)?;
+        input.write_all(line.as_bytes()).map_err(|_| gone())
+    }
+
+    /// Reads the server's messages on a thread of its own, passing each
+    /// answer to the request waiting for it, until the server closes its
+    /// output, which fails whatever is still waiting.
+    fn read(&self, name: &str, output: BufReader<ChildStdout>) {
+        let waiting = Arc::clone(&self.waiting);
+        // Without the thread no answer arrives, and every request fails.
+        let _ = thread::Builder::new()
+            .name(format!("mcp-{name}"))
+            .spawn(move || {
+                for line in output.lines() {
+                    let Ok(line) = line else { break };
+                    if let Ok(message) = serde_json::from_str::<Value>(&line)
+                        && let Some((id, answer)) = answer(&message)
+                        && let Some(waiter) = lock(&waiting).remove(&id)
+                    {
+                        waiter.send(answer).ok();
+                    }
+                }
+                lock(&waiting).clear();
+            });
+    }
+
+    /// Whether the server's process is still running.
+    fn alive(&self) -> bool {
+        matches!(lock(&self.child).try_wait(), Ok(None))
+    }
+}
+
+impl Drop for Client {
+    /// Closes the server's input, then interrupts its group and kills it
+    /// [`GRACE`] later.
+    fn drop(&mut self) {
+        lock(&self.input).take();
+        let mut child = lock(&self.child);
+        if let Some(group) = Pid::from_raw(i32::try_from(child.id()).unwrap_or(0)) {
+            kill_process_group(group, Signal::INT).ok();
+            thread::sleep(GRACE);
+            kill_process_group(group, Signal::KILL).ok();
+        }
+        child.wait().ok();
+    }
+}
+
+/// The request a response answers, and its result or error; `None` for a
+/// message that isn't a response.
+fn answer(message: &Value) -> Option<(u64, Answer)> {
+    let id = message["id"].as_u64()?;
+    let answer = match (message.get("result"), message.get("error")) {
+        (Some(result), _) => Ok(result.clone()),
+        (None, Some(error)) => Err(error["message"]
+            .as_str()
+            .unwrap_or("the server answered with an error")
+            .to_owned()),
+        (None, None) => return None,
+    };
+    Some((id, answer))
+}
+
+fn client_info() -> Value {
+    json!({ "name": "oclank", "version": env!("CARGO_PKG_VERSION") })
+}
+
+/// `value` with each `${VAR}` replaced by the variable's value, or by
+/// nothing when it isn't set.
+fn expand(value: &str) -> String {
+    let mut expanded = String::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        let Some(end) = rest[start..].find('}') else {
+            break;
+        };
+        expanded.push_str(&rest[..start]);
+        let variable = &rest[start + 2..start + end];
+        expanded.push_str(&env::var(variable).unwrap_or_default());
+        rest = &rest[start + end + 1..];
+    }
+    expanded.push_str(rest);
+    expanded
+}
+
+/// A lock that a panic elsewhere didn't spoil.
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests;
