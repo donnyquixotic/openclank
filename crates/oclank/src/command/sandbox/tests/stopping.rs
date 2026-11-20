@@ -166,36 +166,6 @@ fn a_stop_interrupts_inside_so_a_cleanup_handler_runs_and_one_that_ignores_it_is
 }
 
 #[test]
-fn a_git_commit_stopped_in_its_hook_inside_leaves_no_index_lock() {
-    for shell in ["/bin/bash", "/bin/sh"] {
-        for command in ["git commit -qam two", "git commit -qam two; true"] {
-            let fixture = Fixture::new();
-            fixture.git(&["init", "--quiet"]);
-            fs::write(fixture.workspace.join("file"), "one\n").unwrap();
-            fixture.git(&["add", "file"]);
-            fixture.git(&["commit", "--quiet", "-m", "one"]);
-            fs::write(fixture.workspace.join("file"), "two\n").unwrap();
-            // The hooks directory is read-only inside, so the hook is put
-            // there from outside.
-            let hook = fixture.workspace.join(".git/hooks/pre-commit");
-            fs::write(&hook, "#!/bin/sh\n: > ready\nsleep 30\n").unwrap();
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
-            let ready = fixture.workspace.join("ready");
-            let Ended { ended, .. } =
-                cancelled_when(&fixture, shell, command, move || ready.exists());
-            assert!(
-                matches!(ended, Err(CommandError::Stopped(Stopped::Cancelled))),
-                "{shell} {command}: {ended:?}"
-            );
-            assert!(
-                !fixture.workspace.join(".git/index.lock").exists(),
-                "{shell} {command}"
-            );
-        }
-    }
-}
-
-#[test]
 fn stopping_one_command_touches_no_other_command_and_no_process_outside() {
     let fixture = Fixture::new();
     let mut outside = Command::new("sleep").arg("30").spawn().unwrap();

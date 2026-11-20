@@ -157,6 +157,13 @@ fn cancelled_once_ready(
             .map(|&(name, value)| (name.into(), value.to_owned())),
         &[],
     );
+    let launch = Launch::plain(shell, command, workspace, &environment);
+    launched_and_cancelled_once_ready(launch, workspace)
+}
+
+/// Runs `launch`, cancelling it once the file `ready` appears in
+/// `workspace`.
+fn launched_and_cancelled_once_ready(launch: Launch, workspace: &Path) -> Cancelled {
     let stop = within(20);
     let token = stop.cancel().clone();
     let ready = workspace.join("ready");
@@ -169,7 +176,6 @@ fn cancelled_once_ready(
         ready.exists().then(Instant::now)
     });
     let mut printed = Vec::new();
-    let launch = Launch::plain(shell, command, workspace, &environment);
     let ended = run(launch, &stop, &mut |bytes| printed.extend_from_slice(bytes));
     let cancelled_at = canceller
         .join()
@@ -381,7 +387,7 @@ fn a_missing_shell_does_not_start() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_stop_that_cannot_list_a_namespace_interrupts_nothing_and_kills() {
+fn a_stop_that_cannot_list_a_namespace_interrupts_nothing_and_kills_at_once() {
     // Outside bubblewrap the shell's child shares this namespace, which a
     // namespace stop refuses to treat as the command's.
     let workspace = Scratch::created("runner");
@@ -393,20 +399,13 @@ fn a_stop_that_cannot_list_a_namespace_interrupts_nothing_and_kills() {
         &environment,
     );
     launch.reach = Reach::Namespace;
-    let stop = within(20);
-    let token = stop.cancel().clone();
-    let ready = workspace.join("ready");
-    let canceller = thread::spawn(move || {
-        while !ready.exists() {
-            thread::sleep(Duration::from_millis(1));
-        }
-        token.cancel();
-    });
-    let ended = run(launch, &stop, &mut |_| {});
-    canceller.join().unwrap();
+    let Cancelled { ended, took, .. } = launched_and_cancelled_once_ready(launch, &workspace);
     assert!(matches!(
         ended,
         Err(CommandError::Stopped(Stopped::Cancelled))
     ));
     assert!(!workspace.join("cleaned").exists());
+    // Waiting the grace for a shell that was never interrupted would take
+    // all of it.
+    assert!(took < GRACE, "{took:?}");
 }

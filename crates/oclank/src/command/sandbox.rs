@@ -2,17 +2,21 @@
 //! command its own user, PID, IPC and network namespaces, no nested user
 //! namespaces, a new session and no life past its parent. Everything is
 //! read-only but the workspace and the session's temp directory, and within
-//! those Git's hooks and configuration and OpenClank's own files stay
-//! read-only. A seccomp filter refuses Unix sockets.
+//! those the workspace's `.git` and OpenClank's own files stay read-only, so
+//! a Git command that writes `.git` has to run outside. A seccomp filter
+//! refuses Unix sockets.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write as _};
 use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 
+use ignore::WalkState;
 use rustix::process::Pid;
 
 use super::environment::Environment;
@@ -29,8 +33,8 @@ pub(crate) struct Sandbox {
     temp: PathBuf,
     /// OpenClank's configuration and data directories.
     own: Vec<PathBuf>,
-    /// Every `.oclank` directory in the workspace holding a `config.toml`
-    /// when the sandbox was set up, ignored files left out.
+    /// Every `.oclank/config.toml` in the workspace when the sandbox was
+    /// set up.
     projects: Vec<PathBuf>,
     filter: Vec<u8>,
 }
@@ -48,13 +52,6 @@ pub(crate) enum Unavailable {
     Failed { bwrap: PathBuf, message: String },
     #[error("the sandbox has no socket filter for this processor")]
     Processor,
-}
-
-/// A directory or file bound over the writable places.
-enum Bind {
-    /// Onto itself, so that a command can't rename it away.
-    Writable(PathBuf),
-    ReadOnly(PathBuf),
 }
 
 impl Sandbox {
@@ -132,9 +129,7 @@ impl Sandbox {
     ///
     /// # Errors
     ///
-    /// Returns the failure to pass the filter on or to make a missing Git
-    /// hooks or `modules` directory, or configuration file, before it is
-    /// bound read-only.
+    /// Returns the failure to pass the filter on.
     pub(super) fn launch(
         &self,
         shell: &Path,
@@ -161,15 +156,27 @@ impl Sandbox {
             "--proc",
             "/proc",
         ]);
-        for place in [&self.workspace, &self.temp] {
-            launched.arg("--bind").arg(place).arg(place);
+        let protected = self.protected();
+        // A mount point can't be renamed or removed, so binding each folder
+        // above a protected path onto itself keeps a command from moving
+        // that folder away and putting a writable path in its place.
+        let pinned: BTreeSet<&Path> = protected
+            .iter()
+            .flat_map(|path| {
+                let place = self.place(path);
+                path.ancestors()
+                    .skip(1)
+                    .take_while(move |folder| Some(*folder) != place)
+            })
+            .collect();
+        let writable = [self.workspace.as_path(), &self.temp]
+            .into_iter()
+            .chain(pinned);
+        for path in writable {
+            launched.arg("--bind").arg(path).arg(path);
         }
-        for bind in self.protections()? {
-            let (flag, path) = match &bind {
-                Bind::Writable(path) => ("--bind", path),
-                Bind::ReadOnly(path) => ("--ro-bind", path),
-            };
-            launched.arg(flag).arg(path).arg(path);
+        for path in &protected {
+            launched.arg("--ro-bind").arg(path).arg(path);
         }
         launched
             .arg("--setenv")
@@ -193,31 +200,32 @@ impl Sandbox {
         })
     }
 
-    /// What is bound over the writable places, in order: the workspace's
-    /// Git directory as [`repository`] binds it, each `.oclank` onto itself
-    /// with its `config.toml` read-only, and OpenClank's own directories
-    /// read-only.
-    fn protections(&self) -> io::Result<Vec<Bind>> {
-        let mut binds = Vec::new();
+    /// What stays read-only within the writable places, links followed,
+    /// as far as it exists: the workspace's `.git`, the directory a `.git`
+    /// file there names, each project configuration and OpenClank's own
+    /// directories.
+    fn protected(&self) -> Vec<PathBuf> {
         let git = self.workspace.join(".git");
-        if git.is_dir() {
-            repository(&git, &mut binds)?;
-        }
-        for project in &self.projects {
-            binds.push(Bind::Writable(project.clone()));
-            binds.push(Bind::ReadOnly(project.join("config.toml")));
-        }
-        binds.extend(
-            self.own
-                .iter()
-                .filter(|directory| {
-                    (directory.starts_with(&self.workspace) || directory.starts_with(&self.temp))
-                        && directory.exists()
-                })
-                .cloned()
-                .map(Bind::ReadOnly),
-        );
-        Ok(binds)
+        let named = fs::read_to_string(&git).ok().and_then(|file| {
+            let named = file
+                .strip_prefix("gitdir: ")?
+                .trim_end_matches(['\r', '\n']);
+            Some(self.workspace.join(named))
+        });
+        std::iter::once(&git)
+            .chain(&named)
+            .chain(&self.projects)
+            .chain(&self.own)
+            .filter_map(|path| fs::canonicalize(path).ok())
+            .filter(|path| self.place(path).is_some())
+            .collect()
+    }
+
+    /// The writable place that holds `path`, if one does.
+    fn place(&self, path: &Path) -> Option<&Path> {
+        [self.workspace.as_path(), &self.temp]
+            .into_iter()
+            .find(|place| path.starts_with(place))
     }
 }
 
@@ -240,90 +248,31 @@ fn launcher(path: Option<&OsStr>, outside: &[&Path]) -> Result<PathBuf, Unavaila
         .ok_or(Unavailable::Missing)
 }
 
-/// Every `.oclank` directory under `workspace` that holds a `config.toml`,
-/// skipping what Git ignores and `.git` itself.
+/// Every `.oclank/config.toml` under `workspace`, ignored or not, outside
+/// `.git`.
 fn projects(workspace: &Path) -> Vec<PathBuf> {
+    let (found, configs) = mpsc::channel();
     ignore::WalkBuilder::new(workspace)
-        .hidden(false)
+        .standard_filters(false)
         .filter_entry(|entry| entry.file_name() != ".git")
-        .build()
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry.file_name() == "config.toml"
-                && entry
-                    .path()
-                    .parent()
-                    .is_some_and(|parent| parent.ends_with(".oclank"))
-        })
-        .filter_map(|entry| Some(entry.path().parent()?.to_owned()))
-        .collect()
-}
-
-/// Binds the Git directory `dir` onto itself, then its hooks, its
-/// configuration files and its `modules` read-only, each made when missing
-/// so that a command can't make it. Each submodule's own
-/// directory under `modules` is bound the same way, and no submodule can be
-/// added inside.
-fn repository(dir: &Path, binds: &mut Vec<Bind>) -> io::Result<()> {
-    binds.push(Bind::Writable(dir.to_owned()));
-    let (hooks, config, modules) = (dir.join("hooks"), dir.join("config"), dir.join("modules"));
-    for directory in [&hooks, &modules] {
-        if fs::symlink_metadata(directory).is_err() {
-            fs::create_dir(directory)?;
-        }
-    }
-    if fs::symlink_metadata(&config).is_err() {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&config)?;
-    }
-    binds.extend([Bind::ReadOnly(hooks), Bind::ReadOnly(config)]);
-    // A worktree's configuration counts once `extensions.worktreeConfig`
-    // is set, so each is made when missing, and each linked worktree's
-    // directory is bound onto itself, as is the directory that holds them.
-    let worktrees = dir.join("worktrees");
-    let linked: Vec<PathBuf> = fs::read_dir(&worktrees)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| Some(entry.ok()?.path()))
-        .filter(|path| path.is_dir())
-        .collect();
-    if !linked.is_empty() {
-        binds.push(Bind::Writable(worktrees));
-    }
-    for admin in std::iter::once(dir.to_owned()).chain(linked) {
-        let config = admin.join("config.worktree");
-        if fs::symlink_metadata(&config).is_err() {
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&config)?;
-        }
-        if admin != dir {
-            binds.push(Bind::Writable(admin));
-        }
-        binds.push(Bind::ReadOnly(config));
-    }
-    binds.push(Bind::ReadOnly(modules.clone()));
-    submodules(&modules, binds)
-}
-
-/// Binds every submodule's Git directory under `dir`, a directory that
-/// holds `HEAD`; a submodule named with a slash sits a level deeper.
-fn submodules(dir: &Path, binds: &mut Vec<Bind>) -> io::Result<()> {
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if !path.is_dir() {
-            continue;
-        }
-        if path.join("HEAD").is_file() {
-            repository(&path, binds)?;
-        } else {
-            submodules(&path, binds)?;
-        }
-    }
-    Ok(())
+        .build_parallel()
+        .run(|| {
+            let found = found.clone();
+            Box::new(move |entry| {
+                if let Ok(entry) = entry
+                    && entry.file_name() == "config.toml"
+                    && entry
+                        .path()
+                        .parent()
+                        .is_some_and(|parent| parent.ends_with(".oclank"))
+                {
+                    found.send(entry.into_path()).ok();
+                }
+                WalkState::Continue
+            })
+        });
+    drop(found);
+    configs.into_iter().collect()
 }
 
 /// The processes in the PID namespace that the bubblewrap whose pid is

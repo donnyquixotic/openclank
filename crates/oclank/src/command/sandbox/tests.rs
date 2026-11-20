@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -120,6 +122,28 @@ impl Fixture {
     }
 }
 
+/// What `dir` holds, links not followed: each path under it with a file's
+/// content or a link's target.
+fn listing(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let kind = fs::symlink_metadata(&path).unwrap().file_type();
+        if kind.is_dir() {
+            found.extend(listing(&path));
+            found.insert(path, Vec::new());
+        } else if kind.is_symlink() {
+            found.insert(
+                path.clone(),
+                fs::read_link(&path).unwrap().into_os_string().into_vec(),
+            );
+        } else {
+            found.insert(path.clone(), fs::read(&path).unwrap());
+        }
+    }
+    found
+}
+
 fn within(time: Duration) -> Stop {
     Stop::new(CancellationToken::new(), Instant::now() + time)
 }
@@ -216,14 +240,45 @@ fn commands_write_the_workspace_and_the_temp_directory_where_tmpdir_points() {
 }
 
 #[test]
-fn staging_committing_and_branching_run_inside() {
+fn git_reads_inside_but_whatever_writes_git_fails_and_leaves_it_unchanged() {
     let fixture = Fixture::new();
     fixture.git(&["init", "--quiet"]);
-    let (exit, printed) = fixture.run(
-        "echo one > file && git add file && git commit --quiet -m one && git switch --quiet -c topic && git log --oneline | wc -l",
-    );
+    fs::write(fixture.workspace.join("file"), "one\n").unwrap();
+    fixture.git(&["add", "file"]);
+    fixture.git(&["commit", "--quiet", "-m", "one"]);
+    fs::write(fixture.workspace.join("file"), "two\n").unwrap();
+    let git = fixture.workspace.join(".git");
+    let before = listing(&git);
+    let (exit, printed) = fixture.run("git status --short && git diff --stat && git log --oneline");
     assert_eq!(exit, Exit::Code(0), "{printed}");
-    assert_eq!(printed.trim(), "1");
+    assert!(
+        printed.contains(" M file") && printed.contains(" one"),
+        "{printed}"
+    );
+    fixture.refuses(&[
+        "git add file",
+        "git commit --quiet -am two",
+        "git switch --quiet -c topic",
+    ]);
+    assert_eq!(listing(&git), before);
+}
+
+#[test]
+fn a_launch_creates_nothing_and_follows_no_link_in_git_to_a_folder_outside() {
+    let fixture = Fixture::new();
+    let (exit, _) = fixture.run("true");
+    assert_eq!(exit, Exit::Code(0));
+    assert!(listing(&fixture.workspace).is_empty());
+    fixture.git(&["init", "--quiet"]);
+    let outside = fixture.home.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(fixture.workspace.join(".git/worktrees")).unwrap();
+    symlink(&outside, fixture.workspace.join(".git/worktrees/x")).unwrap();
+    let before = listing(&fixture.workspace);
+    let (exit, _) = fixture.run("true");
+    assert_eq!(exit, Exit::Code(0));
+    assert_eq!(listing(&fixture.workspace), before);
+    assert!(listing(&outside).is_empty());
 }
 
 #[test]

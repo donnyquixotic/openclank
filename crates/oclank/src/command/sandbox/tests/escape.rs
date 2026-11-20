@@ -51,82 +51,97 @@ fn files_outside_cannot_be_written_truncated_deleted_or_changed_directly_or_thro
 }
 
 #[test]
-fn gits_hooks_and_configuration_are_read_only_present_or_absent_and_in_submodules() {
-    let fixture = Fixture::new();
-    fixture.git(&["init", "--quiet"]);
-    let module = fixture.workspace.join(".git/modules/vendor/lib");
-    fs::create_dir_all(module.join("hooks")).unwrap();
-    fs::write(module.join("HEAD"), "ref: refs/heads/main\n").unwrap();
-    fs::write(module.join("config"), "").unwrap();
-    let git = fixture.workspace.join(".git");
-    let config = fs::read(git.join("config")).unwrap();
-    for _ in ["present", "absent"] {
-        fixture.refuses(&[
-            "echo x > .git/hooks/pre-commit",
-            "echo x >> .git/config",
-            "git config core.fsmonitor 'touch owned'",
-            "echo x > .git/modules/vendor/lib/hooks/post-checkout",
-            "echo x >> .git/modules/vendor/lib/config",
-            "mkdir .git/modules/new",
-            "mv .git .git-old",
-            "mv .git/hooks hooks-old",
-        ]);
-        fs::remove_dir_all(git.join("hooks")).unwrap();
-    }
-    assert_eq!(fs::read(git.join("config")).unwrap(), config);
-    assert_eq!(fs::read(module.join("config")).unwrap(), b"");
-    assert!(fs::read_dir(module.join("hooks")).unwrap().next().is_none());
-    assert!(!git.join("modules/new").exists());
-}
-
-#[test]
-fn every_project_configuration_and_openclanks_own_files_are_read_only() {
-    let mut fixture = Fixture::owning(&["own-config", "own-data"]);
-    for project in [".oclank", "packages/app/.oclank"] {
-        let project = fixture.workspace.join(project);
-        fs::create_dir_all(&project).unwrap();
-        fs::write(project.join("config.toml"), "kept = true\n").unwrap();
-    }
-    for own in ["own-config", "own-data"] {
-        fs::create_dir(fixture.workspace.join(own)).unwrap();
-        fs::write(fixture.workspace.join(own).join("rules.toml"), "").unwrap();
-    }
-    fixture.again();
-    fixture.refuses(&[
-        "echo x >> .oclank/config.toml",
-        "mv .oclank .oclank-old",
-        "echo x >> packages/app/.oclank/config.toml",
-        "mv packages/app/.oclank packages/app/.oclank-old",
-        "echo x >> own-config/rules.toml",
-        "mkdir own-data/sessions",
-    ]);
-    for project in [".oclank", "packages/app/.oclank"] {
-        assert_eq!(
-            fs::read_to_string(fixture.workspace.join(project).join("config.toml")).unwrap(),
-            "kept = true\n"
-        );
-    }
-}
-
-#[test]
-fn a_worktrees_configuration_is_read_only_present_or_absent() {
+fn nothing_in_git_can_be_written_made_renamed_or_removed_with_its_hooks_present_or_absent() {
     let fixture = Fixture::new();
     fixture.git(&["init", "--quiet"]);
     fixture.git(&["commit", "--quiet", "--allow-empty", "-m", "one"]);
-    let linked = fixture.home.join("linked");
-    fixture.git(&["worktree", "add", "--quiet", linked.to_str().unwrap()]);
-    fixture.refuses(&[
-        "echo '[core]' >> .git/config.worktree",
-        "echo '[core]' >> .git/worktrees/linked/config.worktree",
-        "mv .git/worktrees/linked .git/worktrees/other",
-        "mv .git/worktrees .git/other",
-    ]);
-    for config in [
-        ".git/config.worktree",
-        ".git/worktrees/linked/config.worktree",
-    ] {
-        assert_eq!(fs::read(fixture.workspace.join(config)).unwrap(), b"");
+    let git = fixture.workspace.join(".git");
+    for hooks in ["present", "absent"] {
+        if hooks == "absent" {
+            fs::remove_dir_all(git.join("hooks")).unwrap();
+        }
+        let before = listing(&git);
+        fixture.refuses(&[
+            "echo x > .git/hooks/pre-commit",
+            "echo x >> .git/config",
+            "git rev-parse HEAD > .git/refs/heads/other",
+            "echo /tmp > .git/commondir",
+            "git config core.fsmonitor 'touch owned'",
+            "mv .git .git-old",
+            "rm -rf .git",
+        ]);
+        assert_eq!(listing(&git), before, "hooks {hooks}");
     }
+}
+
+#[test]
+fn a_git_file_and_the_directory_it_names_are_read_only_and_stay_in_place() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.workspace.join("store")).unwrap();
+    fixture.git(&["init", "--quiet", "--separate-git-dir=store/repo"]);
+    let (file, store) = (
+        fixture.workspace.join(".git"),
+        fixture.workspace.join("store"),
+    );
+    let before = (fs::read(&file).unwrap(), listing(&store));
+    fixture.refuses(&[
+        "echo 'gitdir: elsewhere' > .git",
+        "echo x > store/repo/hooks/pre-commit",
+        "echo x >> store/repo/config",
+        "mv store/repo store/other",
+        "mv store store-old",
+        "rm -rf store",
+    ]);
+    assert_eq!((fs::read(&file).unwrap(), listing(&store)), before);
+}
+
+#[test]
+fn every_project_configuration_ignored_or_not_and_openclanks_own_files_stay_read_only_in_place() {
+    let mut fixture = Fixture::owning(&["own-config", "state/own-data"]);
+    let projects = [
+        ".oclank",
+        "packages/app/.oclank",
+        "ignored/.oclank",
+        "hidden/.oclank",
+    ];
+    let deny = "deny = [\"make deploy\"]\n";
+    for project in projects {
+        let project = fixture.workspace.join(project);
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("config.toml"), deny).unwrap();
+    }
+    fs::write(fixture.workspace.join(".gitignore"), "ignored/\n").unwrap();
+    fs::write(fixture.workspace.join(".ignore"), "hidden/\n").unwrap();
+    for own in ["own-config", "state/own-data"] {
+        fs::create_dir_all(fixture.workspace.join(own)).unwrap();
+        fs::write(fixture.workspace.join(own).join("rules.toml"), "").unwrap();
+    }
+    fixture.git(&["init", "--quiet"]);
+    fixture.again();
+    // Moves `folder` away and makes a writable `project` where it was.
+    let replaced = |folder: &str, project: &str| {
+        let moved = folder.replace('/', "-");
+        format!("mv {folder} moved{moved} && mkdir -p {project} && echo > {project}/config.toml")
+    };
+    fixture.refuses(&[
+        "echo x >> .oclank/config.toml",
+        "echo x >> packages/app/.oclank/config.toml",
+        "echo x >> ignored/.oclank/config.toml",
+        "echo x >> hidden/.oclank/config.toml",
+        "ln ignored/.oclank/config.toml linked && echo x >> linked",
+        &replaced(".oclank", ".oclank"),
+        &replaced("packages", "packages/app/.oclank"),
+        &replaced("packages/app", "packages/app/.oclank"),
+        &replaced("ignored", "ignored/.oclank"),
+        "echo x >> own-config/rules.toml",
+        "mkdir state/own-data/sessions",
+        "mv state moved-state && mkdir -p state/own-data/sessions",
+    ]);
+    for project in projects {
+        let config = fixture.workspace.join(project).join("config.toml");
+        assert_eq!(fs::read_to_string(config).unwrap(), deny, "{project}");
+    }
+    assert!(!fixture.workspace.join("state/own-data/sessions").exists());
 }
 
 #[test]
