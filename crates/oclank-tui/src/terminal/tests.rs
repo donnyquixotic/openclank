@@ -1,19 +1,51 @@
-use std::sync::Arc;
-
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::io;
+use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
-use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
+use oclank_core::frontend::Command;
+use oclank_core::record::{ApprovalRequested, RecordBody, Seq, ToolCall};
+use ratatui::backend::{Backend, ClearType, CrosstermBackend, TestBackend, WindowSize};
 use ratatui::buffer::Cell as BufferCell;
 use ratatui::buffer::{Buffer, Cell};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Position, Size};
 
-use super::{Screen, rows_above};
+use super::{Screen, Surface, rows_above};
 use crate::app::App;
-use crate::testing::delta;
+use crate::testing::{delta, record, turn_started};
 
-fn open<B: Backend + Clone>(backend: B, height: u16) -> Screen<B> {
+/// The moment every draw happens unless a test says otherwise, so a
+/// resize never settles by accident.
+static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// `ms` milliseconds after [`START`].
+fn after(ms: u64) -> Instant {
+    *START + Duration::from_millis(ms)
+}
+
+/// As a terminal does: an empty screen and scrollback, the cursor kept.
+impl Surface for TestBackend {
+    fn begin_update(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn end_update(&mut self) -> Result<(), Infallible> {
+        Ok(())
+    }
+
+    fn purge(&mut self) -> Result<(), Infallible> {
+        let cursor = self.cursor_position();
+        let size = self.size()?;
+        *self = Self::new(size.width, size.height);
+        self.set_cursor_position(cursor)
+    }
+}
+
+fn open<B: Surface + Clone>(backend: B, height: u16) -> Screen<B> {
     let size = backend.size().unwrap();
     Screen::open(backend, size, height, B::clone).unwrap()
 }
@@ -40,7 +72,7 @@ fn a_line_finished_across_a_resize_is_written_whole_at_the_new_width() {
     let line = "a line of sixty columns, which is wider than forty columns!";
     app.apply(&delta(1, &format!("{line}\n\nnext")));
     screen.terminal.backend_mut().inner_mut().resize(80, 6);
-    screen.draw(&mut app).unwrap();
+    screen.draw(&mut app, *START).unwrap();
     let backend = screen.terminal.backend().inner();
     let mut shown = rows(backend.scrollback());
     shown.extend(rows(backend.buffer()));
@@ -58,9 +90,9 @@ fn finished_lines_wait_while_the_terminal_has_no_cell() {
             .backend_mut()
             .inner_mut()
             .resize(width, height);
-        screen.draw(&mut app).unwrap();
+        screen.draw(&mut app, *START).unwrap();
         screen.terminal.backend_mut().inner_mut().resize(40, 6);
-        screen.draw(&mut app).unwrap();
+        screen.draw(&mut app, *START).unwrap();
         let backend = screen.terminal.backend().inner();
         let mut shown = rows(backend.scrollback());
         shown.extend(rows(backend.buffer()));
@@ -73,7 +105,7 @@ fn finished_lines_wait_while_the_terminal_has_no_cell() {
 }
 
 /// A test terminal whose size changes between one read of it and the next,
-/// as a real one can while a frame is drawn.
+/// as a real one can while a frame is drawn, and which logs what it is sent.
 #[derive(Clone)]
 struct Scripted {
     inner: TestBackend,
@@ -81,6 +113,18 @@ struct Scripted {
     sizes: RefCell<VecDeque<Size>>,
     /// Whether showing the cursor fails.
     cursor_fails: bool,
+    /// What every backend opened from this one was sent, in order.
+    log: Rc<RefCell<Vec<Sent>>>,
+}
+
+/// What a [`Scripted`] terminal was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    Begin,
+    End,
+    Purge,
+    /// Anything that changes what the screen shows.
+    Output,
 }
 
 impl Scripted {
@@ -89,7 +133,17 @@ impl Scripted {
             inner: TestBackend::new(width, height),
             sizes: RefCell::new(VecDeque::from([Size::new(width, height)])),
             cursor_fails: false,
+            log: Rc::default(),
         }
+    }
+
+    fn sent(&self, what: Sent) {
+        self.log.borrow_mut().push(what);
+    }
+
+    fn purges(screen: &Screen<Self>) -> usize {
+        let log = screen.terminal.backend().inner().log.borrow();
+        log.iter().filter(|&&sent| sent == Sent::Purge).count()
     }
 
     fn report(screen: &Screen<Self>, sizes: &[Size]) {
@@ -104,10 +158,12 @@ impl Backend for Scripted {
     where
         I: Iterator<Item = (u16, u16, &'a BufferCell)>,
     {
+        self.sent(Sent::Output);
         self.inner.draw(content).map_err(|never| match never {})
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
+        self.sent(Sent::Output);
         self.inner.append_lines(n).map_err(|never| match never {})
     }
 
@@ -135,10 +191,12 @@ impl Backend for Scripted {
     }
 
     fn clear(&mut self) -> io::Result<()> {
+        self.sent(Sent::Output);
         self.inner.clear().map_err(|never| match never {})
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        self.sent(Sent::Output);
         self.inner
             .clear_region(clear_type)
             .map_err(|never| match never {})
@@ -163,6 +221,23 @@ impl Backend for Scripted {
     }
 }
 
+impl Surface for Scripted {
+    fn begin_update(&mut self) -> io::Result<()> {
+        self.sent(Sent::Begin);
+        Ok(())
+    }
+
+    fn end_update(&mut self) -> io::Result<()> {
+        self.sent(Sent::End);
+        Ok(())
+    }
+
+    fn purge(&mut self) -> io::Result<()> {
+        self.sent(Sent::Purge);
+        self.inner.purge().map_err(|never| match never {})
+    }
+}
+
 #[test]
 fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
     // Each script is the sizes successive reads report: the first read finds a
@@ -177,9 +252,9 @@ fn a_resize_between_reads_neither_loses_nor_stalls_finished_lines() {
         let mut app = App::new(Arc::default());
         app.apply(&delta(1, "kept\n\nnext"));
         Scripted::report(&screen, &script);
-        screen.draw(&mut app).unwrap();
+        screen.draw(&mut app, *START).unwrap();
         Scripted::report(&screen, &[Size::new(40, 6)]);
-        screen.draw(&mut app).unwrap();
+        screen.draw(&mut app, *START).unwrap();
         let inner = &screen.terminal.backend().inner().inner;
         let mut shown = rows(inner.scrollback());
         shown.extend(rows(inner.buffer()));
@@ -196,7 +271,7 @@ fn ratatui_draws_at_the_size_the_screen_read_even_if_the_terminal_changed_since(
     let mut screen = open(Scripted::new(80, 6), 3);
     let mut app = App::new(Arc::default());
     Scripted::report(&screen, &[Size::new(80, 6), Size::new(40, 6)]);
-    screen.draw(&mut app).unwrap();
+    screen.draw(&mut app, *START).unwrap();
     let inner = &screen.terminal.backend().inner().inner;
     let rule = rows(inner.buffer())
         .into_iter()
@@ -254,13 +329,28 @@ fn rewrap(screen: &mut Screen<TestBackend>, width: u16, height: u16, history: &m
 
 /// A screen of `width` by `height` that has shown eight paragraphs.
 fn transcript(width: u16, height: u16) -> (Screen<TestBackend>, App) {
+    let text: Vec<String> = (1..=8).map(|n| format!("paragraph {n}")).collect();
+    session(width, height, &[&format!("{}\n\nnext", text.join("\n\n"))])
+}
+
+/// A screen of `width` by `height` that has drawn after each of `deltas`.
+fn session(width: u16, height: u16, deltas: &[&str]) -> (Screen<TestBackend>, App) {
     let mut screen = open(TestBackend::new(width, height), 3);
     let mut app = App::new(Arc::default());
-    let text: Vec<String> = (1..=8).map(|n| format!("paragraph {n}")).collect();
-    app.apply(&delta(1, &format!("{}\n\nnext", text.join("\n\n"))));
-    screen.draw(&mut app).unwrap();
+    for text in deltas {
+        app.apply(&delta(1, text));
+        screen.draw(&mut app, *START).unwrap();
+    }
     (screen, app)
 }
+
+/// Paragraphs that wrap at words, with a list and a quote whose indents
+/// continue, ending in a reply still streaming.
+const WRAPPING: [&str; 2] = [
+    "The first paragraph has enough words to wrap a few times.\n\n\
+     - a list item long enough to wrap onto a second row\n\n",
+    "> a quoted line long enough to wrap onto another row\n\nand still stre",
+];
 
 /// Every row of `history`, the scrollback and the screen, oldest first,
 /// without the blank rows at the bottom.
@@ -283,7 +373,7 @@ fn assert_resized_as_if_started_there(start: u16, sizes: &[(u16, u16)]) {
     let mut history = Vec::new();
     for &(width, height) in sizes {
         rewrap(&mut screen, width, height, &mut history);
-        screen.draw(&mut app).unwrap();
+        screen.draw(&mut app, *START).unwrap();
     }
     let &(width, height) = sizes.last().unwrap();
     let (fresh, _) = transcript(width, height);
@@ -312,4 +402,160 @@ fn rows_above_the_cursor_are_counted_as_the_terminal_rewraps_them() {
     assert_eq!(rows_above(&[40, 0, 12], Position::new(3, 3), 20), 4);
     assert_eq!(rows_above(&[40, 0, 12], Position::new(25, 2), 20), 4);
     assert_eq!(rows_above(&[40, 0, 12], Position::new(3, 3), 40), 3);
+}
+
+#[test]
+fn the_transcript_is_written_again_at_a_new_width_once_the_width_settles() {
+    for (width, height) in [(24, 24), (24, 8), (60, 24)] {
+        let (mut screen, mut app) = session(40, height, &WRAPPING);
+        let mut history = Vec::new();
+        rewrap(&mut screen, width, height, &mut history);
+        screen.draw(&mut app, *START).unwrap();
+        screen.draw(&mut app, after(74)).unwrap();
+        assert_ne!(screen.written, width, "rewritten before the width settled");
+        screen.draw(&mut app, after(75)).unwrap();
+        let (fresh, _) = session(width, height, &WRAPPING);
+        assert_eq!(
+            everything(&screen, &[]),
+            everything(&fresh, &[]),
+            "{width}x{height}"
+        );
+    }
+}
+
+#[test]
+fn paragraphs_finished_while_the_width_settles_are_written_once_in_order() {
+    let parts = [
+        "one two three four five six\n\nseven eig",
+        "ht nine\n\nten ele",
+    ];
+    let (mut screen, mut app) = session(40, 8, &parts[..1]);
+    let mut history = Vec::new();
+    rewrap(&mut screen, 16, 8, &mut history);
+    screen.draw(&mut app, *START).unwrap();
+    app.apply(&delta(1, parts[1]));
+    screen.draw(&mut app, after(20)).unwrap();
+    screen.draw(&mut app, after(100)).unwrap();
+    let (fresh, _) = session(16, 8, &parts);
+    assert_eq!(everything(&screen, &[]), everything(&fresh, &[]));
+}
+
+#[test]
+fn a_drag_writes_the_transcript_once_at_its_last_width() {
+    let mut screen = open(Scripted::new(40, 6), 3);
+    let mut app = App::new(Arc::default());
+    app.apply(&delta(1, "kept\n\nnext"));
+    screen.draw(&mut app, *START).unwrap();
+    for (width, at) in [(30, 10), (20, 50)] {
+        Scripted::report(&screen, &[Size::new(width, 6)]);
+        screen.draw(&mut app, after(at)).unwrap();
+    }
+    assert!(!screen.settled(after(100)));
+    screen.draw(&mut app, after(100)).unwrap();
+    assert_eq!(Scripted::purges(&screen), 0);
+    assert!(screen.settled(after(125)));
+    screen.draw(&mut app, after(125)).unwrap();
+    screen.draw(&mut app, after(300)).unwrap();
+    assert_eq!(Scripted::purges(&screen), 1);
+    assert_eq!(screen.written, 20);
+    assert!(!screen.settled(after(300)));
+}
+
+#[test]
+fn a_change_of_height_alone_or_back_to_the_written_width_clears_nothing() {
+    for sizes in [
+        vec![Size::new(40, 4), Size::new(40, 8)],
+        vec![Size::new(30, 6), Size::new(40, 6)],
+    ] {
+        let mut screen = open(Scripted::new(40, 6), 3);
+        let mut app = App::new(Arc::default());
+        app.apply(&delta(1, "kept\n\nnext"));
+        screen.draw(&mut app, *START).unwrap();
+        for (at, &size) in (10..).step_by(10).zip(&sizes) {
+            Scripted::report(&screen, &[size]);
+            screen.draw(&mut app, after(at)).unwrap();
+        }
+        screen.draw(&mut app, after(500)).unwrap();
+        assert_eq!(Scripted::purges(&screen), 0, "{sizes:?}");
+    }
+}
+
+#[test]
+fn every_draw_is_one_synchronized_update() {
+    let mut screen = open(Scripted::new(40, 6), 3);
+    // Opening the viewport at the start isn't a draw.
+    screen.terminal.backend().inner().log.borrow_mut().clear();
+    let mut app = App::new(Arc::default());
+    app.apply(&delta(1, "kept\n\nnext"));
+    screen.draw(&mut app, *START).unwrap();
+    Scripted::report(&screen, &[Size::new(20, 6)]);
+    screen.draw(&mut app, after(10)).unwrap();
+    screen.draw(&mut app, after(100)).unwrap();
+    let log = screen.terminal.backend().inner().log.borrow().clone();
+    assert_eq!(log.iter().filter(|&&sent| sent == Sent::Purge).count(), 1);
+    let mut open = false;
+    for sent in &log {
+        match sent {
+            Sent::Begin => {
+                assert!(!open, "{log:?}");
+                open = true;
+            }
+            Sent::End => {
+                assert!(open, "{log:?}");
+                open = false;
+            }
+            Sent::Purge | Sent::Output => assert!(open, "{log:?}"),
+        }
+    }
+    assert!(!open, "{log:?}");
+}
+
+#[test]
+fn an_approval_open_across_a_rewrite_is_shown_whole_and_still_answers() {
+    let mut screen = open(TestBackend::new(40, 12), 3);
+    let mut app = App::new(Arc::default());
+    app.apply(&turn_started());
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "command".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(5),
+        display: "$ cargo test".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    let question = app.question();
+    let mut history = Vec::new();
+    rewrap(&mut screen, 30, 12, &mut history);
+    screen.draw(&mut app, *START).unwrap();
+    screen.draw(&mut app, after(100)).unwrap();
+    assert_eq!(screen.written, 30);
+    let shown = everything(&screen, &[]).join("\n");
+    for line in ["Make this change?", "› Yes (y)", "No (n)"] {
+        assert!(shown.contains(line), "{shown}");
+    }
+    assert_eq!(app.question(), question);
+    let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(matches!(
+        app.key(yes),
+        Some(Command::Answer { op: Seq(5), .. })
+    ));
+}
+
+#[test]
+fn the_terminal_is_sent_the_synchronized_update_and_purge_sequences() {
+    let mut sent = Vec::new();
+    let mut backend = CrosstermBackend::new(&mut sent);
+    backend.begin_update().unwrap();
+    backend.purge().unwrap();
+    backend.end_update().unwrap();
+    assert_eq!(
+        String::from_utf8(sent).unwrap(),
+        "\u{1b}[?2026h\u{1b}[2J\u{1b}[3J\u{1b}[?2026l"
+    );
 }
