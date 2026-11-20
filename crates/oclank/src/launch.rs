@@ -589,6 +589,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         shell: None,
         full_auto_without_shell: None,
         fetcher: None,
+        mcp: None,
         skills: Skills::default(),
         agents: Agents::default(),
         roles: connection.roles,

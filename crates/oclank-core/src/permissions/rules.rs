@@ -189,6 +189,21 @@ impl Rules {
             .find(|rule| rule.decision == decision && rule.matches(part))
     }
 
+    /// The first rule with `decision` that names the MCP tool `name`, as
+    /// `mcp__github__search` does, or its whole server, as `mcp__github`
+    /// does.
+    #[must_use]
+    pub fn matching_tool(&self, decision: Decision, name: &str) -> Option<&Rule> {
+        self.entries.iter().find(|rule| {
+            let text = rule.to_string();
+            rule.decision == decision
+                && text.starts_with(crate::tools::mcp::PREFIX)
+                && name
+                    .strip_prefix(&text)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with("__"))
+        })
+    }
+
     /// The secret exclusions: the built-in names and the configured
     /// patterns.
     #[must_use]
