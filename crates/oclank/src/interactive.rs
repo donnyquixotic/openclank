@@ -124,6 +124,7 @@ fn run(
     let mut app = App::new(Arc::clone(&connection.redactor))
         .with_full_auto(sandboxing.full_auto(connection.network))
         .with_models(connection.models.names())
+        .with_listing(connection.models.listing())
         .with_view(connection.view)
         .with_settings(place.settings())
         .with_sessions(std::mem::take(&mut place.others));

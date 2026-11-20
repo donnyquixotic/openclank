@@ -2,6 +2,7 @@
 //! input and the status line, and the viewport they are drawn in, from top
 //! to bottom the live rows, a rule, the input and the status line.
 
+use std::iter;
 use std::sync::Arc;
 
 use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
@@ -46,6 +47,8 @@ pub struct App {
     status: Status,
     /// What `/model` lists.
     models: Vec<ModelRef>,
+    /// What `/models` shows, one line each.
+    listing: Vec<String>,
     /// The other sessions in this folder, oldest first, which `/resume`
     /// lists newest first.
     sessions: Vec<Listed>,
@@ -135,6 +138,13 @@ impl App {
             redactor,
             ..Self::default()
         }
+    }
+
+    /// The interface with `listing` as what `/models` shows.
+    #[must_use]
+    pub fn with_listing(mut self, listing: Vec<String>) -> Self {
+        self.listing = listing;
+        self
     }
 
     /// The interface with `models` listed as what `/model` can switch to.
@@ -408,6 +418,18 @@ impl App {
         }
     }
 
+    /// Shows what `/models` lists, redacted.
+    fn show_models(&mut self) {
+        let lines: Vec<String> = iter::once("models, per million tokens:".to_owned())
+            .chain(
+                self.listing
+                    .iter()
+                    .map(|line| format!("  {}", self.redactor.redact(line))),
+            )
+            .collect();
+        self.transcript.notice(&lines);
+    }
+
     fn submitted(&mut self, text: String) -> Option<Command> {
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
@@ -429,6 +451,10 @@ impl App {
             }
             Typed::Cost => {
                 self.transcript.notice(&self.status.cost());
+                None
+            }
+            Typed::Models => {
+                self.show_models();
                 None
             }
             Typed::Plan(task) if task.is_empty() => {
