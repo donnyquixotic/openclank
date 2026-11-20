@@ -57,7 +57,8 @@ pub(super) enum Placing {
     not(target_os = "linux"),
     expect(
         unused_variables,
-        reason = "only the Linux sandbox keeps OpenClank's own directories read-only"
+        clippy::needless_pass_by_ref_mut,
+        reason = "only the Linux sandbox keeps OpenClank's own directories read-only and adds its temp directory to the workspace"
     )
 )]
 pub(crate) fn open(
