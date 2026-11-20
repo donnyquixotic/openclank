@@ -3,6 +3,7 @@
 //! to bottom the live rows, a rule, the input and the status line.
 
 use std::iter;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
@@ -167,6 +168,15 @@ impl App {
     #[must_use]
     pub const fn with_full_auto(mut self, full_auto: FullAuto) -> Self {
         self.status.full_auto = full_auto;
+        self
+    }
+
+    /// The interface for a workspace in the Git working tree at `git_root`,
+    /// whose branch the status line shows.
+    #[must_use]
+    pub fn with_git_root(mut self, git_root: Option<PathBuf>) -> Self {
+        self.status.git_root = git_root;
+        self.status.read_branch();
         self
     }
 

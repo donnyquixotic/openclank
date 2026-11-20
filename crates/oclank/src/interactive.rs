@@ -6,6 +6,7 @@
 
 use std::io::{self, Write};
 use std::panic;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
@@ -127,6 +128,7 @@ fn run(
         .with_listing(connection.models.listing())
         .with_view(connection.view)
         .with_settings(place.settings())
+        .with_git_root(place.git_root().map(Path::to_owned))
         .with_sessions(std::mem::take(&mut place.others));
     let (sink, events) = std_mpsc::channel();
     // The interface may be gone when an event comes; the record holds it.

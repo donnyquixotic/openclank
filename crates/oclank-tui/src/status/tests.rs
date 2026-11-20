@@ -1,5 +1,7 @@
 use oclank_core::frontend::EventKind;
-use oclank_core::record::{ModeSet, Money, PermissionMode, RecordBody, Spending, TurnEnd};
+use oclank_core::record::{
+    CommandRan, Exit, ModeSet, Money, PermissionMode, RecordBody, Seq, Spending, TurnEnd,
+};
 use ratatui::style::Color;
 
 use ratatui::buffer::{Buffer, Cell};
@@ -278,4 +280,35 @@ fn full_auto_shows_the_network_and_without_the_sandbox_says_so_in_the_warning_co
         .map(|span| span.content.as_ref())
         .collect();
     assert_eq!(warned, ["full-auto (no sandbox)"]);
+}
+
+#[test]
+fn the_line_shows_the_branch_as_head_names_it_after_each_turn() {
+    let root = std::env::temp_dir().join(format!(
+        "oclank-tui-branch-{}",
+        oclank_core::record::SessionId::generate()
+    ));
+    let head = root.join(".git").join("HEAD");
+    std::fs::create_dir_all(head.parent().unwrap()).unwrap();
+    std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
+    let mut status = Status {
+        git_root: Some(root.clone()),
+        ..Status::default()
+    };
+    status.read_branch();
+    assert_eq!(shown(&status), "$0 · main");
+    std::fs::write(&head, "ref: refs/heads/feat/topic\n").unwrap();
+    status.apply(&turn_started());
+    status.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(shown(&status), "$0 · feat/topic");
+    // A `!command` may switch the branch too.
+    std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
+    status.apply(&record(RecordBody::CommandRan(CommandRan {
+        input: Seq(1),
+        exit: Some(Exit::Code(0)),
+        text: String::new(),
+    })));
+    assert_eq!(shown(&status), "$0 · main");
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(shown(&Status::default()), "$0");
 }
