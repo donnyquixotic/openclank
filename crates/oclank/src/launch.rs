@@ -380,7 +380,7 @@ pub(crate) fn start(
     let Place {
         data,
         config,
-        workspace,
+        mut workspace,
         resume,
         ..
     } = place;
@@ -414,7 +414,7 @@ pub(crate) fn start(
     }
     let own: Vec<PathBuf> = config.iter().cloned().chain([data.clone()]).collect();
     let shell = commands(
-        workspace.root(),
+        &mut workspace,
         &connection.excluded_variables,
         sandboxing,
         &own,
@@ -486,12 +486,12 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
     (history, problems)
 }
 
-/// The process adapter commands run through, without the variables
-/// `excluded` names, with full-auto's sandbox as `sandboxing` says,
-/// keeping `own` read-only.
+/// The process adapter commands run in `workspace` through, without the
+/// variables `excluded` names, with full-auto's sandbox as `sandboxing`
+/// says, keeping `own` read-only.
 #[cfg(unix)]
 fn commands(
-    workspace: &Path,
+    workspace: &mut Workspace,
     excluded: &[String],
     sandboxing: Sandboxing,
     own: &[PathBuf],
@@ -508,7 +508,7 @@ fn commands(
     reason = "the same signature as the Linux adapter's"
 )]
 fn commands(
-    _workspace: &Path,
+    _workspace: &mut Workspace,
     _excluded: &[String],
     _sandboxing: Sandboxing,
     _own: &[PathBuf],
