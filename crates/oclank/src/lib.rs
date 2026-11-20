@@ -22,7 +22,8 @@ mod setup;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use oclank_core::record::SessionId;
 
 use crate::launch::{Mode, Opening, Sandboxing};
@@ -68,6 +69,11 @@ enum Commands {
         #[command(subcommand)]
         action: models::Action,
     },
+    /// Prints a shell's completion script for `oclank`.
+    Completion {
+        #[arg(value_enum, default_value_t = Shell::Bash)]
+        shell: Shell,
+    },
 }
 
 /// Parses the command line, runs the selected command and returns its exit code.
@@ -89,11 +95,24 @@ pub fn run() -> ExitCode {
         Some(Commands::Doctor) => doctor::main(),
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
         Some(Commands::Models { action }) => models::main(&action),
+        Some(Commands::Completion { shell }) => completion(shell),
         None => match bare(Streams::now(), configured()) {
             Bare::Setup => first_run(cli.mode, sandboxing),
             Bare::Session => interactive::main(Opening::New, cli.mode, sandboxing),
             Bare::NeedsTerminal => needs_terminal(),
         },
+    }
+}
+
+/// Prints `shell`'s completion script on standard output.
+fn completion(shell: Shell) -> ExitCode {
+    // Generated whole first: clap_complete panics on a failed write, and a
+    // reader that stops early, such as `head`, is not a crash.
+    let mut script = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), "oclank", &mut script);
+    match io::stdout().lock().write_all(&script) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
     }
 }
 
