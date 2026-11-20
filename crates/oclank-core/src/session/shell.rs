@@ -35,8 +35,13 @@ impl Session {
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
         let locate = |program: &str| backend.locate(program);
-        let sandboxed = self.mode() == PermissionMode::FullAuto
-            && backend.full_auto() == Ok(FullAuto::Sandboxed);
+        let full_auto = (self.mode() == PermissionMode::FullAuto).then(|| backend.full_auto());
+        let inside = match full_auto {
+            Some(Ok(FullAuto::Sandboxed)) => Some(Sandbox::Sandboxed),
+            Some(Ok(FullAuto::SandboxedWithNetwork)) => Some(Sandbox::SandboxedWithNetwork),
+            Some(Ok(FullAuto::Unsandboxed) | Err(_)) | None => None,
+        };
+        let sandboxed = inside.is_some();
         let context = self.context(files.workspace(), &locate);
         let verdict = if sandboxed && call.outside_sandbox() {
             decide_outside_sandbox(call.command(), &context)
@@ -45,12 +50,9 @@ impl Session {
         };
         // What you approve runs as you; an allow rule removes only the
         // prompt.
-        let sandbox = if sandboxed && !call.outside_sandbox() && verdict.decision == Decision::Allow
-        {
-            Sandbox::Sandboxed
-        } else {
-            Sandbox::Outside
-        };
+        let sandbox = inside
+            .filter(|_| !call.outside_sandbox() && verdict.decision == Decision::Allow)
+            .unwrap_or(Sandbox::Outside);
         let display = if verdict.decision == Decision::Ask && !verdict.reason.is_empty() {
             format!("$ {}\n{}", call.command(), verdict.reason)
         } else {
@@ -130,7 +132,7 @@ impl Session {
     ) -> Described {
         let (status, exit, class, mut heading) = ending(ended);
         // Said, never guessed at: a failure inside may be the sandbox's.
-        if sandbox == Sandbox::Sandboxed && status == ToolStatus::Error && exit.is_some() {
+        if sandbox != Sandbox::Outside && status == ToolStatus::Error && exit.is_some() {
             heading.push_str(" It ran in the sandbox.");
         }
         if let Some(saved) = &output.saved {

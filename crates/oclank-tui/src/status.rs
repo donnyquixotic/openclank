@@ -4,6 +4,7 @@
 
 use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::record::{Money, PermissionMode, RecordBody, Spending, Usage};
+use oclank_core::tools::command::FullAuto;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -18,9 +19,9 @@ pub(crate) struct Status {
     /// The model the open turn runs on, which a planner can make another.
     running: Option<String>,
     mode: Option<PermissionMode>,
-    /// Whether full-auto runs commands without the sandbox, as
-    /// `--no-sandbox` says.
-    pub(crate) sandbox_off: bool,
+    /// How full-auto runs commands, as `--no-sandbox` and the network
+    /// setting say.
+    pub(crate) full_auto: FullAuto,
     /// The session's own, from the meter.
     spent: Spending,
     /// What the agents it delegated to spent, from their records.
@@ -186,11 +187,13 @@ impl Status {
         if let Some(model) = self.running.as_ref().or(self.model.as_ref()) {
             parts.push(model.as_str());
         }
-        let warned =
-            (self.mode == Some(PermissionMode::FullAuto) && self.sandbox_off).then_some(NO_SANDBOX);
-        if let Some(mode) = self.mode {
-            parts.push(warned.unwrap_or_else(|| mode_name(mode)));
-        }
+        let mode = self.mode.map(|mode| match (mode, self.full_auto) {
+            (PermissionMode::FullAuto, FullAuto::Unsandboxed) => NO_SANDBOX,
+            (PermissionMode::FullAuto, FullAuto::SandboxedWithNetwork) => NETWORK,
+            _ => mode_name(mode),
+        });
+        let warned = mode.filter(|&mode| mode == NO_SANDBOX);
+        parts.extend(mode);
         parts.push(&spent);
         if let Some(context) = &context {
             parts.push(context);
@@ -220,6 +223,9 @@ impl Status {
 
 /// The status line's mode when full-auto runs commands without the sandbox.
 const NO_SANDBOX: &str = "full-auto (no sandbox)";
+
+/// The status line's mode when full-auto's sandbox has your network.
+const NETWORK: &str = "full-auto (network)";
 
 /// The command-line spelling of each mode, as the status line and notices show it.
 pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {

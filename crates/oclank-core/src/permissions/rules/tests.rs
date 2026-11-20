@@ -303,3 +303,18 @@ fn a_project_config_cannot_allow_a_fetch() {
     assert!(!rules.allows_fetch("example.com"));
     assert_eq!(rules.problems().len(), 1);
 }
+
+#[test]
+fn a_project_config_cannot_turn_the_sandbox_network_on() {
+    let scratch = Scratch::new();
+    let files = files(&scratch);
+    fs::create_dir_all(scratch.join("repo/.oclank")).unwrap();
+    fs::write(
+        scratch.join("repo/.oclank/config.toml"),
+        "[sandbox]\nnetwork = true\n",
+    )
+    .unwrap();
+    let problems = files.load().problems().to_vec();
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("sandbox"), "{problems:?}");
+}

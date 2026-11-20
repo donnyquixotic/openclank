@@ -121,11 +121,8 @@ fn run(
     }
     #[cfg(all(test, unix))]
     process_tests::at(process_tests::Point::Published);
-    let mut app = App::new(Arc::clone(&connection.redactor));
-    if sandboxing == Sandboxing::Off {
-        app = app.with_sandbox_off();
-    }
-    let mut app = app
+    let mut app = App::new(Arc::clone(&connection.redactor))
+        .with_full_auto(sandboxing.full_auto(connection.network))
         .with_models(connection.models.names())
         .with_view(connection.view)
         .with_settings(place.settings())

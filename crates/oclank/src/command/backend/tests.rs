@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 use super::*;
 
 /// A backend for `shell` in `work`, given a provider key it must not pass,
-/// with full-auto's sandbox as `sandboxing` says.
-fn sandboxed(shell: &Path, work: &Path, sandboxing: Sandboxing) -> Backend {
+/// with full-auto run as `runs` says.
+fn sandboxed(shell: &Path, work: &Path, runs: FullAuto) -> Backend {
     Backend {
         shell: shell.to_owned(),
         workspace: work.to_owned(),
@@ -23,7 +23,7 @@ fn sandboxed(shell: &Path, work: &Path, sandboxing: Sandboxing) -> Backend {
             .map(|(name, value): (&str, OsString)| (name.into(), value)),
             &["OPENROUTER_API_KEY".to_owned()],
         ),
-        sandboxing,
+        runs,
         #[cfg(target_os = "linux")]
         own: Vec::new(),
         #[cfg(target_os = "linux")]
@@ -33,7 +33,7 @@ fn sandboxed(shell: &Path, work: &Path, sandboxing: Sandboxing) -> Backend {
 }
 
 fn backend(shell: &Path, work: &Path) -> Backend {
-    sandboxed(shell, work, Sandboxing::On)
+    sandboxed(shell, work, FullAuto::Sandboxed)
 }
 
 fn run(backend: &Backend, command: &str, seconds: u64) -> (Result<Exit, CommandError>, String) {
@@ -180,7 +180,7 @@ fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_to
     let work = root.join("work");
     fs::create_dir(&work).unwrap();
     let mut workspace = Workspace::open(&work, &[]).unwrap();
-    let backend = open(&mut workspace, &[], Sandboxing::On, &[]).unwrap();
+    let backend = open(&mut workspace, &[], FullAuto::Sandboxed, &[]).unwrap();
     assert_eq!(backend.full_auto(), Ok(FullAuto::Sandboxed));
     let call = ShellCall::new(
         "echo x > \"$TMPDIR/made\" && printf %s \"$TMPDIR\"".to_owned(),
@@ -196,6 +196,31 @@ fn what_a_sandboxed_command_writes_to_tmpdir_is_inside_the_workspace_the_file_to
     let located = workspace.locate(made.to_str().unwrap()).unwrap();
     assert!(located.inside());
     assert_eq!(fs::read_to_string(located.path()).unwrap(), "x\n");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn full_auto_with_the_network_on_reaches_the_network_from_the_sandbox() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let mut backend = sandboxed(
+        Path::new("/bin/bash"),
+        &work,
+        FullAuto::SandboxedWithNetwork,
+    );
+    backend.environment =
+        Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+    assert_eq!(backend.full_auto(), Ok(FullAuto::SandboxedWithNetwork));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let connect = format!(
+        "exec 3<>/dev/tcp/127.0.0.1/{}",
+        listener.local_addr().unwrap().port()
+    );
+    assert_eq!(
+        placed(&backend, &connect, Sandbox::SandboxedWithNetwork).unwrap(),
+        Exit::Code(0)
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -292,7 +317,7 @@ fn full_auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() 
 #[test]
 fn full_auto_with_the_sandbox_off_runs_as_you() {
     let root = crate::fixture::Scratch::created("backend");
-    let backend = sandboxed(Path::new("/bin/sh"), &root, Sandboxing::Off);
+    let backend = sandboxed(Path::new("/bin/sh"), &root, FullAuto::Unsandboxed);
     assert_eq!(backend.full_auto(), Ok(FullAuto::Unsandboxed));
     assert_eq!(
         placed(&backend, "true", Sandbox::Outside).unwrap(),

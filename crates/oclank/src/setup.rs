@@ -433,6 +433,7 @@ fn try_model(
         roles: Roles::default(),
         effort: None,
         view: oclank_core::frontend::View::default(),
+        network: false,
     };
     let catalog = cx
         .catalog

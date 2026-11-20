@@ -1,6 +1,7 @@
 //! The Linux sandbox full-auto's commands run in. Bubblewrap gives each
-//! command its own user, PID, IPC and network namespaces, no nested user
-//! namespaces, a new session and no life past its parent. Everything is
+//! command its own user, PID and IPC namespaces, its own network unless
+//! your configuration shares yours, no nested user namespaces, a new session
+//! and no life past its parent. Everything is
 //! read-only but the workspace and the session's temp directory, and within
 //! those the workspace's `.git` and `.oclank` and OpenClank's own files stay
 //! read-only, so a Git command that writes `.git` has to run outside. A
@@ -34,6 +35,8 @@ pub(crate) struct Sandbox {
     temp: PathBuf,
     /// OpenClank's configuration and data directories, as written.
     own: Vec<PathBuf>,
+    /// Whether commands share your network, as your configuration says.
+    network: bool,
     filter: Vec<u8>,
 }
 
@@ -71,7 +74,8 @@ pub(crate) enum Unavailable {
 
 impl Sandbox {
     /// The sandbox for `workspace` and `temp`, run by the [`launcher`]
-    /// outside both.
+    /// outside both, its commands sharing your network when `network`
+    /// says.
     ///
     /// # Errors
     ///
@@ -83,6 +87,7 @@ impl Sandbox {
         workspace: &Path,
         temp: &Path,
         own: &[PathBuf],
+        network: bool,
     ) -> Result<Self, Unavailable> {
         let filter = seccomp::program().ok_or(Unavailable::Processor)?;
         let (workspace, temp) = (real(workspace), real(temp));
@@ -91,6 +96,7 @@ impl Sandbox {
             workspace,
             temp,
             own: own.to_vec(),
+            network,
             filter,
         })
     }
@@ -159,7 +165,6 @@ impl Sandbox {
             "--unshare-user",
             "--unshare-pid",
             "--unshare-ipc",
-            "--unshare-net",
             "--disable-userns",
             "--new-session",
             "--die-with-parent",
@@ -171,6 +176,9 @@ impl Sandbox {
             "--proc",
             "/proc",
         ]);
+        if !self.network {
+            launched.arg("--unshare-net");
+        }
         // A mount point can't be renamed or removed, so binding each folder
         // above a protected path onto itself keeps a command from moving
         // that folder away and putting a writable path in its place.
@@ -382,17 +390,18 @@ fn inherit(command: &mut Command, descriptor: OwnedFd) {
     }
 }
 
-/// `doctor`'s line on the sandbox: whether a command runs in it here, tried
-/// in an empty temp directory with your `PATH`.
-pub(crate) fn status() -> String {
+/// `doctor`'s line on the sandbox: whether a command runs in it here, with
+/// the `network` or without, tried in an empty temp directory with your
+/// `PATH`.
+pub(crate) fn status(network: bool) -> String {
     let path = std::env::var_os("PATH");
     let here = std::env::current_dir().unwrap_or_default();
-    status_in(path.as_deref(), &here)
+    status_in(path.as_deref(), &here, network)
 }
 
 /// [`status`] with `path` as the `PATH`, from `here`, whose `bwrap` it never
 /// runs, as a session there wouldn't.
-fn status_in(path: Option<&OsStr>, here: &Path) -> String {
+fn status_in(path: Option<&OsStr>, here: &Path, network: bool) -> String {
     let temp = match TempDir::create() {
         Ok(temp) => temp,
         Err(error) => {
@@ -401,11 +410,15 @@ fn status_in(path: Option<&OsStr>, here: &Path) -> String {
             );
         }
     };
-    let tried = Sandbox::find(path, temp.path(), temp.path(), &[]).and_then(|mut sandbox| {
-        sandbox.bwrap = launcher(path, &[&real(here), temp.path()])?;
-        Ok((sandbox.probe()?, sandbox.bwrap))
-    });
+    let tried =
+        Sandbox::find(path, temp.path(), temp.path(), &[], network).and_then(|mut sandbox| {
+            sandbox.bwrap = launcher(path, &[&real(here), temp.path()])?;
+            Ok((sandbox.probe()?, sandbox.bwrap))
+        });
     match tried {
+        Ok((version, bwrap)) if network => {
+            format!("works: {version} at {}, with network", bwrap.display())
+        }
         Ok((version, bwrap)) => format!("works: {version} at {}", bwrap.display()),
         Err(error) => unavailable(&error),
     }

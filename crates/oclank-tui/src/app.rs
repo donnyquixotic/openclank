@@ -13,6 +13,7 @@ use oclank_core::record::{
     RecordBody, SessionId, TurnEnd,
 };
 use oclank_core::redact::Redactor;
+use oclank_core::tools::command::FullAuto;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Position};
@@ -150,11 +151,12 @@ impl App {
         self
     }
 
-    /// The interface for a session whose full-auto runs commands without
-    /// the sandbox, which the status line and a notice say.
+    /// The interface for a session whose full-auto runs commands as
+    /// `full_auto` says, which the status line shows; without the sandbox,
+    /// a notice says so too.
     #[must_use]
-    pub const fn with_sandbox_off(mut self) -> Self {
-        self.status.sandbox_off = true;
+    pub const fn with_full_auto(mut self, full_auto: FullAuto) -> Self {
+        self.status.full_auto = full_auto;
         self
     }
 
@@ -244,7 +246,9 @@ impl App {
                     if set.mode != PermissionMode::ReadOnly {
                         self.planning = false;
                     }
-                    if set.mode == PermissionMode::FullAuto && self.status.sandbox_off {
+                    if set.mode == PermissionMode::FullAuto
+                        && self.status.full_auto == FullAuto::Unsandboxed
+                    {
                         self.transcript.notice(&[SANDBOX_OFF]);
                     }
                 }

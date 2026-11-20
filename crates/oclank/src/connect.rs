@@ -39,6 +39,8 @@ pub(crate) struct Connection {
     pub(crate) roles: Roles,
     /// How much the interface and `exec`'s text output show.
     pub(crate) view: View,
+    /// Whether sandboxed commands get your network.
+    pub(crate) network: bool,
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -149,6 +151,7 @@ pub(crate) fn connect_with(
         roles,
         effort,
         view,
+        network,
         ..
     } = config;
     if let Some(key) = key {
@@ -178,6 +181,7 @@ pub(crate) fn connect_with(
         proxy,
         roles,
         view,
+        network,
     })
 }
 
@@ -308,6 +312,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         proxy: proxy()?,
         roles: Roles::default(),
         view: View::default(),
+        network: false,
     })
 }
 

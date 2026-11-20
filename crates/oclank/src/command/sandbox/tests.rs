@@ -44,7 +44,7 @@ impl Fixture {
         let own: Vec<PathBuf> = own.iter().map(|path| workspace.join(path)).collect();
         let temp = TempDir::create().unwrap();
         let path = std::env::var_os("PATH");
-        let sandbox = Sandbox::find(path.as_deref(), &workspace, temp.path(), &own).unwrap();
+        let sandbox = Sandbox::find(path.as_deref(), &workspace, temp.path(), &own, false).unwrap();
         Self {
             _scratch: scratch,
             workspace,
@@ -146,12 +146,14 @@ fn within(time: Duration) -> Stop {
 }
 
 #[test]
-fn doctor_says_the_sandbox_works_with_bubblewraps_version_and_path() {
-    let status = status();
+fn doctor_says_the_sandbox_works_with_bubblewraps_version_and_path_and_the_network() {
+    let (off, on) = (status(false), status(true));
     assert!(
-        status.starts_with("works: bubblewrap ") && status.contains(" at /"),
-        "{status}"
+        off.starts_with("works: bubblewrap ") && off.contains(" at /"),
+        "{off}"
     );
+    assert!(!off.contains("network"), "{off}");
+    assert_eq!(on, format!("{off}, with network"));
 }
 
 #[test]
@@ -171,7 +173,7 @@ fn a_bubblewrap_in_the_workspace_never_runs_even_behind_a_link_swapped_later() {
     let temp = TempDir::create().unwrap();
     for first in [&planted, &linked] {
         let path = std::env::join_paths([first, &planted, installed.parent().unwrap()]).unwrap();
-        let sandbox = Sandbox::find(Some(&path), &workspace, temp.path(), &[]).unwrap();
+        let sandbox = Sandbox::find(Some(&path), &workspace, temp.path(), &[], false).unwrap();
         assert_eq!(sandbox.bwrap, installed);
         fs::remove_file(linked.join("bwrap")).unwrap();
         symlink(&fake, linked.join("bwrap")).unwrap();
@@ -200,7 +202,7 @@ fn doctor_never_runs_a_bubblewrap_in_the_directory_it_starts_in() {
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let installed = Fixture::new().sandbox.bwrap;
     let path = std::env::join_paths([&planted, installed.parent().unwrap()]).unwrap();
-    let status = status_in(Some(&path), &here);
+    let status = status_in(Some(&path), &here, false);
     assert!(
         status.ends_with(&format!(" at {}", installed.display())),
         "{status}"
@@ -216,6 +218,7 @@ fn no_bubblewrap_on_the_path_is_said_so() {
         temp.path(),
         temp.path(),
         &[],
+        false,
     );
     assert!(matches!(found, Err(Unavailable::Missing)));
     assert_eq!(
@@ -298,7 +301,7 @@ fn nothing_runs_and_the_probe_refuses_when_a_protected_folder_is_reached_through
     }
     let sandbox = |own: &[PathBuf]| {
         let path = std::env::var_os("PATH");
-        Sandbox::find(path.as_deref(), work, temp, own).unwrap()
+        Sandbox::find(path.as_deref(), work, temp, own, false).unwrap()
     };
     // Each case: what it plants, OpenClank's own directories, the protected
     // path as written and the link on its way.
@@ -379,7 +382,7 @@ fn links_above_the_writable_places_and_from_configuration_inside_or_out_of_oclan
     fs::create_dir(work.join("own-data")).unwrap();
     let path = std::env::var_os("PATH");
     let own = [linked_work.join("own-data")];
-    let sandbox = Sandbox::find(path.as_deref(), &linked_work, &linked_temp, &own).unwrap();
+    let sandbox = Sandbox::find(path.as_deref(), &linked_work, &linked_temp, &own, false).unwrap();
     let ran = |command: &str| {
         let launch = sandbox
             .launch(Path::new("/bin/sh"), command, &fixture.environment())

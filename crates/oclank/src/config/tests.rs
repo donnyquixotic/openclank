@@ -299,3 +299,16 @@ fn effort_is_one_of_four_levels_or_left_to_the_model() {
         Err(ConfigError::Parse { .. })
     ));
 }
+
+#[test]
+fn the_sandbox_has_the_network_only_when_the_file_turns_it_on() {
+    assert!(!load_text("", None).unwrap().unwrap().network);
+    let on = load_text("[sandbox]\nnetwork = true\n", None)
+        .unwrap()
+        .unwrap();
+    assert!(on.network);
+    assert!(matches!(
+        load_text("[sandbox]\nnetworks = true\n", None),
+        Err(ConfigError::Parse { .. })
+    ));
+}
