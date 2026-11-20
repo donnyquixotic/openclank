@@ -160,7 +160,10 @@ impl Sandbox {
                 return Ok(None);
             };
             if !found.is_symlink() {
-                real = next;
+                // As the filesystem spells it, since macOS's volumes find a
+                // name in any case and a writable place is compared by its
+                // spelling. With no link on the way, nothing else changes.
+                real = fs::canonicalize(&next).unwrap_or(next);
                 continue;
             }
             if self.place(&next).is_some() {

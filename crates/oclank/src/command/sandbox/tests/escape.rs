@@ -139,6 +139,27 @@ fn a_git_file_and_the_directory_it_names_are_read_only_and_stay_in_place_whateve
     }
 }
 
+/// macOS's volumes find a name in any case, so a `.git` file can name its
+/// directory in another case than the workspace's.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_directory_a_git_file_names_in_another_case_stays_read_only() {
+    let fixture = Fixture::new();
+    fixture.git(&["init", "--quiet", "--separate-git-dir=store/repo"]);
+    let workspace = fixture.workspace.to_str().unwrap();
+    let (parent, name) = workspace.rsplit_once('/').unwrap();
+    let named = format!("{parent}/{}/store/repo", name.to_uppercase());
+    fs::write(fixture.workspace.join(".git"), format!("gitdir: {named}\n")).unwrap();
+    let store = fixture.workspace.join("store");
+    let before = listing(&store);
+    fixture.refuses(&[
+        "echo x >> store/repo/config",
+        "echo x > store/repo/hooks/pre-commit",
+        "mv store store-old",
+    ]);
+    assert_eq!(listing(&store), before);
+}
+
 #[test]
 fn a_pipe_made_in_place_of_git_doesnt_stall_the_next_command() {
     let fixture = Fixture::new();
