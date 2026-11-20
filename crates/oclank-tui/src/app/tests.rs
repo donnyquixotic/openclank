@@ -312,6 +312,44 @@ fn finished(app: &mut App) -> Vec<String> {
 }
 
 #[test]
+fn the_transcript_written_again_keeps_its_newest_ten_thousand_rows_then_says_so() {
+    let mut app = app();
+    for n in 0..6_000 {
+        app.apply(&delta(1, &format!("paragraph {n}\n\n")));
+    }
+    app.apply(&delta(1, "next"));
+    let early = app.take_finished(100).len();
+    let lines: Vec<String> = app
+        .take_all_finished(100)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(lines.len(), 10_001, "{early} rows taken before");
+    assert_eq!(lines[9_999], "paragraph 5999");
+    assert_eq!(
+        lines[10_000],
+        "Earlier conversation isn't redrawn after a resize; oclank --continue shows it all."
+    );
+    assert!(app.take_finished(100).is_empty(), "every row was taken");
+}
+
+#[test]
+fn the_transcript_written_again_is_all_of_it_when_it_fits() {
+    let mut app = app();
+    app.apply(&delta(1, "first\n\nsecond\n\n"));
+    let taken = finished(&mut app);
+    app.apply(&delta(1, "third\n\nnext"));
+    let all: Vec<String> = app
+        .take_all_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(all[..taken.len()], taken);
+    assert_eq!(all[taken.len()..], ["", "second", "", "third"]);
+    assert_eq!(finished(&mut app), Vec::<String>::new());
+}
+
+#[test]
 fn init_asks_the_model_to_draft_an_agents_md() {
     let mut app = app();
     let Some(Command::Submit(submission)) = submit(&mut app, "/init") else {

@@ -30,6 +30,7 @@ use crate::command::{
 use crate::input::{Edit, Input};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
+use crate::row::Row;
 use crate::screen;
 use crate::status::Status;
 use crate::transcript::Transcript;
@@ -130,6 +131,13 @@ const UNDO_CHOICES: [&str; 2] = ["Yes, undo", "No, cancel"];
 
 /// The rule and the status line.
 const FIXED_ROWS: usize = 2;
+
+/// The most rows the scrollback is written again with after a resize.
+const REWRITTEN_ROWS: usize = 10_000;
+
+/// Written after the rows when older ones were left out.
+const NOT_REWRITTEN: &str =
+    "Earlier conversation isn't redrawn after a resize; oclank --continue shows it all.";
 
 impl App {
     /// The interface of a session whose keys `redactor` holds.
@@ -555,6 +563,32 @@ impl App {
             .collect()
     }
 
+    /// The whole transcript wrapped to `width`, for the scrollback written
+    /// again after a resize: its newest 10,000 rows, then a dim
+    /// line saying older ones were left out, if they were.
+    pub fn take_all_finished(&mut self, width: u16) -> Vec<Line<'static>> {
+        let units = self.transcript.take_all_finished();
+        let mut newest = Vec::new();
+        let mut count = 0;
+        for unit in units.iter().rev() {
+            if count >= REWRITTEN_ROWS {
+                break;
+            }
+            let lines = screen::fit_unit(unit, width);
+            count += lines.len();
+            newest.push(lines);
+        }
+        let left_out = count > REWRITTEN_ROWS || newest.len() < units.len();
+        let mut lines: Vec<_> = newest.into_iter().rev().flatten().collect();
+        lines.drain(..lines.len().saturating_sub(REWRITTEN_ROWS));
+        if left_out {
+            let mut notice = Row::default();
+            notice.push(NOT_REWRITTEN, Style::new().add_modifier(Modifier::DIM));
+            lines.extend(notice.wrap(width));
+        }
+        lines
+    }
+
     /// How many rows the viewport wants at `width`.
     #[must_use]
     pub fn height(&self, width: u16) -> usize {
@@ -565,7 +599,7 @@ impl App {
     fn view(&self, width: u16) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
         let prompt = if self.answers_blocked && self.question().is_some() {
-            Some(vec![crate::row::Row::plain("Review the display above.")])
+            Some(vec![Row::plain("Review the display above.")])
         } else {
             self.prompt
                 .as_ref()

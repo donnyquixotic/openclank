@@ -55,7 +55,7 @@ impl<B: Backend> Guarded<B> {
         self.cursor_failure.take()
     }
 
-    #[cfg(test)]
+    /// The backend in use, for what ratatui's backend has no call for.
     pub(super) const fn inner_mut(&mut self) -> &mut B {
         &mut self.inner
     }

@@ -23,9 +23,12 @@ use crate::row::{self, Row};
 /// The transcript of one session, fed its events in order.
 #[derive(Default)]
 pub(crate) struct Transcript {
-    /// Units ready for the scrollback, oldest first: each entry, or each
-    /// piece of a reply, with the blank row before it.
+    /// Units finished, oldest first: each entry, or each piece of a reply,
+    /// with the blank row before it. All are kept, so the scrollback can be
+    /// written again at a new width.
     finished: Vec<Vec<Row>>,
+    /// How many of `finished` the scrollback has been given.
+    given: usize,
     /// Whether any row was finished, so the next entry starts after a blank
     /// row.
     started: bool,
@@ -87,8 +90,16 @@ impl Transcript {
     }
 
     /// The units finished since the last call, for the scrollback.
-    pub(crate) fn take_finished(&mut self) -> Vec<Vec<Row>> {
-        mem::take(&mut self.finished)
+    pub(crate) fn take_finished(&mut self) -> &[Vec<Row>] {
+        let given = mem::replace(&mut self.given, self.finished.len());
+        &self.finished[given..]
+    }
+
+    /// Every unit finished, for the scrollback written again; those not yet
+    /// taken are taken.
+    pub(crate) fn take_all_finished(&mut self) -> &[Vec<Row>] {
+        self.given = self.finished.len();
+        &self.finished
     }
 
     /// The units still changing: the unfinished end of the reply, then the

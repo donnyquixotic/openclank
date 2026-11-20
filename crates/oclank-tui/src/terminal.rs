@@ -3,14 +3,17 @@
 //! Finished transcript lines are written above the viewport once and left to
 //! the terminal's scrollback. The viewport grows when its contents need more
 //! rows and shrinks only between turns, since each change of height asks the
-//! terminal where its cursor is. A resize leaves the scrollback to the
-//! terminal and redraws only the viewport. Raw mode and paste are undone on
+//! terminal where its cursor is. While the width changes, the scrollback is
+//! left to the terminal and only the viewport is redrawn; once it has stayed
+//! the same for [`QUIET`], the screen and scrollback are cleared and the
+//! transcript is written again at the new width. Every draw is one
+//! synchronized update, so it shows whole. Raw mode and paste are undone on
 //! every way out; on a panic, by [`restore`], which the program's panic hook
 //! calls.
 
 use std::io::{self, Stdout, Write};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use oclank_core::frontend::{Command, Event};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
@@ -19,7 +22,7 @@ use ratatui::crossterm::event::{
     self as terminal_event, DisableBracketedPaste, EnableBracketedPaste, Event as TerminalEvent,
     KeyEventKind,
 };
-use ratatui::crossterm::{cursor, execute, terminal};
+use ratatui::crossterm::{cursor, execute, queue, terminal};
 use ratatui::layout::{Position, Size};
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
@@ -35,6 +38,10 @@ const TICK: Duration = Duration::from_millis(20);
 
 /// Lets interruption commands reach the engine even while input continues to arrive.
 const BUFFERED_PER_TICK: usize = 64;
+
+/// How long the width stays the same before the transcript is written again
+/// at it, so a drag writes it once.
+const QUIET: Duration = Duration::from_millis(75);
 
 /// Runs the interface on the terminal until the engine stops sending
 /// events, passing each command a key makes to `send`.
@@ -122,9 +129,10 @@ fn tick(
     if app.question() != *displayed {
         app.block_answers(true);
     }
-    let shown = if *changed || ended || app.answers_blocked() {
+    let now = Instant::now();
+    let shown = if *changed || ended || app.answers_blocked() || screen.settled(now) {
         *changed = false;
-        let shown = screen.draw(app)?;
+        let shown = screen.draw(app, now)?;
         if shown && !app.answers_blocked() {
             *displayed = app.question();
         }
@@ -139,7 +147,7 @@ fn tick(
         let (commands, pending) = drain_buffered(app, if shown { Duration::ZERO } else { TICK })?;
         if shown && !pending {
             app.block_answers(false);
-            if screen.draw(app)? {
+            if screen.draw(app, Instant::now())? {
                 *displayed = app.question();
             } else {
                 app.block_answers(true);
@@ -192,8 +200,41 @@ fn input(app: &mut App, event: TerminalEvent) -> Option<Command> {
     }
 }
 
+/// What the screen needs from a terminal beyond ratatui's backend.
+trait Surface: Backend {
+    /// Holds the terminal's display until [`Surface::end_update`]; a
+    /// terminal that doesn't know the sequence ignores it.
+    fn begin_update(&mut self) -> Result<(), Self::Error>;
+
+    /// Shows what was drawn since [`Surface::begin_update`].
+    fn end_update(&mut self) -> Result<(), Self::Error>;
+
+    /// Clears the screen and the scrollback, leaving the cursor where it was.
+    fn purge(&mut self) -> Result<(), Self::Error>;
+}
+
+impl<W: Write> Surface for CrosstermBackend<W> {
+    fn begin_update(&mut self) -> io::Result<()> {
+        queue!(self, terminal::BeginSynchronizedUpdate)
+    }
+
+    fn end_update(&mut self) -> io::Result<()> {
+        queue!(self, terminal::EndSynchronizedUpdate)
+    }
+
+    fn purge(&mut self) -> io::Result<()> {
+        // Some terminals keep what the first clear removes from the screen
+        // in their scrollback, so the purge comes after it.
+        queue!(
+            self,
+            terminal::Clear(terminal::ClearType::All),
+            terminal::Clear(terminal::ClearType::Purge)
+        )
+    }
+}
+
 /// The inline viewport and its height.
-struct Screen<B: Backend> {
+struct Screen<B: Surface> {
     terminal: Terminal<Guarded<B>>,
     height: u16,
     /// How far each row of the last frame reaches: one past its last
@@ -201,39 +242,72 @@ struct Screen<B: Backend> {
     drawn: Vec<u16>,
     /// A backend for a new viewport, from the one in use.
     fresh: fn(&B) -> B,
+    /// The width the transcript was last written at.
+    written: u16,
+    /// When the width last changed, until the transcript is written at it.
+    resized: Option<Instant>,
 }
 
-impl<B: Backend> Screen<B> {
+impl<B: Surface> Screen<B> {
     /// A viewport of `height` rows under the cursor of `backend`, drawn at
     /// `size`.
     fn open(backend: B, size: Size, height: u16, fresh: fn(&B) -> B) -> Result<Self, B::Error> {
-        let terminal = Terminal::with_options(
-            Guarded::new(backend, size),
-            TerminalOptions {
-                viewport: Viewport::Inline(height),
-            },
-        )?;
         Ok(Self {
-            terminal,
+            terminal: viewport(backend, size, height)?,
             height,
             drawn: Vec::new(),
             fresh,
+            written: size.width,
+            resized: None,
         })
     }
 
-    /// Writes the finished lines above the viewport, fits its height, and
-    /// draws it, unless the terminal has no cell, when finished lines wait
-    /// for one and nothing is drawn. The size is read once, so the lines
-    /// are wrapped, inserted and drawn at one size.
-    fn draw(&mut self, app: &mut App) -> Result<bool, B::Error> {
+    /// Whether the width has stayed the same for [`QUIET`] since it last
+    /// changed, so the next draw writes the transcript again.
+    fn settled(&self, now: Instant) -> bool {
+        self.resized
+            .is_some_and(|resized| now.duration_since(resized) >= QUIET)
+    }
+
+    /// Draws one synchronized update, unless the terminal has no cell, when
+    /// finished lines wait for one and nothing is drawn.
+    fn draw(&mut self, app: &mut App, now: Instant) -> Result<bool, B::Error> {
         let size = self.terminal.backend().measure()?;
         if size.width == 0 || size.height == 0 {
             return Ok(false);
         }
-        if size != self.terminal.size()? {
+        self.terminal.backend_mut().inner_mut().begin_update()?;
+        let drawn = self.update(app, size, now);
+        let backend = self.terminal.backend_mut();
+        let ended = backend
+            .inner_mut()
+            .end_update()
+            .and_then(|()| backend.flush());
+        drawn.and(ended).map(|()| true)
+    }
+
+    /// Writes the finished lines above the viewport, or the whole transcript
+    /// once the width has settled at a new one, then fits the viewport's
+    /// height and draws it. The size is read once, so the lines are wrapped,
+    /// inserted and drawn at one size.
+    fn update(&mut self, app: &mut App, size: Size, now: Instant) -> Result<(), B::Error> {
+        let previous = self.terminal.size()?;
+        if size.width != previous.width {
+            self.resized = Some(now);
+        }
+        if size != previous {
             self.follow(size)?;
         }
-        let finished = app.take_finished(size.width);
+        let settled = self.settled(now);
+        if settled {
+            self.resized = None;
+        }
+        let finished = if settled && size.width != self.written {
+            self.purge(size)?;
+            app.take_all_finished(size.width)
+        } else {
+            app.take_finished(size.width)
+        };
         for chunk in finished.chunks(usize::from(u16::MAX)) {
             let count = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
             self.terminal.insert_before(count, |buffer| {
@@ -255,7 +329,18 @@ impl<B: Backend> Screen<B> {
                 .chunks(usize::from(frame.area.width))
                 .map(reach),
         );
-        Ok(true)
+        Ok(())
+    }
+
+    /// Clears the screen and the scrollback and opens the viewport at the
+    /// top, for the transcript to be written again above it at `size`.
+    fn purge(&mut self, size: Size) -> Result<(), B::Error> {
+        let backend = self.terminal.backend_mut();
+        backend.inner_mut().purge()?;
+        backend.set_cursor_position(Position::ORIGIN)?;
+        self.terminal = viewport((self.fresh)(backend.inner()), size, self.height)?;
+        self.written = size.width;
+        Ok(())
     }
 
     /// Follows the terminal to `size`, leaving the lines above the viewport
@@ -278,8 +363,8 @@ impl<B: Backend> Screen<B> {
         let backend = self.terminal.backend_mut();
         backend.set_cursor_position(Position::new(0, cursor.y.saturating_sub(above)))?;
         backend.clear_region(ClearType::AfterCursor)?;
-        let height = fitted(usize::from(self.height), size.height);
-        *self = Self::open((self.fresh)(backend.inner()), size, height, self.fresh)?;
+        self.height = fitted(usize::from(self.height), size.height);
+        self.terminal = viewport((self.fresh)(backend.inner()), size, self.height)?;
         Ok(())
     }
 
@@ -290,7 +375,8 @@ impl<B: Backend> Screen<B> {
         let size = self.terminal.size()?;
         self.clear()?;
         let backend = (self.fresh)(self.terminal.backend().inner());
-        *self = Self::open(backend, size, height, self.fresh)?;
+        self.terminal = viewport(backend, size, height)?;
+        self.height = height;
         Ok(())
     }
 
@@ -326,6 +412,21 @@ impl Screen<CrosstermBackend<Stdout>> {
             |_| CrosstermBackend::new(io::stdout()),
         )
     }
+}
+
+/// A terminal drawing an inline viewport of `height` rows under the cursor
+/// of `backend`, at `size`.
+fn viewport<B: Backend>(
+    backend: B,
+    size: Size,
+    height: u16,
+) -> Result<Terminal<Guarded<B>>, B::Error> {
+    Terminal::with_options(
+        Guarded::new(backend, size),
+        TerminalOptions {
+            viewport: Viewport::Inline(height),
+        },
+    )
 }
 
 /// One past the last visible cell of `row`.

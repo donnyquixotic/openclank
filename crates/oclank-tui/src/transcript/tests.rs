@@ -35,8 +35,9 @@ fn finished(transcript: &mut Transcript) -> Vec<String> {
     texts(
         &transcript
             .take_finished()
-            .into_iter()
+            .iter()
             .flatten()
+            .cloned()
             .collect::<Vec<_>>(),
         80,
     )
