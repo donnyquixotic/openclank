@@ -13,12 +13,13 @@ use oclank_core::provider::{EndpointId, IdError, ModelRef, Prices, Provider};
 use oclank_core::record::{Binding, PermissionMode};
 use oclank_core::redact::{RedactError, Redactor};
 use oclank_core::session::{ModelUnavailable, Models, Opened, Roles};
-use oclank_providers::catalog::{Catalog, CatalogError};
+use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use oclank_providers::http::EndpointError;
 use oclank_providers::{Echo, Proxy, ProxyError};
 
 use crate::config::{Config, EndpointConfig};
 use crate::keys::{Key, KeyError, KeyStore};
+use crate::setup;
 
 /// What a session needs to talk to its model.
 pub(crate) struct Connection {
@@ -259,9 +260,33 @@ impl Switchable {
     /// then the other endpoints that take no key or whose key was read,
     /// then the built-in echo.
     pub(crate) fn names(&self) -> Vec<ModelRef> {
-        let Some(catalog) = &self.catalog else {
-            return Vec::new();
-        };
+        self.usable().map_or_else(Vec::new, |entries| {
+            entries
+                .map(|entry| entry.model.clone())
+                .chain(iter::once(self.echo.clone()))
+                .collect()
+        })
+    }
+
+    /// What `/models` shows: one line for each model [`Self::names`]
+    /// lists, with its price per million tokens and its context.
+    pub(crate) fn listing(&self) -> Vec<String> {
+        self.usable().map_or_else(Vec::new, |entries| {
+            entries
+                .map(|entry| format!("{}  {}", entry.model, setup::describe(entry)))
+                .chain(iter::once(format!(
+                    "{}  built in; repeats your message, free",
+                    self.echo
+                )))
+                .collect()
+        })
+    }
+
+    /// The catalog's entries for the session's endpoint, then for the other
+    /// endpoints that take no key or whose key was read; `None` for a
+    /// session on the echo, which has no catalog.
+    fn usable(&self) -> Option<impl Iterator<Item = &CatalogEntry>> {
+        let catalog = self.catalog.as_ref()?;
         let others = self
             .endpoints
             .iter()
@@ -269,12 +294,11 @@ impl Switchable {
                 **id != self.endpoint && (endpoint.key.is_none() || self.keys.contains_key(*id))
             })
             .map(|(id, _)| id);
-        iter::once(&self.endpoint)
-            .chain(others)
-            .flat_map(|endpoint| catalog.shortlist(endpoint))
-            .map(|entry| entry.model.clone())
-            .chain(iter::once(self.echo.clone()))
-            .collect()
+        Some(
+            iter::once(&self.endpoint)
+                .chain(others)
+                .flat_map(|endpoint| catalog.shortlist(endpoint)),
+        )
     }
 }
 

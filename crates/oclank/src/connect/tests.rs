@@ -275,6 +275,37 @@ fn the_models_a_switch_can_name_start_on_the_sessions_endpoint() {
 }
 
 #[test]
+fn models_lists_each_model_a_switch_can_name_with_its_price_and_context() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
+    let listing = connection.models.listing();
+    let names = connection.models.names();
+    assert_eq!(listing.len(), names.len());
+    for (line, name) in listing.iter().zip(&names) {
+        assert!(line.starts_with(&format!("{name}  ")), "{line}");
+    }
+    assert!(
+        listing[0].contains(" in, $") && listing[0].contains("k context"),
+        "{}",
+        listing[0]
+    );
+    assert!(
+        listing
+            .iter()
+            .any(|line| line.starts_with("local/unpriced  ") && line.contains("price unknown")),
+        "{listing:?}"
+    );
+    assert_eq!(
+        listing.last().map(String::as_str),
+        Some("echo/echo  built in; repeats your message, free")
+    );
+    assert_eq!(
+        echo(&model("echo", "echo")).unwrap().models.listing(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn a_session_on_the_echo_can_switch_only_to_the_echo() {
     let connection = echo(&model("echo", "echo")).unwrap();
     assert!(connection.models.opened(&model("echo", "echo")).is_ok());

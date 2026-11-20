@@ -17,6 +17,8 @@ pub(crate) enum Typed {
     Help,
     /// `/cost`: what the session has spent.
     Cost,
+    /// `/models`: the models `/model` can switch to, described.
+    Models,
     /// `/config`: the settings and the files they come from.
     Config,
     /// `/compact`: summarize the earlier turns.
@@ -50,9 +52,10 @@ pub(crate) const PLAN_CHOICES: [&str; 3] = [
 pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 27] = [
+pub(crate) const HELP: [&str; 28] = [
     "commands:",
     "  /help                this list",
+    "  /models              the models you can switch to, with prices and context",
     "  /model [name]        pick a model, or switch to the one named; Tab completes it",
     "  /permissions [mode]  show the mode and the rules, or switch the mode",
     "  /resume [number]     pick one of this folder's other sessions to resume",
@@ -127,7 +130,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 11] = [
+pub const COMMANDS: [&str; 12] = [
     "compact",
     "config",
     "cost",
@@ -135,6 +138,7 @@ pub const COMMANDS: [&str; 11] = [
     "help",
     "init",
     "model",
+    "models",
     "permissions",
     "plan",
     "resume",
@@ -149,6 +153,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("resume", rest)) => Typed::Resume(resume(rest)),
         Some(("help", _)) => Typed::Help,
         Some(("cost", _)) => Typed::Cost,
+        Some(("models", _)) => Typed::Models,
         Some(("config", _)) => Typed::Config,
         Some(("compact", _)) => Typed::Compact,
         Some(("undo", _)) => Typed::Undo,
@@ -319,7 +324,6 @@ mod tests {
     #[test]
     fn any_other_line_is_input_as_written() {
         for text in [
-            "/models",
             "/modelx a/b",
             " /model a/b",
             "model a/b",
@@ -368,6 +372,7 @@ mod tests {
             ("/help", Typed::Help),
             ("/help models", Typed::Help),
             ("/cost", Typed::Cost),
+            ("/models", Typed::Models),
             ("/cost\n", Typed::Cost),
             ("/config", Typed::Config),
             ("/compact", Typed::Compact),

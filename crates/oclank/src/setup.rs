@@ -397,8 +397,9 @@ fn choose_model(
     Ok((shortlist[index].model.clone(), None))
 }
 
-/// One line of the shortlist.
-fn describe(entry: &CatalogEntry) -> String {
+/// One line of the shortlist: the model's name, its price per million
+/// tokens and its context.
+pub(crate) fn describe(entry: &CatalogEntry) -> String {
     let price = entry.prices.map_or_else(
         || "price unknown".to_owned(),
         |prices| format!("${} in, ${} out", prices.input, prices.output),

@@ -421,6 +421,29 @@ fn model_switches_the_session_model_through_the_engine() {
 }
 
 #[test]
+fn models_lists_what_the_session_was_given_with_keys_redacted() {
+    let mut redactor = oclank_core::redact::Redactor::new();
+    redactor.add_key("secret-model-0123456789").unwrap();
+    let mut app = App::new(Arc::new(redactor)).with_listing(vec![
+        "local/qwen  Qwen: price unknown, 32k context".to_owned(),
+        "local/secret-model-0123456789  Leak: price unknown, 8k context".to_owned(),
+    ]);
+    assert_eq!(submit(&mut app, "/models"), None);
+    let shown: Vec<String> = app
+        .take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let text = shown.join("\n");
+    assert!(text.contains("models, per million tokens:"), "{text}");
+    assert!(
+        text.contains("  local/qwen  Qwen: price unknown, 32k context"),
+        "{text}"
+    );
+    assert!(!text.contains("secret-model-0123456789"), "{text}");
+}
+
+#[test]
 fn model_alone_opens_a_list_that_the_arrows_pick_from() {
     let mut alone = app();
     let mut app = app().with_models(vec![
