@@ -75,24 +75,34 @@ fn nothing_in_git_can_be_written_made_renamed_or_removed_with_its_hooks_present_
 }
 
 #[test]
-fn a_git_file_and_the_directory_it_names_are_read_only_and_stay_in_place() {
-    let fixture = Fixture::new();
-    fs::create_dir(fixture.workspace.join("store")).unwrap();
-    fixture.git(&["init", "--quiet", "--separate-git-dir=store/repo"]);
-    let (file, store) = (
-        fixture.workspace.join(".git"),
-        fixture.workspace.join("store"),
-    );
-    let before = (fs::read(&file).unwrap(), listing(&store));
-    fixture.refuses(&[
-        "echo 'gitdir: elsewhere' > .git",
-        "echo x > store/repo/hooks/pre-commit",
-        "echo x >> store/repo/config",
-        "mv store/repo store/other",
-        "mv store store-old",
-        "rm -rf store",
-    ]);
-    assert_eq!((fs::read(&file).unwrap(), listing(&store)), before);
+fn a_git_file_and_the_directory_it_names_are_read_only_and_stay_in_place_whatever_its_name() {
+    // `r?po` matches either name in the C locale the commands run in.
+    for name in [b"repo".as_slice(), b"r\xffpo"] {
+        let fixture = Fixture::new();
+        let (file, store) = (
+            fixture.workspace.join(".git"),
+            fixture.workspace.join("store"),
+        );
+        fs::create_dir(&store).unwrap();
+        fixture.git(&["init", "--quiet", "--separate-git-dir=store/repo"]);
+        let named = store.join(OsStr::from_bytes(name));
+        fs::rename(store.join("repo"), &named).unwrap();
+        fs::write(
+            &file,
+            [b"gitdir: ", named.as_os_str().as_bytes(), b"\n"].concat(),
+        )
+        .unwrap();
+        let before = (fs::read(&file).unwrap(), listing(&store));
+        fixture.refuses(&[
+            "echo 'gitdir: elsewhere' > .git",
+            "echo x > store/r?po/hooks/pre-commit",
+            "echo x >> store/r?po/config",
+            "mv store/r?po store/other",
+            "mv store store-old",
+            "rm -rf store",
+        ]);
+        assert_eq!((fs::read(&file).unwrap(), listing(&store)), before);
+    }
 }
 
 #[test]

@@ -13,6 +13,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write as _};
 use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -223,13 +224,15 @@ impl Sandbox {
         // place can't stall the launch.
         let file = fs::symlink_metadata(&git).is_ok_and(|found| found.is_file());
         let named = file
-            .then(|| fs::read_to_string(&git).ok())
+            .then(|| fs::read(&git).ok())
             .flatten()
             .and_then(|file| {
-                let named = file
-                    .strip_prefix("gitdir: ")?
-                    .trim_end_matches(['\r', '\n']);
-                Some(self.workspace.join(named))
+                let mut named = file.strip_prefix(b"gitdir: ")?;
+                // Git trims only the line's end, as a name may end in a space.
+                while let [rest @ .., b'\r' | b'\n'] = named {
+                    named = rest;
+                }
+                Some(self.workspace.join(OsStr::from_bytes(named)))
             });
         let mut protected = Vec::new();
         for path in std::iter::once(&git)
