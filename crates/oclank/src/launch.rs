@@ -55,6 +55,7 @@ pub(crate) const COMMANDS: &str =
 pub(crate) const COMMANDS: &str = "not in this build; the Windows beta adds them";
 
 /// Why the sandbox is unavailable in this build, as doctor says it.
+#[cfg(not(target_os = "linux"))]
 pub(crate) const NO_SANDBOX_PROBE: &str = "this build does not probe the sandbox";
 
 /// Why a session could not start.

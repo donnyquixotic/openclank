@@ -25,10 +25,7 @@ fn run_in(workspace: &Path, command: &str, stop: &Stop) -> (Result<Exit, Command
     );
     let mut printed = Vec::new();
     let ended = run(
-        Path::new("/bin/sh"),
-        command,
-        workspace,
-        &environment,
+        Launch::plain(Path::new("/bin/sh"), command, workspace, &environment),
         stop,
         &mut |bytes| printed.extend_from_slice(bytes),
     );
@@ -120,10 +117,12 @@ fn a_command_that_never_stops_printing_still_times_out() {
     let began = Instant::now();
     let mut printed = 0;
     let ended = run(
-        Path::new("/bin/sh"),
-        "yes",
-        &workspace,
-        &Environment::new([("PATH".into(), "/usr/bin:/bin".into())], &[]),
+        Launch::plain(
+            Path::new("/bin/sh"),
+            "yes",
+            &workspace,
+            &Environment::new([("PATH".into(), "/usr/bin:/bin".into())], &[]),
+        ),
         &stop,
         &mut |bytes| printed += bytes.len(),
     );
@@ -158,6 +157,13 @@ fn cancelled_once_ready(
             .map(|&(name, value)| (name.into(), value.to_owned())),
         &[],
     );
+    let launch = Launch::plain(shell, command, workspace, &environment);
+    launched_and_cancelled_once_ready(launch, workspace)
+}
+
+/// Runs `launch`, cancelling it once the file `ready` appears in
+/// `workspace`.
+fn launched_and_cancelled_once_ready(launch: Launch, workspace: &Path) -> Cancelled {
     let stop = within(20);
     let token = stop.cancel().clone();
     let ready = workspace.join("ready");
@@ -170,16 +176,7 @@ fn cancelled_once_ready(
         ready.exists().then(Instant::now)
     });
     let mut printed = Vec::new();
-    let ended = run(
-        shell,
-        command,
-        workspace,
-        &environment,
-        &stop,
-        &mut |bytes| {
-            printed.extend_from_slice(bytes);
-        },
-    );
+    let ended = run(launch, &stop, &mut |bytes| printed.extend_from_slice(bytes));
     let cancelled_at = canceller
         .join()
         .unwrap()
@@ -376,12 +373,39 @@ fn a_command_can_signal_a_process_it_did_not_start() {
 fn a_missing_shell_does_not_start() {
     let workspace = Scratch::created("runner");
     let ended = run(
-        &workspace.join("no-shell"),
-        "true",
-        &workspace,
-        &Environment::new([], &[]),
+        Launch::plain(
+            &workspace.join("no-shell"),
+            "true",
+            &workspace,
+            &Environment::new([], &[]),
+        ),
         &within(10),
         &mut |_| {},
     );
     assert!(matches!(ended, Err(CommandError::Start(_))));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_that_cannot_list_a_namespace_interrupts_nothing_and_kills_at_once() {
+    // Outside bubblewrap the shell's child shares this namespace, which a
+    // namespace stop refuses to treat as the command's.
+    let workspace = Scratch::created("runner");
+    let environment = Environment::new([("PATH".into(), "/usr/bin:/bin".into())], &[]);
+    let mut launch = Launch::plain(
+        Path::new("/bin/sh"),
+        "trap 'echo cleaned > cleaned' INT; sleep 30 & : > ready; wait",
+        &workspace,
+        &environment,
+    );
+    launch.reach = Reach::Namespace;
+    let Cancelled { ended, took, .. } = launched_and_cancelled_once_ready(launch, &workspace);
+    assert!(matches!(
+        ended,
+        Err(CommandError::Stopped(Stopped::Cancelled))
+    ));
+    assert!(!workspace.join("cleaned").exists());
+    // Waiting the grace for a shell that was never interrupted would take
+    // all of it.
+    assert!(took < GRACE, "{took:?}");
 }

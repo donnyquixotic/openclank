@@ -1,8 +1,8 @@
-//! The command runner: the shell runs in its own process group with its
-//! standard output and error on one pipe. A stop interrupts the group, then
-//! kills it once the shell exits or the grace passes, reading output
-//! throughout; whatever the shell leaves running when it exits is killed
-//! with the group.
+//! The command runner: the launched program runs in its own process group
+//! with its standard output and error on one pipe. A stop interrupts what
+//! the command started, then kills the group once the program exits or the
+//! grace passes, reading output throughout; whatever the program leaves
+//! running in its group when it exits is killed with it.
 
 use std::io::{self, ErrorKind, PipeReader, Read as _};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
@@ -29,39 +29,73 @@ const GRACE: Duration = Duration::from_millis(50);
 /// How often the shell is checked for its exit during the grace.
 const GRACE_POLL: Duration = Duration::from_millis(1);
 
-/// Runs `shell -c command` in `workspace` with `environment` until it exits
-/// and its output closes, or `stop` fires.
+/// A command ready to start, and how a stop reaches what it starts.
+pub(super) struct Launch {
+    pub(super) command: Command,
+    pub(super) reach: Reach,
+}
+
+/// How a stop's interrupt reaches the processes a command started.
+#[derive(Clone, Copy)]
+pub(super) enum Reach {
+    /// The launched program's process group.
+    Group,
+    /// Every process in the PID namespace of the launched bubblewrap's
+    /// child, which a signal to bubblewrap itself doesn't reach.
+    #[cfg(target_os = "linux")]
+    Namespace,
+}
+
+impl Launch {
+    /// `shell -c command` in `workspace` with `environment`, reached by its
+    /// process group.
+    pub(super) fn plain(
+        shell: &Path,
+        command: &str,
+        workspace: &Path,
+        environment: &Environment,
+    ) -> Self {
+        let mut launched = Command::new(shell);
+        launched
+            .arg("-c")
+            .arg(command)
+            .current_dir(workspace)
+            .env_clear()
+            .envs(environment.variables());
+        Self {
+            command: launched,
+            reach: Reach::Group,
+        }
+    }
+}
+
+/// Runs `launch` until its program exits and its output closes, or `stop`
+/// fires.
 ///
 /// # Errors
 ///
-/// Returns [`CommandError::Stopped`] once the group was stopped,
+/// Returns [`CommandError::Stopped`] once the command was stopped,
 /// [`CommandError::Start`] when nothing could start, and
-/// [`CommandError::Unconfirmed`] when the shell could not be waited for.
+/// [`CommandError::Unconfirmed`] when the program could not be waited for.
 pub(super) fn run(
-    shell: &Path,
-    command: &str,
-    workspace: &Path,
-    environment: &Environment,
+    launch: Launch,
     stop: &Stop,
     output: &mut dyn FnMut(&[u8]),
 ) -> Result<Exit, CommandError> {
     stop.check()?;
+    let Launch { mut command, reach } = launch;
     let (mut reader, writer) = io::pipe().map_err(CommandError::Start)?;
     rustix::io::ioctl_fionbio(&reader, true).map_err(|error| CommandError::Start(error.into()))?;
-    // The builder holds the pipe's write ends until this statement ends, so
-    // only the command's group keeps the pipe open afterwards.
-    let mut child = Command::new(shell)
-        .arg("-c")
-        .arg(command)
-        .current_dir(workspace)
-        .env_clear()
-        .envs(environment.variables())
+    command
         .stdin(Stdio::null())
         .stdout(writer.try_clone().map_err(CommandError::Start)?)
         .stderr(writer)
-        .process_group(0)
-        .spawn()
-        .map_err(CommandError::Start)?;
+        .process_group(0);
+    let spawned = command.spawn();
+    // The builder holds the pipe's write ends until it is dropped, so only
+    // the command keeps the pipe open afterwards.
+    drop(command);
+    let mut child = spawned.map_err(CommandError::Start)?;
     let group = Pid::from_child(&child);
     let mut pipe = Pipe::Waiting;
     let mut exited = None;
@@ -81,8 +115,12 @@ pub(super) fn run(
         if stopping.is_none()
             && let Err(stopped) = stop.check()
         {
-            signal(group, Signal::INT)?;
-            stopping = Some((stopped, Instant::now() + GRACE));
+            let grace = if interrupt(reach, group)? {
+                GRACE
+            } else {
+                Duration::ZERO
+            };
+            stopping = Some((stopped, Instant::now() + grace));
         }
         match stopping {
             Some((stopped, kill_at)) if exited.is_some() || Instant::now() >= kill_at => {
@@ -138,6 +176,23 @@ fn drain(reader: &mut PipeReader, buffer: &mut [u8], output: &mut dyn FnMut(&[u8
     while read(reader, buffer, output) == Pipe::Read {}
 }
 
+/// Sends the interrupt Ctrl-C sends at a terminal to what the command
+/// started, as `reach` says, and whether it could: processes that can't be
+/// listed get only the kill, at once.
+fn interrupt(reach: Reach, group: Pid) -> Result<bool, CommandError> {
+    match reach {
+        Reach::Group => signal(group, Signal::INT).map(|()| true),
+        #[cfg(target_os = "linux")]
+        Reach::Namespace => Ok(super::sandbox::members(group).is_ok_and(|members| {
+            for member in members {
+                // A member may have exited since it was listed.
+                rustix::process::kill_process(member, Signal::INT).ok();
+            }
+            true
+        })),
+    }
+}
+
 /// Sends `signal` to every process left in `group`.
 fn signal(group: Pid, signal: Signal) -> Result<(), CommandError> {
     match kill_process_group(group, signal) {
@@ -152,7 +207,7 @@ fn exit(status: ExitStatus) -> Result<Exit, CommandError> {
         .code()
         .map(Exit::Code)
         .or_else(|| status.signal().map(Exit::Signal))
-        .ok_or_else(|| CommandError::Unconfirmed("the shell reported no exit status".to_owned()))
+        .ok_or_else(|| CommandError::Unconfirmed("the command reported no exit status".to_owned()))
 }
 
 fn unconfirmed(error: &io::Error) -> CommandError {
