@@ -26,6 +26,7 @@ pub(super) struct Backend {
     pub(super) environment: Environment,
     pub(super) sandboxing: Sandboxing,
     /// OpenClank's configuration and data directories.
+    #[cfg(target_os = "linux")]
     pub(super) own: Vec<PathBuf>,
     /// The session's temp directory, where sandboxed commands write.
     #[cfg(target_os = "linux")]
@@ -50,6 +51,13 @@ pub(super) enum Placing {
 ///
 /// Returns the failure to find a shell or to make the session's temp
 /// directory.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        unused_variables,
+        reason = "only the Linux sandbox keeps OpenClank's own directories read-only"
+    )
+)]
 pub(crate) fn open(
     workspace: &Path,
     excluded: &[String],
@@ -61,6 +69,7 @@ pub(crate) fn open(
         workspace: workspace.to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded),
         sandboxing,
+        #[cfg(target_os = "linux")]
         own: own.to_vec(),
         #[cfg(target_os = "linux")]
         temp: TempDir::create()?,

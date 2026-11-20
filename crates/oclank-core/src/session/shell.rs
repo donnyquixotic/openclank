@@ -14,7 +14,7 @@ use super::approval::Offer;
 use super::change_display::change_display;
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
-use crate::permissions::{Decision, decide};
+use crate::permissions::{Decision, decide, decide_outside_sandbox};
 use crate::record::{
     DenyReason, ErrorClass, ErrorInfo, Exit, JsonObject, Op, PermissionMode, RecordBody, Sandbox,
     ToolIntent, ToolOutcome, ToolStatus,
@@ -37,12 +37,12 @@ impl Session {
         let locate = |program: &str| backend.locate(program);
         let sandboxed = self.mode() == PermissionMode::FullAuto
             && backend.full_auto() == Ok(FullAuto::Sandboxed);
-        let mut context = self.context(files.workspace(), &locate);
-        // Leaving the sandbox is decided as in ask mode.
-        if sandboxed && call.outside_sandbox() {
-            context.mode = PermissionMode::Ask;
-        }
-        let verdict = decide(call.command(), &context);
+        let context = self.context(files.workspace(), &locate);
+        let verdict = if sandboxed && call.outside_sandbox() {
+            decide_outside_sandbox(call.command(), &context)
+        } else {
+            decide(call.command(), &context)
+        };
         // What you approve runs as you; an allow rule removes only the
         // prompt.
         let sandbox = if sandboxed && !call.outside_sandbox() && verdict.decision == Decision::Allow

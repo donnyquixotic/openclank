@@ -24,6 +24,7 @@ fn sandboxed(shell: &Path, work: &Path, sandboxing: Sandboxing) -> Backend {
             &["OPENROUTER_API_KEY".to_owned()],
         ),
         sandboxing,
+        #[cfg(target_os = "linux")]
         own: Vec::new(),
         #[cfg(target_os = "linux")]
         temp: TempDir::create().unwrap(),

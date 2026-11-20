@@ -12,14 +12,23 @@ use crate::record::{ModeSet, PermissionMode, RecordBody};
 
 impl Session {
     /// Switches to `mode`, recording the change. Full-auto is refused, with
-    /// why, where the command backend says it can't start.
+    /// why, where it can't start.
     pub(super) fn set_mode(&mut self, mode: PermissionMode) -> Result<(), SessionError> {
         if mode == PermissionMode::FullAuto
-            && let Some(Err(why)) = self.shell.as_ref().map(|shell| shell.full_auto())
+            && let Some(why) = self.full_auto_refused()
         {
             return self.refuse(Refusal::Mode, &why);
         }
         self.change_mode(mode)
+    }
+
+    /// Why full-auto can't start, as the command backend says or, without
+    /// one, as the session was set up to say.
+    fn full_auto_refused(&self) -> Option<String> {
+        match &self.shell {
+            Some(shell) => shell.full_auto().err(),
+            None => self.full_auto_without_shell.clone(),
+        }
     }
 
     /// Records `mode` as the mode from now on, unless it already is.

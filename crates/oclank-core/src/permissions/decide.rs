@@ -152,6 +152,30 @@ enum Need {
 /// Decides `command` under `context`.
 #[must_use]
 pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
+    decide_with(command, context, Allowances::RulesAndBuiltIns)
+}
+
+/// Decides `command` for a call that asks to leave the sandbox: as in ask
+/// mode, except that only your allow rules let it run without asking.
+#[must_use]
+pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
+    let context = Context {
+        mode: PermissionMode::Ask,
+        ..*context
+    };
+    decide_with(command, &context, Allowances::Rules)
+}
+
+/// What lets a part run without asking, beside the mode.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Allowances {
+    RulesAndBuiltIns,
+    /// Your allow rules alone, not the built-in read-only commands and
+    /// version checks.
+    Rules,
+}
+
+fn decide_with(command: &str, context: &Context<'_>, allowances: Allowances) -> Verdict {
     let Some(line) = CommandLine::parse(command) else {
         return asks("The command uses syntax OpenClank does not read, so it asks.");
     };
@@ -178,7 +202,7 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
         // Nested parts escape no ask: a secret or a push inside a subshell
         // still asks.
         for part in line.nested() {
-            if let Need::Asks { reason, .. } = context.need(part, false, false, false) {
+            if let Need::Asks { reason, .. } = context.need(part, false, false, false, allowances) {
                 return asks(&reason.unwrap_or_default());
             }
         }
@@ -203,7 +227,7 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
     let needs = line.parts().iter().map(|part| {
         (
             part,
-            context.need(part, changes_directory, only_reads, alone),
+            context.need(part, changes_directory, only_reads, alone, allowances),
         )
     });
     verdict(needs, context.mode)
@@ -361,9 +385,16 @@ fn basename(program: &str) -> &str {
 
 impl Context<'_> {
     /// What one top-level part needs under the mode and the rules, when the
-    /// command changes directory, when its every part only reads, and when
-    /// the part is the whole command.
-    fn need(&self, part: &Part, changes_directory: bool, only_reads: bool, alone: bool) -> Need {
+    /// command changes directory, when its every part only reads, when the
+    /// part is the whole command, and with `allowances`.
+    fn need(
+        &self,
+        part: &Part,
+        changes_directory: bool,
+        only_reads: bool,
+        alone: bool,
+        allowances: Allowances,
+    ) -> Need {
         let safe = !part.assignment_expands()
             && part
                 .assignments()
@@ -421,6 +452,9 @@ impl Context<'_> {
         }
         if self.mode == PermissionMode::FullAuto {
             return Need::Runs("Full-auto runs commands without asking.".to_owned());
+        }
+        if allowances == Allowances::Rules {
+            return self.asks(part, None);
         }
         if !safe {
             return unsafe_assignment();

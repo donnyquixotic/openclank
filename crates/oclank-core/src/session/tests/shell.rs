@@ -769,6 +769,56 @@ fn an_allow_rule_removes_only_the_prompt_and_a_no_runs_nothing() {
 }
 
 #[test]
+fn an_ask_ruled_command_runs_outside_on_yes() {
+    let project = Project::new("ask = [\"make\"]\n");
+    let ran = turn(
+        &project,
+        PermissionMode::FullAuto,
+        &["make check"],
+        vec![YES],
+    );
+    assert_eq!(ran.commands, ["make check"]);
+    assert_eq!(ran.placed, [Sandbox::Outside]);
+}
+
+#[test]
+fn only_your_allow_rule_lets_a_command_leave_the_sandbox_unasked() {
+    let project = Project::new("allow = [\"npm install\"]\n");
+    let (list, version) = (outside("ls"), outside("cargo --version"));
+    let ran = turn(
+        &project,
+        PermissionMode::FullAuto,
+        &[&list, &version],
+        vec![NO, NO],
+    );
+    assert_eq!(ran.commands, Vec::<String>::new());
+    assert_eq!(ran.outside_prompts(), [true, true]);
+}
+
+#[test]
+fn headless_full_auto_runs_an_allowed_call_outside_and_refuses_one_that_would_ask() {
+    let project = Project::new("allow = [\"npm install\"]\n");
+    let (install, list) = (outside("npm install"), outside("ls"));
+    let ran = turn_with(
+        &project,
+        PermissionMode::FullAuto,
+        Ending::Exec,
+        &[&install, &list],
+        Vec::new(),
+        &[],
+        &|| {},
+        Backend::default(),
+    );
+    assert_eq!(ran.commands, ["npm install"]);
+    assert_eq!(ran.placed, [Sandbox::Outside]);
+    let refused = ran.outcomes()[1];
+    assert_eq!(
+        (refused.status, refused.reason),
+        (ToolStatus::Denied, Some(DenyReason::User))
+    );
+}
+
+#[test]
 fn full_auto_without_the_sandbox_runs_everything_as_you() {
     let project = Project::new("");
     let backend = Backend {
@@ -815,6 +865,26 @@ fn a_switch_to_full_auto_is_refused_with_why_it_cannot_start_and_taken_when_it_c
         let refused = ran.bodies.iter().any(|body| {
             matches!(body, RecordBody::Error(error) if error.class == "mode" && error.message == "sandbox unavailable: bubblewrap isn't installed")
         });
+        assert_eq!(refused, !entered);
+    }
+}
+
+#[test]
+fn without_commands_full_auto_starts_only_as_the_session_was_set_up_to_allow() {
+    let why = "sandbox: none on Windows. Full-auto needs --no-sandbox";
+    for (refusal, entered) in [(Some(why), false), (None, true)] {
+        let store = Store::new();
+        let mut setup = setup(Arc::new(FakeProvider::new(Vec::new())), &PLAIN);
+        setup.full_auto_without_shell = refusal.map(str::to_owned);
+        let mut session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
+        let switch = Command::SetMode(PermissionMode::FullAuto);
+        session
+            .handle(inbox::Inbound::Command(switch), None)
+            .unwrap();
+        assert_eq!(session.mode() == PermissionMode::FullAuto, entered);
+        let refused = files::bodies_of(&store)
+            .into_iter()
+            .any(|body| matches!(body, RecordBody::Error(error) if error.message == why));
         assert_eq!(refused, !entered);
     }
 }

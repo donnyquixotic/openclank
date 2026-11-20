@@ -163,7 +163,7 @@ fn sandbox() -> String {
 /// Whether a command runs in the sandbox here.
 #[cfg(not(unix))]
 fn sandbox() -> String {
-    "none on Windows. Full-auto needs --no-sandbox".to_owned()
+    launch::NO_WINDOWS_SANDBOX.to_owned()
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,

@@ -176,6 +176,7 @@ impl Session {
                 .as_ref()
                 .map(|files| Arc::new(files.for_new_session())),
             shell: self.shell.clone(),
+            full_auto_without_shell: self.full_auto_without_shell.clone(),
             fetcher: self.fetcher.clone(),
             skills: self.skills.clone(),
             agents: Agents::default(),

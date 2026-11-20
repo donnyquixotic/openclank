@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::ffi::OsStr;
 
 use super::*;

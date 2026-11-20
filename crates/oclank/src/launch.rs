@@ -58,6 +58,10 @@ pub(crate) const COMMANDS: &str = "not in this build; the Windows beta adds them
 #[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) const NO_SANDBOX_PROBE: &str = "this build does not probe the sandbox";
 
+/// Doctor's line on the sandbox on Windows, which has none.
+#[cfg(not(unix))]
+pub(crate) const NO_WINDOWS_SANDBOX: &str = "none on Windows. Full-auto needs --no-sandbox";
+
 /// Why a session could not start.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LaunchError {
@@ -415,8 +419,12 @@ pub(crate) fn start(
         sandboxing,
         &own,
     )?;
+    let without_shell = full_auto_without_shell(sandboxing);
     if mode == PermissionMode::FullAuto
-        && let Some(Err(why)) = shell.as_ref().map(|shell| shell.full_auto())
+        && let Some(why) = match &shell {
+            Some(shell) => shell.full_auto().err(),
+            None => without_shell.clone(),
+        }
     {
         return Err(LaunchError::FullAuto(why));
     }
@@ -434,6 +442,7 @@ pub(crate) fn start(
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
     setup.shell = shell;
+    setup.full_auto_without_shell = without_shell;
     setup.fetcher = Some(Arc::new(fetcher));
     setup.skills = skills;
     setup.agents = agents;
@@ -507,6 +516,20 @@ fn commands(
     Ok(None)
 }
 
+/// Why full-auto can't start where no command runs: never on Unix, where
+/// commands always run and their backend says.
+#[cfg(unix)]
+const fn full_auto_without_shell(_sandboxing: Sandboxing) -> Option<String> {
+    None
+}
+
+/// Why full-auto can't start where no command runs: on Windows, unless the
+/// sandbox is off.
+#[cfg(not(unix))]
+fn full_auto_without_shell(sandboxing: Sandboxing) -> Option<String> {
+    (sandboxing == Sandboxing::On).then(|| format!("sandbox: {NO_WINDOWS_SANDBOX}"))
+}
+
 /// Asks whether you trust `folder` unless it is listed already, and lists
 /// it on a yes; a headless start does not ask.
 fn check_trust(interaction: Interaction, data: &Path, folder: &Path) -> Result<(), LaunchError> {
@@ -543,6 +566,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         max_steps: MAX_STEPS,
         files: None,
         shell: None,
+        full_auto_without_shell: None,
         fetcher: None,
         skills: Skills::default(),
         agents: Agents::default(),
