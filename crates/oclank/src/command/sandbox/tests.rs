@@ -1,4 +1,6 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -52,23 +54,20 @@ impl Fixture {
         }
     }
 
-    /// Sets the sandbox up again, as a new session would, finding what the
-    /// workspace holds now.
-    fn again(&mut self) {
-        let path = std::env::var_os("PATH");
-        let own = self.sandbox.own.clone();
-        self.sandbox =
-            Sandbox::find(path.as_deref(), &self.workspace, self.temp.path(), &own).unwrap();
-    }
-
     /// The variables commands get: your `PATH`, the fixture's home, and
-    /// Git kept from any configuration but the repository's own.
+    /// Git kept from any configuration but the repository's own and from
+    /// maintenance.
     fn environment(&self) -> Environment {
-        let variables: [(&str, OsString); 8] = [
+        let variables: [(&str, OsString); 11] = [
             ("PATH", std::env::var_os("PATH").unwrap_or_default()),
             ("HOME", self.home.clone().into()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
+            // A commit would otherwise start Git's maintenance in the
+            // background, which changes `.git` after the command returns.
+            ("GIT_CONFIG_COUNT", "1".into()),
+            ("GIT_CONFIG_KEY_0", "maintenance.auto".into()),
+            ("GIT_CONFIG_VALUE_0", "false".into()),
             ("GIT_AUTHOR_NAME", "a".into()),
             ("GIT_AUTHOR_EMAIL", "a@example.com".into()),
             ("GIT_COMMITTER_NAME", "a".into()),
@@ -118,6 +117,28 @@ impl Fixture {
             .unwrap();
         assert!(status.success(), "git {args:?}");
     }
+}
+
+/// What `dir` holds, links not followed: each path under it with a file's
+/// content or a link's target.
+fn listing(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let kind = fs::symlink_metadata(&path).unwrap().file_type();
+        if kind.is_dir() {
+            found.extend(listing(&path));
+            found.insert(path, Vec::new());
+        } else if kind.is_symlink() {
+            found.insert(
+                path.clone(),
+                fs::read_link(&path).unwrap().into_os_string().into_vec(),
+            );
+        } else {
+            found.insert(path.clone(), fs::read(&path).unwrap());
+        }
+    }
+    found
 }
 
 fn within(time: Duration) -> Stop {
@@ -216,14 +237,45 @@ fn commands_write_the_workspace_and_the_temp_directory_where_tmpdir_points() {
 }
 
 #[test]
-fn staging_committing_and_branching_run_inside() {
+fn git_reads_inside_but_whatever_writes_git_fails_and_leaves_it_unchanged() {
     let fixture = Fixture::new();
     fixture.git(&["init", "--quiet"]);
-    let (exit, printed) = fixture.run(
-        "echo one > file && git add file && git commit --quiet -m one && git switch --quiet -c topic && git log --oneline | wc -l",
-    );
+    fs::write(fixture.workspace.join("file"), "one\n").unwrap();
+    fixture.git(&["add", "file"]);
+    fixture.git(&["commit", "--quiet", "-m", "one"]);
+    fs::write(fixture.workspace.join("file"), "two\n").unwrap();
+    let git = fixture.workspace.join(".git");
+    let before = listing(&git);
+    let (exit, printed) = fixture.run("git status --short && git diff --stat && git log --oneline");
     assert_eq!(exit, Exit::Code(0), "{printed}");
-    assert_eq!(printed.trim(), "1");
+    assert!(
+        printed.contains(" M file") && printed.contains(" one"),
+        "{printed}"
+    );
+    fixture.refuses(&[
+        "git add file",
+        "git commit --quiet -am two",
+        "git switch --quiet -c topic",
+    ]);
+    assert_eq!(listing(&git), before);
+}
+
+#[test]
+fn a_launch_creates_nothing_and_follows_no_link_in_git_to_a_folder_outside() {
+    let fixture = Fixture::new();
+    let (exit, _) = fixture.run("true");
+    assert_eq!(exit, Exit::Code(0));
+    assert!(listing(&fixture.workspace).is_empty());
+    fixture.git(&["init", "--quiet"]);
+    let outside = fixture.home.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(fixture.workspace.join(".git/worktrees")).unwrap();
+    symlink(&outside, fixture.workspace.join(".git/worktrees/x")).unwrap();
+    let before = listing(&fixture.workspace);
+    let (exit, _) = fixture.run("true");
+    assert_eq!(exit, Exit::Code(0));
+    assert_eq!(listing(&fixture.workspace), before);
+    assert!(listing(&outside).is_empty());
 }
 
 #[test]
@@ -234,4 +286,110 @@ fn a_command_reports_its_exit_its_output_and_a_signal_death_as_a_shell_would() {
         (Exit::Code(3), "outerr".to_owned())
     );
     assert_eq!(fixture.run("kill -SEGV $$").0, Exit::Code(139));
+}
+
+#[test]
+fn nothing_runs_and_the_probe_refuses_when_a_protected_folder_is_reached_through_a_link_inside() {
+    let fixture = Fixture::new();
+    let (work, temp) = (&fixture.workspace, fixture.temp.path());
+    let elsewhere = fixture.home.join("elsewhere");
+    for folder in ["repo", "data"] {
+        fs::create_dir_all(elsewhere.join(folder)).unwrap();
+    }
+    let sandbox = |own: &[PathBuf]| {
+        let path = std::env::var_os("PATH");
+        Sandbox::find(path.as_deref(), work, temp, own).unwrap()
+    };
+    // Each case: what it plants, OpenClank's own directories, the protected
+    // path as written and the link on its way.
+    let cases = [
+        (
+            work.join(".git"),
+            vec![],
+            work.join(".git"),
+            work.join(".git"),
+        ),
+        (
+            work.join(".oclank"),
+            vec![],
+            work.join(".oclank"),
+            work.join(".oclank"),
+        ),
+        (
+            work.join("store"),
+            vec![],
+            work.join("store/repo"),
+            work.join("store"),
+        ),
+        (
+            work.join("linked"),
+            vec![work.join("linked/data")],
+            work.join("linked/data"),
+            work.join("linked"),
+        ),
+        (
+            temp.join("linked"),
+            vec![temp.join("linked/data")],
+            temp.join("linked/data"),
+            temp.join("linked"),
+        ),
+    ];
+    for (planted, own, path, link) in cases {
+        symlink(&elsewhere, &planted).unwrap();
+        let git_file = path.starts_with(work.join("store"));
+        if git_file {
+            fs::write(work.join(".git"), "gitdir: store/repo\n").unwrap();
+        }
+        let sandbox = sandbox(&own);
+        let refused = sandbox.launch(Path::new("/bin/sh"), "true", &fixture.environment());
+        assert!(
+            matches!(&refused, Err(NotRun::Linked { path: p, link: l }) if *p == path && *l == link),
+            "{}",
+            planted.display()
+        );
+        assert_eq!(
+            sandbox.probe().unwrap_err().to_string(),
+            format!(
+                "Not run: the sandbox can't protect `{}`, because `{}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
+                path.display(),
+                link.display()
+            )
+        );
+        fs::remove_file(&planted).unwrap();
+        if git_file {
+            fs::remove_file(work.join(".git")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn links_above_the_writable_places_and_from_configuration_inside_or_out_of_oclank_still_run() {
+    let fixture = Fixture::new();
+    let (work, temp) = (&fixture.workspace, fixture.temp.path());
+    let (linked_work, linked_temp) = (fixture.home.join("work"), fixture.home.join("temp"));
+    symlink(work, &linked_work).unwrap();
+    symlink(temp, &linked_temp).unwrap();
+    fixture.git(&["init", "--quiet"]);
+    fs::create_dir(work.join(".oclank")).unwrap();
+    fs::write(work.join("policy.toml"), "deny = [\"make deploy\"]\n").unwrap();
+    symlink("policy.toml", work.join("active.toml")).unwrap();
+    symlink("../active.toml", work.join(".oclank/config.toml")).unwrap();
+    // OpenClank's data directory, reached through the link outside, is
+    // protected where it leads.
+    fs::create_dir(work.join("own-data")).unwrap();
+    let path = std::env::var_os("PATH");
+    let own = [linked_work.join("own-data")];
+    let sandbox = Sandbox::find(path.as_deref(), &linked_work, &linked_temp, &own).unwrap();
+    let ran = |command: &str| {
+        let launch = sandbox
+            .launch(Path::new("/bin/sh"), command, &fixture.environment())
+            .unwrap();
+        runner::run(launch, &within(Duration::from_secs(20)), &mut |_| {}).unwrap()
+    };
+    assert_eq!(
+        ran("echo a > in-workspace && echo b > \"$TMPDIR/in-temp\""),
+        Exit::Code(0)
+    );
+    assert!(work.join("in-workspace").exists() && temp.join("in-temp").exists());
+    assert_ne!(ran("mkdir own-data/sessions"), Exit::Code(0));
 }

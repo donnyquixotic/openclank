@@ -95,7 +95,12 @@ impl Backend {
             &self.own,
         )
         .and_then(|found| found.probe().map(|_| Placing::Sandbox(found)))
-        .map_err(|error| format!("sandbox {}", sandbox::unavailable(&error)))
+        .map_err(|error| match error {
+            sandbox::Unavailable::NotRun(linked @ sandbox::NotRun::Linked { .. }) => {
+                linked.to_string()
+            }
+            unavailable => format!("sandbox {}", sandbox::unavailable(&unavailable)),
+        })
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -118,7 +123,12 @@ impl Backend {
             #[cfg(target_os = "linux")]
             (Sandbox::Sandboxed, Some(Ok(Placing::Sandbox(sandbox)))) => sandbox
                 .launch(&self.shell, call.command(), &self.environment)
-                .map_err(CommandError::Start),
+                .map_err(|error| match error {
+                    sandbox::NotRun::Filter(error) => CommandError::Start(error),
+                    linked @ sandbox::NotRun::Linked { .. } => {
+                        CommandError::NotRun(linked.to_string())
+                    }
+                }),
             (Sandbox::Sandboxed, _) => Err(CommandError::Start(io::Error::other(
                 "full-auto has no sandbox running",
             ))),

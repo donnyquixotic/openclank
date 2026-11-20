@@ -249,6 +249,9 @@ fn ending(
             Some(ErrorClass::Io),
             format!("The command could not start: {error}."),
         ),
+        Err(CommandError::NotRun(why)) => {
+            (ToolStatus::Error, None, Some(ErrorClass::PreExecution), why)
+        }
         Err(CommandError::Unconfirmed(cause)) => (
             ToolStatus::Error,
             None,

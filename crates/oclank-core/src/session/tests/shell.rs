@@ -652,6 +652,16 @@ fn a_command_whose_end_is_unconfirmed_warns_and_the_turn_goes_on() {
 }
 
 #[test]
+fn a_command_that_was_not_run_shows_the_reason_as_the_adapter_words_it() {
+    let (_, _, outcome) = ran_alone(Backend {
+        end: || Err(CommandError::NotRun("Not run: because.".to_owned())),
+        ..Backend::default()
+    });
+    assert_eq!((outcome.status, outcome.exit), (ToolStatus::Error, None));
+    assert_eq!(outcome.result, "Not run: because. No output.");
+}
+
+#[test]
 fn read_output_returns_any_part_of_a_saved_output_without_asking() {
     let store = Store::new();
     let writer = writer(&store);

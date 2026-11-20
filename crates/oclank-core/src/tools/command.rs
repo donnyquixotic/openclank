@@ -59,6 +59,10 @@ pub enum CommandError {
     /// Nothing ran.
     #[error("the command could not start: {0}")]
     Start(#[source] std::io::Error),
+    /// Nothing ran, for a reason the adapter words in full, which the
+    /// result shows as it is.
+    #[error("{0}")]
+    NotRun(String),
     /// The adapter lost track of the command; a process it started may still
     /// be running.
     #[error(

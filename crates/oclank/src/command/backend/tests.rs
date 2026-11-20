@@ -214,6 +214,42 @@ fn full_auto_runs_a_sandboxed_command_inside_and_another_as_you_git_writes_inclu
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_protected_folder_reached_through_a_link_inside_stops_full_auto_and_its_commands_alone() {
+    use std::os::unix::fs::symlink;
+
+    let root = crate::fixture::Scratch::created("backend");
+    let root = fs::canonicalize(&root).unwrap();
+    let (work, elsewhere) = (root.join("work"), root.join("elsewhere"));
+    for folder in [&work, &elsewhere] {
+        fs::create_dir(folder).unwrap();
+    }
+    let path = || Environment::new([("PATH".into(), std::env::var_os("PATH").unwrap())], &[]);
+    let link = work.join(".oclank");
+    let message = format!(
+        "Not run: the sandbox can't protect `{0}`, because `{0}` is a link a command could change. Replace the link with what it points to, or use another mode or `--no-sandbox`.",
+        link.display()
+    );
+    let mut refused = backend(Path::new("/bin/sh"), &work);
+    refused.environment = path();
+    symlink(&elsewhere, &link).unwrap();
+    assert_eq!(refused.full_auto(), Err(message.clone()));
+    fs::remove_file(&link).unwrap();
+    let mut entered = backend(Path::new("/bin/sh"), &work);
+    entered.environment = path();
+    assert_eq!(entered.full_auto(), Ok(FullAuto::Sandboxed));
+    symlink(&elsewhere, &link).unwrap();
+    assert!(matches!(
+        placed(&entered, "true", Sandbox::Sandboxed),
+        Err(CommandError::NotRun(why)) if why == message
+    ));
+    assert_eq!(
+        placed(&entered, "true", Sandbox::Outside).unwrap(),
+        Exit::Code(0)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn full_auto_without_bubblewrap_says_what_doctor_says_and_runs_nothing_inside() {
     let root = crate::fixture::Scratch::created("backend");
     let mut backend = backend(Path::new("/bin/sh"), &root);
