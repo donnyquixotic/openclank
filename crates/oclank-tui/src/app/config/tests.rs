@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use oclank_core::frontend::{Command, EventKind, View};
 use oclank_core::provider::ModelRef;
-use oclank_core::record::{Binding, Effort, ModeSet, PermissionMode, RecordBody};
+use oclank_core::record::{Effort, ModeSet, PermissionMode, RecordBody};
 use oclank_core::tools::command::FullAuto;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -15,6 +15,8 @@ use crate::testing::{OP, event, header, record};
 
 const MODEL: &str = "openrouter/vendor/model";
 const NEXT: &str = "openrouter/vendor/next";
+/// A model that reasons but isn't among the ones `/model` lists.
+const OTHER: &str = "openrouter/vendor/other";
 
 /// A configuration file in memory: what it holds, what was saved to it,
 /// and whether saving fails.
@@ -70,14 +72,14 @@ fn model(name: &str) -> ModelRef {
 }
 
 /// A session on [`MODEL`], which reasons, that can switch to [`NEXT`],
-/// which doesn't, with `file` as its configuration.
+/// which doesn't, with `file` as its configuration; [`OTHER`] reasons too.
 fn app(file: &File) -> App {
     let mut app = App::new(Arc::default())
         .with_personal(Box::new(file.clone()))
         .with_models(vec![model(MODEL), model(NEXT)])
-        .with_reasoning(vec![model(MODEL)])
+        .with_reasoning(|reasons| [model(MODEL), model(OTHER)].contains(reasons))
         .with_settings(vec![
-            "configuration: /home/you/.config/oclank/config.toml".to_owned(),
+            "configuration: ~/.config/oclank/config.toml".to_owned(),
         ]);
     app.apply(&record(header("vendor/model")));
     app
@@ -125,9 +127,7 @@ fn config_opens_a_panel_of_the_eight_settings_under_the_files_it_read() {
     });
     let mut app = app(&file);
     open(&mut app);
-    assert!(
-        notices(&mut app).contains(&"configuration: /home/you/.config/oclank/config.toml".into())
-    );
+    assert!(notices(&mut app).contains(&"configuration: ~/.config/oclank/config.toml".into()));
     assert_eq!(
         list(&app),
         [
@@ -191,13 +191,18 @@ fn effort_offers_the_levels_of_a_model_that_reasons_and_applies_from_the_next_tu
     );
     assert_eq!(
         pick(&mut app, 3),
-        Some(Command::SetModel(Binding {
-            endpoint: "openrouter".into(),
-            model: "vendor/model".into(),
-            effort: Some(Effort::High),
-        }))
+        Some(Command::SetEffort(Some(Effort::High)))
     );
-    assert_eq!(file.saved(), [Change::Effort(Some(Effort::High))]);
+    assert_eq!(pick(&mut app, 0), None);
+    assert_eq!(press(&mut app, KeyCode::Home), None);
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::SetEffort(None))
+    );
+    assert_eq!(
+        file.saved(),
+        [Change::Effort(Some(Effort::High)), Change::Effort(None)]
+    );
     assert_eq!(press(&mut app, KeyCode::Esc), None);
     app.apply(&record(header("vendor/next")));
     open(&mut app);
@@ -205,6 +210,20 @@ fn effort_offers_the_levels_of_a_model_that_reasons_and_applies_from_the_next_tu
     assert_eq!(
         list(&app)[1..],
         ["› model default", "↑↓ to move, Enter to pick, Esc to close"]
+    );
+}
+
+#[test]
+fn effort_offers_the_levels_of_a_session_model_that_reasons_outside_the_model_list() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    app.apply(&record(header("vendor/other")));
+    open(&mut app);
+    assert_eq!(pick(&mut app, 2), None);
+    assert_eq!(list(&app)[5], "  max");
+    assert_eq!(
+        pick(&mut app, 4),
+        Some(Command::SetEffort(Some(Effort::Max)))
     );
 }
 

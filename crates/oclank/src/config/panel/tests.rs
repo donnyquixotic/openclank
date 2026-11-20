@@ -18,7 +18,11 @@ base_url = "https://openrouter.ai/api/v1"
 
 [roles]
 # For /plan.
-planner = "openrouter/vendor/next"
+planner = "openrouter/vendor/next" # Cheaper.
+
+[sandbox]
+# Off until a build needs it.
+network = false # For now.
 "#;
 
 /// A configuration directory holding `text` as its file.
@@ -51,6 +55,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     let next = "openrouter/vendor/next".parse().unwrap();
     for change in [
         Change::Model(next),
+        Change::Planner(Some("openrouter/vendor/model".parse().unwrap())),
         Change::Mode(PermissionMode::AutoEdit),
         Change::Effort(Some(Effort::Low)),
         Change::View(View::Verbose),
@@ -62,8 +67,10 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     }
     let text = fs::read_to_string(dir.join(FILE)).unwrap();
     for kept in [
-        "# Picked by setup.",
-        "# For /plan.",
+        "# Picked by setup.\nmodel",
+        "effort = \"low\" # Thinks hard.",
+        "# For /plan.\nplanner = \"openrouter/vendor/model\" # Cheaper.",
+        "# Off until a build needs it.\nnetwork = true # For now.",
         "[endpoints.openrouter]",
     ] {
         assert!(text.contains(kept), "{text}");
@@ -74,7 +81,6 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         "effort = \"low\"",
         "view = \"verbose\"",
         "reviewer = \"openrouter/vendor/model\"",
-        "[sandbox]\nnetwork = true",
     ] {
         assert!(text.contains(saved), "{saved}: {text}");
     }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use oclank_core::provider::ModelRef;
 use oclank_tui::settings::{Change, Personal, Values, effort_name, mode_name, view_name};
-use toml_edit::{DocumentMut, Item, Table, TableLike, value};
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 use super::{ConfigError, load, rewrite};
 
@@ -48,38 +48,46 @@ impl Personal for PersonalFile {
 /// Makes `change` in `document`.
 fn set(document: &mut DocumentMut, change: &Change) -> Result<(), &'static str> {
     let root = document.as_table_mut();
+    let model = |model: &ModelRef| Value::from(model.to_string());
     match change {
-        Change::Model(model) => root["model"] = value(model.to_string()),
-        Change::Mode(mode) => root["mode"] = value(mode_name(*mode)),
-        Change::Effort(effort) => put(root, "effort", effort.map(effort_name)),
-        Change::View(view) => root["view"] = value(view_name(*view)),
-        Change::Planner(model) => put(roles(root)?, "planner", model_name(model.as_ref())),
-        Change::Reviewer(model) => put(roles(root)?, "reviewer", model_name(model.as_ref())),
-        Change::Agents(model) => put(roles(root)?, "agents", model_name(model.as_ref())),
-        Change::Network(network) => {
-            table(root, "sandbox")
-                .ok_or("`sandbox` is not a table")?
-                .insert("network", value(*network));
-        }
+        Change::Model(chosen) => put(root, "model", Some(model(chosen))),
+        Change::Mode(mode) => put(root, "mode", Some(mode_name(*mode).into())),
+        Change::Effort(effort) => put(
+            root,
+            "effort",
+            effort.map(|effort| effort_name(effort).into()),
+        ),
+        Change::View(view) => put(root, "view", Some(view_name(*view).into())),
+        Change::Planner(chosen) => put(roles(root)?, "planner", chosen.as_ref().map(model)),
+        Change::Reviewer(chosen) => put(roles(root)?, "reviewer", chosen.as_ref().map(model)),
+        Change::Agents(chosen) => put(roles(root)?, "agents", chosen.as_ref().map(model)),
+        Change::Network(network) => put(
+            table(root, "sandbox").ok_or("`sandbox` is not a table")?,
+            "network",
+            Some((*network).into()),
+        ),
     }
     Ok(())
-}
-
-fn model_name(model: Option<&ModelRef>) -> Option<String> {
-    model.map(ToString::to_string)
 }
 
 fn roles(root: &mut Table) -> Result<&mut dyn TableLike, &'static str> {
     table(root, "roles").ok_or("`roles` is not a table")
 }
 
-/// Sets `key` in `table` to `text`, or removes it for `None`.
-fn put(table: &mut dyn TableLike, key: &str, text: Option<impl Into<String>>) {
-    match text {
-        Some(text) => {
-            table.insert(key, value(text.into()));
+/// Sets `key` in `table` to `new`, keeping the comments on its line and
+/// above it, or removes it, comments and all, for `None`.
+fn put(table: &mut dyn TableLike, key: &str, new: Option<Value>) {
+    match (table.get_mut(key), new) {
+        (Some(item), Some(mut new)) => {
+            if let Some(old) = item.as_value() {
+                *new.decor_mut() = old.decor().clone();
+            }
+            *item = Item::Value(new);
         }
-        None => {
+        (None, Some(new)) => {
+            table.insert(key, Item::Value(new));
+        }
+        (_, None) => {
             table.remove(key);
         }
     }

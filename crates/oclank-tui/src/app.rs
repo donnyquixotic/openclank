@@ -39,6 +39,9 @@ use crate::transcript::Transcript;
 mod agents;
 mod config;
 
+/// Whether a model takes an effort level.
+type Reasons = Box<dyn Fn(&ModelRef) -> bool>;
+
 /// One session's interface.
 #[derive(Default)]
 pub struct App {
@@ -63,8 +66,8 @@ pub struct App {
     personal: Option<Box<dyn Personal>>,
     /// The file's settings as the panel last read them.
     values: Values,
-    /// The models `/model` lists that take an effort level.
-    reasoning: Vec<ModelRef>,
+    /// Whether a model takes an effort level; `None` when none does.
+    reasoning: Option<Reasons>,
     /// The session `/resume` picked, which the program opens once this one
     /// has ended.
     resume: Option<SessionId>,
@@ -183,11 +186,11 @@ impl App {
         self
     }
 
-    /// The interface offering effort levels for `reasoning`, the models
-    /// `/model` lists that take one.
+    /// The interface offering effort levels for the models `reasoning`
+    /// says take one.
     #[must_use]
-    pub fn with_reasoning(mut self, reasoning: Vec<ModelRef>) -> Self {
-        self.reasoning = reasoning;
+    pub fn with_reasoning(mut self, reasoning: impl Fn(&ModelRef) -> bool + 'static) -> Self {
+        self.reasoning = Some(Box::new(reasoning));
         self
     }
 

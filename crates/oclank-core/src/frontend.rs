@@ -10,7 +10,9 @@ use std::borrow::Cow;
 use serde::Serialize;
 
 use crate::permissions::Decision;
-use crate::record::{Appended, Binding, InputSource, Op, PermissionMode, SessionId, Spending};
+use crate::record::{
+    Appended, Binding, Effort, InputSource, Op, PermissionMode, SessionId, Spending,
+};
 
 mod view;
 
@@ -31,6 +33,9 @@ pub enum Command {
     Cancel,
     /// Binds the session model from the next turn on.
     SetModel(Binding),
+    /// Sets the session model's effort from the next turn on; `None` for
+    /// the model's own default.
+    SetEffort(Option<Effort>),
     /// Changes the permission mode from the next decision on.
     SetMode(PermissionMode),
     /// Whether sandboxed commands share your network, from the next one on.

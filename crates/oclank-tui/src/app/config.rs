@@ -7,7 +7,7 @@ use std::iter;
 
 use oclank_core::frontend::{Command, View};
 use oclank_core::provider::ModelRef;
-use oclank_core::record::{Binding, Effort, PermissionMode};
+use oclank_core::record::{Effort, PermissionMode};
 use oclank_core::tools::command::FullAuto;
 
 use super::{App, Picking};
@@ -92,12 +92,7 @@ impl App {
     /// What a saved `change` does to this session.
     fn take_effect(&mut self, change: &Change) -> Option<Command> {
         match *change {
-            Change::Effort(effort) => self.session_model().map(|model| {
-                Command::SetModel(Binding {
-                    effort,
-                    ..binding(model)
-                })
-            }),
+            Change::Effort(effort) => Some(Command::SetEffort(effort)),
             Change::View(view) => {
                 self.transcript.set_view(view);
                 None
@@ -130,8 +125,11 @@ impl App {
             Setting::Mode => MODES.map(Change::Mode).to_vec(),
             Setting::Effort => {
                 let reasons = self
-                    .session_model()
-                    .is_some_and(|model| self.reasoning.contains(model));
+                    .status
+                    .model()
+                    .and_then(|model| model.parse::<ModelRef>().ok())
+                    .zip(self.reasoning.as_ref())
+                    .is_some_and(|(model, reasons)| reasons(&model));
                 let levels = EFFORTS.into_iter().filter(|_| reasons).map(Some);
                 iter::once(None).chain(levels).map(Change::Effort).collect()
             }
@@ -182,23 +180,6 @@ impl App {
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
         }
-    }
-
-    /// The session's model, among the ones `/model` lists.
-    fn session_model(&self) -> Option<&ModelRef> {
-        let current = self.status.model()?;
-        self.models
-            .iter()
-            .find(|model| model.to_string() == current)
-    }
-}
-
-/// `model` bound with its own effort.
-fn binding(model: &ModelRef) -> Binding {
-    Binding {
-        endpoint: model.endpoint.clone().into(),
-        model: model.model.clone().into(),
-        effort: None,
     }
 }
 

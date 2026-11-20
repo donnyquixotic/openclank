@@ -268,14 +268,15 @@ impl Switchable {
         })
     }
 
-    /// The models [`Self::names`] lists that take an effort level.
-    pub(crate) fn reasoning(&self) -> Vec<ModelRef> {
-        self.usable().map_or_else(Vec::new, |entries| {
-            entries
-                .filter(|entry| entry.reasoning != Reasoning::None)
-                .map(|entry| entry.model.clone())
-                .collect()
-        })
+    /// Whether a model takes an effort level, as the catalog says.
+    pub(crate) fn reasoning(&self) -> impl Fn(&ModelRef) -> bool + use<> {
+        let catalog = self.catalog.clone();
+        move |model| {
+            catalog
+                .as_ref()
+                .and_then(|catalog| catalog.entry(model))
+                .is_some_and(|entry| entry.reasoning != Reasoning::None)
+        }
     }
 
     /// What `/models` shows: one line for each model [`Self::names`]

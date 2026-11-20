@@ -36,6 +36,7 @@ pub(super) struct FakeProvider {
     endpoint: EndpointId,
     max_output: u32,
     images: bool,
+    reasoning: Reasoning,
     responses: Mutex<VecDeque<Vec<Scripted>>>,
     pub(super) requests: Mutex<Vec<ModelRequest>>,
 }
@@ -46,6 +47,7 @@ impl FakeProvider {
             endpoint: "fake".parse::<EndpointId>().unwrap(),
             max_output: MAX_OUTPUT,
             images: false,
+            reasoning: Reasoning::None,
             responses: Mutex::new(responses.into()),
             requests: Mutex::new(Vec::new()),
         }
@@ -63,6 +65,14 @@ impl FakeProvider {
     pub(super) fn seeing(responses: Vec<Vec<Scripted>>) -> Self {
         Self {
             images: true,
+            ..Self::new(responses)
+        }
+    }
+
+    /// A provider whose model takes an effort level.
+    pub(super) fn reasoning(responses: Vec<Vec<Scripted>>) -> Self {
+        Self {
+            reasoning: Reasoning::Effort,
             ..Self::new(responses)
         }
     }
@@ -85,7 +95,7 @@ impl Provider for FakeProvider {
         Capabilities {
             tools: true,
             images: self.images,
-            reasoning: Reasoning::None,
+            reasoning: self.reasoning,
             cache: Cache::Automatic,
             max_context: 128_000,
             max_output: self.max_output,
