@@ -118,6 +118,9 @@ impl Session {
                     matches!(&record.body, RecordBody::AgentReport(report)
                         if report.child == delegated.child)
                 });
+                if reported {
+                    return None;
+                }
                 // A writer's checkout stays, with what it changed so far.
                 let (files, kept) = delegated.checkout.as_ref().map_or_else(
                     || (Vec::new(), String::new()),
@@ -130,7 +133,7 @@ impl Session {
                         super::background::changes(&tree, false)
                     },
                 );
-                (!reported).then(|| AgentReport {
+                Some(AgentReport {
                     child: delegated.child,
                     label,
                     ending: AgentEnding::Interrupted,

@@ -255,13 +255,7 @@ impl Session {
     /// `tree`, checked so that in full-auto its own sandbox runs.
     fn equip(&self, repository: &Path, files: &FileTools, tree: Worktree) -> io::Result<Place> {
         let uncommitted = Worktree::uncommitted(repository)?;
-        // The same folder of the repository the session works in.
-        let within = files
-            .workspace()
-            .root()
-            .strip_prefix(repository)
-            .unwrap_or_else(|_| Path::new(""));
-        let mut workspace = files.workspace().elsewhere(&tree.path.join(within))?;
+        let mut workspace = files.workspace().elsewhere(&tree.path)?;
         let shell = self
             .shell
             .as_ref()

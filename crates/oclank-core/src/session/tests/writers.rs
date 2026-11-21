@@ -20,6 +20,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let output = Process::new("git")
         .arg("-C")
         .arg(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)
         .output()

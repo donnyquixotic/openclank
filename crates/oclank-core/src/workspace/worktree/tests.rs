@@ -8,6 +8,9 @@ fn run(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
         .arg("-C")
         .arg(dir)
+        // Nothing of yours, such as signing or hooks, runs for a fixture.
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)
         .status()
@@ -196,4 +199,80 @@ fn a_repository_git_can_t_read_is_an_error_not_a_missing_commit() {
     let (_scratch, repo) = repository();
     run(&repo, &["config", "core.repositoryformatversion", "99"]);
     assert!(Worktree::make(&repo, "worker-1-3f9a").is_err());
+}
+
+#[test]
+fn a_commit_git_can_t_read_is_an_error_not_a_missing_commit() {
+    let (_scratch, repo) = repository();
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let oid = text(&head.stdout).trim().to_owned();
+    fs::remove_file(repo.join(".git/objects").join(&oid[..2]).join(&oid[2..])).unwrap();
+    assert!(Worktree::make(&repo, "worker-1-3f9a").is_err());
+}
+
+#[test]
+fn a_filter_only_the_checkouts_branch_configures_doesnt_run_either() {
+    let (scratch, repo) = repository();
+    fs::write(repo.join(".gitattributes"), "* filter=x\n").unwrap();
+    run(&repo, &["add", ".gitattributes"]);
+    run(&repo, &["commit", "-q", "-m", "attributes"]);
+    let ran = scratch.join("filtered");
+    let included = scratch.join("included");
+    let command = format!("touch {}; cat", ran.display());
+    fs::write(
+        &included,
+        format!("[filter \"x\"]\n\tsmudge = {command}\n\tclean = {command}\n"),
+    )
+    .unwrap();
+    run(
+        &repo,
+        &[
+            "config",
+            "includeIf.onbranch:oclank/**.path",
+            included.to_str().unwrap(),
+        ],
+    );
+    let tree = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    fs::write(tree.path.join("README.md"), "edited\n").unwrap();
+    assert_eq!(tree.changed().unwrap(), ["README.md"]);
+    assert!(!ran.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_oclank_folder_is_refused_before_anything_is_made_through_it() {
+    let (scratch, repo) = repository();
+    let elsewhere = scratch.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, repo.join(".oclank")).unwrap();
+    assert!(Worktree::make(&repo, "worker-1-3f9a").is_err());
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_keeps_executable_files_and_links_as_committed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_scratch, repo) = repository();
+    fs::write(repo.join("run.sh"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(repo.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink("README.md", repo.join("readme")).unwrap();
+    run(&repo, &["add", "-A"]);
+    run(&repo, &["commit", "-q", "-m", "modes"]);
+    let tree = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    let mode = fs::metadata(tree.path.join("run.sh"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111);
+    assert_eq!(
+        fs::read_link(tree.path.join("readme")).unwrap(),
+        Path::new("README.md")
+    );
+    assert_eq!(tree.changed().unwrap(), Vec::<String>::new());
 }

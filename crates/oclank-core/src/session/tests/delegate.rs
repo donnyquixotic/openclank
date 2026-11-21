@@ -68,6 +68,8 @@ impl Delegation {
         let init = std::process::Command::new("git")
             .arg("-C")
             .arg(root.join("repo"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .args(["init", "-q"])
             .status()
             .unwrap();
