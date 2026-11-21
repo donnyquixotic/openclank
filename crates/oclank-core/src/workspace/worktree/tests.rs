@@ -25,6 +25,8 @@ fn repository() -> (Scratch, PathBuf) {
     scratch.file("repo/README.md", "one\n");
     scratch.file("repo/.gitignore", ".env\ntarget/\n");
     run(&repo, &["init", "-q", "-b", "main"]);
+    // Checkouts byte for byte, whatever the machine's Git converts.
+    run(&repo, &["config", "core.autocrlf", "false"]);
     run(&repo, &["add", "-A"]);
     run(&repo, &["commit", "-q", "-m", "first"]);
     (scratch, fs::canonicalize(repo).unwrap())
