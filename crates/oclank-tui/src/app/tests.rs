@@ -1837,6 +1837,109 @@ mod delegation {
         );
     }
 
+    fn finished_report(child: &str, label: &str) -> Event {
+        in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(child),
+                label: label.to_owned(),
+                ending: AgentEnding::Finished,
+                text: "Done.".to_owned(),
+            }),
+        )
+    }
+
+    fn ctrl(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::CONTROL)
+    }
+
+    #[test]
+    fn enter_in_tasks_opens_an_agents_thread_with_its_text_and_esc_returns() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&tasked(CHILD, "Find the retries."));
+        app.submitted("/tasks".to_owned());
+        assert!(screen(&app).contains("Enter to open"));
+        app.key(key(KeyCode::Enter));
+        app.apply(&Event {
+            session: id(CHILD),
+            kind: EventKind::TextDelta {
+                op: Seq(4),
+                attempt: 1,
+                text: "Looking under src/net.".to_owned(),
+            },
+        });
+        let thread = screen(&app);
+        assert!(
+            thread.contains("explorer-1 · Find the retries. · 0 steps"),
+            "{thread}"
+        );
+        assert!(thread.contains("Looking under src/net."), "{thread}");
+        // The agent's text shows only in its thread.
+        assert!(!finished(&mut app).join("\n").contains("Looking under"));
+        // Typing goes nowhere while the thread is open.
+        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+        app.key(key(KeyCode::Esc));
+        let main = screen(&app);
+        assert!(!main.contains("Looking under src/net."), "{main}");
+        assert!(main.contains("1 agent running · /tasks"), "{main}");
+    }
+
+    #[test]
+    fn ctrl_c_in_a_thread_stops_its_agent_and_not_the_main_turn() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.submitted("/tasks".to_owned());
+        app.key(key(KeyCode::Enter));
+        assert_eq!(
+            app.key(ctrl(KeyCode::Char('c'))),
+            Some(Command::StopAgent(id(CHILD)))
+        );
+        app.key(key(KeyCode::Esc));
+        assert_eq!(app.key(ctrl(KeyCode::Char('c'))), Some(Command::Cancel));
+    }
+
+    #[test]
+    fn o_in_an_agents_approval_opens_its_thread_and_the_question_stays() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&tasked(CHILD, "Build it."));
+        for event in asking(CHILD, "make build") {
+            app.apply(&event);
+        }
+        assert!(screen(&app).contains("o opens explorer-1's thread"));
+        assert_eq!(app.key(key(KeyCode::Char('o'))), None);
+        let thread = screen(&app);
+        assert!(thread.contains("explorer-1 · Build it."), "{thread}");
+        assert!(
+            thread.contains("explorer-1 wants to run this command: $ make build"),
+            "{thread}"
+        );
+        assert_eq!(
+            app.key(key(KeyCode::Char('y'))),
+            Some(Command::Answer {
+                session: Some(id(CHILD)),
+                op: Seq(7),
+                answer: PromptAnswer::Yes,
+            })
+        );
+    }
+
+    #[test]
+    fn a_line_counts_the_agents_running_until_none_is() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "explorer-2"));
+        assert!(screen(&app).contains("2 agents running · /tasks"));
+        app.apply(&finished_report(CHILD, "explorer-1"));
+        assert!(screen(&app).contains("1 agent running · /tasks"));
+        app.apply(&finished_report(SECOND, "explorer-2"));
+        assert!(!screen(&app).contains("running · /tasks"));
+    }
+
     #[test]
     fn a_resumed_session_counts_its_agents_spending() {
         let mut app = app();

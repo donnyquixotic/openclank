@@ -78,6 +78,16 @@ impl Transcript {
         self.activity.set_view(view);
     }
 
+    /// An empty transcript showing as much as this one does.
+    pub(crate) fn alike(&self) -> Self {
+        Self::new(self.activity.view())
+    }
+
+    /// Every unit, finished and still changing, oldest first.
+    pub(crate) fn units(&self) -> Vec<Vec<Row>> {
+        self.finished.iter().cloned().chain(self.live()).collect()
+    }
+
     /// Takes in one event.
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {

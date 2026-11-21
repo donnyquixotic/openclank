@@ -90,6 +90,8 @@ pub struct App {
     agents: HashMap<SessionId, agents::Agent>,
     /// The background agents, in the order they started.
     background: Vec<SessionId>,
+    /// The background agent whose thread the live area shows, read-only.
+    viewing: Option<SessionId>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -383,6 +385,13 @@ impl App {
                 return None;
             }
         }
+        if let Some(asker) = self.prompt.as_ref().and_then(Prompt::agent_session)
+            && key.code == KeyCode::Char('o')
+            && !ctrl
+        {
+            self.open_thread(asker);
+            return None;
+        }
         if let Some(prompt) = &mut self.prompt
             && !ctrl
         {
@@ -399,6 +408,19 @@ impl App {
             let selected = picker.selected();
             self.picker = None;
             return self.stop_agents(typed == 'X', selected);
+        }
+        // A thread is read-only: Esc returns, and Ctrl-C stops its agent.
+        if let Some(child) = self.viewing()
+            && self.picker.is_none()
+        {
+            return match key.code {
+                KeyCode::Esc => {
+                    self.viewing = None;
+                    None
+                }
+                KeyCode::Char('c') if ctrl => Some(Command::StopAgent(child)),
+                _ => None,
+            };
         }
         if let Some((picker, picking)) = &mut self.picker
             && !ctrl
@@ -472,8 +494,11 @@ impl App {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
-            // Enter picks nothing in `/tasks`; its keys stop agents.
-            Picking::Plan | Picking::Tasks => None,
+            Picking::Plan => None,
+            Picking::Tasks => {
+                self.open_task(index);
+                None
+            }
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
@@ -699,13 +724,20 @@ impl App {
                 .map(|prompt| prompt.rows(width))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
         };
-        let reply = match self.screen {
-            Screen::Scrollback => self.transcript.live(),
-            Screen::Fullscreen => Vec::new(),
+        let reply = match (self.thread_units(), self.screen) {
+            (Some(thread), _) => thread,
+            (None, Screen::Scrollback) => self.transcript.live(),
+            (None, Screen::Fullscreen) => Vec::new(),
         };
+        let running = self
+            .viewing()
+            .is_none()
+            .then(|| self.running_line())
+            .flatten();
         View {
             live: reply
                 .iter()
+                .chain(running.as_ref())
                 .chain(prompt.as_ref())
                 .flat_map(|unit| screen::fit_unit(unit, width))
                 .collect(),
