@@ -1,0 +1,98 @@
+#!/bin/sh
+# Installs oclank from a release: picks this system's archive, checks it
+# against the release's SHA256SUMS, and puts oclank in ~/.local/bin.
+#
+#   curl -fsSL https://oclank.ai/install.sh | sh
+#
+# OCLANK_INSTALL_DIR  installs somewhere else
+# OCLANK_VERSION      installs that release, such as 0.1.0, not the latest
+# OCLANK_DOWNLOAD_URL fetches the archives and SHA256SUMS from that address
+#
+# Running it again updates. The new binary replaces the old one only once its
+# sum matches, so a failed update leaves the working install in place.
+
+set -eu
+
+repository=https://github.com/donnyquixotic/openclank
+
+fail() {
+	printf 'oclank install: %s\n' "$1" >&2
+	exit 1
+}
+
+target() {
+	system=$(uname -s)
+	machine=$(uname -m)
+	case "$system/$machine" in
+	Linux/x86_64 | Linux/amd64) echo x86_64-unknown-linux-musl ;;
+	Linux/aarch64 | Linux/arm64) echo aarch64-unknown-linux-musl ;;
+	Darwin/arm64 | Darwin/aarch64) echo aarch64-apple-darwin ;;
+	Darwin/x86_64) echo x86_64-apple-darwin ;;
+	*) fail "there is no release for $system on $machine; build it from source with: cargo install --locked --git $repository oclank" ;;
+	esac
+}
+
+sha256() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum -c --status
+	elif command -v shasum >/dev/null 2>&1; then
+		shasum -a 256 -c --status
+	else
+		fail "neither sha256sum nor shasum is installed, so the download can't be checked"
+	fi
+}
+
+# The startup file for your shell, and the line that adds $1 to PATH there.
+path_line() {
+	case "${SHELL:-}" in
+	*/bash) printf "echo 'export PATH=\"%s:\$PATH\"' >> ~/.bashrc" "$1" ;;
+	*/zsh) printf "echo 'export PATH=\"%s:\$PATH\"' >> ~/.zshrc" "$1" ;;
+	*/fish) printf "fish_add_path '%s'" "$1" ;;
+	*) printf "echo 'export PATH=\"%s:\$PATH\"' >> ~/.profile" "$1" ;;
+	esac
+}
+
+main() {
+	command -v curl >/dev/null 2>&1 || fail "curl is needed to download the release"
+	target=$(target)
+	if [ -n "${OCLANK_DOWNLOAD_URL:-}" ]; then
+		from=$OCLANK_DOWNLOAD_URL
+	elif [ -n "${OCLANK_VERSION:-}" ]; then
+		from=$repository/releases/download/v${OCLANK_VERSION#v}
+	else
+		from=$repository/releases/latest/download
+	fi
+	dir=${OCLANK_INSTALL_DIR:-$HOME/.local/bin}
+
+	work=$(mktemp -d)
+	trap 'rm -rf "$work"' EXIT
+	curl -fsSL "$from/SHA256SUMS" -o "$work/SHA256SUMS" ||
+		fail "can't download $from/SHA256SUMS"
+	sum=$(grep -- "  oclank-[^ ]*-$target\.tar\.gz\$" "$work/SHA256SUMS") ||
+		fail "the release has no archive for $target"
+	archive=${sum##* }
+	curl -fsSL "$from/$archive" -o "$work/$archive" ||
+		fail "can't download $from/$archive"
+	(cd "$work" && printf '%s\n' "$sum" | sha256) ||
+		fail "$archive doesn't match its sum in SHA256SUMS, so nothing was installed; run this again, and report it if it fails again"
+	mkdir "$work/unpacked"
+	tar -xzf "$work/$archive" -C "$work/unpacked"
+
+	mkdir -p "$dir"
+	cp "$work/unpacked/oclank" "$dir/.oclank.new"
+	chmod 755 "$dir/.oclank.new"
+	mv -f "$dir/.oclank.new" "$dir/oclank"
+	printf 'Installed %s in %s\n' "$("$dir/oclank" --version)" "$dir"
+
+	case ":${PATH:-}:" in
+	*":$dir:"*) ;;
+	*)
+		printf '%s is not on your PATH. To add it, run:\n  %s\n' "$dir" "$(path_line "$dir")"
+		if [ "$dir" = "$HOME/.local/bin" ] && grep -qs '\.local/bin' "$HOME/.profile"; then
+			printf 'Logging in again also works, since ~/.profile adds it once it exists.\n'
+		fi
+		;;
+	esac
+}
+
+main "$@"

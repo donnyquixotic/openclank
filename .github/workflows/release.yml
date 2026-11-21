@@ -1,0 +1,212 @@
+name: Release
+run-name: ${{ github.event_name == 'push' && format('Release {0}', github.ref_name) || format('Release dry run on {0}', github.ref_name) }}
+
+# A signed vX.Y.Z tag on main builds the four archives and SHA256SUMS, makes
+# a draft release of them, installs it with install.sh on a clean runner of
+# each platform, and publishes it once all four pass. Run by hand on a
+# branch, it does everything but the release.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "The tag $GITHUB_REF_NAME doesn't match the version $version in Cargo.toml." >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install the pinned toolchain and the target
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add "$TARGET"
+      - name: Install musl's C toolchain
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends musl-tools
+      - name: Build
+        run: cargo build --release --locked -p oclank --target "$TARGET"
+      - name: Sign
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        shell: bash
+        run: |
+          binary=target/$TARGET/release/oclank
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            codesign --force --sign - "$binary"
+            echo "$TARGET is signed ad hoc: the Developer ID secrets aren't set." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # A keychain of its own for this run, with a password nobody needs again.
+          keychain=$RUNNER_TEMP/signing.keychain-db
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)
+          codesign --force --options runtime --timestamp --sign "$identity" "$binary"
+          printf '%s' "$APPLE_API_KEY" > "$RUNNER_TEMP/api-key.p8"
+          ditto -c -k "$binary" "$RUNNER_TEMP/oclank.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/oclank.zip" --key "$RUNNER_TEMP/api-key.p8" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
+          echo "$TARGET is signed with a Developer ID and notarized." >> "$GITHUB_STEP_SUMMARY"
+      - name: Archive
+        shell: bash
+        run: |
+          mkdir -p staging dist
+          cp "target/$TARGET/release/oclank" LICENSE README.md staging/
+          tar -czf "dist/oclank-$VERSION-$TARGET.tar.gz" -C staging oclank LICENSE README.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  sums:
+    name: SHA256SUMS and the draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Find the version
+        id: version
+        run: echo "version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: archive-*
+          path: dist
+          merge-multiple: true
+      - name: Sum the archives
+        run: |
+          cd dist
+          sha256sum oclank-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          cp ../install.sh .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+      - name: Make the draft release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+      - name: Say that a dry run makes no release
+        if: github.event_name != 'push'
+        run: echo "Dry run on $GITHUB_REF_NAME, so no release is made and nothing is attested." >> "$GITHUB_STEP_SUMMARY"
+
+  install:
+    name: install on ${{ matrix.os }}
+    needs: sums
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Install bubblewrap for doctor's sandbox check
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends bubblewrap
+      - name: Install with install.sh and run oclank
+        shell: bash
+        env:
+          VERSION: ${{ needs.sums.outputs.version }}
+        run: |
+          # Its own home, configuration and data, and no keychain.
+          export HOME=$RUNNER_TEMP/home OCLANK_CONFIG_DIR=$RUNNER_TEMP/config
+          export OCLANK_DATA_DIR=$RUNNER_TEMP/data OCLANK_NO_KEYCHAIN=1
+          mkdir -p "$HOME" "$OCLANK_CONFIG_DIR" "$RUNNER_TEMP/work"
+          echo 'model = "echo/echo"' > "$OCLANK_CONFIG_DIR/config.toml"
+          OCLANK_DOWNLOAD_URL="file://$PWD/release" sh release/install.sh
+          oclank=$HOME/.local/bin/oclank
+          test "$("$oclank" --version)" = "oclank $VERSION"
+          if [ "$RUNNER_OS" = macOS ]; then
+            codesign --verify --verbose "$oclank"
+          fi
+          cd "$RUNNER_TEMP/work"
+          "$oclank" doctor
+          test "$("$oclank" exec --model echo/echo "Hello.")" = "Hello."
+
+  publish:
+    name: publish
+    needs: install
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Attest the archives' provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/oclank-*.tar.gz
+      - name: Say that a private repository gets no attestation
+        if: ${{ github.event.repository.private }}
+        run: |
+          echo "No build-provenance attestation: GitHub offers them to public repositories." >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
