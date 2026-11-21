@@ -29,16 +29,23 @@ fn turn(
     calls: &[(&str, &str, &str)],
     answers: Vec<PromptAnswer>,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>) {
-    turn_switching(root, mode, calls, answers, None, None)
+    turn_switching(root, mode, calls, in_order(answers), None, None)
 }
 
-/// As [`turn`], switching to `switch` once the model's calls are recorded,
-/// and offering the shell when `shell` runs its commands.
+/// Answers each prompt with the next of `answers`.
+fn in_order(answers: Vec<PromptAnswer>) -> impl FnMut() -> PromptAnswer + Send + 'static {
+    let mut answers = answers.into_iter();
+    move || answers.next().expect("an unexpected prompt")
+}
+
+/// As [`turn`], each prompt answered by `answer`, switching to `switch`
+/// once the model's calls are recorded, and offering the shell when `shell`
+/// runs its commands.
 fn turn_switching(
     root: &Path,
     mode: PermissionMode,
     calls: &[(&str, &str, &str)],
-    answers: Vec<PromptAnswer>,
+    answer: impl FnMut() -> PromptAnswer + Send + 'static,
     switch: Option<PermissionMode>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
 ) -> (Vec<RecordBody>, Arc<FakeProvider>) {
@@ -55,7 +62,7 @@ fn turn_switching(
     )));
     setup.shell = shell;
     let (sender, commands) = mpsc::channel(64);
-    let answers = Mutex::new(answers.into_iter());
+    let answer = Mutex::new(answer);
     let sink = move |event: Event| {
         let EventKind::Record(appended) = &event.kind else {
             return;
@@ -64,11 +71,7 @@ fn turn_switching(
             RecordBody::ApprovalRequested(requested) => Command::Answer {
                 session: None,
                 op: requested.op,
-                answer: answers
-                    .lock()
-                    .unwrap()
-                    .next()
-                    .expect("an unexpected prompt"),
+                answer: answer.lock().unwrap()(),
             },
             RecordBody::TurnFinished(_) => Command::Quit,
             RecordBody::ModelOutput(_) => match switch {
@@ -233,6 +236,75 @@ fn an_edit_in_ask_mode_asks_records_its_intent_and_saves() {
     assert_eq!(edited.edit, Some(EditClass::Applied));
 }
 
+/// One turn in ask mode whose prompts are answered yes once `path` under
+/// `root` holds `meanwhile`, as another writer can leave it while a prompt
+/// waits.
+fn changed_while_asked(
+    root: &Path,
+    calls: &[(&str, &str, &str)],
+    path: &str,
+    meanwhile: &'static str,
+) -> Vec<RecordBody> {
+    let path = root.join(path);
+    let answer = move || {
+        fs::write(&path, meanwhile).unwrap();
+        PromptAnswer::Yes
+    };
+    turn_switching(root, PermissionMode::Ask, calls, answer, None, None).0
+}
+
+#[test]
+fn an_edit_approved_after_another_change_to_its_file_keeps_both() {
+    let root = Scratch::new();
+    root.file("notes.txt", "alpha\nomega\n");
+    let bodies = changed_while_asked(
+        &root,
+        &[
+            ("a", "read", r#"{"path":"notes.txt"}"#),
+            (
+                "b",
+                "edit",
+                r#"{"path":"notes.txt","old_string":"alpha","new_string":"beta"}"#,
+            ),
+        ],
+        "notes.txt",
+        "alpha\nomega\nzeta\n",
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("notes.txt")).unwrap(),
+        "beta\nomega\nzeta\n"
+    );
+    let edited = outcomes(&bodies)[1];
+    assert_eq!(edited.edit, Some(EditClass::Applied));
+    assert!(text(edited).contains("old_string still matched once"));
+}
+
+#[test]
+fn a_write_approved_after_its_file_changed_or_appeared_is_refused() {
+    let root = Scratch::new();
+    root.file("notes.txt", "alpha\n");
+    let calls = [
+        ("a", "read", r#"{"path":"notes.txt"}"#),
+        (
+            "b",
+            "write",
+            r#"{"path":"notes.txt","content":"replaced\n"}"#,
+        ),
+    ];
+    let changed = changed_while_asked(&root, &calls, "notes.txt", "other\n");
+    let calls = [("a", "write", r#"{"path":"new.txt","content":"replaced\n"}"#)];
+    let appeared = changed_while_asked(&root, &calls, "new.txt", "other\n");
+    for (bodies, path) in [(changed, "notes.txt"), (appeared, "new.txt")] {
+        let refused = outcomes(&bodies).last().copied().unwrap();
+        assert_eq!(refused.edit, Some(EditClass::Stale), "{path}");
+        assert_eq!(
+            fs::read_to_string(root.join(path)).unwrap(),
+            "other\n",
+            "{path}"
+        );
+    }
+}
+
 #[test]
 fn an_edit_outside_asks_every_time_even_in_auto_edit() {
     let root = Scratch::new();
@@ -287,7 +359,7 @@ fn an_edit_after_a_switch_to_read_only_is_refused_without_a_prompt() {
             ("a", "write", r#"{"path":"a.txt","content":"x"}"#),
             ("b", "write", r#"{"path":"b.txt","content":"x"}"#),
         ],
-        Vec::new(),
+        in_order(Vec::new()),
         Some(PermissionMode::ReadOnly),
         None,
     );
@@ -320,7 +392,7 @@ fn auto_edit_removes_a_file_the_session_created_and_asks_for_another() {
             ("c", "shell", r#"{"command":"rm -f scratch.txt"}"#),
             ("d", "shell", r#"{"command":"rm kept.txt"}"#),
         ],
-        vec![PromptAnswer::No],
+        in_order(vec![PromptAnswer::No]),
         None,
         Some(Arc::new(backend)),
     );
@@ -355,7 +427,7 @@ fn a_created_file_a_command_replaced_stays_unremovable_after_an_edit() {
             ),
             ("e", "shell", r#"{"command":"rm scratch.txt"}"#),
         ],
-        vec![PromptAnswer::No],
+        in_order(vec![PromptAnswer::No]),
         None,
         Some(Arc::new(backend)),
     );

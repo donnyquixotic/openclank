@@ -2,8 +2,10 @@
 //! resolved and checked: a protected or excluded path is denied. The change
 //! is computed from the file as it is now; a change that cannot apply settles
 //! before any decision. The mode then decides, and a path outside the
-//! workspace asks every time. The file's earlier content is kept for undo,
-//! the intent is synced, and only then is the change saved.
+//! workspace asks every time. An approved change is computed again from the
+//! file as it is then, by the same rule, so a change made while the prompt
+//! waited is kept or refuses the call. The file's earlier content is kept for
+//! undo, the intent is synced, and only then is the change saved.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -22,6 +24,7 @@ use crate::record::{
     PermissionMode, RecordBody, ToolIntent, ToolOutcome, ToolStatus,
 };
 use crate::tools::{Change, FileTools, WriteCall, WriteFailure};
+use crate::workspace::Location;
 use outcome::saved_outcome;
 
 const CANCELLED: &str = "Edit cancelled.";
@@ -107,12 +110,7 @@ impl Session {
             })?;
             return Ok(Ran::Finished);
         }
-        let prepared = {
-            let (files, call, location) = (Arc::clone(&files), call.clone(), location.clone());
-            self.on_worker(cancel, move || files.prepare(&call, &location))
-                .await?
-        };
-        let change = match prepared {
+        let mut change = match self.prepare(&files, &call, &location, cancel).await? {
             Ok(change) => change,
             Err(failure) => return self.failed(op, &call, failure, began).map(Into::into),
         };
@@ -146,6 +144,10 @@ impl Session {
                 if let Err(settled) = self.approve(op, display, "", offer, false, cancel).await? {
                     return Ok(settled.into());
                 }
+                change = match self.prepare(&files, &call, &location, cancel).await? {
+                    Ok(change) => change,
+                    Err(failure) => return self.failed(op, &call, failure, began).map(Into::into),
+                };
             }
             None => self.emit(EventKind::Change { op, display }),
         }
@@ -179,6 +181,20 @@ impl Session {
         }
         self.write_outcome(outcome)?;
         Ok(Ran::Finished)
+    }
+
+    /// Computes `call`'s change to the file at `location` from what it holds
+    /// now, on a worker thread.
+    async fn prepare(
+        &mut self,
+        files: &Arc<FileTools>,
+        call: &WriteCall,
+        location: &Location,
+        cancel: &CancellationToken,
+    ) -> Result<Result<Change, WriteFailure>, SessionError> {
+        let (files, call, location) = (Arc::clone(files), call.clone(), location.clone());
+        self.on_worker(cancel, move || files.prepare(&call, &location))
+            .await
     }
 
     /// Records what the session's write left at `path`: a new file becomes
