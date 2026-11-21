@@ -46,9 +46,6 @@ impl Session {
         self.attach_files(&inputs, cancel).await?;
         let mut totals = Totals::default();
         let reason = loop {
-            if totals.steps == self.max_steps {
-                break TurnEnd::MaxSteps;
-            }
             if let step::Next::End(reason) = self.step(cancel, &mut totals).await? {
                 break reason;
             }

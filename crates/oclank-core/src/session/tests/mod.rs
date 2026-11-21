@@ -123,13 +123,9 @@ struct Harness {
 struct Options {
     /// The session model has no price.
     unpriced: bool,
-    max_steps: u32,
 }
 
-const PLAIN: Options = Options {
-    unpriced: false,
-    max_steps: 8,
-};
+const PLAIN: Options = Options { unpriced: false };
 
 fn writer(store: &Store) -> Writer {
     writer_knowing(store, &[])
@@ -167,7 +163,6 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
             idle_timeout: Duration::from_secs(60),
             total_timeout: Duration::from_secs(600),
         },
-        max_steps: options.max_steps,
         files: None,
         shell: None,
         full_auto_without_shell: None,
@@ -357,25 +352,6 @@ fn a_provider_for_another_endpoint_is_refused() {
         panic!("a session started on the wrong endpoint");
     };
     assert!(matches!(error, SessionError::WrongEndpoint { .. }));
-}
-
-#[test]
-fn the_step_limit_ends_a_model_that_keeps_calling() {
-    let options = Options {
-        max_steps: 2,
-        ..PLAIN
-    };
-    let mut h = harness_with(
-        vec![
-            calls(&[("c1", "read", "{}")]),
-            calls(&[("c2", "read", "{}")]),
-        ],
-        &options,
-    );
-    let finished = h.say("Go.");
-    assert_eq!(finished.reason, TurnEnd::MaxSteps);
-    assert_eq!(finished.steps, 2);
-    assert_eq!(h.provider.requests().len(), 2);
 }
 
 #[test]

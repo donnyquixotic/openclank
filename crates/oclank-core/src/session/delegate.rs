@@ -310,7 +310,6 @@ impl Session {
                 cache_boundary: true,
             }],
             limits: self.limits,
-            max_steps: self.max_steps,
             files: match place {
                 Some(place) => Some(Arc::clone(&place.files)),
                 None => self
@@ -434,13 +433,6 @@ pub(super) fn ending(child: &Session, finished: TurnFinished) -> (ToolStatus, St
             )
         }
         TurnEnd::Cancelled => (ToolStatus::Cancelled, STOPPED.to_owned()),
-        TurnEnd::MaxSteps => (
-            ToolStatus::Error,
-            format!(
-                "The agent stopped at its limit of {} model requests before it finished. Any changes it made remain.",
-                finished.steps
-            ),
-        ),
         TurnEnd::Error | TurnEnd::Interrupted => (
             ToolStatus::Error,
             format!(

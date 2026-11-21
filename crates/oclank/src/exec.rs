@@ -29,8 +29,8 @@ use text::{Terminals, Text};
 mod finish;
 mod text;
 
-/// Headless mode's exit code for a failure, and for a turn that ended at
-/// its step limit or was interrupted.
+/// Headless mode's exit code for a failure, and for a turn that was
+/// interrupted.
 const ERROR: u8 = 1;
 
 /// What `exec` says when a resumed session sets input queued before it ended
