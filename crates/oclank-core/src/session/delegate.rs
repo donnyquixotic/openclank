@@ -110,7 +110,7 @@ impl Session {
             return self.finish_call(op, ToolStatus::Ok, None, None, 0, &text);
         }
         let finished = self.run_child(&mut child, cancel).await?;
-        self.take_answers(&child)?;
+        self.take_answers()?;
         let (status, text) = ending(&child, finished);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let shown = self.bounded(&text);
@@ -229,7 +229,9 @@ impl Session {
         if !background {
             child.mode = Arc::clone(&self.mode);
         }
+        // It starts with the answers this session took, and takes the rest.
         child.lasting = Arc::clone(&self.lasting);
+        child.lasting_taken = self.lasting_taken;
         child.agent_tools.clone_from(&agent.tools);
         child.outside_reads.clone_from(&self.outside_reads);
         child.ending = self.ending;
@@ -299,17 +301,10 @@ impl Session {
         }
     }
 
-    /// Keeps what the agent's approvals allowed for the rest of the session:
-    /// the directories read outside the workspace and the rules "always"
-    /// saved; and records the mode they share, which an answer of its may
-    /// have switched.
-    fn take_answers(&mut self, child: &Self) -> Result<(), SessionError> {
-        for directory in &child.outside_reads {
-            if !self.outside_reads.contains(directory) {
-                self.outside_reads.push(directory.clone());
-            }
-        }
-        self.rules = Arc::clone(&child.rules);
+    /// Takes the lasting answers the agent gave, and records the mode they
+    /// share, which an answer of its may have switched.
+    fn take_answers(&mut self) -> Result<(), SessionError> {
+        self.take_lasting()?;
         let mode = self.mode();
         if self.fold()?.mode != Some(mode) {
             self.append(RecordBody::Mode(ModeSet { mode }))?;

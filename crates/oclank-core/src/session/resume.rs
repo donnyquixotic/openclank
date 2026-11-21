@@ -25,9 +25,6 @@ const INTERRUPTED_COMMAND: &str = "The session ended while it was running, so it
 /// What the model is told of a delegation that may have run.
 const INTERRUPTED_DELEGATION: &str = "The session ended while this agent was running, so it may have completed and changed files. Check them before delegating again.";
 
-/// What the model is told of a background agent the session ended during.
-const INTERRUPTED_AGENT: &str = "The session ended while this agent ran, so it didn't finish and wasn't restarted. Any changes it made remain.";
-
 /// What the model is told of a call that never ran.
 const NOT_RUN: &str = "The session ended before this call ran.";
 
@@ -123,7 +120,7 @@ impl Session {
                     child: delegated.child,
                     label,
                     ending: AgentEnding::Interrupted,
-                    text: INTERRUPTED_AGENT.to_owned(),
+                    text: super::background::INTERRUPTED.to_owned(),
                 })
             })
             .collect();

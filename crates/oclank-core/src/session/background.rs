@@ -20,7 +20,9 @@ use super::commands::{DRAIN_LIMIT, Refusal};
 use super::{Session, SessionError};
 use crate::frontend::Command;
 use crate::permissions::Rule;
-use crate::record::{AgentEnding, AgentReport, RecordBody, SessionId, TurnEnd, TurnFinished};
+use crate::record::{
+    AgentEnding, AgentReport, PermissionMode, RecordBody, SessionId, TurnEnd, TurnFinished,
+};
 
 /// The most background agents that run at once.
 pub(super) const MAX_RUNNING: usize = 6;
@@ -45,17 +47,22 @@ pub(super) struct Ended {
     stopped: bool,
 }
 
-/// The lasting answers given in any thread of a session: directories read
-/// outside the workspace, and the rules and hosts "always" saved.
-#[derive(Default)]
-pub(super) struct Lasting {
-    reads: Vec<PathBuf>,
-    rules: Vec<Rule>,
-    hosts: Vec<(String, PathBuf)>,
+/// A lasting answer given in one thread of a session, which every thread
+/// takes once.
+pub(super) enum Lasting {
+    /// Yes for the session to an edit: ask mode becomes auto-edit.
+    Edits,
+    /// Reads beneath this directory outside the workspace.
+    Read(PathBuf),
+    /// Rules "always" saved.
+    Rules(Vec<Rule>),
+    /// A host "always" saved, with the file it was saved to.
+    Host(String, PathBuf),
 }
 
-/// Shared by a session and its background agents.
-pub(super) type SharedLasting = Arc<Mutex<Lasting>>;
+/// The lasting answers of a session and its background agents, in the
+/// order given.
+pub(super) type SharedLasting = Arc<Mutex<Vec<Lasting>>>;
 
 impl Session {
     /// Runs `child`'s turn in the background as `label`, until it ends or
@@ -109,7 +116,7 @@ impl Session {
     pub(super) fn report_ended(&mut self) -> Result<(), SessionError> {
         for ended in mem::take(&mut self.ended) {
             let (ending, text) = match ended.finished {
-                Ok(finished) => report(&ended.child, finished, ended.stopped),
+                Ok(finished) => report(&ended.child, finished, ended.stopped, self.quitting),
                 Err(error) => (
                     AgentEnding::Failed,
                     format!("The agent failed: {error}. Any changes it made remain."),
@@ -167,65 +174,57 @@ impl Session {
         self.report_ended()
     }
 
-    /// Records a lasting read answer for every thread, and takes it here.
-    pub(super) fn last_read(&mut self, directory: PathBuf) {
-        self.lasting_mut().reads.push(directory);
-        self.take_lasting();
+    /// Records `answer` for every thread, and takes it here.
+    pub(super) fn last(&mut self, answer: Lasting) -> Result<(), SessionError> {
+        self.lasting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(answer);
+        self.take_lasting()
     }
 
-    /// Records rules "always" saved for every thread, and takes them here.
-    pub(super) fn last_rules(&mut self, rules: Vec<Rule>) {
-        self.lasting_mut().rules.extend(rules);
-        self.take_lasting();
-    }
-
-    /// Records a host "always" saved for every thread, and takes it here.
-    pub(super) fn last_host(&mut self, host: String, source: PathBuf) {
-        self.lasting_mut().hosts.push((host, source));
-        self.take_lasting();
-    }
-
-    /// Takes the lasting answers any thread gave that this one lacks.
-    pub(super) fn take_lasting(&mut self) {
+    /// Takes the lasting answers given since this thread last took them,
+    /// each once: a rule removed from its file and reloaded stays removed.
+    pub(super) fn take_lasting(&mut self) -> Result<(), SessionError> {
         let lasting = Arc::clone(&self.lasting);
+        // Answers are pushed whole, so a panicking holder left them valid.
         let lasting = lasting.lock().unwrap_or_else(PoisonError::into_inner);
-        for directory in &lasting.reads {
-            if !self.outside_reads.contains(directory) {
-                self.outside_reads.push(directory.clone());
+        for answer in lasting.iter().skip(self.lasting_taken) {
+            match answer {
+                Lasting::Edits if self.mode() == PermissionMode::Ask => {
+                    self.change_mode(PermissionMode::AutoEdit)?;
+                }
+                Lasting::Edits => {}
+                Lasting::Read(directory) => {
+                    if !self.outside_reads.contains(directory) {
+                        self.outside_reads.push(directory.clone());
+                    }
+                }
+                Lasting::Rules(rules) => Arc::make_mut(&mut self.rules).extend(rules.clone()),
+                Lasting::Host(host, source) => {
+                    Arc::make_mut(&mut self.rules).allow_fetch(host.clone(), source);
+                }
             }
         }
-        let rules: Vec<Rule> = lasting
-            .rules
-            .iter()
-            .filter(|rule| !self.rules.rules().contains(rule))
-            .cloned()
-            .collect();
-        let hosts: Vec<&(String, PathBuf)> = lasting
-            .hosts
-            .iter()
-            .filter(|(host, _)| !self.rules.allows_fetch(host))
-            .collect();
-        if rules.is_empty() && hosts.is_empty() {
-            return;
-        }
-        let own = Arc::make_mut(&mut self.rules);
-        own.extend(rules);
-        for (host, source) in hosts {
-            own.allow_fetch(host.clone(), source);
-        }
-    }
-
-    fn lasting_mut(&self) -> std::sync::MutexGuard<'_, Lasting> {
-        // Lists pushed whole, so a panicking holder left them valid.
-        self.lasting.lock().unwrap_or_else(PoisonError::into_inner)
+        self.lasting_taken = lasting.len();
+        Ok(())
     }
 }
 
+/// What the model is told of a background agent the session ended during.
+pub(super) const INTERRUPTED: &str = "The session ended while this agent ran, so it didn't finish and wasn't restarted. Any changes it made remain.";
+
 /// How a background agent whose turn `finished` ended, and what the model
-/// is told.
-fn report(child: &Session, finished: TurnFinished, stopped: bool) -> (AgentEnding, String) {
+/// is told; one stopped by a quit was interrupted.
+fn report(
+    child: &Session,
+    finished: TurnFinished,
+    stopped: bool,
+    quitting: bool,
+) -> (AgentEnding, String) {
     let ending = match finished.reason {
         TurnEnd::Completed => AgentEnding::Finished,
+        TurnEnd::Cancelled if stopped && quitting => AgentEnding::Interrupted,
         TurnEnd::Cancelled if stopped => AgentEnding::Stopped,
         TurnEnd::Cancelled | TurnEnd::MaxSteps | TurnEnd::Error | TurnEnd::Interrupted => {
             AgentEnding::Failed
@@ -235,7 +234,8 @@ fn report(child: &Session, finished: TurnFinished, stopped: bool) -> (AgentEndin
         AgentEnding::Stopped => {
             "The user stopped the agent before it finished. Any changes it made remain.".to_owned()
         }
-        _ => super::delegate::ending(child, finished).1,
+        AgentEnding::Interrupted => INTERRUPTED.to_owned(),
+        AgentEnding::Finished | AgentEnding::Failed => super::delegate::ending(child, finished).1,
     };
     (ending, text)
 }

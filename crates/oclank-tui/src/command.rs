@@ -27,6 +27,8 @@ pub(crate) enum Typed {
     Undo,
     /// `/diff`: the working tree's changes.
     Diff,
+    /// `/tasks`: the background agents, to stop one or all.
+    Tasks,
     /// `/init`: ask the model to draft an AGENTS.md, with what the user
     /// typed after it, trimmed; empty when nothing.
     Init(String),
@@ -52,7 +54,7 @@ pub(crate) const PLAN_CHOICES: [&str; 3] = [
 pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 28] = [
+pub(crate) const HELP: [&str; 29] = [
     "commands:",
     "  /help                this list",
     "  /models              the models you can switch to, with prices and context",
@@ -65,6 +67,7 @@ pub(crate) const HELP: [&str; 28] = [
     "  /undo                put back the files the last turn changed; again for the turn before",
     "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)",
     "  /diff                the working tree's changes, untracked files included",
+    "  /tasks               the background agents: x stops one, X stops all",
     "  /init [text]         have the model draft an AGENTS.md",
     "  /plan <task>         explore read-only and propose a plan to accept",
     "  /commit [text]       commit the changes in the repository's own style",
@@ -130,7 +133,7 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 12] = [
+pub const COMMANDS: [&str; 13] = [
     "compact",
     "config",
     "cost",
@@ -142,6 +145,7 @@ pub const COMMANDS: [&str; 12] = [
     "permissions",
     "plan",
     "resume",
+    "tasks",
     "undo",
 ];
 
@@ -158,6 +162,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("compact", _)) => Typed::Compact,
         Some(("undo", _)) => Typed::Undo,
         Some(("diff", _)) => Typed::Diff,
+        Some(("tasks", _)) => Typed::Tasks,
         Some(("init", rest)) => Typed::Init(rest.trim().to_owned()),
         Some(("plan", rest)) => Typed::Plan(rest.trim().to_owned()),
         _ => Typed::Input(text),

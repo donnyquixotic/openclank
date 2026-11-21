@@ -88,6 +88,8 @@ pub struct App {
     planning: bool,
     /// The agents the session delegated to, by their sessions.
     agents: HashMap<SessionId, agents::Agent>,
+    /// The background agents, in the order they started.
+    background: Vec<SessionId>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -114,6 +116,8 @@ enum Picking {
     Plan,
     /// `/config`'s panel.
     Settings,
+    /// `/tasks`, whose keys stop agents.
+    Tasks,
     /// The choices for one of the panel's settings.
     Setting(Setting),
 }
@@ -389,6 +393,13 @@ impl App {
             }
             return answer;
         }
+        if let Some((picker, Picking::Tasks)) = &self.picker
+            && let KeyCode::Char(typed @ ('x' | 'X')) = key.code
+        {
+            let selected = picker.selected();
+            self.picker = None;
+            return self.stop_agents(typed == 'X', selected);
+        }
         if let Some((picker, picking)) = &mut self.picker
             && !ctrl
         {
@@ -461,7 +472,8 @@ impl App {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
-            Picking::Plan => None,
+            // Enter picks nothing in `/tasks`; its keys stop agents.
+            Picking::Plan | Picking::Tasks => None,
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
@@ -528,6 +540,10 @@ impl App {
             }
             Typed::Models => {
                 self.show_models();
+                None
+            }
+            Typed::Tasks => {
+                self.open_tasks();
                 None
             }
             Typed::Plan(task) if task.is_empty() => {

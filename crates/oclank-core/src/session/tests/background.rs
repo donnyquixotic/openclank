@@ -2,16 +2,20 @@
 //! session, at most six at once, and its report reaches the model at the
 //! next step, or starts a turn when none runs.
 
+use std::fs;
 use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
+use std::time::Instant;
 
 use tokio::sync::mpsc;
 
 use super::delegate::{Delegation, delegating};
 use super::*;
-use crate::frontend::{Command, Submission};
+use crate::frontend::{Command, PromptAnswer, Submission};
+use crate::permissions::{Decision, Rule};
 use crate::record::{AgentEnding, AgentReport, SessionId, ShutdownReason, ToolOutcome, ToolStatus};
+use crate::session::background::Lasting;
 use crate::session::inbox::Inbound;
 
 /// A session whose agents run on their own model, which answers with
@@ -330,4 +334,136 @@ fn a_mode_switch_after_an_agent_starts_does_not_change_what_it_may_do() {
         decided.result
     );
     assert!(ran.lock().unwrap().is_empty());
+}
+
+/// The background agents' sessions, in the order they started.
+fn agent_records(d: &Delegation) -> Vec<Vec<Record>> {
+    children(&d.parent_records())
+        .into_iter()
+        .map(|child| crate::record::read(&d.store.0, child).unwrap())
+        .collect()
+}
+
+fn asked(records: &[Record]) -> Option<Op> {
+    records.iter().find_map(|record| match &record.body {
+        RecordBody::ApprovalRequested(requested) => Some(requested.op),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_answer_reaches_only_the_agent_whose_session_it_names() {
+    let backend = shell::Backend::default();
+    let ran = Arc::clone(&backend.ran);
+    let build = || calls(&[("s1", "shell", r#"{"command":"make build"}"#)]);
+    let agents = Arc::new(FakeProvider::new(vec![build(), build(), reply("Built.")]));
+    let models = FakeModels {
+        models: vec![("agents".to_owned(), agents)],
+        ..FakeModels::default()
+    };
+    let roles = Roles {
+        agents: Some("fake/agents".parse().unwrap()),
+        ..Roles::default()
+    };
+    let mut d = Delegation::with(
+        &[],
+        vec![delegating_many(2), reply("Waiting.")],
+        PermissionMode::Ask,
+        Some(backend),
+        models,
+        roles,
+    );
+    let (_sender, commands) = mpsc::channel(8);
+    d.session.inbox = Some(commands);
+    d.say("Build twice.");
+    let sessions = agent_records(&d);
+    let (first, second) = (asked(&sessions[0]).unwrap(), asked(&sessions[1]).unwrap());
+    // The same operation in both sessions, told apart by the session.
+    assert_eq!(first, second);
+    let ids = children(&d.parent_records());
+    d.session
+        .handle(
+            Inbound::Command(Command::Answer {
+                session: Some(ids[1]),
+                op: second,
+                answer: PromptAnswer::Yes,
+            }),
+            None,
+        )
+        .unwrap();
+    // Until one ends or a deadline passes, so an answer that reaches no one
+    // fails below instead of waiting forever.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    block_on(poll_fn(|cx| {
+        d.session.poll_background(cx);
+        if d.session.background.len() == 1 || Instant::now() > deadline {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }));
+    d.session.report_ended().unwrap();
+    assert_eq!(*ran.lock().unwrap(), ["make build"]);
+    assert_eq!(reports(&d.parent_records())[0].child, ids[1]);
+    d.session.stop_agents(None);
+    d.run_agents_until(0);
+    assert_eq!(ran.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn yes_for_the_session_to_an_edit_reaches_an_agent_already_running() {
+    let gate = Arc::new(AtomicBool::new(false));
+    let mut waiting = vec![Scripted::Gate(Arc::clone(&gate))];
+    waiting.extend(calls(&[("g1", "glob", r#"{"pattern":"*.rs"}"#)]));
+    // Its next step takes the answer.
+    let mut d = background(
+        vec![delegating("explorer", "Look."), reply("Waiting.")],
+        vec![waiting, reply("Done.")],
+    );
+    d.say("Look.");
+    // As an approval in this session does for edits.
+    d.session.change_mode(PermissionMode::AutoEdit).unwrap();
+    d.session.last(Lasting::Edits).unwrap();
+    gate.store(true, Ordering::SeqCst);
+    d.run_agents_until(0);
+    let modes: Vec<PermissionMode> = agent_records(&d)[0]
+        .iter()
+        .filter_map(|record| match &record.body {
+            RecordBody::Mode(set) => Some(set.mode),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(modes, [PermissionMode::Ask, PermissionMode::AutoEdit]);
+}
+
+#[test]
+fn an_always_rule_removed_from_its_file_stays_removed_after_the_next_reload() {
+    let mut d = background(vec![], vec![]);
+    let source = d.root.join("config/rules.toml");
+    let rule = Rule::parse(Decision::Allow, "git push", &source).unwrap();
+    d.session.last(Lasting::Rules(vec![rule.clone()])).unwrap();
+    assert!(d.session.rules.rules().contains(&rule));
+    // Removed from the file, as the rules are reloaded at the next turn.
+    fs::write(&source, "").unwrap();
+    d.session.reload_rules();
+    d.session.take_lasting().unwrap();
+    assert!(!d.session.rules.rules().contains(&rule));
+}
+
+#[test]
+fn quitting_with_an_agent_running_stops_it_and_reports_it_interrupted() {
+    let mut d = background(
+        vec![delegating("explorer", "Look."), reply("Waiting.")],
+        vec![vec![Scripted::Silent]],
+    );
+    d.say("Look.");
+    let (sender, commands) = mpsc::channel(8);
+    sender.try_send(Command::Quit).unwrap();
+    let Delegation { store, session, .. } = d;
+    let id = session.writer.session();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    let records = crate::record::read(&store.0, id).unwrap();
+    let reported = reports(&records);
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].ending, AgentEnding::Interrupted);
 }

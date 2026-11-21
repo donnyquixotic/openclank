@@ -1539,6 +1539,61 @@ mod delegation {
         );
     }
 
+    /// `child`'s task, as its session records it.
+    fn tasked(child: &str, task: &str) -> Event {
+        in_session(
+            child,
+            RecordBody::UserInput(UserInput {
+                text: task.to_owned(),
+                source: InputSource::Delegate,
+                state: InputState::Immediate,
+            }),
+        )
+    }
+
+    #[test]
+    fn tasks_lists_the_background_agents_and_x_stops_the_selected_one_and_capital_x_all() {
+        let mut app = app();
+        assert_eq!(app.submitted("/tasks".to_owned()), None);
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("No agent has run in the background"),
+            "{text}"
+        );
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&tasked(CHILD, "Find the retries.\nAll of them."));
+        app.apply(&in_background(SECOND, "explorer-2"));
+        app.apply(&tasked(SECOND, "List the callers."));
+        app.submitted("/tasks".to_owned());
+        let menu = screen(&app);
+        assert!(
+            menu.contains("explorer-1  Find the retries.  0 steps"),
+            "{menu}"
+        );
+        assert!(menu.contains("explorer-2  List the callers."), "{menu}");
+        assert!(menu.contains("x to stop, X to stop all"), "{menu}");
+        app.key(key(KeyCode::Down));
+        assert_eq!(
+            app.key(key(KeyCode::Char('x'))),
+            Some(Command::StopAgent(id(SECOND)))
+        );
+        app.submitted("/tasks".to_owned());
+        assert_eq!(app.key(key(KeyCode::Char('X'))), Some(Command::StopAgents));
+        // An agent that ended has nothing to stop.
+        app.apply(&in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(CHILD),
+                label: "explorer-1".to_owned(),
+                ending: AgentEnding::Finished,
+                text: "Done.".to_owned(),
+            }),
+        ));
+        app.submitted("/tasks".to_owned());
+        assert!(screen(&app).contains("explorer-1  Find the retries.  finished"));
+        assert_eq!(app.key(key(KeyCode::Char('x'))), None);
+    }
+
     #[test]
     fn an_agents_errors_show_naming_it_and_its_mode_is_the_sessions() {
         let mut app = app();

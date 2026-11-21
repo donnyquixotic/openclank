@@ -267,6 +267,8 @@ pub struct Session {
     ended: Vec<background::Ended>,
     /// Shared with the background agents.
     lasting: background::SharedLasting,
+    /// How many of the lasting answers this session has taken.
+    lasting_taken: usize,
     /// The token [`Session::run`] quits on, which cancels the running turn
     /// before the quit is seen between turns.
     quit: Option<CancellationToken>,
@@ -403,6 +405,7 @@ impl Session {
             background: Vec::new(),
             ended: Vec::new(),
             lasting: background::SharedLasting::default(),
+            lasting_taken: 0,
             quit: None,
             ending: Ending::Interactive,
         })

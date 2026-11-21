@@ -16,6 +16,8 @@ pub(crate) struct Picker {
     /// Never empty.
     items: Vec<String>,
     selected: usize,
+    /// How the keys work, in place of picking with Enter.
+    keys: Option<String>,
 }
 
 /// What a key did to the list.
@@ -37,7 +39,21 @@ impl Picker {
             heading: heading.to_owned(),
             selected: selected.min(items.len() - 1),
             items,
+            keys: None,
         })
+    }
+
+    /// The list, saying `keys` is how its keys work.
+    pub(crate) fn with_keys(self, keys: &str) -> Self {
+        Self {
+            keys: Some(keys.to_owned()),
+            ..self
+        }
+    }
+
+    /// The index of the selected item.
+    pub(crate) const fn selected(&self) -> usize {
+        self.selected
     }
 
     /// Moves, picks or closes; any other key leaves the list as it is.
@@ -79,9 +95,11 @@ impl Picker {
         } else {
             String::new()
         };
-        rows.push(Row::plain(&format!(
-            "↑↓ to move, Enter to pick, Esc to close{more}"
-        )));
+        let keys = self
+            .keys
+            .as_deref()
+            .unwrap_or("↑↓ to move, Enter to pick, Esc to close");
+        rows.push(Row::plain(&format!("{keys}{more}")));
         rows
     }
 }

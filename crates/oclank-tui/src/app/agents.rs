@@ -14,9 +14,11 @@ use oclank_core::record::{
 use oclank_core::tools::WebFetchArgs;
 use serde_json::Value;
 
-use super::{App, kind};
+use super::{App, Picking, kind};
+use crate::picker::Picker;
 use crate::prompt::Prompt;
 use crate::status;
+use oclank_core::frontend::Command;
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
@@ -31,6 +33,10 @@ pub(super) struct Agent {
     latest: Option<String>,
     /// The tool each of its calls names, which decides a prompt's kind.
     tools: HashMap<Op, String>,
+    /// The first line of its task.
+    task: String,
+    /// How it ended, once its report came.
+    ending: Option<AgentEnding>,
 }
 
 impl Agent {
@@ -64,8 +70,13 @@ impl App {
                 spent: Spending::default(),
                 latest: None,
                 tools: HashMap::new(),
+                task: String::new(),
+                ending: None,
             },
         );
+        if delegated.label.is_some() {
+            self.background.push(delegated.child);
+        }
     }
 
     /// Takes in `event` when it is a delegated agent's, and says whether
@@ -94,6 +105,14 @@ impl App {
                 agent.tools.insert(call.op, call.tool.clone());
             }
             RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
+            RecordBody::UserInput(input) if agent.task.is_empty() => {
+                input
+                    .text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .clone_into(&mut agent.task);
+            }
             RecordBody::Error(error) => {
                 self.transcript
                     .agent_error(&format!("{}: {}", agent.name, error.message));
@@ -129,17 +148,54 @@ impl App {
 
     /// Shows the line a background agent's report ends it with.
     pub(super) fn reported(&mut self, report: &AgentReport) {
-        let how = match report.ending {
-            AgentEnding::Finished => "finished",
-            AgentEnding::Failed => "failed",
-            AgentEnding::Stopped => "stopped",
-            AgentEnding::Interrupted => "interrupted",
-        };
-        let line = match self.agents.get(&report.child) {
-            Some(agent) => format!("{} {how} · {}", report.label, agent.progress()),
+        let how = ended(report.ending);
+        let line = match self.agents.get_mut(&report.child) {
+            Some(agent) => {
+                agent.ending = Some(report.ending);
+                format!("{} {how} · {}", report.label, agent.progress())
+            }
             None => format!("{} {how}", report.label),
         };
         self.transcript.notice(&[line]);
+    }
+
+    /// Opens `/tasks`: each background agent of the session, with its
+    /// task and how far it got.
+    pub(super) fn open_tasks(&mut self) {
+        let items: Vec<String> = self
+            .background
+            .iter()
+            .filter_map(|child| self.agents.get(child))
+            .map(|agent| {
+                let state = match agent.ending {
+                    None => agent.progress(),
+                    Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
+                };
+                format!("{}  {}  {state}", agent.name, agent.task)
+            })
+            .collect();
+        match Picker::new("Background agents:", items, 0) {
+            Some(picker) => {
+                let picker = picker.with_keys("↑↓ to move, x to stop, X to stop all, Esc to close");
+                self.picker = Some((picker, Picking::Tasks));
+            }
+            None => self
+                .transcript
+                .notice(&["No agent has run in the background in this session."]),
+        }
+    }
+
+    /// Stops every background agent for `all`, and otherwise the one at
+    /// `index` of `/tasks`, if it still runs.
+    pub(super) fn stop_agents(&self, all: bool, index: usize) -> Option<Command> {
+        if all {
+            return Some(Command::StopAgents);
+        }
+        let child = *self.background.get(index)?;
+        self.agents
+            .get(&child)
+            .is_some_and(|agent| agent.ending.is_none())
+            .then_some(Command::StopAgent(child))
     }
 
     /// Opens `prompt`, or queues it behind the one open: approvals open one
@@ -177,5 +233,15 @@ fn step(intent: &ToolIntent) -> String {
     match ["path", "pattern", "url"].into_iter().find_map(arg) {
         Some(what) => format!("{} {}", intent.tool, line(what)),
         None => intent.tool.clone(),
+    }
+}
+
+/// How an agent that ended so is described.
+const fn ended(ending: AgentEnding) -> &'static str {
+    match ending {
+        AgentEnding::Finished => "finished",
+        AgentEnding::Failed => "failed",
+        AgentEnding::Stopped => "stopped",
+        AgentEnding::Interrupted => "interrupted",
     }
 }
