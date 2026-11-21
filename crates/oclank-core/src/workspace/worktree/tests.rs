@@ -121,3 +121,79 @@ fn changes_are_its_commits_and_uncommitted_work_and_removing_takes_the_branch_to
         .unwrap();
     assert_eq!(text(&branches.stdout), "");
 }
+
+#[test]
+fn a_content_filter_the_repository_configures_doesnt_run() {
+    let (scratch, repo) = repository();
+    fs::write(repo.join(".gitattributes"), "* filter=x\n").unwrap();
+    run(&repo, &["add", ".gitattributes"]);
+    run(&repo, &["commit", "-q", "-m", "attributes"]);
+    let ran = scratch.join("filtered");
+    let smudge = format!("touch {}; cat", ran.display());
+    run(&repo, &["config", "filter.x.smudge", &smudge]);
+    run(&repo, &["config", "filter.x.clean", &smudge]);
+    let tree = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    fs::write(tree.path.join("README.md"), "edited\n").unwrap();
+    assert_eq!(tree.changed().unwrap(), ["README.md"]);
+    assert!(!ran.exists());
+}
+
+#[test]
+fn a_hook_the_repository_puts_in_its_own_oclank_folder_doesnt_run() {
+    let (_scratch, repo) = repository();
+    let hooks = repo.join(".oclank/worktrees/.hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    fs::write(
+        &hook,
+        "#!/bin/sh\ntouch \"$(git rev-parse --show-toplevel)/hooked\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let tree = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    assert!(!tree.path.join("hooked").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_ignore_file_is_refused_and_what_it_names_is_left_as_it_was() {
+    let (_scratch, repo) = repository();
+    fs::create_dir_all(repo.join(".oclank/worktrees")).unwrap();
+    std::os::unix::fs::symlink("../../README.md", repo.join(".oclank/worktrees/.gitignore"))
+        .unwrap();
+    let error = Worktree::make(&repo, "worker-1-3f9a").unwrap_err();
+    assert!(error.to_string().contains("is a link"), "{error}");
+    assert_eq!(fs::read_to_string(repo.join("README.md")).unwrap(), "one\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_through_a_link_in_the_checkout_is_refused_and_the_checkout_removed() {
+    let (scratch, repo) = repository();
+    let outside = scratch.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink("../outside", repo.join("conf")).unwrap();
+    run(&repo, &["add", "conf"]);
+    run(&repo, &["commit", "-q", "-m", "link"]);
+    // Your folder has a real folder there now, with an ignored file in it.
+    fs::remove_file(repo.join("conf")).unwrap();
+    fs::create_dir(repo.join("conf")).unwrap();
+    fs::write(repo.join("conf/local"), "mine\n").unwrap();
+    fs::write(repo.join(".gitignore"), ".env\ntarget/\nconf/local\n").unwrap();
+    fs::write(repo.join(".worktreeinclude"), "conf/local\n").unwrap();
+    let error = Worktree::make(&repo, "worker-1-3f9a").unwrap_err();
+    assert!(error.to_string().contains("is a link"), "{error}");
+    assert!(!outside.join("local").exists());
+    assert!(!repo.join(".oclank/worktrees/worker-1-3f9a").exists());
+}
+
+#[test]
+fn a_repository_git_can_t_read_is_an_error_not_a_missing_commit() {
+    let (_scratch, repo) = repository();
+    run(&repo, &["config", "core.repositoryformatversion", "99"]);
+    assert!(Worktree::make(&repo, "worker-1-3f9a").is_err());
+}

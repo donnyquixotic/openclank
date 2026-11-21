@@ -131,7 +131,11 @@ impl Session {
                     format!("The agent failed: {error}. Any changes it made remain."),
                 ),
             };
-            let (files, left) = ended.checkout.as_ref().map(changes).unwrap_or_default();
+            let (files, left) = ended
+                .checkout
+                .as_ref()
+                .map(|checkout| changes(checkout, true))
+                .unwrap_or_default();
             let text = self.bounded(&format!("{text}{left}"));
             self.append(RecordBody::AgentReport(AgentReport {
                 child: ended.child.writer.session(),
@@ -252,16 +256,24 @@ fn report(
 }
 
 /// What a writer's `checkout` changed, and what the model is told of it.
-/// One that changed nothing is removed at once.
-fn changes(checkout: &Worktree) -> (Vec<String>, String) {
+/// One that changed nothing is removed at once where it may be, `removing`.
+pub(super) fn changes(checkout: &Worktree, removing: bool) -> (Vec<String>, String) {
     match checkout.changed() {
-        Ok(files) if files.is_empty() => {
+        Ok(files) if files.is_empty() && removing => {
             let removed = match checkout.remove() {
                 Ok(()) => "so its checkout was removed".to_owned(),
                 Err(error) => format!("and its checkout couldn't be removed: {error}"),
             };
             (files, format!("\n\nIt changed no files, {removed}."))
         }
+        Ok(files) if files.is_empty() => (
+            files,
+            format!(
+                "\n\nIts checkout at {} on branch {} holds no change.",
+                checkout.path.display(),
+                checkout.branch
+            ),
+        ),
         Ok(files) => {
             let text = format!(
                 "\n\nIts changes are in its checkout at {} on branch {}, not in the user's folder yet: {}.",

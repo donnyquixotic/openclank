@@ -119,20 +119,22 @@ impl Session {
                         if report.child == delegated.child)
                 });
                 // A writer's checkout stays, with what it changed so far.
-                let files = delegated
-                    .checkout
-                    .as_ref()
-                    .and_then(|checkout| {
-                        Worktree::at(Path::new(&checkout.path), &checkout.branch, &checkout.base)
-                            .changed()
-                            .ok()
-                    })
-                    .unwrap_or_default();
+                let (files, kept) = delegated.checkout.as_ref().map_or_else(
+                    || (Vec::new(), String::new()),
+                    |checkout| {
+                        let tree = Worktree::at(
+                            Path::new(&checkout.path),
+                            &checkout.branch,
+                            &checkout.base,
+                        );
+                        super::background::changes(&tree, false)
+                    },
+                );
                 (!reported).then(|| AgentReport {
                     child: delegated.child,
                     label,
                     ending: AgentEnding::Interrupted,
-                    text: super::background::INTERRUPTED.to_owned(),
+                    text: format!("{}{kept}", super::background::INTERRUPTED),
                     files,
                 })
             })

@@ -2,15 +2,15 @@
 //! the agent's prompt, tools and model, under this session's mode, rules and
 //! session answers as they stand. The agent sees nothing of this
 //! conversation, and its records and events carry its own session id. An
-//! agent without `edit` or `write` runs in the background (see
-//! [`background`](super::background)): the call returns at once, and its
-//! report comes later. Any other agent's final message is the call's
-//! result; while it runs, this session serves the front-end, passing the
-//! agent's approval answers on to it and queuing input for the next turn
-//! here. The two share one mode, so a switch, `/plan` or an answer that
-//! allows edits for the rest of the session holds for both in the order
-//! they happen; the directories and rules its answers allow hold here once
-//! it ends.
+//! agent without `edit` or `write`, and in a Git repository with a commit
+//! any agent, runs in the background (see [`background`](super::background)):
+//! the call returns at once, and its report comes later. A writer there
+//! works in its own checkout, with its own commands and sandbox. Elsewhere
+//! a writer's final message is the call's result; while it runs, this
+//! session serves the front-end, passing the agent's approval answers on to
+//! it and queuing input for the next turn here. The two share one mode, so
+//! a switch, `/plan` or an answer that allows edits for the rest of the
+//! session holds for both in the order they happen.
 
 use std::future::poll_fn;
 use std::io;
@@ -30,10 +30,11 @@ use super::model::{Active, Roles};
 use super::{Session, SessionError, Setup};
 use crate::agents::{Agent, AgentModel, Agents};
 use crate::frontend::Command;
+use crate::permissions::Rules;
 use crate::provider::{ModelRef, SystemBlock};
 use crate::record::{
     Checkout, ChildOf, Delegated, ErrorClass, ErrorInfo, InputSource, JsonObject, ModeSet, Op,
-    RecordBody, ToolIntent, ToolStatus, TurnEnd, TurnFinished, Writer,
+    PermissionMode, RecordBody, ToolIntent, ToolStatus, TurnEnd, TurnFinished, Writer,
 };
 use crate::tools::command::CommandBackend;
 use crate::tools::{DelegateArgs, FileTools, OutputCollector};
@@ -230,15 +231,30 @@ impl Session {
         label: &str,
         writer: &Writer,
     ) -> io::Result<Option<Place>> {
+        let Some(files) = &self.files else {
+            return Ok(None);
+        };
         let id = writer.session().to_string();
         let slug = format!("{label}-{}", &id[id.len().saturating_sub(4)..]);
         let Some(tree) = Worktree::make(repository, &slug)? else {
             return Ok(None);
         };
+        // A checkout made for a writer that can't start goes again.
+        self.equip(repository, files, tree.clone())
+            .map_err(|error| match tree.remove() {
+                Ok(()) => error,
+                Err(left) => io::Error::other(format!(
+                    "{error}, and its checkout at {} couldn't be removed: {left}",
+                    tree.path.display()
+                )),
+            })
+            .map(Some)
+    }
+
+    /// The workspace, file tools, commands and rules of a writer in
+    /// `tree`, checked so that in full-auto its own sandbox runs.
+    fn equip(&self, repository: &Path, files: &FileTools, tree: Worktree) -> io::Result<Place> {
         let uncommitted = Worktree::uncommitted(repository)?;
-        let Some(files) = &self.files else {
-            return Ok(None);
-        };
         // The same folder of the repository the session works in.
         let within = files
             .workspace()
@@ -251,13 +267,23 @@ impl Session {
             .as_ref()
             .map(|shell| shell.in_workspace(&mut workspace))
             .transpose()?;
-        Ok(Some(Place {
+        if self.mode() == PermissionMode::FullAuto
+            && let Some(shell) = &shell
+        {
+            shell.full_auto().map_err(io::Error::other)?;
+        }
+        let rules = self
+            .rules
+            .for_checkout(repository, &tree.path)
+            .map_err(io::Error::other)?;
+        Ok(Place {
             root: workspace.root().display().to_string(),
             files: Arc::new(files.for_workspace(workspace)),
             shell,
+            rules,
             tree,
             uncommitted,
-        }))
+        })
     }
 
     /// The agent's session on `writer`, started by the call `op`, with the
@@ -276,7 +302,7 @@ impl Session {
         let setup = Setup {
             workspace: place.map_or_else(|| self.workspace.clone(), |place| place.root.clone()),
             mode: self.mode(),
-            rules: (*self.rules).clone(),
+            rules: place.map_or_else(|| (*self.rules).clone(), |place| place.rules.clone()),
             rule_files: self.rule_files.clone(),
             model: model.binding(),
             provider: model.provider,
@@ -459,6 +485,8 @@ struct Place {
     root: String,
     files: Arc<FileTools>,
     shell: Option<Arc<dyn CommandBackend>>,
+    /// The session's, with the secret exclusions covering the checkout.
+    rules: Rules,
     tree: Worktree,
     /// The files of the user's that changed since the last commit, which
     /// the checkout lacks.

@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command as Process;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
@@ -225,4 +226,193 @@ fn yes_for_the_session_to_your_edit_through_a_real_approval_lets_a_running_write
         fs::read_to_string(Path::new(&checkout.path).join("theirs.txt")).unwrap(),
         "made\n"
     );
+}
+
+/// As [`writing`], with `backend` running the commands.
+fn writing_with(
+    responses: Vec<Vec<Scripted>>,
+    agents: Vec<Vec<Scripted>>,
+    mode: PermissionMode,
+    backend: shell::Backend,
+) -> Delegation {
+    let agents = Arc::new(FakeProvider::new(agents));
+    let models = FakeModels {
+        models: vec![("agents".to_owned(), agents)],
+        ..FakeModels::default()
+    };
+    let roles = Roles {
+        agents: Some("fake/agents".parse().unwrap()),
+        ..Roles::default()
+    };
+    let d = Delegation::with(&[], responses, mode, Some(backend), models, roles);
+    let repo = d.root.join("repo");
+    fs::remove_dir_all(repo.join(".git")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    d
+}
+
+#[test]
+fn in_full_auto_a_writer_whose_own_sandbox_fails_doesnt_start_and_leaves_no_checkout() {
+    let mut backend = shell::Backend::default();
+    backend.checkout_full_auto = Some(Err("the sandbox failed here".to_owned()));
+    let mut d = writing_with(
+        vec![delegating("worker", "Make a file."), reply("It couldn't.")],
+        vec![writing_file("w1", "a.txt")],
+        PermissionMode::FullAuto,
+        backend,
+    );
+    d.say("Make a file.");
+    let refused = &outcomes(&d.records().0)[0];
+    assert_eq!(refused.status, crate::record::ToolStatus::Error);
+    assert!(
+        refused
+            .result
+            .contains("can't get its own checkout: the sandbox failed here"),
+        "{}",
+        refused.result
+    );
+    assert_eq!(d.session.running(), 0);
+    let repo = d.root.join("repo");
+    assert_eq!(git(&repo, &["branch", "--list", "oclank/*"]), "");
+    assert!(!repo.join("a.txt").exists());
+}
+
+#[test]
+fn a_writer_whose_checkout_git_can_t_make_fails_the_call_and_never_runs_in_your_folder() {
+    let (mut d, agents) = writing(
+        vec![delegating("worker", "Make a file."), reply("It couldn't.")],
+        // Spare answers, so a writer run in your folder shows below.
+        vec![writing_file("w1", "a.txt"), reply("Made it.")],
+        PermissionMode::AutoEdit,
+    );
+    let repo = d.root.join("repo");
+    git(&repo, &["config", "core.repositoryformatversion", "99"]);
+    d.say("Make a file.");
+    let refused = &outcomes(&d.records().0)[0];
+    assert!(
+        refused.result.contains("can't get its own checkout"),
+        "{}",
+        refused.result
+    );
+    assert_eq!(agents.requests().len(), 0);
+    assert!(!repo.join("a.txt").exists());
+}
+
+#[test]
+fn after_a_crash_resume_tells_the_model_where_a_writers_changes_are() {
+    let (mut d, _) = writing(
+        vec![delegating("worker", "Make a file."), reply("Waiting.")],
+        vec![writing_file("w1", "a.txt"), vec![Scripted::Silent]],
+        PermissionMode::AutoEdit,
+    );
+    d.say("Make a file.");
+    // Polled until the writer has written and waits on its next request.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let checkout = d
+        .records()
+        .0
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::Delegated(delegated) => delegated.checkout.clone(),
+            _ => None,
+        })
+        .unwrap();
+    let made = Path::new(&checkout.path).join("a.txt");
+    block_on(std::future::poll_fn(|cx| {
+        d.session.poll_background(cx);
+        if made.exists() || Instant::now() > deadline {
+            return std::task::Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }));
+    let id = d.session.writer.session();
+    let Delegation { store, session, .. } = d;
+    drop(session);
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    let provider = Arc::new(FakeProvider::new(vec![reply("Noted.")]));
+    let mut resumed = Session::resume(
+        opened,
+        setup(Arc::clone(&provider), &PLAIN),
+        Box::new(|_| {}),
+    )
+    .unwrap();
+    resumed.submit("And?".to_owned(), InputSource::Tui).unwrap();
+    block_on(resumed.run_turn(&CancellationToken::new())).unwrap();
+    let told = format!("{:?}", provider.requests()[0].messages);
+    assert!(
+        told.contains(&format!(
+            "Its changes are in its checkout at {} on branch {}, not in the user's folder yet: a.txt.",
+            checkout.path, checkout.branch
+        )),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_secret_your_configuration_excludes_stays_excluded_in_a_writers_checkout() {
+    let read = calls(&[("r1", "read", r#"{"path":"conf/prod.json"}"#)]);
+    // A change of its own keeps the checkout after it ends.
+    let agents = Arc::new(FakeProvider::new(vec![
+        read,
+        writing_file("w1", "notes.txt"),
+        reply("Read it."),
+    ]));
+    let models = FakeModels {
+        models: vec![("agents".to_owned(), Arc::clone(&agents))],
+        ..FakeModels::default()
+    };
+    let roles = Roles {
+        agents: Some("fake/agents".parse().unwrap()),
+        ..Roles::default()
+    };
+    let mut d = Delegation::with(
+        &[
+            (
+                "repo/.oclank/config.toml",
+                "exclude = [\"/conf/prod.json\"]\n",
+            ),
+            ("repo/.gitignore", "conf/prod.json\n"),
+            ("repo/.worktreeinclude", "conf/prod.json\n"),
+            ("repo/conf/prod.json", "{\"key\": \"production\"}\n"),
+        ],
+        vec![delegating("worker", "Read the config."), reply("Waiting.")],
+        PermissionMode::AutoEdit,
+        None,
+        models,
+        roles,
+    );
+    let repo = d.root.join("repo");
+    fs::remove_dir_all(repo.join(".git")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    d.say("Read the config.");
+    d.finish_agents();
+    let checkout = d
+        .records()
+        .0
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::Delegated(delegated) => delegated.checkout.clone(),
+            _ => None,
+        })
+        .unwrap();
+    // Copied in, and still excluded there.
+    assert!(Path::new(&checkout.path).join("conf/prod.json").exists());
+    let records = crate::record::read(
+        &d.store.0,
+        d.records().1.first().map(|record| record.session).unwrap(),
+    )
+    .unwrap();
+    let read = &outcomes(&records)[0];
+    assert_ne!(
+        read.status,
+        crate::record::ToolStatus::Ok,
+        "{}",
+        read.result
+    );
+    assert!(!read.result.contains("production"), "{}", read.result);
 }

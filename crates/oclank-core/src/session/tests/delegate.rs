@@ -63,7 +63,15 @@ impl Delegation {
         let root = Scratch::new();
         root.file("repo/AGENTS.md", "Run the tests with make.\n");
         root.file("config/rules.toml", "");
-        fs::create_dir_all(root.join("repo/.git")).unwrap();
+        // A repository with no commit yet, where a writer runs as before.
+        fs::create_dir_all(root.join("repo")).unwrap();
+        let init = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root.join("repo"))
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(init.success());
         root.file(
             "user/worker.md",
             &agent("name: worker\ndescription: Works.", "Work."),
