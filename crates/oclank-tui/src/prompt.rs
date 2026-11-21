@@ -51,8 +51,8 @@ pub(crate) struct Prompt {
     /// The delegated agent that asks, with its session; `None` for the
     /// session's own prompt.
     agent: Option<(SessionId, String)>,
-    /// What the call will do, as the approval shows it, kept with its
-    /// menu so a queued approval never shows apart from its question.
+    /// What the call will do, as the approval shows it: shown when this
+    /// question opens, and its first line in the heading.
     display: String,
     /// Choices in the order shown, each with its key and label.
     choices: Vec<(Choice, char, String)>,
@@ -131,6 +131,11 @@ impl Prompt {
             display: display.to_owned(),
             ..self
         }
+    }
+
+    /// What the call will do, as the approval shows it.
+    pub(crate) fn display(&self) -> &str {
+        &self.display
     }
 
     /// The session of the agent that asks; `None` for the session's own.
@@ -230,7 +235,9 @@ impl Prompt {
 
     /// The heading and the answers, the selected one marked; or the rules
     /// being edited.
-    pub(crate) fn rows(&self) -> Vec<Row> {
+    /// The heading, naming who asks and the display's first line, cut to
+    /// `width`, then the choices.
+    pub(crate) fn rows(&self, width: u16) -> Vec<Row> {
         if let Some(editing) = &self.editing {
             return editing.rows();
         }
@@ -247,12 +254,12 @@ impl Prompt {
             Kind::Fetch { .. } => ("Fetch this page?", "fetch this page"),
             Kind::Tool { .. } => ("Use this tool?", "use this tool"),
         };
+        let first = self.display.lines().next().unwrap_or_default();
         let heading = match &self.agent {
-            Some((_, name)) => format!("{name} wants to {wants}:"),
-            None => heading.to_owned(),
+            Some((_, name)) => format!("{name} wants to {wants}: {first}"),
+            None => format!("{heading} {first}"),
         };
-        let mut rows: Vec<Row> = self.display.lines().map(Row::plain).collect();
-        rows.push(Row::plain(&heading));
+        let mut rows = vec![Row::plain(&cut(heading.trim_end(), width))];
         for (index, (_, key, text)) in self.choices.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {
@@ -267,6 +274,18 @@ impl Prompt {
         }
         rows
     }
+}
+
+/// `text` in at most `width` characters, ending in `…` when cut.
+fn cut(text: &str, width: u16) -> String {
+    let width = usize::from(width).max(1);
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+    text.chars()
+        .take(width - 1)
+        .chain(std::iter::once('…'))
+        .collect()
 }
 
 impl Editing {
@@ -365,7 +384,7 @@ mod tests {
     }
 
     fn labels(prompt: &Prompt) -> Vec<String> {
-        prompt.rows().iter().map(Row::text).collect()
+        prompt.rows(80).iter().map(Row::text).collect()
     }
 
     #[test]

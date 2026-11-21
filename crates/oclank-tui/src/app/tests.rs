@@ -1408,11 +1408,11 @@ mod delegation {
                 outside_sandbox: false,
             }),
         ));
-        // The command shows with its question, not in the transcript.
-        assert!(!finished(&mut app).join("\n").contains("$ make build"));
+        // The command shows as its question opens, and the heading repeats it.
+        assert!(finished(&mut app).join("\n").contains("$ make build"));
         let menu = screen(&app);
         assert!(
-            menu.contains("$ make build") && menu.contains("explorer wants to run this command:"),
+            menu.contains("explorer wants to run this command: $ make build"),
             "{menu}"
         );
         assert_eq!(
@@ -1515,7 +1515,32 @@ mod delegation {
     }
 
     #[test]
-    fn a_queued_approval_shows_its_command_only_with_its_own_question() {
+    fn a_command_taller_than_the_terminal_is_complete_in_scrollback_above_its_menu() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        let command: Vec<String> = (1..=30).map(|n| format!("echo step {n}")).collect();
+        for event in asking(CHILD, &command.join("\n")) {
+            app.apply(&event);
+        }
+        let scrollback = finished(&mut app).join("\n");
+        let mut from = 0;
+        for line in &command {
+            let at = scrollback[from..]
+                .find(line.as_str())
+                .unwrap_or_else(|| panic!("{line} missing: {scrollback}"));
+            from += at + line.len();
+        }
+        let (backend, _) = drawn(&app, 80, 24);
+        let menu = format!("{backend:?}");
+        assert!(
+            menu.contains("explorer-1 wants to run this command: $ echo step 1"),
+            "{menu}"
+        );
+    }
+
+    #[test]
+    fn a_queued_approval_prints_nothing_until_the_one_before_it_is_answered() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&in_background(CHILD, "explorer-1"));
@@ -1526,12 +1551,12 @@ mod delegation {
         for event in asking(SECOND, "git push origin feature") {
             app.apply(&event);
         }
-        let transcript = finished(&mut app).join("\n");
-        assert!(!transcript.contains("git push"), "{transcript}");
-        let menu = screen(&app);
-        assert!(menu.contains("$ git push origin --all"), "{menu}");
-        assert!(menu.contains("explorer-1 wants to run"), "{menu}");
-        assert!(!menu.contains("git push origin feature"), "{menu}");
+        let shown = finished(&mut app).join("\n");
+        assert!(shown.contains("$ git push origin --all"), "{shown}");
+        assert!(!shown.contains("git push origin feature"), "{shown}");
+        assert!(
+            screen(&app).contains("explorer-1 wants to run this command: $ git push origin --all")
+        );
         assert_eq!(
             app.key(key(KeyCode::Char('y'))),
             Some(Command::Answer {
@@ -1540,10 +1565,49 @@ mod delegation {
                 answer: PromptAnswer::Yes,
             })
         );
+        let shown = finished(&mut app).join("\n");
+        assert!(shown.contains("$ git push origin feature"), "{shown}");
+        assert!(
+            screen(&app)
+                .contains("explorer-2 wants to run this command: $ git push origin feature")
+        );
+    }
+
+    #[test]
+    fn the_sessions_own_approval_behind_an_agents_prints_once_its_question_opens() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in asking(CHILD, "git push origin --all") {
+            app.apply(&event);
+        }
+        for event in asking(PARENT, "git push origin main") {
+            app.apply(&event);
+        }
+        let shown = finished(&mut app).join("\n");
+        assert!(!shown.contains("git push origin main"), "{shown}");
+        app.key(key(KeyCode::Char('n')));
+        let shown = finished(&mut app).join("\n");
+        assert!(shown.contains("$ git push origin main"), "{shown}");
+        assert!(screen(&app).contains("Run this command? $ git push origin main"));
+    }
+
+    #[test]
+    fn output_streamed_while_a_question_is_open_leaves_its_heading_naming_its_command() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in asking(CHILD, "git push origin --all") {
+            app.apply(&event);
+        }
+        for n in 0..20 {
+            app.apply(&delta(1, &format!("Line {n} of the reply.\n")));
+        }
         let menu = screen(&app);
-        assert!(menu.contains("$ git push origin feature"), "{menu}");
-        assert!(menu.contains("explorer-2 wants to run"), "{menu}");
-        assert!(!menu.contains("git push origin --all"), "{menu}");
+        assert!(
+            menu.contains("explorer-1 wants to run this command: $ git push origin --all"),
+            "{menu}"
+        );
     }
 
     #[test]

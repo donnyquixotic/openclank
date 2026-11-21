@@ -250,8 +250,22 @@ impl App {
         if self.prompt.is_some() {
             self.waiting.push_back(prompt);
         } else {
-            self.prompt = Some(prompt);
+            self.open(prompt);
         }
+    }
+
+    /// Opens the next approval waiting, if any.
+    pub(super) fn open_next(&mut self) {
+        self.prompt = None;
+        if let Some(next) = self.waiting.pop_front() {
+            self.open(next);
+        }
+    }
+
+    /// Shows what `prompt`'s call will do, then its question.
+    fn open(&mut self, prompt: Prompt) {
+        self.transcript.approval(prompt.display());
+        self.prompt = Some(prompt);
     }
 
     /// Closes the prompt for `op`, or every prompt for `None`, that the
@@ -263,7 +277,7 @@ impl App {
         };
         self.waiting.retain(|prompt| !asked(prompt));
         if self.prompt.as_ref().is_some_and(asked) {
-            self.prompt = self.waiting.pop_front();
+            self.open_next();
         }
     }
 }

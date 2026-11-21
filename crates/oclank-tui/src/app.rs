@@ -389,7 +389,7 @@ impl App {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
             if answer.is_some() {
-                self.prompt = self.waiting.pop_front();
+                self.open_next();
             }
             return answer;
         }
@@ -696,7 +696,7 @@ impl App {
         } else {
             self.prompt
                 .as_ref()
-                .map(Prompt::rows)
+                .map(|prompt| prompt.rows(width))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
         };
         let reply = match self.screen {
