@@ -63,7 +63,17 @@ impl Delegation {
         let root = Scratch::new();
         root.file("repo/AGENTS.md", "Run the tests with make.\n");
         root.file("config/rules.toml", "");
-        fs::create_dir_all(root.join("repo/.git")).unwrap();
+        // A repository with no commit yet, where a writer runs as before.
+        fs::create_dir_all(root.join("repo")).unwrap();
+        let init = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root.join("repo"))
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["init", "-q"])
+            .status()
+            .unwrap();
+        assert!(init.success());
         root.file(
             "user/worker.md",
             &agent("name: worker\ndescription: Works.", "Work."),
@@ -246,6 +256,7 @@ fn the_agent_runs_in_its_own_session_linked_both_ways_and_listed_as_a_child() {
             child: child[0].session,
             agent: "worker".to_owned(),
             label: None,
+            checkout: None,
         }
     );
     assert!(matches!(child[0].body, RecordBody::Header(_)));

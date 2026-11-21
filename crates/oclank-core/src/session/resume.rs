@@ -5,6 +5,7 @@
 //! and input queued before the end is given back, unsent. The session then
 //! goes on in the current mode, on the current model.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::{EventSink, Session, SessionError, Setup};
@@ -14,6 +15,7 @@ use crate::record::{
     RecordBody, Seq, Spending, ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 use crate::tools::DelegateArgs;
+use crate::workspace::worktree::Worktree;
 
 /// What the model is told of a call that may have run.
 const INTERRUPTED: &str = "The session ended while this call was running, so it may have completed. Check its effect before running it again.";
@@ -116,11 +118,27 @@ impl Session {
                     matches!(&record.body, RecordBody::AgentReport(report)
                         if report.child == delegated.child)
                 });
-                (!reported).then(|| AgentReport {
+                if reported {
+                    return None;
+                }
+                // A writer's checkout stays, with what it changed so far.
+                let (files, kept) = delegated.checkout.as_ref().map_or_else(
+                    || (Vec::new(), String::new()),
+                    |checkout| {
+                        let tree = Worktree::at(
+                            Path::new(&checkout.path),
+                            &checkout.branch,
+                            &checkout.base,
+                        );
+                        super::background::changes(&tree, false)
+                    },
+                );
+                Some(AgentReport {
                     child: delegated.child,
                     label,
                     ending: AgentEnding::Interrupted,
-                    text: super::background::INTERRUPTED.to_owned(),
+                    text: format!("{}{kept}", super::background::INTERRUPTED),
+                    files,
                 })
             })
             .collect();

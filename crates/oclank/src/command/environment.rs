@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 
 /// The variables a command gets.
+#[derive(Clone)]
 pub(super) struct Environment {
     variables: BTreeMap<OsString, OsString>,
 }

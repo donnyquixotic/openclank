@@ -409,3 +409,47 @@ fn full_auto_builds_and_tests_the_rust_and_node_samples_with_dependencies_put_in
         assert_eq!(ended.unwrap(), Exit::Code(0), "{build}: {printed}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_writers_sandboxed_commands_write_its_checkout_and_neither_your_folder_nor_git() {
+    let root = crate::fixture::Scratch::created("backend");
+    let work = fs::canonicalize(&root).unwrap().join("work");
+    fs::create_dir(&work).unwrap();
+    let mut workspace = Workspace::open(&work, &[]).unwrap();
+    let backend = open(&mut workspace, &[], FullAuto::Sandboxed, &[]).unwrap();
+    // Nothing of yours, such as signing or hooks, runs for the fixture.
+    let commit = "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 && git init --quiet && echo one > file && git add file && git -c user.name=a -c user.email=a@example.com commit --quiet -m one";
+    assert_eq!(
+        placed_dyn(&*backend, commit, Sandbox::Outside),
+        Exit::Code(0)
+    );
+    let tree = oclank_core::workspace::worktree::Worktree::make(&work, "worker-1-abcd")
+        .unwrap()
+        .unwrap();
+    let mut theirs = workspace.elsewhere(&tree.path).unwrap();
+    let writer = backend.in_workspace(&mut theirs).unwrap();
+    assert_eq!(writer.full_auto(), Ok(FullAuto::Sandboxed));
+    assert_eq!(
+        placed_dyn(&*writer, "echo two > file", Sandbox::Sandboxed),
+        Exit::Code(0)
+    );
+    assert_eq!(fs::read_to_string(tree.path.join("file")).unwrap(), "two\n");
+    let yours = format!("echo x > {}", work.join("yours").display());
+    assert_ne!(
+        placed_dyn(&*writer, &yours, Sandbox::Sandboxed),
+        Exit::Code(0)
+    );
+    assert!(!work.join("yours").exists());
+    assert_ne!(
+        placed_dyn(&*writer, "git add file", Sandbox::Sandboxed),
+        Exit::Code(0)
+    );
+}
+
+#[cfg(unix)]
+fn placed_dyn(backend: &dyn CommandBackend, command: &str, sandbox: Sandbox) -> Exit {
+    let call = ShellCall::new(command.to_owned(), 20);
+    let stop = Stop::new(CancellationToken::new(), Instant::now() + call.timeout());
+    backend.run(&call, sandbox, &stop, &mut |_| {}).unwrap()
+}

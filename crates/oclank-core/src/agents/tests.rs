@@ -33,10 +33,15 @@ fn discover(scratch: &Scratch, exclusions: &Exclusions) -> (Agents, Vec<String>)
 }
 
 #[test]
-fn the_built_in_agents_lack_the_edit_tools_and_run_on_the_session_model() {
+fn the_built_in_readers_lack_the_edit_tools_the_worker_has_every_one_and_all_run_on_the_session_model()
+ {
     let (_scratch, agents, problems) = found(&[]);
     assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(agents.names(), "explorer, reviewer");
+    assert_eq!(agents.names(), "explorer, reviewer, worker");
+    let worker = agents.get("worker").unwrap();
+    assert_eq!(worker.tools, None, "every tool but delegate");
+    assert!(worker.writes());
+    assert_eq!(worker.model, AgentModel::Unset);
     for name in ["explorer", "reviewer"] {
         let agent = agents.get(name).unwrap();
         let tools = agent.tools.as_ref().unwrap();
@@ -48,7 +53,7 @@ fn the_built_in_agents_lack_the_edit_tools_and_run_on_the_session_model() {
     insta::assert_snapshot!(
         BUILT_IN
             .iter()
-            .map(|(name, description, prompt)| format!("{name}: {description}\n{prompt}"))
+            .map(|(name, description, prompt, _)| format!("{name}: {description}\n{prompt}"))
             .collect::<Vec<_>>()
             .join("\n")
     );
@@ -72,7 +77,7 @@ fn agents_come_from_both_directories_and_yours_wins_a_shared_name() {
         ("project/.oclank/agents/notes.txt", "not an agent"),
     ]);
     assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(agents.names(), "docs, explorer, fixer, reviewer");
+    assert_eq!(agents.names(), "docs, explorer, fixer, reviewer, worker");
     let fixer = agents.get("fixer").unwrap();
     assert_eq!(fixer.description, "Yours.");
     assert_eq!(fixer.prompt, "your prompt");
@@ -80,7 +85,7 @@ fn agents_come_from_both_directories_and_yours_wins_a_shared_name() {
     assert_eq!(fixer.path.as_deref(), Some(&*scratch.join("user/fixer.md")));
     assert_eq!(
         agents.listing(),
-        "- docs: Writes docs.\n- explorer (background): Searches and reads the repository to answer a question about it, without changing files.\n- fixer: Yours.\n- reviewer (background): Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n"
+        "- docs: Writes docs.\n- explorer (background): Searches and reads the repository to answer a question about it, without changing files.\n- fixer: Yours.\n- reviewer (background): Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n- worker: Implements a task in its own checkout: changes the files, builds and tests, and reports what it changed.\n"
     );
 }
 
@@ -128,7 +133,7 @@ fn a_file_without_a_name_or_description_or_too_large_is_left_out_and_said() {
         ("user/big.md", &large),
         ("user/plain.md", "no frontmatter"),
     ]);
-    assert_eq!(agents.names(), "explorer, reviewer");
+    assert_eq!(agents.names(), "explorer, reviewer, worker");
     assert_eq!(problems.len(), 4, "{problems:?}");
     for (file, why) in [
         ("big.md", "passes 100 KiB"),

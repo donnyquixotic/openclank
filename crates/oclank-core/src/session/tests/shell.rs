@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use tokio::sync::mpsc;
@@ -27,6 +28,8 @@ pub(super) struct Backend {
     pub(super) output: Vec<u8>,
     end: fn() -> Result<Exit, CommandError>,
     pub(super) full_auto: Result<FullAuto, String>,
+    /// How full-auto starts for a writer's checkout; `None` as here.
+    pub(super) checkout_full_auto: Option<Result<FullAuto, String>>,
     /// What the last [`CommandBackend::set_network`] asked for.
     network: Mutex<Option<bool>>,
 }
@@ -40,6 +43,7 @@ impl Default for Backend {
             output: Vec::new(),
             end: || Ok(Exit::Code(0)),
             full_auto: Ok(FullAuto::Sandboxed),
+            checkout_full_auto: None,
             network: Mutex::default(),
         }
     }
@@ -64,6 +68,22 @@ impl CommandBackend for Backend {
 
     fn locate(&self, _: &str) -> Option<PathBuf> {
         None
+    }
+
+    fn in_workspace(&self, _: &mut Workspace) -> io::Result<Arc<dyn CommandBackend>> {
+        Ok(Arc::new(Self {
+            ran: Arc::clone(&self.ran),
+            placed: Arc::clone(&self.placed),
+            effect: Arc::clone(&self.effect),
+            output: self.output.clone(),
+            end: self.end,
+            full_auto: self
+                .checkout_full_auto
+                .clone()
+                .unwrap_or_else(|| self.full_auto.clone()),
+            checkout_full_auto: None,
+            network: Mutex::new(*self.network.lock().unwrap()),
+        }))
     }
 
     fn full_auto(&self) -> Result<FullAuto, String> {
