@@ -32,11 +32,13 @@ target() {
 	esac
 }
 
+# The SHA-256 of the file $1, then its name. Both tools print the same
+# line, but their checking modes differ, so the caller compares the sums.
 sha256() {
 	if command -v sha256sum >/dev/null 2>&1; then
-		sha256sum -c --status
+		sha256sum "$1"
 	elif command -v shasum >/dev/null 2>&1; then
-		shasum -a 256 -c --status
+		shasum -a 256 "$1"
 	else
 		fail "neither sha256sum nor shasum is installed, so the download can't be checked"
 	fi
@@ -73,7 +75,8 @@ main() {
 	archive=${sum##* }
 	curl -fsSL "$from/$archive" -o "$work/$archive" ||
 		fail "can't download $from/$archive"
-	(cd "$work" && printf '%s\n' "$sum" | sha256) ||
+	actual=$(sha256 "$work/$archive") || exit 1
+	[ "${actual%% *}" = "${sum%% *}" ] ||
 		fail "$archive doesn't match its sum in SHA256SUMS, so nothing was installed; run this again, and report it if it fails again"
 	mkdir "$work/unpacked"
 	tar -xzf "$work/$archive" -C "$work/unpacked"
