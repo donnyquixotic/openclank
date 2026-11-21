@@ -14,8 +14,9 @@ use crate::fixture::Scratch;
 
 /// A stdio server for the tests. Its first argument picks the protocol:
 /// `current` answers `server/discover`, `legacy` refuses it and needs
-/// `initialize` first, and `stall` is `current` but stops reading its input
-/// once `slow` is called. Its tools are `echo`, which returns its arguments,
+/// `initialize` first, `stall` is `current` but stops reading its input
+/// once `slow` is called, and `clash` is `current` with two more tools,
+/// `s.low` and `s_low`. Its tools are `echo`, which returns its arguments,
 /// on one page and `slow`, which never answers, on a second; with `exit`
 /// it exits before answering anything. It writes the methods it was sent,
 /// with whether each carried the protocol version, to the file its second
@@ -29,7 +30,7 @@ with open(log + ".child", "w") as f:
     f.write(str(child.pid))
 if mode == "exit":
     sys.exit(1)
-current = mode in ("current", "stall")
+current = mode in ("current", "stall", "clash")
 ready = current
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
@@ -56,7 +57,9 @@ for line in sys.stdin:
     elif method == "tools/list":
         schema = {"type": "object"}
         if message["params"].get("cursor") == "two":
-            send({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "slow", "description": "Never answers.", "inputSchema": schema}]}})
+            names = ["slow"] + (["s.low", "s_low"] if mode == "clash" else [])
+            tools = [{"name": name, "description": "Never answers.", "inputSchema": schema} for name in names]
+            send({"jsonrpc": "2.0", "id": id, "result": {"tools": tools}})
         else:
             send({"jsonrpc": "2.0", "id": id, "result": {"tools": [{"name": "echo", "description": "Echoes.", "inputSchema": schema}], "nextCursor": "two"}})
     elif method == "tools/call" and message["params"]["name"] == "slow" and mode == "stall":
@@ -107,15 +110,15 @@ fn within(seconds: u64) -> Stop {
 fn a_server_of_either_protocol_offers_its_tools_from_every_page_under_mcp_names() {
     for mode in ["current", "legacy"] {
         let dir = Scratch::created("mcp");
-        let (servers, problems) = started(&dir, &[("test.srv", server(&dir, mode))]);
+        let (servers, problems) = started(&dir, &[("test-srv", server(&dir, mode))]);
         assert_eq!(problems, Vec::<String>::new(), "{mode}");
         assert_eq!(
             names(&servers),
-            ["mcp__test_srv__echo", "mcp__test_srv__slow"]
+            ["mcp__test-srv__echo", "mcp__test-srv__slow"]
         );
         let args = json!({ "query": "bug" }).as_object().unwrap().clone();
         let result = servers
-            .call("mcp__test_srv__echo", &args, &within(10))
+            .call("mcp__test-srv__echo", &args, &within(10))
             .unwrap();
         assert_eq!(result.text, r#"{"query": "bug"}"#);
         let log = fs::read_to_string(dir.join(format!("{mode}.log"))).unwrap();
@@ -166,20 +169,11 @@ fn a_server_that_cant_start_or_exits_is_named_and_the_others_run() {
 #[test]
 fn tools_whose_names_come_out_the_same_are_both_left_out() {
     let dir = Scratch::created("mcp");
-    let (servers, problems) = started(
-        &dir,
-        &[
-            ("a.b", server(&dir, "current")),
-            ("a_b", server(&dir, "legacy")),
-        ],
-    );
-    assert_eq!(names(&servers), Vec::<String>::new());
+    let (servers, problems) = started(&dir, &[("srv", server(&dir, "clash"))]);
+    assert_eq!(names(&servers), ["mcp__srv__echo", "mcp__srv__slow"]);
     assert_eq!(
         problems,
-        [
-            "MCP tools left out: more than one is named `mcp__a_b__echo`",
-            "MCP tools left out: more than one is named `mcp__a_b__slow`",
-        ]
+        ["MCP tools left out: more than one is named `mcp__srv__s_low`"]
     );
     assert_eq!(plain("gh.search v2"), "gh_search_v2");
 }

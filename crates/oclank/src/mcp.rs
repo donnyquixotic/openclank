@@ -17,9 +17,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
+use oclank_core::provider::ToolSpec;
 use oclank_core::record::JsonObject;
 use oclank_core::tools::Stop;
-use oclank_core::tools::mcp::{McpError, McpResult, McpServers, McpTool, PREFIX};
+use oclank_core::tools::mcp::{McpError, McpResult, McpServers, PREFIX};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -49,8 +50,8 @@ pub(crate) struct Servers {
 /// One started server and its tools, by the names the session offers.
 struct Running {
     client: Client,
-    /// Offered name, then the server's own.
-    tools: Vec<(McpTool, String)>,
+    /// Under the offered name, then the server's own.
+    tools: Vec<(ToolSpec, String)>,
 }
 
 /// Starts the servers that start in `workspace`, and returns them with a
@@ -137,30 +138,26 @@ fn starts_in(server: &McpServer, workspace: &Path) -> bool {
     })
 }
 
-/// `listed`'s tools under their offered names, only those `enabled` names
-/// when it is set.
+/// `listed`'s tools under their offered names, `mcp__<server>__<tool>`,
+/// only those `enabled` names when it is set, with each one's own name.
 fn offered(
     server: &str,
     enabled: Option<&[String]>,
-    listed: Vec<Listed>,
-) -> Vec<(McpTool, String)> {
+    listed: Vec<ToolSpec>,
+) -> Vec<(ToolSpec, String)> {
     listed
         .into_iter()
         .filter(|tool| enabled.is_none_or(|enabled| enabled.contains(&tool.name)))
-        .map(|tool| {
-            let server = format!("{PREFIX}{}", plain(server));
-            let offered = McpTool {
-                name: format!("{server}__{}", plain(&tool.name)),
-                server,
-                description: tool.description,
-                parameters: tool.parameters,
-            };
-            (offered, tool.name)
+        .map(|mut tool| {
+            let name = format!("{PREFIX}{server}__{}", plain(&tool.name));
+            let own = std::mem::replace(&mut tool.name, name);
+            (tool, own)
         })
         .collect()
 }
 
-/// `name` with every character outside `[A-Za-z0-9_-]` made `_`.
+/// A tool's `name` with every character outside `[A-Za-z0-9_-]` made `_`;
+/// a server's name has only those already.
 fn plain(name: &str) -> String {
     name.chars()
         .map(|c| {
@@ -199,7 +196,7 @@ fn leave_out_shared_names(running: &mut [Running]) -> Vec<String> {
 }
 
 impl McpServers for Servers {
-    fn tools(&self) -> Vec<McpTool> {
+    fn tools(&self) -> Vec<ToolSpec> {
         self.running
             .iter()
             .filter(|server| server.client.alive())
@@ -223,13 +220,6 @@ impl McpServers for Servers {
         )?;
         Ok(content::result(&result))
     }
-}
-
-/// A tool as a server lists it.
-struct Listed {
-    name: String,
-    description: String,
-    parameters: JsonObject,
 }
 
 /// A started server: its process, its input, and the requests waiting for
@@ -256,7 +246,7 @@ impl Client {
         server: &McpServer,
         workspace: &Path,
         excluded: &[String],
-    ) -> Result<(Self, Vec<Listed>), String> {
+    ) -> Result<(Self, Vec<ToolSpec>), String> {
         let mut command = Command::new(&server.command);
         command
             .args(&server.args)
@@ -320,7 +310,7 @@ impl Client {
     }
 
     /// Every tool the server lists, page by page.
-    fn list(&self, stop: &Stop) -> Result<Vec<Listed>, McpError> {
+    fn list(&self, stop: &Stop) -> Result<Vec<ToolSpec>, McpError> {
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
@@ -332,7 +322,7 @@ impl Client {
                 else {
                     continue;
                 };
-                tools.push(Listed {
+                tools.push(ToolSpec {
                     name: name.to_owned(),
                     description: tool["description"].as_str().unwrap_or_default().to_owned(),
                     parameters: parameters.clone(),

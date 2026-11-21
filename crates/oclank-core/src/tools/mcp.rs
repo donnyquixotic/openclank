@@ -3,24 +3,29 @@
 //! tools beside its own, asks before each call unless a rule allows it, and
 //! records a call as it records any other.
 
+use crate::provider::ToolSpec;
 use crate::record::JsonObject;
 use crate::tools::{Stop, Stopped};
 
 /// The prefix of every MCP tool's name.
 pub const PREFIX: &str = "mcp__";
 
-/// A server's tool, as a turn offers it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct McpTool {
-    /// `mcp__<server>__<tool>`, every character outside `[A-Za-z0-9_-]`
-    /// made `_`.
-    pub name: String,
-    /// `mcp__<server>`, the rule that names its whole server.
-    pub server: String,
-    /// The server's own description.
-    pub description: String,
-    /// The JSON Schema of its arguments, as the server gives it.
-    pub parameters: JsonObject,
+/// The rule that names the whole server of the tool `name`: `mcp__github`
+/// for `mcp__github__search`, or `None` for a name that isn't an MCP tool's.
+/// A server's name has no `__` and doesn't end in `_`, so the first `__`
+/// after the prefix ends it.
+///
+/// ```
+/// use oclank_core::tools::mcp::server_rule;
+///
+/// assert_eq!(server_rule("mcp__github__search"), Some("mcp__github"));
+/// assert_eq!(server_rule("mcp__github___private"), Some("mcp__github"));
+/// assert_eq!(server_rule("read_file"), None);
+/// ```
+#[must_use]
+pub fn server_rule(name: &str) -> Option<&str> {
+    let server = name.strip_prefix(PREFIX)?.find("__")?;
+    name.get(..PREFIX.len() + server)
 }
 
 /// How a call failed.
@@ -47,8 +52,9 @@ pub struct McpResult {
 
 /// The servers a session started.
 pub trait McpServers: Send + Sync {
-    /// The tools of the servers that are running, as each last listed them.
-    fn tools(&self) -> Vec<McpTool>;
+    /// The tools of the servers that are running, as each last listed them,
+    /// each named `mcp__<server>__<tool>`.
+    fn tools(&self) -> Vec<ToolSpec>;
 
     /// Calls the tool named `name` with `args`.
     ///

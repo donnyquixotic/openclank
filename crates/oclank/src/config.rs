@@ -227,6 +227,10 @@ pub(crate) enum Problem {
     Entry(CatalogError),
     #[error("endpoint `{0}` takes its key from an empty or malformed variable name")]
     KeyVariable(String),
+    #[error(
+        "MCP server `{0}`: a name uses only letters, digits, `-` and `_`, has no `__` and doesn't end in `_`"
+    )]
+    McpName(String),
     #[error("MCP server `{0}`: `{1}` in `folders` is neither an absolute path nor under `~/`")]
     McpFolder(String, String),
 }
@@ -473,11 +477,18 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
     })
 }
 
-/// `servers`, once each folder they list is absolute or under `~/`.
+/// `servers`, once each one's name can't be read as part of another's
+/// tool names, and each folder they list is absolute or under `~/`.
 fn check_servers(
     servers: BTreeMap<String, McpServer>,
 ) -> Result<BTreeMap<String, McpServer>, Problem> {
     for (name, server) in &servers {
+        let plain = name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !plain || name.contains("__") || name.ends_with('_') {
+            return Err(Problem::McpName(name.clone()));
+        }
         for folder in server.folders.iter().flatten() {
             if !(Path::new(folder).is_absolute() || folder.starts_with("~/")) {
                 return Err(Problem::McpFolder(name.clone(), folder.clone()));

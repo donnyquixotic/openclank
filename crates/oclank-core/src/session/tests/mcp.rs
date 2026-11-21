@@ -10,9 +10,10 @@ use tokio::sync::mpsc;
 use super::*;
 use crate::frontend::{Command, PromptAnswer};
 use crate::permissions::{Decision, Rule, RuleFiles, Rules};
+use crate::provider::ToolSpec;
 use crate::record::{ApprovalRequested, JsonObject, ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
-use crate::tools::mcp::{McpError, McpResult, McpServers, McpTool};
+use crate::tools::mcp::{McpError, McpResult, McpServers};
 use crate::tools::{Stop, Stopped};
 use crate::workspace::Workspace;
 
@@ -21,13 +22,13 @@ const TOOL: &str = "mcp__github__search";
 /// One server with one tool, answering each call as `answer` says and
 /// keeping the arguments it was called with.
 struct FakeServers {
-    tool: McpTool,
+    tool: ToolSpec,
     answer: fn() -> Result<McpResult, McpError>,
     called: Mutex<Vec<String>>,
 }
 
 impl McpServers for FakeServers {
-    fn tools(&self) -> Vec<McpTool> {
+    fn tools(&self) -> Vec<ToolSpec> {
         vec![self.tool.clone()]
     }
 
@@ -128,15 +129,14 @@ fn call(
 }
 
 fn servers(answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
-    named(TOOL, "mcp__github", answer)
+    named(TOOL, answer)
 }
 
-/// A server `server` whose one tool is `name`.
-fn named(name: &str, server: &str, answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
+/// A server whose one tool is `name`.
+fn named(name: &str, answer: fn() -> Result<McpResult, McpError>) -> FakeServers {
     FakeServers {
-        tool: McpTool {
+        tool: ToolSpec {
             name: name.to_owned(),
-            server: server.to_owned(),
             description: "Searches GitHub.".to_owned(),
             parameters: serde_json::from_str(r#"{"type":"object"}"#).unwrap(),
         },
@@ -332,34 +332,27 @@ fn always_saves_the_tools_rule_so_its_next_call_does_not_ask() {
     assert!(
         files
             .load()
-            .matching_tool(Decision::Allow, &servers.tool)
+            .matching_tool(Decision::Allow, &servers.tool.name)
             .is_some()
     );
 }
 
 #[test]
 fn a_rule_names_one_tool_exactly_or_one_whole_server() {
-    for (tool, server, rule) in [
-        ("mcp__github__search__delete", "mcp__github", TOOL),
-        ("mcp__git__admin__wipe", "mcp__git__admin", "mcp__git"),
+    for (rule, tool, prompts) in [
+        (TOOL, "mcp__github__search__delete", 1),
+        ("mcp__git", TOOL, 1),
+        ("mcp__github", "mcp__github__search__delete", 0),
     ] {
         let called = call(
             PermissionMode::FullAuto,
             rules(&[(Decision::Allow, rule)]),
             PromptAnswer::No,
-            named(tool, server, found),
+            named(tool, found),
             None,
         );
-        assert_eq!(called.prompts.len(), 1, "{rule} reached {tool}");
+        assert_eq!(called.prompts.len(), prompts, "{rule} and {tool}");
     }
-    let whole = call(
-        PermissionMode::FullAuto,
-        rules(&[(Decision::Allow, "mcp__git__admin")]),
-        PromptAnswer::No,
-        named("mcp__git__admin__wipe", "mcp__git__admin", found),
-        None,
-    );
-    assert_eq!(whole.prompts.len(), 0);
 }
 
 #[test]

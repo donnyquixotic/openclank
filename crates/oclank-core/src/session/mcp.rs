@@ -19,7 +19,7 @@ use crate::record::{
     DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, PermissionMode, RecordBody, ToolIntent,
     ToolStatus,
 };
-use crate::tools::mcp::{McpError, McpServers, McpTool};
+use crate::tools::mcp::{McpError, McpServers};
 use crate::tools::{Stop, Stopped};
 
 /// How long a call may take (Codex's default).
@@ -29,18 +29,17 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const ASKS: &str = "A server's tool runs as you, outside the sandbox.";
 
 impl Session {
-    /// Decides the call of `tool` with `args`, asking unless a rule allows
-    /// it, then calls it and writes the intent and outcome.
+    /// Decides the call of the tool `name` with `args`, asking unless a rule
+    /// allows it, then calls it and writes the intent and outcome.
     pub(super) async fn mcp_call(
         &mut self,
         op: Op,
         servers: Arc<dyn McpServers>,
-        tool: &McpTool,
+        name: String,
         args: JsonObject,
         cancel: &CancellationToken,
     ) -> Result<Ran, SessionError> {
-        let name = tool.name.as_str();
-        if let Some(rule) = self.rules.matching_tool(Decision::Deny, tool) {
+        if let Some(rule) = self.rules.matching_tool(Decision::Deny, &name) {
             let text = format!("The rule `{rule}` denies this tool.");
             self.finish_call(
                 op,
@@ -55,15 +54,15 @@ impl Session {
         let read_only = self.mode() == PermissionMode::ReadOnly;
         let allowed = !read_only
             && self.rules.problems().is_empty()
-            && self.rules.matching_tool(Decision::Ask, tool).is_none()
-            && self.rules.matching_tool(Decision::Allow, tool).is_some();
+            && self.rules.matching_tool(Decision::Ask, &name).is_none()
+            && self.rules.matching_tool(Decision::Allow, &name).is_some();
         if !allowed {
             let display = change_display(
                 &self.redactor,
                 &format!("{name} {}", serde_json::Value::Object(args.clone())),
             );
             let offer = match &self.rule_files {
-                Some(files) if !read_only => Rule::parse(Decision::Allow, name, files.project())
+                Some(files) if !read_only => Rule::parse(Decision::Allow, &name, files.project())
                     .map_or(Offer::None, |rule| Offer::Always(vec![rule])),
                 _ => Offer::None,
             };
@@ -76,15 +75,14 @@ impl Session {
         }
         self.append(RecordBody::ToolIntent(ToolIntent {
             op,
-            tool: name.to_owned(),
+            tool: name.clone(),
             args: args.clone(),
             sandbox: None,
         }))?;
         let began = Instant::now();
         let stop = Stop::new(cancel.clone(), began + CALL_TIMEOUT);
-        let tool = name.to_owned();
         let called = self
-            .on_worker(cancel, move || servers.call(&tool, &args, &stop))
+            .on_worker(cancel, move || servers.call(&name, &args, &stop))
             .await?;
         let duration_ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
         let (status, error, text) = match called {

@@ -22,7 +22,7 @@ use crate::record::{
     ToolIntent, ToolStatus,
 };
 use crate::tools::command::CommandBackend;
-use crate::tools::mcp::{McpServers, McpTool};
+use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use crate::tools::{
     DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WebFetchArgs, WriteTool,
@@ -126,9 +126,8 @@ pub(super) struct Offering {
     /// By the UTF-8 bytes of their names.
     tools: Vec<Tool>,
     mcp: Option<Arc<dyn McpServers>>,
-    /// The servers' tools as they were when the turn started, by name.
-    mcp_tools: Vec<McpTool>,
-    /// The built-in tools', then the servers'; never empty.
+    /// The built-in tools', then the servers' by name as they were when the
+    /// turn started; never empty.
     specs: Vec<ToolSpec>,
 }
 
@@ -173,11 +172,7 @@ impl Offering {
         let specs: Vec<ToolSpec> = tools
             .iter()
             .map(|tool| tool.spec(agents))
-            .chain(mcp_tools.iter().map(|tool| ToolSpec {
-                name: tool.name.clone(),
-                description: tool.description.clone(),
-                parameters: tool.parameters.clone(),
-            }))
+            .chain(mcp_tools)
             .collect();
         (!specs.is_empty()).then(|| Self {
             files: files.cloned(),
@@ -185,7 +180,6 @@ impl Offering {
             fetcher: fetcher.cloned(),
             tools,
             mcp: mcp.cloned(),
-            mcp_tools,
             specs,
         })
     }
@@ -197,11 +191,14 @@ impl Offering {
 
     /// The offered tool named exactly `name`, with the backend it runs on.
     fn offered(&self, name: &str) -> Option<Offered> {
-        if let Some(tool) = self.mcp_tools.iter().find(|tool| tool.name == name) {
+        if self.specs[self.tools.len()..]
+            .iter()
+            .any(|spec| spec.name == name)
+        {
             return self
                 .mcp
                 .clone()
-                .map(|servers| Offered::Mcp(servers, tool.clone()));
+                .map(|servers| Offered::Mcp(servers, name.to_owned()));
         }
         let tool = self
             .tools
@@ -233,8 +230,8 @@ enum Offered {
     ReadOutput,
     WebFetch(Arc<dyn Fetcher>),
     Delegate,
-    /// A server's tool.
-    Mcp(Arc<dyn McpServers>, McpTool),
+    /// A server's tool, by name.
+    Mcp(Arc<dyn McpServers>, String),
 }
 
 /// Whether `mode` offers the edit tools.
@@ -269,7 +266,7 @@ enum Route {
     ReadOutput(JsonObject),
     WebFetch(Arc<dyn Fetcher>, JsonObject),
     Delegate(JsonObject),
-    Mcp(Arc<dyn McpServers>, McpTool, JsonObject),
+    Mcp(Arc<dyn McpServers>, String, JsonObject),
 }
 
 /// The tool uses of `content`, in block order, as `offering` answers them
@@ -330,7 +327,7 @@ impl Offered {
             Self::ReadOutput => Route::ReadOutput(args),
             Self::WebFetch(fetcher) => Route::WebFetch(fetcher, args),
             Self::Delegate => Route::Delegate(args),
-            Self::Mcp(servers, tool) => Route::Mcp(servers, tool, args),
+            Self::Mcp(servers, name) => Route::Mcp(servers, name, args),
         }
     }
 }
@@ -415,8 +412,8 @@ impl Session {
                 Route::WebFetch(fetcher, args) => {
                     ran = self.web_fetch(op, fetcher, args, cancel).await?;
                 }
-                Route::Mcp(servers, tool, args) => {
-                    ran = self.mcp_call(op, servers, &tool, args, cancel).await?;
+                Route::Mcp(servers, name, args) => {
+                    ran = self.mcp_call(op, servers, name, args, cancel).await?;
                 }
                 Route::Delegate(args) => match DelegateArgs::validate(&args) {
                     Ok(call) => self.delegate(op, args, call, cancel).await?,
