@@ -37,7 +37,9 @@ fn queued(text: &str) -> RecordBody {
 /// The viewport drawn at `width` by `height`, and where its cursor is.
 fn drawn(app: &App, width: u16, height: u16) -> (TestBackend, Position) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-    terminal.draw(|frame| app.draw(frame)).unwrap();
+    terminal
+        .draw(|frame| app.draw(frame, frame.area()))
+        .unwrap();
     let cursor = terminal.get_cursor_position().unwrap();
     (terminal.backend().clone(), cursor)
 }

@@ -24,6 +24,7 @@ use oclank_providers::catalog::{CatalogEntry, CatalogError};
 use oclank_providers::http::{Credential, EndpointError};
 use oclank_providers::openai::{Dialect, OpenAiCompatible};
 use oclank_providers::{Echo, Proxy, anthropic, openai};
+use oclank_tui::settings::Screen;
 use serde::Deserialize;
 
 /// The file's name in the configuration directory.
@@ -57,6 +58,8 @@ pub(crate) struct Config {
     pub(crate) effort: Option<Effort>,
     /// How much the interface and `exec`'s text output show.
     pub(crate) view: View,
+    /// Where the interface draws: `tui`.
+    pub(crate) tui: Screen,
     /// Whether sandboxed commands get your network: `[sandbox] network`.
     pub(crate) network: bool,
     /// The MCP servers a session starts, by name.
@@ -244,6 +247,8 @@ struct RawConfig {
     effort: Option<Effort>,
     #[serde(default)]
     view: View,
+    #[serde(default)]
+    tui: Screen,
     #[serde(default)]
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
@@ -472,6 +477,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         roles: raw.roles.check()?,
         effort: raw.effort,
         view: raw.view,
+        tui: raw.tui,
         network: raw.sandbox.network,
         mcp_servers: check_servers(raw.mcp_servers)?,
     })

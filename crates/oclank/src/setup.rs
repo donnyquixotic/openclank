@@ -434,6 +434,7 @@ fn try_model(
         roles: Roles::default(),
         effort: None,
         view: oclank_core::frontend::View::default(),
+        tui: oclank_tui::settings::Screen::default(),
         network: false,
         mcp_servers: BTreeMap::new(),
     };

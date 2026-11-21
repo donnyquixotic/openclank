@@ -7,11 +7,15 @@
 //! left to the terminal and only the viewport is redrawn; once it has stayed
 //! the same for [`QUIET`], the screen and scrollback are cleared and the
 //! transcript is written again at the new width. Every draw is one
-//! synchronized update, so it shows whole. Raw mode and paste are undone on
-//! every way out; on a panic, by [`restore`], which the program's panic hook
-//! calls.
+//! synchronized update, so it shows whole. With the screen set to
+//! fullscreen, the interface draws on the terminal's alternate screen
+//! instead and scrolls the conversation itself, and a resize redraws the
+//! next frame at the new size. Raw mode, paste and the fullscreen view are
+//! undone on every way out; on a panic, by [`restore`], which the program's
+//! panic hook calls.
 
 use std::io::{self, Stdout, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -19,18 +23,23 @@ use oclank_core::frontend::{Command, Event};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use ratatui::buffer::Cell;
 use ratatui::crossterm::event::{
-    self as terminal_event, DisableBracketedPaste, EnableBracketedPaste, Event as TerminalEvent,
-    KeyEventKind,
+    self as terminal_event, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
+    EnableMouseCapture, Event as TerminalEvent, KeyEventKind,
 };
+use ratatui::crossterm::style::Print;
 use ratatui::crossterm::{cursor, execute, queue, terminal};
 use ratatui::layout::{Position, Size};
+use ratatui::text::Line;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use crate::app::{App, Question};
+use crate::settings;
 
 mod activity;
+mod fullscreen;
 mod guarded;
 
+use fullscreen::Conversation;
 use guarded::Guarded;
 
 /// How long the loop waits for a key before it looks for engine events.
@@ -42,6 +51,12 @@ const BUFFERED_PER_TICK: usize = 64;
 /// How long the width stays the same before the transcript is written again
 /// at it, so a drag writes it once.
 const QUIET: Duration = Duration::from_millis(75);
+
+/// Written on the main screen when a session in the fullscreen view ends.
+const CONTINUE: &str = "Continue this conversation with oclank --continue.";
+
+/// Whether the real terminal shows the fullscreen view, for [`restore`].
+static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
 /// Runs the interface on the terminal until the engine stops sending
 /// events, passing each command a key makes to `send`.
@@ -144,7 +159,8 @@ fn tick(
         return Ok(Step::Finished);
     }
     if app.answers_blocked() {
-        let (commands, pending) = drain_buffered(app, if shown { Duration::ZERO } else { TICK })?;
+        let wait = if shown { Duration::ZERO } else { TICK };
+        let (commands, pending) = drain_buffered(app, screen, wait)?;
         if shown && !pending {
             app.block_answers(false);
             if screen.draw(app, Instant::now())? {
@@ -157,7 +173,7 @@ fn tick(
     }
     if terminal_event::poll(TICK)? {
         *changed = true;
-        if let Some(command) = input(app, terminal_event::read()?) {
+        if let Some(command) = input(app, screen, terminal_event::read()?) {
             return Ok(Step::Send(command));
         }
     }
@@ -165,7 +181,11 @@ fn tick(
 }
 
 /// Drains a bounded batch while new choices are unavailable; denial and interruption still pass.
-fn drain_buffered(app: &mut App, initial_wait: Duration) -> io::Result<(Vec<Command>, bool)> {
+fn drain_buffered<B: Surface>(
+    app: &mut App,
+    screen: &mut Screen<B>,
+    initial_wait: Duration,
+) -> io::Result<(Vec<Command>, bool)> {
     let mut commands = Vec::new();
     for index in 0..BUFFERED_PER_TICK {
         if !terminal_event::poll(if index == 0 {
@@ -175,22 +195,48 @@ fn drain_buffered(app: &mut App, initial_wait: Duration) -> io::Result<(Vec<Comm
         })? {
             return Ok((commands, false));
         }
-        if let Some(command) = input(app, terminal_event::read()?) {
+        if let Some(command) = input(app, screen, terminal_event::read()?) {
             commands.push(command);
         }
     }
     Ok((commands, terminal_event::poll(Duration::ZERO)?))
 }
 
-/// Interprets the real terminal event under the current activation gate.
-fn input(app: &mut App, event: TerminalEvent) -> Option<Command> {
+/// Interprets the real terminal event under the current activation gate:
+/// in the fullscreen view, its scrolling keys and the mouse move the
+/// conversation, and sending a message follows it again.
+fn input<B: Surface>(
+    app: &mut App,
+    screen: &mut Screen<B>,
+    event: TerminalEvent,
+) -> Option<Command> {
+    let conversation = screen.conversation.as_mut();
+    let reply = conversation
+        .as_ref()
+        .map_or(0, |view| app.reply(view.width()).len());
     match event {
         TerminalEvent::Key(key) if key.kind != KeyEventKind::Release => {
             #[cfg(feature = "test-support")]
             if key.code == terminal_event::KeyCode::Enter {
                 crate::test_support::at(crate::test_support::Point::Enter);
             }
+            if let Some(view) = conversation {
+                if view.key(key, reply) {
+                    return None;
+                }
+                let command = app.key(key);
+                if matches!(command, Some(Command::Submit(_) | Command::Plan(_))) {
+                    view.follow();
+                }
+                return command;
+            }
             app.key(key)
+        }
+        TerminalEvent::Mouse(mouse) => {
+            if let Some(view) = conversation {
+                view.mouse(mouse, reply);
+            }
+            None
         }
         TerminalEvent::Paste(text) => {
             app.paste(&text);
@@ -211,6 +257,13 @@ trait Surface: Backend {
 
     /// Clears the screen and the scrollback, leaving the cursor where it was.
     fn purge(&mut self) -> Result<(), Self::Error>;
+
+    /// Switches to the alternate screen and reports the mouse.
+    fn enter_fullscreen(&mut self) -> Result<(), Self::Error>;
+
+    /// Stops reporting the mouse and returns to the main screen as it was,
+    /// then writes `line` there.
+    fn leave_fullscreen(&mut self, line: Option<&str>) -> Result<(), Self::Error>;
 }
 
 impl<W: Write> Surface for CrosstermBackend<W> {
@@ -231,9 +284,24 @@ impl<W: Write> Surface for CrosstermBackend<W> {
             terminal::Clear(terminal::ClearType::Purge)
         )
     }
+
+    fn enter_fullscreen(&mut self) -> io::Result<()> {
+        queue!(self, terminal::EnterAlternateScreen, EnableMouseCapture)?;
+        FULLSCREEN.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn leave_fullscreen(&mut self, line: Option<&str>) -> io::Result<()> {
+        FULLSCREEN.store(false, Ordering::Relaxed);
+        queue!(self, DisableMouseCapture, terminal::LeaveAlternateScreen)?;
+        match line {
+            Some(line) => queue!(self, Print(line), Print("\r\n")),
+            None => Ok(()),
+        }
+    }
 }
 
-/// The inline viewport and its height.
+/// The inline viewport and its height, or the fullscreen view.
 struct Screen<B: Surface> {
     terminal: Terminal<Guarded<B>>,
     height: u16,
@@ -246,6 +314,8 @@ struct Screen<B: Surface> {
     written: u16,
     /// When the width last changed, until the transcript is written at it.
     resized: Option<Instant>,
+    /// The conversation, while the fullscreen view is shown.
+    conversation: Option<Conversation>,
 }
 
 impl<B: Surface> Screen<B> {
@@ -259,6 +329,7 @@ impl<B: Surface> Screen<B> {
             fresh,
             written: size.width,
             resized: None,
+            conversation: None,
         })
     }
 
@@ -288,9 +359,18 @@ impl<B: Surface> Screen<B> {
 
     /// Writes the finished lines above the viewport, or the whole transcript
     /// once the width has settled at a new one, then fits the viewport's
-    /// height and draws it. The size is read once, so the lines are wrapped,
-    /// inserted and drawn at one size.
+    /// height and draws it; first switches to the screen `app` is set to,
+    /// and in the fullscreen view draws that instead. The size is read
+    /// once, so the lines are wrapped, inserted and drawn at one size.
     fn update(&mut self, app: &mut App, size: Size, now: Instant) -> Result<(), B::Error> {
+        match (app.screen(), self.conversation.is_some()) {
+            (settings::Screen::Fullscreen, false) => self.enter_fullscreen(app, size)?,
+            (settings::Screen::Scrollback, true) => return self.return_to_scrollback(app, size),
+            (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
+        }
+        if self.conversation.is_some() {
+            return self.update_fullscreen(app, size);
+        }
         let previous = self.terminal.size()?;
         if size.width != previous.width {
             self.resized = Some(now);
@@ -308,6 +388,17 @@ impl<B: Surface> Screen<B> {
         } else {
             app.take_finished(size.width)
         };
+        self.write_inline(app, size, &finished)
+    }
+
+    /// Writes `finished` above the viewport, then fits the viewport's
+    /// height and draws it.
+    fn write_inline(
+        &mut self,
+        app: &App,
+        size: Size,
+        finished: &[Line<'static>],
+    ) -> Result<(), B::Error> {
         for chunk in finished.chunks(usize::from(u16::MAX)) {
             let count = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
             self.terminal.insert_before(count, |buffer| {
@@ -320,7 +411,7 @@ impl<B: Surface> Screen<B> {
         if wanted > self.height || (wanted < self.height && !app.working()) {
             self.reopen(wanted)?;
         }
-        let frame = self.terminal.draw(|frame| app.draw(frame))?;
+        let frame = self.terminal.draw(|frame| app.draw(frame, frame.area()))?;
         self.drawn.clear();
         self.drawn.extend(
             frame
@@ -390,10 +481,16 @@ impl<B: Surface> Screen<B> {
     }
 
     /// Clears the viewport, so what stays on the screen is the transcript,
-    /// and shows the cursor, returning a failure to show it, which ratatui
-    /// never sees.
+    /// or leaves the fullscreen view, saying how to continue, and shows the
+    /// cursor, returning a failure to show it, which ratatui never sees.
     fn leave(&mut self) -> Result<(), B::Error> {
-        self.clear()?;
+        if self.conversation.take().is_some() {
+            let backend = self.terminal.backend_mut().inner_mut();
+            backend.leave_fullscreen(Some(CONTINUE))?;
+            backend.flush()?;
+        } else {
+            self.clear()?;
+        }
         self.terminal.show_cursor()?;
         match self.terminal.backend_mut().take_cursor_failure() {
             Some(error) => Err(error),
@@ -473,6 +570,15 @@ pub fn restore() {
 fn restore_terminal() {
     let _ = terminal::disable_raw_mode();
     let mut stdout = io::stdout();
+    if FULLSCREEN.swap(false, Ordering::Relaxed) {
+        let _ = execute!(
+            stdout,
+            DisableMouseCapture,
+            terminal::LeaveAlternateScreen,
+            Print(CONTINUE),
+            Print("\r\n")
+        );
+    }
     let _ = execute!(stdout, DisableBracketedPaste, cursor::Show);
     let _ = stdout.flush();
 }

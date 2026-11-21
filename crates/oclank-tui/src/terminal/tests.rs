@@ -27,7 +27,14 @@ fn after(ms: u64) -> Instant {
     *START + Duration::from_millis(ms)
 }
 
-/// As a terminal does: an empty screen and scrollback, the cursor kept.
+thread_local! {
+    /// The main screen while a test terminal shows the alternate one.
+    static MAIN: RefCell<Option<TestBackend>> = const { RefCell::new(None) };
+}
+
+/// As a terminal does: an empty screen and scrollback, the cursor kept; the
+/// alternate screen is a blank one, and leaving it brings the main one back
+/// as it was, with the line after its cursor.
 impl Surface for TestBackend {
     fn begin_update(&mut self) -> Result<(), Infallible> {
         Ok(())
@@ -42,6 +49,32 @@ impl Surface for TestBackend {
         let size = self.size()?;
         *self = Self::new(size.width, size.height);
         self.set_cursor_position(cursor)
+    }
+
+    fn enter_fullscreen(&mut self) -> Result<(), Infallible> {
+        let size = self.size()?;
+        let main = std::mem::replace(self, Self::new(size.width, size.height));
+        MAIN.with(|saved| saved.replace(Some(main)));
+        Ok(())
+    }
+
+    fn leave_fullscreen(&mut self, line: Option<&str>) -> Result<(), Infallible> {
+        if let Some(main) = MAIN.with(RefCell::take) {
+            *self = main;
+        }
+        if let Some(line) = line {
+            let row = self.cursor_position().y;
+            let cells: Vec<_> = line
+                .chars()
+                .map(|c| {
+                    let mut cell = Cell::default();
+                    cell.set_char(c);
+                    cell
+                })
+                .collect();
+            self.draw((0..).zip(&cells).map(|(x, cell)| (x, row, cell)))?;
+        }
+        Ok(())
     }
 }
 
@@ -123,6 +156,8 @@ enum Sent {
     Begin,
     End,
     Purge,
+    Fullscreen,
+    Main,
     /// Anything that changes what the screen shows.
     Output,
 }
@@ -235,6 +270,20 @@ impl Surface for Scripted {
     fn purge(&mut self) -> io::Result<()> {
         self.sent(Sent::Purge);
         self.inner.purge().map_err(|never| match never {})
+    }
+
+    fn enter_fullscreen(&mut self) -> io::Result<()> {
+        self.sent(Sent::Fullscreen);
+        self.inner
+            .enter_fullscreen()
+            .map_err(|never| match never {})
+    }
+
+    fn leave_fullscreen(&mut self, line: Option<&str>) -> io::Result<()> {
+        self.sent(Sent::Main);
+        self.inner
+            .leave_fullscreen(line)
+            .map_err(|never| match never {})
     }
 }
 
@@ -504,7 +553,9 @@ fn every_draw_is_one_synchronized_update() {
                 assert!(open, "{log:?}");
                 open = false;
             }
-            Sent::Purge | Sent::Output => assert!(open, "{log:?}"),
+            Sent::Purge | Sent::Fullscreen | Sent::Main | Sent::Output => {
+                assert!(open, "{log:?}");
+            }
         }
     }
     assert!(!open, "{log:?}");
@@ -559,3 +610,5 @@ fn the_terminal_is_sent_the_synchronized_update_and_purge_sequences() {
         "\u{1b}[?2026h\u{1b}[2J\u{1b}[3J\u{1b}[?2026l"
     );
 }
+
+mod fullscreen;

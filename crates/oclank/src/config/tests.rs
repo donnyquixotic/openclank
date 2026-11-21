@@ -301,6 +301,20 @@ fn effort_is_one_of_four_levels_or_left_to_the_model() {
 }
 
 #[test]
+fn the_interface_draws_in_scrollback_unless_the_file_says_fullscreen() {
+    assert_eq!(
+        load_text("", None).unwrap().unwrap().tui,
+        Screen::Scrollback
+    );
+    let full = load_text("tui = \"fullscreen\"\n", None).unwrap().unwrap();
+    assert_eq!(full.tui, Screen::Fullscreen);
+    assert!(matches!(
+        load_text("tui = \"full\"\n", None),
+        Err(ConfigError::Parse { .. })
+    ));
+}
+
+#[test]
 fn the_sandbox_has_the_network_only_when_the_file_turns_it_on() {
     assert!(!load_text("", None).unwrap().unwrap().network);
     let on = load_text("[sandbox]\nnetwork = true\n", None)

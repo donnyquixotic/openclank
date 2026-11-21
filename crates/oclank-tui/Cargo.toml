@@ -16,6 +16,7 @@ test-support = []
 oclank-core = { workspace = true }
 pulldown-cmark = { workspace = true }
 ratatui = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 parking_lot = { workspace = true }
 unicode-segmentation = { workspace = true }
