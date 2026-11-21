@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::app::App;
 use crate::row::Row;
-use crate::settings::{Change, Personal, Values};
+use crate::settings::{Change, Personal, Screen, Values};
 use crate::testing::{OP, event, header, record};
 
 const MODEL: &str = "openrouter/vendor/model";
@@ -62,6 +62,7 @@ impl Personal for File {
             Change::Reviewer(model) => values.reviewer = model,
             Change::Agents(model) => values.agents = model,
             Change::Network(network) => values.network = network,
+            Change::Screen(screen) => values.screen = screen,
         }
         Ok(())
     }
@@ -119,7 +120,7 @@ fn notices(app: &mut App) -> Vec<String> {
 }
 
 #[test]
-fn config_opens_a_panel_of_the_eight_settings_under_the_files_it_read() {
+fn config_opens_a_panel_of_the_nine_settings_under_the_files_it_read() {
     let file = File::holding(Values {
         model: Some(model(MODEL)),
         agents: Some(model(NEXT)),
@@ -140,6 +141,7 @@ fn config_opens_a_panel_of_the_eight_settings_under_the_files_it_read() {
             "  Reviewer         use fallback: agents model (openrouter/vendor/next)",
             "  Agents           openrouter/vendor/next",
             "  Sandbox network  off",
+            "  Screen           scrollback",
             "↑↓ to move, Enter to pick, Esc to close",
         ]
     );
@@ -320,6 +322,30 @@ fn a_failed_save_changes_nothing_and_says_why() {
         text: "Checking.".to_owned(),
     }));
     assert!(app.transcript.live().is_empty(), "the view stays normal");
+}
+
+#[test]
+fn the_screen_switches_at_once() {
+    let file = File::holding(Values::default());
+    let mut app = app(&file);
+    open(&mut app);
+    assert_eq!(pick(&mut app, 8), None);
+    assert_eq!(pick(&mut app, 1), None);
+    assert_eq!(file.saved(), [Change::Screen(Screen::Fullscreen)]);
+    assert_eq!(app.screen(), Screen::Fullscreen);
+    let refusing = File {
+        refuses: Some("config.toml: Permission denied"),
+        ..File::holding(Values::default())
+    };
+    let mut refused = self::app(&refusing);
+    open(&mut refused);
+    assert_eq!(pick(&mut refused, 8), None);
+    assert_eq!(pick(&mut refused, 1), None);
+    assert_eq!(
+        refused.screen(),
+        Screen::Scrollback,
+        "a failed save doesn't switch"
+    );
 }
 
 #[test]

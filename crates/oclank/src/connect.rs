@@ -16,6 +16,7 @@ use oclank_core::session::{ModelUnavailable, Models, Opened, Roles};
 use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use oclank_providers::http::EndpointError;
 use oclank_providers::{Echo, Proxy, ProxyError};
+use oclank_tui::settings::Screen;
 
 use crate::config::{Config, EndpointConfig, McpServer};
 use crate::keys::{Key, KeyError, KeyStore};
@@ -40,6 +41,8 @@ pub(crate) struct Connection {
     pub(crate) roles: Roles,
     /// How much the interface and `exec`'s text output show.
     pub(crate) view: View,
+    /// Where the interface draws.
+    pub(crate) tui: Screen,
     /// Whether sandboxed commands get your network.
     pub(crate) network: bool,
     /// The MCP servers a session starts, by name.
@@ -154,6 +157,7 @@ pub(crate) fn connect_with(
         roles,
         effort,
         view,
+        tui,
         network,
         mcp_servers,
         ..
@@ -185,6 +189,7 @@ pub(crate) fn connect_with(
         proxy,
         roles,
         view,
+        tui,
         network,
         mcp_servers,
     })
@@ -324,6 +329,20 @@ impl Models for Switchable {
     }
 }
 
+impl Connection {
+    /// The echo's connection with what your configuration sets beside the
+    /// model: the mode, the view, the screen, the network and the MCP
+    /// servers.
+    pub(crate) fn configured(mut self, config: Config) -> Self {
+        self.mode = config.mode;
+        self.view = config.view;
+        self.tui = config.tui;
+        self.network = config.network;
+        self.mcp_servers = config.mcp_servers;
+        self
+    }
+}
+
 /// The connection to the built-in echo, which needs no configuration.
 ///
 /// # Errors
@@ -351,6 +370,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         proxy: proxy()?,
         roles: Roles::default(),
         view: View::default(),
+        tui: Screen::default(),
         network: false,
         mcp_servers: BTreeMap::new(),
     })

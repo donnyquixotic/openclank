@@ -1,4 +1,4 @@
-//! What `/config`'s panel changes: eight of your personal settings, read
+//! What `/config`'s panel changes: nine of your personal settings, read
 //! from your configuration file and saved to it by the program, through
 //! [`Personal`].
 
@@ -17,11 +17,12 @@ pub enum Setting {
     Reviewer,
     Agents,
     Network,
+    Screen,
 }
 
 impl Setting {
     /// Every line, in the panel's order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Model,
         Self::Mode,
         Self::Effort,
@@ -30,6 +31,7 @@ impl Setting {
         Self::Reviewer,
         Self::Agents,
         Self::Network,
+        Self::Screen,
     ];
 
     /// The setting's name on its line.
@@ -43,6 +45,7 @@ impl Setting {
             Self::Reviewer => "Reviewer",
             Self::Agents => "Agents",
             Self::Network => "Sandbox network",
+            Self::Screen => "Screen",
         }
     }
 }
@@ -62,6 +65,18 @@ pub struct Values {
     pub reviewer: Option<ModelRef>,
     pub agents: Option<ModelRef>,
     pub network: bool,
+    pub screen: Screen,
+}
+
+/// Where the interface draws: under your shell's output, leaving finished
+/// lines to the terminal's scrollback, or on the terminal's alternate
+/// screen, scrolling the conversation itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Screen {
+    #[default]
+    Scrollback,
+    Fullscreen,
 }
 
 /// A new value for one setting; `None` removes its key from the file.
@@ -75,6 +90,7 @@ pub enum Change {
     Reviewer(Option<ModelRef>),
     Agents(Option<ModelRef>),
     Network(bool),
+    Screen(Screen),
 }
 
 /// Your personal configuration file, which `/config` reads and saves.
@@ -124,5 +140,14 @@ pub const fn view_name(view: View) -> &'static str {
         View::Minimal => "minimal",
         View::Normal => "normal",
         View::Verbose => "verbose",
+    }
+}
+
+/// A screen as the configuration file spells it.
+#[must_use]
+pub const fn screen_name(screen: Screen) -> &'static str {
+    match screen {
+        Screen::Scrollback => "scrollback",
+        Screen::Fullscreen => "fullscreen",
     }
 }

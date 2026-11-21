@@ -18,7 +18,7 @@ use oclank_core::redact::Redactor;
 use oclank_core::tools::command::FullAuto;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Position};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
@@ -32,7 +32,7 @@ use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
 use crate::screen;
-use crate::settings::{Personal, Setting, Values};
+use crate::settings::{Personal, Screen, Setting, Values};
 use crate::status::Status;
 use crate::transcript::Transcript;
 
@@ -66,6 +66,8 @@ pub struct App {
     personal: Option<Box<dyn Personal>>,
     /// The file's settings as the panel last read them.
     values: Values,
+    /// Where the terminal draws, which the panel's Screen line switches.
+    screen: Screen,
     /// Whether a model takes an effort level; `None` when none does.
     reasoning: Option<Reasons>,
     /// The session `/resume` picked, which the program opens once this one
@@ -194,6 +196,13 @@ impl App {
     #[must_use]
     pub fn with_reasoning(mut self, reasoning: impl Fn(&ModelRef) -> bool + 'static) -> Self {
         self.reasoning = Some(Box::new(reasoning));
+        self
+    }
+
+    /// The interface drawn on `screen`.
+    #[must_use]
+    pub const fn with_screen(mut self, screen: Screen) -> Self {
+        self.screen = screen;
         self
     }
 
@@ -601,11 +610,32 @@ impl App {
     /// The transcript lines finished since the last call, wrapped to
     /// `width`, for the scrollback.
     pub fn take_finished(&mut self, width: u16) -> Vec<Line<'static>> {
-        self.transcript
-            .take_finished()
-            .iter()
-            .flat_map(|unit| screen::fit_unit(unit, width))
+        self.take_finished_units(width)
+            .into_iter()
+            .flatten()
             .collect()
+    }
+
+    /// The units finished since the last call, each wrapped to `width`.
+    pub(crate) fn take_finished_units(&mut self, width: u16) -> Vec<Vec<Line<'static>>> {
+        fit_units(self.transcript.take_finished(), width)
+    }
+
+    /// Every finished unit, each wrapped to `width`, for the fullscreen
+    /// view; those not yet taken are taken.
+    pub(crate) fn take_all_finished_units(&mut self, width: u16) -> Vec<Vec<Line<'static>>> {
+        fit_units(self.transcript.take_all_finished(), width)
+    }
+
+    /// The reply still arriving and the input queued behind it, wrapped to
+    /// `width`, which the fullscreen view shows below the finished units.
+    pub(crate) fn reply(&self, width: u16) -> Vec<Line<'static>> {
+        fit_units(&self.transcript.live(), width).concat()
+    }
+
+    /// Where the terminal draws.
+    pub(crate) const fn screen(&self) -> Screen {
+        self.screen
     }
 
     /// The whole transcript wrapped to `width`, for the scrollback written
@@ -634,7 +664,8 @@ impl App {
         lines
     }
 
-    /// How many rows the viewport wants at `width`.
+    /// How many rows the viewport wants at `width`; in fullscreen, the
+    /// reply is drawn above it, so it isn't counted.
     #[must_use]
     pub fn height(&self, width: u16) -> usize {
         let view = self.view(width);
@@ -651,10 +682,12 @@ impl App {
                 .map(Prompt::rows)
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
         };
+        let reply = match self.screen {
+            Screen::Scrollback => self.transcript.live(),
+            Screen::Fullscreen => Vec::new(),
+        };
         View {
-            live: self
-                .transcript
-                .live()
+            live: reply
                 .iter()
                 .chain(prompt.as_ref())
                 .flat_map(|unit| screen::fit_unit(unit, width))
@@ -665,11 +698,10 @@ impl App {
         }
     }
 
-    /// Draws the viewport into `frame`: the rule and the status line
-    /// always, then as much of the input as fits around the cursor, and the
-    /// newest live rows in what is left.
-    pub fn draw(&self, frame: &mut Frame<'_>) {
-        let area = frame.area();
+    /// Draws the viewport into `area` of `frame`: the rule and the status
+    /// line always, then as much of the input as fits around the cursor,
+    /// and the newest live rows in what is left.
+    pub fn draw(&self, frame: &mut Frame<'_>, area: Rect) {
         let view = self.view(area.width);
         let height = usize::from(area.height);
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
@@ -699,6 +731,14 @@ impl App {
             frame.set_cursor_position(Position::new(input_area.x + cursor.x, input_area.y + row));
         }
     }
+}
+
+/// Each of `units` wrapped to `width`.
+fn fit_units(units: &[Vec<Row>], width: u16) -> Vec<Vec<Line<'static>>> {
+    units
+        .iter()
+        .map(|unit| screen::fit_unit(unit, width))
+        .collect()
 }
 
 #[cfg(test)]

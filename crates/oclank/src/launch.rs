@@ -322,18 +322,16 @@ pub(crate) fn connection(
     };
     if let Some(model) = chosen.as_ref().filter(|model| connect::is_echo(model)) {
         // The echo needs no configuration, but one there still sets the
-        // mode and the network, a resumed echo session's included.
-        let mut echo = connect::echo(model)?;
+        // rest, a resumed echo session's included.
+        let echo = connect::echo(model)?;
         let config = match paths::config_dir() {
             Some(dir) => config::load(&dir, chosen)?,
             None => None,
         };
-        echo.mode = config.as_ref().and_then(|config| config.mode);
-        if let Some(config) = config {
-            echo.network = config.network;
-            echo.mcp_servers = config.mcp_servers;
-        }
-        return Ok(echo);
+        return Ok(match config {
+            Some(config) => echo.configured(config),
+            None => echo,
+        });
     }
     let dir = paths::config_dir().ok_or(LaunchError::NoConfigDir)?;
     let file = dir.join(config::FILE);
@@ -341,11 +339,7 @@ pub(crate) fn connection(
         config::load(&dir, chosen)?.ok_or_else(|| LaunchError::NotConfigured(file.clone()))?;
     let model = config.model.take().ok_or(LaunchError::NoModel(file))?;
     if connect::is_echo(&model) {
-        let mut echo = connect::echo(&model)?;
-        echo.mode = config.mode;
-        echo.network = config.network;
-        echo.mcp_servers = config.mcp_servers;
-        return Ok(echo);
+        return Ok(connect::echo(&model)?.configured(config));
     }
     let catalog = models::load(
         paths::data_dir().as_deref(),

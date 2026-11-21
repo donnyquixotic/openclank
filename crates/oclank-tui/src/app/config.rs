@@ -1,7 +1,8 @@
-//! `/config`'s panel: the eight settings with their values in your
+//! `/config`'s panel: the nine settings with their values in your
 //! configuration file. Enter on one lists its choices, and picking one saves
-//! it at once; effort, the view and the network also apply to this session,
-//! and the rest at the next. Esc closes the choices, then the panel.
+//! it at once; effort, the view, the network and the screen also apply to
+//! this session, and the rest at the next. Esc closes the choices, then the
+//! panel.
 
 use std::iter;
 
@@ -12,7 +13,7 @@ use oclank_core::tools::command::FullAuto;
 
 use super::{App, Picking};
 use crate::picker::Picker;
-use crate::settings::{Change, Setting, effort_name, mode_name, view_name};
+use crate::settings::{Change, Screen, Setting, effort_name, mode_name, screen_name, view_name};
 
 const MODES: [PermissionMode; 4] = [
     PermissionMode::ReadOnly,
@@ -24,6 +25,8 @@ const MODES: [PermissionMode; 4] = [
 const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::High, Effort::Max];
 
 const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
+
+const SCREENS: [Screen; 2] = [Screen::Scrollback, Screen::Fullscreen];
 
 /// How wide a setting's name is on its line.
 const LABEL_WIDTH: usize = 17;
@@ -107,6 +110,10 @@ impl App {
                 }
                 Some(Command::SetNetwork(network))
             }
+            Change::Screen(screen) => {
+                self.screen = screen;
+                None
+            }
             Change::Model(_)
             | Change::Mode(_)
             | Change::Planner(_)
@@ -138,6 +145,7 @@ impl App {
             Setting::Reviewer => roles().map(Change::Reviewer).collect(),
             Setting::Agents => roles().map(Change::Agents).collect(),
             Setting::Network => [false, true].map(Change::Network).to_vec(),
+            Setting::Screen => SCREENS.map(Change::Screen).to_vec(),
         }
     }
 
@@ -154,6 +162,7 @@ impl App {
             Setting::Reviewer => Change::Reviewer(values.reviewer.clone()),
             Setting::Agents => Change::Agents(values.agents.clone()),
             Setting::Network => Change::Network(values.network),
+            Setting::Screen => Change::Screen(values.screen),
         })
     }
 
@@ -179,6 +188,7 @@ impl App {
             Change::View(view) => view_name(*view).to_owned(),
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
+            Change::Screen(screen) => screen_name(*screen).to_owned(),
         }
     }
 }
