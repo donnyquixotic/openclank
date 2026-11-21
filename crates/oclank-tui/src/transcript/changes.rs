@@ -74,6 +74,11 @@ impl Transcript {
         self.activity.is_fetch(op)
     }
 
+    /// Whether this operation's approval is for an MCP server's tool.
+    pub(crate) fn mcp_prompt(&self, op: Op) -> bool {
+        self.activity.is_mcp(op)
+    }
+
     /// Whether this operation's approval is for a command rather than an edit.
     pub(crate) fn command_prompt(&self, op: Op) -> bool {
         self.activity.is_command(op)

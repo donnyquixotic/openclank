@@ -95,6 +95,7 @@ impl App {
                     requested,
                     tool == Some("shell"),
                     tool == Some(WebFetchArgs::NAME),
+                    tool.is_some_and(|tool| tool.starts_with(oclank_core::tools::mcp::PREFIX)),
                 );
                 self.prompt = Some(
                     Prompt::new(requested.op, kind).asked_by(event.session, agent.name.clone()),

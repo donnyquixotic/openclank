@@ -7,6 +7,7 @@ mod arguments;
 pub mod command;
 mod delegate;
 mod files;
+pub mod mcp;
 mod output;
 mod read_output;
 mod shell;

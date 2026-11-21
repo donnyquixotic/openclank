@@ -842,6 +842,33 @@ mod prompt {
     }
 
     #[test]
+    fn a_servers_tool_asks_to_be_used_and_always_saves_its_rule() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&record(call("mcp__github__search")));
+        app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+            op: Seq(5),
+            display: "mcp__github__search {\"query\":\"bug\"}".to_owned(),
+            for_session: None,
+            always: vec!["mcp__github__search".to_owned()],
+            outside_sandbox: false,
+        })));
+        let menu = screen(&app);
+        assert!(menu.contains("Use this tool?"), "{menu}");
+        assert!(
+            menu.contains("Yes, and don't ask again for `mcp__github__search`"),
+            "{menu}"
+        );
+        assert_eq!(
+            app.key(key(KeyCode::Char('a'))),
+            Some(Command::AnswerAlways {
+                op: Seq(5),
+                rules: "mcp__github__search".to_owned(),
+            })
+        );
+    }
+
+    #[test]
     fn an_approval_shows_the_change_and_a_menu_the_keys_answer() {
         let mut app = app();
         app.apply(&turn_started());

@@ -17,7 +17,7 @@ use oclank_providers::catalog::{Catalog, CatalogEntry, CatalogError};
 use oclank_providers::http::EndpointError;
 use oclank_providers::{Echo, Proxy, ProxyError};
 
-use crate::config::{Config, EndpointConfig};
+use crate::config::{Config, EndpointConfig, McpServer};
 use crate::keys::{Key, KeyError, KeyStore};
 use crate::setup;
 
@@ -42,6 +42,8 @@ pub(crate) struct Connection {
     pub(crate) view: View,
     /// Whether sandboxed commands get your network.
     pub(crate) network: bool,
+    /// The MCP servers a session starts, by name.
+    pub(crate) mcp_servers: BTreeMap<String, McpServer>,
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -153,6 +155,7 @@ pub(crate) fn connect_with(
         effort,
         view,
         network,
+        mcp_servers,
         ..
     } = config;
     if let Some(key) = key {
@@ -183,6 +186,7 @@ pub(crate) fn connect_with(
         roles,
         view,
         network,
+        mcp_servers,
     })
 }
 
@@ -348,6 +352,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         roles: Roles::default(),
         view: View::default(),
         network: false,
+        mcp_servers: BTreeMap::new(),
     })
 }
 

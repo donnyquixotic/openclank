@@ -15,6 +15,7 @@ mod approval;
 mod calls;
 mod change_display;
 mod commands;
+use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use commands::Refusal;
 mod attach;
@@ -25,6 +26,7 @@ mod diff;
 mod edit;
 mod error;
 mod inbox;
+mod mcp;
 mod model;
 mod permissions;
 mod plan;
@@ -117,6 +119,9 @@ pub struct Setup {
     pub full_auto_without_shell: Option<String>,
     /// The page fetcher; without it, a turn offers no `web_fetch`.
     pub fetcher: Option<Arc<dyn Fetcher>>,
+    /// The MCP servers started for the session; without them, a turn
+    /// offers no server's tool.
+    pub mcp: Option<Arc<dyn McpServers>>,
     /// The skills the prompt lists and `/name` invokes.
     pub skills: Skills,
     /// The agents `delegate` hands tasks to; with none, or without the file
@@ -205,6 +210,7 @@ pub struct Session {
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
     full_auto_without_shell: Option<String>,
     fetcher: Option<Arc<dyn Fetcher>>,
+    mcp: Option<Arc<dyn McpServers>>,
     skills: Skills,
     agents: Agents,
     /// The tools a delegated agent may use, from
@@ -365,6 +371,7 @@ impl Session {
             shell: setup.shell,
             full_auto_without_shell: setup.full_auto_without_shell,
             fetcher: setup.fetcher,
+            mcp: setup.mcp,
             skills: setup.skills,
             agents: setup.agents,
             agent_tools: None,
