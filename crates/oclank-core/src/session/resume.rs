@@ -129,9 +129,16 @@ impl Session {
 
     /// What the model is told of the background commands the agent `child`
     /// started that have no recorded end, which may still be running; empty
-    /// when there are none, or its records can't be read.
+    /// when there are none.
     fn commands_left(&self, child: SessionId) -> String {
-        let records = crate::record::read(self.writer.sessions(), child).unwrap_or_default();
+        let records = match crate::record::read(self.writer.sessions(), child) {
+            Ok(records) => records,
+            Err(error) => {
+                return format!(
+                    "\n\nIts records couldn't be read ({error}), so a background command it started may still be running."
+                );
+            }
+        };
         let left: Vec<String> = unended_commands(&records)
             .into_iter()
             .map(|(op, command)| format!("command-{op} `{command}`"))
@@ -226,13 +233,18 @@ impl Session {
         };
         let (status, result) = if call.started {
             let result = if delegation {
-                INTERRUPTED_DELEGATION
+                let child = self.records.iter().find_map(|record| match &record.body {
+                    RecordBody::Delegated(delegated) if delegated.op == op => Some(delegated.child),
+                    _ => None,
+                });
+                let running = child.map(|child| self.commands_left(child));
+                format!("{INTERRUPTED_DELEGATION}{}", running.unwrap_or_default())
             } else {
-                INTERRUPTED
+                INTERRUPTED.to_owned()
             };
             (ToolStatus::Interrupted, result)
         } else {
-            (ToolStatus::NotExecuted, NOT_RUN)
+            (ToolStatus::NotExecuted, NOT_RUN.to_owned())
         };
         self.append(RecordBody::ToolOutcome(ToolOutcome {
             op,
@@ -241,7 +253,7 @@ impl Session {
             error: None,
             exit: None,
             duration_ms: 0,
-            result: result.to_owned(),
+            result,
             edit: None,
         }))?;
         Ok(())

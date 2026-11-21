@@ -263,8 +263,18 @@ fn one_that_exits_while_the_session_is_idle_starts_a_turn_of_its_own() {
     };
     let mut run = pin!(session.run(commands, Ending::Interactive, CancellationToken::new()));
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut watchdog = None;
+    // Polled only when the session's own wakers fire, and once by a
+    // watchdog at the deadline.
     block_on(poll_fn(|cx| {
         assert!(Instant::now() < deadline, "the exit started no turn");
+        let waker = cx.waker().clone();
+        watchdog.get_or_insert_with(|| {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(10));
+                waker.wake();
+            })
+        });
         if let Poll::Ready(ended) = run.as_mut().poll(cx) {
             return Poll::Ready(ended);
         }
@@ -275,7 +285,6 @@ fn one_that_exits_while_the_session_is_idle_starts_a_turn_of_its_own() {
             2 => sender.try_send(Command::Quit).unwrap_or_default(),
             _ => {}
         }
-        cx.waker().wake_by_ref();
         Poll::Pending
     }))
     .unwrap();
@@ -540,5 +549,61 @@ fn after_a_crash_an_agents_command_with_no_end_is_named_in_its_report() {
     assert!(
         report.contains("may still be running: command-") && report.contains("`npm run dev`"),
         "{report}"
+    );
+}
+
+#[test]
+fn after_a_crash_a_foreground_agents_command_with_no_end_is_named_in_its_call() {
+    // Without a commit, a writer runs in the foreground.
+    let Running {
+        mut d,
+        agents,
+        exit,
+        ..
+    } = running(
+        vec![delegating("worker", "Serve it."), reply("Delegated.")],
+        "",
+    );
+    agents.then(starting("npm run dev"));
+    agents.then(vec![Scripted::Silent]);
+    let store = d.store.0.clone();
+    let id = d.session.writer.session();
+    d.session
+        .submit("Have the worker serve it.".to_owned(), InputSource::Tui)
+        .unwrap();
+    {
+        let cancel = CancellationToken::new();
+        let mut turn = pin!(d.session.run_turn(&cancel));
+        block_on(poll_fn(|cx| {
+            // The crash comes once the agent's command started.
+            let started = crate::record::read(&store, id)
+                .unwrap()
+                .iter()
+                .find_map(|record| match &record.body {
+                    RecordBody::Delegated(delegated) => Some(delegated.child),
+                    _ => None,
+                })
+                .is_some_and(|child| {
+                    crate::record::read(&store, child)
+                        .unwrap()
+                        .iter()
+                        .any(|record| matches!(record.body, RecordBody::ToolOutcome(_)))
+                });
+            if started {
+                return Poll::Ready(());
+            }
+            assert!(turn.as_mut().poll(cx).is_pending());
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }));
+    }
+    let (session, store, _) = resumed(d, |_| {}, Vec::new());
+    *exit.lock().unwrap() = Some(0);
+    let records = crate::record::read(&store.0, session.writer.session()).unwrap();
+    let delegation = result_of(&records, "delegate");
+    assert!(
+        delegation.contains("may still be running: command-")
+            && delegation.contains("`npm run dev`"),
+        "{delegation}"
     );
 }

@@ -354,8 +354,8 @@ pub struct BackgroundCommandEnded {
     /// session lost it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<Exit>,
-    /// What the model is told: how it ended, then the first and last parts
-    /// of its output; bounded as a tool result is.
+    /// What the model is told: how it ended, and whether `read_output`
+    /// reads its output, which is saved whole; bounded as a tool result is.
     pub text: String,
 }
 
