@@ -1408,10 +1408,11 @@ mod delegation {
                 outside_sandbox: false,
             }),
         ));
-        assert!(finished(&mut app).join("\n").contains("$ make build"));
+        // The command shows with its question, not in the transcript.
+        assert!(!finished(&mut app).join("\n").contains("$ make build"));
         let menu = screen(&app);
         assert!(
-            menu.contains("explorer wants to run this command:"),
+            menu.contains("$ make build") && menu.contains("explorer wants to run this command:"),
             "{menu}"
         );
         assert_eq!(
@@ -1511,6 +1512,38 @@ mod delegation {
             }),
         ));
         assert_eq!(app.question(), None);
+    }
+
+    #[test]
+    fn a_queued_approval_shows_its_command_only_with_its_own_question() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "explorer-2"));
+        for event in asking(CHILD, "git push origin --all") {
+            app.apply(&event);
+        }
+        for event in asking(SECOND, "git push origin feature") {
+            app.apply(&event);
+        }
+        let transcript = finished(&mut app).join("\n");
+        assert!(!transcript.contains("git push"), "{transcript}");
+        let menu = screen(&app);
+        assert!(menu.contains("$ git push origin --all"), "{menu}");
+        assert!(menu.contains("explorer-1 wants to run"), "{menu}");
+        assert!(!menu.contains("git push origin feature"), "{menu}");
+        assert_eq!(
+            app.key(key(KeyCode::Char('y'))),
+            Some(Command::Answer {
+                session: Some(id(CHILD)),
+                op: Seq(7),
+                answer: PromptAnswer::Yes,
+            })
+        );
+        let menu = screen(&app);
+        assert!(menu.contains("$ git push origin feature"), "{menu}");
+        assert!(menu.contains("explorer-2 wants to run"), "{menu}");
+        assert!(!menu.contains("git push origin --all"), "{menu}");
     }
 
     #[test]

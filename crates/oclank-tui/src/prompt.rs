@@ -51,6 +51,9 @@ pub(crate) struct Prompt {
     /// The delegated agent that asks, with its session; `None` for the
     /// session's own prompt.
     agent: Option<(SessionId, String)>,
+    /// What the call will do, as the approval shows it, kept with its
+    /// menu so a queued approval never shows apart from its question.
+    display: String,
     /// Choices in the order shown, each with its key and label.
     choices: Vec<(Choice, char, String)>,
     selected: usize,
@@ -109,6 +112,7 @@ impl Prompt {
             choices,
             selected: 0,
             editing: None,
+            display: String::new(),
         }
     }
 
@@ -116,6 +120,15 @@ impl Prompt {
     pub(crate) fn asked_by(self, session: SessionId, name: String) -> Self {
         Self {
             agent: Some((session, name)),
+            ..self
+        }
+    }
+
+    /// The prompt showing `display`, what the call will do, above its
+    /// question.
+    pub(crate) fn showing(self, display: &str) -> Self {
+        Self {
+            display: display.to_owned(),
             ..self
         }
     }
@@ -238,7 +251,8 @@ impl Prompt {
             Some((_, name)) => format!("{name} wants to {wants}:"),
             None => heading.to_owned(),
         };
-        let mut rows = vec![Row::plain(&heading)];
+        let mut rows: Vec<Row> = self.display.lines().map(Row::plain).collect();
+        rows.push(Row::plain(&heading));
         for (index, (_, key, text)) in self.choices.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {

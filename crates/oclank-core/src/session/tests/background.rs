@@ -6,11 +6,12 @@ use std::fs;
 use std::future::poll_fn;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
 use super::delegate::{Delegation, delegating};
+use super::web_fetch::FakeFetcher;
 use super::*;
 use crate::frontend::{Command, PromptAnswer, Submission};
 use crate::permissions::{Decision, Rule};
@@ -445,8 +446,7 @@ fn an_always_rule_removed_from_its_file_stays_removed_after_the_next_reload() {
     assert!(d.session.rules.rules().contains(&rule));
     // Removed from the file, as the rules are reloaded at the next turn.
     fs::write(&source, "").unwrap();
-    d.session.reload_rules();
-    d.session.take_lasting().unwrap();
+    d.session.reload_rules().unwrap();
     assert!(!d.session.rules.rules().contains(&rule));
 }
 
@@ -466,4 +466,92 @@ fn quitting_with_an_agent_running_stops_it_and_reports_it_interrupted() {
     let reported = reports(&records);
     assert_eq!(reported.len(), 1);
     assert_eq!(reported[0].ending, AgentEnding::Interrupted);
+}
+
+/// Runs the background agents until `done` says so, or a deadline passes.
+fn run_agents_while(d: &mut Delegation, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    block_on(poll_fn(|cx| {
+        d.session.poll_background(cx);
+        if done() || Instant::now() > deadline {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }));
+}
+
+/// An agent answered "always" with `saved` for its one call, `call`, while
+/// this session was idle, and runs on; then `saved` is removed from the
+/// rules file, and a turn starts here. Returns the session after that turn.
+fn always_then_removed(call: Vec<Scripted>, saved: &str) -> Delegation {
+    let agents = Arc::new(FakeProvider::new(vec![call, vec![Scripted::Silent]]));
+    let models = FakeModels {
+        models: vec![("agents".to_owned(), Arc::clone(&agents))],
+        ..FakeModels::default()
+    };
+    let roles = Roles {
+        agents: Some("fake/agents".parse().unwrap()),
+        ..Roles::default()
+    };
+    let mut d = Delegation::with(
+        &[],
+        vec![
+            delegating("explorer", "Look."),
+            reply("Waiting."),
+            reply("Ok."),
+        ],
+        PermissionMode::Ask,
+        Some(shell::Backend::default()),
+        models,
+        roles,
+    );
+    d.session.fetcher = Some(Arc::new(FakeFetcher::default()));
+    let (_sender, commands) = mpsc::channel(8);
+    d.session.inbox = Some(commands);
+    d.say("Look.");
+    let child = children(&d.parent_records())[0];
+    let op = asked(&agent_records(&d)[0]).unwrap();
+    d.session
+        .handle(
+            Inbound::Command(Command::AnswerAlways {
+                session: Some(child),
+                op,
+                rules: saved.to_owned(),
+            }),
+            None,
+        )
+        .unwrap();
+    // It runs on, waiting on its next request.
+    run_agents_while(&mut d, || agents.requests().len() == 2);
+    assert_eq!(d.session.running(), 1);
+    let project = d.session.rule_files.as_ref().unwrap().project().to_owned();
+    assert!(fs::read_to_string(&project).unwrap().contains(saved));
+    fs::write(&project, "").unwrap();
+    d.say("Next.");
+    d
+}
+
+#[test]
+fn a_rule_an_agent_saved_and_you_removed_stays_removed_when_the_next_turn_starts() {
+    let d = always_then_removed(
+        calls(&[("s1", "shell", r#"{"command":"make build"}"#)]),
+        "make build",
+    );
+    assert!(
+        d.session
+            .rules
+            .rules()
+            .iter()
+            .all(|rule| rule.to_string() != "make build")
+    );
+}
+
+#[test]
+fn a_host_an_agent_saved_and_you_removed_stays_removed_when_the_next_turn_starts() {
+    let d = always_then_removed(
+        calls(&[("f1", "web_fetch", r#"{"url":"https://docs.example.com/a"}"#)]),
+        "docs.example.com",
+    );
+    assert!(!d.session.rules.allows_fetch("docs.example.com"));
 }

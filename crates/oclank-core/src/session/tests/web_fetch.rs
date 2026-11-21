@@ -15,7 +15,7 @@ use crate::workspace::Workspace;
 /// Answers every fetch with the same page, keeping the URLs it was asked
 /// for.
 #[derive(Default)]
-struct FakeFetcher {
+pub(super) struct FakeFetcher {
     asked: Mutex<Vec<String>>,
 }
 

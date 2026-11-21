@@ -116,9 +116,10 @@ impl App {
                     tool.is_some_and(|tool| tool.starts_with(oclank_core::tools::mcp::PREFIX)),
                 );
                 asked = Some(
-                    Prompt::new(requested.op, kind).asked_by(event.session, agent.name.clone()),
+                    Prompt::new(requested.op, kind)
+                        .asked_by(event.session, agent.name.clone())
+                        .showing(&requested.display),
                 );
-                self.transcript.agent_change(&requested.display);
             }
             RecordBody::ApprovalAnswered(done) => answered = Some(Some(done.op)),
             RecordBody::TurnFinished(_) => answered = Some(None),

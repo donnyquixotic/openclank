@@ -34,7 +34,7 @@ impl Session {
             return Err(SessionError::NoInput);
         }
         if self.parent.is_none() {
-            self.reload_rules();
+            self.reload_rules()?;
         }
         self.load_skills(&conversation.queued)?;
         self.load_guidance();
