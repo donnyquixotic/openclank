@@ -36,7 +36,7 @@ pub(crate) mod trust;
 pub(crate) use interaction::Interaction;
 
 /// The most output a request asks for; a model that allows less lowers it.
-const MAX_OUTPUT_TOKENS: u32 = 16_384;
+const MAX_OUTPUT_TOKENS: u32 = 32_000;
 
 /// The longest a response may go silent before its request fails.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
