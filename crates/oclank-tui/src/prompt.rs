@@ -233,10 +233,9 @@ impl Prompt {
         }
     }
 
-    /// The heading and the answers, the selected one marked; or the rules
-    /// being edited.
-    /// The heading, naming who asks and the display's first line, cut to
-    /// `width`, then the choices.
+    /// The heading, naming who asks and repeating the display's first
+    /// line, cut to `width` cells, then the answers with the selected one
+    /// marked; or the rules being edited.
     pub(crate) fn rows(&self, width: u16) -> Vec<Row> {
         if let Some(editing) = &self.editing {
             return editing.rows();
@@ -276,16 +275,17 @@ impl Prompt {
     }
 }
 
-/// `text` in at most `width` characters, ending in `…` when cut.
+/// `text` as drawn, in at most `width` cells, ending in `…` when cut.
 fn cut(text: &str, width: u16) -> String {
-    let width = usize::from(width).max(1);
-    if text.chars().count() <= width {
-        return text.to_owned();
+    let text = crate::row::sanitize(text);
+    let whole = crate::screen::fitting_prefix(&text, width);
+    if whole.len() == text.len() {
+        return whole.to_owned();
     }
-    text.chars()
-        .take(width - 1)
-        .chain(std::iter::once('…'))
-        .collect()
+    format!(
+        "{}…",
+        crate::screen::fitting_prefix(&text, width.saturating_sub(1))
+    )
 }
 
 impl Editing {
@@ -385,6 +385,21 @@ mod tests {
 
     fn labels(prompt: &Prompt) -> Vec<String> {
         prompt.rows(80).iter().map(Row::text).collect()
+    }
+
+    #[test]
+    fn a_heading_is_cut_to_the_width_in_cells_with_wide_characters_and_tabs() {
+        let wide = Prompt::new(Seq(7), Kind::Edit).showing(&format!("touch {}", "字".repeat(20)));
+        let heading = wide.rows(40)[0].text();
+        assert!(heading.ends_with('…'), "{heading}");
+        assert!(
+            crate::screen::fitting_prefix(&heading, 40) == heading,
+            "{heading}"
+        );
+        let tabbed = Prompt::new(Seq(7), Kind::Edit).showing("printf 'a\tb'");
+        let heading = tabbed.rows(80)[0].text();
+        assert!(!heading.contains('\t'), "{heading}");
+        assert!(!heading.ends_with('…'), "{heading}");
     }
 
     #[test]
