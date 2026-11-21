@@ -8,11 +8,11 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::Arc;
 use std::task::Poll;
 
 use tokio_util::sync::CancellationToken;
 
+use super::background::Lasting;
 use super::commands::{Ending, Refusal};
 use super::edit::Settled;
 use super::inbox::Woke;
@@ -128,9 +128,10 @@ impl Session {
                 match for_session {
                     Some(ForSession::Edits) => {
                         self.change_mode(PermissionMode::AutoEdit)?;
+                        self.last(Lasting::Edits)?;
                     }
                     Some(ForSession::Reads { directory }) => {
-                        self.outside_reads.push(PathBuf::from(directory));
+                        self.last(Lasting::Read(PathBuf::from(directory)))?;
                     }
                     None => {}
                 }
@@ -168,7 +169,7 @@ impl Session {
     /// reads the files again.
     fn save_rules(&mut self, rules: Vec<Rule>) -> Result<(), SessionError> {
         let saved = self.rule_files.as_ref().map(|files| files.save(&rules));
-        Arc::make_mut(&mut self.rules).extend(rules);
+        self.last(Lasting::Rules(rules))?;
         match saved {
             Some(Err(error)) => {
                 self.refuse(Refusal::Rules, &format!("The rule was not saved: {error}"))
@@ -185,7 +186,7 @@ impl Session {
         };
         let saved = files.save_fetch(&host);
         let source = files.project().to_owned();
-        Arc::make_mut(&mut self.rules).allow_fetch(host, &source);
+        self.last(Lasting::Host(host, source))?;
         match saved {
             Err(error) => self.refuse(Refusal::Rules, &format!("The host was not saved: {error}")),
             Ok(()) => Ok(()),

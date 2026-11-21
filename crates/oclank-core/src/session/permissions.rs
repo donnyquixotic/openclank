@@ -77,18 +77,21 @@ impl Session {
     }
 
     /// Reads the rules files again, so a change to one applies from this
-    /// turn on.
-    pub(super) fn reload_rules(&mut self) {
+    /// turn on. The lasting answers any thread gave are taken first, so
+    /// what the files say now wins over an "always" removed from them.
+    pub(super) fn reload_rules(&mut self) -> Result<(), SessionError> {
+        self.take_lasting()?;
         if let Some(files) = &self.rule_files {
             self.rules = Arc::new(files.load());
         }
+        Ok(())
     }
 
     /// What a command is decided under right now.
     pub(super) fn context<'a>(
         &'a self,
         workspace: &'a crate::workspace::Workspace,
-        locate: &'a dyn Fn(&str) -> Option<std::path::PathBuf>,
+        locate: &'a (dyn Fn(&str) -> Option<std::path::PathBuf> + Sync),
     ) -> Context<'a> {
         Context {
             locate,

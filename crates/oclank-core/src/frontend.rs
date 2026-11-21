@@ -24,13 +24,26 @@ pub enum Command {
     /// Input from the user, delivered at the next turn start; recorded as
     /// queued when it arrives while a turn runs.
     Submit(Submission),
-    /// The user's answer to the approval prompt for `op`.
-    Answer { op: Op, answer: PromptAnswer },
+    /// The user's answer to the approval prompt for `op` in the session
+    /// `session` asked from: a delegated agent's, or `None` for this one.
+    Answer {
+        session: Option<SessionId>,
+        op: Op,
+        answer: PromptAnswer,
+    },
     /// Yes to the command prompt for `op`, saving the allow rules `rules`
     /// lists, separated by `;`: the ones the prompt showed, or as edited.
-    AnswerAlways { op: Op, rules: String },
-    /// Cancels the current step and ends the turn.
+    AnswerAlways {
+        session: Option<SessionId>,
+        op: Op,
+        rules: String,
+    },
+    /// Cancels the current step and ends the turn; background agents go on.
     Cancel,
+    /// Stops the background agent whose session this is.
+    StopAgent(SessionId),
+    /// Stops every background agent.
+    StopAgents,
     /// Binds the session model from the next turn on.
     SetModel(Binding),
     /// Sets the session model's effort from the next turn on; `None` for

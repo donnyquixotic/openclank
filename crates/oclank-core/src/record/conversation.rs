@@ -9,8 +9,8 @@ use std::iter;
 use std::mem;
 
 use super::{
-    Binding, Compacted, Op, PermissionMode, Record, RecordBody, RequestOutcome, RequestStatus, Seq,
-    Spending, ToolStatus, Undone, Usage, UserInput,
+    AgentReport, Binding, Compacted, Op, PermissionMode, Record, RecordBody, RequestOutcome,
+    RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -30,6 +30,11 @@ pub struct Conversation {
     pub interrupted: Vec<Seq>,
     /// Whether a queued input is a message, which starts a turn.
     pub message_waiting: bool,
+    /// Whether a background agent's report that starts a turn waits for
+    /// one.
+    pub report_waiting: bool,
+    /// Whether any background agent's report waits for the next turn.
+    pub reports_queued: bool,
     /// The last turn started; 0 before the first.
     pub turn: u32,
     /// A turn without its `turn_finished`.
@@ -88,6 +93,8 @@ impl Conversation {
         let mut started = Vec::new();
         // What each `/undo` since the last turn started tells the next one.
         let mut undone = Vec::new();
+        // The background agents' reports that arrived while no turn ran.
+        let mut reports: Vec<&AgentReport> = Vec::new();
         for record in records {
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
@@ -131,6 +138,9 @@ impl Conversation {
                         }
                     }
                     state.push(MessageRole::User, mem::take(&mut undone));
+                    for report in reports.drain(..) {
+                        state.push(MessageRole::User, report_content(report));
+                    }
                     state.turn = state.turn.max(started.turn);
                     state.open_turn = Some(started.turn);
                 }
@@ -159,6 +169,10 @@ impl Conversation {
                 RecordBody::Undone(done) => undone.push(ContentBlock::Text {
                     text: undo_note(done),
                 }),
+                RecordBody::AgentReport(report) if state.open_turn.is_some() => {
+                    state.push(MessageRole::User, report_content(report));
+                }
+                RecordBody::AgentReport(report) => reports.push(report),
                 RecordBody::Repair(_)
                 | RecordBody::FileBefore(_)
                 | RecordBody::TurnFiles(_)
@@ -172,16 +186,31 @@ impl Conversation {
                 | RecordBody::ApprovalAnswered(_) => {}
             }
         }
-        for (&seq, input) in &inputs {
-            match input.command() {
-                Some(_) if ran.contains_key(&seq) => state.ran.push(seq),
-                Some(_) if started.contains(&seq) => state.interrupted.push(seq),
-                Some(command) => state.commands.push((seq, command.to_owned())),
-                None => state.message_waiting = true,
-            }
-        }
+        state.waiting(&inputs, &ran, &started, &reports);
         state.queued = inputs.into_keys().collect();
         Ok(state)
+    }
+
+    /// Sorts what waits for the next turn: the `inputs` no turn delivered,
+    /// as `ran` and `started` say of the commands among them, and the
+    /// background agents' `reports`.
+    fn waiting(
+        &mut self,
+        inputs: &BTreeMap<Seq, &UserInput>,
+        ran: &BTreeMap<Seq, &str>,
+        started: &[Seq],
+        reports: &[&AgentReport],
+    ) {
+        for (&seq, input) in inputs {
+            match input.command() {
+                Some(_) if ran.contains_key(&seq) => self.ran.push(seq),
+                Some(_) if started.contains(&seq) => self.interrupted.push(seq),
+                Some(command) => self.commands.push((seq, command.to_owned())),
+                None => self.message_waiting = true,
+            }
+        }
+        self.report_waiting = reports.iter().any(|report| report.ending.wakes());
+        self.reports_queued = !reports.is_empty();
     }
 
     fn push(&mut self, role: MessageRole, content: Vec<ContentBlock>) {
@@ -340,4 +369,15 @@ fn undo_note(undone: &Undone) -> String {
     }
     note.push_str(" These files may differ from what you last read.");
     note
+}
+
+/// What the model is told of a background agent's report: whose words they
+/// are, then the report.
+fn report_content(report: &AgentReport) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text {
+        text: format!(
+            "The background agent {} reports; this is its own message, not the user's:\n\n{}",
+            report.label, report.text
+        ),
+    }]
 }

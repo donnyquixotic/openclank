@@ -196,7 +196,11 @@ fn an_approval_is_whole_and_answers_while_scrolled_up_and_across_a_resize() {
     let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
     assert!(matches!(
         app.key(yes),
-        Some(Command::Answer { op: Seq(5), .. })
+        Some(Command::Answer {
+            session: None,
+            op: Seq(5),
+            ..
+        })
     ));
 }
 

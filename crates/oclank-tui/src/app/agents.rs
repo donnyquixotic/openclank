@@ -1,22 +1,28 @@
 //! The delegated agents' events. An agent's requests count with the
-//! session's, its mode is the session's, its approvals open as the
-//! session's do and its errors show, each naming it, and the rest shows
-//! only as progress under its `delegate` call: what it did last, how many
-//! requests it made and what it spent.
+//! session's, its approvals open as the session's do, one at a time in the
+//! order asked, and its errors show, each naming it; the rest shows only as
+//! progress under its `delegate` call: what it did last, how many requests
+//! it made and what it spent. A background agent goes by its label, and a
+//! line says when it ends.
 
 use std::collections::HashMap;
 
 use oclank_core::frontend::{Event, EventKind};
-use oclank_core::record::{Delegated, Op, RecordBody, Spending, ToolIntent};
+use oclank_core::record::{
+    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent,
+};
 use oclank_core::tools::WebFetchArgs;
 use serde_json::Value;
 
-use super::{App, kind};
+use super::{App, Picking, kind};
+use crate::picker::Picker;
 use crate::prompt::Prompt;
 use crate::status;
+use oclank_core::frontend::Command;
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
+    /// Its label in the background, and otherwise its name.
     name: String,
     /// The `delegate` call it runs for.
     call: Op,
@@ -27,6 +33,14 @@ pub(super) struct Agent {
     latest: Option<String>,
     /// The tool each of its calls names, which decides a prompt's kind.
     tools: HashMap<Op, String>,
+    /// The first line of its task.
+    task: String,
+    /// How it ended, once its report came.
+    ending: Option<AgentEnding>,
+    /// The model of its request in flight.
+    requesting: Option<String>,
+    /// Whether it runs in the background, keeping its own mode.
+    background: bool,
 }
 
 impl Agent {
@@ -51,40 +65,44 @@ impl App {
         self.agents.insert(
             delegated.child,
             Agent {
-                name: delegated.agent.clone(),
+                name: delegated
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| delegated.agent.clone()),
                 call: delegated.op,
                 steps: 0,
                 spent: Spending::default(),
                 latest: None,
                 tools: HashMap::new(),
+                task: String::new(),
+                ending: None,
+                requesting: None,
+                background: delegated.label.is_some(),
             },
         );
+        if delegated.label.is_some() {
+            self.background.push(delegated.child);
+        }
     }
 
     /// Takes in `event` when it is a delegated agent's, and says whether
     /// it was.
     pub(super) fn agent_event(&mut self, event: &Event) -> bool {
-        let Some(agent) = self.agents.get_mut(&event.session) else {
+        if !self.agents.contains_key(&event.session) {
             return false;
-        };
+        }
         // Its text, meter and allowed changes aren't shown.
         let EventKind::Record(appended) = &event.kind else {
             return true;
         };
         let body = &appended.record.body;
-        self.status.agent_record(body);
+        self.agent_record(event.session, body);
+        let Some(agent) = self.agents.get(&event.session) else {
+            return true;
+        };
+        let mut asked = None;
+        let mut answered = None;
         match body {
-            RecordBody::RequestStarted(started) if started.attempt == 1 => agent.steps += 1,
-            RecordBody::RequestOutcome(outcome) => {
-                agent.spent = agent
-                    .spent
-                    .checked_add(outcome.cost_usd)
-                    .unwrap_or(agent.spent);
-            }
-            RecordBody::ToolCall(call) => {
-                agent.tools.insert(call.op, call.tool.clone());
-            }
-            RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
             RecordBody::Error(error) => {
                 self.transcript
                     .agent_error(&format!("{}: {}", agent.name, error.message));
@@ -97,24 +115,170 @@ impl App {
                     tool == Some(WebFetchArgs::NAME),
                     tool.is_some_and(|tool| tool.starts_with(oclank_core::tools::mcp::PREFIX)),
                 );
-                self.prompt = Some(
-                    Prompt::new(requested.op, kind).asked_by(event.session, agent.name.clone()),
+                asked = Some(
+                    Prompt::new(requested.op, kind)
+                        .asked_by(event.session, agent.name.clone())
+                        .showing(&requested.display),
                 );
-                self.transcript.agent_change(&requested.display);
             }
-            RecordBody::ApprovalAnswered(answered)
-                if self.prompt.as_ref().is_some_and(|prompt| {
-                    prompt.agent_session() == Some(event.session) && prompt.op() == answered.op
-                }) =>
-            {
-                self.prompt = None;
-            }
+            RecordBody::ApprovalAnswered(done) => answered = Some(Some(done.op)),
+            RecordBody::TurnFinished(_) => answered = Some(None),
             _ => {}
         }
         let progress = agent.progress();
         let call = agent.call;
         self.transcript.delegation_progress(call, progress);
+        if let Some(prompt) = asked {
+            self.ask(prompt);
+        }
+        if let Some(op) = answered {
+            self.close_prompt(Some(event.session), op);
+        }
+        self.refresh_tasks();
         true
+    }
+
+    /// Takes one record of the agent `session` into what is known of it, as
+    /// it happens or from a resumed session's history: its requests count
+    /// with the session's, and its mode is the session's unless it runs in
+    /// the background.
+    pub(super) fn agent_record(&mut self, session: SessionId, body: &RecordBody) {
+        let Some(agent) = self.agents.get_mut(&session) else {
+            return;
+        };
+        match body {
+            RecordBody::RequestStarted(started) => {
+                if started.attempt == 1 {
+                    agent.steps += 1;
+                }
+                agent.requesting = Some(format!("{}/{}", started.endpoint, started.model));
+            }
+            RecordBody::RequestOutcome(outcome) => {
+                agent.spent = agent
+                    .spent
+                    .checked_add(outcome.cost_usd)
+                    .unwrap_or(agent.spent);
+                self.status.agent_request(agent.requesting.clone(), outcome);
+            }
+            RecordBody::Mode(_) if !agent.background => self.status.record(body),
+            RecordBody::ToolCall(call) => {
+                agent.tools.insert(call.op, call.tool.clone());
+            }
+            RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
+            RecordBody::UserInput(input) if agent.task.is_empty() => {
+                input
+                    .text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .clone_into(&mut agent.task);
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows the line a background agent's report ends it with.
+    pub(super) fn reported(&mut self, report: &AgentReport) {
+        let how = ended(report.ending);
+        let line = match self.agents.get_mut(&report.child) {
+            Some(agent) => {
+                agent.ending = Some(report.ending);
+                format!("{} {how} · {}", report.label, agent.progress())
+            }
+            None => format!("{} {how}", report.label),
+        };
+        self.transcript.notice(&[line]);
+        self.refresh_tasks();
+    }
+
+    /// Opens `/tasks`: each background agent of the session, with its
+    /// task and how far it got.
+    pub(super) fn open_tasks(&mut self) {
+        match Picker::new("Background agents:", self.task_rows(), 0) {
+            Some(picker) => {
+                let picker = picker.with_keys("↑↓ to move, x to stop, X to stop all, Esc to close");
+                self.picker = Some((picker, Picking::Tasks));
+            }
+            None => self
+                .transcript
+                .notice(&["No agent has run in the background in this session."]),
+        }
+    }
+
+    /// Shows the agents as they are now in `/tasks`, if it's open.
+    fn refresh_tasks(&mut self) {
+        if matches!(self.picker, Some((_, Picking::Tasks))) {
+            let rows = self.task_rows();
+            if let Some((picker, _)) = &mut self.picker {
+                picker.set_items(rows);
+            }
+        }
+    }
+
+    /// One row of `/tasks` for each background agent, in the order they
+    /// started.
+    fn task_rows(&self) -> Vec<String> {
+        self.background
+            .iter()
+            .filter_map(|child| self.agents.get(child))
+            .map(|agent| {
+                let state = match agent.ending {
+                    None => agent.progress(),
+                    Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
+                };
+                format!("{}  {}  {state}", agent.name, agent.task)
+            })
+            .collect()
+    }
+
+    /// Stops every background agent for `all`, and otherwise the one at
+    /// `index` of `/tasks`, if it still runs.
+    pub(super) fn stop_agents(&self, all: bool, index: usize) -> Option<Command> {
+        if all {
+            return Some(Command::StopAgents);
+        }
+        let child = *self.background.get(index)?;
+        self.agents
+            .get(&child)
+            .is_some_and(|agent| agent.ending.is_none())
+            .then_some(Command::StopAgent(child))
+    }
+
+    /// Opens `prompt`, or queues it behind the one open: approvals open one
+    /// at a time, in the order they're asked.
+    pub(super) fn ask(&mut self, prompt: Prompt) {
+        if self.prompt.is_some() {
+            self.waiting.push_back(prompt);
+        } else {
+            self.open(prompt);
+        }
+    }
+
+    /// Opens the next approval waiting, if any.
+    pub(super) fn open_next(&mut self) {
+        self.prompt = None;
+        if let Some(next) = self.waiting.pop_front() {
+            self.open(next);
+        }
+    }
+
+    /// Shows what `prompt`'s call will do, then its question.
+    fn open(&mut self, prompt: Prompt) {
+        self.transcript.approval(prompt.display());
+        self.prompt = Some(prompt);
+    }
+
+    /// Closes the prompt for `op`, or every prompt for `None`, that the
+    /// session `session` asked (`None` for the session's own), whether open
+    /// or waiting, and opens the next one waiting.
+    pub(super) fn close_prompt(&mut self, session: Option<SessionId>, op: Option<Op>) {
+        let asked = |prompt: &Prompt| {
+            prompt.agent_session() == session && op.is_none_or(|op| prompt.op() == op)
+        };
+        self.waiting.retain(|prompt| !asked(prompt));
+        if self.prompt.as_ref().is_some_and(asked) {
+            self.open_next();
+        }
     }
 }
 
@@ -129,5 +293,15 @@ fn step(intent: &ToolIntent) -> String {
     match ["path", "pattern", "url"].into_iter().find_map(arg) {
         Some(what) => format!("{} {}", intent.tool, line(what)),
         None => intent.tool.clone(),
+    }
+}
+
+/// How an agent that ended so is described.
+const fn ended(ending: AgentEnding) -> &'static str {
+    match ending {
+        AgentEnding::Finished => "finished",
+        AgentEnding::Failed => "failed",
+        AgentEnding::Stopped => "stopped",
+        AgentEnding::Interrupted => "interrupted",
     }
 }

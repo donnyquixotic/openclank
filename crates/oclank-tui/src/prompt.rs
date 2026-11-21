@@ -51,6 +51,9 @@ pub(crate) struct Prompt {
     /// The delegated agent that asks, with its session; `None` for the
     /// session's own prompt.
     agent: Option<(SessionId, String)>,
+    /// What the call will do, as the approval shows it: shown when this
+    /// question opens, and its first line in the heading.
+    display: String,
     /// Choices in the order shown, each with its key and label.
     choices: Vec<(Choice, char, String)>,
     selected: usize,
@@ -109,6 +112,7 @@ impl Prompt {
             choices,
             selected: 0,
             editing: None,
+            display: String::new(),
         }
     }
 
@@ -118,6 +122,20 @@ impl Prompt {
             agent: Some((session, name)),
             ..self
         }
+    }
+
+    /// The prompt showing `display`, what the call will do, above its
+    /// question.
+    pub(crate) fn showing(self, display: &str) -> Self {
+        Self {
+            display: display.to_owned(),
+            ..self
+        }
+    }
+
+    /// What the call will do, as the approval shows it.
+    pub(crate) fn display(&self) -> &str {
+        &self.display
     }
 
     /// The session of the agent that asks; `None` for the session's own.
@@ -148,13 +166,14 @@ impl Prompt {
     /// takes its answer, and Esc answers no. While the rules are edited,
     /// keys edit them, Enter saves them and Esc goes back to the menu.
     pub(crate) fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        let session = self.agent_session();
         if let Some(editing) = &mut self.editing {
             return match key.code {
                 KeyCode::Esc => {
                     self.editing = None;
                     None
                 }
-                KeyCode::Enter => editing.submit(self.op),
+                KeyCode::Enter => editing.submit(session, self.op),
                 code => {
                     editing.edit(code);
                     None
@@ -182,6 +201,7 @@ impl Prompt {
         };
         match choice {
             Choice::Answer(answer) => Some(Command::Answer {
+                session: self.agent_session(),
                 op: self.op,
                 answer,
             }),
@@ -196,10 +216,12 @@ impl Prompt {
                     None
                 }
                 Kind::Fetch { host: Some(host) } => Some(Command::AnswerAlways {
+                    session: self.agent_session(),
                     op: self.op,
                     rules: host.clone(),
                 }),
                 Kind::Tool { rule: Some(rule) } => Some(Command::AnswerAlways {
+                    session: self.agent_session(),
                     op: self.op,
                     rules: rule.clone(),
                 }),
@@ -211,9 +233,10 @@ impl Prompt {
         }
     }
 
-    /// The heading and the answers, the selected one marked; or the rules
-    /// being edited.
-    pub(crate) fn rows(&self) -> Vec<Row> {
+    /// The heading, naming who asks and repeating the display's first
+    /// line, cut to `width` cells, then the answers with the selected one
+    /// marked; or the rules being edited.
+    pub(crate) fn rows(&self, width: u16) -> Vec<Row> {
         if let Some(editing) = &self.editing {
             return editing.rows();
         }
@@ -230,11 +253,12 @@ impl Prompt {
             Kind::Fetch { .. } => ("Fetch this page?", "fetch this page"),
             Kind::Tool { .. } => ("Use this tool?", "use this tool"),
         };
+        let first = self.display.lines().next().unwrap_or_default();
         let heading = match &self.agent {
-            Some((_, name)) => format!("{name} wants to {wants}:"),
-            None => heading.to_owned(),
+            Some((_, name)) => format!("{name} wants to {wants}: {first}"),
+            None => format!("{heading} {first}"),
         };
-        let mut rows = vec![Row::plain(&heading)];
+        let mut rows = vec![Row::plain(&cut(heading.trim_end(), width))];
         for (index, (_, key, text)) in self.choices.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {
@@ -251,11 +275,25 @@ impl Prompt {
     }
 }
 
+/// `text` as drawn, in at most `width` cells, ending in `…` when cut.
+fn cut(text: &str, width: u16) -> String {
+    let text = crate::row::sanitize(text);
+    let whole = crate::screen::fitting_prefix(&text, width);
+    if whole.len() == text.len() {
+        return whole.to_owned();
+    }
+    format!(
+        "{}…",
+        crate::screen::fitting_prefix(&text, width.saturating_sub(1))
+    )
+}
+
 impl Editing {
     /// Saves the rules when they read as rules, and otherwise says why not.
-    fn submit(&mut self, op: Op) -> Option<Command> {
+    fn submit(&mut self, session: Option<SessionId>, op: Op) -> Option<Command> {
         match Rule::parse_list(Decision::Allow, &self.text, Path::new("")) {
             Ok(rules) if rules.len() <= MAX_ALWAYS_RULES => Some(Command::AnswerAlways {
+                session,
                 op,
                 rules: self.text.clone(),
             }),
@@ -332,7 +370,11 @@ mod tests {
 
     fn answer(prompt: &mut Prompt, code: KeyCode) -> Option<PromptAnswer> {
         match prompt.key(key(code)) {
-            Some(Command::Answer { op, answer }) => {
+            Some(Command::Answer {
+                session: None,
+                op,
+                answer,
+            }) => {
                 assert_eq!(op, Seq(7));
                 Some(answer)
             }
@@ -342,7 +384,22 @@ mod tests {
     }
 
     fn labels(prompt: &Prompt) -> Vec<String> {
-        prompt.rows().iter().map(Row::text).collect()
+        prompt.rows(80).iter().map(Row::text).collect()
+    }
+
+    #[test]
+    fn a_heading_is_cut_to_the_width_in_cells_with_wide_characters_and_tabs() {
+        let wide = Prompt::new(Seq(7), Kind::Edit).showing(&format!("touch {}", "字".repeat(20)));
+        let heading = wide.rows(40)[0].text();
+        assert!(heading.ends_with('…'), "{heading}");
+        assert!(
+            crate::screen::fitting_prefix(&heading, 40) == heading,
+            "{heading}"
+        );
+        let tabbed = Prompt::new(Seq(7), Kind::Edit).showing("printf 'a\tb'");
+        let heading = tabbed.rows(80)[0].text();
+        assert!(!heading.contains('\t'), "{heading}");
+        assert!(!heading.ends_with('…'), "{heading}");
     }
 
     #[test]
@@ -412,6 +469,7 @@ mod tests {
         assert_eq!(
             command(&mut prompt, KeyCode::Enter),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(7),
                 rules: "npm run build".to_owned()
             })
@@ -468,6 +526,7 @@ mod tests {
         assert_eq!(
             command(&mut prompt, KeyCode::Char('a')),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(7),
                 rules: "example.com".to_owned(),
             })

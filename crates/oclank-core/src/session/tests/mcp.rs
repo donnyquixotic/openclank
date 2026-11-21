@@ -87,7 +87,13 @@ fn call(
             match &appended.record.body {
                 RecordBody::ApprovalRequested(requested) => {
                     let op = requested.op;
-                    sender.try_send(Command::Answer { op, answer }).ok();
+                    sender
+                        .try_send(Command::Answer {
+                            session: None,
+                            op,
+                            answer,
+                        })
+                        .ok();
                 }
                 RecordBody::TurnFinished(_) => {
                     sender.try_send(Command::Quit).ok();
@@ -308,6 +314,7 @@ fn always_saves_the_tools_rule_so_its_next_call_does_not_ask() {
                     let rules = TOOL.to_owned();
                     sender
                         .try_send(Command::AnswerAlways {
+                            session: None,
                             op: requested.op,
                             rules,
                         })

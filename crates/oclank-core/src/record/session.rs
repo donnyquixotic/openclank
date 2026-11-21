@@ -237,6 +237,45 @@ pub struct Delegated {
     pub op: Op,
     pub child: SessionId,
     pub agent: String,
+    /// Set when the agent runs in the background: the name its thread goes
+    /// by, such as `explorer-2`. `None` for an agent the call waits for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// What a background agent ended with, which the model gets at its next
+/// step, or with the next turn when none runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentReport {
+    pub child: SessionId,
+    /// As its [`Delegated`] names it.
+    pub label: String,
+    pub ending: AgentEnding,
+    /// Its final message, or what stopped it; bounded as a tool result is.
+    pub text: String,
+}
+
+/// How a background agent ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentEnding {
+    /// It answered; its report starts a turn when none runs.
+    Finished,
+    /// It stopped at its step limit or on an error.
+    Failed,
+    /// You stopped it; its report waits for the next turn.
+    Stopped,
+    /// The session ended while it ran, by a quit or otherwise; its report
+    /// waits for the next turn.
+    Interrupted,
+}
+
+impl AgentEnding {
+    /// Whether the report starts a turn when none runs.
+    #[must_use]
+    pub const fn wakes(self) -> bool {
+        matches!(self, Self::Finished | Self::Failed)
+    }
 }
 
 /// This session is a delegated agent's, which the `delegate` call `op` of

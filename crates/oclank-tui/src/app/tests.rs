@@ -736,6 +736,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(5),
                 rules: "cargo test".to_owned(),
             })
@@ -760,6 +761,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(5),
                 rules: "example.com".to_owned(),
             })
@@ -777,6 +779,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(5),
                 rules: "cargo test --release".to_owned(),
             })
@@ -795,6 +798,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::Answer {
+                session: None,
                 op: Seq(5),
                 answer: PromptAnswer::No,
             })
@@ -814,6 +818,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Char('y'))),
             Some(Command::Answer {
+                session: None,
                 op: Seq(5),
                 answer: PromptAnswer::Yes,
             })
@@ -864,6 +869,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(5),
                 rules: "mcp__github__search".to_owned(),
             })
@@ -887,6 +893,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::Answer {
+                session: None,
                 op: Seq(5),
                 answer: PromptAnswer::ForSession,
             })
@@ -1203,8 +1210,9 @@ fn diff_asks_the_engine_and_shows_what_it_sends() {
 mod delegation {
     use oclank_core::frontend::{Event, EventKind, PromptAnswer};
     use oclank_core::record::{
-        Appended, ApprovalRequested, Delegated, JsonObject, Money, RequestOutcome, RequestStarted,
-        RequestStatus, ToolCall, ToolIntent, ToolOutcome, ToolStatus, Usage,
+        AgentEnding, AgentReport, Appended, ApprovalRequested, Delegated, JsonObject, Money,
+        RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall, ToolIntent, ToolOutcome,
+        ToolStatus, TurnEnd, TurnFinished, Usage,
     };
     use serde_json::json;
 
@@ -1266,6 +1274,7 @@ mod delegation {
                     op: Seq(5),
                     child: id(CHILD),
                     agent: "explorer".to_owned(),
+                    label: None,
                 }),
             ),
         ]
@@ -1399,10 +1408,11 @@ mod delegation {
                 outside_sandbox: false,
             }),
         ));
+        // The command shows as its question opens, and the heading repeats it.
         assert!(finished(&mut app).join("\n").contains("$ make build"));
         let menu = screen(&app);
         assert!(
-            menu.contains("explorer wants to run this command:"),
+            menu.contains("explorer wants to run this command: $ make build"),
             "{menu}"
         );
         assert_eq!(
@@ -1413,10 +1423,272 @@ mod delegation {
         assert_eq!(
             app.key(key(KeyCode::Char('y'))),
             Some(Command::Answer {
+                session: Some(id(CHILD)),
                 op: Seq(5),
                 answer: PromptAnswer::Yes,
             })
         );
+    }
+
+    const SECOND: &str = "019a6d0e-7c00-7000-8000-0000000000c2";
+
+    /// The session starting `child` in the background as `label`.
+    fn in_background(child: &str, label: &str) -> Event {
+        in_session(
+            PARENT,
+            RecordBody::Delegated(Delegated {
+                op: Seq(5),
+                child: id(child),
+                agent: "explorer".to_owned(),
+                label: Some(label.to_owned()),
+            }),
+        )
+    }
+
+    /// `child` asking to run `command` as op 7.
+    fn asking(child: &str, command: &str) -> [Event; 2] {
+        [
+            in_session(
+                child,
+                RecordBody::ToolCall(ToolCall {
+                    op: Seq(7),
+                    call_id: "s".to_owned(),
+                    tool: "shell".to_owned(),
+                    args_display: String::new(),
+                }),
+            ),
+            in_session(
+                child,
+                RecordBody::ApprovalRequested(ApprovalRequested {
+                    op: Seq(7),
+                    display: format!("$ {command}"),
+                    for_session: None,
+                    always: Vec::new(),
+                    outside_sandbox: false,
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn two_agents_approvals_open_one_at_a_time_in_the_order_asked() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "explorer-2"));
+        for event in asking(CHILD, "make build") {
+            app.apply(&event);
+        }
+        for event in asking(SECOND, "make test") {
+            app.apply(&event);
+        }
+        let menu = screen(&app);
+        assert!(menu.contains("explorer-1 wants to run"), "{menu}");
+        assert_eq!(
+            app.key(key(KeyCode::Char('n'))),
+            Some(Command::Answer {
+                session: Some(id(CHILD)),
+                op: Seq(7),
+                answer: PromptAnswer::No,
+            })
+        );
+        let menu = screen(&app);
+        assert!(menu.contains("explorer-2 wants to run"), "{menu}");
+        // The main turn ending leaves the agent's question open.
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert_eq!(
+            app.question(),
+            Some(crate::app::Question::Prompt(Some(id(SECOND)), Seq(7)))
+        );
+        // Its own turn ending closes it.
+        app.apply(&in_session(
+            SECOND,
+            RecordBody::TurnFinished(TurnFinished {
+                turn: 1,
+                reason: TurnEnd::Cancelled,
+                steps: 1,
+                usage: Usage::default(),
+                cost_usd: Spending::default(),
+            }),
+        ));
+        assert_eq!(app.question(), None);
+    }
+
+    #[test]
+    fn a_command_taller_than_the_terminal_is_complete_in_scrollback_above_its_menu() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        let command: Vec<String> = (1..=30).map(|n| format!("echo step {n}")).collect();
+        for event in asking(CHILD, &command.join("\n")) {
+            app.apply(&event);
+        }
+        let scrollback = finished(&mut app).join("\n");
+        let mut from = 0;
+        for line in &command {
+            let at = scrollback[from..]
+                .find(line.as_str())
+                .unwrap_or_else(|| panic!("{line} missing: {scrollback}"));
+            from += at + line.len();
+        }
+        let (backend, _) = drawn(&app, 80, 24);
+        let menu = format!("{backend:?}");
+        assert!(
+            menu.contains("explorer-1 wants to run this command: $ echo step 1"),
+            "{menu}"
+        );
+    }
+
+    #[test]
+    fn a_queued_approval_prints_nothing_until_the_one_before_it_is_answered() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "explorer-2"));
+        for event in asking(CHILD, "git push origin --all") {
+            app.apply(&event);
+        }
+        for event in asking(SECOND, "git push origin feature") {
+            app.apply(&event);
+        }
+        let shown = finished(&mut app).join("\n");
+        assert!(shown.contains("$ git push origin --all"), "{shown}");
+        assert!(!shown.contains("git push origin feature"), "{shown}");
+        assert!(
+            screen(&app).contains("explorer-1 wants to run this command: $ git push origin --all")
+        );
+        assert_eq!(
+            app.key(key(KeyCode::Char('y'))),
+            Some(Command::Answer {
+                session: Some(id(CHILD)),
+                op: Seq(7),
+                answer: PromptAnswer::Yes,
+            })
+        );
+        let shown = finished(&mut app).join("\n");
+        assert!(shown.contains("$ git push origin feature"), "{shown}");
+        assert!(
+            screen(&app)
+                .contains("explorer-2 wants to run this command: $ git push origin feature")
+        );
+    }
+
+    #[test]
+    fn the_sessions_own_approval_behind_an_agents_prints_once_its_question_opens() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in asking(CHILD, "git push origin --all") {
+            app.apply(&event);
+        }
+        for event in asking(PARENT, "git push origin main") {
+            app.apply(&event);
+        }
+        let shown = finished(&mut app).join("\n");
+        assert!(!shown.contains("git push origin main"), "{shown}");
+        app.key(key(KeyCode::Char('n')));
+        let shown = finished(&mut app).join("\n");
+        assert!(shown.contains("$ git push origin main"), "{shown}");
+        assert!(screen(&app).contains("Run this command? $ git push origin main"));
+    }
+
+    #[test]
+    fn output_streamed_while_a_question_is_open_leaves_its_heading_naming_its_command() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in asking(CHILD, "git push origin --all") {
+            app.apply(&event);
+        }
+        for n in 0..20 {
+            app.apply(&delta(1, &format!("Line {n} of the reply.\n")));
+        }
+        let menu = screen(&app);
+        assert!(
+            menu.contains("explorer-1 wants to run this command: $ git push origin --all"),
+            "{menu}"
+        );
+    }
+
+    #[test]
+    fn a_background_agents_report_shows_a_line_naming_it_with_its_steps_and_cost() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in agent_request() {
+            app.apply(&event);
+        }
+        app.apply(&in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(CHILD),
+                label: "explorer-1".to_owned(),
+                ending: AgentEnding::Finished,
+                text: "In src/net.rs.".to_owned(),
+            }),
+        ));
+        // Shown after the running turn's rows, as every notice is.
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("explorer-1 finished · 1 step · $0.01"),
+            "{text}"
+        );
+    }
+
+    /// `child`'s task, as its session records it.
+    fn tasked(child: &str, task: &str) -> Event {
+        in_session(
+            child,
+            RecordBody::UserInput(UserInput {
+                text: task.to_owned(),
+                source: InputSource::Delegate,
+                state: InputState::Immediate,
+            }),
+        )
+    }
+
+    #[test]
+    fn tasks_lists_the_background_agents_and_x_stops_the_selected_one_and_capital_x_all() {
+        let mut app = app();
+        assert_eq!(app.submitted("/tasks".to_owned()), None);
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("No agent has run in the background"),
+            "{text}"
+        );
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&tasked(CHILD, "Find the retries.\nAll of them."));
+        app.apply(&in_background(SECOND, "explorer-2"));
+        app.apply(&tasked(SECOND, "List the callers."));
+        app.submitted("/tasks".to_owned());
+        let menu = screen(&app);
+        assert!(
+            menu.contains("explorer-1  Find the retries.  0 steps"),
+            "{menu}"
+        );
+        assert!(menu.contains("explorer-2  List the callers."), "{menu}");
+        assert!(menu.contains("x to stop, X to stop all"), "{menu}");
+        app.key(key(KeyCode::Down));
+        assert_eq!(
+            app.key(key(KeyCode::Char('x'))),
+            Some(Command::StopAgent(id(SECOND)))
+        );
+        app.submitted("/tasks".to_owned());
+        assert_eq!(app.key(key(KeyCode::Char('X'))), Some(Command::StopAgents));
+        // An agent that ended has nothing to stop.
+        app.apply(&in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(CHILD),
+                label: "explorer-1".to_owned(),
+                ending: AgentEnding::Finished,
+                text: "Done.".to_owned(),
+            }),
+        ));
+        app.submitted("/tasks".to_owned());
+        assert!(screen(&app).contains("explorer-1  Find the retries.  finished"));
+        assert_eq!(app.key(key(KeyCode::Char('x'))), None);
     }
 
     #[test]
@@ -1445,6 +1717,124 @@ mod delegation {
         );
         let (backend, _) = drawn(&app, 80, 4);
         assert!(format!("{backend:?}").contains("auto-edit"));
+    }
+
+    /// `child`'s request of `model` as op `op`, started and then done for
+    /// a cent.
+    fn requested(child: &str, model: &str, op: u64) -> [Event; 2] {
+        [
+            in_session(
+                child,
+                RecordBody::RequestStarted(RequestStarted {
+                    op: Seq(op),
+                    attempt: 1,
+                    endpoint: "openrouter".to_owned(),
+                    model: model.to_owned(),
+                }),
+            ),
+            in_session(
+                child,
+                RecordBody::RequestOutcome(RequestOutcome {
+                    op: Seq(op),
+                    attempt: 1,
+                    status: RequestStatus::Completed,
+                    error: None,
+                    usage: Usage::default(),
+                    cost_usd: Some("0.01".parse::<Money>().unwrap()),
+                    stop_reason: None,
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_background_agents_mode_is_its_own_and_not_the_status_lines() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::Mode(oclank_core::record::ModeSet {
+                mode: oclank_core::record::PermissionMode::AutoEdit,
+            }),
+        ));
+        let (backend, _) = drawn(&app, 80, 4);
+        assert!(!format!("{backend:?}").contains("auto-edit"));
+    }
+
+    #[test]
+    fn agents_requesting_at_once_count_each_request_by_its_own_model() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "reviewer-1"));
+        let [first_started, first_done] = requested(CHILD, "vendor/cheap", 4);
+        let [second_started, second_done] = requested(SECOND, "vendor/strict", 4);
+        for event in [first_started, second_started, first_done, second_done] {
+            app.apply(&event);
+        }
+        let cost = app.status.cost().join("\n");
+        assert!(
+            cost.contains("openrouter/vendor/cheap   $0.01  1 request"),
+            "{cost}"
+        );
+        assert!(
+            cost.contains("openrouter/vendor/strict  $0.01  1 request"),
+            "{cost}"
+        );
+    }
+
+    #[test]
+    fn an_open_tasks_list_shows_the_agents_as_they_are_now() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&tasked(CHILD, "Find the retries."));
+        app.submitted("/tasks".to_owned());
+        assert!(screen(&app).contains("0 steps"));
+        for event in requested(CHILD, "vendor/cheap", 4) {
+            app.apply(&event);
+        }
+        let menu = screen(&app);
+        assert!(
+            menu.contains("explorer-1  Find the retries.  1 step · $0.01"),
+            "{menu}"
+        );
+    }
+
+    #[test]
+    fn a_resumed_session_rebuilds_its_background_agents_for_tasks() {
+        let mut app = app();
+        let mut records = vec![
+            in_background(CHILD, "explorer-1"),
+            tasked(CHILD, "Find the retries."),
+        ];
+        records.extend(requested(CHILD, "vendor/cheap", 4));
+        records.push(in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(CHILD),
+                label: "explorer-1".to_owned(),
+                ending: AgentEnding::Finished,
+                text: "Done.".to_owned(),
+            }),
+        ));
+        let records: Vec<Record> = records
+            .into_iter()
+            .map(|event| match event.kind {
+                EventKind::Record(appended) => appended.record,
+                _ => unreachable!(),
+            })
+            .collect();
+        app.history(&records);
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("explorer-1 finished · 1 step · $0.01"),
+            "{text}"
+        );
+        app.submitted("/tasks".to_owned());
+        let menu = screen(&app);
+        assert!(
+            menu.contains("explorer-1  Find the retries.  finished · 1 step · $0.01"),
+            "{menu}"
+        );
     }
 
     #[test]

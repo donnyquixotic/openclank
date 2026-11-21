@@ -122,6 +122,7 @@ impl Text {
             | RecordBody::TurnFiles(_)
             | RecordBody::Undone(_)
             | RecordBody::Delegated(_)
+            | RecordBody::AgentReport(_)
             | RecordBody::ChildOf(_)
             | RecordBody::CommandStarted(_)
             | RecordBody::CommandRan(_)

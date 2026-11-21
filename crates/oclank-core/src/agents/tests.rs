@@ -80,7 +80,7 @@ fn agents_come_from_both_directories_and_yours_wins_a_shared_name() {
     assert_eq!(fixer.path.as_deref(), Some(&*scratch.join("user/fixer.md")));
     assert_eq!(
         agents.listing(),
-        "- docs: Writes docs.\n- explorer: Searches and reads the repository to answer a question about it, without changing files.\n- fixer: Yours.\n- reviewer: Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n"
+        "- docs: Writes docs.\n- explorer (background): Searches and reads the repository to answer a question about it, without changing files.\n- fixer: Yours.\n- reviewer (background): Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.\n"
     );
 }
 

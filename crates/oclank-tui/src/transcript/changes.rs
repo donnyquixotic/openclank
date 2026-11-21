@@ -56,8 +56,8 @@ impl Transcript {
         }
     }
 
-    /// Shows a change an agent asks to make, as an approval shows its own.
-    pub(crate) fn agent_change(&mut self, display: &str) {
+    /// Shows what an approval's call will do, as its question opens.
+    pub(crate) fn approval(&mut self, display: &str) {
         let rows = change_rows(display);
         self.end_reply();
         self.finish(rows);

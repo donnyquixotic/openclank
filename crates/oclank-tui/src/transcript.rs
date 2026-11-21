@@ -82,7 +82,14 @@ impl Transcript {
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {
             EventKind::TextDelta { op, attempt, text } => self.stream(*op, *attempt, text),
-            EventKind::Record(appended) => self.record(&appended.record.body),
+            // An approval's display is shown when its question opens, which
+            // may be after other approvals are answered.
+            EventKind::Record(appended) => match &appended.record.body {
+                body @ RecordBody::ApprovalRequested(_) => {
+                    self.activity.record(body);
+                }
+                body => self.record(body),
+            },
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::Permissions(permissions) => self.permissions(permissions),
             EventKind::UndoAsks { text, .. } => self.notice(&text.lines().collect::<Vec<_>>()),
@@ -257,6 +264,7 @@ impl Transcript {
             | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_)
             | RecordBody::Delegated(_)
+            | RecordBody::AgentReport(_)
             | RecordBody::ChildOf(_) => {}
         }
     }

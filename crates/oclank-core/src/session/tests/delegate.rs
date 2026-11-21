@@ -1,5 +1,7 @@
 //! Delegation: a `delegate` call runs an agent in a session of its
-//! own, and its final message is the call's result.
+//! own, and an agent that can edit has its final message as the call's
+//! result. These tests use `worker`, an agent with every tool; background
+//! agents have their own tests.
 
 use std::fs;
 use std::sync::OnceLock;
@@ -16,12 +18,12 @@ use crate::tools::FileTools;
 use crate::workspace::Workspace;
 
 /// An agent file's text.
-fn agent(fields: &str, prompt: &str) -> String {
+pub(super) fn agent(fields: &str, prompt: &str) -> String {
     format!("---\n{fields}\n---\n{prompt}")
 }
 
 /// A `delegate` call of `agent` with `task`.
-fn delegating(agent: &str, task: &str) -> Vec<Scripted> {
+pub(super) fn delegating(agent: &str, task: &str) -> Vec<Scripted> {
     let args = json!({ "agent": agent, "task": task }).to_string();
     calls(&[("d1", "delegate", &args)])
 }
@@ -30,12 +32,12 @@ fn delegating(agent: &str, task: &str) -> Vec<Scripted> {
 /// agents of `files` found in its user and project directories, and the
 /// rules in `config/rules.toml`; the session model answers with
 /// `responses` in order, and so does an agent on the session's model.
-struct Delegation {
-    root: Scratch,
-    store: Store,
-    provider: Arc<FakeProvider>,
-    events: Arc<Mutex<Vec<Event>>>,
-    session: Session,
+pub(super) struct Delegation {
+    pub(super) root: Scratch,
+    pub(super) store: Store,
+    pub(super) provider: Arc<FakeProvider>,
+    pub(super) events: Arc<Mutex<Vec<Event>>>,
+    pub(super) session: Session,
 }
 
 impl Delegation {
@@ -50,7 +52,7 @@ impl Delegation {
         )
     }
 
-    fn with(
+    pub(super) fn with(
         files: &[(&str, &str)],
         responses: Vec<Vec<Scripted>>,
         mode: PermissionMode,
@@ -62,6 +64,10 @@ impl Delegation {
         root.file("repo/AGENTS.md", "Run the tests with make.\n");
         root.file("config/rules.toml", "");
         fs::create_dir_all(root.join("repo/.git")).unwrap();
+        root.file(
+            "user/worker.md",
+            &agent("name: worker\ndescription: Works.", "Work."),
+        );
         for (path, text) in files {
             root.file(path, text);
         }
@@ -106,15 +112,28 @@ impl Delegation {
         }
     }
 
-    fn say(&mut self, text: &str) -> TurnFinished {
+    pub(super) fn say(&mut self, text: &str) -> TurnFinished {
         self.session
             .submit(text.to_owned(), InputSource::Tui)
             .unwrap();
         block_on(self.session.run_turn(&CancellationToken::new())).unwrap()
     }
 
+    /// Runs the background agents until each has ended, and reports them.
+    pub(super) fn finish_agents(&mut self) {
+        block_on(std::future::poll_fn(|cx| {
+            self.session.poll_background(cx);
+            if self.session.background.is_empty() {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        }));
+        self.session.report_ended().unwrap();
+    }
+
     /// The records of this session, then of the agent's, if one ran.
-    fn records(&self) -> (Vec<Record>, Vec<Record>) {
+    pub(super) fn records(&self) -> (Vec<Record>, Vec<Record>) {
         let id = self.session.writer.session();
         let parent = crate::record::read(&self.store.0, id).unwrap();
         let child = parent
@@ -141,12 +160,17 @@ impl Delegation {
     }
 
     /// The names of the tools the agent's first request offered.
+    /// The tools the agent's first request offered: the first request
+    /// without `delegate`, which no agent gets.
     fn agent_tools(&self) -> Vec<String> {
-        self.provider.requests()[1]
-            .tools
+        self.provider
+            .requests()
             .iter()
-            .map(|tool| tool.name.clone())
-            .collect()
+            .map(|request| -> Vec<String> {
+                request.tools.iter().map(|tool| tool.name.clone()).collect()
+            })
+            .find(|tools| !tools.iter().any(|tool| tool == "delegate"))
+            .unwrap()
     }
 }
 
@@ -155,7 +179,7 @@ fn an_agent_gets_its_prompt_the_guidance_and_the_task_and_the_model_only_its_fin
     let mut d = Delegation::new(
         &[],
         vec![
-            delegating("explorer", "Find where retries are configured."),
+            delegating("worker", "Find where retries are configured."),
             calls(&[("r1", "glob", r#"{"pattern":"*.rs"}"#)]),
             reply("In src/net.rs, line 12."),
             reply("Retries are in src/net.rs."),
@@ -164,11 +188,7 @@ fn an_agent_gets_its_prompt_the_guidance_and_the_task_and_the_model_only_its_fin
     d.say("Where are retries configured? The secret word is plover.");
     let requests = d.provider.requests();
     let agent = &requests[1];
-    assert!(
-        agent.system[0].text.starts_with("You are explorer"),
-        "{:?}",
-        agent.system
-    );
+    assert!(agent.system[0].text == "Work.", "{:?}", agent.system);
     assert!(agent.system[1].text.contains("Run the tests with make."));
     assert_eq!(
         agent.messages,
@@ -197,7 +217,7 @@ fn the_agent_runs_in_its_own_session_linked_both_ways_and_listed_as_a_child() {
     let mut d = Delegation::new(
         &[],
         vec![
-            delegating("explorer", "Look."),
+            delegating("worker", "Look."),
             reply("Found it."),
             reply("Done."),
         ],
@@ -224,7 +244,8 @@ fn the_agent_runs_in_its_own_session_linked_both_ways_and_listed_as_a_child() {
         Delegated {
             op: call,
             child: child[0].session,
-            agent: "explorer".to_owned(),
+            agent: "worker".to_owned(),
+            label: None,
         }
     );
     assert!(matches!(child[0].body, RecordBody::Header(_)));
@@ -264,6 +285,7 @@ fn the_built_in_agents_lack_the_edit_tools_and_an_agent_without_tools_lacks_only
         ],
     );
     d.say("Review it.");
+    d.finish_agents();
     let parent: Vec<String> = d.provider.requests()[0]
         .tools
         .iter()
@@ -357,7 +379,7 @@ fn an_unknown_agent_an_unusable_file_and_an_empty_tool_list_fail_the_call_and_sa
     for (name, expected) in [
         (
             "nobody",
-            "No agent is named \"nobody\"; the agents are broken, explorer, idle, reviewer.",
+            "No agent is named \"nobody\"; the agents are broken, explorer, idle, reviewer, worker.",
         ),
         ("idle", "none of the tools its file names exist"),
         ("broken", "broken.md: it starts with no frontmatter"),
@@ -380,7 +402,7 @@ fn a_provider_failure_inside_the_agent_fails_the_call_and_the_turn_goes_on() {
     let mut d = Delegation::new(
         &[],
         vec![
-            delegating("explorer", "Look."),
+            delegating("worker", "Look."),
             fake::failing(crate::provider::ProviderError::Unsupported {
                 capability: "tools".to_owned(),
             }),
@@ -403,7 +425,7 @@ fn a_provider_failure_inside_the_agent_fails_the_call_and_the_turn_goes_on() {
 fn an_agent_that_ends_without_text_says_so_and_a_long_message_is_cut() {
     let mut d = Delegation::new(
         &[],
-        vec![delegating("explorer", "Look."), reply(""), reply("Ok.")],
+        vec![delegating("worker", "Look."), reply(""), reply("Ok.")],
     );
     d.say("Go.");
     assert_eq!(
@@ -413,7 +435,7 @@ fn an_agent_that_ends_without_text_says_so_and_a_long_message_is_cut() {
     let long = "word ".repeat(10_000);
     let mut d = Delegation::new(
         &[],
-        vec![delegating("explorer", "Look."), reply(&long), reply("Ok.")],
+        vec![delegating("worker", "Look."), reply(&long), reply("Ok.")],
     );
     d.say("Go.");
     let result = d.outcome().result;
@@ -455,7 +477,7 @@ struct Turn<'a> {
 
 const TURN: Turn<'static> = Turn {
     files: &[],
-    name: "explorer",
+    name: "worker",
     agent_calls: &[],
     then: &[],
     mode: PermissionMode::Ask,
@@ -518,6 +540,7 @@ fn run(turn: Turn<'_>) -> Asked {
                     .expect("an unexpected prompt");
                 sender
                     .try_send(Command::Answer {
+                        session: Some(event.session),
                         op: requested.op,
                         answer,
                     })
@@ -704,7 +727,7 @@ fn ctrl_c_stops_the_agent_with_the_turn() {
     let mut d = Delegation::new(
         &[],
         vec![
-            delegating("explorer", "Look."),
+            delegating("worker", "Look."),
             reply("Found it."),
             reply("Done."),
         ],
@@ -903,7 +926,7 @@ fn a_delegated_task_is_passed_on_as_written_and_invokes_no_skill() {
     let mut d = Delegation::new(
         &[],
         vec![
-            delegating("explorer", "/commit"),
+            delegating("worker", "/commit"),
             reply("Not a skill."),
             reply("Done."),
         ],

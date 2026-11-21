@@ -1,13 +1,16 @@
 //! Delegation: a `delegate` call runs an agent in a session of its own, with
 //! the agent's prompt, tools and model, under this session's mode, rules and
-//! session answers as they stand, and the call's result is the agent's
-//! final message. The agent sees nothing of this conversation. Its records
-//! and events carry its own session id; while it runs, this session serves
-//! the front-end, passing approval answers on to it and queuing input for
-//! the next turn here. The two share one mode, so a switch, `/plan` or an
-//! answer that allows edits for the rest of the session holds for both in
-//! the order they happen; the directories and rules its answers allow hold
-//! here once it ends.
+//! session answers as they stand. The agent sees nothing of this
+//! conversation, and its records and events carry its own session id. An
+//! agent without `edit` or `write` runs in the background (see
+//! [`background`](super::background)): the call returns at once, and its
+//! report comes later. Any other agent's final message is the call's
+//! result; while it runs, this session serves the front-end, passing the
+//! agent's approval answers on to it and queuing input for the next turn
+//! here. The two share one mode, so a switch, `/plan` or an answer that
+//! allows edits for the rest of the session holds for both in the order
+//! they happen; the directories and rules its answers allow hold here once
+//! it ends.
 
 use std::future::poll_fn;
 use std::sync::Arc;
@@ -17,6 +20,7 @@ use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::background::MAX_RUNNING;
 use super::commands::{DRAIN_LIMIT, Refusal};
 use super::compact::text_of;
 use super::inbox::{Inbound, Woke};
@@ -72,6 +76,12 @@ impl Session {
             }
             Some(Ok(agent)) => agent,
         };
+        if agent.runs_in_background() && self.running() == MAX_RUNNING {
+            let text = format!(
+                "{MAX_RUNNING} agents are running, the most at once; start this one after one of them reports."
+            );
+            return self.not_delegated(op, &text);
+        }
         let model = self.model_of(&agent)?;
         let started = Instant::now();
         self.append_synced(RecordBody::ToolIntent(ToolIntent {
@@ -81,23 +91,52 @@ impl Session {
             sandbox: None,
         }))?;
         let writer = Writer::create(self.writer.sessions(), Arc::clone(&self.redactor))?;
+        let label = agent
+            .runs_in_background()
+            .then(|| self.next_label(&agent.name));
         self.append_synced(RecordBody::Delegated(Delegated {
             op,
             child: writer.session(),
             agent: agent.name.clone(),
+            label: label.clone(),
         }))?;
-        let mut child = self.child(writer, &agent, model, op)?;
+        let mut child = self.child(writer, &agent, model, op, label.is_some())?;
         child.submit(call.task, InputSource::Delegate)?;
+        if let Some(label) = label {
+            let text = format!(
+                "Started {label} in the background. Its report comes as a message when it finishes; go on meanwhile, without waiting or checking for it."
+            );
+            self.run_in_background(child, label);
+            return self.finish_call(op, ToolStatus::Ok, None, None, 0, &text);
+        }
         let finished = self.run_child(&mut child, cancel).await?;
-        self.take_answers(&child)?;
+        self.take_answers()?;
         let (status, text) = ending(&child, finished);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let shown = {
-            let mut output = OutputCollector::new(&self.redactor);
-            output.push(text.as_bytes());
-            output.finish().shown
-        };
+        let shown = self.bounded(&text);
         self.finish_call(op, status, None, None, duration_ms, &shown)
+    }
+
+    /// `text` bounded and redacted as a tool's output is.
+    pub(super) fn bounded(&self, text: &str) -> String {
+        let mut output = OutputCollector::new(&self.redactor);
+        output.push(text.as_bytes());
+        output.finish().shown
+    }
+
+    /// The name the next background run of `agent` goes by: its name and
+    /// how many times it has run in the background here, `explorer-2` for
+    /// the second.
+    fn next_label(&self, agent: &str) -> String {
+        let runs = self
+            .records
+            .iter()
+            .filter(|record| {
+                matches!(&record.body, RecordBody::Delegated(delegated)
+                    if delegated.agent == agent && delegated.label.is_some())
+            })
+            .count();
+        format!("{agent}-{}", runs + 1)
     }
 
     /// Fails the call `op` before the agent starts, telling the model why.
@@ -148,13 +187,15 @@ impl Session {
     }
 
     /// The agent's session on `writer`, started by the call `op`, with the
-    /// session's mode, rules and session answers as they stand.
+    /// session's mode, rules and session answers as they stand. A
+    /// background agent keeps its mode; any other shares this session's.
     fn child(
         &self,
         writer: Writer,
         agent: &Agent,
         model: Active,
         op: Op,
+        background: bool,
     ) -> Result<Self, SessionError> {
         let setup = Setup {
             workspace: self.workspace.clone(),
@@ -185,7 +226,12 @@ impl Session {
             pause: Arc::clone(&self.pause),
         };
         let mut child = Self::new(writer, Vec::new(), setup, Arc::clone(&self.events))?;
-        child.mode = Arc::clone(&self.mode);
+        if !background {
+            child.mode = Arc::clone(&self.mode);
+        }
+        // It starts with the answers this session took, and takes the rest.
+        child.lasting = Arc::clone(&self.lasting);
+        child.lasting_taken = self.lasting_taken;
         child.agent_tools.clone_from(&agent.tools);
         child.outside_reads.clone_from(&self.outside_reads);
         child.ending = self.ending;
@@ -210,6 +256,7 @@ impl Session {
         // Without a front-end, the agent has none either.
         child.inbox = self.inbox.is_some().then_some(inbox);
         let mut forward = Some(forward);
+        let id = child.writer.session();
         // Boxed, since a turn may run this delegation's turn in turn.
         let mut running = Box::pin(child.run_turn(cancel));
         loop {
@@ -220,8 +267,15 @@ impl Session {
             };
             match inbound {
                 Inbound::Command(
-                    command @ (Command::Answer { .. } | Command::AnswerAlways { .. }),
-                ) => {
+                    command @ (Command::Answer {
+                        session: Some(session),
+                        ..
+                    }
+                    | Command::AnswerAlways {
+                        session: Some(session),
+                        ..
+                    }),
+                ) if session == id => {
                     // The agent takes each answer as it comes, so a full
                     // channel means answers no prompt is waiting for.
                     let sent = forward
@@ -247,17 +301,10 @@ impl Session {
         }
     }
 
-    /// Keeps what the agent's approvals allowed for the rest of the session:
-    /// the directories read outside the workspace and the rules "always"
-    /// saved; and records the mode they share, which an answer of its may
-    /// have switched.
-    fn take_answers(&mut self, child: &Self) -> Result<(), SessionError> {
-        for directory in &child.outside_reads {
-            if !self.outside_reads.contains(directory) {
-                self.outside_reads.push(directory.clone());
-            }
-        }
-        self.rules = Arc::clone(&child.rules);
+    /// Takes the lasting answers the agent gave, and records the mode they
+    /// share, which an answer of its may have switched.
+    fn take_answers(&mut self) -> Result<(), SessionError> {
+        self.take_lasting()?;
         let mode = self.mode();
         if self.fold()?.mode != Some(mode) {
             self.append(RecordBody::Mode(ModeSet { mode }))?;
@@ -268,7 +315,7 @@ impl Session {
 
 /// How the call ends for an agent whose turn `finished`, and what the model
 /// is told.
-fn ending(child: &Session, finished: TurnFinished) -> (ToolStatus, String) {
+pub(super) fn ending(child: &Session, finished: TurnFinished) -> (ToolStatus, String) {
     match finished.reason {
         TurnEnd::Completed => {
             let text = final_message(child);

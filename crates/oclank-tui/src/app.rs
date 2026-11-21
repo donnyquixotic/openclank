@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use oclank_core::provider::ModelRef;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use oclank_core::record::{
     ApprovalRequested, Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record,
@@ -75,6 +75,8 @@ pub struct App {
     resume: Option<SessionId>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
+    /// The approvals asked while one was open, oldest first.
+    waiting: VecDeque<Prompt>,
     /// The list `/model`, `/resume`, `/config` or a proposed plan opened,
     /// while no approval is open.
     picker: Option<(Picker, Picking)>,
@@ -86,6 +88,8 @@ pub struct App {
     planning: bool,
     /// The agents the session delegated to, by their sessions.
     agents: HashMap<SessionId, agents::Agent>,
+    /// The background agents, in the order they started.
+    background: Vec<SessionId>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -112,6 +116,8 @@ enum Picking {
     Plan,
     /// `/config`'s panel.
     Settings,
+    /// `/tasks`, whose keys stop agents.
+    Tasks,
     /// The choices for one of the panel's settings.
     Setting(Setting),
 }
@@ -257,11 +263,13 @@ impl App {
     pub fn history(&mut self, records: &[Record]) {
         for record in records {
             if self.agents.contains_key(&record.session) {
-                self.status.agent_record(&record.body);
+                self.agent_record(record.session, &record.body);
                 continue;
             }
-            if let RecordBody::Delegated(delegated) = &record.body {
-                self.delegated(delegated);
+            match &record.body {
+                RecordBody::Delegated(delegated) => self.delegated(delegated),
+                RecordBody::AgentReport(report) => self.reported(report),
+                _ => {}
             }
             self.transcript.history(&record.body);
             self.status.record(&record.body);
@@ -295,17 +303,14 @@ impl App {
                         self.transcript.fetch_prompt(op),
                         self.transcript.mcp_prompt(op),
                     );
-                    self.prompt = Some(Prompt::new(op, kind));
+                    self.ask(Prompt::new(op, kind).showing(&requested.display));
                 }
-                RecordBody::ApprovalAnswered(answered)
-                    if self.prompt.as_ref().is_some_and(|prompt| {
-                        prompt.agent_session().is_none() && prompt.op() == answered.op
-                    }) =>
-                {
-                    self.prompt = None;
+                RecordBody::ApprovalAnswered(answered) => {
+                    self.close_prompt(None, Some(answered.op));
                 }
+                RecordBody::AgentReport(report) => self.reported(report),
                 RecordBody::TurnFinished(finished) => {
-                    self.prompt = None;
+                    self.close_prompt(None, None);
                     if self.planning && finished.reason == TurnEnd::Completed {
                         let choices = command::PLAN_CHOICES.map(str::to_owned).to_vec();
                         self.confirmations += 1;
@@ -384,9 +389,16 @@ impl App {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
             if answer.is_some() {
-                self.prompt = None;
+                self.open_next();
             }
             return answer;
+        }
+        if let Some((picker, Picking::Tasks)) = &self.picker
+            && let KeyCode::Char(typed @ ('x' | 'X')) = key.code
+        {
+            let selected = picker.selected();
+            self.picker = None;
+            return self.stop_agents(typed == 'X', selected);
         }
         if let Some((picker, picking)) = &mut self.picker
             && !ctrl
@@ -460,7 +472,8 @@ impl App {
                 self.planning = false;
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
-            Picking::Plan => None,
+            // Enter picks nothing in `/tasks`; its keys stop agents.
+            Picking::Plan | Picking::Tasks => None,
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
@@ -527,6 +540,10 @@ impl App {
             }
             Typed::Models => {
                 self.show_models();
+                None
+            }
+            Typed::Tasks => {
+                self.open_tasks();
                 None
             }
             Typed::Plan(task) if task.is_empty() => {
@@ -679,7 +696,7 @@ impl App {
         } else {
             self.prompt
                 .as_ref()
-                .map(Prompt::rows)
+                .map(|prompt| prompt.rows(width))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
         };
         let reply = match self.screen {

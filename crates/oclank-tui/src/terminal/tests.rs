@@ -594,7 +594,11 @@ fn an_approval_open_across_a_rewrite_is_shown_whole_and_still_answers() {
     let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
     assert!(matches!(
         app.key(yes),
-        Some(Command::Answer { op: Seq(5), .. })
+        Some(Command::Answer {
+            session: None,
+            op: Seq(5),
+            ..
+        })
     ));
 }
 

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
 use crate::record::{
-    CommandRan, InputReturned, ModeSet, ModelSet, OpenCall, Opened, RecordBody, Seq, Spending,
-    ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
+    AgentEnding, AgentReport, CommandRan, InputReturned, ModeSet, ModelSet, OpenCall, Opened,
+    RecordBody, Seq, Spending, ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 use crate::tools::DelegateArgs;
 
@@ -55,6 +55,7 @@ impl Session {
                 cost_usd: Spending::default(),
             }))?;
         }
+        session.report_interrupted_agents()?;
         // A `!command` that started without an end is closed as one that may
         // have completed; it waits for the next turn, as one that ran does.
         for &input in &left.interrupted {
@@ -97,6 +98,36 @@ impl Session {
             session.append(RecordBody::Model(ModelSet { model }))?;
         }
         Ok(session)
+    }
+
+    /// Reports each background agent that has no report as interrupted; the
+    /// report waits for the next turn.
+    fn report_interrupted_agents(&mut self) -> Result<(), SessionError> {
+        let unreported: Vec<AgentReport> = self
+            .records
+            .iter()
+            .filter_map(|record| match &record.body {
+                RecordBody::Delegated(delegated) => Some(delegated),
+                _ => None,
+            })
+            .filter_map(|delegated| {
+                let label = delegated.label.clone()?;
+                let reported = self.records.iter().any(|record| {
+                    matches!(&record.body, RecordBody::AgentReport(report)
+                        if report.child == delegated.child)
+                });
+                (!reported).then(|| AgentReport {
+                    child: delegated.child,
+                    label,
+                    ending: AgentEnding::Interrupted,
+                    text: super::background::INTERRUPTED.to_owned(),
+                })
+            })
+            .collect();
+        for report in unreported {
+            self.append(RecordBody::AgentReport(report))?;
+        }
+        Ok(())
     }
 
     /// The texts of the `user_input` records `inputs` names, in that order,
