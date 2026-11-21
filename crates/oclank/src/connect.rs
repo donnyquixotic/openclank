@@ -329,6 +329,22 @@ impl Models for Switchable {
     }
 }
 
+impl Connection {
+    /// The echo's connection with what your configuration sets beside the
+    /// model: the mode, the view, the screen, the network and the MCP
+    /// servers.
+    pub(crate) fn configured(self, config: Config) -> Self {
+        Self {
+            mode: config.mode,
+            view: config.view,
+            tui: config.tui,
+            network: config.network,
+            mcp_servers: config.mcp_servers,
+            ..self
+        }
+    }
+}
+
 /// The connection to the built-in echo, which needs no configuration.
 ///
 /// # Errors

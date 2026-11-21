@@ -208,6 +208,22 @@ fn the_echo_is_built_in() {
 }
 
 #[test]
+fn the_echo_takes_the_rest_of_your_configuration() {
+    let dir = scratch();
+    fs::write(
+        dir.join(config::FILE),
+        "mode = \"read-only\"\nview = \"verbose\"\ntui = \"fullscreen\"\n[sandbox]\nnetwork = true\n",
+    )
+    .unwrap();
+    let config = config::load(&dir, None).unwrap().unwrap();
+    let connection = echo(&model("echo", "echo")).unwrap().configured(config);
+    assert_eq!(connection.mode, Some(PermissionMode::ReadOnly));
+    assert_eq!(connection.view, View::Verbose);
+    assert_eq!(connection.tui, Screen::Fullscreen);
+    assert!(connection.network);
+}
+
+#[test]
 fn the_callers_redactor_holds_the_key_after_a_failure_that_quotes_it() {
     let keychain = FakeKeychain::with("leaky", KEY);
     for model in ["m", "fixture-key-0123456789"] {
