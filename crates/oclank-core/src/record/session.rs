@@ -241,6 +241,19 @@ pub struct Delegated {
     /// by, such as `explorer-2`. `None` for an agent the call waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Set for a writer in the background: the worktree it works in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<Checkout>,
+}
+
+/// A writer's own checkout of the repository.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkout {
+    /// The worktree's folder.
+    pub path: String,
+    pub branch: String,
+    /// The commit it started from.
+    pub base: String,
 }
 
 /// What a background agent ended with, which the model gets at its next
@@ -253,6 +266,10 @@ pub struct AgentReport {
     pub ending: AgentEnding,
     /// Its final message, or what stopped it; bounded as a tool result is.
     pub text: String,
+    /// For a writer, the files its worktree changed, relative to its top;
+    /// empty for one that changed nothing, whose worktree is removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// How a background agent ended.

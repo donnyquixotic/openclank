@@ -36,20 +36,30 @@ pub const TOOLS: [&str; 10] = [
     "write",
 ];
 
-/// The tools the built-in agents lack, which are told not to change files.
-const BUILT_IN_LACKS: [&str; 2] = ["edit", "write"];
+/// The tools that change files, which an agent without them runs with in
+/// the background, and the built-in readers lack.
+const WRITING: [&str; 2] = ["edit", "write"];
 
-/// The built-in agents' names, descriptions and prompts.
-const BUILT_IN: [(&str, &str, &str); 2] = [
+/// The built-in agents' names, descriptions, prompts, and whether they
+/// change files.
+const BUILT_IN: [(&str, &str, &str, bool); 3] = [
     (
         "explorer",
         "Searches and reads the repository to answer a question about it, without changing files.",
         include_str!("agents/explorer.md"),
+        false,
     ),
     (
         "reviewer",
         "Reviews the current changes, or the ones the task names, and reports what it finds, without changing files.",
         include_str!("agents/reviewer.md"),
+        false,
+    ),
+    (
+        "worker",
+        "Implements a task in its own checkout: changes the files, builds and tests, and reports what it changed.",
+        include_str!("agents/worker.md"),
+        true,
     ),
 ];
 
@@ -87,13 +97,13 @@ pub struct Agent {
 }
 
 impl Agent {
-    /// Whether it runs in the background: its tools are named, and neither
-    /// `edit` nor `write` is among them.
+    /// Whether it may change files: its tools aren't named, or `edit` or
+    /// `write` is among them.
     #[must_use]
-    pub fn runs_in_background(&self) -> bool {
+    pub fn writes(&self) -> bool {
         self.tools
             .as_ref()
-            .is_some_and(|tools| !tools.iter().any(|tool| BUILT_IN_LACKS.contains(tool)))
+            .is_none_or(|tools| tools.iter().any(|tool| WRITING.contains(tool)))
     }
 }
 
@@ -161,9 +171,11 @@ impl Agents {
                 )),
             }
         }
-        for (name, description, prompt) in BUILT_IN {
+        for (name, description, prompt, writes) in BUILT_IN {
             if found.get(name).is_none() {
-                found.agents.push(built_in(name, description, prompt));
+                found
+                    .agents
+                    .push(built_in(name, description, prompt, writes));
             }
         }
         found.agents.sort_by(|a, b| a.name.cmp(&b.name));
@@ -205,11 +217,7 @@ impl Agents {
                     .chars()
                     .take(MAX_DESCRIPTION_CHARS)
                     .collect();
-                let background = if agent.runs_in_background() {
-                    " (background)"
-                } else {
-                    ""
-                };
+                let background = if agent.writes() { "" } else { " (background)" };
                 // Writing to a `String` cannot fail.
                 writeln!(listing, "- {}{background}: {description}", agent.name).ok();
                 listing
@@ -240,16 +248,17 @@ impl Agents {
 }
 
 /// A built-in agent.
-fn built_in(name: &str, description: &str, prompt: &str) -> Agent {
+fn built_in(name: &str, description: &str, prompt: &str, writes: bool) -> Agent {
     Agent {
         name: name.to_owned(),
         description: description.to_owned(),
-        tools: Some(
+        // A writer has every tool but `delegate`, as an agent naming none.
+        tools: (!writes).then(|| {
             TOOLS
                 .into_iter()
-                .filter(|tool| !BUILT_IN_LACKS.contains(tool))
-                .collect(),
-        ),
+                .filter(|tool| !WRITING.contains(tool))
+                .collect()
+        }),
         model: AgentModel::Unset,
         prompt: prompt.to_owned(),
         path: None,

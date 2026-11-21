@@ -186,12 +186,17 @@ impl App {
     /// Shows the line a background agent's report ends it with.
     pub(super) fn reported(&mut self, report: &AgentReport) {
         let how = ended(report.ending);
+        let changed = match report.files.len() {
+            0 => String::new(),
+            1 => " · 1 file changed in its checkout".to_owned(),
+            count => format!(" · {count} files changed in its checkout"),
+        };
         let line = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
-                format!("{} {how} · {}", report.label, agent.progress())
+                format!("{} {how} · {}{changed}", report.label, agent.progress())
             }
-            None => format!("{} {how}", report.label),
+            None => format!("{} {how}{changed}", report.label),
         };
         self.transcript.notice(&[line]);
         self.refresh_tasks();

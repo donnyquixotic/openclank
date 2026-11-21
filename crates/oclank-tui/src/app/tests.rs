@@ -1275,6 +1275,7 @@ mod delegation {
                     child: id(CHILD),
                     agent: "explorer".to_owned(),
                     label: None,
+                    checkout: None,
                 }),
             ),
         ]
@@ -1441,6 +1442,7 @@ mod delegation {
                 child: id(child),
                 agent: "explorer".to_owned(),
                 label: Some(label.to_owned()),
+                checkout: None,
             }),
         )
     }
@@ -1611,6 +1613,27 @@ mod delegation {
     }
 
     #[test]
+    fn a_writers_finish_line_counts_the_files_it_changed_in_its_checkout() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "worker-1"));
+        app.apply(&in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(CHILD),
+                label: "worker-1".to_owned(),
+                ending: AgentEnding::Finished,
+                text: "Done.".to_owned(),
+                files: vec!["a.txt".to_owned(), "b.txt".to_owned()],
+            }),
+        ));
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("worker-1 finished · 0 steps · $0 · 2 files changed in its checkout"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn a_background_agents_report_shows_a_line_naming_it_with_its_steps_and_cost() {
         let mut app = app();
         app.apply(&turn_started());
@@ -1625,6 +1648,7 @@ mod delegation {
                 label: "explorer-1".to_owned(),
                 ending: AgentEnding::Finished,
                 text: "In src/net.rs.".to_owned(),
+                files: Vec::new(),
             }),
         ));
         // Shown after the running turn's rows, as every notice is.
@@ -1684,6 +1708,7 @@ mod delegation {
                 label: "explorer-1".to_owned(),
                 ending: AgentEnding::Finished,
                 text: "Done.".to_owned(),
+                files: Vec::new(),
             }),
         ));
         app.submitted("/tasks".to_owned());
@@ -1814,6 +1839,7 @@ mod delegation {
                 label: "explorer-1".to_owned(),
                 ending: AgentEnding::Finished,
                 text: "Done.".to_owned(),
+                files: Vec::new(),
             }),
         ));
         let records: Vec<Record> = records
@@ -1845,6 +1871,7 @@ mod delegation {
                 label: label.to_owned(),
                 ending: AgentEnding::Finished,
                 text: "Done.".to_owned(),
+                files: Vec::new(),
             }),
         )
     }

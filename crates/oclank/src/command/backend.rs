@@ -209,6 +209,32 @@ impl CommandBackend for Backend {
             sandbox.share_network(network);
         }
     }
+
+    #[cfg_attr(
+        not(unix),
+        expect(
+            clippy::needless_pass_by_ref_mut,
+            reason = "only the sandbox on Linux and macOS adds a temp directory to the workspace"
+        )
+    )]
+    fn in_workspace(&self, workspace: &mut Workspace) -> io::Result<Arc<dyn CommandBackend>> {
+        #[cfg(unix)]
+        let temp = TempDir::create()?;
+        #[cfg(unix)]
+        workspace.add_temp(temp.path())?;
+        Ok(Arc::new(Self {
+            shell: self.shell.clone(),
+            workspace: workspace.root().to_owned(),
+            environment: self.environment.clone(),
+            unsandboxed: self.unsandboxed,
+            network: self.network.load(Ordering::Relaxed).into(),
+            #[cfg(unix)]
+            own: self.own.clone(),
+            #[cfg(unix)]
+            temp,
+            full_auto: OnceLock::new(),
+        }))
+    }
 }
 
 #[cfg(test)]

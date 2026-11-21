@@ -1,0 +1,123 @@
+use std::process::Command;
+
+use super::*;
+use crate::scratch::Scratch;
+
+/// Runs `git` in `dir` as a test sets a repository up, with an identity.
+fn run(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A repository with one commit holding `README.md` and `.gitignore`.
+fn repository() -> (Scratch, PathBuf) {
+    let scratch = Scratch::new();
+    let repo = scratch.join("repo");
+    scratch.file("repo/README.md", "one\n");
+    scratch.file("repo/.gitignore", ".env\ntarget/\n");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    run(&repo, &["add", "-A"]);
+    run(&repo, &["commit", "-q", "-m", "first"]);
+    (scratch, fs::canonicalize(repo).unwrap())
+}
+
+#[test]
+fn a_worktree_starts_from_the_current_commit_on_its_branch_without_uncommitted_work() {
+    let (_scratch, repo) = repository();
+    fs::write(repo.join("README.md"), "changed, not committed\n").unwrap();
+    let tree = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    assert_eq!(tree.path, repo.join(".oclank/worktrees/worker-1-3f9a"));
+    assert_eq!(tree.branch, "oclank/worker-1-3f9a");
+    assert_eq!(
+        fs::read_to_string(tree.path.join("README.md")).unwrap(),
+        "one\n"
+    );
+    assert_eq!(tree.changed().unwrap(), Vec::<String>::new());
+    // The folder ignores itself, so the repository's status stays as it was.
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(text(&status.stdout), " M README.md\n");
+}
+
+#[test]
+fn a_repository_without_a_commit_has_no_worktree() {
+    let scratch = Scratch::new();
+    let repo = scratch.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    run(&repo, &["init", "-q"]);
+    assert_eq!(Worktree::make(&repo, "worker-1-3f9a").unwrap(), None);
+}
+
+#[test]
+fn worktreeinclude_copies_the_ignored_files_it_names_and_never_a_tracked_one() {
+    let (_scratch, repo) = repository();
+    fs::write(repo.join(".env"), "TOKEN=local\n").unwrap();
+    fs::write(repo.join(".worktreeinclude"), ".env\nREADME.md\n").unwrap();
+    // A tracked file, changed but not committed: the worktree keeps the
+    // committed text, not a copy.
+    fs::write(repo.join("README.md"), "mine\n").unwrap();
+    let tree = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    assert_eq!(
+        fs::read_to_string(tree.path.join(".env")).unwrap(),
+        "TOKEN=local\n"
+    );
+    assert_eq!(
+        fs::read_to_string(tree.path.join("README.md")).unwrap(),
+        "one\n"
+    );
+    // A copy is ignored there too, so it isn't a change of the writer's.
+    assert_eq!(tree.changed().unwrap(), Vec::<String>::new());
+}
+
+#[test]
+fn no_hook_of_the_repository_runs_when_a_worktree_is_made() {
+    let (_scratch, repo) = repository();
+    let hook = repo.join(".git/hooks/post-checkout");
+    fs::write(
+        &hook,
+        "#!/bin/sh\necho ran > \"$(git rev-parse --show-toplevel)/hooked\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let tree = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    assert!(!tree.path.join("hooked").exists());
+    assert!(!repo.join("hooked").exists());
+}
+
+#[test]
+fn changes_are_its_commits_and_uncommitted_work_and_removing_takes_the_branch_too() {
+    let (_scratch, repo) = repository();
+    let tree = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    fs::write(tree.path.join("committed.txt"), "c\n").unwrap();
+    run(&tree.path, &["add", "committed.txt"]);
+    run(&tree.path, &["commit", "-q", "-m", "work"]);
+    fs::write(tree.path.join("README.md"), "edited\n").unwrap();
+    fs::write(tree.path.join("new.txt"), "n\n").unwrap();
+    assert_eq!(
+        tree.changed().unwrap(),
+        ["README.md", "committed.txt", "new.txt"]
+    );
+    tree.remove().unwrap();
+    assert!(!tree.path.exists());
+    let branches = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["branch", "--list", "oclank/*"])
+        .output()
+        .unwrap();
+    assert_eq!(text(&branches.stdout), "");
+}

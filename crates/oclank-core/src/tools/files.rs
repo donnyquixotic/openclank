@@ -76,6 +76,18 @@ impl FileTools {
         }
     }
 
+    /// The tools for a new session working in `workspace`, with this
+    /// session's guidance.
+    #[must_use]
+    pub fn for_workspace(&self, workspace: Workspace) -> Self {
+        Self {
+            workspace,
+            redactor: Arc::clone(&self.redactor),
+            guidance: self.guidance.clone(),
+            seen: Mutex::default(),
+        }
+    }
+
     /// The same tools for another session, which has seen nothing yet.
     #[must_use]
     pub fn for_new_session(&self) -> Self {

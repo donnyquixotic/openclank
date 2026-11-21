@@ -66,6 +66,17 @@ impl Workspace {
         })
     }
 
+    /// The workspace at `start` instead, with the same directories the
+    /// tools never write; its temp directory is added by its own commands'
+    /// backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a `start` that cannot be resolved.
+    pub fn elsewhere(&self, start: &Path) -> io::Result<Self> {
+        Self::open(start, &self.own)
+    }
+
     /// Why a `.git` around the workspace could not be read, so that the
     /// session works without a repository.
     #[must_use]
@@ -274,6 +285,8 @@ fn protected_name(path: &Path) -> bool {
         name == ".git" || config
     })
 }
+
+pub mod worktree;
 
 #[cfg(test)]
 mod tests;

@@ -32,6 +32,7 @@ mod tools;
 mod undo;
 mod user_command;
 mod web_fetch;
+mod writers;
 
 const KNOWN: &str = "canary-9f8e7d6c5b4a";
 

@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::path::Path;
 
 use tokio::sync::mpsc;
@@ -64,6 +65,18 @@ impl CommandBackend for Backend {
 
     fn locate(&self, _: &str) -> Option<PathBuf> {
         None
+    }
+
+    fn in_workspace(&self, _: &mut Workspace) -> io::Result<Arc<dyn CommandBackend>> {
+        Ok(Arc::new(Self {
+            ran: Arc::clone(&self.ran),
+            placed: Arc::clone(&self.placed),
+            effect: Arc::clone(&self.effect),
+            output: self.output.clone(),
+            end: self.end,
+            full_auto: self.full_auto.clone(),
+            network: Mutex::new(*self.network.lock().unwrap()),
+        }))
     }
 
     fn full_auto(&self) -> Result<FullAuto, String> {
