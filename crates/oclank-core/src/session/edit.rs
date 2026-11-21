@@ -5,7 +5,6 @@
 //! workspace asks every time. The file's earlier content is kept for undo,
 //! the intent is synced, and only then is the change saved.
 
-use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -216,12 +215,8 @@ impl Session {
         {
             return Ok(Ok(()));
         }
-        // The copy carries the file's permissions, which `/undo` restores.
-        let permissions = fs::metadata(change.location().path())
-            .ok()
-            .map(|metadata| metadata.permissions());
         if let Some(before) = change.before()
-            && let Err(error) = self.writer.save_preimage(op, before, permissions)
+            && let Err(error) = self.writer.save_preimage(op, before, None)
         {
             let failure = WriteFailure::Refused(format!(
                 "Could not keep {}'s content for undo: {}; nothing was written.",

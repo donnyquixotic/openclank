@@ -47,12 +47,17 @@ struct ChangedTurn {
     commands: u32,
     /// The agents it delegated to, in order.
     agents: Vec<String>,
+    /// Whether it is an apply, whose undo restores the permissions its
+    /// kept copies carry. An edit never changes a file's permissions, so
+    /// its undo keeps the file's own.
+    apply: bool,
 }
 
 impl ChangedTurn {
     /// Takes in the apply this turn is: its files are its writes.
     fn apply(&mut self, applied: &ApplyStarted) {
         self.input = format!("applying {}'s changes", applied.label);
+        self.apply = true;
         self.writes.extend(
             applied
                 .files
@@ -67,8 +72,9 @@ struct Target {
     location: Location,
     /// What it held before the turn; `None` when it was absent.
     before: Option<Vec<u8>>,
-    /// Its permissions before the turn, as the kept copy carries them;
-    /// `None` when it was absent or the copy's can't be read.
+    /// Its permissions before an apply, as the kept copy carries them;
+    /// `None` for an edit's file, which keeps its own, when it was absent,
+    /// or when the copy's can't be read.
     permissions: Option<fs::Permissions>,
     /// Whether it exists now.
     exists: bool,
@@ -225,8 +231,7 @@ impl Session {
                 Err(error) => return Found::Failed(error.kind().to_string()),
             },
         };
-        let permissions = before
-            .is_some()
+        let permissions = (turn.apply && before.is_some())
             .then(|| self.writer.preimage_permissions(op).ok())
             .flatten();
         let (now, permissions_now) = match fs::symlink_metadata(location.path()) {
