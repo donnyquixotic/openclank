@@ -355,7 +355,7 @@ fn after_a_crash_resume_tells_the_model_where_a_writers_changes_are() {
         .iter()
         .flat_map(|message| &message.content)
         .filter_map(|block| match block {
-            crate::provider::ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text } => Some(text.as_str()),
             _ => None,
         })
         .collect();
