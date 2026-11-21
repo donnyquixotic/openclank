@@ -134,6 +134,7 @@ impl Worktree {
         if !fs::symlink_metadata(&include).is_ok_and(|meta| meta.is_file()) {
             return Ok(());
         }
+        let include = plain(&include);
         let named = names(&git(
             &self.repository,
             [
