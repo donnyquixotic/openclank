@@ -21,7 +21,7 @@ pub(super) fn run(
     match last {
         Some(TurnEnd::Completed) => Ok(0),
         Some(TurnEnd::Cancelled) => Ok(CANCELLED),
-        Some(TurnEnd::Error | TurnEnd::MaxSteps | TurnEnd::Interrupted) => Ok(ERROR),
+        Some(TurnEnd::Error | TurnEnd::Interrupted) => Ok(ERROR),
         None => Err(ExecError::NoPrompt),
     }
 }

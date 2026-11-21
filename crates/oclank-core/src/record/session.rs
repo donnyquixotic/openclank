@@ -326,7 +326,7 @@ pub struct Discarded {
 pub enum AgentEnding {
     /// It answered; its report starts a turn when none runs.
     Finished,
-    /// It stopped at its step limit or on an error.
+    /// It stopped on an error.
     Failed,
     /// You stopped it; its report waits for the next turn.
     Stopped,
@@ -456,7 +456,6 @@ pub enum TurnEnd {
     Completed,
     Cancelled,
     Error,
-    MaxSteps,
     /// The session ended during the turn; written on resume.
     Interrupted,
 }

@@ -499,7 +499,6 @@ const fn turn_note(reason: TurnEnd) -> Option<&'static str> {
     match reason {
         TurnEnd::Completed | TurnEnd::Error => None,
         TurnEnd::Cancelled => Some("cancelled"),
-        TurnEnd::MaxSteps => Some("stopped: the turn reached its step limit"),
         TurnEnd::Interrupted => Some("interrupted"),
     }
 }

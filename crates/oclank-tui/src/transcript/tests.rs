@@ -181,10 +181,6 @@ fn shows_a_failed_request_and_an_engine_error() {
 #[test]
 fn notes_how_a_turn_stopped_early() {
     for (reason, note) in [
-        (
-            TurnEnd::MaxSteps,
-            Some("stopped: the turn reached its step limit"),
-        ),
         (TurnEnd::Interrupted, Some("interrupted")),
         (TurnEnd::Completed, None),
         (TurnEnd::Error, None),

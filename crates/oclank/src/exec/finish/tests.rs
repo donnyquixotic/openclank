@@ -22,7 +22,7 @@ fn a_completed_turn_exits_0_and_one_that_failed_or_stopped_short_1() {
         run(Ok(Some(TurnEnd::Completed)), false, &output).unwrap(),
         0
     );
-    for end in [TurnEnd::Error, TurnEnd::MaxSteps, TurnEnd::Interrupted] {
+    for end in [TurnEnd::Error, TurnEnd::Interrupted] {
         assert_eq!(run(Ok(Some(end)), false, &output).unwrap(), ERROR);
     }
 }

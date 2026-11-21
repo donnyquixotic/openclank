@@ -247,9 +247,7 @@ fn report(
         TurnEnd::Completed => AgentEnding::Finished,
         TurnEnd::Cancelled if stopped && quitting => AgentEnding::Interrupted,
         TurnEnd::Cancelled if stopped => AgentEnding::Stopped,
-        TurnEnd::Cancelled | TurnEnd::MaxSteps | TurnEnd::Error | TurnEnd::Interrupted => {
-            AgentEnding::Failed
-        }
+        TurnEnd::Cancelled | TurnEnd::Error | TurnEnd::Interrupted => AgentEnding::Failed,
     };
     let text = match ending {
         AgentEnding::Stopped => {

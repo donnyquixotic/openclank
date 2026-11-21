@@ -1,9 +1,8 @@
 //! The session loop: the engine task that turns user input into turns.
 //!
 //! A turn delivers the waiting inputs, then runs model steps until the model
-//! answers without calling a tool, a step fails, the step limit trips, or
-//! the user cancels. Every record goes through the session's one
-//! writer and out as an event, and the conversation each request carries is
+//! answers without calling a tool, a step fails, or the user cancels.
+//! Every record goes through the session's one writer and out as an event, and the conversation each request carries is
 //! the fold of those records, so a live model sees exactly what a resumed
 //! one would. A turn reloads the permission rules and offers the tools its
 //! backends perform and its mode allows, frozen when it starts; a call is
@@ -111,8 +110,6 @@ pub struct Setup {
     /// The bounds of every request; the output limit is lowered to what the
     /// model can produce.
     pub limits: Limits,
-    /// The most model requests one turn makes.
-    pub max_steps: u32,
     /// The file tools; without them, a turn offers none.
     pub files: Option<Arc<FileTools>>,
     /// The process adapter; without it, a turn offers no shell.
@@ -207,7 +204,6 @@ pub struct Session {
     /// The running turn's prefix: the system prompt with its guidance.
     prefix: Vec<SystemBlock>,
     limits: Limits,
-    max_steps: u32,
     tools: Registry,
     files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
@@ -380,7 +376,6 @@ impl Session {
             prefix: setup.system.clone(),
             system: setup.system,
             limits: setup.limits,
-            max_steps: setup.max_steps,
             tools: registry(
                 setup.files.is_some(),
                 setup.shell.is_some(),

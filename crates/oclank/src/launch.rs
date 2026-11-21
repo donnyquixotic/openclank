@@ -44,9 +44,6 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// The longest one request may take from start to end.
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The most model requests one turn makes.
-const MAX_STEPS: u32 = 32;
-
 /// What commands can do on this platform, as doctor says it.
 #[cfg(unix)]
 pub(crate) const COMMANDS: &str =
@@ -585,7 +582,6 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
             idle_timeout: IDLE_TIMEOUT,
             total_timeout: TOTAL_TIMEOUT,
         },
-        max_steps: MAX_STEPS,
         files: None,
         shell: None,
         full_auto_without_shell: None,
