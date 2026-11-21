@@ -569,18 +569,19 @@ pub fn restore() {
 
 fn restore_terminal() {
     let _ = terminal::disable_raw_mode();
-    let mut stdout = io::stdout();
-    if FULLSCREEN.swap(false, Ordering::Relaxed) {
-        let _ = execute!(
-            stdout,
-            DisableMouseCapture,
-            terminal::LeaveAlternateScreen,
-            Print(CONTINUE),
-            Print("\r\n")
-        );
+    let _ = undo(io::stdout());
+}
+
+/// Writes to `out` what undoes the interface on the screen: the fullscreen
+/// view, if it is shown, left as quitting leaves it, then paste, and the
+/// cursor shown.
+fn undo<W: Write>(out: W) -> io::Result<()> {
+    let mut backend = CrosstermBackend::new(out);
+    if FULLSCREEN.load(Ordering::Relaxed) {
+        backend.leave_fullscreen(Some(CONTINUE))?;
     }
-    let _ = execute!(stdout, DisableBracketedPaste, cursor::Show);
-    let _ = stdout.flush();
+    queue!(backend, DisableBracketedPaste, cursor::Show)?;
+    Write::flush(&mut backend)
 }
 
 #[cfg(test)]
