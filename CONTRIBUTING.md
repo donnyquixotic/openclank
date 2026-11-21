@@ -80,9 +80,16 @@ Review the diff and checkout from fixed base and head commits. Check that review
 Releases are tags on `main`, cut after the checks below.
 
 1. `main` is green, including the hygiene gate.
-2. Bump `version` in the workspace `Cargo.toml` and update `CHANGELOG.md` from the commit titles since the previous tag, in one pull request titled `chore(release): vX.Y.Z`.
+2. Bump `version` in the workspace `Cargo.toml`, in one pull request titled `chore(release): vX.Y.Z`.
 3. Tag the squash commit with a signed tag, `git tag -s vX.Y.Z -m vX.Y.Z`, and push the tag.
-4. Create the GitHub release from the tag with the changelog section as its notes.
-5. Install the release on each supported platform and run `oclank --version` and `oclank doctor`.
+4. The tag runs the release workflow:
+   - it builds `oclank` for Linux x86_64 and aarch64, as static musl binaries, and for macOS arm64 and x86_64;
+   - it archives each build with `LICENSE` and `README.md`, and sums the archives in `SHA256SUMS`;
+   - it makes a draft release of them and `install.sh`, with notes from the pull request titles;
+   - it installs the draft with `install.sh` on a clean runner of each platform, and checks `oclank --version`, `oclank doctor` and an `exec` on the echo model;
+   - once all four pass, it attests the archives' build provenance, while the repository is public, and publishes the release.
+5. A failed run leaves the draft unpublished. Delete the draft, fix the cause on `main`, and release the next patch version.
 
-No release workflow exists yet: a release is the tag and its notes, and step 5 installs from source with `cargo install --locked --path crates/oclank`. Binary packaging with checksums and build provenance arrives with that workflow, and this list is updated when it does.
+`gh workflow run release.yml --ref <branch>` is the dry run: everything but the release. `ci/install_test.sh` pins `install.sh` itself, and runs in the Linux CI job.
+
+macOS builds are signed with a Developer ID, with a hardened runtime, and notarized when the repository has the `APPLE_CERTIFICATE` (a base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY` (the App Store Connect `.p8` key's text), `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` secrets. Without them they are signed ad hoc, and the run's summary says so.

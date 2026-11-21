@@ -22,6 +22,7 @@ use crate::record::{
     ToolIntent, ToolStatus,
 };
 use crate::tools::command::CommandBackend;
+use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use crate::tools::{
     DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WebFetchArgs, WriteTool,
@@ -122,8 +123,11 @@ pub(super) struct Offering {
     files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn CommandBackend>>,
     fetcher: Option<Arc<dyn Fetcher>>,
-    /// Never empty, by the UTF-8 bytes of their names.
+    /// By the UTF-8 bytes of their names.
     tools: Vec<Tool>,
+    mcp: Option<Arc<dyn McpServers>>,
+    /// The built-in tools', then the servers' by name as they were when the
+    /// turn started; never empty.
     specs: Vec<ToolSpec>,
 }
 
@@ -133,11 +137,13 @@ impl Offering {
     /// The shell runs in the file tools' workspace, so it is offered only
     /// with them, and so is `delegate`, when there are `agents`;
     /// `web_fetch` is offered in every mode, since it asks outside the
-    /// documentation list.
+    /// documentation list, and so are the servers' tools, which ask unless a
+    /// rule allows them.
     pub(super) fn of(
         files: Option<&Arc<FileTools>>,
         shell: Option<&Arc<dyn CommandBackend>>,
         fetcher: Option<&Arc<dyn Fetcher>>,
+        mcp: Option<&Arc<dyn McpServers>>,
         agents: &Agents,
         mode: PermissionMode,
         allowed: Option<&[&str]>,
@@ -156,16 +162,25 @@ impl Offering {
         if !tools.is_empty() {
             tools.push(Tool::Todo);
         }
+        let mut mcp_tools = mcp.map(|servers| servers.tools()).unwrap_or_default();
         if let Some(allowed) = allowed {
             tools.retain(|tool| allowed.contains(&tool.name()));
+            mcp_tools.retain(|tool| allowed.contains(&tool.name.as_str()));
         }
         tools.sort_by_key(|tool| tool.name().as_bytes());
-        (!tools.is_empty()).then(|| Self {
+        mcp_tools.sort_by(|one, other| one.name.cmp(&other.name));
+        let specs: Vec<ToolSpec> = tools
+            .iter()
+            .map(|tool| tool.spec(agents))
+            .chain(mcp_tools)
+            .collect();
+        (!specs.is_empty()).then(|| Self {
             files: files.cloned(),
             shell: shell.cloned(),
             fetcher: fetcher.cloned(),
-            specs: tools.iter().map(|tool| tool.spec(agents)).collect(),
             tools,
+            mcp: mcp.cloned(),
+            specs,
         })
     }
 
@@ -176,6 +191,15 @@ impl Offering {
 
     /// The offered tool named exactly `name`, with the backend it runs on.
     fn offered(&self, name: &str) -> Option<Offered> {
+        if self.specs[self.tools.len()..]
+            .iter()
+            .any(|spec| spec.name == name)
+        {
+            return self
+                .mcp
+                .clone()
+                .map(|servers| Offered::Mcp(servers, name.to_owned()));
+        }
         let tool = self
             .tools
             .iter()
@@ -206,6 +230,8 @@ enum Offered {
     ReadOutput,
     WebFetch(Arc<dyn Fetcher>),
     Delegate,
+    /// A server's tool, by name.
+    Mcp(Arc<dyn McpServers>, String),
 }
 
 /// Whether `mode` offers the edit tools.
@@ -240,6 +266,7 @@ enum Route {
     ReadOutput(JsonObject),
     WebFetch(Arc<dyn Fetcher>, JsonObject),
     Delegate(JsonObject),
+    Mcp(Arc<dyn McpServers>, String, JsonObject),
 }
 
 /// The tool uses of `content`, in block order, as `offering` answers them
@@ -300,6 +327,7 @@ impl Offered {
             Self::ReadOutput => Route::ReadOutput(args),
             Self::WebFetch(fetcher) => Route::WebFetch(fetcher, args),
             Self::Delegate => Route::Delegate(args),
+            Self::Mcp(servers, name) => Route::Mcp(servers, name, args),
         }
     }
 }
@@ -332,6 +360,7 @@ impl Session {
                 | Route::Todo(_)
                 | Route::WebFetch(..)
                 | Route::Delegate(_)
+                | Route::Mcp(..)
                     if stopping =>
                 {
                     Route::Stopping
@@ -382,6 +411,9 @@ impl Session {
                 },
                 Route::WebFetch(fetcher, args) => {
                     ran = self.web_fetch(op, fetcher, args, cancel).await?;
+                }
+                Route::Mcp(servers, name, args) => {
+                    ran = self.mcp_call(op, servers, name, args, cancel).await?;
                 }
                 Route::Delegate(args) => match DelegateArgs::validate(&args) {
                     Ok(call) => self.delegate(op, args, call, cancel).await?,

@@ -59,6 +59,30 @@ pub(crate) struct Config {
     pub(crate) view: View,
     /// Whether sandboxed commands get your network: `[sandbox] network`.
     pub(crate) network: bool,
+    /// The MCP servers a session starts, by name.
+    pub(crate) mcp_servers: BTreeMap<String, McpServer>,
+}
+
+/// An MCP server as `[mcp_servers.<name>]` describes it: a program a
+/// session starts and speaks to over its standard input and output. The
+/// keys are Codex's for a stdio server.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct McpServer {
+    pub(crate) command: String,
+    #[serde(default)]
+    pub(crate) args: Vec<String>,
+    /// Set for the server, a `${VAR}` in a value read from your
+    /// environment.
+    #[serde(default)]
+    pub(crate) env: BTreeMap<String, String>,
+    /// Where it starts; the workspace when absent.
+    pub(crate) cwd: Option<PathBuf>,
+    /// The only tools offered, by the server's names; all when absent.
+    pub(crate) enabled_tools: Option<Vec<String>>,
+    /// The folders it starts in, each absolute or under `~/`; every
+    /// session's when absent.
+    pub(crate) folders: Option<Vec<String>>,
 }
 
 /// An endpoint as the configuration describes it.
@@ -203,6 +227,12 @@ pub(crate) enum Problem {
     Entry(CatalogError),
     #[error("endpoint `{0}` takes its key from an empty or malformed variable name")]
     KeyVariable(String),
+    #[error(
+        "MCP server `{0}`: a name uses only letters, digits, `-` and `_`, has no `__` and doesn't end in `_`"
+    )]
+    McpName(String),
+    #[error("MCP server `{0}`: `{1}` in `folders` is neither an absolute path nor under `~/`")]
+    McpFolder(String, String),
 }
 
 /// The file as it is spelled.
@@ -224,6 +254,8 @@ struct RawConfig {
     roles: RawRoles,
     #[serde(default)]
     sandbox: RawSandbox,
+    #[serde(default)]
+    mcp_servers: BTreeMap<String, McpServer>,
 }
 
 /// The `[sandbox]` table.
@@ -441,7 +473,29 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         effort: raw.effort,
         view: raw.view,
         network: raw.sandbox.network,
+        mcp_servers: check_servers(raw.mcp_servers)?,
     })
+}
+
+/// `servers`, once each one's name can't be read as part of another's
+/// tool names, and each folder they list is absolute or under `~/`.
+fn check_servers(
+    servers: BTreeMap<String, McpServer>,
+) -> Result<BTreeMap<String, McpServer>, Problem> {
+    for (name, server) in &servers {
+        let plain = name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        if !plain || name.contains("__") || name.ends_with('_') {
+            return Err(Problem::McpName(name.clone()));
+        }
+        for folder in server.folders.iter().flatten() {
+            if !(Path::new(folder).is_absolute() || folder.starts_with("~/")) {
+                return Err(Problem::McpFolder(name.clone(), folder.clone()));
+            }
+        }
+    }
+    Ok(servers)
 }
 
 impl Config {

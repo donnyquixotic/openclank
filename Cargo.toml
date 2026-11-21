@@ -8,7 +8,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
 repository = "https://github.com/donnyquixotic/openclank"
-homepage = "https://openclank.ai"
+homepage = "https://oclank.ai"
 publish = false
 
 [workspace.dependencies]

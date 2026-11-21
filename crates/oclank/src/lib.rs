@@ -14,6 +14,8 @@ mod fixture;
 mod interactive;
 mod keys;
 mod launch;
+#[cfg(unix)]
+mod mcp;
 mod models;
 mod paths;
 mod report;

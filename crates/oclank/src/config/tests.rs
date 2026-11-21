@@ -312,3 +312,56 @@ fn the_sandbox_has_the_network_only_when_the_file_turns_it_on() {
         Err(ConfigError::Parse { .. })
     ));
 }
+
+#[test]
+fn an_mcp_server_reads_as_written_and_lists_its_folders_absolute_or_under_home() {
+    let absolute = if cfg!(windows) {
+        "C:/srv/site"
+    } else {
+        "/srv/site"
+    };
+    let text = format!(
+        r#"
+[mcp_servers.github]
+command = "github-mcp-server"
+args = ["stdio"]
+env = {{ GITHUB_TOKEN = "${{GITHUB_TOKEN}}" }}
+enabled_tools = ["search"]
+folders = ["~/dev/shop", "{absolute}"]
+"#
+    );
+    let config = load_text(&text, None).unwrap().unwrap();
+    let server = &config.mcp_servers["github"];
+    assert_eq!(server.command, "github-mcp-server");
+    assert_eq!(server.args, ["stdio"]);
+    assert_eq!(server.env["GITHUB_TOKEN"], "${GITHUB_TOKEN}");
+    assert_eq!(
+        server.enabled_tools.as_deref(),
+        Some(&["search".to_owned()][..])
+    );
+    assert_eq!(
+        server.folders.as_deref(),
+        Some(&["~/dev/shop".to_owned(), absolute.to_owned()][..])
+    );
+    let relative = "[mcp_servers.github]\ncommand = \"x\"\nfolders = [\"dev/shop\"]\n";
+    assert_eq!(
+        problem(relative).to_string(),
+        "MCP server `github`: `dev/shop` in `folders` is neither an absolute path nor under `~/`"
+    );
+}
+
+#[test]
+fn an_mcp_servers_name_is_letters_digits_hyphens_and_single_underscores_not_ending_in_one() {
+    let server = |name: &str| format!("[mcp_servers.\"{name}\"]\ncommand = \"x\"\n");
+    assert!(load_text(&server("my_git-hub2"), None).unwrap().is_some());
+    // `github__search` would own `mcp__github__search`, the rule for
+    // `github`'s tool `search`.
+    for name in ["my.server", "github__search", "github_"] {
+        assert_eq!(
+            problem(&server(name)).to_string(),
+            format!(
+                "MCP server `{name}`: a name uses only letters, digits, `-` and `_`, has no `__` and doesn't end in `_`"
+            ),
+        );
+    }
+}

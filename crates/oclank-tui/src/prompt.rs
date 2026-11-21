@@ -30,6 +30,9 @@ pub(crate) enum Kind {
     },
     /// A fetch, with the host "always" saves; `None` when it is not offered.
     Fetch { host: Option<String> },
+    /// An MCP server's tool, with the rule "always" saves; `None` when it is
+    /// not offered.
+    Tool { rule: Option<String> },
 }
 
 /// What one choice of the menu does.
@@ -87,9 +90,14 @@ impl Prompt {
                 Choice::Always,
                 format!("Yes, and don't ask again for {host}"),
             )),
-            Kind::Outside { read: false } | Kind::Command { .. } | Kind::Fetch { host: None } => {
-                None
-            }
+            Kind::Tool { rule: Some(rule) } => Some((
+                Choice::Always,
+                format!("Yes, and don't ask again for `{rule}`"),
+            )),
+            Kind::Outside { read: false }
+            | Kind::Command { .. }
+            | Kind::Fetch { host: None }
+            | Kind::Tool { rule: None } => None,
         };
         let mut choices = vec![(Choice::Answer(PromptAnswer::Yes), 'y', "Yes".to_owned())];
         choices.extend(third.map(|(choice, label)| (choice, 'a', label)));
@@ -191,7 +199,14 @@ impl Prompt {
                     op: self.op,
                     rules: host.clone(),
                 }),
-                Kind::Edit | Kind::Outside { .. } | Kind::Fetch { host: None } => None,
+                Kind::Tool { rule: Some(rule) } => Some(Command::AnswerAlways {
+                    op: self.op,
+                    rules: rule.clone(),
+                }),
+                Kind::Edit
+                | Kind::Outside { .. }
+                | Kind::Fetch { host: None }
+                | Kind::Tool { rule: None } => None,
             },
         }
     }
@@ -213,6 +228,7 @@ impl Prompt {
             } => ("Run outside the sandbox?", "run this outside the sandbox"),
             Kind::Command { .. } => ("Run this command?", "run this command"),
             Kind::Fetch { .. } => ("Fetch this page?", "fetch this page"),
+            Kind::Tool { .. } => ("Use this tool?", "use this tool"),
         };
         let heading = match &self.agent {
             Some((_, name)) => format!("{name} wants to {wants}:"),

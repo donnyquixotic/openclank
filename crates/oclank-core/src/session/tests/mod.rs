@@ -20,6 +20,7 @@ mod delegate;
 mod diff;
 mod fake;
 mod files;
+mod mcp;
 mod plan;
 mod resume;
 mod retry;
@@ -167,6 +168,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         shell: None,
         full_auto_without_shell: None,
         fetcher: None,
+        mcp: None,
         skills: Skills::default(),
         agents: Agents::default(),
         roles: Roles::default(),

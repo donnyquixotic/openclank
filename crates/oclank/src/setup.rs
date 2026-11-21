@@ -435,6 +435,7 @@ fn try_model(
         effort: None,
         view: oclank_core::frontend::View::default(),
         network: false,
+        mcp_servers: BTreeMap::new(),
     };
     let catalog = cx
         .catalog
