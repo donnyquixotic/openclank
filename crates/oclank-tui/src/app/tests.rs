@@ -1210,9 +1210,9 @@ fn diff_asks_the_engine_and_shows_what_it_sends() {
 mod delegation {
     use oclank_core::frontend::{Event, EventKind, PromptAnswer};
     use oclank_core::record::{
-        AgentEnding, AgentReport, Appended, Applied, AppliedFile, ApprovalRequested, Delegated,
-        JsonObject, Money, RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall,
-        ToolIntent, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
+        AgentEnding, AgentReport, Appended, Applied, AppliedFile, ApplyFailed, ApprovalRequested,
+        Delegated, JsonObject, Money, RequestOutcome, RequestStarted, RequestStatus, Spending,
+        ToolCall, ToolIntent, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
     };
     use serde_json::json;
 
@@ -1685,6 +1685,8 @@ mod delegation {
                 ],
             }),
         ));
+        // It lands when the apply's turn ends.
+        app.apply(&turn_finished(TurnEnd::Completed));
         let text = finished(&mut app).join("\n");
         assert!(
             text.contains(
@@ -1695,6 +1697,63 @@ mod delegation {
         app.submitted("/tasks".to_owned());
         assert!(screen(&app).contains("· applied"));
         assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+    }
+
+    fn applied_record(child: &str) -> Event {
+        in_session(
+            PARENT,
+            RecordBody::Applied(Applied {
+                child: id(child),
+                label: "worker-1".to_owned(),
+                files: vec![AppliedFile {
+                    op: Seq(30),
+                    path: "a.txt".to_owned(),
+                }],
+            }),
+        )
+    }
+
+    #[test]
+    fn a_failed_apply_put_back_can_be_applied_again_live_and_after_a_resume() {
+        let failed = in_session(
+            PARENT,
+            RecordBody::ApplyFailed(ApplyFailed {
+                child: id(CHILD),
+                unrestored: Vec::new(),
+            }),
+        );
+        let events = [
+            in_background(CHILD, "worker-1"),
+            writer_report(CHILD, "worker-1", &["a.txt"]),
+            applied_record(CHILD),
+            failed,
+            turn_finished(TurnEnd::Completed),
+        ];
+        let mut live = app();
+        for event in &events {
+            live.apply(event);
+        }
+        let text = finished(&mut live).join("\n");
+        assert!(!text.contains("Applied worker-1's changes"), "{text}");
+        live.submitted("/tasks".to_owned());
+        assert_eq!(
+            live.key(key(KeyCode::Char('a'))),
+            Some(Command::ApplyAgent(id(CHILD)))
+        );
+        let records: Vec<Record> = events
+            .into_iter()
+            .map(|event| match event.kind {
+                EventKind::Record(appended) => appended.record,
+                _ => unreachable!(),
+            })
+            .collect();
+        let mut resumed = app();
+        resumed.history(&records);
+        resumed.submitted("/tasks".to_owned());
+        assert_eq!(
+            resumed.key(key(KeyCode::Char('a'))),
+            Some(Command::ApplyAgent(id(CHILD)))
+        );
     }
 
     #[test]

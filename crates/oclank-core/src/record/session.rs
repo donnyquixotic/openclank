@@ -290,6 +290,18 @@ pub struct AppliedFile {
     pub path: String,
 }
 
+/// An apply of `child`'s work failed as it wrote, and what it had written
+/// was put back but for `unrestored`: with none, the work is still only in
+/// the checkout, and the apply can be tried again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyFailed {
+    pub child: SessionId,
+    /// The files that couldn't be put back, as paths are shown, each with
+    /// why; `/undo` tries them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unrestored: Vec<String>,
+}
+
 /// The user discarded a writer's checkout, `child`'s, and its branch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discarded {

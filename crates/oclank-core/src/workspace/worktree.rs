@@ -196,12 +196,14 @@ impl Worktree {
 
     /// What applying its work takes: every change staged in it, then the
     /// binary patch from the commit it started from, and the files that
-    /// patch touches.
+    /// patch touches. Git stages regular files and links only, and skips
+    /// any other kind of file; a change that isn't to a regular file, such
+    /// as a link or a submodule, isn't applied.
     ///
     /// # Errors
     ///
-    /// Returns why `git` couldn't stage or list a change, such as a file
-    /// that is neither a regular file nor a link, or a name that isn't text.
+    /// Returns why `git` couldn't stage or list a change, a change that
+    /// isn't to a regular file, or a name that isn't text.
     pub fn patch(&self) -> io::Result<(Vec<u8>, Vec<String>)> {
         git(&self.path, ["add", "-A"])?;
         let listed = git(
@@ -209,20 +211,17 @@ impl Worktree {
             [
                 "diff",
                 "--cached",
-                "--name-only",
+                "--raw",
                 "-z",
                 "--no-renames",
+                "--no-relative",
                 "--ignore-submodules=all",
                 &self.base,
             ],
         )?;
-        let files = names(&listed)
-            .into_iter()
-            .map(|name| {
-                String::from_utf8(name)
-                    .map_err(|_| io::Error::other("a file's name in its checkout isn't text"))
-            })
-            .collect::<io::Result<Vec<String>>>()?;
+        let files = regular_changes(&listed)?;
+        // Fixed prefixes and no color, so `git apply` reads the paths listed,
+        // whatever your configuration prints.
         let patch = git(
             &self.path,
             [
@@ -230,6 +229,10 @@ impl Worktree {
                 "--cached",
                 "--binary",
                 "--full-index",
+                "--no-color",
+                "--no-relative",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
                 "--no-renames",
                 "--no-ext-diff",
                 "--no-textconv",
@@ -261,6 +264,8 @@ impl Worktree {
                 "diff",
                 "--name-only",
                 "-z",
+                "--no-color",
+                "--no-relative",
                 "--no-renames",
                 "--no-ext-diff",
                 "--no-textconv",
@@ -507,6 +512,29 @@ fn plain(path: &Path) -> PathBuf {
         ),
         None => path.to_owned(),
     }
+}
+
+/// The paths of `git diff --raw -z` output, each of whose old and new
+/// modes is a regular file's, or none.
+fn regular_changes(listed: &[u8]) -> io::Result<Vec<String>> {
+    let mut fields = listed
+        .split(|&byte| byte == 0)
+        .filter(|field| !field.is_empty());
+    let mut files = Vec::new();
+    while let (Some(meta), Some(name)) = (fields.next(), fields.next()) {
+        let name = String::from_utf8(name.to_vec())
+            .map_err(|_| io::Error::other("a file's name in its checkout isn't text"))?;
+        // `:<old mode> <new mode> <old id> <new id> <status>`
+        let meta = text(meta);
+        let mut modes = meta.trim_start_matches(':').split(' ').take(2);
+        if !modes.all(|mode| matches!(mode, "100644" | "100755" | "000000")) {
+            return Err(io::Error::other(format!(
+                "{name} is a link or a submodule, which isn't applied"
+            )));
+        }
+        files.push(name);
+    }
+    Ok(files)
 }
 
 fn text(bytes: &[u8]) -> String {

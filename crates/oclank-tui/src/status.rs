@@ -132,6 +132,7 @@ impl Status {
             | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
             | RecordBody::Applied(_)
+            | RecordBody::ApplyFailed(_)
             | RecordBody::Discarded(_)
             | RecordBody::ChildOf(_) => {}
         }

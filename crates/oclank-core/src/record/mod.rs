@@ -80,6 +80,7 @@ pub enum RecordBody {
     Delegated(Delegated),
     AgentReport(AgentReport),
     Applied(Applied),
+    ApplyFailed(ApplyFailed),
     Discarded(Discarded),
     ChildOf(ChildOf),
     ToolCall(ToolCall),

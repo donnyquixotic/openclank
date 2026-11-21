@@ -92,6 +92,9 @@ pub struct App {
     background: Vec<SessionId>,
     /// The background agent whose thread the live area shows, read-only.
     viewing: Option<SessionId>,
+    /// The writer whose apply is under way, with how many files it brings,
+    /// until its turn ends.
+    applying: Option<(SessionId, usize)>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -274,10 +277,10 @@ impl App {
             match &record.body {
                 RecordBody::Delegated(delegated) => self.delegated(delegated),
                 RecordBody::AgentReport(report) => self.reported(report),
-                RecordBody::Applied(applied) => {
-                    self.settled(applied.child, true, applied.files.len());
-                }
-                RecordBody::Discarded(discarded) => self.settled(discarded.child, false, 0),
+                RecordBody::Applied(applied) => self.applying(applied.child, applied.files.len()),
+                RecordBody::ApplyFailed(failed) => self.apply_failed(failed),
+                RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                RecordBody::TurnFinished(_) => self.apply_landed(),
                 _ => {}
             }
             self.transcript.history(&record.body);
@@ -318,11 +321,11 @@ impl App {
                     self.close_prompt(None, Some(answered.op));
                 }
                 RecordBody::AgentReport(report) => self.reported(report),
-                RecordBody::Applied(applied) => {
-                    self.settled(applied.child, true, applied.files.len());
-                }
-                RecordBody::Discarded(discarded) => self.settled(discarded.child, false, 0),
+                RecordBody::Applied(applied) => self.applying(applied.child, applied.files.len()),
+                RecordBody::ApplyFailed(failed) => self.apply_failed(failed),
+                RecordBody::Discarded(discarded) => self.discarded(discarded.child),
                 RecordBody::TurnFinished(finished) => {
+                    self.apply_landed();
                     self.close_prompt(None, None);
                     if self.planning && finished.reason == TurnEnd::Completed {
                         let choices = command::PLAN_CHOICES.map(str::to_owned).to_vec();

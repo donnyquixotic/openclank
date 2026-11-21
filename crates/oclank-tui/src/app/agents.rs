@@ -9,7 +9,8 @@ use std::collections::HashMap;
 
 use oclank_core::frontend::{Event, EventKind};
 use oclank_core::record::{
-    AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent,
+    AgentEnding, AgentReport, ApplyFailed, Delegated, Op, RecordBody, SessionId, Spending,
+    ToolIntent,
 };
 use oclank_core::tools::WebFetchArgs;
 use serde_json::Value;
@@ -320,26 +321,55 @@ impl App {
             Picker::new(&heading, choices, 1).map(|picker| (picker, Picking::Discard(child)));
     }
 
-    /// Notes that the writer `child`'s work was applied, `files` of it, or
-    /// discarded.
-    pub(super) fn settled(&mut self, child: SessionId, applied: bool, files: usize) {
+    /// Notes that an apply of the writer `child`'s work, `files` of it,
+    /// began: it lands when its turn ends, unless it fails first.
+    pub(super) fn applying(&mut self, child: SessionId, files: usize) {
+        if let Some(agent) = self.agents.get_mut(&child) {
+            agent.settled = Some(true);
+            self.applying = Some((child, files));
+        }
+    }
+
+    /// Notes that an apply failed: put back in full, the work can be
+    /// applied or discarded again.
+    pub(super) fn apply_failed(&mut self, failed: &ApplyFailed) {
+        self.applying = None;
+        if failed.unrestored.is_empty()
+            && let Some(agent) = self.agents.get_mut(&failed.child)
+        {
+            agent.settled = None;
+        }
+        self.refresh_tasks();
+    }
+
+    /// Says that the apply under way landed, once its turn ended.
+    pub(super) fn apply_landed(&mut self) {
+        let Some((child, files)) = self.applying.take() else {
+            return;
+        };
+        let Some(agent) = self.agents.get(&child) else {
+            return;
+        };
+        let files = if files == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{files} files")
+        };
+        let line = format!(
+            "Applied {}'s changes to your folder: {files} · /undo takes them back",
+            agent.name
+        );
+        self.transcript.notice(&[line]);
+        self.refresh_tasks();
+    }
+
+    /// Notes that the writer `child`'s work was discarded.
+    pub(super) fn discarded(&mut self, child: SessionId) {
         let Some(agent) = self.agents.get_mut(&child) else {
             return;
         };
-        agent.settled = Some(applied);
-        let line = if applied {
-            let files = if files == 1 {
-                "1 file".to_owned()
-            } else {
-                format!("{files} files")
-            };
-            format!(
-                "Applied {}'s changes to your folder: {files} · /undo takes them back",
-                agent.name
-            )
-        } else {
-            format!("Discarded {}'s checkout and its changes", agent.name)
-        };
+        agent.settled = Some(false);
+        let line = format!("Discarded {}'s checkout and its changes", agent.name);
         self.transcript.notice(&[line]);
         self.refresh_tasks();
     }

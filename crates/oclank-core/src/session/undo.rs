@@ -301,6 +301,12 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
                     turn.at_end = Some(files.files.clone());
                 }
             }
+            // A failed apply put back in full leaves nothing to undo.
+            RecordBody::ApplyFailed(failed) if failed.unrestored.is_empty() => {
+                if let Some(turn) = current.and_then(|turn| turns.get_mut(&turn)) {
+                    turn.writes.clear();
+                }
+            }
             // An apply is a turn of its own, whose writes are its files.
             RecordBody::Applied(applied) => {
                 if let Some(turn) = current.and_then(|turn| turns.get_mut(&turn)) {

@@ -10,6 +10,7 @@ use super::delegate::{Delegation, delegating};
 use super::*;
 use crate::frontend::{Command, EventKind};
 use crate::record::{Checkout, SessionId};
+use crate::session::apply::{Original, put_back};
 use crate::session::inbox::Inbound;
 use crate::tools::FileTools;
 
@@ -369,4 +370,63 @@ fn a_name_in_the_checkout_that_isnt_text_refuses_the_apply() {
     let repo = d.root.join("repo");
     assert!(!repo.join("a.txt").exists());
     assert!(errors(&d)[0].contains("isn't text"), "{:?}", errors(&d));
+}
+
+#[test]
+fn your_diff_prefix_setting_doesnt_move_where_a_file_lands() {
+    let mut d = session(
+        vec![delegating("worker", "Write a file."), reply("Waiting.")],
+        vec![writing("w1", "src/new.txt", "n\n"), reply("Done.")],
+    );
+    let repo = d.root.join("repo");
+    git(&repo, &["config", "diff.noprefix", "true"]);
+    git(&repo, &["config", "color.ui", "always"]);
+    d.say("Write a file.");
+    d.finish_agents();
+    let (child, _) = writers(&d).remove(0);
+    apply(&mut d, child);
+    assert_eq!(fs::read_to_string(repo.join("src/new.txt")).unwrap(), "n\n");
+    assert!(!repo.join("new.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_checkout_refuses_the_apply_and_nothing_follows_it() {
+    let (mut d, child, checkout) = one_writer();
+    std::os::unix::fs::symlink("/dev/zero", Path::new(&checkout.path).join("zero")).unwrap();
+    apply(&mut d, child);
+    let repo = d.root.join("repo");
+    assert!(fs::symlink_metadata(repo.join("zero")).is_err());
+    assert!(!repo.join("a.txt").exists());
+    assert!(
+        errors(&d)[0].contains("zero is a link or a submodule, which isn't applied"),
+        "{:?}",
+        errors(&d)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cant_be_put_back_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let (d, _, _) = one_writer();
+    let repo = d.root.join("repo");
+    let locked = repo.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("file.txt"), "applied\n").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let workspace = d.session.files.as_ref().unwrap().workspace();
+    let location = workspace
+        .locate(&locked.join("file.txt").to_string_lossy())
+        .unwrap();
+    let unrestored = put_back(&[Original {
+        location,
+        bytes: Some(b"before\n".to_vec()),
+    }]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(unrestored.len(), 1, "{unrestored:?}");
+    assert!(
+        unrestored[0].starts_with("locked/file.txt"),
+        "{unrestored:?}"
+    );
 }

@@ -174,6 +174,7 @@ impl Conversation {
                 | RecordBody::TurnFiles(_)
                 | RecordBody::Delegated(_)
                 | RecordBody::Discarded(_)
+                | RecordBody::ApplyFailed(_)
                 | RecordBody::ChildOf(_)
                 | RecordBody::Resumed
                 | RecordBody::Shutdown(_)

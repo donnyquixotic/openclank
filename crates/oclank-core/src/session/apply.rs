@@ -16,17 +16,17 @@ use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::hash::ContentHash;
 use crate::record::{
-    Applied, AppliedFile, Checkout, Discarded, FileAtEnd, FileBefore, RecordBody, SessionId,
-    Spending, TurnEnd, TurnFiles, TurnFinished, TurnStarted, Undone, Usage,
+    Applied, AppliedFile, ApplyFailed, Checkout, Discarded, FileAtEnd, FileBefore, RecordBody,
+    SessionId, Spending, TurnEnd, TurnFiles, TurnFinished, TurnStarted, Usage,
 };
 use crate::tools::FileTools;
 use crate::workspace::Location;
 use crate::workspace::worktree::Worktree;
 
 /// A file an apply writes, with what it held before; `None` when absent.
-struct Original {
-    location: Location,
-    bytes: Option<Vec<u8>>,
+pub(super) struct Original {
+    pub(super) location: Location,
+    pub(super) bytes: Option<Vec<u8>>,
 }
 
 impl Session {
@@ -78,22 +78,27 @@ impl Session {
             label: label.clone(),
             files: applied.clone(),
         }))?;
-        let landed = tree.apply(&patch);
-        if let Err(error) = landed {
-            self.put_back(turn, &label, &originals)?;
+        if let Err(error) = tree.apply(&patch) {
+            let unrestored = put_back(&originals);
+            let left = if unrestored.is_empty() {
+                "Your folder is as it was.".to_owned()
+            } else {
+                format!(
+                    "These couldn't be put back: {}; /undo tries them again.",
+                    unrestored.join(", ")
+                )
+            };
+            self.append(RecordBody::ApplyFailed(ApplyFailed { child, unrestored }))?;
             self.end_apply(turn, Vec::new())?;
-            let text = format!(
-                "Nothing of {label}'s was applied: {error}. Your folder is as it was. {kept}"
-            );
+            let text = format!("Nothing of {label}'s was applied: {error}. {left} {kept}");
             return self.refuse(Refusal::Apply, &text);
         }
         let at_end = applied
             .iter()
             .zip(&originals)
-            .map(|(file, before)| FileAtEnd {
+            .map(|(file, original)| FileAtEnd {
                 op: file.op,
-                hash: fs::read(before.location.path())
-                    .ok()
+                hash: regular(original.location.path())
                     .map(|bytes| ContentHash::of(&bytes).as_str().to_owned()),
             })
             .collect();
@@ -143,8 +148,13 @@ impl Session {
                 RecordBody::AgentReport(report) if report.child == child => reported = true,
                 RecordBody::TurnStarted(started) => turn = started.turn,
                 RecordBody::Applied(applied) if applied.child == child => applied_in = Some(turn),
-                // A failed apply, put back, leaves the work in its checkout.
-                RecordBody::Undone(done) if applied_in == Some(done.turn) => applied_in = None,
+                // A failed apply, all put back, leaves the work in its
+                // checkout to try again.
+                RecordBody::ApplyFailed(failed)
+                    if failed.child == child && failed.unrestored.is_empty() =>
+                {
+                    applied_in = None;
+                }
                 RecordBody::Discarded(discarded) if discarded.child == child => return None,
                 _ => {}
             }
@@ -249,46 +259,6 @@ impl Session {
         Ok(applied)
     }
 
-    /// Puts back every file of a failed apply, and records the apply as
-    /// undone, so `/undo` passes it by.
-    fn put_back(
-        &mut self,
-        turn: u32,
-        label: &str,
-        originals: &[Original],
-    ) -> Result<(), SessionError> {
-        let mut restored = Vec::new();
-        let mut deleted = Vec::new();
-        let mut failed = Vec::new();
-        for original in originals {
-            let path = original.location.path();
-            let done = match &original.bytes {
-                Some(bytes) => FileTools::restore(path, bytes).map(|()| &mut restored),
-                None => match fs::remove_file(path) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                    _ => Ok(&mut deleted),
-                },
-            };
-            match done {
-                Ok(list) => list.push(original.location.shown().to_owned()),
-                Err(error) => {
-                    failed.push(format!("{} ({})", original.location.shown(), error.kind()));
-                }
-            }
-        }
-        self.append(RecordBody::Undone(Undone {
-            turn,
-            input: format!("applying {label}'s changes"),
-            restored,
-            deleted,
-            skipped: Vec::new(),
-            failed,
-            commands: 0,
-            agents: Vec::new(),
-        }))?;
-        Ok(())
-    }
-
     /// Ends the apply's turn, with what its files held at the end.
     fn end_apply(&mut self, turn: u32, files: Vec<FileAtEnd>) -> Result<(), SessionError> {
         if !files.is_empty() {
@@ -303,4 +273,33 @@ impl Session {
         }))?;
         Ok(())
     }
+}
+
+/// Puts back every file of a failed apply: the ones that couldn't be, as
+/// paths are shown, each with why.
+pub(super) fn put_back(originals: &[Original]) -> Vec<String> {
+    originals
+        .iter()
+        .filter_map(|original| {
+            let path = original.location.path();
+            let done = match &original.bytes {
+                Some(bytes) => FileTools::restore(path, bytes),
+                None => match fs::remove_file(path) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                    _ => Ok(()),
+                },
+            };
+            done.err()
+                .map(|error| format!("{} ({})", original.location.shown(), error.kind()))
+        })
+        .collect()
+}
+
+/// The content of the regular file at `path`, never through a link; `None`
+/// for any other kind of file or none.
+fn regular(path: &Path) -> Option<Vec<u8>> {
+    fs::symlink_metadata(path)
+        .is_ok_and(|meta| meta.is_file())
+        .then(|| fs::read(path).ok())
+        .flatten()
 }
