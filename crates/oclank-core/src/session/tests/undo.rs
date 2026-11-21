@@ -449,3 +449,64 @@ fn an_answer_about_a_turn_that_is_no_longer_the_newest_undoes_nothing() {
     assert_eq!(project.read("kept.txt").as_deref(), Some("mine\n"));
     assert_eq!(project.undone(), []);
 }
+
+#[cfg(unix)]
+#[test]
+fn an_older_sessions_edit_undoes_with_each_files_own_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let mut project = Project::new(
+        &[("run.sh", "#!/bin/sh\n"), ("secret.txt", "one\n")],
+        vec![
+            read("run.sh"),
+            edit("run.sh", "sh", "bash"),
+            read("secret.txt"),
+            edit("secret.txt", "one", "two"),
+            reply("Done."),
+        ],
+    );
+    let (script, secret) = (project.root.join("run.sh"), project.root.join("secret.txt"));
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+    project.say("change the files");
+    // An older session kept bytes only, its copies with default permissions.
+    let copies = fs::read_dir(
+        project
+            .store
+            .0
+            .join(project.session.writer.session().to_string())
+            .join("undo"),
+    )
+    .unwrap()
+    .flatten()
+    .map(|entry| entry.path())
+    .collect::<Vec<_>>();
+    assert_eq!(copies.len(), 2);
+    for copy in &copies {
+        fs::set_permissions(copy, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let Project {
+        root,
+        store,
+        session,
+        ..
+    } = project;
+    let id = session.writer.session();
+    drop(session);
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    let mut setup = setup(Arc::new(FakeProvider::new(vec![])), &PLAIN);
+    setup.files = Some(Arc::new(FileTools::new(
+        Workspace::open(&root, &[]).unwrap(),
+        None,
+        &crate::permissions::Exclusions::default(),
+        Arc::default(),
+    )));
+    let mut resumed = Session::resume(opened, setup, Box::new(|_| {})).unwrap();
+    resumed
+        .handle(Inbound::Command(Command::Undo { confirmed: None }), None)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&script).unwrap(), "#!/bin/sh\n");
+    assert_eq!(mode(&script), 0o755);
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "one\n");
+    assert_eq!(mode(&secret), 0o600);
+}

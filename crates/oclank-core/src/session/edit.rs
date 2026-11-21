@@ -216,7 +216,7 @@ impl Session {
             return Ok(Ok(()));
         }
         if let Some(before) = change.before()
-            && let Err(error) = self.writer.save_preimage(op, before)
+            && let Err(error) = self.writer.save_preimage(op, before, None)
         {
             let failure = WriteFailure::Refused(format!(
                 "Could not keep {}'s content for undo: {}; nothing was written.",

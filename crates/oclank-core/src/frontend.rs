@@ -44,6 +44,12 @@ pub enum Command {
     StopAgent(SessionId),
     /// Stops every background agent.
     StopAgents,
+    /// Applies the work of the writer whose session this is, which has
+    /// ended, to the session's folder, once no turn runs.
+    ApplyAgent(SessionId),
+    /// Removes the checkout and branch of the writer whose session this
+    /// is, which has ended.
+    DiscardAgent(SessionId),
     /// Binds the session model from the next turn on.
     SetModel(Binding),
     /// Sets the session model's effort from the next turn on; `None` for

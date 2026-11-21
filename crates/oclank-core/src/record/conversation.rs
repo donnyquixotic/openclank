@@ -9,8 +9,8 @@ use std::iter;
 use std::mem;
 
 use super::{
-    AgentReport, Binding, Compacted, Op, PermissionMode, Record, RecordBody, RequestOutcome,
-    RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
+    AgentReport, Applied, Binding, Compacted, Op, PermissionMode, Record, RecordBody,
+    RequestOutcome, RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -166,17 +166,16 @@ impl Conversation {
                 RecordBody::ToolOutcome(outcome) => {
                     state.answer(outcome.op, &outcome.result, outcome.status);
                 }
-                RecordBody::Undone(done) => undone.push(ContentBlock::Text {
-                    text: undo_note(done),
-                }),
-                RecordBody::AgentReport(report) if state.open_turn.is_some() => {
-                    state.push(MessageRole::User, report_content(report));
-                }
-                RecordBody::AgentReport(report) => reports.push(report),
+                RecordBody::Undone(done) => undone.push(text_block(undo_note(done))),
+                RecordBody::Applied(applied) => undone.push(text_block(applied_note(applied))),
+                RecordBody::AgentReport(report) => state.report(report, &mut reports),
                 RecordBody::Repair(_)
                 | RecordBody::FileBefore(_)
                 | RecordBody::TurnFiles(_)
                 | RecordBody::Delegated(_)
+                | RecordBody::Discarded(_)
+                | RecordBody::ApplyFailed(_)
+                | RecordBody::ApplyStarted(_)
                 | RecordBody::ChildOf(_)
                 | RecordBody::Resumed
                 | RecordBody::Shutdown(_)
@@ -211,6 +210,16 @@ impl Conversation {
         }
         self.report_waiting = reports.iter().any(|report| report.ending.wakes());
         self.reports_queued = !reports.is_empty();
+    }
+
+    /// A background agent's report: to the model at once inside a turn,
+    /// and otherwise with the next turn.
+    fn report<'a>(&mut self, report: &'a AgentReport, waiting: &mut Vec<&'a AgentReport>) {
+        if self.open_turn.is_some() {
+            self.push(MessageRole::User, report_content(report));
+        } else {
+            waiting.push(report);
+        }
     }
 
     fn push(&mut self, role: MessageRole, content: Vec<ContentBlock>) {
@@ -380,4 +389,18 @@ fn report_content(report: &AgentReport) -> Vec<ContentBlock> {
             report.label, report.text
         ),
     }]
+}
+
+/// What the model is told of an apply of a writer's work.
+fn applied_note(applied: &Applied) -> String {
+    let files: Vec<&str> = applied.files.iter().map(String::as_str).collect();
+    format!(
+        "The user applied {}'s changes to their folder, as uncommitted changes: {}. These files may differ from what you last read.",
+        applied.label,
+        files.join(", ")
+    )
+}
+
+const fn text_block(text: String) -> ContentBlock {
+    ContentBlock::Text { text }
 }

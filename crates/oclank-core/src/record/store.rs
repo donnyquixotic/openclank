@@ -238,15 +238,37 @@ impl Writer {
         fs::read(self.dir.join("output").join(format!("{op}.txt")))
     }
 
-    /// Keeps what a file held before the edit `op`, for undo.
+    /// Keeps what a file held before the edit `op`, for undo: its bytes,
+    /// and its `permissions` on the copy itself.
     ///
     /// # Errors
     ///
-    /// Returns the [`io::Error`] that kept the file from being written.
-    pub fn save_preimage(&self, op: Op, bytes: &[u8]) -> io::Result<()> {
+    /// Returns the [`io::Error`] that kept the copy from being written.
+    pub fn save_preimage(
+        &self,
+        op: Op,
+        bytes: &[u8],
+        permissions: Option<fs::Permissions>,
+    ) -> io::Result<()> {
         let undo = self.dir.join("undo");
         fs::create_dir_all(&undo)?;
-        fs::write(undo.join(op.to_string()), bytes)
+        let copy = undo.join(op.to_string());
+        fs::write(&copy, bytes)?;
+        match permissions {
+            Some(permissions) => fs::set_permissions(copy, permissions),
+            None => Ok(()),
+        }
+    }
+
+    /// The permissions the copy of what a file held before the edit `op`
+    /// carries, as [`Writer::save_preimage`] kept them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`io::Error`] of reading them; `NotFound` when no copy
+    /// was kept.
+    pub fn preimage_permissions(&self, op: Op) -> io::Result<fs::Permissions> {
+        Ok(fs::metadata(self.dir.join("undo").join(op.to_string()))?.permissions())
     }
 
     /// What a file held before the edit `op`, as [`Writer::save_preimage`]

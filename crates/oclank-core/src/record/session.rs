@@ -272,6 +272,54 @@ pub struct AgentReport {
     pub files: Vec<String>,
 }
 
+/// An apply of a writer's changes, `child`'s, to the user's folder began,
+/// as a turn of its own, which `/undo` takes back: each file with the
+/// change that first wrote it, whose [`FileBefore`] kept what it held.
+/// Synced before anything is written; [`Applied`] or [`ApplyFailed`] says
+/// how it ended, and neither after a crash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyStarted {
+    pub child: SessionId,
+    pub label: String,
+    /// Each file, as paths are shown, with its change.
+    pub files: Vec<AppliedFile>,
+}
+
+/// An apply landed in full: the writer's work is in the user's folder. Its
+/// checkout is removed next.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Applied {
+    pub child: SessionId,
+    pub label: String,
+    /// As paths are shown.
+    pub files: Vec<String>,
+}
+
+/// One file an apply writes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedFile {
+    pub op: Op,
+    pub path: String,
+}
+
+/// An apply of `child`'s work failed as it wrote, and what it had written
+/// was put back but for `unrestored`: with none, the work is still only in
+/// the checkout, and the apply can be tried again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyFailed {
+    pub child: SessionId,
+    /// The files that couldn't be put back, as paths are shown, each with
+    /// why; `/undo` tries them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unrestored: Vec<String>,
+}
+
+/// The user discarded a writer's checkout, `child`'s, and its branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discarded {
+    pub child: SessionId,
+}
+
 /// How a background agent ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

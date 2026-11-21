@@ -58,6 +58,7 @@ impl Session {
             }))?;
         }
         session.report_interrupted_agents()?;
+        session.name_checkouts_left()?;
         // A `!command` that started without an end is closed as one that may
         // have completed; it waits for the next turn, as one that ran does.
         for &input in &left.interrupted {
