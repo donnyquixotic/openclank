@@ -7,7 +7,7 @@ use ratatui::crossterm::event::{Event as TerminalEvent, MouseButton, MouseEvent,
 use super::*;
 use crate::settings::Screen as Setting;
 use crate::terminal::fullscreen::{SCROLLED, SELECT};
-use crate::terminal::{CONTINUE, input};
+use crate::terminal::{CONTINUE, input, undo};
 
 /// Paragraphs `1..=count` as one finished reply, then a reply still
 /// streaming.
@@ -242,4 +242,29 @@ fn the_terminal_is_sent_the_fullscreen_sequences() {
     assert!(sent.starts_with("\x1b[?1049h\x1b[?1000h"), "{sent:?}");
     assert!(sent.contains("\x1b[?1000l"), "{sent:?}");
     assert!(sent.ends_with("\x1b[?1049lbye\r\n"), "{sent:?}");
+}
+
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "on a console without ANSI, crossterm switches screens and the mouse through the console API"
+)]
+fn a_panic_leaves_the_fullscreen_view_as_quitting_does() {
+    let mut quitting = Vec::new();
+    let mut backend = CrosstermBackend::new(&mut quitting);
+    backend.leave_fullscreen(Some(CONTINUE)).unwrap();
+    backend.flush().unwrap();
+    CrosstermBackend::new(Vec::new())
+        .enter_fullscreen()
+        .unwrap();
+    let mut restored = Vec::new();
+    undo(&mut restored).unwrap();
+    assert!(restored.starts_with(&quitting), "{restored:?}");
+    let mut again = Vec::new();
+    undo(&mut again).unwrap();
+    assert_eq!(
+        &restored[quitting.len()..],
+        &again[..],
+        "the view is left once"
+    );
 }
