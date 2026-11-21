@@ -61,6 +61,20 @@ impl Worktree {
             branch: format!("oclank/{slug}"),
             base,
         };
+        // An earlier writer's checkout or branch is never reused, so what a
+        // failure below removes is only what this one made.
+        if fs::symlink_metadata(&tree.path).is_ok() {
+            return Err(io::Error::other(format!(
+                "{} already exists",
+                tree.path.display()
+            )));
+        }
+        if tree.branch_exists()? {
+            return Err(io::Error::other(format!(
+                "the branch {} already exists",
+                tree.branch
+            )));
+        }
         let made = git(
             repository,
             [
@@ -196,17 +210,19 @@ impl Worktree {
                 ],
             )?;
         }
-        let branch = format!("refs/heads/{}", self.branch);
-        if run(
-            &self.repository,
-            ["show-ref", "--verify", "--quiet", &branch],
-        )?
-        .status
-        .success()
-        {
+        if self.branch_exists()? {
             git(&self.repository, ["branch", "-D", &self.branch])?;
         }
         Ok(())
+    }
+
+    fn branch_exists(&self) -> io::Result<bool> {
+        let branch = format!("refs/heads/{}", self.branch);
+        let shown = run(
+            &self.repository,
+            ["show-ref", "--verify", "--quiet", &branch],
+        )?;
+        Ok(shown.status.success())
     }
 }
 

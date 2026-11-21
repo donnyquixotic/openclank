@@ -369,3 +369,32 @@ fn a_filter_a_command_defines_in_a_nested_repository_it_made_doesnt_run() {
     assert_eq!(changed, ["sub/"]);
     assert!(!ran.exists());
 }
+
+#[test]
+fn a_slug_already_in_use_is_refused_and_the_earlier_writers_work_stays() {
+    let (_scratch, repo) = repository();
+    let first = Worktree::make(&repo, "worker-1-3f9a").unwrap().unwrap();
+    fs::write(first.path.join("saved.txt"), "work\n").unwrap();
+    let error = Worktree::make(&repo, "worker-1-3f9a").unwrap_err();
+    assert!(error.to_string().contains("already exists"), "{error}");
+    assert_eq!(
+        fs::read_to_string(first.path.join("saved.txt")).unwrap(),
+        "work\n"
+    );
+    assert_eq!(first.changed().unwrap(), ["saved.txt"]);
+}
+
+#[test]
+fn a_branch_already_there_is_refused_and_left_as_it_was() {
+    let (_scratch, repo) = repository();
+    run(&repo, &["branch", "oclank/worker-1-3f9a"]);
+    let error = Worktree::make(&repo, "worker-1-3f9a").unwrap_err();
+    assert!(error.to_string().contains("already exists"), "{error}");
+    let branches = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["branch", "--list", "oclank/*"])
+        .output()
+        .unwrap();
+    assert_eq!(text(&branches.stdout), "  oclank/worker-1-3f9a\n");
+}
