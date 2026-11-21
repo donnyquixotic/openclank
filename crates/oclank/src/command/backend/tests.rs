@@ -418,7 +418,8 @@ fn a_writers_sandboxed_commands_write_its_checkout_and_neither_your_folder_nor_g
     fs::create_dir(&work).unwrap();
     let mut workspace = Workspace::open(&work, &[]).unwrap();
     let backend = open(&mut workspace, &[], FullAuto::Sandboxed, &[]).unwrap();
-    let commit = "git init --quiet && echo one > file && git add file && git -c user.name=a -c user.email=a@example.com commit --quiet -m one";
+    // Nothing of yours, such as signing or hooks, runs for the fixture.
+    let commit = "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 && git init --quiet && echo one > file && git add file && git -c user.name=a -c user.email=a@example.com commit --quiet -m one";
     assert_eq!(
         placed_dyn(&*backend, commit, Sandbox::Outside),
         Exit::Code(0)
