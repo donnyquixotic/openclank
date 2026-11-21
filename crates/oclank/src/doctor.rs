@@ -75,6 +75,7 @@ pub(crate) fn main() -> ExitCode {
         &variable,
     );
     let report = with_file_tools(report);
+    let report = with_mcp_servers(report, paths::config_dir().as_deref());
     let failed = report
         .checks
         .iter()
@@ -84,6 +85,29 @@ pub(crate) fn main() -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// `report` with a line for each MCP server the configuration in `dir`
+/// names, started here as a session would start it.
+#[cfg(unix)]
+fn with_mcp_servers(mut report: Report, dir: Option<&Path>) -> Report {
+    let config = dir.and_then(|dir| config::load(dir, None).ok().flatten());
+    let here = env::current_dir().unwrap_or_default();
+    let servers = config.map(|config| config.mcp_servers).unwrap_or_default();
+    for (name, said) in crate::mcp::status(&servers, &here) {
+        let subject = format!("mcp {name}");
+        report.checks.push(match said {
+            Ok(detail) => Check::new(Status::Ok, subject, detail),
+            Err(why) => Check::new(Status::Fail, subject, why),
+        });
+    }
+    report
+}
+
+/// No MCP server starts on Windows until its beta.
+#[cfg(not(unix))]
+const fn with_mcp_servers(report: Report, _dir: Option<&Path>) -> Report {
+    report
 }
 
 fn with_file_tools(mut report: Report) -> Report {

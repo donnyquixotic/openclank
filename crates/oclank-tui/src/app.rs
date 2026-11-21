@@ -124,11 +124,14 @@ struct View {
     status: Line<'static>,
 }
 
-/// What a prompt for `requested` is about: a command or a fetch as the
-/// call's tool says, and otherwise what a "yes for this session" would
-/// allow.
-fn kind(requested: &ApprovalRequested, command: bool, fetch: bool) -> Kind {
+/// What a prompt for `requested` is about: a command, a fetch or a
+/// server's tool as the call's tool says, and otherwise what a "yes for this
+/// session" would allow.
+fn kind(requested: &ApprovalRequested, command: bool, fetch: bool, mcp: bool) -> Kind {
     match &requested.for_session {
+        _ if mcp => Kind::Tool {
+            rule: requested.always.first().cloned(),
+        },
         _ if command => Kind::Command {
             always: requested.always.clone(),
             outside_sandbox: requested.outside_sandbox,
@@ -281,6 +284,7 @@ impl App {
                         requested,
                         self.transcript.command_prompt(op),
                         self.transcript.fetch_prompt(op),
+                        self.transcript.mcp_prompt(op),
                     );
                     self.prompt = Some(Prompt::new(op, kind));
                 }

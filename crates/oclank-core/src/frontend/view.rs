@@ -64,6 +64,8 @@ enum Tool {
     /// `read`, `list`, `glob` or `grep`.
     Lookup,
     Fetch,
+    /// An MCP server's tool.
+    Mcp,
 }
 
 impl Tool {
@@ -75,14 +77,15 @@ impl Tool {
             DelegateArgs::NAME => Some(Self::Delegate),
             "read" | "list" | "glob" | "grep" => Some(Self::Lookup),
             "web_fetch" => Some(Self::Fetch),
+            _ if name.starts_with(crate::tools::mcp::PREFIX) => Some(Self::Mcp),
             _ => None,
         }
     }
 
-    /// Whether its display is shown before it runs: a change, a command or
-    /// the todo list.
+    /// Whether its display is shown before it runs: a change, a command, a
+    /// server's tool or the todo list.
     const fn displayed(self) -> bool {
-        matches!(self, Self::Change | Self::Command | Self::Todo)
+        matches!(self, Self::Change | Self::Command | Self::Mcp | Self::Todo)
     }
 }
 
@@ -117,6 +120,12 @@ impl Activity {
     #[must_use]
     pub fn is_fetch(&self, op: Op) -> bool {
         self.tool(op) == Some(Tool::Fetch)
+    }
+
+    /// Whether the call `op` is of an MCP server's tool.
+    #[must_use]
+    pub fn is_mcp(&self, op: Op) -> bool {
+        self.tool(op) == Some(Tool::Mcp)
     }
 
     fn tool(&self, op: Op) -> Option<Tool> {
@@ -196,7 +205,9 @@ impl Activity {
             (Tool::Command, View::Minimal, Some(line), Some(exit)) => {
                 Some(Shown::Line(format!("{line} ({})", exited(exit))))
             }
-            (Tool::Change, View::Minimal, Some(line), _) if !failed => Some(Shown::Line(line)),
+            (Tool::Change | Tool::Mcp, View::Minimal, Some(line), _) if !failed => {
+                Some(Shown::Line(line))
+            }
             _ => Some(Shown::Result {
                 text: outcome.result.clone(),
                 failed,

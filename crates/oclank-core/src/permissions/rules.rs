@@ -18,6 +18,7 @@ use super::Decision;
 use super::Exclusions;
 use super::command::{Part, Word, join, word_lists, words};
 use crate::hash::ContentHash;
+use crate::tools::mcp::server_rule;
 use crate::workspace::Workspace;
 
 /// How many characters of the project's path name its rules file, beside
@@ -187,6 +188,18 @@ impl Rules {
         self.entries
             .iter()
             .find(|rule| rule.decision == decision && rule.matches(part))
+    }
+
+    /// The first rule with `decision` that names the MCP tool `name`
+    /// exactly, as `mcp__github__search` does, or its whole server, as
+    /// `mcp__github` does.
+    #[must_use]
+    pub fn matching_tool(&self, decision: Decision, name: &str) -> Option<&Rule> {
+        let server = server_rule(name);
+        self.entries.iter().find(|rule| {
+            let text = rule.to_string();
+            rule.decision == decision && (text == name || Some(text.as_str()) == server)
+        })
     }
 
     /// The secret exclusions: the built-in names and the configured

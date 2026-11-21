@@ -178,6 +178,7 @@ impl Session {
             shell: self.shell.clone(),
             full_auto_without_shell: self.full_auto_without_shell.clone(),
             fetcher: self.fetcher.clone(),
+            mcp: self.mcp.clone(),
             skills: self.skills.clone(),
             agents: Agents::default(),
             roles: Roles::default(),
