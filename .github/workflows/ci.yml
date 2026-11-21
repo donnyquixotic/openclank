@@ -59,6 +59,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo nextest run --workspace --locked
+      - name: Install script
+        if: runner.os == 'Linux'
+        run: ci/install_test.sh
       - name: Speed budgets
         if: github.event_name == 'schedule' && runner.os == 'Linux'
         run: cargo nextest run --workspace --locked --release --run-ignored only -E 'test(/budget_/)'
