@@ -285,8 +285,8 @@ pub struct ApplyStarted {
     pub files: Vec<AppliedFile>,
 }
 
-/// An apply landed in full: the writer's work is in the user's folder, and
-/// its checkout is gone.
+/// An apply landed in full: the writer's work is in the user's folder. Its
+/// checkout is removed next.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
     pub child: SessionId,
@@ -300,6 +300,10 @@ pub struct Applied {
 pub struct AppliedFile {
     pub op: Op,
     pub path: String,
+    /// Its path from the repository's top, as Git names it; `None` for a
+    /// file the starting commit didn't have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed: Option<String>,
 }
 
 /// An apply of `child`'s work failed as it wrote, and what it had written

@@ -10,7 +10,6 @@ use super::delegate::{Delegation, delegating};
 use super::*;
 use crate::frontend::{Command, EventKind};
 use crate::record::{Checkout, SessionId};
-use crate::session::apply::{Original, put_back};
 use crate::session::inbox::Inbound;
 use crate::tools::FileTools;
 
@@ -405,31 +404,29 @@ fn a_link_in_the_checkout_refuses_the_apply_and_nothing_follows_it() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_file_that_cant_be_put_back_is_named() {
-    use std::os::unix::fs::PermissionsExt;
-    let (d, _, _) = one_writer();
+    use crate::session::apply::{Original, put_back};
+    use crate::workspace::worktree::Worktree;
+    let (d, _, checkout) = one_writer();
     let repo = d.root.join("repo");
-    let locked = repo.join("locked");
-    fs::create_dir(&locked).unwrap();
-    fs::write(locked.join("file.txt"), "applied\n").unwrap();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    fs::write(repo.join("stray.txt"), "applied\n").unwrap();
     let workspace = d.session.files.as_ref().unwrap().workspace();
     let location = workspace
-        .locate(&locked.join("file.txt").to_string_lossy())
+        .locate(&repo.join("stray.txt").to_string_lossy())
         .unwrap();
-    let unrestored = put_back(&[Original {
-        location,
-        bytes: Some(b"before\n".to_vec()),
-        permissions: None,
-    }]);
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(unrestored.len(), 1, "{unrestored:?}");
-    assert!(
-        unrestored[0].starts_with("locked/file.txt"),
-        "{unrestored:?}"
+    let tree = Worktree::at(Path::new(&checkout.path), &checkout.branch, &checkout.base);
+    // Said to have been in the commit, which hasn't it: Git can't restore it.
+    let unrestored = put_back(
+        &tree,
+        &[Original {
+            location,
+            name: "stray.txt".to_owned(),
+            bytes: Some(b"before\n".to_vec()),
+        }],
     );
+    assert_eq!(unrestored.len(), 1, "{unrestored:?}");
+    assert!(unrestored[0].starts_with("stray.txt"), "{unrestored:?}");
 }
 
 #[cfg(unix)]
@@ -462,7 +459,8 @@ fn a_failed_apply_puts_back_a_deleted_executable_as_it_was_and_tells_the_model_n
         .unwrap()
         .permissions()
         .mode();
-    assert_eq!(mode & 0o777, 0o755);
+    // Git keeps the executable bit; the rest follows your umask.
+    assert_eq!(mode & 0o100, 0o100, "{mode:o}");
     d.say("And?");
     let told = format!("{:?}", d.provider.requests().last().unwrap().messages);
     assert!(!told.contains("The user applied"), "{told}");
@@ -482,4 +480,33 @@ fn an_apply_cut_short_leaves_the_work_to_apply_again() {
     apply(&mut d, child);
     let repo = d.root.join("repo");
     assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "new\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_puts_back_an_applied_change_of_only_a_files_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut d = session(
+        vec![delegating("worker", "Make a file."), reply("Waiting.")],
+        vec![writing("w1", "other.txt", "o\n"), reply("Done.")],
+    );
+    let repo = d.root.join("repo");
+    fs::write(repo.join("run.sh"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(repo.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    git(&repo, &["add", "run.sh"]);
+    git(&repo, &["commit", "-q", "-m", "script"]);
+    d.say("Make a file.");
+    d.finish_agents();
+    let (child, checkout) = writers(&d).remove(0);
+    let theirs = Path::new(&checkout.path).join("run.sh");
+    fs::set_permissions(&theirs, fs::Permissions::from_mode(0o644)).unwrap();
+    apply(&mut d, child);
+    // Git keeps the executable bit; the rest follows your umask.
+    let executable = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o100 != 0;
+    assert!(!executable(&repo.join("run.sh")));
+    d.session
+        .handle(Inbound::Command(Command::Undo { confirmed: None }), None)
+        .unwrap();
+    assert!(executable(&repo.join("run.sh")));
+    assert!(!repo.join("other.txt").exists());
 }

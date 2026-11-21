@@ -19,7 +19,6 @@ use crate::record::{
     Applied, AppliedFile, ApplyFailed, ApplyStarted, Checkout, Discarded, FileAtEnd, FileBefore,
     RecordBody, SessionId, Spending, TurnEnd, TurnFiles, TurnFinished, TurnStarted, Usage,
 };
-use crate::tools::FileTools;
 use crate::workspace::Location;
 use crate::workspace::worktree::Worktree;
 
@@ -27,8 +26,9 @@ use crate::workspace::worktree::Worktree;
 /// permissions, or `None` when absent.
 pub(super) struct Original {
     pub(super) location: Location,
+    /// Its path from the repository's top.
+    pub(super) name: String,
     pub(super) bytes: Option<Vec<u8>>,
-    pub(super) permissions: Option<fs::Permissions>,
 }
 
 impl Session {
@@ -81,7 +81,7 @@ impl Session {
             files: applied.clone(),
         }))?;
         if let Err(error) = tree.apply(&patch) {
-            let unrestored = put_back(&originals);
+            let unrestored = put_back(&tree, &originals);
             let left = if unrestored.is_empty() {
                 "Your folder is as it was.".to_owned()
             } else {
@@ -214,22 +214,19 @@ impl Session {
                 {
                     return Err(format!("{file} is one the file tools don't write"));
                 }
-                let (bytes, permissions) = match fs::symlink_metadata(location.path()) {
-                    Ok(meta) if meta.is_file() => (
-                        Some(
-                            fs::read(location.path())
-                                .map_err(|error| format!("{file} can't be read ({error})"))?,
-                        ),
-                        Some(meta.permissions()),
+                let bytes = match fs::symlink_metadata(location.path()) {
+                    Ok(meta) if meta.is_file() => Some(
+                        fs::read(location.path())
+                            .map_err(|error| format!("{file} can't be read ({error})"))?,
                     ),
                     Ok(_) => return Err(format!("{file} isn't a file in your folder")),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                     Err(error) => return Err(format!("{file} can't be read ({error})")),
                 };
                 Ok(Original {
                     location,
+                    name: file.clone(),
                     bytes,
-                    permissions,
                 })
             })
             .collect()
@@ -257,6 +254,7 @@ impl Session {
             applied.push(AppliedFile {
                 op,
                 path: original.location.shown().to_owned(),
+                committed: original.bytes.is_some().then(|| original.name.clone()),
             });
         }
         Ok(applied)
@@ -278,29 +276,37 @@ impl Session {
     }
 }
 
-/// Puts back every file of a failed apply: the ones that couldn't be, as
-/// paths are shown, each with why.
-pub(super) fn put_back(originals: &[Original]) -> Vec<String> {
-    originals
+/// Puts back every file of a failed apply, as the starting commit has it,
+/// content and mode alike, which it matched before: Git restores the ones
+/// it had, and the ones it added are deleted. The ones that couldn't be,
+/// as paths are shown, each with why.
+pub(super) fn put_back(tree: &Worktree, originals: &[Original]) -> Vec<String> {
+    let mut unrestored: Vec<String> = originals
         .iter()
-        .filter_map(|original| {
-            let path = original.location.path();
-            let done = match &original.bytes {
-                Some(bytes) => FileTools::restore(path, bytes).and_then(|()| {
-                    original
-                        .permissions
-                        .clone()
-                        .map_or(Ok(()), |permissions| fs::set_permissions(path, permissions))
-                }),
-                None => match fs::remove_file(path) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                    _ => Ok(()),
-                },
-            };
-            done.err()
-                .map(|error| format!("{} ({})", original.location.shown(), error.kind()))
+        .filter(|original| original.bytes.is_none())
+        .filter_map(|original| match fs::remove_file(original.location.path()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Some(format!("{} ({})", original.location.shown(), error.kind()))
+            }
+            _ => None,
         })
-        .collect()
+        .collect();
+    let committed: Vec<&Original> = originals
+        .iter()
+        .filter(|original| original.bytes.is_some())
+        .collect();
+    let names: Vec<String> = committed
+        .iter()
+        .map(|original| original.name.clone())
+        .collect();
+    if let Err(error) = tree.restore(&names) {
+        unrestored.extend(
+            committed
+                .iter()
+                .map(|original| format!("{} ({error})", original.location.shown())),
+        );
+    }
+    unrestored
 }
 
 /// The hash of the regular file at `path`, never through a link, or

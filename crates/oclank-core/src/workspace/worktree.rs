@@ -308,6 +308,31 @@ impl Worktree {
         }
     }
 
+    /// Puts `files`, named from the repository's top, back in the
+    /// repository's own folder as the commit the worktree started from has
+    /// them, content and mode alike.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `git` couldn't restore them.
+    pub fn restore(&self, files: &[String]) -> io::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let named: Vec<String> = files
+            .iter()
+            .map(|file| format!(":(literal){file}"))
+            .collect();
+        let source = format!("--source={}", self.base);
+        git(
+            &self.repository,
+            ["restore", source.as_str(), "--worktree", "--"]
+                .into_iter()
+                .chain(named.iter().map(String::as_str)),
+        )?;
+        Ok(())
+    }
+
     /// Removes the worktree, its uncommitted work included, and its branch.
     ///
     /// # Errors

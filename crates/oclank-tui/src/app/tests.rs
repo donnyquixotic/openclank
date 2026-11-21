@@ -1699,6 +1699,7 @@ mod delegation {
                 files: vec![AppliedFile {
                     op: Seq(30),
                     path: "a.txt".to_owned(),
+                    committed: None,
                 }],
             }),
         )
