@@ -37,6 +37,7 @@ use crate::status::Status;
 use crate::transcript::Transcript;
 
 mod agents;
+mod background_commands;
 mod config;
 
 /// Whether a model takes an effort level.
@@ -88,10 +89,13 @@ pub struct App {
     planning: bool,
     /// The agents the session delegated to, by their sessions.
     agents: HashMap<SessionId, agents::Agent>,
-    /// The background agents, in the order they started.
-    background: Vec<SessionId>,
-    /// The background agent whose thread the live area shows, read-only.
-    viewing: Option<SessionId>,
+    /// The background agents and commands, in the order they started.
+    background: Vec<background_commands::Task>,
+    /// The background commands that started, by session and call.
+    commands: HashMap<(SessionId, Op), background_commands::BackgroundCommand>,
+    /// The background agent whose thread, or the command whose output, the
+    /// live area shows, read-only.
+    viewing: Option<background_commands::Task>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -267,6 +271,7 @@ impl App {
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
         for record in records {
+            self.command_record(record.session, &record.body);
             if self.agents.contains_key(&record.session) {
                 self.agent_record(record.session, &record.body);
                 continue;
@@ -281,10 +286,17 @@ impl App {
             self.transcript.history(&record.body);
             self.status.record(&record.body);
         }
+        self.commands_interrupted();
     }
 
     /// Takes in one event from the engine.
     pub fn apply(&mut self, event: &Event) {
+        if self.command_output(event) {
+            return;
+        }
+        if let EventKind::Record(appended) = &event.kind {
+            self.command_record(event.session, &appended.record.body);
+        }
         if self.agent_event(event) {
             return;
         }
@@ -412,8 +424,9 @@ impl App {
         if self.is_tasks_key(key.code) {
             return self.tasks_key(key.code);
         }
-        // A thread is read-only: Esc returns, and Ctrl-C stops its agent.
-        if let Some(child) = self.viewing()
+        // A thread is read-only: Esc returns, and Ctrl-C stops its agent or
+        // command.
+        if let Some(task) = self.viewing()
             && self.picker.is_none()
         {
             return match key.code {
@@ -421,7 +434,7 @@ impl App {
                     self.viewing = None;
                     None
                 }
-                KeyCode::Char('c') if ctrl => Some(Command::StopAgent(child)),
+                KeyCode::Char('c') if ctrl => Some(task.stop()),
                 _ => None,
             };
         }

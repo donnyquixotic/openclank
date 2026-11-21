@@ -169,7 +169,7 @@ impl Session {
     /// The next command or the end of the channel, or a background agent
     /// that ended, waiting on whichever of them can still come.
     async fn next_command(&mut self, quit: &CancellationToken) -> Idle {
-        if !self.ended.is_empty() {
+        if !self.ended.is_empty() || !self.commands_ended.is_empty() {
             return Idle::Ended;
         }
         if self.inbox.is_none() && self.background.is_empty() {
@@ -252,6 +252,10 @@ impl Session {
             | Command::AnswerAlways {
                 session: Some(child),
                 ..
+            }
+            | Command::StopCommand {
+                session: Some(child),
+                ..
             } if child != self.writer.session() => self.answer_agent(child, command),
             Command::Answer { op, answer, .. } => self.answer_prompt(op, answer),
             Command::AnswerAlways { op, rules, .. } => self.answer_always(op, &rules),
@@ -261,6 +265,10 @@ impl Session {
             }
             Command::StopAgents => {
                 self.stop_agents(None);
+                Ok(())
+            }
+            Command::StopCommand { op, .. } => {
+                self.stop_command_now(op);
                 Ok(())
             }
             Command::ApplyAgent(child) => {

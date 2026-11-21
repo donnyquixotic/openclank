@@ -1,8 +1,9 @@
 //! Resuming a session: the conversation is rebuilt from its records, and
 //! whatever the session ended in the middle of is closed. A call whose
 //! intent was written may have completed, and the model is told so; one
-//! that never reached its intent is answered as not run. Nothing reruns,
-//! and input queued before the end is given back, unsent. The session then
+//! that never reached its intent is answered as not run, and a background
+//! command with no recorded end may still be running. Nothing reruns, and
+//! input queued before the end is given back, unsent. The session then
 //! goes on in the current mode, on the current model.
 
 use std::path::Path;
@@ -11,8 +12,9 @@ use std::sync::{Arc, Mutex};
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
 use crate::record::{
-    AgentEnding, AgentReport, CommandRan, InputReturned, ModeSet, ModelSet, OpenCall, Opened,
-    RecordBody, Seq, Spending, ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
+    AgentEnding, AgentReport, BackgroundCommandEnded, CommandEnding, CommandRan, InputReturned,
+    ModeSet, ModelSet, Op, OpenCall, Opened, Record, RecordBody, Seq, SessionId, Spending,
+    ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 use crate::tools::DelegateArgs;
 use crate::workspace::worktree::Worktree;
@@ -58,6 +60,7 @@ impl Session {
             }))?;
         }
         session.report_interrupted_agents()?;
+        session.report_interrupted_commands()?;
         session.name_checkouts_left()?;
         // A `!command` that started without an end is closed as one that may
         // have completed; it waits for the next turn, as one that ran does.
@@ -103,6 +106,52 @@ impl Session {
         Ok(session)
     }
 
+    /// Records each background command that has no recorded end as
+    /// interrupted, possibly still running, its start's outcome written or
+    /// not; the end waits for the next turn.
+    fn report_interrupted_commands(&mut self) -> Result<(), SessionError> {
+        let interrupted: Vec<BackgroundCommandEnded> = unended_commands(&self.records)
+            .into_iter()
+            .map(|(op, command)| BackgroundCommandEnded {
+                op,
+                ending: CommandEnding::Interrupted,
+                exit: None,
+                text: format!(
+                    "The session ended while the background command command-{op} `{command}` ran, without recording its end, so it may still be running. Nothing restarted it."
+                ),
+            })
+            .collect();
+        for ended in interrupted {
+            self.append(RecordBody::BackgroundCommandEnded(ended))?;
+        }
+        Ok(())
+    }
+
+    /// What the model is told of the background commands the agent `child`
+    /// started that have no recorded end, which may still be running; empty
+    /// when there are none.
+    fn commands_left(&self, child: SessionId) -> String {
+        let records = match crate::record::read(self.writer.sessions(), child) {
+            Ok(records) => records,
+            Err(error) => {
+                return format!(
+                    "\n\nIts records couldn't be read ({error}), so a background command it started may still be running."
+                );
+            }
+        };
+        let left: Vec<String> = unended_commands(&records)
+            .into_iter()
+            .map(|(op, command)| format!("command-{op} `{command}`"))
+            .collect();
+        if left.is_empty() {
+            return String::new();
+        }
+        format!(
+            "\n\nThese background commands it started have no recorded end, so they may still be running: {}.",
+            left.join(", ")
+        )
+    }
+
     /// Reports each background agent that has no report as interrupted; the
     /// report waits for the next turn.
     fn report_interrupted_agents(&mut self) -> Result<(), SessionError> {
@@ -134,11 +183,12 @@ impl Session {
                         super::background::changes(&tree, false)
                     },
                 );
+                let running = self.commands_left(delegated.child);
                 Some(AgentReport {
                     child: delegated.child,
                     label,
                     ending: AgentEnding::Interrupted,
-                    text: format!("{}{kept}", super::background::INTERRUPTED),
+                    text: format!("{}{kept}{running}", super::background::INTERRUPTED),
                     files,
                 })
             })
@@ -183,13 +233,18 @@ impl Session {
         };
         let (status, result) = if call.started {
             let result = if delegation {
-                INTERRUPTED_DELEGATION
+                let child = self.records.iter().find_map(|record| match &record.body {
+                    RecordBody::Delegated(delegated) if delegated.op == op => Some(delegated.child),
+                    _ => None,
+                });
+                let running = child.map(|child| self.commands_left(child));
+                format!("{INTERRUPTED_DELEGATION}{}", running.unwrap_or_default())
             } else {
-                INTERRUPTED
+                INTERRUPTED.to_owned()
             };
             (ToolStatus::Interrupted, result)
         } else {
-            (ToolStatus::NotExecuted, NOT_RUN)
+            (ToolStatus::NotExecuted, NOT_RUN.to_owned())
         };
         self.append(RecordBody::ToolOutcome(ToolOutcome {
             op,
@@ -198,9 +253,37 @@ impl Session {
             error: None,
             exit: None,
             duration_ms: 0,
-            result: result.to_owned(),
+            result,
             edit: None,
         }))?;
         Ok(())
     }
+}
+
+/// The background commands `records` started with no recorded end, each
+/// with its command as written: a `shell` call with `background` writes
+/// its intent only as the command starts.
+fn unended_commands(records: &[Record]) -> Vec<(Op, &str)> {
+    let ended = |op: Op| {
+        records.iter().any(|record| {
+            matches!(&record.body, RecordBody::BackgroundCommandEnded(ended) if ended.op == op)
+        })
+    };
+    records
+        .iter()
+        .filter_map(|record| match &record.body {
+            RecordBody::ToolIntent(intent)
+                if intent.tool == "shell"
+                    && intent.args.get("background") == Some(&true.into()) =>
+            {
+                let command = intent
+                    .args
+                    .get("command")
+                    .and_then(serde_json::Value::as_str);
+                Some((intent.op, command.unwrap_or_default()))
+            }
+            _ => None,
+        })
+        .filter(|&(op, _)| !ended(op))
+        .collect()
 }

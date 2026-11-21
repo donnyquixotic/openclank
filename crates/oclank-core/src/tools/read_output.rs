@@ -56,7 +56,7 @@ impl ReadOutputArgs {
     pub(crate) fn spec() -> ToolSpec {
         ToolSpec {
             name: Self::NAME.to_owned(),
-            description: "Read any part of a command's whole output, which is saved when the shell result was cut. The id is the number the cut result's note gives; offset and limit are lines, as in read.".to_owned(),
+            description: "Read any part of a command's whole output, which is saved when the shell result was cut, or a background command's output so far. The id is the number the cut result's note or the background command's start gives; offset and limit are lines, as in read.".to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {

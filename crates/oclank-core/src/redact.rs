@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::ops::Deref;
 use std::ops::Range;
 
 use memchr::memmem;
@@ -92,11 +93,8 @@ impl Redactor {
 
     /// Starts redacting text that arrives in chunks.
     #[must_use]
-    pub const fn stream(&self) -> StreamRedactor<'_> {
-        StreamRedactor {
-            redactor: self,
-            held: String::new(),
-        }
+    pub const fn stream(&self) -> StreamRedactor<&Self> {
+        StreamRedactor::new(self)
     }
 
     /// Where the keys occur in `text`, in order and never overlapping, as
@@ -137,15 +135,16 @@ impl Redactor {
     }
 }
 
-/// Applies a [`Redactor`] across chunks, so a key split between them is
-/// still replaced. Text is released as soon as no key could still match it.
-pub struct StreamRedactor<'a> {
-    redactor: &'a Redactor,
+/// Applies a [`Redactor`], borrowed or shared, across chunks, so a key
+/// split between them is still replaced. Text is released as soon as no key
+/// could still match it.
+pub struct StreamRedactor<R> {
+    redactor: R,
     held: String,
 }
 
 // Held text is exactly what may be a key, so it is never shown.
-impl fmt::Debug for StreamRedactor<'_> {
+impl<R> fmt::Debug for StreamRedactor<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StreamRedactor")
             .field("held_bytes", &self.held.len())
@@ -153,7 +152,15 @@ impl fmt::Debug for StreamRedactor<'_> {
     }
 }
 
-impl StreamRedactor<'_> {
+impl<R: Deref<Target = Redactor>> StreamRedactor<R> {
+    /// Starts redacting with `redactor`.
+    pub const fn new(redactor: R) -> Self {
+        Self {
+            redactor,
+            held: String::new(),
+        }
+    }
+
     /// Feeds `chunk` and returns the redacted text now safe to release.
     pub fn push(&mut self, chunk: &str) -> String {
         self.held.push_str(chunk);

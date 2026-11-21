@@ -32,6 +32,10 @@ pub(super) struct Backend {
     pub(super) checkout_full_auto: Option<Result<FullAuto, String>>,
     /// What the last [`CommandBackend::set_network`] asked for.
     network: Mutex<Option<bool>>,
+    /// Set for commands that run on, as a server does: once its output is
+    /// printed, each runs until it's stopped, or until this holds the code
+    /// it exits with.
+    pub(super) runs_on: Option<Arc<Mutex<Option<i32>>>>,
 }
 
 impl Default for Backend {
@@ -45,6 +49,7 @@ impl Default for Backend {
             full_auto: Ok(FullAuto::Sandboxed),
             checkout_full_auto: None,
             network: Mutex::default(),
+            runs_on: None,
         }
     }
 }
@@ -54,7 +59,7 @@ impl CommandBackend for Backend {
         &self,
         call: &ShellCall,
         sandbox: Sandbox,
-        _: &Stop,
+        stop: &Stop,
         output: &mut dyn FnMut(&[u8]),
     ) -> Result<Exit, CommandError> {
         self.ran.lock().unwrap().push(call.command().to_owned());
@@ -63,7 +68,16 @@ impl CommandBackend for Backend {
         for chunk in self.output.chunks(4096) {
             output(chunk);
         }
-        (self.end)()
+        let Some(exit) = &self.runs_on else {
+            return (self.end)();
+        };
+        loop {
+            stop.check()?;
+            if let Some(code) = *exit.lock().unwrap() {
+                return Ok(Exit::Code(code));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn locate(&self, _: &str) -> Option<PathBuf> {
@@ -83,6 +97,7 @@ impl CommandBackend for Backend {
                 .unwrap_or_else(|| self.full_auto.clone()),
             checkout_full_auto: None,
             network: Mutex::new(*self.network.lock().unwrap()),
+            runs_on: self.runs_on.clone(),
         }))
     }
 

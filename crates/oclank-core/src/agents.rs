@@ -23,7 +23,7 @@ use crate::skills::{
 
 /// The tools an agent can be given, by the names a model calls them: every
 /// tool but `delegate`, so an agent delegates to none.
-pub const TOOLS: [&str; 10] = [
+pub const TOOLS: [&str; 11] = [
     "edit",
     "glob",
     "grep",
@@ -31,6 +31,7 @@ pub const TOOLS: [&str; 10] = [
     "read",
     "read_output",
     "shell",
+    "stop_command",
     "todo",
     "web_fetch",
     "write",

@@ -84,6 +84,9 @@ impl Session {
         let turn = stop.clone();
         let run = Box::pin(async move {
             let finished = child.run_turn(&turn).await;
+            // The agent's commands end with its run.
+            let ended = child.end_commands().await;
+            let finished = finished.and_then(|finished| ended.map(|()| finished));
             Ended {
                 child: Box::new(child),
                 label,
@@ -105,9 +108,10 @@ impl Session {
         self.background.len()
     }
 
-    /// Polls the background agents, keeping each that ended for its
-    /// report; whether any report waits.
+    /// Polls the background agents and commands, keeping each that ended
+    /// for its record; whether any waits.
     pub(super) fn poll_background(&mut self, cx: &mut Context<'_>) -> bool {
+        self.poll_commands(cx);
         let mut at = 0;
         while let Some(running) = self.background.get_mut(at) {
             if let Poll::Ready(ended) = running.run.as_mut().poll(cx) {
@@ -117,11 +121,11 @@ impl Session {
                 at += 1;
             }
         }
-        !self.ended.is_empty()
+        !self.ended.is_empty() || !self.commands_ended.is_empty()
     }
 
     /// Records the report of each background agent that ended, in the order
-    /// they ended.
+    /// they ended, then the end of each background command that did.
     pub(super) fn report_ended(&mut self) -> Result<(), SessionError> {
         for ended in mem::take(&mut self.ended) {
             let (ending, text) = match ended.finished {
@@ -145,7 +149,7 @@ impl Session {
                 files,
             }))?;
         }
-        Ok(())
+        self.record_command_ends()
     }
 
     /// Passes an approval answer to the background agent `child`.
@@ -174,9 +178,11 @@ impl Session {
             .for_each(|running| running.stop.cancel());
     }
 
-    /// Stops every background agent and waits for each to end, for a quit.
+    /// Stops every background agent and command and waits for each to end,
+    /// for a quit or `exec`'s end.
     pub(super) async fn stop_background(&mut self) -> Result<(), SessionError> {
         self.stop_agents(None);
+        self.stop_commands(None).await;
         std::future::poll_fn(|cx| {
             self.poll_background(cx);
             if self.background.is_empty() {

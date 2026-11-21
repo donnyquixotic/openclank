@@ -36,7 +36,7 @@ impl Session {
         let redactor = Arc::clone(&self.redactor);
         let (ended, output) = self
             .on_worker(&cancel, move || {
-                let mut output = OutputCollector::new(&redactor);
+                let mut output = OutputCollector::new(redactor);
                 let ended = backend.run(&call, Sandbox::Outside, &stop, &mut |bytes| {
                     output.push(bytes);
                 });

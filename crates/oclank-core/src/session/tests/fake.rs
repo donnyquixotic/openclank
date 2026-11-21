@@ -83,6 +83,12 @@ impl FakeProvider {
         }
     }
 
+    /// Answers the next request after those scripted so far with
+    /// `response`, for one that names what an earlier turn made.
+    pub(super) fn then(&self, response: Vec<Scripted>) {
+        self.responses.lock().unwrap().push_back(response);
+    }
+
     pub(super) fn requests(&self) -> Vec<ModelRequest> {
         self.requests.lock().unwrap().clone()
     }

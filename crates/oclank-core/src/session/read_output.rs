@@ -1,5 +1,6 @@
 //! A `read_output` call: the session reads back a command's whole output,
-//! which it saved itself, so it needs no approval.
+//! which it saved itself, or a background command's output so far, so it
+//! needs no approval.
 
 use std::io;
 
@@ -23,7 +24,12 @@ impl Session {
             args,
             sandbox: None,
         }))?;
-        match self.writer.saved_output(Seq(u64::from(call.id()))) {
+        let id = Seq(u64::from(call.id()));
+        if let Some(output) = self.command_output(id) {
+            let text = call.render(output.as_bytes(), &self.redactor);
+            return self.finish_call(op, ToolStatus::Ok, None, None, 0, &text);
+        }
+        match self.writer.saved_output(id) {
             Ok(output) => {
                 let text = call.render(&output, &self.redactor);
                 self.finish_call(op, ToolStatus::Ok, None, None, 0, &text)

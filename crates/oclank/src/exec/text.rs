@@ -66,7 +66,8 @@ impl Text {
             | EventKind::Context(_)
             | EventKind::Permissions(_)
             | EventKind::UndoAsks { .. }
-            | EventKind::Diff(_) => Ok(()),
+            | EventKind::Diff(_)
+            | EventKind::CommandOutput { .. } => Ok(()),
         }
     }
 
@@ -123,6 +124,7 @@ impl Text {
             | RecordBody::Undone(_)
             | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
+            | RecordBody::BackgroundCommandEnded(_)
             | RecordBody::Applied(_)
             | RecordBody::ApplyStarted(_)
             | RecordBody::ApplyFailed(_)

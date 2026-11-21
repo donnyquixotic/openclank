@@ -1,5 +1,6 @@
 //! The `shell` tool's arguments: the command text a shell runs, its
-//! timeout, and whether full-auto runs it outside the sandbox.
+//! timeout, whether it runs on in the background, and whether full-auto
+//! runs it outside the sandbox.
 
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ const MAX_TIMEOUT_S: u64 = 600;
 pub struct ShellCall {
     command: String,
     timeout_s: u64,
+    background: bool,
     outside_sandbox: bool,
 }
 
@@ -29,6 +31,7 @@ impl ShellCall {
         Self {
             command,
             timeout_s,
+            background: false,
             outside_sandbox: false,
         }
     }
@@ -38,13 +41,15 @@ impl ShellCall {
     /// # Errors
     ///
     /// Rejects unknown fields, an empty command or one holding NUL, a
-    /// timeout outside 1 to 600 seconds, and an `outside_sandbox` that isn't
-    /// a boolean.
+    /// timeout outside 1 to 600 seconds, and a `background` or an
+    /// `outside_sandbox` that isn't a boolean.
     pub fn validate(fields: &JsonObject) -> Result<Self, InvalidArguments> {
-        if fields
-            .keys()
-            .any(|key| !matches!(key.as_str(), "command" | "timeout_s" | "outside_sandbox"))
-        {
+        if fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "command" | "timeout_s" | "background" | "outside_sandbox"
+            )
+        }) {
             return Err(InvalidArguments);
         }
         let command = fields
@@ -60,14 +65,24 @@ impl ShellCall {
                     .filter(|seconds| (1..=MAX_TIMEOUT_S).contains(seconds))
                     .ok_or(InvalidArguments)
             })?;
-        let outside_sandbox = fields
-            .get("outside_sandbox")
-            .map_or(Ok(false), |value| value.as_bool().ok_or(InvalidArguments))?;
+        let flag = |name| {
+            fields
+                .get(name)
+                .map_or(Ok(false), |value| value.as_bool().ok_or(InvalidArguments))
+        };
         Ok(Self {
             command: command.to_owned(),
             timeout_s,
-            outside_sandbox,
+            background: flag("background")?,
+            outside_sandbox: flag("outside_sandbox")?,
         })
+    }
+
+    /// Whether the call returns at once while the command runs on, until
+    /// it exits or is stopped; the timeout doesn't apply.
+    #[must_use]
+    pub const fn background(&self) -> bool {
+        self.background
     }
 
     /// Whether the model asked full-auto to run this outside the sandbox.
@@ -104,7 +119,11 @@ impl ShellCall {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_TIMEOUT_S,
-                    "description": "Seconds before the command is stopped; defaults to 120."
+                    "description": "Seconds before the command is stopped; defaults to 120. Not for a background command."
+                },
+                "background": {
+                    "type": "boolean",
+                    "description": "Return at once with an id while the command runs on, for one that doesn't end by itself soon, such as a dev server or a watcher. read_output reads its output so far, stop_command stops it, and its end comes as a message when it exits by itself. It stops when your work in this thread ends."
                 },
                 "outside_sandbox": {
                     "type": "boolean",
@@ -116,7 +135,7 @@ impl ShellCall {
         parameters.insert("additionalProperties".into(), json!(false));
         ToolSpec {
             name: "shell".into(),
-            description: "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network unless the user turned it on, reach no Unix socket, and can't write .git or .oclank, though the file tools still can write .oclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch.".into(),
+            description: "Run a command with bash in the workspace and return its exit status and output. Read-only commands run at once; others may ask the user first. Each call starts a fresh shell, so chain dependent steps with &&. Never rerun a command to recover output you already have. In full-auto, commands run in a sandbox: they write only the workspace and $TMPDIR, reach no network unless the user turned it on, reach no Unix socket, and can't write .git or .oclank, though the file tools still can write .oclank. A command that needs more sets outside_sandbox, as does every Git command that writes .git, such as add, commit, switch, stash or fetch. A server started in the sandbox without the network is reachable on Linux only from inside its own command, and on macOS not at all; to reach it from the next command or the user's browser, start it with outside_sandbox.".into(),
             parameters,
         }
     }
@@ -140,6 +159,9 @@ mod tests {
         assert!(!call.outside_sandbox());
         let call = validate(&json!({"command": "npm install", "outside_sandbox": true})).unwrap();
         assert!(call.outside_sandbox());
+        assert!(!call.background());
+        let call = validate(&json!({"command": "npm run dev", "background": true})).unwrap();
+        assert!(call.background());
     }
 
     #[test]
@@ -153,6 +175,7 @@ mod tests {
             json!({"command": "ls", "timeout_s": 601}),
             json!({"command": "ls", "cwd": "/"}),
             json!({"command": "ls", "outside_sandbox": "yes"}),
+            json!({"command": "ls", "background": 1}),
             json!({"argv": ["ls"]}),
         ] {
             assert_eq!(validate(&value), Err(InvalidArguments), "{value}");

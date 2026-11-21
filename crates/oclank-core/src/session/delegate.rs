@@ -145,7 +145,10 @@ impl Session {
             self.run_in_background(child, label, checkout.map(|place| place.tree));
             return self.finish_call(op, ToolStatus::Ok, None, None, 0, &text);
         }
-        let finished = self.run_child(&mut child, cancel).await?;
+        let finished = self.run_child(&mut child, cancel).await;
+        // The agent's commands end with its run.
+        child.end_commands().await?;
+        let finished = finished?;
         self.take_answers()?;
         let (status, text) = ending(&child, finished);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -155,7 +158,7 @@ impl Session {
 
     /// `text` bounded and redacted as a tool's output is.
     pub(super) fn bounded(&self, text: &str) -> String {
-        let mut output = OutputCollector::new(&self.redactor);
+        let mut output = OutputCollector::new(&*self.redactor);
         output.push(text.as_bytes());
         output.finish().shown
     }
@@ -374,6 +377,10 @@ impl Session {
                         ..
                     }
                     | Command::AnswerAlways {
+                        session: Some(session),
+                        ..
+                    }
+                    | Command::StopCommand {
                         session: Some(session),
                         ..
                     }),
