@@ -422,6 +422,7 @@ fn a_file_that_cant_be_put_back_is_named() {
     let unrestored = put_back(&[Original {
         location,
         bytes: Some(b"before\n".to_vec()),
+        permissions: None,
     }]);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(unrestored.len(), 1, "{unrestored:?}");
@@ -429,4 +430,56 @@ fn a_file_that_cant_be_put_back_is_named() {
         unrestored[0].starts_with("locked/file.txt"),
         "{unrestored:?}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_apply_puts_back_a_deleted_executable_as_it_was_and_tells_the_model_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut d = session(
+        vec![
+            delegating("worker", "Make a file."),
+            reply("Waiting."),
+            reply("Noted."),
+        ],
+        vec![writing("w1", "locked/new.txt", "n\n"), reply("Done.")],
+    );
+    let repo = d.root.join("repo");
+    fs::write(repo.join("run.sh"), "#!/bin/sh\n").unwrap();
+    fs::set_permissions(repo.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    git(&repo, &["add", "run.sh"]);
+    git(&repo, &["commit", "-q", "-m", "script"]);
+    d.say("Make a file.");
+    d.finish_agents();
+    let (child, checkout) = writers(&d).remove(0);
+    fs::remove_file(Path::new(&checkout.path).join("run.sh")).unwrap();
+    let locked = repo.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    apply(&mut d, child);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let mode = fs::metadata(repo.join("run.sh"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o755);
+    d.say("And?");
+    let told = format!("{:?}", d.provider.requests().last().unwrap().messages);
+    assert!(!told.contains("The user applied"), "{told}");
+}
+
+#[test]
+fn an_apply_cut_short_leaves_the_work_to_apply_again() {
+    let (mut d, child, _) = one_writer();
+    // As a crash leaves it: the start recorded, no outcome.
+    d.session
+        .append(RecordBody::ApplyStarted(crate::record::ApplyStarted {
+            child,
+            label: "worker-1".to_owned(),
+            files: Vec::new(),
+        }))
+        .unwrap();
+    apply(&mut d, child);
+    let repo = d.root.join("repo");
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "new\n");
 }

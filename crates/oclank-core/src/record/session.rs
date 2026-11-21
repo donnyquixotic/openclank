@@ -272,15 +272,27 @@ pub struct AgentReport {
     pub files: Vec<String>,
 }
 
-/// The user applied a writer's changes, `child`'s, to their folder as a
-/// turn of its own, which `/undo` takes back: each file with the change
-/// that first wrote it, whose [`FileBefore`] kept what it held.
+/// An apply of a writer's changes, `child`'s, to the user's folder began,
+/// as a turn of its own, which `/undo` takes back: each file with the
+/// change that first wrote it, whose [`FileBefore`] kept what it held.
+/// Synced before anything is written; [`Applied`] or [`ApplyFailed`] says
+/// how it ended, and neither after a crash.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Applied {
+pub struct ApplyStarted {
     pub child: SessionId,
     pub label: String,
     /// Each file, as paths are shown, with its change.
     pub files: Vec<AppliedFile>,
+}
+
+/// An apply landed in full: the writer's work is in the user's folder, and
+/// its checkout is gone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Applied {
+    pub child: SessionId,
+    pub label: String,
+    /// As paths are shown.
+    pub files: Vec<String>,
 }
 
 /// One file an apply writes.

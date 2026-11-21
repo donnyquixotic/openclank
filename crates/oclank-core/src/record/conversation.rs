@@ -175,6 +175,7 @@ impl Conversation {
                 | RecordBody::Delegated(_)
                 | RecordBody::Discarded(_)
                 | RecordBody::ApplyFailed(_)
+                | RecordBody::ApplyStarted(_)
                 | RecordBody::ChildOf(_)
                 | RecordBody::Resumed
                 | RecordBody::Shutdown(_)
@@ -392,11 +393,7 @@ fn report_content(report: &AgentReport) -> Vec<ContentBlock> {
 
 /// What the model is told of an apply of a writer's work.
 fn applied_note(applied: &Applied) -> String {
-    let files: Vec<&str> = applied
-        .files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect();
+    let files: Vec<&str> = applied.files.iter().map(String::as_str).collect();
     format!(
         "The user applied {}'s changes to their folder, as uncommitted changes: {}. These files may differ from what you last read.",
         applied.label,

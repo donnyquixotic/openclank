@@ -16,17 +16,19 @@ use super::commands::Refusal;
 use super::{Session, SessionError};
 use crate::hash::ContentHash;
 use crate::record::{
-    Applied, AppliedFile, ApplyFailed, Checkout, Discarded, FileAtEnd, FileBefore, RecordBody,
-    SessionId, Spending, TurnEnd, TurnFiles, TurnFinished, TurnStarted, Usage,
+    Applied, AppliedFile, ApplyFailed, ApplyStarted, Checkout, Discarded, FileAtEnd, FileBefore,
+    RecordBody, SessionId, Spending, TurnEnd, TurnFiles, TurnFinished, TurnStarted, Usage,
 };
 use crate::tools::FileTools;
 use crate::workspace::Location;
 use crate::workspace::worktree::Worktree;
 
-/// A file an apply writes, with what it held before; `None` when absent.
+/// A file an apply writes, with what it held before: its content and
+/// permissions, or `None` when absent.
 pub(super) struct Original {
     pub(super) location: Location,
     pub(super) bytes: Option<Vec<u8>>,
+    pub(super) permissions: Option<fs::Permissions>,
 }
 
 impl Session {
@@ -73,7 +75,7 @@ impl Session {
             model: self.implementer.binding(),
         }))?;
         let applied = self.record_originals(&originals)?;
-        self.append_synced(RecordBody::Applied(Applied {
+        self.append_synced(RecordBody::ApplyStarted(ApplyStarted {
             child,
             label: label.clone(),
             files: applied.clone(),
@@ -93,15 +95,21 @@ impl Session {
             let text = format!("Nothing of {label}'s was applied: {error}. {left} {kept}");
             return self.refuse(Refusal::Apply, &text);
         }
+        // A file that can't be read now has no entry, so `/undo` asks about
+        // it, as a turn's does.
         let at_end = applied
             .iter()
             .zip(&originals)
-            .map(|(file, original)| FileAtEnd {
-                op: file.op,
-                hash: regular(original.location.path())
-                    .map(|bytes| ContentHash::of(&bytes).as_str().to_owned()),
+            .filter_map(|(file, original)| {
+                let hash = end_state(original.location.path()).ok()?;
+                Some(FileAtEnd { op: file.op, hash })
             })
             .collect();
+        self.append(RecordBody::Applied(Applied {
+            child,
+            label: label.clone(),
+            files: applied.into_iter().map(|file| file.path).collect(),
+        }))?;
         self.end_apply(turn, at_end)?;
         if let Err(error) = tree.remove() {
             let text = format!(
@@ -137,31 +145,19 @@ impl Session {
     fn ended_checkout(&self, child: SessionId) -> Option<(String, Checkout)> {
         let mut found = None;
         let mut reported = false;
-        // The turn of its apply, while the apply stands.
-        let mut applied_in = None;
-        let mut turn = 0;
         for record in &self.records {
             match &record.body {
                 RecordBody::Delegated(delegated) if delegated.child == child => {
                     found = delegated.label.clone().zip(delegated.checkout.clone());
                 }
                 RecordBody::AgentReport(report) if report.child == child => reported = true,
-                RecordBody::TurnStarted(started) => turn = started.turn,
-                RecordBody::Applied(applied) if applied.child == child => applied_in = Some(turn),
-                // A failed apply, all put back, leaves the work in its
-                // checkout to try again.
-                RecordBody::ApplyFailed(failed)
-                    if failed.child == child && failed.unrestored.is_empty() =>
-                {
-                    applied_in = None;
-                }
+                RecordBody::Applied(applied) if applied.child == child => return None,
                 RecordBody::Discarded(discarded) if discarded.child == child => return None,
                 _ => {}
             }
         }
-        found.filter(|(_, checkout)| {
-            reported && applied_in.is_none() && Path::new(&checkout.path).exists()
-        })
+        // An apply that failed or was cut short leaves its checkout.
+        found.filter(|(_, checkout)| reported && Path::new(&checkout.path).exists())
     }
 
     /// The writers whose work is still in their checkouts, each in a line.
@@ -218,16 +214,23 @@ impl Session {
                 {
                     return Err(format!("{file} is one the file tools don't write"));
                 }
-                let bytes = match fs::symlink_metadata(location.path()) {
-                    Ok(meta) if meta.is_file() => Some(
-                        fs::read(location.path())
-                            .map_err(|error| format!("{file} can't be read ({error})"))?,
+                let (bytes, permissions) = match fs::symlink_metadata(location.path()) {
+                    Ok(meta) if meta.is_file() => (
+                        Some(
+                            fs::read(location.path())
+                                .map_err(|error| format!("{file} can't be read ({error})"))?,
+                        ),
+                        Some(meta.permissions()),
                     ),
                     Ok(_) => return Err(format!("{file} isn't a file in your folder")),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
                     Err(error) => return Err(format!("{file} can't be read ({error})")),
                 };
-                Ok(Original { location, bytes })
+                Ok(Original {
+                    location,
+                    bytes,
+                    permissions,
+                })
             })
             .collect()
     }
@@ -283,7 +286,12 @@ pub(super) fn put_back(originals: &[Original]) -> Vec<String> {
         .filter_map(|original| {
             let path = original.location.path();
             let done = match &original.bytes {
-                Some(bytes) => FileTools::restore(path, bytes),
+                Some(bytes) => FileTools::restore(path, bytes).and_then(|()| {
+                    original
+                        .permissions
+                        .clone()
+                        .map_or(Ok(()), |permissions| fs::set_permissions(path, permissions))
+                }),
                 None => match fs::remove_file(path) {
                     Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
                     _ => Ok(()),
@@ -295,11 +303,15 @@ pub(super) fn put_back(originals: &[Original]) -> Vec<String> {
         .collect()
 }
 
-/// The content of the regular file at `path`, never through a link; `None`
-/// for any other kind of file or none.
-fn regular(path: &Path) -> Option<Vec<u8>> {
-    fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.is_file())
-        .then(|| fs::read(path).ok())
-        .flatten()
+/// The hash of the regular file at `path`, never through a link, or
+/// `None` when absent; an error when it can't be read, or isn't a file.
+fn end_state(path: &Path) -> io::Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            Ok(Some(ContentHash::of(&fs::read(path)?).as_str().to_owned()))
+        }
+        Ok(_) => Err(io::Error::other("not a file")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }

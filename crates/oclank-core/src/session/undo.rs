@@ -308,7 +308,7 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
                 }
             }
             // An apply is a turn of its own, whose writes are its files.
-            RecordBody::Applied(applied) => {
+            RecordBody::ApplyStarted(applied) => {
                 if let Some(turn) = current.and_then(|turn| turns.get_mut(&turn)) {
                     turn.input = format!("applying {}'s changes", applied.label);
                     turn.writes.extend(

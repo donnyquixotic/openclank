@@ -79,6 +79,7 @@ pub enum RecordBody {
     Undone(Undone),
     Delegated(Delegated),
     AgentReport(AgentReport),
+    ApplyStarted(ApplyStarted),
     Applied(Applied),
     ApplyFailed(ApplyFailed),
     Discarded(Discarded),
