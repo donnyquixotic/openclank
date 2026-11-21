@@ -259,6 +259,9 @@ impl Prompt {
             None => format!("{heading} {first}"),
         };
         let mut rows = vec![Row::plain(&cut(heading.trim_end(), width))];
+        if let Some((_, name)) = &self.agent {
+            rows.push(Row::plain(&format!("o opens {name}'s thread")));
+        }
         for (index, (_, key, text)) in self.choices.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {

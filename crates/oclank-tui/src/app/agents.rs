@@ -17,7 +17,9 @@ use serde_json::Value;
 use super::{App, Picking, kind};
 use crate::picker::Picker;
 use crate::prompt::Prompt;
+use crate::row::Row;
 use crate::status;
+use crate::transcript::Transcript;
 use oclank_core::frontend::Command;
 
 /// A delegated agent, as its session's records show it so far.
@@ -39,8 +41,9 @@ pub(super) struct Agent {
     ending: Option<AgentEnding>,
     /// The model of its request in flight.
     requesting: Option<String>,
-    /// Whether it runs in the background, keeping its own mode.
-    background: bool,
+    /// Its thread, for one in the background: its text and calls as they
+    /// happen, which `/tasks` or its approval opens.
+    thread: Option<Transcript>,
 }
 
 impl Agent {
@@ -77,7 +80,7 @@ impl App {
                 task: String::new(),
                 ending: None,
                 requesting: None,
-                background: delegated.label.is_some(),
+                thread: delegated.label.is_some().then(|| self.transcript.alike()),
             },
         );
         if delegated.label.is_some() {
@@ -88,10 +91,13 @@ impl App {
     /// Takes in `event` when it is a delegated agent's, and says whether
     /// it was.
     pub(super) fn agent_event(&mut self, event: &Event) -> bool {
-        if !self.agents.contains_key(&event.session) {
+        let Some(agent) = self.agents.get_mut(&event.session) else {
             return false;
+        };
+        if let Some(thread) = &mut agent.thread {
+            thread.apply(event);
         }
-        // Its text, meter and allowed changes aren't shown.
+        // Its text, meter and allowed changes show only in its thread.
         let EventKind::Record(appended) = &event.kind else {
             return true;
         };
@@ -160,7 +166,7 @@ impl App {
                     .unwrap_or(agent.spent);
                 self.status.agent_request(agent.requesting.clone(), outcome);
             }
-            RecordBody::Mode(_) if !agent.background => self.status.record(body),
+            RecordBody::Mode(_) if agent.thread.is_none() => self.status.record(body),
             RecordBody::ToolCall(call) => {
                 agent.tools.insert(call.op, call.tool.clone());
             }
@@ -196,7 +202,8 @@ impl App {
     pub(super) fn open_tasks(&mut self) {
         match Picker::new("Background agents:", self.task_rows(), 0) {
             Some(picker) => {
-                let picker = picker.with_keys("↑↓ to move, x to stop, X to stop all, Esc to close");
+                let picker = picker
+                    .with_keys("↑↓ to move, Enter to open, x to stop, X to stop all, Esc to close");
                 self.picker = Some((picker, Picking::Tasks));
             }
             None => self
@@ -293,6 +300,64 @@ fn step(intent: &ToolIntent) -> String {
     match ["path", "pattern", "url"].into_iter().find_map(arg) {
         Some(what) => format!("{} {}", intent.tool, line(what)),
         None => intent.tool.clone(),
+    }
+}
+
+impl App {
+    /// Opens the thread of the background agent at `index` of `/tasks`.
+    pub(super) fn open_task(&mut self, index: usize) {
+        if let Some(&child) = self.background.get(index) {
+            self.viewing = Some(child);
+        }
+    }
+
+    /// Opens the thread of the background agent `child`.
+    pub(super) fn open_thread(&mut self, child: SessionId) {
+        if self
+            .agents
+            .get(&child)
+            .is_some_and(|agent| agent.thread.is_some())
+        {
+            self.viewing = Some(child);
+        }
+    }
+
+    /// The thread open, as the live area shows it: a line naming the agent
+    /// and the keys, then its text and calls; `None` when none is open.
+    pub(super) fn thread_units(&self) -> Option<Vec<Vec<Row>>> {
+        let agent = self.agents.get(&self.viewing?)?;
+        let state = match agent.ending {
+            None => agent.progress(),
+            Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
+        };
+        let head = Row::plain(&format!(
+            "{} · {} · {state} · Esc returns, Ctrl-C stops it",
+            agent.name, agent.task
+        ));
+        let mut units = vec![vec![head]];
+        units.extend(agent.thread.as_ref()?.units());
+        Some(units)
+    }
+
+    /// The line saying how many background agents run, if any do.
+    pub(super) fn running_line(&self) -> Option<Vec<Row>> {
+        let running = self
+            .background
+            .iter()
+            .filter_map(|child| self.agents.get(child))
+            .filter(|agent| agent.ending.is_none())
+            .count();
+        let line = match running {
+            0 => return None,
+            1 => "1 agent running · /tasks".to_owned(),
+            running => format!("{running} agents running · /tasks"),
+        };
+        Some(vec![Row::plain(&line)])
+    }
+
+    /// The background agent whose thread is open, if any.
+    pub(super) const fn viewing(&self) -> Option<SessionId> {
+        self.viewing
     }
 }
 
