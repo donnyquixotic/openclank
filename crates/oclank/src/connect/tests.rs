@@ -306,6 +306,19 @@ fn models_lists_each_model_a_switch_can_name_with_its_price_and_context() {
 }
 
 #[test]
+fn a_model_takes_an_effort_level_when_its_catalog_entry_reasons() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
+    let reasons = connection.models.reasoning();
+    assert!(reasons(&model("openrouter", "anthropic/claude-sonnet-5.5")));
+    assert!(!reasons(&model("local", "unpriced")));
+    assert!(!reasons(&model("openrouter", "nobody/listed")));
+    assert!(!echo(&model("echo", "echo")).unwrap().models.reasoning()(
+        &model("echo", "echo")
+    ));
+}
+
+#[test]
 fn a_session_on_the_echo_can_switch_only_to_the_echo() {
     let connection = echo(&model("echo", "echo")).unwrap();
     assert!(connection.models.opened(&model("echo", "echo")).is_ok());

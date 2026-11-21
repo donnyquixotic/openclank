@@ -73,6 +73,11 @@ impl Transcript {
         }
     }
 
+    /// Shows as much as `view` does from now on.
+    pub(crate) const fn set_view(&mut self, view: View) {
+        self.activity.set_view(view);
+    }
+
     /// Takes in one event.
     pub(crate) fn apply(&mut self, event: &Event) {
         match &event.kind {

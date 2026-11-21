@@ -132,9 +132,27 @@ impl Session {
 
     /// Binds the session model to `binding` from the next turn on, or tells
     /// the user why it cannot be; a binding that names no effort keeps the
-    /// session's. Naming the model already bound does nothing.
+    /// session's, or the one a switch is waiting to bind. Naming the model
+    /// already bound does nothing.
     pub(super) fn set_model(&mut self, mut binding: Binding) -> Result<(), SessionError> {
-        binding.effort = binding.effort.or(self.implementer.effort);
+        let waiting = self.next.as_ref().unwrap_or(&self.implementer);
+        binding.effort = binding.effort.or(waiting.effort);
+        self.bind(binding)
+    }
+
+    /// Sets the effort of the session model, or of the one a switch is
+    /// waiting to bind, from the next turn on; `None` for its own default.
+    pub(super) fn set_effort(&mut self, effort: Option<Effort>) -> Result<(), SessionError> {
+        let model = self.next.as_ref().unwrap_or(&self.implementer);
+        self.bind(Binding {
+            effort,
+            ..model.binding()
+        })
+    }
+
+    /// Binds the session model to `binding`, effort and all, from the next
+    /// turn on; naming the binding in force does nothing.
+    fn bind(&mut self, binding: Binding) -> Result<(), SessionError> {
         if self.fold()?.model.as_ref() == Some(&binding) {
             return Ok(());
         }

@@ -24,6 +24,7 @@ use oclank_core::tools::FileTools;
 use oclank_core::tools::command::{CommandBackend, FullAuto};
 use oclank_core::workspace::Workspace;
 
+use crate::config::panel::PersonalFile;
 use crate::config::{self, ConfigError};
 use crate::connect::{self, ConnectError, Connection};
 use crate::keys::{self, KeyStore};
@@ -206,6 +207,12 @@ impl Place {
             &rules,
             Some(&personal),
         )
+    }
+
+    /// Your configuration file, which `/config`'s panel changes; `None`
+    /// without a configuration directory.
+    pub(crate) fn personal(&self) -> Option<PersonalFile> {
+        self.config.as_deref().map(PersonalFile::new)
     }
 
     /// The top of the workspace's Git working tree, if it lies in one.

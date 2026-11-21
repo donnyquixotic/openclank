@@ -76,7 +76,7 @@ impl Sandbox {
             workspace: real(workspace),
             temp: real(temp),
             own: own.to_vec(),
-            network,
+            network: network.into(),
         })
     }
 
@@ -117,7 +117,7 @@ impl Sandbox {
     ) -> Result<Launch, NotRun> {
         let protected = self.protected()?;
         let mut profile = PROFILE.to_owned();
-        if self.network {
+        if self.network() {
             profile.push_str(NETWORK);
         }
         let mut places = vec![

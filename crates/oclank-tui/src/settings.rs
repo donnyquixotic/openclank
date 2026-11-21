@@ -1,0 +1,128 @@
+//! What `/config`'s panel changes: eight of your personal settings, read
+//! from your configuration file and saved to it by the program, through
+//! [`Personal`].
+
+use oclank_core::frontend::View;
+use oclank_core::provider::ModelRef;
+use oclank_core::record::{Effort, PermissionMode};
+
+/// A line of the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Model,
+    Mode,
+    Effort,
+    View,
+    Planner,
+    Reviewer,
+    Agents,
+    Network,
+}
+
+impl Setting {
+    /// Every line, in the panel's order.
+    pub const ALL: [Self; 8] = [
+        Self::Model,
+        Self::Mode,
+        Self::Effort,
+        Self::View,
+        Self::Planner,
+        Self::Reviewer,
+        Self::Agents,
+        Self::Network,
+    ];
+
+    /// The setting's name on its line.
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Model => "Default model",
+            Self::Mode => "Default mode",
+            Self::Effort => "Effort",
+            Self::View => "View",
+            Self::Planner => "Planner",
+            Self::Reviewer => "Reviewer",
+            Self::Agents => "Agents",
+            Self::Network => "Sandbox network",
+        }
+    }
+}
+
+/// The settings as your configuration file states them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Values {
+    /// `None` until setup picks one.
+    pub model: Option<ModelRef>,
+    /// `None` for ask.
+    pub mode: Option<PermissionMode>,
+    /// `None` for the model's own default.
+    pub effort: Option<Effort>,
+    pub view: View,
+    /// `None` for D79's fallback, as for the other roles.
+    pub planner: Option<ModelRef>,
+    pub reviewer: Option<ModelRef>,
+    pub agents: Option<ModelRef>,
+    pub network: bool,
+}
+
+/// A new value for one setting; `None` removes its key from the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    Model(ModelRef),
+    Mode(PermissionMode),
+    Effort(Option<Effort>),
+    View(View),
+    Planner(Option<ModelRef>),
+    Reviewer(Option<ModelRef>),
+    Agents(Option<ModelRef>),
+    Network(bool),
+}
+
+/// Your personal configuration file, which `/config` reads and saves.
+pub trait Personal {
+    /// The settings the file states now.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the file can't be read or parsed, naming it.
+    fn read(&self) -> Result<Values, String>;
+
+    /// Saves `change` to the file as it is now on disk, keeping the rest of
+    /// it, comments included.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the change wasn't saved, naming the file.
+    fn save(&self, change: &Change) -> Result<(), String>;
+}
+
+/// A mode as the configuration file spells it.
+#[must_use]
+pub const fn mode_name(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::ReadOnly => "read-only",
+        PermissionMode::Ask => "ask",
+        PermissionMode::AutoEdit => "auto-edit",
+        PermissionMode::FullAuto => "full-auto",
+    }
+}
+
+/// An effort level as the configuration file spells it.
+#[must_use]
+pub const fn effort_name(effort: Effort) -> &'static str {
+    match effort {
+        Effort::Low => "low",
+        Effort::Medium => "medium",
+        Effort::High => "high",
+        Effort::Max => "max",
+    }
+}
+
+/// A view as the configuration file spells it.
+#[must_use]
+pub const fn view_name(view: View) -> &'static str {
+    match view {
+        View::Minimal => "minimal",
+        View::Normal => "normal",
+        View::Verbose => "verbose",
+    }
+}
