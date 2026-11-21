@@ -19,6 +19,7 @@ use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use commands::Refusal;
 mod attach;
+mod background;
 mod bound;
 mod compact;
 mod delegate;
@@ -260,6 +261,12 @@ pub struct Session {
     diff_asked: bool,
     /// The automatic compactions since a request last left enough room.
     compactions_in_a_row: u32,
+    /// The background agents running now, in the order they started.
+    background: Vec<background::Running>,
+    /// The background agents that ended and aren't reported yet.
+    ended: Vec<background::Ended>,
+    /// Shared with the background agents.
+    lasting: background::SharedLasting,
     /// The token [`Session::run`] quits on, which cancels the running turn
     /// before the quit is seen between turns.
     quit: Option<CancellationToken>,
@@ -393,6 +400,9 @@ impl Session {
             plan_accepted: None,
             diff_asked: false,
             compactions_in_a_row: 0,
+            background: Vec::new(),
+            ended: Vec::new(),
+            lasting: background::SharedLasting::default(),
             quit: None,
             ending: Ending::Interactive,
         })

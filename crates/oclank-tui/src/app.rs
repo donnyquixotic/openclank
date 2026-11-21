@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use oclank_core::provider::ModelRef;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use oclank_core::record::{
     ApprovalRequested, Binding, ForSession, InputSource, Listed, Op, PermissionMode, Record,
@@ -75,6 +75,8 @@ pub struct App {
     resume: Option<SessionId>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
+    /// The approvals asked while one was open, oldest first.
+    waiting: VecDeque<Prompt>,
     /// The list `/model`, `/resume`, `/config` or a proposed plan opened,
     /// while no approval is open.
     picker: Option<(Picker, Picking)>,
@@ -260,8 +262,10 @@ impl App {
                 self.status.agent_record(&record.body);
                 continue;
             }
-            if let RecordBody::Delegated(delegated) = &record.body {
-                self.delegated(delegated);
+            match &record.body {
+                RecordBody::Delegated(delegated) => self.delegated(delegated),
+                RecordBody::AgentReport(report) => self.reported(report),
+                _ => {}
             }
             self.transcript.history(&record.body);
             self.status.record(&record.body);
@@ -295,17 +299,14 @@ impl App {
                         self.transcript.fetch_prompt(op),
                         self.transcript.mcp_prompt(op),
                     );
-                    self.prompt = Some(Prompt::new(op, kind));
+                    self.ask(Prompt::new(op, kind));
                 }
-                RecordBody::ApprovalAnswered(answered)
-                    if self.prompt.as_ref().is_some_and(|prompt| {
-                        prompt.agent_session().is_none() && prompt.op() == answered.op
-                    }) =>
-                {
-                    self.prompt = None;
+                RecordBody::ApprovalAnswered(answered) => {
+                    self.close_prompt(None, Some(answered.op));
                 }
+                RecordBody::AgentReport(report) => self.reported(report),
                 RecordBody::TurnFinished(finished) => {
-                    self.prompt = None;
+                    self.close_prompt(None, None);
                     if self.planning && finished.reason == TurnEnd::Completed {
                         let choices = command::PLAN_CHOICES.map(str::to_owned).to_vec();
                         self.confirmations += 1;
@@ -384,7 +385,7 @@ impl App {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
             if answer.is_some() {
-                self.prompt = None;
+                self.prompt = self.waiting.pop_front();
             }
             return answer;
         }

@@ -78,6 +78,7 @@ pub enum RecordBody {
     TurnFiles(TurnFiles),
     Undone(Undone),
     Delegated(Delegated),
+    AgentReport(AgentReport),
     ChildOf(ChildOf),
     ToolCall(ToolCall),
     ApprovalRequested(ApprovalRequested),

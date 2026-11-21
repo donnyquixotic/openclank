@@ -132,6 +132,7 @@ impl Status {
             | RecordBody::TurnFiles(_)
             | RecordBody::Undone(_)
             | RecordBody::Delegated(_)
+            | RecordBody::AgentReport(_)
             | RecordBody::ChildOf(_) => {}
         }
     }

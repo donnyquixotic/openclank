@@ -193,6 +193,8 @@ impl Session {
     ) -> Result<Next, SessionError> {
         // A cancel already sent ends the turn before anything is sent.
         self.drain_inbox(Some(cancel))?;
+        self.report_ended()?;
+        self.take_lasting();
         if cancel.is_cancelled() {
             return Ok(Next::End(TurnEnd::Cancelled));
         }

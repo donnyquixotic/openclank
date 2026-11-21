@@ -13,6 +13,7 @@ use crate::scratch::Scratch;
 use fake::{FakeModels, FakeProvider, Scripted, Waits, block_on, calls, reply};
 
 mod attach;
+mod background;
 mod behavior;
 mod commands;
 mod compact;

@@ -8,7 +8,6 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::pin::pin;
-use std::sync::Arc;
 use std::task::Poll;
 
 use tokio_util::sync::CancellationToken;
@@ -130,7 +129,7 @@ impl Session {
                         self.change_mode(PermissionMode::AutoEdit)?;
                     }
                     Some(ForSession::Reads { directory }) => {
-                        self.outside_reads.push(PathBuf::from(directory));
+                        self.last_read(PathBuf::from(directory));
                     }
                     None => {}
                 }
@@ -168,7 +167,7 @@ impl Session {
     /// reads the files again.
     fn save_rules(&mut self, rules: Vec<Rule>) -> Result<(), SessionError> {
         let saved = self.rule_files.as_ref().map(|files| files.save(&rules));
-        Arc::make_mut(&mut self.rules).extend(rules);
+        self.last_rules(rules);
         match saved {
             Some(Err(error)) => {
                 self.refuse(Refusal::Rules, &format!("The rule was not saved: {error}"))
@@ -185,7 +184,7 @@ impl Session {
         };
         let saved = files.save_fetch(&host);
         let source = files.project().to_owned();
-        Arc::make_mut(&mut self.rules).allow_fetch(host, &source);
+        self.last_host(host, source);
         match saved {
             Err(error) => self.refuse(Refusal::Rules, &format!("The host was not saved: {error}")),
             Ok(()) => Ok(()),

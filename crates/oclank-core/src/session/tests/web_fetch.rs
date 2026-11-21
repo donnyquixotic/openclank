@@ -107,8 +107,13 @@ fn turn(
         *open.lock().unwrap() = Some(op);
         // A headless prompt is recorded and denied without an answer.
         let command = match replies.lock().unwrap().next() {
-            Some(Reply::Answer(answer)) => Command::Answer { op, answer },
+            Some(Reply::Answer(answer)) => Command::Answer {
+                session: None,
+                op,
+                answer,
+            },
             Some(Reply::Always(rules)) => Command::AnswerAlways {
+                session: None,
                 op,
                 rules: rules.to_owned(),
             },

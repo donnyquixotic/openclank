@@ -257,6 +257,7 @@ impl Transcript {
             | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_)
             | RecordBody::Delegated(_)
+            | RecordBody::AgentReport(_)
             | RecordBody::ChildOf(_) => {}
         }
     }

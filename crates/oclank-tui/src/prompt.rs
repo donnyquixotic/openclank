@@ -148,13 +148,14 @@ impl Prompt {
     /// takes its answer, and Esc answers no. While the rules are edited,
     /// keys edit them, Enter saves them and Esc goes back to the menu.
     pub(crate) fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        let session = self.agent_session();
         if let Some(editing) = &mut self.editing {
             return match key.code {
                 KeyCode::Esc => {
                     self.editing = None;
                     None
                 }
-                KeyCode::Enter => editing.submit(self.op),
+                KeyCode::Enter => editing.submit(session, self.op),
                 code => {
                     editing.edit(code);
                     None
@@ -182,6 +183,7 @@ impl Prompt {
         };
         match choice {
             Choice::Answer(answer) => Some(Command::Answer {
+                session: self.agent_session(),
                 op: self.op,
                 answer,
             }),
@@ -196,10 +198,12 @@ impl Prompt {
                     None
                 }
                 Kind::Fetch { host: Some(host) } => Some(Command::AnswerAlways {
+                    session: self.agent_session(),
                     op: self.op,
                     rules: host.clone(),
                 }),
                 Kind::Tool { rule: Some(rule) } => Some(Command::AnswerAlways {
+                    session: self.agent_session(),
                     op: self.op,
                     rules: rule.clone(),
                 }),
@@ -253,9 +257,10 @@ impl Prompt {
 
 impl Editing {
     /// Saves the rules when they read as rules, and otherwise says why not.
-    fn submit(&mut self, op: Op) -> Option<Command> {
+    fn submit(&mut self, session: Option<SessionId>, op: Op) -> Option<Command> {
         match Rule::parse_list(Decision::Allow, &self.text, Path::new("")) {
             Ok(rules) if rules.len() <= MAX_ALWAYS_RULES => Some(Command::AnswerAlways {
+                session,
                 op,
                 rules: self.text.clone(),
             }),
@@ -332,7 +337,11 @@ mod tests {
 
     fn answer(prompt: &mut Prompt, code: KeyCode) -> Option<PromptAnswer> {
         match prompt.key(key(code)) {
-            Some(Command::Answer { op, answer }) => {
+            Some(Command::Answer {
+                session: None,
+                op,
+                answer,
+            }) => {
                 assert_eq!(op, Seq(7));
                 Some(answer)
             }
@@ -412,6 +421,7 @@ mod tests {
         assert_eq!(
             command(&mut prompt, KeyCode::Enter),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(7),
                 rules: "npm run build".to_owned()
             })
@@ -468,6 +478,7 @@ mod tests {
         assert_eq!(
             command(&mut prompt, KeyCode::Char('a')),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(7),
                 rules: "example.com".to_owned(),
             })

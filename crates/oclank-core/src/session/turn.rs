@@ -30,7 +30,7 @@ impl Session {
         if let Some(turn) = conversation.open_turn {
             return Err(SessionError::TurnOpen(turn));
         }
-        if conversation.queued.is_empty() {
+        if conversation.queued.is_empty() && !conversation.reports_queued {
             return Err(SessionError::NoInput);
         }
         if self.parent.is_none() {

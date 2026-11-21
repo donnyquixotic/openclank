@@ -62,6 +62,7 @@ fn turn_switching(
         };
         let command = match &appended.record.body {
             RecordBody::ApprovalRequested(requested) => Command::Answer {
+                session: None,
                 op: requested.op,
                 answer: answers
                     .lock()

@@ -86,6 +86,17 @@ pub struct Agent {
     pub path: Option<PathBuf>,
 }
 
+impl Agent {
+    /// Whether it runs in the background: its tools are named, and neither
+    /// `edit` nor `write` is among them.
+    #[must_use]
+    pub fn runs_in_background(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(|tools| !tools.iter().any(|tool| BUILT_IN_LACKS.contains(tool)))
+    }
+}
+
 /// The agents a session offers, sorted by name.
 #[derive(Clone, Debug, Default)]
 pub struct Agents {
@@ -194,8 +205,13 @@ impl Agents {
                     .chars()
                     .take(MAX_DESCRIPTION_CHARS)
                     .collect();
+                let background = if agent.runs_in_background() {
+                    " (background)"
+                } else {
+                    ""
+                };
                 // Writing to a `String` cannot fail.
-                writeln!(listing, "- {}: {description}", agent.name).ok();
+                writeln!(listing, "- {}{background}: {description}", agent.name).ok();
                 listing
             })
     }

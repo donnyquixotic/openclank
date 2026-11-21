@@ -88,7 +88,7 @@ impl Session {
     pub(super) fn context<'a>(
         &'a self,
         workspace: &'a crate::workspace::Workspace,
-        locate: &'a dyn Fn(&str) -> Option<std::path::PathBuf>,
+        locate: &'a (dyn Fn(&str) -> Option<std::path::PathBuf> + Sync),
     ) -> Context<'a> {
         Context {
             locate,

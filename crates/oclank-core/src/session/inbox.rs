@@ -38,8 +38,22 @@ impl Session {
         mut cancelled: Pin<&mut WaitForCancellationFuture<'_>>,
         other: impl FnMut(&mut Context<'_>) -> Poll<T>,
     ) -> Woke<T> {
-        self.woken_by(|cx| cancelled.as_mut().poll(cx).is_ready(), other)
+        self.woken_by(|cx| cancelled.as_mut().poll(cx).is_ready(), other, || None)
             .await
+    }
+
+    /// Waits between turns until `cancelled` completes, a command arrives,
+    /// or a background agent ends, taking them in that order.
+    pub(super) async fn idle(
+        &mut self,
+        mut cancelled: Pin<&mut WaitForCancellationFuture<'_>>,
+    ) -> Woke<()> {
+        self.woken_by(
+            |cx| cancelled.as_mut().poll(cx).is_ready(),
+            |_| Poll::Pending,
+            || Some(()),
+        )
+        .await
     }
 
     /// Waits until a command arrives or `other` is ready, commands first,
@@ -49,13 +63,16 @@ impl Session {
         &mut self,
         other: impl FnMut(&mut Context<'_>) -> Poll<T>,
     ) -> Woke<T> {
-        self.woken_by(|_| false, other).await
+        self.woken_by(|_| false, other, || None).await
     }
 
+    /// As the waits above. Each polls the background agents, and `on_end`
+    /// says what ends the wait once one of them ended, if anything.
     async fn woken_by<T>(
         &mut self,
         mut cancelled: impl FnMut(&mut Context<'_>) -> bool,
         mut other: impl FnMut(&mut Context<'_>) -> Poll<T>,
+        mut on_end: impl FnMut() -> Option<T>,
     ) -> Woke<T> {
         let woke = poll_fn(|cx| {
             if cancelled(cx) {
@@ -67,6 +84,12 @@ impl Session {
                 return Poll::Ready(Woke::Inbound(
                     command.map_or(Inbound::Closed, Inbound::Command),
                 ));
+            }
+            // An agent that ended is reported at the next safe point.
+            if self.poll_background(cx)
+                && let Some(ended) = on_end()
+            {
+                return Poll::Ready(Woke::Other(ended));
             }
             other(cx).map(Woke::Other)
         })

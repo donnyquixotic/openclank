@@ -736,6 +736,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(5),
                 rules: "cargo test".to_owned(),
             })
@@ -760,6 +761,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(5),
                 rules: "example.com".to_owned(),
             })
@@ -777,6 +779,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(5),
                 rules: "cargo test --release".to_owned(),
             })
@@ -795,6 +798,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::Answer {
+                session: None,
                 op: Seq(5),
                 answer: PromptAnswer::No,
             })
@@ -814,6 +818,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Char('y'))),
             Some(Command::Answer {
+                session: None,
                 op: Seq(5),
                 answer: PromptAnswer::Yes,
             })
@@ -864,6 +869,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways {
+                session: None,
                 op: Seq(5),
                 rules: "mcp__github__search".to_owned(),
             })
@@ -887,6 +893,7 @@ mod prompt {
         assert_eq!(
             app.key(key(KeyCode::Enter)),
             Some(Command::Answer {
+                session: None,
                 op: Seq(5),
                 answer: PromptAnswer::ForSession,
             })
@@ -1203,8 +1210,9 @@ fn diff_asks_the_engine_and_shows_what_it_sends() {
 mod delegation {
     use oclank_core::frontend::{Event, EventKind, PromptAnswer};
     use oclank_core::record::{
-        Appended, ApprovalRequested, Delegated, JsonObject, Money, RequestOutcome, RequestStarted,
-        RequestStatus, ToolCall, ToolIntent, ToolOutcome, ToolStatus, Usage,
+        AgentEnding, AgentReport, Appended, ApprovalRequested, Delegated, JsonObject, Money,
+        RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall, ToolIntent, ToolOutcome,
+        ToolStatus, TurnEnd, TurnFinished, Usage,
     };
     use serde_json::json;
 
@@ -1266,6 +1274,7 @@ mod delegation {
                     op: Seq(5),
                     child: id(CHILD),
                     agent: "explorer".to_owned(),
+                    label: None,
                 }),
             ),
         ]
@@ -1413,9 +1422,120 @@ mod delegation {
         assert_eq!(
             app.key(key(KeyCode::Char('y'))),
             Some(Command::Answer {
+                session: Some(id(CHILD)),
                 op: Seq(5),
                 answer: PromptAnswer::Yes,
             })
+        );
+    }
+
+    const SECOND: &str = "019a6d0e-7c00-7000-8000-0000000000c2";
+
+    /// The session starting `child` in the background as `label`.
+    fn in_background(child: &str, label: &str) -> Event {
+        in_session(
+            PARENT,
+            RecordBody::Delegated(Delegated {
+                op: Seq(5),
+                child: id(child),
+                agent: "explorer".to_owned(),
+                label: Some(label.to_owned()),
+            }),
+        )
+    }
+
+    /// `child` asking to run `command` as op 7.
+    fn asking(child: &str, command: &str) -> [Event; 2] {
+        [
+            in_session(
+                child,
+                RecordBody::ToolCall(ToolCall {
+                    op: Seq(7),
+                    call_id: "s".to_owned(),
+                    tool: "shell".to_owned(),
+                    args_display: String::new(),
+                }),
+            ),
+            in_session(
+                child,
+                RecordBody::ApprovalRequested(ApprovalRequested {
+                    op: Seq(7),
+                    display: format!("$ {command}"),
+                    for_session: None,
+                    always: Vec::new(),
+                    outside_sandbox: false,
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn two_agents_approvals_open_one_at_a_time_in_the_order_asked() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "explorer-2"));
+        for event in asking(CHILD, "make build") {
+            app.apply(&event);
+        }
+        for event in asking(SECOND, "make test") {
+            app.apply(&event);
+        }
+        let menu = screen(&app);
+        assert!(menu.contains("explorer-1 wants to run"), "{menu}");
+        assert_eq!(
+            app.key(key(KeyCode::Char('n'))),
+            Some(Command::Answer {
+                session: Some(id(CHILD)),
+                op: Seq(7),
+                answer: PromptAnswer::No,
+            })
+        );
+        let menu = screen(&app);
+        assert!(menu.contains("explorer-2 wants to run"), "{menu}");
+        // The main turn ending leaves the agent's question open.
+        app.apply(&turn_finished(TurnEnd::Completed));
+        assert_eq!(
+            app.question(),
+            Some(crate::app::Question::Prompt(Some(id(SECOND)), Seq(7)))
+        );
+        // Its own turn ending closes it.
+        app.apply(&in_session(
+            SECOND,
+            RecordBody::TurnFinished(TurnFinished {
+                turn: 1,
+                reason: TurnEnd::Cancelled,
+                steps: 1,
+                usage: Usage::default(),
+                cost_usd: Spending::default(),
+            }),
+        ));
+        assert_eq!(app.question(), None);
+    }
+
+    #[test]
+    fn a_background_agents_report_shows_a_line_naming_it_with_its_steps_and_cost() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in agent_request() {
+            app.apply(&event);
+        }
+        app.apply(&in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(CHILD),
+                label: "explorer-1".to_owned(),
+                ending: AgentEnding::Finished,
+                text: "In src/net.rs.".to_owned(),
+            }),
+        ));
+        // Shown after the running turn's rows, as every notice is.
+        app.apply(&turn_finished(TurnEnd::Completed));
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("explorer-1 finished · 1 step · $0.01"),
+            "{text}"
         );
     }
 

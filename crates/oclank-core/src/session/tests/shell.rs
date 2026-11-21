@@ -233,8 +233,13 @@ fn turn_with(
             .next()
             .expect("an unexpected prompt");
         let command = match reply {
-            Reply::Answer(answer) => Command::Answer { op, answer },
+            Reply::Answer(answer) => Command::Answer {
+                session: None,
+                op,
+                answer,
+            },
             Reply::Always(rules) => Command::AnswerAlways {
+                session: None,
                 op,
                 rules: rules.to_owned(),
             },

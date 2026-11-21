@@ -3,9 +3,7 @@
 //! and delivered by the next turn, which starts as soon as the running one
 //! ends, so a backlog drains turn by turn, oldest first.
 
-use std::convert::Infallible;
 use std::pin::pin;
-use std::task::Poll;
 
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::error::TryRecvError;
@@ -15,6 +13,15 @@ use super::inbox::{Inbound, Woke};
 use super::{Session, SessionError, error_message};
 use crate::frontend::Command;
 use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
+
+/// What ended a wait between turns.
+enum Idle {
+    Command(Inbound),
+    /// A background agent ended; its report is recorded next.
+    Ended,
+    /// The quit token fired, or nothing more can come.
+    Quit,
+}
 
 /// What a closed command channel means to a running session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +107,7 @@ impl Session {
         self.drain_inbox(None)?;
         let mut last = None;
         loop {
+            self.report_ended()?;
             // Compacting first lets a `!command` typed during the summary
             // run before the next turn or wait.
             self.compact_if_asked(&quit).await?;
@@ -110,23 +118,28 @@ impl Session {
                 last = Some(self.run_turn(&quit.child_token()).await?.reason);
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
+                self.report_ended()?;
                 self.compact_if_asked(&quit).await?;
                 self.accept_plan_if_asked()?;
                 self.show_diff_if_asked(&quit).await?;
                 self.run_user_commands(&quit).await?;
             }
-            if self.quitting || self.inbox.is_none() {
+            if self.quitting || (self.inbox.is_none() && self.background.is_empty()) {
                 break;
             }
             if self.ready()? {
                 continue;
             }
-            match self.next_command(&quit).await? {
-                Some(command) => self.handle(command, None)?,
-                None => self.quitting |= quit.is_cancelled() || self.ending == Ending::Interactive,
+            match self.next_command(&quit).await {
+                Idle::Command(command) => self.handle(command, None)?,
+                Idle::Ended => {}
+                Idle::Quit => {
+                    self.quitting |= quit.is_cancelled() || self.ending == Ending::Interactive;
+                }
             }
             self.drain_inbox(None)?;
         }
+        self.stop_background().await?;
         let reason = if self.quitting {
             ShutdownReason::Quit
         } else {
@@ -136,29 +149,29 @@ impl Session {
         Ok(last)
     }
 
-    /// Whether a message is waiting for a turn; a `!command` that ran waits
-    /// for the next message instead of starting one.
+    /// Whether a message, or a report that starts a turn, is waiting for
+    /// one; a `!command` that ran waits for the next message instead of
+    /// starting one.
     fn ready(&self) -> Result<bool, SessionError> {
-        Ok(self.fold()?.message_waiting)
+        let conversation = self.fold()?;
+        Ok(conversation.message_waiting || conversation.report_waiting)
     }
 
-    /// The next command or the end of the channel, or `None` when `quit`
-    /// fires first or the channel already ended.
-    async fn next_command(
-        &mut self,
-        quit: &CancellationToken,
-    ) -> Result<Option<Inbound>, SessionError> {
-        if self.inbox.is_none() {
-            return Ok(None);
+    /// The next command or the end of the channel, or a background agent
+    /// that ended, waiting on whichever of them can still come.
+    async fn next_command(&mut self, quit: &CancellationToken) -> Idle {
+        if !self.ended.is_empty() {
+            return Idle::Ended;
+        }
+        if self.inbox.is_none() && self.background.is_empty() {
+            return Idle::Quit;
         }
         let cancelled = pin!(quit.cancelled());
-        Ok(
-            match self.woken(cancelled, |_| Poll::<Infallible>::Pending).await {
-                Woke::Cancelled => None,
-                Woke::Inbound(inbound) => Some(inbound),
-                Woke::Other(never) => match never {},
-            },
-        )
+        match self.idle(cancelled).await {
+            Woke::Cancelled => Idle::Quit,
+            Woke::Inbound(inbound) => Idle::Command(inbound),
+            Woke::Other(()) => Idle::Ended,
+        }
     }
 
     /// Handles the commands already waiting, at most [`DRAIN_LIMIT`] of
@@ -223,8 +236,24 @@ impl Session {
                 }
                 Ok(())
             }
-            Command::Answer { op, answer } => self.answer_prompt(op, answer),
-            Command::AnswerAlways { op, rules } => self.answer_always(op, &rules),
+            Command::Answer {
+                session: Some(child),
+                ..
+            }
+            | Command::AnswerAlways {
+                session: Some(child),
+                ..
+            } if child != self.writer.session() => self.answer_agent(child, command),
+            Command::Answer { op, answer, .. } => self.answer_prompt(op, answer),
+            Command::AnswerAlways { op, rules, .. } => self.answer_always(op, &rules),
+            Command::StopAgent(child) => {
+                self.stop_agents(Some(child));
+                Ok(())
+            }
+            Command::StopAgents => {
+                self.stop_agents(None);
+                Ok(())
+            }
             Command::SetModel(binding) => self.set_model(binding),
             Command::SetEffort(effort) => self.set_effort(effort),
             Command::SetMode(mode) => {

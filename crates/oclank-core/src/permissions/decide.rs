@@ -113,7 +113,7 @@ pub struct Context<'a> {
     /// Where a command naming a program finds it, as
     /// [`CommandBackend::locate`](crate::tools::command::CommandBackend::locate)
     /// says.
-    pub locate: &'a dyn Fn(&str) -> Option<PathBuf>,
+    pub locate: &'a (dyn Fn(&str) -> Option<PathBuf> + Sync),
     /// The files the session's own writes created, with what its last
     /// write left in each, which auto-edit lets `rm` remove.
     pub created: &'a HashMap<PathBuf, Written>,

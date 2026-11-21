@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
@@ -30,6 +31,11 @@ pub(super) enum Scripted {
     Cancel,
     /// Fails the test if the session polls the stream this far.
     Unreachable,
+    /// Yields nothing, ever: a model still thinking until the request is
+    /// cancelled.
+    Silent,
+    /// Yields nothing until the test opens the gate, then goes on.
+    Gate(Arc<AtomicBool>),
 }
 
 pub(super) struct FakeProvider {
@@ -124,7 +130,7 @@ struct ScriptedStream {
 impl Stream for ScriptedStream {
     type Item = Result<StreamEvent, ProviderError>;
 
-    fn poll_next(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         match this.script.pop_front() {
             Some(Scripted::Yield(item)) => Poll::Ready(Some(item)),
@@ -133,6 +139,17 @@ impl Stream for ScriptedStream {
                 Poll::Pending
             }
             Some(Scripted::Unreachable) => panic!("the session polled a settled stream"),
+            Some(Scripted::Silent) => {
+                this.script.push_front(Scripted::Silent);
+                Poll::Pending
+            }
+            Some(Scripted::Gate(open)) if !open.load(Ordering::SeqCst) => {
+                this.script.push_front(Scripted::Gate(open));
+                // Polled again at once, so the test's loop sees it open.
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            Some(Scripted::Gate(_)) => Pin::new(this).poll_next(cx),
             None => Poll::Ready(None),
         }
     }
