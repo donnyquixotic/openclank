@@ -12,7 +12,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, Output};
+use std::process::{self, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Where the worktrees live, under the repository's top.
@@ -194,6 +194,115 @@ impl Worktree {
         differences(&self.path, &self.base)
     }
 
+    /// What applying its work takes: every change staged in it, then the
+    /// binary patch from the commit it started from, and the files that
+    /// patch touches.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `git` couldn't stage or list a change, such as a file
+    /// that is neither a regular file nor a link, or a name that isn't text.
+    pub fn patch(&self) -> io::Result<(Vec<u8>, Vec<String>)> {
+        git(&self.path, ["add", "-A"])?;
+        let listed = git(
+            &self.path,
+            [
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=all",
+                &self.base,
+            ],
+        )?;
+        let files = names(&listed)
+            .into_iter()
+            .map(|name| {
+                String::from_utf8(name)
+                    .map_err(|_| io::Error::other("a file's name in its checkout isn't text"))
+            })
+            .collect::<io::Result<Vec<String>>>()?;
+        let patch = git(
+            &self.path,
+            [
+                "diff",
+                "--cached",
+                "--binary",
+                "--full-index",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                &self.base,
+            ],
+        )?;
+        Ok((patch, files))
+    }
+
+    /// Of `files`, those that in the repository's own folder no longer
+    /// match the commit the worktree started from, or are there where the
+    /// commit has none, so an apply would overwrite them.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `git` couldn't compare them.
+    pub fn conflicts(&self, files: &[String]) -> io::Result<Vec<String>> {
+        if files.is_empty() {
+            return Ok(Vec::new());
+        }
+        let named: Vec<String> = files
+            .iter()
+            .map(|file| format!(":(literal){file}"))
+            .collect();
+        let mut changed = names(&git(
+            &self.repository,
+            [
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                &self.base,
+                "--",
+            ]
+            .into_iter()
+            .chain(named.iter().map(String::as_str)),
+        )?);
+        changed.extend(names(&git(
+            &self.repository,
+            ["ls-files", "-z", "--others", "--"]
+                .into_iter()
+                .chain(named.iter().map(String::as_str)),
+        )?));
+        Ok(changed.iter().map(|name| text(name)).collect())
+    }
+
+    /// Applies `patch` to the repository's own folder as uncommitted
+    /// changes: `git apply` checks every file before it writes any, and
+    /// refuses a path outside the repository or through a link.
+    ///
+    /// # Errors
+    ///
+    /// Returns why `git` didn't apply it.
+    pub fn apply(&self, patch: &[u8]) -> io::Result<()> {
+        let output = run_with(
+            &self.repository,
+            ["apply", "--binary", "--whitespace=nowarn", "-"],
+            Some(patch),
+        )?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "git: {}",
+                text(&output.stderr).trim()
+            )))
+        }
+    }
+
     /// Removes the worktree, its uncommitted work included, and its branch.
     ///
     /// # Errors
@@ -323,6 +432,15 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
+    run_with(dir, args, None)
+}
+
+/// As [`run`], with `input` on `git`'s standard input.
+fn run_with<I, S>(dir: &Path, args: I, input: Option<&[u8]>) -> io::Result<Output>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
     static MADE: AtomicU64 = AtomicU64::new(0);
     let hooks = std::env::temp_dir().join(format!(
         "oclank-no-hooks-{}-{}",
@@ -333,7 +451,8 @@ where
     fs::create_dir(&hooks)?;
     let mut hooks_path = std::ffi::OsString::from("core.hooksPath=");
     hooks_path.push(&hooks);
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(plain(dir))
         .arg("-c")
@@ -344,11 +463,36 @@ where
             "-c",
             "submodule.recurse=false",
         ])
-        .args(args)
-        .output();
+        .args(args);
+    let output = match input {
+        None => command.output(),
+        Some(input) => fed(&mut command, input),
+    };
     // An empty folder in the temp directory: nothing is lost if it stays.
     let _ = fs::remove_dir(&hooks);
     output
+}
+
+/// Runs `command` with `input` on its standard input, written beside the
+/// reading so neither pipe fills and waits.
+fn fed(command: &mut Command, input: &[u8]) -> io::Result<Output> {
+    use std::io::Write as _;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("git has no input"))?;
+    let input = input.to_vec();
+    let writing = std::thread::spawn(move || stdin.write_all(&input));
+    let output = child.wait_with_output()?;
+    writing
+        .join()
+        .map_err(|_| io::Error::other("git's input stopped"))??;
+    Ok(output)
 }
 
 /// `path` without the `\\?\` prefix a resolved path has on Windows,

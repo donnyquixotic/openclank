@@ -123,6 +123,8 @@ impl Text {
             | RecordBody::Undone(_)
             | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
+            | RecordBody::Applied(_)
+            | RecordBody::Discarded(_)
             | RecordBody::ChildOf(_)
             | RecordBody::CommandStarted(_)
             | RecordBody::CommandRan(_)

@@ -275,6 +275,8 @@ impl Transcript {
             | RecordBody::TurnFiles(_)
             | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
+            | RecordBody::Applied(_)
+            | RecordBody::Discarded(_)
             | RecordBody::ChildOf(_) => {}
         }
     }

@@ -1210,9 +1210,9 @@ fn diff_asks_the_engine_and_shows_what_it_sends() {
 mod delegation {
     use oclank_core::frontend::{Event, EventKind, PromptAnswer};
     use oclank_core::record::{
-        AgentEnding, AgentReport, Appended, ApprovalRequested, Delegated, JsonObject, Money,
-        RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall, ToolIntent, ToolOutcome,
-        ToolStatus, TurnEnd, TurnFinished, Usage,
+        AgentEnding, AgentReport, Appended, Applied, AppliedFile, ApprovalRequested, Delegated,
+        JsonObject, Money, RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall,
+        ToolIntent, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
     };
     use serde_json::json;
 
@@ -1628,8 +1628,91 @@ mod delegation {
         ));
         let text = finished(&mut app).join("\n");
         assert!(
-            text.contains("worker-1 finished · 0 steps · $0 · 2 files changed in its checkout"),
+            text.contains("worker-1 finished · 0 steps · $0 · 2 files changed · /tasks to apply"),
             "{text}"
+        );
+    }
+
+    /// `child`'s writer report, with `files` changed in its checkout.
+    fn writer_report(child: &str, label: &str, files: &[&str]) -> Event {
+        in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(child),
+                label: label.to_owned(),
+                ending: AgentEnding::Finished,
+                text: "Done.".to_owned(),
+                files: files.iter().map(|&file| file.to_owned()).collect(),
+            }),
+        )
+    }
+
+    #[test]
+    fn a_in_tasks_applies_a_finished_writers_work_and_only_then() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "worker-1"));
+        app.apply(&in_background(SECOND, "worker-2"));
+        app.submitted("/tasks".to_owned());
+        assert!(screen(&app).contains("a to apply, d to discard"));
+        // Still running: nothing to apply.
+        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+        app.apply(&writer_report(CHILD, "worker-1", &["a.txt", "b.txt"]));
+        app.apply(&writer_report(SECOND, "worker-2", &[]));
+        app.submitted("/tasks".to_owned());
+        assert!(screen(&app).contains("worker-1    finished · 0 steps · $0 · 2 files changed"));
+        assert_eq!(
+            app.key(key(KeyCode::Char('a'))),
+            Some(Command::ApplyAgent(id(CHILD)))
+        );
+        // One that changed nothing has nothing to apply.
+        app.submitted("/tasks".to_owned());
+        app.key(key(KeyCode::Down));
+        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+        app.apply(&in_session(
+            PARENT,
+            RecordBody::Applied(Applied {
+                child: id(CHILD),
+                label: "worker-1".to_owned(),
+                files: vec![
+                    AppliedFile {
+                        op: Seq(30),
+                        path: "a.txt".to_owned(),
+                    },
+                    AppliedFile {
+                        op: Seq(31),
+                        path: "b.txt".to_owned(),
+                    },
+                ],
+            }),
+        ));
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains(
+                "Applied worker-1's changes to your folder: 2 files · /undo takes them back"
+            ),
+            "{text}"
+        );
+        app.submitted("/tasks".to_owned());
+        assert!(screen(&app).contains("· applied"));
+        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+    }
+
+    #[test]
+    fn d_in_tasks_asks_once_before_discarding_a_writers_work() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "worker-1"));
+        app.apply(&writer_report(CHILD, "worker-1", &["a.txt"]));
+        app.submitted("/tasks".to_owned());
+        assert_eq!(app.key(key(KeyCode::Char('d'))), None);
+        assert!(screen(&app).contains("Discard worker-1's checkout and its changes?"));
+        // No is chosen first: Enter keeps the work.
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+        app.submitted("/tasks".to_owned());
+        app.key(key(KeyCode::Char('d')));
+        app.key(key(KeyCode::Up));
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::DiscardAgent(id(CHILD)))
         );
     }
 

@@ -272,6 +272,30 @@ pub struct AgentReport {
     pub files: Vec<String>,
 }
 
+/// The user applied a writer's changes, `child`'s, to their folder as a
+/// turn of its own, which `/undo` takes back: each file with the change
+/// that first wrote it, whose [`FileBefore`] kept what it held.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Applied {
+    pub child: SessionId,
+    pub label: String,
+    /// Each file, as paths are shown, with its change.
+    pub files: Vec<AppliedFile>,
+}
+
+/// One file an apply writes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedFile {
+    pub op: Op,
+    pub path: String,
+}
+
+/// The user discarded a writer's checkout, `child`'s, and its branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Discarded {
+    pub child: SessionId,
+}
+
 /// How a background agent ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

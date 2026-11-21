@@ -21,6 +21,7 @@ use crate::row::Row;
 use crate::status;
 use crate::transcript::Transcript;
 use oclank_core::frontend::Command;
+use ratatui::crossterm::event::KeyCode;
 
 /// A delegated agent, as its session's records show it so far.
 pub(super) struct Agent {
@@ -44,6 +45,10 @@ pub(super) struct Agent {
     /// Its thread, for one in the background: its text and calls as they
     /// happen, which `/tasks` or its approval opens.
     thread: Option<Transcript>,
+    /// For a writer that ended, how many files its checkout changed.
+    changed: usize,
+    /// Whether its work was applied (`true`) or discarded.
+    settled: Option<bool>,
 }
 
 impl Agent {
@@ -81,6 +86,8 @@ impl App {
                 ending: None,
                 requesting: None,
                 thread: delegated.label.is_some().then(|| self.transcript.alike()),
+                changed: 0,
+                settled: None,
             },
         );
         if delegated.label.is_some() {
@@ -188,12 +195,13 @@ impl App {
         let how = ended(report.ending);
         let changed = match report.files.len() {
             0 => String::new(),
-            1 => " · 1 file changed in its checkout".to_owned(),
-            count => format!(" · {count} files changed in its checkout"),
+            1 => " · 1 file changed · /tasks to apply".to_owned(),
+            count => format!(" · {count} files changed · /tasks to apply"),
         };
         let line = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
+                agent.changed = report.files.len();
                 format!("{} {how} · {}{changed}", report.label, agent.progress())
             }
             None => format!("{} {how}{changed}", report.label),
@@ -208,7 +216,7 @@ impl App {
         match Picker::new("Background agents:", self.task_rows(), 0) {
             Some(picker) => {
                 let picker = picker
-                    .with_keys("↑↓ to move, Enter to open, x to stop, X to stop all, Esc to close");
+                    .with_keys("↑↓ to move, Enter to open, x to stop, X to stop all, a to apply, d to discard, Esc to close");
                 self.picker = Some((picker, Picking::Tasks));
             }
             None => self
@@ -238,7 +246,14 @@ impl App {
                     None => agent.progress(),
                     Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
                 };
-                format!("{}  {}  {state}", agent.name, agent.task)
+                let work = match (agent.settled, agent.changed) {
+                    (Some(true), _) => " · applied".to_owned(),
+                    (Some(false), _) => " · discarded".to_owned(),
+                    (None, 0) => String::new(),
+                    (None, 1) => " · 1 file changed".to_owned(),
+                    (None, count) => format!(" · {count} files changed"),
+                };
+                format!("{}  {}  {state}{work}", agent.name, agent.task)
             })
             .collect()
     }
@@ -254,6 +269,79 @@ impl App {
             .get(&child)
             .is_some_and(|agent| agent.ending.is_none())
             .then_some(Command::StopAgent(child))
+    }
+
+    /// Whether `code` is a key of `/tasks`'s own, while it's open.
+    pub(super) const fn is_tasks_key(&self, code: KeyCode) -> bool {
+        matches!(self.picker, Some((_, Picking::Tasks)))
+            && matches!(code, KeyCode::Char('x' | 'X' | 'a' | 'd'))
+    }
+
+    /// What a key of `/tasks`'s own does: `x` and `X` stop, `a` applies
+    /// and `d` asks to discard.
+    pub(super) fn tasks_key(&mut self, code: KeyCode) -> Option<Command> {
+        let selected = self.picker.as_ref()?.0.selected();
+        self.picker = None;
+        match code {
+            KeyCode::Char('a') => self.apply_agent(selected),
+            KeyCode::Char('d') => {
+                self.ask_discard(selected);
+                None
+            }
+            KeyCode::Char(typed) => self.stop_agents(typed == 'X', selected),
+            _ => None,
+        }
+    }
+
+    /// The background agent at `index` of `/tasks`, if it is a writer that
+    /// ended with work in its checkout that's still there.
+    fn with_work(&self, index: usize) -> Option<(SessionId, &Agent)> {
+        let child = *self.background.get(index)?;
+        let agent = self.agents.get(&child)?;
+        (agent.ending.is_some() && agent.changed > 0 && agent.settled.is_none())
+            .then_some((child, agent))
+    }
+
+    /// Applies the work of the writer at `index` of `/tasks`.
+    pub(super) fn apply_agent(&self, index: usize) -> Option<Command> {
+        self.with_work(index)
+            .map(|(child, _)| Command::ApplyAgent(child))
+    }
+
+    /// Asks before discarding the work of the writer at `index` of
+    /// `/tasks`.
+    pub(super) fn ask_discard(&mut self, index: usize) {
+        let Some((child, agent)) = self.with_work(index) else {
+            return;
+        };
+        let heading = format!("Discard {}'s checkout and its changes?", agent.name);
+        let choices = vec!["Yes, discard them".to_owned(), "No".to_owned()];
+        self.picker =
+            Picker::new(&heading, choices, 1).map(|picker| (picker, Picking::Discard(child)));
+    }
+
+    /// Notes that the writer `child`'s work was applied, `files` of it, or
+    /// discarded.
+    pub(super) fn settled(&mut self, child: SessionId, applied: bool, files: usize) {
+        let Some(agent) = self.agents.get_mut(&child) else {
+            return;
+        };
+        agent.settled = Some(applied);
+        let line = if applied {
+            let files = if files == 1 {
+                "1 file".to_owned()
+            } else {
+                format!("{files} files")
+            };
+            format!(
+                "Applied {}'s changes to your folder: {files} · /undo takes them back",
+                agent.name
+            )
+        } else {
+            format!("Discarded {}'s checkout and its changes", agent.name)
+        };
+        self.transcript.notice(&[line]);
+        self.refresh_tasks();
     }
 
     /// Opens `prompt`, or queues it behind the one open: approvals open one

@@ -118,8 +118,11 @@ enum Picking {
     Plan,
     /// `/config`'s panel.
     Settings,
-    /// `/tasks`, whose keys stop agents.
+    /// `/tasks`, whose keys stop agents and apply or discard a writer's
+    /// work.
     Tasks,
+    /// The confirmation before discarding this writer's checkout.
+    Discard(SessionId),
     /// The choices for one of the panel's settings.
     Setting(Setting),
 }
@@ -271,6 +274,10 @@ impl App {
             match &record.body {
                 RecordBody::Delegated(delegated) => self.delegated(delegated),
                 RecordBody::AgentReport(report) => self.reported(report),
+                RecordBody::Applied(applied) => {
+                    self.settled(applied.child, true, applied.files.len());
+                }
+                RecordBody::Discarded(discarded) => self.settled(discarded.child, false, 0),
                 _ => {}
             }
             self.transcript.history(&record.body);
@@ -311,6 +318,10 @@ impl App {
                     self.close_prompt(None, Some(answered.op));
                 }
                 RecordBody::AgentReport(report) => self.reported(report),
+                RecordBody::Applied(applied) => {
+                    self.settled(applied.child, true, applied.files.len());
+                }
+                RecordBody::Discarded(discarded) => self.settled(discarded.child, false, 0),
                 RecordBody::TurnFinished(finished) => {
                     self.close_prompt(None, None);
                     if self.planning && finished.reason == TurnEnd::Completed {
@@ -402,12 +413,8 @@ impl App {
             }
             return answer;
         }
-        if let Some((picker, Picking::Tasks)) = &self.picker
-            && let KeyCode::Char(typed @ ('x' | 'X')) = key.code
-        {
-            let selected = picker.selected();
-            self.picker = None;
-            return self.stop_agents(typed == 'X', selected);
+        if self.is_tasks_key(key.code) {
+            return self.tasks_key(key.code);
         }
         // A thread is read-only: Esc returns, and Ctrl-C stops its agent.
         if let Some(child) = self.viewing()
@@ -499,6 +506,7 @@ impl App {
                 self.open_task(index);
                 None
             }
+            Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None

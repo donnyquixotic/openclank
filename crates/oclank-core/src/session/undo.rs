@@ -301,6 +301,18 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
                     turn.at_end = Some(files.files.clone());
                 }
             }
+            // An apply is a turn of its own, whose writes are its files.
+            RecordBody::Applied(applied) => {
+                if let Some(turn) = current.and_then(|turn| turns.get_mut(&turn)) {
+                    turn.input = format!("applying {}'s changes", applied.label);
+                    turn.writes.extend(
+                        applied
+                            .files
+                            .iter()
+                            .map(|file| (file.op, file.path.clone())),
+                    );
+                }
+            }
             RecordBody::Undone(done) if done.failed.is_empty() => {
                 undone.insert(done.turn);
             }

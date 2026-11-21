@@ -1,0 +1,372 @@
+//! Bringing a writer's work back: `a` applies its checkout's changes to
+//! your folder, all of it or none, as a turn `/undo` takes back; `d`
+//! discards it; and what's left is named at a quit and a resume.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command as Process;
+
+use super::delegate::{Delegation, delegating};
+use super::*;
+use crate::frontend::{Command, EventKind};
+use crate::record::{Checkout, SessionId};
+use crate::session::inbox::Inbound;
+use crate::tools::FileTools;
+
+/// Runs `git` in `dir` as a test does, with nothing of yours configured.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Process::new("git")
+        .arg("-C")
+        .arg(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// A session over a repository with a commit holding `AGENTS.md` and
+/// `kept.txt`, in auto-edit, whose writers answer with `agents`.
+fn session(responses: Vec<Vec<Scripted>>, agents: Vec<Vec<Scripted>>) -> Delegation {
+    let agents = Arc::new(FakeProvider::new(agents));
+    let models = FakeModels {
+        models: vec![("agents".to_owned(), agents)],
+        ..FakeModels::default()
+    };
+    let roles = Roles {
+        agents: Some("fake/agents".parse().unwrap()),
+        ..Roles::default()
+    };
+    let d = Delegation::with(
+        &[("repo/kept.txt", "one\n")],
+        responses,
+        PermissionMode::AutoEdit,
+        None,
+        models,
+        roles,
+    );
+    let repo = d.root.join("repo");
+    fs::remove_dir_all(repo.join(".git")).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    d
+}
+
+fn writing(id: &str, path: &str, content: &str) -> Vec<Scripted> {
+    let args = json!({ "path": path, "content": content }).to_string();
+    calls(&[(id, "write", &args)])
+}
+
+/// A read of `path`, which a write of a file that exists needs first.
+fn reading(id: &str, path: &str) -> Vec<Scripted> {
+    let args = json!({ "path": path }).to_string();
+    calls(&[(id, "read", &args)])
+}
+
+/// The writers' sessions and checkouts, in the order they started.
+fn writers(d: &Delegation) -> Vec<(SessionId, Checkout)> {
+    d.records()
+        .0
+        .iter()
+        .filter_map(|record| match &record.body {
+            RecordBody::Delegated(delegated) => {
+                Some((delegated.child, delegated.checkout.clone()?))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn errors(d: &Delegation) -> Vec<String> {
+    d.records()
+        .0
+        .iter()
+        .filter_map(|record| match &record.body {
+            RecordBody::Error(error) => Some(error.message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn apply(d: &mut Delegation, child: SessionId) {
+    d.session
+        .handle(Inbound::Command(Command::ApplyAgent(child)), None)
+        .unwrap();
+    d.session.apply_if_asked().unwrap();
+}
+
+/// A session whose one writer wrote `a.txt` and changed `kept.txt`, and
+/// has ended.
+fn one_writer() -> (Delegation, SessionId, Checkout) {
+    let mut d = session(
+        vec![delegating("worker", "Change files."), reply("Waiting.")],
+        vec![
+            reading("r1", "kept.txt"),
+            writing("w1", "a.txt", "new\n"),
+            writing("w2", "kept.txt", "two\n"),
+            reply("Done."),
+        ],
+    );
+    d.say("Change files.");
+    d.finish_agents();
+    let (child, checkout) = writers(&d).remove(0);
+    (d, child, checkout)
+}
+
+#[test]
+fn a_lands_committed_and_uncommitted_work_uncommitted_and_removes_the_checkout() {
+    let (mut d, child, checkout) = one_writer();
+    let tree = Path::new(&checkout.path);
+    // A commit of the writer's own, beside its uncommitted edits.
+    fs::write(tree.join("committed.txt"), "c\n").unwrap();
+    git(tree, &["add", "committed.txt"]);
+    git(tree, &["commit", "-q", "-m", "theirs"]);
+    apply(&mut d, child);
+    let repo = d.root.join("repo");
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "new\n");
+    assert_eq!(fs::read_to_string(repo.join("kept.txt")).unwrap(), "two\n");
+    assert_eq!(
+        fs::read_to_string(repo.join("committed.txt")).unwrap(),
+        "c\n"
+    );
+    assert_eq!(
+        git(&repo, &["status", "--porcelain"]),
+        " M kept.txt\n?? a.txt\n?? committed.txt\n"
+    );
+    assert!(!tree.exists());
+    assert_eq!(git(&repo, &["branch", "--list", "oclank/*"]), "");
+    assert_eq!(errors(&d), Vec::<String>::new());
+}
+
+#[test]
+fn a_refuses_when_your_folder_changed_a_file_it_changed_and_applies_nothing() {
+    let (mut d, child, checkout) = one_writer();
+    let repo = d.root.join("repo");
+    fs::write(repo.join("kept.txt"), "yours\n").unwrap();
+    apply(&mut d, child);
+    let said = errors(&d);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("kept.txt changed since it started"),
+        "{}",
+        said[0]
+    );
+    assert!(said[0].contains(&checkout.path), "{}", said[0]);
+    assert!(!repo.join("a.txt").exists());
+    assert_eq!(
+        fs::read_to_string(repo.join("kept.txt")).unwrap(),
+        "yours\n"
+    );
+    // The work stays in its checkout.
+    assert_eq!(
+        fs::read_to_string(Path::new(&checkout.path).join("kept.txt")).unwrap(),
+        "two\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_write_that_fails_partway_puts_back_what_was_written_and_keeps_the_checkout() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut d = session(
+        vec![delegating("worker", "Change files."), reply("Waiting.")],
+        vec![
+            reading("r1", "kept.txt"),
+            writing("w1", "kept.txt", "two\n"),
+            writing("w2", "locked/new.txt", "n\n"),
+            reply("Done."),
+        ],
+    );
+    d.say("Change files.");
+    d.finish_agents();
+    let (child, checkout) = writers(&d).remove(0);
+    let repo = d.root.join("repo");
+    let locked = repo.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    apply(&mut d, child);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let said = errors(&d);
+    assert!(
+        said.iter()
+            .any(|text| text.contains("Your folder is as it was")),
+        "{said:?}"
+    );
+    assert_eq!(fs::read_to_string(repo.join("kept.txt")).unwrap(), "one\n");
+    assert!(!locked.join("new.txt").exists());
+    assert!(Path::new(&checkout.path).join("locked/new.txt").exists());
+    // With the cause gone, `a` works.
+    apply(&mut d, child);
+    assert_eq!(fs::read_to_string(locked.join("new.txt")).unwrap(), "n\n");
+}
+
+#[test]
+fn undo_takes_back_only_the_newest_apply_and_leaves_the_first_and_your_edit() {
+    let args = json!({ "agent": "worker", "task": "Write a file." }).to_string();
+    let mut d = session(
+        vec![
+            calls(&[("d1", "delegate", &args), ("d2", "delegate", &args)]),
+            writing("m1", "mine.txt", "mine\n"),
+            reply("Waiting."),
+        ],
+        vec![
+            writing("w1", "first.txt", "1\n"),
+            writing("w2", "second.txt", "2\n"),
+            reply("Wrote one."),
+            reply("Wrote the other."),
+        ],
+    );
+    d.say("Write two files, and mine.");
+    d.finish_agents();
+    let both = writers(&d);
+    let repo = d.root.join("repo");
+    for (child, _) in &both {
+        apply(&mut d, *child);
+    }
+    let landed: Vec<bool> = ["first.txt", "second.txt"]
+        .iter()
+        .map(|file| repo.join(file).exists())
+        .collect();
+    assert_eq!(landed, [true, true]);
+    d.session
+        .handle(Inbound::Command(Command::Undo { confirmed: None }), None)
+        .unwrap();
+    // Which file the second apply brought depends on which writer wrote
+    // which; exactly one of them is taken back.
+    let left: Vec<bool> = ["first.txt", "second.txt"]
+        .iter()
+        .map(|file| repo.join(file).exists())
+        .collect();
+    assert_eq!(left.iter().filter(|kept| **kept).count(), 1, "{left:?}");
+    assert_eq!(fs::read_to_string(repo.join("mine.txt")).unwrap(), "mine\n");
+}
+
+#[test]
+fn d_removes_the_checkout_and_branch_and_nothing_reaches_your_folder() {
+    let (mut d, child, checkout) = one_writer();
+    d.session
+        .handle(Inbound::Command(Command::DiscardAgent(child)), None)
+        .unwrap();
+    let repo = d.root.join("repo");
+    assert!(!Path::new(&checkout.path).exists());
+    assert_eq!(git(&repo, &["branch", "--list", "oclank/*"]), "");
+    assert!(!repo.join("a.txt").exists());
+    // A discarded writer has nothing to apply.
+    apply(&mut d, child);
+    assert!(errors(&d)[0].contains("no checkout to apply"));
+}
+
+#[test]
+fn quitting_names_a_writers_work_still_in_its_checkout() {
+    let (d, _, checkout) = one_writer();
+    let (sender, commands) = tokio::sync::mpsc::channel(8);
+    sender.try_send(Command::Quit).unwrap();
+    let Delegation { store, session, .. } = d;
+    let id = session.writer.session();
+    block_on(session.run(commands, Ending::Interactive, CancellationToken::new())).unwrap();
+    let records = crate::record::read(&store.0, id).unwrap();
+    let named = records.iter().any(|record| {
+        matches!(&record.body, RecordBody::Error(error)
+            if error.class == "checkouts" && error.message.contains(&checkout.path))
+    });
+    assert!(named);
+}
+
+#[test]
+fn after_a_resume_a_writer_left_in_its_checkout_is_named_and_a_still_applies_it() {
+    let (d, child, checkout) = one_writer();
+    let id = d.session.writer.session();
+    let Delegation {
+        store,
+        session,
+        root,
+        ..
+    } = d;
+    drop(session);
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    let repo = root.join("repo");
+    let mut setup = setup(Arc::new(FakeProvider::new(vec![])), &PLAIN);
+    setup.files = Some(Arc::new(FileTools::new(
+        crate::workspace::Workspace::open(&repo, &[]).unwrap(),
+        None,
+        &crate::permissions::Exclusions::default(),
+        Arc::default(),
+    )));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let mut resumed = Session::resume(
+        opened,
+        setup,
+        Box::new(move |event| sink.lock().unwrap().push(event)),
+    )
+    .unwrap();
+    let named = events.lock().unwrap().iter().any(|event| {
+        matches!(&event.kind, EventKind::Record(appended)
+            if matches!(&appended.record.body, RecordBody::Error(error)
+                if error.class == "checkouts" && error.message.contains(&checkout.path)))
+    });
+    assert!(named);
+    resumed
+        .handle(Inbound::Command(Command::ApplyAgent(child)), None)
+        .unwrap();
+    resumed.apply_if_asked().unwrap();
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "new\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_under_a_link_in_your_folder_is_refused_and_nothing_is_written_through_it() {
+    let mut d = session(
+        vec![delegating("worker", "Write a file."), reply("Waiting.")],
+        vec![writing("w1", "linked/x.txt", "x\n"), reply("Done.")],
+    );
+    d.say("Write a file.");
+    d.finish_agents();
+    let (child, _) = writers(&d).remove(0);
+    let outside = d.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, d.root.join("repo/linked")).unwrap();
+    apply(&mut d, child);
+    assert!(!outside.join("x.txt").exists());
+    assert!(
+        errors(&d)
+            .iter()
+            .any(|text| text.starts_with("Nothing of worker-1's was applied")),
+        "{:?}",
+        errors(&d)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_the_checkout_isnt_carried_over_and_nothing_waits_on_it() {
+    let (mut d, child, checkout) = one_writer();
+    let made = Process::new("mkfifo")
+        .arg(Path::new(&checkout.path).join("pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    apply(&mut d, child);
+    // Git carries regular files and links only: the rest lands.
+    let repo = d.root.join("repo");
+    assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "new\n");
+    assert!(fs::symlink_metadata(repo.join("pipe")).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_in_the_checkout_that_isnt_text_refuses_the_apply() {
+    use std::os::unix::ffi::OsStrExt;
+    let (mut d, child, checkout) = one_writer();
+    let odd = std::ffi::OsStr::from_bytes(b"odd\xff.txt");
+    fs::write(Path::new(&checkout.path).join(odd), "x\n").unwrap();
+    apply(&mut d, child);
+    let repo = d.root.join("repo");
+    assert!(!repo.join("a.txt").exists());
+    assert!(errors(&d)[0].contains("isn't text"), "{:?}", errors(&d));
+}
