@@ -19,16 +19,19 @@ use crate::record::{
     Applied, AppliedFile, ApplyFailed, ApplyStarted, Checkout, Discarded, FileAtEnd, FileBefore,
     RecordBody, SessionId, Spending, TurnEnd, TurnFiles, TurnFinished, TurnStarted, Usage,
 };
+use crate::tools::FileTools;
 use crate::workspace::Location;
-use crate::workspace::worktree::Worktree;
+use crate::workspace::worktree::{Touched, Worktree};
 
 /// A file an apply writes, with what it held before: its content and
 /// permissions, or `None` when absent.
 pub(super) struct Original {
     pub(super) location: Location,
-    /// Its path from the repository's top.
-    pub(super) name: String,
     pub(super) bytes: Option<Vec<u8>>,
+    pub(super) permissions: Option<fs::Permissions>,
+    /// Whether the writer changed its executable bit, which the apply
+    /// then carries; otherwise its permissions stay as they were.
+    pub(super) mode_changed: bool,
 }
 
 impl Session {
@@ -81,7 +84,7 @@ impl Session {
             files: applied.clone(),
         }))?;
         if let Err(error) = tree.apply(&patch) {
-            let unrestored = put_back(&tree, &originals);
+            let unrestored = put_back(&originals);
             let left = if unrestored.is_empty() {
                 "Your folder is as it was.".to_owned()
             } else {
@@ -95,6 +98,22 @@ impl Session {
             let text = format!("Nothing of {label}'s was applied: {error}. {left} {kept}");
             return self.refuse(Refusal::Apply, &text);
         }
+        // `git apply` writes a file it changes anew; one whose mode the
+        // writer kept keeps its own permissions, as an edit does. One it
+        // removed has none to keep.
+        let unkept: Vec<String> = originals
+            .iter()
+            .filter(|original| !original.mode_changed)
+            .filter_map(|original| {
+                let permissions = original.permissions.clone()?;
+                match fs::set_permissions(original.location.path(), permissions) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        Some(format!("{} ({})", original.location.shown(), error.kind()))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
         // A file that can't be read now has no entry, so `/undo` asks about
         // it, as a turn's does.
         let at_end = applied
@@ -111,6 +130,13 @@ impl Session {
             files: applied.into_iter().map(|file| file.path).collect(),
         }))?;
         self.end_apply(turn, at_end)?;
+        if !unkept.is_empty() {
+            let text = format!(
+                "{label}'s changes were applied, but these files' permissions couldn't be kept: {}.",
+                unkept.join(", ")
+            );
+            self.refuse(Refusal::Apply, &text)?;
+        }
         if let Err(error) = tree.remove() {
             let text = format!(
                 "{label}'s changes were applied, but its checkout at {} couldn't be removed: {error}.",
@@ -188,13 +214,14 @@ impl Session {
     /// What each of `files` holds in this session's folder, once every one
     /// passes the file tools' write checks and still matches the commit
     /// the checkout started from; otherwise why not.
-    fn originals(&self, tree: &Worktree, files: &[String]) -> Result<Vec<Original>, String> {
+    fn originals(&self, tree: &Worktree, files: &[Touched]) -> Result<Vec<Original>, String> {
         let tools = self
             .files
             .as_ref()
             .ok_or("this session has no file tools")?;
         let workspace = tools.workspace();
-        let changed = tree.conflicts(files).map_err(|error| error.to_string())?;
+        let names: Vec<String> = files.iter().map(|file| file.name.clone()).collect();
+        let changed = tree.conflicts(&names).map_err(|error| error.to_string())?;
         if !changed.is_empty() {
             return Err(format!(
                 "in your folder, {} changed since it started",
@@ -203,7 +230,8 @@ impl Session {
         }
         files
             .iter()
-            .map(|file| {
+            .map(|touched| {
+                let file = &touched.name;
                 let requested = tree.repository.join(file);
                 let location = workspace
                     .locate(&requested.to_string_lossy())
@@ -214,19 +242,23 @@ impl Session {
                 {
                     return Err(format!("{file} is one the file tools don't write"));
                 }
-                let bytes = match fs::symlink_metadata(location.path()) {
-                    Ok(meta) if meta.is_file() => Some(
-                        fs::read(location.path())
-                            .map_err(|error| format!("{file} can't be read ({error})"))?,
+                let (bytes, permissions) = match fs::symlink_metadata(location.path()) {
+                    Ok(meta) if meta.is_file() => (
+                        Some(
+                            fs::read(location.path())
+                                .map_err(|error| format!("{file} can't be read ({error})"))?,
+                        ),
+                        Some(meta.permissions()),
                     ),
                     Ok(_) => return Err(format!("{file} isn't a file in your folder")),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
                     Err(error) => return Err(format!("{file} can't be read ({error})")),
                 };
                 Ok(Original {
                     location,
-                    name: file.clone(),
                     bytes,
+                    permissions,
+                    mode_changed: touched.mode_changed,
                 })
             })
             .collect()
@@ -243,7 +275,7 @@ impl Session {
             let op = self.writer.next_seq();
             if let Some(bytes) = &original.bytes {
                 self.writer
-                    .save_preimage(op, bytes)
+                    .save_preimage(op, bytes, original.permissions.clone())
                     .map_err(crate::record::StoreError::from)?;
             }
             self.append_synced(RecordBody::FileBefore(FileBefore {
@@ -254,7 +286,6 @@ impl Session {
             applied.push(AppliedFile {
                 op,
                 path: original.location.shown().to_owned(),
-                committed: original.bytes.is_some().then(|| original.name.clone()),
             });
         }
         Ok(applied)
@@ -276,37 +307,25 @@ impl Session {
     }
 }
 
-/// Puts back every file of a failed apply, as the starting commit has it,
-/// content and mode alike, which it matched before: Git restores the ones
-/// it had, and the ones it added are deleted. The ones that couldn't be,
-/// as paths are shown, each with why.
-pub(super) fn put_back(tree: &Worktree, originals: &[Original]) -> Vec<String> {
-    let mut unrestored: Vec<String> = originals
+/// Puts back every file of a failed apply as it was, content and
+/// permissions alike, and deletes the ones it added: the ones that
+/// couldn't be, as paths are shown, each with why.
+pub(super) fn put_back(originals: &[Original]) -> Vec<String> {
+    originals
         .iter()
-        .filter(|original| original.bytes.is_none())
-        .filter_map(|original| match fs::remove_file(original.location.path()) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                Some(format!("{} ({})", original.location.shown(), error.kind()))
-            }
-            _ => None,
+        .filter_map(|original| {
+            let path = original.location.path();
+            let done = match &original.bytes {
+                Some(bytes) => FileTools::restore(path, bytes, original.permissions.clone()),
+                None => match fs::remove_file(path) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                    _ => Ok(()),
+                },
+            };
+            done.err()
+                .map(|error| format!("{} ({})", original.location.shown(), error.kind()))
         })
-        .collect();
-    let committed: Vec<&Original> = originals
-        .iter()
-        .filter(|original| original.bytes.is_some())
-        .collect();
-    let names: Vec<String> = committed
-        .iter()
-        .map(|original| original.name.clone())
-        .collect();
-    if let Err(error) = tree.restore(&names) {
-        unrestored.extend(
-            committed
-                .iter()
-                .map(|original| format!("{} ({error})", original.location.shown())),
-        );
-    }
-    unrestored
+        .collect()
 }
 
 /// The hash of the regular file at `path`, never through a link, or

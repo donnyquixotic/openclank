@@ -17,10 +17,9 @@ use super::{Refusal, Session, SessionError};
 use crate::frontend::EventKind;
 use crate::hash::ContentHash;
 use crate::record::{
-    ApplyStarted, FileAtEnd, FileBefore, Op, Record, RecordBody, Seq, SessionId, ToolStatus, Undone,
+    ApplyStarted, FileAtEnd, FileBefore, Op, Record, RecordBody, Seq, ToolStatus, Undone,
 };
 use crate::tools::FileTools;
-use crate::workspace::worktree::Worktree;
 use crate::workspace::{Location, Workspace};
 
 const NOTHING: &str = "Nothing to undo.";
@@ -48,25 +47,12 @@ struct ChangedTurn {
     commands: u32,
     /// The agents it delegated to, in order.
     agents: Vec<String>,
-    /// For an apply, the writer's checkout and the files its starting
-    /// commit had, which Git puts back as the commit has them, mode
-    /// included.
-    restore: Option<(Worktree, Vec<String>)>,
 }
 
 impl ChangedTurn {
-    /// Takes in the apply this turn is: its files are its writes, and Git
-    /// puts back the ones the starting commit had, from `checkout`.
-    fn apply(&mut self, applied: &ApplyStarted, checkout: Option<&Worktree>) {
+    /// Takes in the apply this turn is: its files are its writes.
+    fn apply(&mut self, applied: &ApplyStarted) {
         self.input = format!("applying {}'s changes", applied.label);
-        self.restore = checkout.map(|tree| {
-            let committed = applied
-                .files
-                .iter()
-                .filter_map(|file| file.committed.clone())
-                .collect();
-            (tree.clone(), committed)
-        });
         self.writes.extend(
             applied
                 .files
@@ -81,6 +67,9 @@ struct Target {
     location: Location,
     /// What it held before the turn; `None` when it was absent.
     before: Option<Vec<u8>>,
+    /// Its permissions before the turn, as the kept copy carries them;
+    /// `None` when it was absent or the copy's can't be read.
+    permissions: Option<fs::Permissions>,
     /// Whether it exists now.
     exists: bool,
     /// Whether it changed after the turn ended, or the end is unknown.
@@ -144,7 +133,10 @@ impl Session {
         for target in &targets {
             let path = target.location.path();
             let (done, list) = match &target.before {
-                Some(bytes) => (FileTools::restore(path, bytes), &mut restored),
+                Some(bytes) => (
+                    FileTools::restore(path, bytes, target.permissions.clone()),
+                    &mut restored,
+                ),
                 None => (remove(path), &mut deleted),
             };
             match done {
@@ -153,11 +145,6 @@ impl Session {
                     failed.push(format!("{} ({})", target.location.shown(), error.kind()));
                 }
             }
-        }
-        if let Some((tree, files)) = &turn.restore
-            && let Err(error) = tree.restore(files)
-        {
-            failed.push(format!("{} ({error})", files.join(", ")));
         }
         self.append(RecordBody::Undone(Undone {
             turn: turn.turn,
@@ -238,18 +225,23 @@ impl Session {
                 Err(error) => return Found::Failed(error.kind().to_string()),
             },
         };
-        let now = match fs::symlink_metadata(location.path()) {
+        let permissions = before
+            .is_some()
+            .then(|| self.writer.preimage_permissions(op).ok())
+            .flatten();
+        let (now, permissions_now) = match fs::symlink_metadata(location.path()) {
             Ok(metadata) if !metadata.is_file() => {
                 return Found::Skipped("it is now not a file".to_owned());
             }
-            Ok(_) => match fs::read(location.path()) {
-                Ok(bytes) => Some(bytes),
+            Ok(metadata) => match fs::read(location.path()) {
+                Ok(bytes) => (Some(bytes), Some(metadata.permissions())),
                 Err(error) => return Found::Failed(error.kind().to_string()),
             },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (None, None),
             Err(error) => return Found::Failed(error.kind().to_string()),
         };
-        if before == now {
+        // Back as it was, content and permissions alike.
+        if before == now && (permissions.is_none() || permissions == permissions_now) {
             return Found::Back;
         }
         let hash_now = now
@@ -264,6 +256,7 @@ impl Session {
         Found::Target(Target {
             location,
             before,
+            permissions,
             exists: now.is_some(),
             changed,
         })
@@ -278,18 +271,8 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
     let mut current = None;
     let mut started: HashMap<Op, (u32, String)> = HashMap::new();
     let mut undone = HashSet::new();
-    let mut checkouts: HashMap<SessionId, Worktree> = HashMap::new();
     for record in records {
         match &record.body {
-            RecordBody::Delegated(delegated) => {
-                if let Some(checkout) = &delegated.checkout {
-                    let path = Path::new(&checkout.path);
-                    checkouts.insert(
-                        delegated.child,
-                        Worktree::at(path, &checkout.branch, &checkout.base),
-                    );
-                }
-            }
             RecordBody::UserInput(input) => {
                 inputs.insert(record.seq, &input.text);
             }
@@ -354,7 +337,7 @@ fn newest_changed(records: &[Record]) -> Option<ChangedTurn> {
             // An apply is a turn of its own, whose writes are its files.
             RecordBody::ApplyStarted(applied) => {
                 if let Some(turn) = current.and_then(|turn| turns.get_mut(&turn)) {
-                    turn.apply(applied, checkouts.get(&applied.child));
+                    turn.apply(applied);
                 }
             }
             RecordBody::Undone(done) if done.failed.is_empty() => {

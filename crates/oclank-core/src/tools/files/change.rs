@@ -151,30 +151,41 @@ impl FileTools {
 }
 
 impl FileTools {
-    /// Writes `bytes` to `path` as a saved change is written, for `/undo`.
-    /// What the session has read stays as it was, so the model reads the
-    /// file again before it edits it.
+    /// Writes `bytes` to `path` with `permissions` as a saved change is
+    /// written, for `/undo` and for putting back a failed apply; `None`
+    /// keeps the file's own. What the session has read stays as it was, so
+    /// the model reads the file again before it edits it.
     ///
     /// # Errors
     ///
     /// As [`FileTools::save`].
-    pub fn restore(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        save(path, bytes)
+    pub fn restore(
+        path: &Path,
+        bytes: &[u8],
+        permissions: Option<fs::Permissions>,
+    ) -> io::Result<()> {
+        save_with(path, bytes, permissions)
     }
 }
 
 /// Writes `bytes` to a fresh file beside `target` and renames it into place,
-/// creating missing directories first.
+/// creating missing directories first, keeping the target's permissions.
 fn save(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    save_with(target, bytes, None)
+}
+
+/// As [`save`], with `permissions` in place of the target's own.
+fn save_with(target: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     };
     fs::create_dir_all(dir)?;
-    let permissions = match fs::metadata(target) {
-        Ok(metadata) => Some(metadata.permissions()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
+    let permissions = match (permissions, fs::metadata(target)) {
+        (Some(permissions), _) => Some(permissions),
+        (None, Ok(metadata)) => Some(metadata.permissions()),
+        (None, Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
+        (None, Err(error)) => return Err(error),
     };
     let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
     let temporary = dir.join(format!(

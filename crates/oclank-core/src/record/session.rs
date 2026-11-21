@@ -300,10 +300,6 @@ pub struct Applied {
 pub struct AppliedFile {
     pub op: Op,
     pub path: String,
-    /// Its path from the repository's top, as Git names it; `None` for a
-    /// file the starting commit didn't have.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub committed: Option<String>,
 }
 
 /// An apply of `child`'s work failed as it wrote, and what it had written

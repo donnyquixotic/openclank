@@ -204,7 +204,7 @@ impl Worktree {
     ///
     /// Returns why `git` couldn't stage or list a change, a change that
     /// isn't to a regular file, or a name that isn't text.
-    pub fn patch(&self) -> io::Result<(Vec<u8>, Vec<String>)> {
+    pub fn patch(&self) -> io::Result<(Vec<u8>, Vec<Touched>)> {
         git(&self.path, ["add", "-A"])?;
         let listed = git(
             &self.path,
@@ -306,31 +306,6 @@ impl Worktree {
                 text(&output.stderr).trim()
             )))
         }
-    }
-
-    /// Puts `files`, named from the repository's top, back in the
-    /// repository's own folder as the commit the worktree started from has
-    /// them, content and mode alike.
-    ///
-    /// # Errors
-    ///
-    /// Returns why `git` couldn't restore them.
-    pub fn restore(&self, files: &[String]) -> io::Result<()> {
-        if files.is_empty() {
-            return Ok(());
-        }
-        let named: Vec<String> = files
-            .iter()
-            .map(|file| format!(":(literal){file}"))
-            .collect();
-        let source = format!("--source={}", self.base);
-        git(
-            &self.repository,
-            ["restore", source.as_str(), "--worktree", "--"]
-                .into_iter()
-                .chain(named.iter().map(String::as_str)),
-        )?;
-        Ok(())
     }
 
     /// Removes the worktree, its uncommitted work included, and its branch.
@@ -539,9 +514,19 @@ fn plain(path: &Path) -> PathBuf {
     }
 }
 
-/// The paths of `git diff --raw -z` output, each of whose old and new
+/// A file a writer's patch touches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Touched {
+    /// From the repository's top.
+    pub name: String,
+    /// Whether its executable bit changed; never for a file added or
+    /// removed.
+    pub mode_changed: bool,
+}
+
+/// The files of `git diff --raw -z` output, each of whose old and new
 /// modes is a regular file's, or none.
-fn regular_changes(listed: &[u8]) -> io::Result<Vec<String>> {
+fn regular_changes(listed: &[u8]) -> io::Result<Vec<Touched>> {
     let mut fields = listed
         .split(|&byte| byte == 0)
         .filter(|field| !field.is_empty());
@@ -551,13 +536,18 @@ fn regular_changes(listed: &[u8]) -> io::Result<Vec<String>> {
             .map_err(|_| io::Error::other("a file's name in its checkout isn't text"))?;
         // `:<old mode> <new mode> <old id> <new id> <status>`
         let meta = text(meta);
-        let mut modes = meta.trim_start_matches(':').split(' ').take(2);
-        if !modes.all(|mode| matches!(mode, "100644" | "100755" | "000000")) {
+        let modes: Vec<&str> = meta.trim_start_matches(':').split(' ').take(2).collect();
+        if !modes
+            .iter()
+            .all(|mode| matches!(*mode, "100644" | "100755" | "000000"))
+        {
             return Err(io::Error::other(format!(
                 "{name} is a link or a submodule, which isn't applied"
             )));
         }
-        files.push(name);
+        // A file added or removed has no mode on one side.
+        let mode_changed = !modes.contains(&"000000") && modes.first() != modes.get(1);
+        files.push(Touched { name, mode_changed });
     }
     Ok(files)
 }

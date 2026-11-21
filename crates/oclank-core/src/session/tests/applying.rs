@@ -3,7 +3,7 @@
 //! discards it; and what's left is named at a quit and a resume.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
 use super::delegate::{Delegation, delegating};
@@ -404,29 +404,34 @@ fn a_link_in_the_checkout_refuses_the_apply_and_nothing_follows_it() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_cant_be_put_back_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+
     use crate::session::apply::{Original, put_back};
-    use crate::workspace::worktree::Worktree;
-    let (d, _, checkout) = one_writer();
+    let (d, _, _) = one_writer();
     let repo = d.root.join("repo");
-    fs::write(repo.join("stray.txt"), "applied\n").unwrap();
+    let locked = repo.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("file.txt"), "applied\n").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
     let workspace = d.session.files.as_ref().unwrap().workspace();
     let location = workspace
-        .locate(&repo.join("stray.txt").to_string_lossy())
+        .locate(&locked.join("file.txt").to_string_lossy())
         .unwrap();
-    let tree = Worktree::at(Path::new(&checkout.path), &checkout.branch, &checkout.base);
-    // Said to have been in the commit, which hasn't it: Git can't restore it.
-    let unrestored = put_back(
-        &tree,
-        &[Original {
-            location,
-            name: "stray.txt".to_owned(),
-            bytes: Some(b"before\n".to_vec()),
-        }],
-    );
+    let unrestored = put_back(&[Original {
+        location,
+        bytes: Some(b"before\n".to_vec()),
+        permissions: None,
+        mode_changed: false,
+    }]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(unrestored.len(), 1, "{unrestored:?}");
-    assert!(unrestored[0].starts_with("stray.txt"), "{unrestored:?}");
+    assert!(
+        unrestored[0].starts_with("locked/file.txt"),
+        "{unrestored:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -459,8 +464,7 @@ fn a_failed_apply_puts_back_a_deleted_executable_as_it_was_and_tells_the_model_n
         .unwrap()
         .permissions()
         .mode();
-    // Git keeps the executable bit; the rest follows your umask.
-    assert_eq!(mode & 0o100, 0o100, "{mode:o}");
+    assert_eq!(mode & 0o777, 0o755, "{mode:o}");
     d.say("And?");
     let told = format!("{:?}", d.provider.requests().last().unwrap().messages);
     assert!(!told.contains("The user applied"), "{told}");
@@ -482,31 +486,189 @@ fn an_apply_cut_short_leaves_the_work_to_apply_again() {
     assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "new\n");
 }
 
+/// The exact permission bits of the file at `path`.
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// A session over a repository whose `secret.txt` is 0600 and `run.sh`
+/// 0700, whose writer changed both files' content and wrote `then`.
+#[cfg(unix)]
+fn private_files(then: &[(&str, &str)]) -> Delegation {
+    let mut agents = vec![
+        reading("r1", "secret.txt"),
+        writing("w1", "secret.txt", "new secret\n"),
+        reading("r2", "run.sh"),
+        writing("w2", "run.sh", "#!/bin/sh\necho new\n"),
+    ];
+    for (n, (path, content)) in then.iter().enumerate() {
+        agents.push(writing(&format!("t{n}"), path, content));
+    }
+    agents.push(reply("Done."));
+    let mut d = session(
+        vec![delegating("worker", "Change files."), reply("Waiting.")],
+        agents,
+    );
+    let repo = d.root.join("repo");
+    fs::write(repo.join("secret.txt"), "secret\n").unwrap();
+    fs::write(repo.join("run.sh"), "#!/bin/sh\n").unwrap();
+    set_mode(&repo.join("run.sh"), 0o755);
+    git(&repo, &["add", "secret.txt", "run.sh"]);
+    git(&repo, &["commit", "-q", "-m", "private"]);
+    // Permissions Git doesn't track, beyond the executable bit.
+    set_mode(&repo.join("secret.txt"), 0o600);
+    set_mode(&repo.join("run.sh"), 0o700);
+    d.say("Change files.");
+    d.finish_agents();
+    d
+}
+
 #[cfg(unix)]
 #[test]
-fn undo_puts_back_an_applied_change_of_only_a_files_mode() {
-    use std::os::unix::fs::PermissionsExt;
+fn a_content_only_apply_keeps_each_files_permissions_and_undo_puts_them_back_exactly() {
+    let mut d = private_files(&[]);
+    let (child, _) = writers(&d).remove(0);
+    apply(&mut d, child);
+    let repo = d.root.join("repo");
+    assert_eq!(
+        fs::read_to_string(repo.join("secret.txt")).unwrap(),
+        "new secret\n"
+    );
+    assert_eq!(mode(&repo.join("secret.txt")), 0o600);
+    assert_eq!(mode(&repo.join("run.sh")), 0o700);
+    // A later change of only its mode; /undo puts back what it had before.
+    set_mode(&repo.join("run.sh"), 0o750);
+    d.session
+        .handle(Inbound::Command(Command::Undo { confirmed: None }), None)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(repo.join("secret.txt")).unwrap(),
+        "secret\n"
+    );
+    assert_eq!(mode(&repo.join("secret.txt")), 0o600);
+    assert_eq!(mode(&repo.join("run.sh")), 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_apply_puts_each_file_back_with_its_exact_permissions() {
+    let mut d = private_files(&[("locked/new.txt", "n\n")]);
+    let (child, _) = writers(&d).remove(0);
+    let repo = d.root.join("repo");
+    let locked = repo.join("locked");
+    fs::create_dir(&locked).unwrap();
+    set_mode(&locked, 0o555);
+    apply(&mut d, child);
+    set_mode(&locked, 0o755);
+    assert_eq!(
+        fs::read_to_string(repo.join("secret.txt")).unwrap(),
+        "secret\n"
+    );
+    assert_eq!(mode(&repo.join("secret.txt")), 0o600);
+    assert_eq!(
+        fs::read_to_string(repo.join("run.sh")).unwrap(),
+        "#!/bin/sh\n"
+    );
+    assert_eq!(mode(&repo.join("run.sh")), 0o700);
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_puts_back_an_applied_change_of_only_a_files_mode_exactly() {
     let mut d = session(
         vec![delegating("worker", "Make a file."), reply("Waiting.")],
         vec![writing("w1", "other.txt", "o\n"), reply("Done.")],
     );
     let repo = d.root.join("repo");
     fs::write(repo.join("run.sh"), "#!/bin/sh\n").unwrap();
-    fs::set_permissions(repo.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    set_mode(&repo.join("run.sh"), 0o755);
     git(&repo, &["add", "run.sh"]);
     git(&repo, &["commit", "-q", "-m", "script"]);
+    set_mode(&repo.join("run.sh"), 0o700);
     d.say("Make a file.");
     d.finish_agents();
     let (child, checkout) = writers(&d).remove(0);
-    let theirs = Path::new(&checkout.path).join("run.sh");
-    fs::set_permissions(&theirs, fs::Permissions::from_mode(0o644)).unwrap();
+    set_mode(&Path::new(&checkout.path).join("run.sh"), 0o644);
     apply(&mut d, child);
-    // Git keeps the executable bit; the rest follows your umask.
-    let executable = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o100 != 0;
-    assert!(!executable(&repo.join("run.sh")));
+    assert_eq!(
+        mode(&repo.join("run.sh")) & 0o100,
+        0,
+        "the writer's mode lands"
+    );
     d.session
         .handle(Inbound::Command(Command::Undo { confirmed: None }), None)
         .unwrap();
-    assert!(executable(&repo.join("run.sh")));
+    assert_eq!(mode(&repo.join("run.sh")), 0o700);
     assert!(!repo.join("other.txt").exists());
+}
+
+#[test]
+fn undo_leaves_alone_an_applied_file_whose_copy_wasnt_kept() {
+    let (mut d, child, _) = one_writer();
+    apply(&mut d, child);
+    let repo = d.root.join("repo");
+    // The copy of kept.txt's content before the apply is gone, and you
+    // changed the file since.
+    let op = d
+        .records()
+        .0
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::ApplyStarted(started) => started
+                .files
+                .iter()
+                .find(|file| file.path == "kept.txt")
+                .map(|file| file.op),
+            _ => None,
+        })
+        .unwrap();
+    let copy = find_file(&d.store.0, &op.to_string()).unwrap();
+    fs::remove_file(copy).unwrap();
+    fs::write(repo.join("kept.txt"), "yours since\n").unwrap();
+    d.session
+        .handle(Inbound::Command(Command::Undo { confirmed: None }), None)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(repo.join("kept.txt")).unwrap(),
+        "yours since\n"
+    );
+    let skipped = d.records().0.iter().find_map(|record| match &record.body {
+        RecordBody::Undone(done) => Some(done.skipped.clone()),
+        _ => None,
+    });
+    assert!(
+        skipped
+            .unwrap()
+            .iter()
+            .any(|why| why.starts_with("kept.txt (what it held before wasn't kept)")),
+    );
+}
+
+/// The file named `name` in an `undo` folder somewhere beneath `dir`.
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            find_file(&path, name)
+        } else {
+            (path.file_name()? == name && path.parent()?.file_name()? == "undo").then_some(path)
+        }
+    })
+}
+
+#[test]
+fn a_lands_a_deletion_without_complaint() {
+    let (mut d, child, checkout) = one_writer();
+    fs::remove_file(Path::new(&checkout.path).join("kept.txt")).unwrap();
+    apply(&mut d, child);
+    assert!(!d.root.join("repo").join("kept.txt").exists());
+    assert_eq!(errors(&d), Vec::<String>::new());
 }
