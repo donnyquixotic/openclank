@@ -37,6 +37,10 @@ pub(super) struct Agent {
     task: String,
     /// How it ended, once its report came.
     ending: Option<AgentEnding>,
+    /// The model of its request in flight.
+    requesting: Option<String>,
+    /// Whether it runs in the background, keeping its own mode.
+    background: bool,
 }
 
 impl Agent {
@@ -72,6 +76,8 @@ impl App {
                 tools: HashMap::new(),
                 task: String::new(),
                 ending: None,
+                requesting: None,
+                background: delegated.label.is_some(),
             },
         );
         if delegated.label.is_some() {
@@ -82,37 +88,21 @@ impl App {
     /// Takes in `event` when it is a delegated agent's, and says whether
     /// it was.
     pub(super) fn agent_event(&mut self, event: &Event) -> bool {
-        let Some(agent) = self.agents.get_mut(&event.session) else {
+        if !self.agents.contains_key(&event.session) {
             return false;
-        };
+        }
         // Its text, meter and allowed changes aren't shown.
         let EventKind::Record(appended) = &event.kind else {
             return true;
         };
         let body = &appended.record.body;
-        self.status.agent_record(body);
+        self.agent_record(event.session, body);
+        let Some(agent) = self.agents.get(&event.session) else {
+            return true;
+        };
         let mut asked = None;
         let mut answered = None;
         match body {
-            RecordBody::RequestStarted(started) if started.attempt == 1 => agent.steps += 1,
-            RecordBody::RequestOutcome(outcome) => {
-                agent.spent = agent
-                    .spent
-                    .checked_add(outcome.cost_usd)
-                    .unwrap_or(agent.spent);
-            }
-            RecordBody::ToolCall(call) => {
-                agent.tools.insert(call.op, call.tool.clone());
-            }
-            RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
-            RecordBody::UserInput(input) if agent.task.is_empty() => {
-                input
-                    .text
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .clone_into(&mut agent.task);
-            }
             RecordBody::Error(error) => {
                 self.transcript
                     .agent_error(&format!("{}: {}", agent.name, error.message));
@@ -143,7 +133,47 @@ impl App {
         if let Some(op) = answered {
             self.close_prompt(Some(event.session), op);
         }
+        self.refresh_tasks();
         true
+    }
+
+    /// Takes one record of the agent `session` into what is known of it, as
+    /// it happens or from a resumed session's history: its requests count
+    /// with the session's, and its mode is the session's unless it runs in
+    /// the background.
+    pub(super) fn agent_record(&mut self, session: SessionId, body: &RecordBody) {
+        let Some(agent) = self.agents.get_mut(&session) else {
+            return;
+        };
+        match body {
+            RecordBody::RequestStarted(started) => {
+                if started.attempt == 1 {
+                    agent.steps += 1;
+                }
+                agent.requesting = Some(format!("{}/{}", started.endpoint, started.model));
+            }
+            RecordBody::RequestOutcome(outcome) => {
+                agent.spent = agent
+                    .spent
+                    .checked_add(outcome.cost_usd)
+                    .unwrap_or(agent.spent);
+                self.status.agent_request(agent.requesting.clone(), outcome);
+            }
+            RecordBody::Mode(_) if !agent.background => self.status.record(body),
+            RecordBody::ToolCall(call) => {
+                agent.tools.insert(call.op, call.tool.clone());
+            }
+            RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
+            RecordBody::UserInput(input) if agent.task.is_empty() => {
+                input
+                    .text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .clone_into(&mut agent.task);
+            }
+            _ => {}
+        }
     }
 
     /// Shows the line a background agent's report ends it with.
@@ -157,13 +187,37 @@ impl App {
             None => format!("{} {how}", report.label),
         };
         self.transcript.notice(&[line]);
+        self.refresh_tasks();
     }
 
     /// Opens `/tasks`: each background agent of the session, with its
     /// task and how far it got.
     pub(super) fn open_tasks(&mut self) {
-        let items: Vec<String> = self
-            .background
+        match Picker::new("Background agents:", self.task_rows(), 0) {
+            Some(picker) => {
+                let picker = picker.with_keys("↑↓ to move, x to stop, X to stop all, Esc to close");
+                self.picker = Some((picker, Picking::Tasks));
+            }
+            None => self
+                .transcript
+                .notice(&["No agent has run in the background in this session."]),
+        }
+    }
+
+    /// Shows the agents as they are now in `/tasks`, if it's open.
+    fn refresh_tasks(&mut self) {
+        if matches!(self.picker, Some((_, Picking::Tasks))) {
+            let rows = self.task_rows();
+            if let Some((picker, _)) = &mut self.picker {
+                picker.set_items(rows);
+            }
+        }
+    }
+
+    /// One row of `/tasks` for each background agent, in the order they
+    /// started.
+    fn task_rows(&self) -> Vec<String> {
+        self.background
             .iter()
             .filter_map(|child| self.agents.get(child))
             .map(|agent| {
@@ -173,16 +227,7 @@ impl App {
                 };
                 format!("{}  {}  {state}", agent.name, agent.task)
             })
-            .collect();
-        match Picker::new("Background agents:", items, 0) {
-            Some(picker) => {
-                let picker = picker.with_keys("↑↓ to move, x to stop, X to stop all, Esc to close");
-                self.picker = Some((picker, Picking::Tasks));
-            }
-            None => self
-                .transcript
-                .notice(&["No agent has run in the background in this session."]),
-        }
+            .collect()
     }
 
     /// Stops every background agent for `all`, and otherwise the one at

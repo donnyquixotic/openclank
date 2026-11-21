@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use oclank_core::frontend::{ContextUse, Event, EventKind};
-use oclank_core::record::{Money, PermissionMode, RecordBody, Spending, Usage};
+use oclank_core::record::{Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage};
 use oclank_core::tools::command::FullAuto;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -40,8 +40,6 @@ pub(crate) struct Status {
     by_model: Vec<(String, Spending, u64)>,
     /// The model of the session's request in flight.
     requesting: Option<String>,
-    /// The model of an agent's request in flight.
-    agent_requesting: Option<String>,
     /// A turn is open.
     turn: bool,
     /// A `!command` or a compaction's summary is running outside a turn.
@@ -137,26 +135,16 @@ impl Status {
         }
     }
 
-    /// Takes in one record of a delegated agent's session, whose requests
-    /// count with the session's and whose mode is the session's.
-    pub(crate) fn agent_record(&mut self, body: &RecordBody) {
-        match body {
-            RecordBody::RequestStarted(started) => {
-                self.agent_requesting = Some(format!("{}/{}", started.endpoint, started.model));
-            }
-            RecordBody::RequestOutcome(outcome) => {
-                self.used = self.used.saturating_add(outcome.usage);
-                self.requests = self.requests.saturating_add(1);
-                self.agents = self
-                    .agents
-                    .checked_add(outcome.cost_usd)
-                    .unwrap_or(self.agents);
-                let model = self.agent_requesting.clone();
-                self.count(model, outcome.cost_usd);
-            }
-            RecordBody::Mode(set) => self.mode = Some(set.mode),
-            _ => {}
-        }
+    /// Counts a delegated agent's request of `model`, which ended as
+    /// `outcome`, with the session's.
+    pub(crate) fn agent_request(&mut self, model: Option<String>, outcome: &RequestOutcome) {
+        self.used = self.used.saturating_add(outcome.usage);
+        self.requests = self.requests.saturating_add(1);
+        self.agents = self
+            .agents
+            .checked_add(outcome.cost_usd)
+            .unwrap_or(self.agents);
+        self.count(model, outcome.cost_usd);
     }
 
     /// Counts one request of `model` that cost `cost`.

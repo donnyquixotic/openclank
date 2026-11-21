@@ -1622,6 +1622,124 @@ mod delegation {
         assert!(format!("{backend:?}").contains("auto-edit"));
     }
 
+    /// `child`'s request of `model` as op `op`, started and then done for
+    /// a cent.
+    fn requested(child: &str, model: &str, op: u64) -> [Event; 2] {
+        [
+            in_session(
+                child,
+                RecordBody::RequestStarted(RequestStarted {
+                    op: Seq(op),
+                    attempt: 1,
+                    endpoint: "openrouter".to_owned(),
+                    model: model.to_owned(),
+                }),
+            ),
+            in_session(
+                child,
+                RecordBody::RequestOutcome(RequestOutcome {
+                    op: Seq(op),
+                    attempt: 1,
+                    status: RequestStatus::Completed,
+                    error: None,
+                    usage: Usage::default(),
+                    cost_usd: Some("0.01".parse::<Money>().unwrap()),
+                    stop_reason: None,
+                }),
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_background_agents_mode_is_its_own_and_not_the_status_lines() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_session(
+            CHILD,
+            RecordBody::Mode(oclank_core::record::ModeSet {
+                mode: oclank_core::record::PermissionMode::AutoEdit,
+            }),
+        ));
+        let (backend, _) = drawn(&app, 80, 4);
+        assert!(!format!("{backend:?}").contains("auto-edit"));
+    }
+
+    #[test]
+    fn agents_requesting_at_once_count_each_request_by_its_own_model() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "reviewer-1"));
+        let [first_started, first_done] = requested(CHILD, "vendor/cheap", 4);
+        let [second_started, second_done] = requested(SECOND, "vendor/strict", 4);
+        for event in [first_started, second_started, first_done, second_done] {
+            app.apply(&event);
+        }
+        let cost = app.status.cost().join("\n");
+        assert!(
+            cost.contains("openrouter/vendor/cheap   $0.01  1 request"),
+            "{cost}"
+        );
+        assert!(
+            cost.contains("openrouter/vendor/strict  $0.01  1 request"),
+            "{cost}"
+        );
+    }
+
+    #[test]
+    fn an_open_tasks_list_shows_the_agents_as_they_are_now() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&tasked(CHILD, "Find the retries."));
+        app.submitted("/tasks".to_owned());
+        assert!(screen(&app).contains("0 steps"));
+        for event in requested(CHILD, "vendor/cheap", 4) {
+            app.apply(&event);
+        }
+        let menu = screen(&app);
+        assert!(
+            menu.contains("explorer-1  Find the retries.  1 step · $0.01"),
+            "{menu}"
+        );
+    }
+
+    #[test]
+    fn a_resumed_session_rebuilds_its_background_agents_for_tasks() {
+        let mut app = app();
+        let mut records = vec![
+            in_background(CHILD, "explorer-1"),
+            tasked(CHILD, "Find the retries."),
+        ];
+        records.extend(requested(CHILD, "vendor/cheap", 4));
+        records.push(in_session(
+            PARENT,
+            RecordBody::AgentReport(AgentReport {
+                child: id(CHILD),
+                label: "explorer-1".to_owned(),
+                ending: AgentEnding::Finished,
+                text: "Done.".to_owned(),
+            }),
+        ));
+        let records: Vec<Record> = records
+            .into_iter()
+            .map(|event| match event.kind {
+                EventKind::Record(appended) => appended.record,
+                _ => unreachable!(),
+            })
+            .collect();
+        app.history(&records);
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("explorer-1 finished · 1 step · $0.01"),
+            "{text}"
+        );
+        app.submitted("/tasks".to_owned());
+        let menu = screen(&app);
+        assert!(
+            menu.contains("explorer-1  Find the retries.  finished · 1 step · $0.01"),
+            "{menu}"
+        );
+    }
+
     #[test]
     fn a_resumed_session_counts_its_agents_spending() {
         let mut app = app();

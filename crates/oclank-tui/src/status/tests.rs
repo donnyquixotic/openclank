@@ -224,8 +224,10 @@ fn cost_breaks_the_spending_down_by_model_once_there_are_several() {
     status.record(&started("vendor/sonnet"));
     status.record(&outcome("0.1"));
     // An agent's requests count by their own model too.
-    status.agent_record(&started("vendor/sonnet"));
-    status.agent_record(&outcome("0.02"));
+    let RecordBody::RequestOutcome(agents) = outcome("0.02") else {
+        unreachable!()
+    };
+    status.agent_request(Some("openrouter/vendor/sonnet".to_owned()), &agents);
     assert_eq!(
         status.cost()[1..3],
         [

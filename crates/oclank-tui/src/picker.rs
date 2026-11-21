@@ -51,6 +51,16 @@ impl Picker {
         }
     }
 
+    /// Replaces the items with `items`, as they are now, keeping the
+    /// selection where it can; an empty list leaves them as they were.
+    pub(crate) fn set_items(&mut self, items: Vec<String>) {
+        if items.is_empty() {
+            return;
+        }
+        self.selected = self.selected.min(items.len() - 1);
+        self.items = items;
+    }
+
     /// The index of the selected item.
     pub(crate) const fn selected(&self) -> usize {
         self.selected

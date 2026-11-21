@@ -263,7 +263,7 @@ impl App {
     pub fn history(&mut self, records: &[Record]) {
         for record in records {
             if self.agents.contains_key(&record.session) {
-                self.status.agent_record(&record.body);
+                self.agent_record(record.session, &record.body);
                 continue;
             }
             match &record.body {

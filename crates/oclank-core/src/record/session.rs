@@ -263,9 +263,10 @@ pub enum AgentEnding {
     Finished,
     /// It stopped at its step limit or on an error.
     Failed,
-    /// You stopped it, or quit; its report waits for the next turn.
+    /// You stopped it; its report waits for the next turn.
     Stopped,
-    /// The session ended while it ran, as resume found it.
+    /// The session ended while it ran, by a quit or otherwise; its report
+    /// waits for the next turn.
     Interrupted,
 }
 
