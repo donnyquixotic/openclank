@@ -43,16 +43,17 @@ pub(super) struct Running {
     sandbox: Sandbox,
     stop: CancellationToken,
     live: Arc<Mutex<Live>>,
-    /// Bytes of `live`'s text already passed to the front-end.
+    /// Bytes of `live`'s output already passed to the front-end.
     passed: usize,
-    finished: oneshot::Receiver<Finished>,
+    /// How its run ended, sent once it has printed everything.
+    exited: oneshot::Receiver<Result<Exit, CommandError>>,
 }
 
 /// A background command's output as it arrives, and the session's task to
 /// wake when more does.
 struct Live {
     /// Its first 8 MB are kept, as a command's saved output is; `None` once
-    /// the command ended.
+    /// the session took it, after the command ended.
     output: Option<OutputCollector<Arc<Redactor>>>,
     waker: Option<Waker>,
 }
@@ -82,7 +83,7 @@ impl Session {
             output: Some(OutputCollector::new(Arc::clone(&self.redactor))),
             waker: None,
         }));
-        let (sender, finished) = oneshot::channel();
+        let (sender, exited) = oneshot::channel();
         let command = call.command().to_owned();
         let until = Stop::new(stop.clone(), Instant::now() + NO_TIMEOUT);
         let shared = Arc::clone(&live);
@@ -92,9 +93,8 @@ impl Session {
                 let ended = backend.run(&call, sandbox, &until, &mut |bytes| {
                     lock(&shared).push(bytes);
                 });
-                let output = lock(&shared).output.take().map(OutputCollector::finish);
                 // A dropped receiver means the session no longer waits.
-                sender.send((ended, output.unwrap_or_default())).ok();
+                sender.send(ended).ok();
             })
             .map_err(SessionError::ToolThread)?;
         self.commands.push(Running {
@@ -104,7 +104,7 @@ impl Session {
             stop,
             live,
             passed: 0,
-            finished,
+            exited,
         });
         let text = format!(
             "Started command-{op} in the background. read_output with id {op} reads its output so far, and stop_command with id {op} stops it. Its end comes as a message when it exits by itself; go on meanwhile."
@@ -113,45 +113,53 @@ impl Session {
     }
 
     /// Passes the output each background command printed since to the
-    /// front-end, and keeps each that ended for its record.
+    /// front-end, and keeps each that ended for its record, once all it
+    /// printed is passed on.
     pub(super) fn poll_commands(&mut self, cx: &mut Context<'_>) {
         let mut at = 0;
         while let Some(running) = self.commands.get_mut(at) {
-            let text = {
-                let mut live = lock(&running.live);
-                live.waker = Some(cx.waker().clone());
-                let saved = live.output.as_ref().map_or("", OutputCollector::saved);
-                let text = saved.get(running.passed..).unwrap_or_default().to_owned();
-                running.passed += text.len();
-                text
+            // Polled first: a command that ended has pushed all it printed.
+            let exited = Pin::new(&mut running.exited).poll(cx);
+            let mut live = lock(&running.live);
+            live.waker = Some(cx.waker().clone());
+            let output = exited
+                .is_ready()
+                .then(|| live.output.take().map(OutputCollector::finish))
+                .flatten();
+            let printed = match &output {
+                Some(output) => output.saved.as_ref().unwrap_or(&output.shown),
+                None => live.output.as_ref().map_or("", OutputCollector::saved),
             };
+            let text = printed.get(running.passed..).unwrap_or_default().to_owned();
+            drop(live);
+            running.passed += text.len();
             let op = running.op;
-            let polled = Pin::new(&mut running.finished).poll(cx);
             if !text.is_empty() {
                 self.emit(EventKind::CommandOutput { op, text });
             }
-            let Poll::Ready(finished) = polled else {
+            let Poll::Ready(exited) = exited else {
                 at += 1;
                 continue;
             };
             let running = self.commands.remove(at);
             // A thread that panicked dropped its sender.
-            let finished = finished.unwrap_or_else(|_| {
-                let lost = CommandError::Unconfirmed("its thread ended without a result".into());
-                (Err(lost), CommandOutput::default())
+            let result = exited.unwrap_or_else(|_| {
+                Err(CommandError::Unconfirmed(
+                    "its thread ended without a result".into(),
+                ))
             });
             self.commands_ended.push(Ended {
                 op,
                 command: running.command,
                 sandbox: running.sandbox,
                 stopped: running.stop.is_cancelled(),
-                finished,
+                finished: (result, output.unwrap_or_default()),
             });
         }
     }
 
     /// Records the end of each background command that ended, in the order
-    /// they ended, saving the whole of output too long to show.
+    /// they ended, saving its whole output for `read_output`.
     pub(super) fn record_command_ends(&mut self) -> Result<(), SessionError> {
         for ended in mem::take(&mut self.commands_ended) {
             let (result, output) = ended.finished;
@@ -160,15 +168,26 @@ impl Session {
             } else {
                 (CommandEnding::Exited, "ended")
             };
-            let described = self.describe(ended.op, result, ended.sandbox, &output);
+            let (_, exit, _, heading) = super::shell::ending_in(result, ended.sandbox);
+            let printed = output.saved.unwrap_or(output.shown);
+            // The output stays out of the message, which no model's window
+            // could then be too small for.
+            let read = if printed.is_empty() {
+                "It printed nothing.".to_owned()
+            } else {
+                match self.writer.save_output(ended.op, &printed) {
+                    Ok(()) => format!("read_output with id {} reads its output.", ended.op),
+                    Err(error) => format!("Its output could not be saved: {error}."),
+                }
+            };
             let text = self.bounded(&format!(
-                "The background command command-{} `{}` {how}. {}",
-                ended.op, ended.command, described.text
+                "The background command command-{} `{}` {how}. {heading} {read}",
+                ended.op, ended.command
             ));
             self.append(RecordBody::BackgroundCommandEnded(BackgroundCommandEnded {
                 op: ended.op,
                 ending,
-                exit: described.exit,
+                exit,
                 text,
             }))?;
         }

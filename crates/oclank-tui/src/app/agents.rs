@@ -222,7 +222,7 @@ impl App {
         match Picker::new("In the background:", self.task_rows(), 0) {
             Some(picker) => {
                 let picker = picker
-                    .with_keys("↑↓ to move, Enter to open, x to stop, X to stop all, a to apply, d to discard, Esc to close");
+                    .with_keys("↑↓ to move, Enter to open, x to stop, X to stop the agents, a to apply, d to discard, Esc to close");
                 self.picker = Some((picker, Picking::Tasks));
             }
             None => self

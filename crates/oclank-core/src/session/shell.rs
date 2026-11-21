@@ -132,11 +132,7 @@ impl Session {
         sandbox: Sandbox,
         output: &CommandOutput,
     ) -> Described {
-        let (status, exit, class, mut heading) = ending(ended);
-        // Said, never guessed at: a failure inside may be the sandbox's.
-        if sandbox != Sandbox::Outside && status == ToolStatus::Error && exit.is_some() {
-            heading.push_str(" It ran in the sandbox.");
-        }
+        let (status, exit, class, mut heading) = ending_in(ended, sandbox);
         if let Some(saved) = &output.saved {
             heading = match self.writer.save_output(op, saved) {
                 Ok(()) => format!(
@@ -209,6 +205,19 @@ pub(super) struct Described {
     heading: String,
     /// The heading, then the output shown.
     pub(super) text: String,
+}
+
+/// As [`ending`], for a command that ran in `sandbox`.
+pub(super) fn ending_in(
+    ended: Result<Exit, CommandError>,
+    sandbox: Sandbox,
+) -> (ToolStatus, Option<Exit>, Option<ErrorClass>, String) {
+    let (status, exit, class, mut heading) = ending(ended);
+    // Said, never guessed at: a failure inside may be the sandbox's.
+    if sandbox != Sandbox::Outside && status == ToolStatus::Error && exit.is_some() {
+        heading.push_str(" It ran in the sandbox.");
+    }
+    (status, exit, class, heading)
 }
 
 /// How a command's end is recorded: its status, its exit, the class of its

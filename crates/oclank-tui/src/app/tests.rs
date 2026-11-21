@@ -1654,7 +1654,10 @@ mod delegation {
         app.apply(&in_background(CHILD, "worker-1"));
         app.apply(&in_background(SECOND, "worker-2"));
         app.submitted("/tasks".to_owned());
-        assert!(screen(&app).contains("a to apply, d to discard"));
+        // The keys' line is wider than the screen, so it wraps.
+        let keys = screen(&app).replace('\n', " ");
+        assert!(keys.contains("a to apply, d to"), "{keys}");
+        assert!(keys.contains("discard, Esc to close"), "{keys}");
         // Still running: nothing to apply.
         assert_eq!(app.key(key(KeyCode::Char('a'))), None);
         app.apply(&writer_report(CHILD, "worker-1", &["a.txt", "b.txt"]));
@@ -1848,7 +1851,7 @@ mod delegation {
             "{menu}"
         );
         assert!(menu.contains("explorer-2  List the callers."), "{menu}");
-        assert!(menu.contains("x to stop, X to stop all"), "{menu}");
+        assert!(menu.contains("x to stop, X to stop the agents"), "{menu}");
         app.key(key(KeyCode::Down));
         assert_eq!(
             app.key(key(KeyCode::Char('x'))),
@@ -2195,10 +2198,6 @@ mod delegation {
         for event in background_command(PARENT, 9, "npm run dev\n--port 3000", ToolStatus::Ok) {
             app.apply(&event);
         }
-        // A start that was refused runs nothing.
-        for event in background_command(PARENT, 11, "rm -rf /", ToolStatus::Denied) {
-            app.apply(&event);
-        }
         app.apply(&Event {
             session: id(PARENT),
             kind: EventKind::CommandOutput {
@@ -2213,7 +2212,6 @@ mod delegation {
             menu.contains("command-9  npm run dev  running · ready on :3000"),
             "{menu}"
         );
-        assert!(!menu.contains("rm -rf"), "{menu}");
         app.key(key(KeyCode::Down));
         let stop = Command::StopCommand {
             session: Some(id(PARENT)),
@@ -2250,12 +2248,8 @@ mod delegation {
         let mut resumed = super::app();
         let records: Vec<Record> = background_command(PARENT, 9, "make", ToolStatus::Ok)
             .into_iter()
-            .chain(background_command(
-                PARENT,
-                12,
-                "npm run dev",
-                ToolStatus::Ok,
-            ))
+            // A start whose outcome a crash lost.
+            .chain(background_command(PARENT, 12, "npm run dev", ToolStatus::Ok).into_iter().take(1))
             .chain([command_ended(PARENT, 9, CommandEnding::Stopped, None)])
             .map(|event| match event.kind {
                 EventKind::Record(appended) => appended.record,

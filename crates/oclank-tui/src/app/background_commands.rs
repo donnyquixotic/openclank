@@ -4,9 +4,7 @@
 //! session's own ends.
 
 use oclank_core::frontend::{Command, Event, EventKind};
-use oclank_core::record::{
-    BackgroundCommandEnded, CommandEnding, Exit, Op, RecordBody, SessionId, ToolStatus,
-};
+use oclank_core::record::{BackgroundCommandEnded, CommandEnding, Exit, Op, RecordBody, SessionId};
 use serde_json::Value;
 
 use super::App;
@@ -55,7 +53,8 @@ pub(super) struct BackgroundCommand {
 impl App {
     /// Takes in one record of `session` about its background commands, as
     /// it happens or from a resumed session's history: a `shell` call with
-    /// `background` whose outcome says it started, and each end.
+    /// `background` writes its intent only as the command starts, and each
+    /// end.
     pub(super) fn command_record(&mut self, session: SessionId, body: &RecordBody) {
         match body {
             RecordBody::ToolIntent(intent)
@@ -64,28 +63,18 @@ impl App {
             {
                 let command = intent.args.get("command").and_then(Value::as_str);
                 let first = command.and_then(|command| command.lines().next());
-                self.starting
-                    .insert((session, intent.op), first.unwrap_or_default().to_owned());
-            }
-            RecordBody::ToolOutcome(outcome) => {
-                let Some(command) = self.starting.remove(&(session, outcome.op)) else {
-                    return;
-                };
-                if outcome.status != ToolStatus::Ok {
-                    return;
-                }
                 let name = match self.agents.get(&session) {
-                    Some(agent) => format!("{}'s command-{}", agent.name(), outcome.op),
-                    None => format!("command-{}", outcome.op),
+                    Some(agent) => format!("{}'s command-{}", agent.name(), intent.op),
+                    None => format!("command-{}", intent.op),
                 };
                 let started = BackgroundCommand {
                     name,
-                    command,
+                    command: first.unwrap_or_default().to_owned(),
                     output: String::new(),
                     ending: None,
                 };
-                self.commands.insert((session, outcome.op), started);
-                self.background.push(Task::Command(session, outcome.op));
+                self.commands.insert((session, intent.op), started);
+                self.background.push(Task::Command(session, intent.op));
             }
             RecordBody::BackgroundCommandEnded(ended) => self.command_ended(session, ended),
             _ => return,

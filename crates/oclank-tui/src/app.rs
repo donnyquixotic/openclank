@@ -91,9 +91,6 @@ pub struct App {
     agents: HashMap<SessionId, agents::Agent>,
     /// The background agents and commands, in the order they started.
     background: Vec<background_commands::Task>,
-    /// The `shell` calls with `background` waiting for their outcome, by
-    /// session and call, with the first line of their command.
-    starting: HashMap<(SessionId, Op), String>,
     /// The background commands that started, by session and call.
     commands: HashMap<(SessionId, Op), background_commands::BackgroundCommand>,
     /// The background agent whose thread, or the command whose output, the

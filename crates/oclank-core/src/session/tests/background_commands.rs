@@ -3,7 +3,9 @@
 //! when it exits, is stopped, or its thread ends.
 
 use std::future::poll_fn;
+use std::pin::pin;
 use std::task::Poll;
+use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
@@ -146,9 +148,10 @@ fn a_background_command_returns_at_once_runs_as_decided_and_read_output_reads_it
         "{}",
         result_of(&records, "shell")
     );
-    // Decided as the same command in the foreground: full-auto's sandbox.
-    assert_eq!(*placed.lock().unwrap(), [Sandbox::Sandboxed]);
     d.wait_for_output(op);
+    // Decided as the same command in the foreground: full-auto's sandbox.
+    // Its thread notes where it ran before it prints.
+    assert_eq!(*placed.lock().unwrap(), [Sandbox::Sandboxed]);
     // The front-end gets it as it arrives.
     let passed: String = d
         .events
@@ -178,7 +181,7 @@ fn ctrl_c_on_the_turn_leaves_it_running() {
 }
 
 #[test]
-fn one_that_exits_by_itself_reaches_the_next_step_and_wakes_an_idle_session() {
+fn one_that_exits_by_itself_reaches_the_next_step_with_its_output_saved_whole() {
     let Running { mut d, exit, .. } =
         running(vec![starting("make watch"), reply("Watching.")], "built\n");
     d.say("Watch the build.");
@@ -186,17 +189,98 @@ fn one_that_exits_by_itself_reaches_the_next_step_and_wakes_an_idle_session() {
     d.wait_for_ends();
     d.session.report_ended().unwrap();
     let records = d.records().0;
+    let op = started(&records);
     let [end] = ends(&records)[..] else {
         panic!("{:?}", ends(&records));
     };
     assert_eq!(end.ending, CommandEnding::Exited);
     assert_eq!(end.exit, Some(Exit::Code(2)));
-    assert!(end.text.contains("Exit code 2."), "{}", end.text);
-    assert!(end.text.contains("built"), "{}", end.text);
-    assert!(d.session.fold().unwrap().report_waiting);
+    assert_eq!(
+        end.text,
+        format!(
+            "The background command command-{op} `make watch` ended. Exit code 2. It ran in the sandbox. read_output with id {op} reads its output."
+        )
+    );
+    let read = json!({ "id": op.0 }).to_string();
+    d.provider.then(calls(&[("r1", "read_output", &read)]));
     d.provider.then(reply("It failed."));
     d.say("And?");
     let requests = d.provider.requests();
+    assert!(format!("{:?}", requests[2].messages).contains("Exit code 2."));
+    assert!(result_of(&d.records().0, "read_output").contains("built"));
+}
+
+#[test]
+fn its_last_output_reaches_the_front_end_when_it_exits_before_the_next_poll() {
+    let Running { mut d, exit, .. } =
+        running(vec![starting("make"), reply("Building.")], "error: boom\n");
+    *exit.lock().unwrap() = Some(1);
+    d.say("Build.");
+    d.wait_for_ends();
+    let passed: String = d
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::CommandOutput { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(passed, "error: boom\n");
+}
+
+#[test]
+fn one_that_exits_while_the_session_is_idle_starts_a_turn_of_its_own() {
+    let Running { d, exit, .. } = running(
+        vec![
+            starting("make watch"),
+            reply("Watching."),
+            reply("The watch failed."),
+        ],
+        "",
+    );
+    let (sender, commands) = mpsc::channel(8);
+    sender
+        .try_send(Command::Submit(Submission {
+            text: "Watch the build.".to_owned(),
+            source: InputSource::Tui,
+        }))
+        .unwrap();
+    let Delegation {
+        store,
+        provider,
+        session,
+        ..
+    } = d;
+    let id = session.writer.session();
+    let turns = |store: &Store| {
+        crate::record::read(&store.0, id)
+            .unwrap()
+            .iter()
+            .filter(|record| matches!(record.body, RecordBody::TurnFinished(_)))
+            .count()
+    };
+    let mut run = pin!(session.run(commands, Ending::Interactive, CancellationToken::new()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    block_on(poll_fn(|cx| {
+        assert!(Instant::now() < deadline, "the exit started no turn");
+        if let Poll::Ready(ended) = run.as_mut().poll(cx) {
+            return Poll::Ready(ended);
+        }
+        // Once the first turn is over, the command exits; once its end
+        // started a turn, you quit.
+        match turns(&store) {
+            1 => *exit.lock().unwrap() = Some(2),
+            2 => sender.try_send(Command::Quit).unwrap_or_default(),
+            _ => {}
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }))
+    .unwrap();
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 3);
     assert!(format!("{:?}", requests[2].messages).contains("Exit code 2."));
 }
 
@@ -390,5 +474,71 @@ fn after_a_quit_a_resume_shows_it_stopped_and_one_that_exited_shows_its_exit() {
             (CommandEnding::Exited, Some(Exit::Code(1))),
             (CommandEnding::Stopped, None)
         ]
+    );
+}
+
+#[test]
+fn after_a_crash_between_its_start_and_its_outcome_a_resume_shows_it_interrupted() {
+    let Running { mut d, .. } = running(Vec::new(), "");
+    let op = d.session.writer.next_seq();
+    let args = json!({ "command": "npm run dev", "background": true });
+    d.session
+        .append_synced(RecordBody::ToolIntent(crate::record::ToolIntent {
+            op,
+            tool: "shell".to_owned(),
+            args: args.as_object().unwrap().clone(),
+            sandbox: Some(Sandbox::Sandboxed),
+        }))
+        .unwrap();
+    let (session, store, _) = resumed(d, |_| {}, Vec::new());
+    let records = crate::record::read(&store.0, session.writer.session()).unwrap();
+    let [end] = ends(&records)[..] else {
+        panic!("{:?}", ends(&records));
+    };
+    assert_eq!((end.op, end.ending), (op, CommandEnding::Interrupted));
+}
+
+#[test]
+fn after_a_crash_an_agents_command_with_no_end_is_named_in_its_report() {
+    let Running {
+        mut d,
+        agents,
+        exit,
+        ..
+    } = running(
+        vec![delegating("explorer", "Serve it."), reply("Delegated.")],
+        "",
+    );
+    agents.then(starting("npm run dev"));
+    agents.then(vec![Scripted::Silent]);
+    d.say("Have the explorer serve it.");
+    let store = d.store.0.clone();
+    d.poll_until(|session| {
+        let parent = crate::record::read(&store, session.writer.session()).unwrap();
+        let child = parent.iter().find_map(|record| match &record.body {
+            RecordBody::Delegated(delegated) => Some(delegated.child),
+            _ => None,
+        });
+        child.is_some_and(|child| {
+            let records = crate::record::read(&store, child).unwrap();
+            records
+                .iter()
+                .any(|record| matches!(record.body, RecordBody::ToolOutcome(_)))
+        })
+    });
+    let (session, store, _) = resumed(d, |_| {}, Vec::new());
+    // The crashed agent's command thread runs in this process; end it.
+    *exit.lock().unwrap() = Some(0);
+    let records = crate::record::read(&store.0, session.writer.session()).unwrap();
+    let report = records
+        .iter()
+        .find_map(|record| match &record.body {
+            RecordBody::AgentReport(report) => Some(report.text.as_str()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        report.contains("may still be running: command-") && report.contains("`npm run dev`"),
+        "{report}"
     );
 }
