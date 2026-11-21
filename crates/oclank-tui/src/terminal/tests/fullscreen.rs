@@ -228,6 +228,10 @@ fn leaving_the_fullscreen_view_brings_back_the_main_screen_and_says_how_to_conti
 }
 
 #[test]
+#[cfg_attr(
+    windows,
+    ignore = "on a console without ANSI, crossterm switches screens and the mouse through the console API"
+)]
 fn the_terminal_is_sent_the_fullscreen_sequences() {
     let mut sent = Vec::new();
     let mut backend = CrosstermBackend::new(&mut sent);
