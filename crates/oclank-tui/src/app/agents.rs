@@ -40,7 +40,9 @@ pub(super) struct Agent {
     /// The first line of its task.
     task: String,
     /// How it ended, once its report came.
-    ending: Option<AgentEnding>,
+    pub(super) ending: Option<AgentEnding>,
+    /// For a teammate, whether it waits between turns.
+    pub(super) idle: bool,
     /// The model of its request in flight.
     requesting: Option<String>,
     /// Its thread, for one in the background: its text and calls as they
@@ -94,8 +96,12 @@ impl App {
                 thread: delegated.label.is_some().then(|| self.transcript.alike()),
                 changed: 0,
                 settled: None,
+                idle: false,
             },
         );
+        if delegated.teammate {
+            self.joined(delegated.child);
+        }
         if delegated.label.is_some() {
             self.background.push(Task::Agent(delegated.child));
         }
@@ -153,6 +159,12 @@ impl App {
         if let Some(op) = answered {
             self.close_prompt(Some(event.session), op);
         }
+        if matches!(
+            body,
+            RecordBody::TurnStarted(_) | RecordBody::TurnFinished(_)
+        ) {
+            self.team_quiet(self.status.in_turn());
+        }
         self.refresh_tasks();
         true
     }
@@ -180,6 +192,8 @@ impl App {
                 self.status.agent_request(agent.requesting.clone(), outcome);
             }
             RecordBody::Mode(_) if agent.thread.is_none() => self.status.record(body),
+            RecordBody::TurnStarted(_) => agent.idle = false,
+            RecordBody::TurnFinished(_) => agent.idle = true,
             RecordBody::ToolCall(call) => {
                 agent.tools.insert(call.op, call.tool.clone());
             }
@@ -242,14 +256,28 @@ impl App {
         }
     }
 
-    /// One row of `/tasks` for each background agent and command, in the
-    /// order they started.
-    fn task_rows(&self) -> Vec<String> {
+    /// What `/tasks` lists, in the order they started: each background
+    /// agent and command, and the team with its tasks under it.
+    pub(super) fn rows(&self) -> Vec<Task> {
+        let tasks = self.team.as_ref().map_or(0, |team| team.tasks.len());
         self.background
             .iter()
-            .filter_map(|&task| match task {
+            .flat_map(|&task| {
+                let listed = if task == Task::Team { tasks } else { 0 };
+                std::iter::once(task).chain((0..listed).map(Task::Listed))
+            })
+            .collect()
+    }
+
+    /// One row of `/tasks` for each of [`App::rows`].
+    fn task_rows(&self) -> Vec<String> {
+        self.rows()
+            .into_iter()
+            .filter_map(|task| match task {
                 Task::Agent(child) => self.agent_row(child),
                 Task::Command(session, op) => self.command_row((session, op)),
+                Task::Team => self.team_row(),
+                Task::Listed(index) => self.team_task_row(index),
             })
             .collect()
     }
@@ -258,6 +286,7 @@ impl App {
     fn agent_row(&self, child: SessionId) -> Option<String> {
         self.agents.get(&child).map(|agent| {
             let state = match agent.ending {
+                None if agent.idle => format!("idle · {}", agent.progress()),
                 None => agent.progress(),
                 Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
             };
@@ -278,15 +307,16 @@ impl App {
         if all {
             return Some(Command::StopAgents);
         }
-        let task = *self.background.get(index)?;
+        let task = *self.rows().get(index)?;
         let runs = match task {
             Task::Agent(child) => self
                 .agents
                 .get(&child)
                 .is_some_and(|agent| agent.ending.is_none()),
             Task::Command(session, op) => self.command_runs((session, op)),
+            Task::Team | Task::Listed(_) => false,
         };
-        runs.then_some(task.stop())
+        runs.then(|| task.stop()).flatten()
     }
 
     /// Whether `code` is a key of `/tasks`'s own, while it's open.
@@ -300,7 +330,16 @@ impl App {
     pub(super) fn tasks_key(&mut self, code: KeyCode) -> Option<Command> {
         let selected = self.picker.as_ref()?.0.selected();
         self.picker = None;
+        let team = matches!(
+            self.rows().get(selected),
+            Some(Task::Team | Task::Listed(_))
+        );
         match code {
+            KeyCode::Char('a') if team => self.apply_team(),
+            KeyCode::Char('d') if team => {
+                self.ask_discard_team();
+                None
+            }
             KeyCode::Char('a') => self.apply_agent(selected),
             KeyCode::Char('d') => {
                 self.ask_discard(selected);
@@ -312,11 +351,15 @@ impl App {
     }
 
     /// The background agent at `index` of `/tasks`, if it is a writer that
-    /// ended with work in its checkout that's still there.
+    /// ended with work in its checkout that's still there; a teammate's is
+    /// the team's.
     fn with_work(&self, index: usize) -> Option<(SessionId, &Agent)> {
-        let Task::Agent(child) = *self.background.get(index)? else {
+        let Task::Agent(child) = *self.rows().get(index)? else {
             return None;
         };
+        if self.is_teammate(child) {
+            return None;
+        }
         let agent = self.agents.get(&child)?;
         (agent.ending.is_some() && agent.changed > 0 && agent.settled.is_none())
             .then_some((child, agent))
@@ -343,30 +386,32 @@ impl App {
     /// Notes that the writer `child`'s work landed in your folder, `files`
     /// of it.
     pub(super) fn applied(&mut self, child: SessionId, files: usize) {
+        let team = self.team_settled(child, true);
         let Some(agent) = self.agents.get_mut(&child) else {
             return;
         };
         agent.settled = Some(true);
+        let name = if team { "the team" } else { &agent.name };
         let files = if files == 1 {
             "1 file".to_owned()
         } else {
             format!("{files} files")
         };
-        let line = format!(
-            "Applied {}'s changes to your folder: {files} · /undo takes them back",
-            agent.name
-        );
+        let line =
+            format!("Applied {name}'s changes to your folder: {files} · /undo takes them back");
         self.transcript.notice(&[line]);
         self.refresh_tasks();
     }
 
     /// Notes that the writer `child`'s work was discarded.
     pub(super) fn discarded(&mut self, child: SessionId) {
+        let team = self.team_settled(child, false);
         let Some(agent) = self.agents.get_mut(&child) else {
             return;
         };
         agent.settled = Some(false);
-        let line = format!("Discarded {}'s checkout and its changes", agent.name);
+        let name = if team { "the team" } else { &agent.name };
+        let line = format!("Discarded {name}'s checkout and its changes");
         self.transcript.notice(&[line]);
         self.refresh_tasks();
     }
@@ -427,7 +472,7 @@ impl App {
     /// Opens the thread of the background agent, or the output of the
     /// command, at `index` of `/tasks`.
     pub(super) fn open_task(&mut self, index: usize) {
-        if let Some(&task) = self.background.get(index) {
+        if let Some(task @ (Task::Agent(_) | Task::Command(..))) = self.rows().get(index).copied() {
             self.viewing = Some(task);
         }
     }
@@ -449,6 +494,7 @@ impl App {
         match self.viewing? {
             Task::Agent(child) => self.agent_units(child),
             Task::Command(session, op) => self.command_units((session, op)),
+            Task::Team | Task::Listed(_) => None,
         }
     }
 
@@ -470,14 +516,14 @@ impl App {
     }
 
     /// The line saying how many background agents and commands run, if
-    /// any do.
+    /// any do, the team's teammates apart.
     pub(super) fn running_line(&self) -> Option<Vec<Row>> {
         let agents = self
             .background
             .iter()
             .filter_map(|task| match task {
-                Task::Agent(child) => self.agents.get(child),
-                Task::Command(..) => None,
+                Task::Agent(child) if !self.is_teammate(*child) => self.agents.get(child),
+                _ => None,
             })
             .filter(|agent| agent.ending.is_none())
             .count();
@@ -487,6 +533,7 @@ impl App {
             count => Some(format!("{count} {one}s")),
         };
         let running: Vec<String> = [
+            self.team_running(),
             counted(agents, "agent"),
             counted(self.commands_running(), "command"),
         ]

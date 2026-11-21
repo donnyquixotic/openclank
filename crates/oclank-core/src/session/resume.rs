@@ -60,6 +60,7 @@ impl Session {
             }))?;
         }
         session.report_interrupted_agents()?;
+        session.resume_team()?;
         session.report_interrupted_commands()?;
         session.name_checkouts_left()?;
         // A `!command` that started without an end is closed as one that may
@@ -184,11 +185,16 @@ impl Session {
                     },
                 );
                 let running = self.commands_left(delegated.child);
+                let tasks = if delegated.teammate {
+                    self.tasks_returned(&label)
+                } else {
+                    String::new()
+                };
                 Some(AgentReport {
                     child: delegated.child,
                     label,
                     ending: AgentEnding::Interrupted,
-                    text: format!("{}{kept}{running}", super::background::INTERRUPTED),
+                    text: format!("{}{kept}{running}{tasks}", super::background::INTERRUPTED),
                     files,
                 })
             })

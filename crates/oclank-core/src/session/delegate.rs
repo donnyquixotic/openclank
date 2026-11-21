@@ -260,7 +260,12 @@ impl Session {
 
     /// The workspace, file tools, commands and rules of a writer in
     /// `tree`, checked so that in full-auto its own sandbox runs.
-    fn equip(&self, repository: &Path, files: &FileTools, tree: Worktree) -> io::Result<Place> {
+    pub(super) fn equip(
+        &self,
+        repository: &Path,
+        files: &FileTools,
+        tree: Worktree,
+    ) -> io::Result<Place> {
         let uncommitted = Worktree::uncommitted(repository)?;
         let mut workspace = files.workspace().elsewhere(&tree.path)?;
         let shell = self

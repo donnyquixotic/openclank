@@ -14,13 +14,18 @@ use tokio::sync::mpsc;
 use super::delegate::{Delegation, agent};
 use super::writers::git;
 use super::*;
+use crate::agents::{Agents, Sources};
 use crate::frontend::{Command, PromptAnswer, Submission};
+use crate::permissions::Exclusions;
 use crate::record::{
     AgentEnding, AgentReport, SessionId, ShutdownReason, TaskStatus, TeamMessage, TeamTasks,
     ToolStatus,
 };
+use crate::redact::Redactor;
 use crate::session::inbox::Inbound;
 use crate::session::team::{MemberState, Membership, Team};
+use crate::tools::FileTools;
+use crate::workspace::Workspace;
 
 /// A lead over a scratch repository with a commit holding `shared.txt`,
 /// with teams on and the agents `alpha` and `beta`, each on a model of its
@@ -201,7 +206,15 @@ fn exec(d: Delegation, prompt: &str) -> (Vec<Record>, Store, Scratch) {
         ..
     } = d;
     let id = session.writer.session();
-    block_on(session.run(commands, Ending::Exec, CancellationToken::new())).unwrap();
+    // A team that never falls quiet quits after ten seconds instead of
+    // hanging the test.
+    let quit = CancellationToken::new();
+    let watchdog = quit.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(10));
+        watchdog.cancel();
+    });
+    block_on(session.run(commands, Ending::Exec, quit)).unwrap();
     (crate::record::read(&store.0, id).unwrap(), store, root)
 }
 
@@ -525,4 +538,107 @@ fn applying_ends_the_team_lands_its_work_as_one_undo_and_is_refused_while_one_wo
         .handle(Inbound::Command(Command::Undo { confirmed: None }), None)
         .unwrap();
     assert!(!repo.join("a.txt").exists());
+}
+
+#[test]
+fn after_a_crash_a_resume_shows_teammates_interrupted_their_tasks_pending_and_a_new_one_joins() {
+    let lead = vec![
+        making(&[
+            call("t1", "task_add", &json!({ "text": "Write a.txt" })),
+            teammate("d1", "alpha", "api", "Take task 1."),
+        ]),
+        reply("Started."),
+    ];
+    let alpha = vec![
+        making(&[call(
+            "u1",
+            "task_update",
+            &json!({ "id": 1, "status": "in_progress" }),
+        )]),
+        vec![Scripted::Silent],
+    ];
+    let mut d = team(lead, alpha, Vec::new(), PermissionMode::AutoEdit);
+    d.say("Start a team.");
+    let api = teammates(&d.records().0)[0];
+    let store = Arc::clone(&d.store.0);
+    run_until(&mut d.session, |_| {
+        crate::record::read(&store, api)
+            .unwrap()
+            .iter()
+            .any(|record| matches!(record.body, RecordBody::ToolOutcome(_)))
+    });
+    d.session.report_ended().unwrap();
+    let id = d.session.writer.session();
+    let old = checkout(&d.records().0);
+    let Delegation {
+        root,
+        store,
+        session,
+        ..
+    } = d;
+    // A crash: nothing more is written.
+    drop(session);
+    let opened = crate::record::open(&store.0, id, Arc::new(Redactor::new())).unwrap();
+    let joining = json!({ "agent": "alpha", "name": "db", "task": "Take task 1." }).to_string();
+    let provider = Arc::new(FakeProvider::new(vec![
+        calls(&[("d2", "delegate", &joining)]),
+        reply("Started db."),
+    ]));
+    let mut setup = setup(Arc::clone(&provider), &PLAIN);
+    let workspace = Workspace::open(&root.join("repo"), &[]).unwrap();
+    setup.files = Some(Arc::new(FileTools::new(
+        workspace,
+        None,
+        &Exclusions::default(),
+        Arc::default(),
+    )));
+    setup.agents = Agents::discover(&Sources {
+        user: Some(&root.join("user")),
+        project: &root.join("repo"),
+        exclusions: &Exclusions::default(),
+        redactor: &Redactor::new(),
+    })
+    .0;
+    setup.models = Arc::new(FakeModels {
+        models: vec![(
+            "alpha".to_owned(),
+            Arc::new(FakeProvider::new(vec![vec![Scripted::Silent]])),
+        )],
+        ..FakeModels::default()
+    });
+    setup.mode = PermissionMode::AutoEdit;
+    setup.teams = true;
+    let mut resumed = Session::resume(opened, setup, Box::new(|_| {})).unwrap();
+    let records = crate::record::read(&store.0, id).unwrap();
+    let [report] = &reports(&records)[..] else {
+        panic!("one report");
+    };
+    assert_eq!(report.ending, AgentEnding::Interrupted);
+    assert!(
+        report
+            .text
+            .ends_with("Its unfinished tasks are pending again: 1."),
+        "{}",
+        report.text
+    );
+    let task = &last_tasks(&records).unwrap().tasks[0];
+    assert_eq!(
+        (task.status, task.owner.as_deref()),
+        (TaskStatus::Pending, None)
+    );
+    resumed
+        .submit("Go on.".to_owned(), InputSource::Tui)
+        .unwrap();
+    block_on(resumed.run_turn(&CancellationToken::new())).unwrap();
+    let records = crate::record::read(&store.0, id).unwrap();
+    let joined: Vec<PathBuf> = records
+        .iter()
+        .filter_map(|record| match &record.body {
+            RecordBody::Delegated(delegated) => delegated.checkout.as_ref(),
+            _ => None,
+        })
+        .map(|checkout| PathBuf::from(&checkout.path))
+        .collect();
+    assert_eq!(joined, [old.clone(), old]);
+    resumed.stop_agents(None);
 }

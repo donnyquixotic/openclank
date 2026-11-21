@@ -17,23 +17,27 @@ const SHOWN_LINES: usize = 200;
 /// than its view shows.
 const KEPT_BYTES: usize = 64 * 1024;
 
-/// A row of `/tasks`: a background agent, or a background command by the
-/// session that started it and its `shell` call.
+/// A row of `/tasks`: a background agent, a background command by the
+/// session that started it and its `shell` call, the team, or a task on the
+/// team's list, listed under it, by its place there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Task {
     Agent(SessionId),
     Command(SessionId, Op),
+    Team,
+    Listed(usize),
 }
 
 impl Task {
-    /// What stops it.
-    pub(super) const fn stop(self) -> Command {
+    /// What stops it; nothing stops the team's rows.
+    pub(super) const fn stop(self) -> Option<Command> {
         match self {
-            Self::Agent(child) => Command::StopAgent(child),
-            Self::Command(session, op) => Command::StopCommand {
+            Self::Agent(child) => Some(Command::StopAgent(child)),
+            Self::Command(session, op) => Some(Command::StopCommand {
                 session: Some(session),
                 op,
-            },
+            }),
+            Self::Team | Self::Listed(_) => None,
         }
     }
 }

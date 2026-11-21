@@ -171,7 +171,7 @@ impl Session {
 
     /// The label and checkout of the writer `child`, once it has reported
     /// and its work was neither applied nor discarded.
-    fn ended_checkout(&self, child: SessionId) -> Option<(String, Checkout)> {
+    pub(super) fn ended_checkout(&self, child: SessionId) -> Option<(String, Checkout)> {
         let mut found = None;
         let mut reported = false;
         for record in &self.records {

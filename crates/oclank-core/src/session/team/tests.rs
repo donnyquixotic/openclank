@@ -75,7 +75,17 @@ fn a_teammate_that_leaves_returns_its_unfinished_tasks_and_takes_no_messages() {
     team.update("api", 2, Some(TaskStatus::InProgress), None)
         .unwrap();
     team.update("api", 2, Some(TaskStatus::Done), None).unwrap();
+    let message = TeamMessage {
+        from: "ui".to_owned(),
+        to: "api".to_owned(),
+        idle: false,
+        text: "left unread".to_owned(),
+    };
+    assert!(team.send("api", message));
+    team.set_state("ui", MemberState::Idle);
     assert_eq!(team.leave("api"), [1]);
+    // What it didn't take doesn't keep the team from falling quiet.
+    assert!(team.quiet());
     assert_eq!(team.tasks[0].status, TaskStatus::Pending);
     assert_eq!(team.tasks[0].owner, None);
     assert_eq!(team.tasks[1].status, TaskStatus::Done);

@@ -139,10 +139,13 @@ impl Team {
         }
     }
 
-    /// Ends the teammate `name`, returning its unfinished tasks to pending;
-    /// their ids.
+    /// Ends the teammate `name`, dropping the messages it didn't take and
+    /// returning its unfinished tasks to pending; their ids.
     pub(super) fn leave(&mut self, name: &str) -> Vec<u32> {
-        self.set_state(name, MemberState::Gone);
+        if let Some(member) = self.member(name) {
+            member.state = MemberState::Gone;
+            member.inbox.clear();
+        }
         let mut returned = Vec::new();
         for task in &mut self.tasks {
             if task.status == TaskStatus::InProgress && task.owner.as_deref() == Some(name) {
@@ -436,6 +439,86 @@ impl Session {
                     .iter()
                     .any(|member| member.child == running.child())
             })
+    }
+
+    /// The team's list as this session last recorded it.
+    fn recorded_tasks(&self) -> Vec<TeamTask> {
+        self.records
+            .iter()
+            .rev()
+            .find_map(|record| match &record.body {
+                RecordBody::TeamTasks(listed) => Some(listed.tasks.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// What a resumed lead is told of the teammate `name`'s tasks that were
+    /// in progress, which are pending again.
+    pub(super) fn tasks_returned(&self, name: &str) -> String {
+        let ids: Vec<String> = self
+            .recorded_tasks()
+            .iter()
+            .filter(|task| {
+                task.status == TaskStatus::InProgress && task.owner.as_deref() == Some(name)
+            })
+            .map(|task| task.id.to_string())
+            .collect();
+        if ids.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\nIts unfinished tasks are pending again: {}.",
+                ids.join(", ")
+            )
+        }
+    }
+
+    /// Takes the team back up on resume: its list as last recorded, with
+    /// the tasks in progress pending again, and its checkout while it holds
+    /// work not yet applied or discarded, which a new teammate joins.
+    pub(super) fn resume_team(&mut self) -> Result<(), SessionError> {
+        let Some(membership) = self.team.clone() else {
+            return Ok(());
+        };
+        let mut tasks = self.recorded_tasks();
+        let mut returned = false;
+        for task in &mut tasks {
+            if task.status == TaskStatus::InProgress {
+                task.status = TaskStatus::Pending;
+                task.owner = None;
+                returned = true;
+            }
+        }
+        let last = self
+            .records
+            .iter()
+            .rev()
+            .find_map(|record| match &record.body {
+                RecordBody::Delegated(delegated) if delegated.teammate => Some(delegated.child),
+                _ => None,
+            });
+        let place = last
+            .and_then(|child| self.ended_checkout(child))
+            .zip(self.files.clone())
+            .and_then(|((_, checkout), files)| {
+                let repository = files.workspace().git_root()?.to_owned();
+                let tree = crate::workspace::worktree::Worktree::at(
+                    std::path::Path::new(&checkout.path),
+                    &checkout.branch,
+                    &checkout.base,
+                );
+                self.equip(&repository, &files, tree).ok()
+            });
+        if returned {
+            self.append(RecordBody::TeamTasks(TeamTasks {
+                tasks: tasks.clone(),
+            }))?;
+        }
+        let mut team = Team::lock(&membership.team);
+        team.tasks = tasks;
+        team.place = place;
+        Ok(())
     }
 
     /// Whether `child` is a teammate of the team this session leads.

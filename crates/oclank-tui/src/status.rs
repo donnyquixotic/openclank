@@ -260,6 +260,11 @@ pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
 impl Status {
     /// The session model, as `endpoint/model`, once the records name it;
     /// not a planner's, which only the line shows.
+    /// Whether the session's own turn runs.
+    pub(crate) const fn in_turn(&self) -> bool {
+        self.turn
+    }
+
     pub(crate) fn model(&self) -> Option<&str> {
         self.model.as_deref()
     }

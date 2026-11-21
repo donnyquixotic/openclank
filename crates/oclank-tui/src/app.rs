@@ -39,6 +39,7 @@ use crate::transcript::Transcript;
 mod agents;
 mod background_commands;
 mod config;
+mod team;
 
 /// Whether a model takes an effort level.
 type Reasons = Box<dyn Fn(&ModelRef) -> bool>;
@@ -89,6 +90,8 @@ pub struct App {
     planning: bool,
     /// The agents the session delegated to, by their sessions.
     agents: HashMap<SessionId, agents::Agent>,
+    /// The session's team, once a teammate started.
+    team: Option<team::TeamView>,
     /// The background agents and commands, in the order they started.
     background: Vec<background_commands::Task>,
     /// The background commands that started, by session and call.
@@ -281,6 +284,7 @@ impl App {
                 RecordBody::AgentReport(report) => self.reported(report),
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                RecordBody::TeamTasks(listed) => self.team_tasks(&listed.tasks),
                 _ => {}
             }
             self.transcript.history(&record.body);
@@ -330,8 +334,10 @@ impl App {
                 RecordBody::AgentReport(report) => self.reported(report),
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                RecordBody::TeamTasks(listed) => self.team_tasks(&listed.tasks),
                 RecordBody::TurnFinished(finished) => {
                     self.close_prompt(None, None);
+                    self.team_quiet(false);
                     if self.planning && finished.reason == TurnEnd::Completed {
                         let choices = command::PLAN_CHOICES.map(str::to_owned).to_vec();
                         self.confirmations += 1;
@@ -434,7 +440,7 @@ impl App {
                     self.viewing = None;
                     None
                 }
-                KeyCode::Char('c') if ctrl => Some(task.stop()),
+                KeyCode::Char('c') if ctrl => task.stop(),
                 _ => None,
             };
         }

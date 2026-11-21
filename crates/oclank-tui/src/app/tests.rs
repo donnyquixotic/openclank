@@ -1212,8 +1212,8 @@ mod delegation {
     use oclank_core::record::{
         AgentEnding, AgentReport, Appended, Applied, AppliedFile, ApplyFailed, ApplyStarted,
         ApprovalRequested, BackgroundCommandEnded, CommandEnding, Delegated, Exit, JsonObject,
-        Money, RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall, ToolIntent,
-        ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
+        Money, RequestOutcome, RequestStarted, RequestStatus, Spending, TaskStatus, TeamTask,
+        TeamTasks, ToolCall, ToolIntent, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
     };
     use serde_json::json;
 
@@ -1692,6 +1692,108 @@ mod delegation {
         app.submitted("/tasks".to_owned());
         assert!(screen(&app).contains("· applied"));
         assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+    }
+
+    /// The teammate `child`, named `name`, joining the session's team.
+    fn teammate(child: &str, name: &str) -> Event {
+        in_session(
+            PARENT,
+            RecordBody::Delegated(Delegated {
+                op: Seq(5),
+                child: id(child),
+                agent: "worker".to_owned(),
+                label: Some(name.to_owned()),
+                checkout: None,
+                teammate: true,
+            }),
+        )
+    }
+
+    fn turn_ended(session: &str) -> Event {
+        in_session(
+            session,
+            RecordBody::TurnFinished(TurnFinished {
+                turn: 1,
+                reason: TurnEnd::Completed,
+                steps: 1,
+                usage: Usage::default(),
+                cost_usd: Spending::default(),
+            }),
+        )
+    }
+
+    #[test]
+    fn tasks_shows_the_team_with_its_list_its_teammates_idle_and_a_applies_its_checkout() {
+        let mut app = app();
+        app.apply(&teammate(CHILD, "api"));
+        app.apply(&teammate(SECOND, "ui"));
+        let task = |id: u32, text: &str, status: TaskStatus, owner: Option<&str>| TeamTask {
+            id,
+            text: text.to_owned(),
+            after: if id == 2 { vec![1] } else { Vec::new() },
+            status,
+            owner: owner.map(str::to_owned),
+        };
+        app.apply(&in_session(
+            PARENT,
+            RecordBody::TeamTasks(TeamTasks {
+                tasks: vec![
+                    task(1, "define the trait", TaskStatus::Done, Some("api")),
+                    task(2, "render the list", TaskStatus::Pending, None),
+                ],
+            }),
+        ));
+        assert!(
+            screen(&app).contains("team: 2 working, 0 idle · 1 of 2 tasks running · /tasks"),
+            "{}",
+            screen(&app)
+        );
+        app.apply(&turn_ended(CHILD));
+        app.apply(&turn_ended(SECOND));
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains("team idle · 1 of 2 tasks done · /tasks to apply"),
+            "{text}"
+        );
+        app.submitted("/tasks".to_owned());
+        let shown = screen(&app);
+        assert!(
+            shown.contains("team  1 of 2 tasks done  a apply · d discard"),
+            "{shown}"
+        );
+        assert!(shown.contains("1 done  api  define the trait"), "{shown}");
+        assert!(
+            shown.contains("2 waiting on 1    render the list"),
+            "{shown}"
+        );
+        assert!(shown.contains("api    idle · 0 steps"), "{shown}");
+        // A teammate's own row applies nothing; the team's row applies all.
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Down));
+        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
+        app.submitted("/tasks".to_owned());
+        assert_eq!(
+            app.key(key(KeyCode::Char('a'))),
+            Some(Command::ApplyAgent(id(CHILD)))
+        );
+        app.apply(&in_session(
+            PARENT,
+            RecordBody::Applied(Applied {
+                child: id(CHILD),
+                label: "the team".to_owned(),
+                files: vec!["a.txt".to_owned()],
+            }),
+        ));
+        let text = finished(&mut app).join("\n");
+        assert!(
+            text.contains(
+                "Applied the team's changes to your folder: 1 file · /undo takes them back"
+            ),
+            "{text}"
+        );
+        app.submitted("/tasks".to_owned());
+        assert!(screen(&app).contains("team  1 of 2 tasks done · applied"));
     }
 
     /// The start of an apply of `child`'s work, which no outcome followed.
