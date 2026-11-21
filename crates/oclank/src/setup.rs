@@ -437,6 +437,7 @@ fn try_model(
         tui: oclank_tui::settings::Screen::default(),
         network: false,
         mcp_servers: BTreeMap::new(),
+        teams: false,
     };
     let catalog = cx
         .catalog

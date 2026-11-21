@@ -118,6 +118,7 @@ impl Session {
                 &self.agents,
                 self.mode(),
                 self.agent_tools.as_deref(),
+                self.team.is_some(),
             )
         } else {
             None

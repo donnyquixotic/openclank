@@ -257,6 +257,7 @@ fn the_agent_runs_in_its_own_session_linked_both_ways_and_listed_as_a_child() {
             agent: "worker".to_owned(),
             label: None,
             checkout: None,
+            teammate: false,
         }
     );
     assert!(matches!(child[0].body, RecordBody::Header(_)));

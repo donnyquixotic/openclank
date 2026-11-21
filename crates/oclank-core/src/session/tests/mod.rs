@@ -30,6 +30,7 @@ mod retry;
 mod shell;
 mod skills;
 mod spend;
+mod teams;
 mod tools;
 mod undo;
 mod user_command;
@@ -175,6 +176,7 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
         mcp: None,
         skills: Skills::default(),
         agents: Agents::default(),
+        teams: false,
         roles: Roles::default(),
         pause: waits,
     }

@@ -10,6 +10,7 @@ use tokio::sync::mpsc::error::TryRecvError;
 use tokio_util::sync::CancellationToken;
 
 use super::inbox::{Inbound, Woke};
+use super::team::TeamEnd;
 use super::{Session, SessionError, error_message};
 use crate::frontend::Command;
 use crate::record::{EngineError, InputState, RecordBody, Shutdown, ShutdownReason, TurnEnd};
@@ -114,6 +115,7 @@ impl Session {
         let mut last = None;
         loop {
             self.report_ended()?;
+            self.end_team_if_asked().await?;
             self.apply_if_asked()?;
             // Compacting first lets a `!command` typed during the summary
             // run before the next turn or wait.
@@ -126,13 +128,15 @@ impl Session {
                 self.quitting |= quit.is_cancelled();
                 self.drain_inbox(None)?;
                 self.report_ended()?;
+                self.end_team_if_asked().await?;
                 self.apply_if_asked()?;
                 self.compact_if_asked(&quit).await?;
                 self.accept_plan_if_asked()?;
                 self.show_diff_if_asked(&quit).await?;
                 self.run_user_commands(&quit).await?;
             }
-            if self.quitting || (self.inbox.is_none() && self.background.is_empty()) {
+            let done = self.background.is_empty() || self.team_quiet();
+            if self.quitting || (self.inbox.is_none() && done) {
                 break;
             }
             if self.ready()? {
@@ -270,6 +274,12 @@ impl Session {
             Command::StopCommand { op, .. } => {
                 self.stop_command_now(op);
                 Ok(())
+            }
+            Command::ApplyAgent(child) if self.is_teammate(child) => {
+                self.end_team(TeamEnd::Apply(child))
+            }
+            Command::DiscardAgent(child) if self.is_teammate(child) => {
+                self.end_team(TeamEnd::Discard(child))
             }
             Command::ApplyAgent(child) => {
                 self.apply_asked.push(child);

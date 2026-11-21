@@ -64,6 +64,8 @@ pub(crate) struct Config {
     pub(crate) network: bool,
     /// The MCP servers a session starts, by name.
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
+    /// Whether `delegate` can start teammates: `[experimental] teams`.
+    pub(crate) teams: bool,
 }
 
 /// An MCP server as `[mcp_servers.<name>]` describes it: a program a
@@ -261,6 +263,16 @@ struct RawConfig {
     sandbox: RawSandbox,
     #[serde(default)]
     mcp_servers: BTreeMap<String, McpServer>,
+    #[serde(default)]
+    experimental: RawExperimental,
+}
+
+/// The `[experimental]` table.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawExperimental {
+    #[serde(default)]
+    teams: bool,
 }
 
 /// The `[sandbox]` table.
@@ -480,6 +492,7 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         tui: raw.tui,
         network: raw.sandbox.network,
         mcp_servers: check_servers(raw.mcp_servers)?,
+        teams: raw.experimental.teams,
     })
 }
 

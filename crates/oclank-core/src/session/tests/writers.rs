@@ -16,7 +16,7 @@ use crate::frontend::{Command, PromptAnswer};
 use crate::record::{AgentReport, ToolOutcome};
 
 /// Runs `git` in `dir` as a test sets a repository up.
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let output = Process::new("git")
         .arg("-C")
         .arg(dir)

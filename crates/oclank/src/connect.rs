@@ -47,6 +47,8 @@ pub(crate) struct Connection {
     pub(crate) network: bool,
     /// The MCP servers a session starts, by name.
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
+    /// Whether `delegate` can start teammates.
+    pub(crate) teams: bool,
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -160,6 +162,7 @@ pub(crate) fn connect_with(
         tui,
         network,
         mcp_servers,
+        teams,
         ..
     } = config;
     if let Some(key) = key {
@@ -192,6 +195,7 @@ pub(crate) fn connect_with(
         tui,
         network,
         mcp_servers,
+        teams,
     })
 }
 
@@ -331,14 +335,15 @@ impl Models for Switchable {
 
 impl Connection {
     /// The echo's connection with what your configuration sets beside the
-    /// model: the mode, the view, the screen, the network and the MCP
-    /// servers.
+    /// model: the mode, the view, the screen, the network, the MCP servers
+    /// and teams.
     pub(crate) fn configured(mut self, config: Config) -> Self {
         self.mode = config.mode;
         self.view = config.view;
         self.tui = config.tui;
         self.network = config.network;
         self.mcp_servers = config.mcp_servers;
+        self.teams = config.teams;
         self
     }
 }
@@ -373,6 +378,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         tui: Screen::default(),
         network: false,
         mcp_servers: BTreeMap::new(),
+        teams: false,
     })
 }
 

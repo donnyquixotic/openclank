@@ -241,9 +241,68 @@ pub struct Delegated {
     /// by, such as `explorer-2`. `None` for an agent the call waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Set for a writer in the background: the worktree it works in.
+    /// Set for a writer in the background: the worktree it works in, which
+    /// every teammate shares.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<Checkout>,
+    /// Set for a teammate, whose label is the name it was given.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub teammate: bool,
+}
+
+/// Whether `value` is false, which a record leaves out.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// A message from a member of the session's team, recorded in the
+/// recipient's session at its next step, or between its turns, where it
+/// starts one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMessage {
+    /// A teammate's name, or `lead`.
+    pub from: String,
+    /// The recipient's name, or `lead`.
+    pub to: String,
+    /// Set for a teammate's last message of a turn, after which it is idle.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub idle: bool,
+    /// Bounded as a tool result is.
+    pub text: String,
+}
+
+/// The team's task list after a change, in the lead's session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamTasks {
+    pub tasks: Vec<TeamTask>,
+}
+
+/// A task on the team's list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamTask {
+    /// From 1, in the order added.
+    pub id: u32,
+    pub text: String,
+    /// The tasks it waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<u32>,
+    pub status: TaskStatus,
+    /// A teammate's name, or `lead`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+/// Where a team's task stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending,
+    InProgress,
+    Done,
 }
 
 /// A writer's own checkout of the repository.

@@ -13,6 +13,7 @@ mod read_output;
 mod shell;
 mod stop;
 mod stop_command;
+mod team;
 mod todo;
 pub mod web_fetch;
 mod write;
@@ -36,6 +37,7 @@ pub use read_output::ReadOutputArgs;
 pub use shell::{DEFAULT_TIMEOUT_S, ShellCall};
 pub use stop::{Stop, Stopped};
 pub use stop_command::StopCommandArgs;
+pub use team::{LEAD, MAX_TASKS, TeamCall, TeamTool, is_teammate_name};
 pub use todo::{TodoArgs, TodoStatus};
 pub use web_fetch::WebFetchArgs;
 pub use write::{

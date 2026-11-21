@@ -25,8 +25,8 @@ use crate::tools::command::CommandBackend;
 use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use crate::tools::{
-    DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, StopCommandArgs, TodoArgs,
-    WebFetchArgs, WriteTool,
+    DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, StopCommandArgs, TeamTool,
+    TodoArgs, WebFetchArgs, WriteTool,
 };
 
 /// The tools a session can offer a model, by name, which tells a call
@@ -90,6 +90,7 @@ pub(super) enum Tool {
     StopCommand,
     WebFetch,
     Delegate,
+    Team(TeamTool),
 }
 
 impl Tool {
@@ -103,11 +104,13 @@ impl Tool {
             Self::StopCommand => StopCommandArgs::NAME,
             Self::WebFetch => WebFetchArgs::NAME,
             Self::Delegate => DelegateArgs::NAME,
+            Self::Team(tool) => tool.name(),
         }
     }
 
-    /// Its definition, `delegate`'s listing `agents`.
-    fn spec(self, agents: &Agents) -> ToolSpec {
+    /// Its definition, `delegate`'s listing `agents`, and naming teammates
+    /// with `teams` on.
+    fn spec(self, agents: &Agents, teams: bool) -> ToolSpec {
         match self {
             Self::Read(tool) => tool.spec(),
             Self::Write(tool) => tool.spec(),
@@ -116,7 +119,8 @@ impl Tool {
             Self::ReadOutput => ReadOutputArgs::spec(),
             Self::StopCommand => StopCommandArgs::spec(),
             Self::WebFetch => WebFetchArgs::spec(),
-            Self::Delegate => DelegateArgs::spec(&agents.listing()),
+            Self::Delegate => DelegateArgs::spec(&agents.listing(), teams),
+            Self::Team(tool) => tool.spec(),
         }
     }
 }
@@ -142,7 +146,12 @@ impl Offering {
     /// with them, and so is `delegate`, when there are `agents`;
     /// `web_fetch` is offered in every mode, since it asks outside the
     /// documentation list, and so are the servers' tools, which ask unless a
-    /// rule allows them.
+    /// rule allows them. With `teams` on, the team tools are offered
+    /// whatever `allowed` says, and `delegate` names teammates.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is one thing a turn offers tools from"
+    )]
     pub(super) fn of(
         files: Option<&Arc<FileTools>>,
         shell: Option<&Arc<dyn CommandBackend>>,
@@ -151,6 +160,7 @@ impl Offering {
         agents: &Agents,
         mode: PermissionMode,
         allowed: Option<&[&str]>,
+        teams: bool,
     ) -> Option<Self> {
         let shell = shell.filter(|_| files.is_some());
         let reads = files.map(|_| ReadTool::ALL.map(Tool::Read));
@@ -175,11 +185,14 @@ impl Offering {
             tools.retain(|tool| allowed.contains(&tool.name()));
             mcp_tools.retain(|tool| allowed.contains(&tool.name.as_str()));
         }
+        if teams {
+            tools.extend(TeamTool::ALL.map(Tool::Team));
+        }
         tools.sort_by_key(|tool| tool.name().as_bytes());
         mcp_tools.sort_by(|one, other| one.name.cmp(&other.name));
         let specs: Vec<ToolSpec> = tools
             .iter()
-            .map(|tool| tool.spec(agents))
+            .map(|tool| tool.spec(agents, teams))
             .chain(mcp_tools)
             .collect();
         (!specs.is_empty()).then(|| Self {
@@ -226,6 +239,7 @@ impl Offering {
             Tool::StopCommand => Some(Offered::StopCommand),
             Tool::WebFetch => self.fetcher.clone().map(Offered::WebFetch),
             Tool::Delegate => Some(Offered::Delegate),
+            Tool::Team(tool) => Some(Offered::Team(tool)),
         }
     }
 }
@@ -240,6 +254,7 @@ enum Offered {
     StopCommand,
     WebFetch(Arc<dyn Fetcher>),
     Delegate,
+    Team(TeamTool),
     /// A server's tool, by name.
     Mcp(Arc<dyn McpServers>, String),
 }
@@ -277,6 +292,7 @@ enum Route {
     StopCommand(JsonObject),
     WebFetch(Arc<dyn Fetcher>, JsonObject),
     Delegate(JsonObject),
+    Team(TeamTool, JsonObject),
     Mcp(Arc<dyn McpServers>, String, JsonObject),
 }
 
@@ -339,6 +355,7 @@ impl Offered {
             Self::StopCommand => Route::StopCommand(args),
             Self::WebFetch(fetcher) => Route::WebFetch(fetcher, args),
             Self::Delegate => Route::Delegate(args),
+            Self::Team(tool) => Route::Team(tool, args),
             Self::Mcp(servers, name) => Route::Mcp(servers, name, args),
         }
     }
@@ -373,6 +390,7 @@ impl Session {
                 | Route::Todo(_)
                 | Route::WebFetch(..)
                 | Route::Delegate(_)
+                | Route::Team(..)
                 | Route::Mcp(..)
                     if stopping =>
                 {
@@ -432,7 +450,11 @@ impl Session {
                 Route::Mcp(servers, name, args) => {
                     ran = self.mcp_call(op, servers, name, args, cancel).await?;
                 }
-                Route::Delegate(args) => match DelegateArgs::validate(&args) {
+                Route::Team(tool, args) => match tool.validate(&args) {
+                    Ok(call) => self.team_call(op, tool, args, call)?,
+                    Err(_) => self.invalid_arguments(op, tool.name())?,
+                },
+                Route::Delegate(args) => match DelegateArgs::validate(&args, self.team.is_some()) {
                     Ok(call) => self.delegate(op, args, call, cancel).await?,
                     Err(_) => self.invalid_arguments(op, DelegateArgs::NAME)?,
                 },

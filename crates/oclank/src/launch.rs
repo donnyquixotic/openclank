@@ -593,6 +593,7 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         mcp: None,
         skills: Skills::default(),
         agents: Agents::default(),
+        teams: connection.teams,
         roles: connection.roles,
         pause: Arc::new(Clock),
     }

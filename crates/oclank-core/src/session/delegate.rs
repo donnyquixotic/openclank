@@ -94,6 +94,9 @@ impl Session {
             );
             return self.not_delegated(op, &text);
         }
+        if let Some(name) = call.name {
+            return self.start_teammate((op, args), agent, (name, call.task), repository);
+        }
         let model = self.model_of(&agent)?;
         let started = Instant::now();
         self.append_synced(RecordBody::ToolIntent(ToolIntent {
@@ -125,6 +128,7 @@ impl Session {
             agent: agent.name.clone(),
             label: label.clone(),
             checkout: checkout.as_ref().map(|place: &Place| place.record()),
+            teammate: false,
         }))?;
         let mut child = self.child(
             writer,
@@ -179,7 +183,7 @@ impl Session {
     }
 
     /// Fails the call `op` before the agent starts, telling the model why.
-    fn not_delegated(&mut self, op: Op, text: &str) -> Result<(), SessionError> {
+    pub(super) fn not_delegated(&mut self, op: Op, text: &str) -> Result<(), SessionError> {
         let error = ErrorInfo {
             class: ErrorClass::PreExecution,
             message: text.to_owned(),
@@ -191,7 +195,7 @@ impl Session {
     /// (for the reviewer) and then the agents role, or the session's; and
     /// the session's for `inherit`, or when its file's can't be used, with
     /// a notice naming both.
-    fn model_of(&mut self, agent: &Agent) -> Result<Active, SessionError> {
+    pub(super) fn model_of(&mut self, agent: &Agent) -> Result<Active, SessionError> {
         let session = self.implementer.clone();
         let named = match &agent.model {
             AgentModel::Inherit => return Ok(session),
@@ -228,7 +232,7 @@ impl Session {
     /// A checkout for the writer `label` on `writer` in `repository`, with
     /// its workspace, tools and commands there; `None` before a first
     /// commit.
-    fn checkout(
+    pub(super) fn checkout(
         &self,
         repository: &Path,
         label: &str,
@@ -287,7 +291,7 @@ impl Session {
     /// session's mode, rules and session answers as they stand, in `place`
     /// for a writer with a checkout. A background agent keeps its mode; any
     /// other shares this session's.
-    fn child(
+    pub(super) fn child(
         &self,
         writer: Writer,
         agent: &Agent,
@@ -327,6 +331,7 @@ impl Session {
             mcp: self.mcp.clone(),
             skills: self.skills.clone(),
             agents: Agents::default(),
+            teams: false,
             roles: Roles::default(),
             pause: Arc::clone(&self.pause),
         };
@@ -482,20 +487,29 @@ fn failure(child: &Session) -> Option<&str> {
 
 /// Where a writer works: its checkout, with its workspace, file tools and
 /// commands there.
-struct Place {
+#[derive(Clone)]
+pub(super) struct Place {
     root: String,
-    files: Arc<FileTools>,
+    pub(super) files: Arc<FileTools>,
     shell: Option<Arc<dyn CommandBackend>>,
     /// The session's, with the secret exclusions covering the checkout.
     rules: Rules,
-    tree: Worktree,
+    pub(super) tree: Worktree,
     /// The files of the user's that changed since the last commit, which
     /// the checkout lacks.
     uncommitted: usize,
 }
 
 impl Place {
-    fn record(&self) -> Checkout {
+    /// The place with file tools of its own, which have read nothing.
+    pub(super) fn for_new_session(&self) -> Self {
+        Self {
+            files: Arc::new(self.files.for_new_session()),
+            ..self.clone()
+        }
+    }
+
+    pub(super) fn record(&self) -> Checkout {
         Checkout {
             path: self.tree.path.display().to_string(),
             branch: self.tree.branch.clone(),

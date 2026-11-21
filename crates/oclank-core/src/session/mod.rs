@@ -37,6 +37,8 @@ mod read_output;
 mod resume;
 mod shell;
 mod step;
+mod team;
+mod teammate;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod turn;
@@ -130,6 +132,9 @@ pub struct Setup {
     /// The agents `delegate` hands tasks to; with none, or without the file
     /// tools, a turn offers no `delegate`.
     pub agents: Agents,
+    /// Whether `delegate` can start teammates, which form the session's
+    /// team.
+    pub teams: bool,
     /// The models for planning and for agents beside the session's own.
     pub roles: Roles,
     /// How a retry waits.
@@ -216,6 +221,12 @@ pub struct Session {
     mcp: Option<Arc<dyn McpServers>>,
     skills: Skills,
     agents: Agents,
+    /// The team this session leads, with `teams` on, or belongs to as a
+    /// teammate.
+    team: Option<team::Membership>,
+    /// Set by an apply or discard of the team's work: the team ends once
+    /// no turn runs.
+    team_end: Option<team::TeamEnd>,
     /// The tools a delegated agent may use, from
     /// [`TOOLS`](crate::agents::TOOLS); `None` for every tool.
     agent_tools: Option<Vec<&'static str>>,
@@ -393,6 +404,8 @@ impl Session {
             mcp: setup.mcp,
             skills: setup.skills,
             agents: setup.agents,
+            team: setup.teams.then(team::Membership::lead),
+            team_end: None,
             agent_tools: None,
             parent: None,
             typed: HashMap::new(),

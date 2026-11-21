@@ -1277,6 +1277,7 @@ mod delegation {
                     agent: "explorer".to_owned(),
                     label: None,
                     checkout: None,
+                    teammate: false,
                 }),
             ),
         ]
@@ -1444,6 +1445,7 @@ mod delegation {
                 agent: "explorer".to_owned(),
                 label: Some(label.to_owned()),
                 checkout: None,
+                teammate: false,
             }),
         )
     }

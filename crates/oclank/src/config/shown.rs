@@ -82,6 +82,9 @@ fn settings(config: &Config) -> Vec<String> {
     if config.network {
         lines.push("  sandbox.network: on".to_owned());
     }
+    if config.teams {
+        lines.push("  experimental.teams: on".to_owned());
+    }
     let roles = [
         ("planner", &config.roles.planner),
         ("reviewer", &config.roles.reviewer),
@@ -161,6 +164,9 @@ agents = "ci/cheap"
 
 [sandbox]
 network = true
+
+[experimental]
+teams = true
 "#;
 
     #[test]
@@ -181,6 +187,7 @@ network = true
             "  view: minimal".to_owned(),
             "  effort: high".to_owned(),
             "  sandbox.network: on".to_owned(),
+            "  experimental.teams: on".to_owned(),
             "  roles.planner: openrouter/vendor/planner".to_owned(),
             "  roles.agents: ci/cheap".to_owned(),
             "  endpoint ci: openai_compatible at https://ci.example/v1, key from $CI_LLM_KEY".to_owned(),

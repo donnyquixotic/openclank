@@ -125,6 +125,8 @@ impl Text {
             | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
             | RecordBody::BackgroundCommandEnded(_)
+            | RecordBody::TeamMessage(_)
+            | RecordBody::TeamTasks(_)
             | RecordBody::Applied(_)
             | RecordBody::ApplyStarted(_)
             | RecordBody::ApplyFailed(_)

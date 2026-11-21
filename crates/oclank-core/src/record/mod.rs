@@ -80,6 +80,8 @@ pub enum RecordBody {
     Delegated(Delegated),
     AgentReport(AgentReport),
     BackgroundCommandEnded(BackgroundCommandEnded),
+    TeamMessage(TeamMessage),
+    TeamTasks(TeamTasks),
     ApplyStarted(ApplyStarted),
     Applied(Applied),
     ApplyFailed(ApplyFailed),

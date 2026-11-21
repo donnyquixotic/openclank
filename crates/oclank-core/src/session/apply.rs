@@ -34,6 +34,9 @@ pub(super) struct Original {
     pub(super) mode_changed: bool,
 }
 
+/// What an apply or a quit calls a team's work by.
+const TEAM: &str = "the team";
+
 impl Session {
     /// Applies each writer's work asked for, now that no turn runs.
     pub(super) fn apply_if_asked(&mut self) -> Result<(), SessionError> {
@@ -174,7 +177,12 @@ impl Session {
         for record in &self.records {
             match &record.body {
                 RecordBody::Delegated(delegated) if delegated.child == child => {
-                    found = delegated.label.clone().zip(delegated.checkout.clone());
+                    let label = if delegated.teammate {
+                        Some(TEAM.to_owned())
+                    } else {
+                        delegated.label.clone()
+                    };
+                    found = label.zip(delegated.checkout.clone());
                 }
                 RecordBody::AgentReport(report) if report.child == child => reported = true,
                 RecordBody::Applied(applied) if applied.child == child => return None,
@@ -186,14 +194,19 @@ impl Session {
         found.filter(|(_, checkout)| reported && Path::new(&checkout.path).exists())
     }
 
-    /// The writers whose work is still in their checkouts, each in a line.
+    /// The writers whose work is still in their checkouts, each in a line;
+    /// a team's checkout once.
     pub(super) fn checkouts_left(&self) -> Vec<String> {
         let mut left = Vec::new();
+        let mut named = Vec::new();
         for record in &self.records {
             if let RecordBody::AgentReport(report) = &record.body
                 && !report.files.is_empty()
                 && let Some((label, checkout)) = self.ended_checkout(report.child)
+                && !named.contains(&checkout.path)
             {
+                named.push(checkout.path.clone());
+                let label = if label == TEAM { "The team" } else { &label };
                 left.push(format!(
                     "{label}'s changes are still in its checkout at {} on branch {}: /tasks applies or discards them.",
                     checkout.path, checkout.branch

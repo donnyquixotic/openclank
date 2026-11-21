@@ -29,25 +29,34 @@ use crate::workspace::worktree::Worktree;
 pub(super) const MAX_RUNNING: usize = 6;
 
 /// A background agent's turn, polled by its parent.
-type Run = Pin<Box<dyn Future<Output = Ended> + Send>>;
+pub(super) type Run = Pin<Box<dyn Future<Output = Ended> + Send>>;
 
 /// A background agent while it runs.
 pub(super) struct Running {
-    child: SessionId,
-    stop: CancellationToken,
+    pub(super) child: SessionId,
+    pub(super) stop: CancellationToken,
     /// Where its approval answers go.
-    answers: mpsc::Sender<Command>,
-    run: Run,
+    pub(super) answers: mpsc::Sender<Command>,
+    pub(super) run: Run,
+}
+
+impl Running {
+    /// The agent's session.
+    pub(super) const fn child(&self) -> SessionId {
+        self.child
+    }
 }
 
 /// A background agent whose turn ended, waiting to be reported.
 pub(super) struct Ended {
-    child: Box<Session>,
-    label: String,
-    finished: Result<TurnFinished, SessionError>,
-    stopped: bool,
-    /// A writer's checkout.
-    checkout: Option<Worktree>,
+    pub(super) child: Box<Session>,
+    pub(super) label: String,
+    pub(super) finished: Result<TurnFinished, SessionError>,
+    pub(super) stopped: bool,
+    /// A writer's checkout, which a teammate shares.
+    pub(super) checkout: Option<Worktree>,
+    /// For a teammate, the ids of its unfinished tasks, pending again.
+    pub(super) returned: Option<Vec<u32>>,
 }
 
 /// A lasting answer given in one thread of a session, which every thread
@@ -93,6 +102,7 @@ impl Session {
                 finished,
                 stopped: turn.is_cancelled(),
                 checkout,
+                returned: None,
             }
         });
         self.background.push(Running {
@@ -109,7 +119,8 @@ impl Session {
     }
 
     /// Polls the background agents and commands, keeping each that ended
-    /// for its record; whether any waits.
+    /// for its record; whether any waits, or the team has news for its
+    /// lead.
     pub(super) fn poll_background(&mut self, cx: &mut Context<'_>) -> bool {
         self.poll_commands(cx);
         let mut at = 0;
@@ -121,26 +132,45 @@ impl Session {
                 at += 1;
             }
         }
-        !self.ended.is_empty() || !self.commands_ended.is_empty()
+        !self.ended.is_empty() || !self.commands_ended.is_empty() || self.team_news()
     }
 
     /// Records the report of each background agent that ended, in the order
-    /// they ended, then the end of each background command that did.
+    /// they ended, then what its team sent this session, then the end of
+    /// each background command that did.
     pub(super) fn report_ended(&mut self) -> Result<(), SessionError> {
         for ended in mem::take(&mut self.ended) {
             let (ending, text) = match ended.finished {
-                Ok(finished) => report(&ended.child, finished, ended.stopped, self.quitting),
+                Ok(finished) => {
+                    let (ending, text) =
+                        report(&ended.child, finished, ended.stopped, self.quitting);
+                    match (ending, &ended.returned) {
+                        (AgentEnding::Stopped, Some(_)) => (ending, TEAMMATE_STOPPED.to_owned()),
+                        _ => (ending, text),
+                    }
+                }
                 Err(error) => (
                     AgentEnding::Failed,
                     format!("The agent failed: {error}. Any changes it made remain."),
                 ),
             };
+            // A team's checkout stays while the team does.
             let (files, left) = ended
                 .checkout
                 .as_ref()
-                .map(|checkout| changes(checkout, true))
+                .map(|checkout| changes(checkout, ended.returned.is_none()))
                 .unwrap_or_default();
-            let text = self.bounded(&format!("{text}{left}"));
+            let returned = match ended.returned.as_deref() {
+                None | Some([]) => String::new(),
+                Some(ids) => {
+                    let ids: Vec<String> = ids.iter().map(u32::to_string).collect();
+                    format!(
+                        "\n\nIts unfinished tasks are pending again: {}.",
+                        ids.join(", ")
+                    )
+                }
+            };
+            let text = self.bounded(&format!("{text}{left}{returned}"));
             self.append(RecordBody::AgentReport(AgentReport {
                 child: ended.child.writer.session(),
                 label: ended.label,
@@ -149,6 +179,7 @@ impl Session {
                 files,
             }))?;
         }
+        self.receive_messages()?;
         self.record_command_ends()
     }
 
@@ -231,6 +262,10 @@ impl Session {
         Ok(())
     }
 }
+
+/// What the model is told of a teammate that was stopped, at work or idle.
+const TEAMMATE_STOPPED: &str =
+    "The teammate was stopped. Any changes it made remain in the team's checkout.";
 
 /// What the model is told of a background agent the session ended during.
 pub(super) const INTERRUPTED: &str = "The session ended while this agent ran, so it didn't finish and wasn't restarted. Any changes it made remain.";

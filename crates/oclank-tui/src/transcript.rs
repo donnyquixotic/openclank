@@ -13,7 +13,7 @@ use std::{iter, mem};
 
 use oclank_core::frontend::{Activity, Event, EventKind, View};
 use oclank_core::provider::ContentBlock;
-use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, Undone, UserInput};
+use oclank_core::record::{InputState, Op, RecordBody, TeamMessage, TurnEnd, Undone, UserInput};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
@@ -249,6 +249,7 @@ impl Transcript {
                 compacted.kept_from - 1
             )),
             RecordBody::Undone(undone) => self.notice(&undone_lines(undone)),
+            RecordBody::TeamMessage(message) => self.note(&message_line(message)),
             RecordBody::ToolCall(_) | RecordBody::ApprovalRequested(_) => self.show_activity(body),
             RecordBody::ToolIntent(intent) => {
                 self.show_activity(body);
@@ -277,6 +278,7 @@ impl Transcript {
             | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
             | RecordBody::BackgroundCommandEnded(_)
+            | RecordBody::TeamTasks(_)
             | RecordBody::Applied(_)
             | RecordBody::ApplyStarted(_)
             | RecordBody::ApplyFailed(_)
@@ -424,6 +426,23 @@ pub(super) fn note_row(text: &str) -> Row {
 }
 
 /// What the transcript says of an undo: what it put back, what it left
+/// The line a team message shows in the thread that receives it, its first
+/// line: `api → lead: the handler trait is in src/api.rs`, or for a
+/// teammate's report as it goes idle, `api is idle: …`.
+fn message_line(message: &TeamMessage) -> String {
+    let first = message.text.lines().next().unwrap_or_default();
+    let more = if message.text.trim_end().contains('\n') {
+        " …"
+    } else {
+        ""
+    };
+    if message.idle {
+        format!("{} is idle: {first}{more}", message.from)
+    } else {
+        format!("{} → {}: {first}{more}", message.from, message.to)
+    }
+}
+
 /// and, when the turn ran commands, that their changes may remain.
 fn undone_lines(undone: &Undone) -> Vec<String> {
     let count = |count: usize, one: &str| match count {
