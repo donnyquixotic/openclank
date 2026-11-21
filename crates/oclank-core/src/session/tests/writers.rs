@@ -349,7 +349,16 @@ fn after_a_crash_resume_tells_the_model_where_a_writers_changes_are() {
     .unwrap();
     resumed.submit("And?".to_owned(), InputSource::Tui).unwrap();
     block_on(resumed.run_turn(&CancellationToken::new())).unwrap();
-    let told = format!("{:?}", provider.requests()[0].messages);
+    // The messages' own text, so a path reads as written on every platform.
+    let told: String = provider.requests()[0]
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|block| match block {
+            crate::provider::ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
     assert!(
         told.contains(&format!(
             "Its changes are in its checkout at {} on branch {}, not in the user's folder yet: a.txt.",
