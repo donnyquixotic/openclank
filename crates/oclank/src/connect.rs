@@ -333,15 +333,13 @@ impl Connection {
     /// The echo's connection with what your configuration sets beside the
     /// model: the mode, the view, the screen, the network and the MCP
     /// servers.
-    pub(crate) fn configured(self, config: Config) -> Self {
-        Self {
-            mode: config.mode,
-            view: config.view,
-            tui: config.tui,
-            network: config.network,
-            mcp_servers: config.mcp_servers,
-            ..self
-        }
+    pub(crate) fn configured(mut self, config: Config) -> Self {
+        self.mode = config.mode;
+        self.view = config.view;
+        self.tui = config.tui;
+        self.network = config.network;
+        self.mcp_servers = config.mcp_servers;
+        self
     }
 }
 
