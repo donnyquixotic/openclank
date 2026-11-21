@@ -82,7 +82,7 @@ impl Worktree {
                 OsStr::new("add"),
                 OsStr::new("-b"),
                 OsStr::new(&tree.branch),
-                tree.path.as_os_str(),
+                plain(&tree.path).as_os_str(),
                 OsStr::new(&tree.base),
             ],
         )
@@ -206,7 +206,7 @@ impl Worktree {
                     OsStr::new("worktree"),
                     OsStr::new("remove"),
                     OsStr::new("--force"),
-                    self.path.as_os_str(),
+                    plain(&self.path).as_os_str(),
                 ],
             )?;
         }
@@ -334,7 +334,7 @@ where
     hooks_path.push(&hooks);
     let output = Command::new("git")
         .arg("-C")
-        .arg(dir)
+        .arg(plain(dir))
         .arg("-c")
         .arg(hooks_path)
         .args([
@@ -348,6 +348,20 @@ where
     // An empty folder in the temp directory: nothing is lost if it stays.
     let _ = fs::remove_dir(&hooks);
     output
+}
+
+/// `path` without the `\\?\` prefix a resolved path has on Windows,
+/// which `git` doesn't take; any other path as it is.
+fn plain(path: &Path) -> PathBuf {
+    let shown = path.as_os_str().to_string_lossy();
+    match shown.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        Some(rest) => rest.strip_prefix(r"UNC\").map_or_else(
+            || path.to_owned(),
+            |share| PathBuf::from(format!(r"\\{share}")),
+        ),
+        None => path.to_owned(),
+    }
 }
 
 fn text(bytes: &[u8]) -> String {

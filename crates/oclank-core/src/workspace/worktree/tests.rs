@@ -398,3 +398,16 @@ fn a_branch_already_there_is_refused_and_left_as_it_was() {
         .unwrap();
     assert_eq!(text(&branches.stdout), "  oclank/worker-1-3f9a\n");
 }
+
+#[test]
+fn a_resolved_windows_path_is_given_to_git_without_its_prefix() {
+    assert_eq!(
+        plain(Path::new(r"\\?\C:\work\repo")),
+        Path::new(r"C:\work\repo")
+    );
+    assert_eq!(
+        plain(Path::new(r"\\?\UNC\server\share\repo")),
+        Path::new(r"\\server\share\repo")
+    );
+    assert_eq!(plain(Path::new("/work/repo")), Path::new("/work/repo"));
+}

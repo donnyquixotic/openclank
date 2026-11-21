@@ -139,6 +139,12 @@ fn a_writer_that_changed_nothing_leaves_no_checkout_or_branch() {
     );
     d.say("Go.");
     d.finish_agents();
+    let started = &outcomes(&d.records().0)[0];
+    assert!(
+        started.result.starts_with("Started worker-1"),
+        "{}",
+        started.result
+    );
     let reported = reports(&d.records().0);
     assert_eq!(reported[0].files, Vec::<String>::new());
     assert!(
@@ -393,6 +399,12 @@ fn a_secret_your_configuration_excludes_stays_excluded_in_a_writers_checkout() {
     git(&repo, &["commit", "-q", "-m", "first"]);
     d.say("Read the config.");
     d.finish_agents();
+    let started = &outcomes(&d.records().0)[0];
+    assert!(
+        started.result.starts_with("Started worker-1"),
+        "{}",
+        started.result
+    );
     let checkout = d
         .records()
         .0
