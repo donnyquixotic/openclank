@@ -14,6 +14,7 @@ use oclank_core::record::{
 use oclank_core::tools::WebFetchArgs;
 use serde_json::Value;
 
+use super::background_commands::Task;
 use super::{App, Picking, kind};
 use crate::picker::Picker;
 use crate::prompt::Prompt;
@@ -52,6 +53,11 @@ pub(super) struct Agent {
 }
 
 impl Agent {
+    /// Its label in the background, and otherwise its name.
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// What the `delegate` call shows of it.
     fn progress(&self) -> String {
         let steps = match self.steps {
@@ -91,7 +97,7 @@ impl App {
             },
         );
         if delegated.label.is_some() {
-            self.background.push(delegated.child);
+            self.background.push(Task::Agent(delegated.child));
         }
     }
 
@@ -211,9 +217,9 @@ impl App {
     }
 
     /// Opens `/tasks`: each background agent of the session, with its
-    /// task and how far it got.
+    /// task and how far it got, and each background command.
     pub(super) fn open_tasks(&mut self) {
-        match Picker::new("Background agents:", self.task_rows(), 0) {
+        match Picker::new("In the background:", self.task_rows(), 0) {
             Some(picker) => {
                 let picker = picker
                     .with_keys("↑↓ to move, Enter to open, x to stop, X to stop all, a to apply, d to discard, Esc to close");
@@ -221,12 +227,13 @@ impl App {
             }
             None => self
                 .transcript
-                .notice(&["No agent has run in the background in this session."]),
+                .notice(&["Nothing has run in the background in this session."]),
         }
     }
 
-    /// Shows the agents as they are now in `/tasks`, if it's open.
-    fn refresh_tasks(&mut self) {
+    /// Shows the agents and commands as they are now in `/tasks`, if it's
+    /// open.
+    pub(super) fn refresh_tasks(&mut self) {
         if matches!(self.picker, Some((_, Picking::Tasks))) {
             let rows = self.task_rows();
             if let Some((picker, _)) = &mut self.picker {
@@ -235,40 +242,51 @@ impl App {
         }
     }
 
-    /// One row of `/tasks` for each background agent, in the order they
-    /// started.
+    /// One row of `/tasks` for each background agent and command, in the
+    /// order they started.
     fn task_rows(&self) -> Vec<String> {
         self.background
             .iter()
-            .filter_map(|child| self.agents.get(child))
-            .map(|agent| {
-                let state = match agent.ending {
-                    None => agent.progress(),
-                    Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
-                };
-                let work = match (agent.settled, agent.changed) {
-                    (Some(true), _) => " · applied".to_owned(),
-                    (Some(false), _) => " · discarded".to_owned(),
-                    (None, 0) => String::new(),
-                    (None, 1) => " · 1 file changed".to_owned(),
-                    (None, count) => format!(" · {count} files changed"),
-                };
-                format!("{}  {}  {state}{work}", agent.name, agent.task)
+            .filter_map(|&task| match task {
+                Task::Agent(child) => self.agent_row(child),
+                Task::Command(session, op) => self.command_row((session, op)),
             })
             .collect()
     }
 
-    /// Stops every background agent for `all`, and otherwise the one at
-    /// `index` of `/tasks`, if it still runs.
-    pub(super) fn stop_agents(&self, all: bool, index: usize) -> Option<Command> {
+    /// The row of `/tasks` for the background agent `child`.
+    fn agent_row(&self, child: SessionId) -> Option<String> {
+        self.agents.get(&child).map(|agent| {
+            let state = match agent.ending {
+                None => agent.progress(),
+                Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
+            };
+            let work = match (agent.settled, agent.changed) {
+                (Some(true), _) => " · applied".to_owned(),
+                (Some(false), _) => " · discarded".to_owned(),
+                (None, 0) => String::new(),
+                (None, 1) => " · 1 file changed".to_owned(),
+                (None, count) => format!(" · {count} files changed"),
+            };
+            format!("{}  {}  {state}{work}", agent.name, agent.task)
+        })
+    }
+
+    /// Stops every background agent for `all`, and otherwise the agent or
+    /// command at `index` of `/tasks`, if it still runs.
+    pub(super) fn stop_task(&self, all: bool, index: usize) -> Option<Command> {
         if all {
             return Some(Command::StopAgents);
         }
-        let child = *self.background.get(index)?;
-        self.agents
-            .get(&child)
-            .is_some_and(|agent| agent.ending.is_none())
-            .then_some(Command::StopAgent(child))
+        let task = *self.background.get(index)?;
+        let runs = match task {
+            Task::Agent(child) => self
+                .agents
+                .get(&child)
+                .is_some_and(|agent| agent.ending.is_none()),
+            Task::Command(session, op) => self.command_runs((session, op)),
+        };
+        runs.then_some(task.stop())
     }
 
     /// Whether `code` is a key of `/tasks`'s own, while it's open.
@@ -288,7 +306,7 @@ impl App {
                 self.ask_discard(selected);
                 None
             }
-            KeyCode::Char(typed) => self.stop_agents(typed == 'X', selected),
+            KeyCode::Char(typed) => self.stop_task(typed == 'X', selected),
             _ => None,
         }
     }
@@ -296,7 +314,9 @@ impl App {
     /// The background agent at `index` of `/tasks`, if it is a writer that
     /// ended with work in its checkout that's still there.
     fn with_work(&self, index: usize) -> Option<(SessionId, &Agent)> {
-        let child = *self.background.get(index)?;
+        let Task::Agent(child) = *self.background.get(index)? else {
+            return None;
+        };
         let agent = self.agents.get(&child)?;
         (agent.ending.is_some() && agent.changed > 0 && agent.settled.is_none())
             .then_some((child, agent))
@@ -404,10 +424,11 @@ fn step(intent: &ToolIntent) -> String {
 }
 
 impl App {
-    /// Opens the thread of the background agent at `index` of `/tasks`.
+    /// Opens the thread of the background agent, or the output of the
+    /// command, at `index` of `/tasks`.
     pub(super) fn open_task(&mut self, index: usize) {
-        if let Some(&child) = self.background.get(index) {
-            self.viewing = Some(child);
+        if let Some(&task) = self.background.get(index) {
+            self.viewing = Some(task);
         }
     }
 
@@ -418,14 +439,23 @@ impl App {
             .get(&child)
             .is_some_and(|agent| agent.thread.is_some())
         {
-            self.viewing = Some(child);
+            self.viewing = Some(Task::Agent(child));
         }
     }
 
-    /// The thread open, as the live area shows it: a line naming the agent
-    /// and the keys, then its text and calls; `None` when none is open.
+    /// The thread or the command's output open, as the live area shows it;
+    /// `None` when none is open.
     pub(super) fn thread_units(&self) -> Option<Vec<Vec<Row>>> {
-        let agent = self.agents.get(&self.viewing?)?;
+        match self.viewing? {
+            Task::Agent(child) => self.agent_units(child),
+            Task::Command(session, op) => self.command_units((session, op)),
+        }
+    }
+
+    /// The thread of the agent `child`: a line naming it and the keys, then
+    /// its text and calls.
+    fn agent_units(&self, child: SessionId) -> Option<Vec<Vec<Row>>> {
+        let agent = self.agents.get(&child)?;
         let state = match agent.ending {
             None => agent.progress(),
             Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
@@ -439,24 +469,39 @@ impl App {
         Some(units)
     }
 
-    /// The line saying how many background agents run, if any do.
+    /// The line saying how many background agents and commands run, if
+    /// any do.
     pub(super) fn running_line(&self) -> Option<Vec<Row>> {
-        let running = self
+        let agents = self
             .background
             .iter()
-            .filter_map(|child| self.agents.get(child))
+            .filter_map(|task| match task {
+                Task::Agent(child) => self.agents.get(child),
+                Task::Command(..) => None,
+            })
             .filter(|agent| agent.ending.is_none())
             .count();
-        let line = match running {
-            0 => return None,
-            1 => "1 agent running · /tasks".to_owned(),
-            running => format!("{running} agents running · /tasks"),
+        let counted = |count: usize, one: &str| match count {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            count => Some(format!("{count} {one}s")),
         };
+        let running: Vec<String> = [
+            counted(agents, "agent"),
+            counted(self.commands_running(), "command"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if running.is_empty() {
+            return None;
+        }
+        let line = format!("{} running · /tasks", running.join(", "));
         Some(vec![Row::plain(&line)])
     }
 
-    /// The background agent whose thread is open, if any.
-    pub(super) const fn viewing(&self) -> Option<SessionId> {
+    /// The background agent's thread or command's output open, if any.
+    pub(super) const fn viewing(&self) -> Option<Task> {
         self.viewing
     }
 }

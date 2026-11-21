@@ -107,7 +107,8 @@ impl Transcript {
             EventKind::ReasoningDelta { op, attempt, text } => {
                 self.reason(*op, *attempt, text);
             }
-            EventKind::Meter(_) | EventKind::Context(_) => {}
+            // A background command's output shows in its own view.
+            EventKind::Meter(_) | EventKind::Context(_) | EventKind::CommandOutput { .. } => {}
         }
     }
 
@@ -275,6 +276,7 @@ impl Transcript {
             | RecordBody::TurnFiles(_)
             | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
+            | RecordBody::BackgroundCommandEnded(_)
             | RecordBody::Applied(_)
             | RecordBody::ApplyStarted(_)
             | RecordBody::ApplyFailed(_)

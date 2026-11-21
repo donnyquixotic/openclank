@@ -67,7 +67,7 @@ enum Phase {
 /// Text or reasoning still arriving, with what of it was released.
 struct Run<'r> {
     reasoning: bool,
-    redactor: StreamRedactor<'r>,
+    redactor: StreamRedactor<&'r Redactor>,
     released: String,
 }
 

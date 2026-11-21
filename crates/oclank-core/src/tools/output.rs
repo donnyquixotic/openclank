@@ -2,6 +2,7 @@
 //! parts for the model, and the first 8 MB saved for `read_output`.
 
 use crate::redact::{Redactor, StreamRedactor};
+use std::ops::Deref;
 
 /// About this much output reaches the model, half from its start and half
 /// from its end.
@@ -10,11 +11,12 @@ const SHOWN_BYTES: usize = 30_000;
 /// At most this much output is saved.
 const SAVED_BYTES: usize = 8 * 1024 * 1024;
 
-/// Collects one command's output from raw chunks.
-pub(crate) struct OutputCollector<'a> {
+/// Collects one command's output from raw chunks, redacting it with a
+/// borrowed or shared [`Redactor`].
+pub(crate) struct OutputCollector<R> {
     /// The start of a character the last chunk cut, at most three bytes.
     pending: Vec<u8>,
-    redaction: StreamRedactor<'a>,
+    redaction: StreamRedactor<R>,
     saved: String,
     /// The last part, kept between [`SHOWN_BYTES`] / 2 and twice that.
     tail: String,
@@ -23,7 +25,7 @@ pub(crate) struct OutputCollector<'a> {
 }
 
 /// What a command printed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct CommandOutput {
     /// What the model sees, with a note where the middle was cut.
     pub(crate) shown: String,
@@ -31,11 +33,11 @@ pub(crate) struct CommandOutput {
     pub(crate) saved: Option<String>,
 }
 
-impl<'a> OutputCollector<'a> {
-    pub(crate) const fn new(redactor: &'a Redactor) -> Self {
+impl<R: Deref<Target = Redactor>> OutputCollector<R> {
+    pub(crate) const fn new(redactor: R) -> Self {
         Self {
             pending: Vec::new(),
-            redaction: redactor.stream(),
+            redaction: StreamRedactor::new(redactor),
             saved: String::new(),
             tail: String::new(),
             total: 0,
@@ -47,6 +49,11 @@ impl<'a> OutputCollector<'a> {
         let text = self.decode(bytes);
         let released = self.redaction.push(&text);
         self.keep(&released);
+    }
+
+    /// The output kept so far, redacted: its first 8 MB.
+    pub(crate) fn saved(&self) -> &str {
+        &self.saved
     }
 
     /// Ends the output; an unfinished character becomes U+FFFD.

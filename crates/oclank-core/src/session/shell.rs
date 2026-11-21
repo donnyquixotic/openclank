@@ -1,7 +1,7 @@
 //! A `shell` call: the mode and the rules decide whether the command runs,
 //! asks or is refused; an approved command's intent is synced, it runs on a
 //! worker thread while the session keeps serving input, and its exit status
-//! and output are recorded. When it asks, the prompt offers "always" with
+//! and output are recorded; a background command's run is its own module's. When it asks, the prompt offers "always" with
 //! the rules that would let it run from now on.
 
 use std::sync::Arc;
@@ -24,7 +24,7 @@ use crate::tools::{CommandOutput, FileTools, OutputCollector, ShellCall, Stop, S
 
 impl Session {
     /// Decides and runs `call` in `files`' workspace, writing its intent and
-    /// outcome.
+    /// outcome; a background command's outcome says it started.
     pub(super) async fn run_shell(
         &mut self,
         op: Op,
@@ -87,32 +87,34 @@ impl Session {
                 }
             }
         }
-        self.run_command(op, backend, args, call, sandbox, cancel)
-            .await
-    }
-
-    /// Syncs the command's intent, runs it, and records how it ended.
-    async fn run_command(
-        &mut self,
-        op: Op,
-        backend: Arc<dyn CommandBackend>,
-        args: JsonObject,
-        call: ShellCall,
-        sandbox: Sandbox,
-        cancel: &CancellationToken,
-    ) -> Result<Ran, SessionError> {
         self.append_synced(RecordBody::ToolIntent(ToolIntent {
             op,
             tool: "shell".into(),
             args,
             sandbox: Some(sandbox),
         }))?;
+        if call.background() {
+            self.start_background(op, backend, call, sandbox)?;
+            return Ok(Ran::Finished);
+        }
+        self.run_command(op, backend, call, sandbox, cancel).await
+    }
+
+    /// Runs the command, and records how it ended.
+    async fn run_command(
+        &mut self,
+        op: Op,
+        backend: Arc<dyn CommandBackend>,
+        call: ShellCall,
+        sandbox: Sandbox,
+        cancel: &CancellationToken,
+    ) -> Result<Ran, SessionError> {
         let began = Instant::now();
         let stop = Stop::new(cancel.clone(), began + call.timeout());
         let redactor = Arc::clone(&self.redactor);
         let (ended, output) = self
             .on_worker(cancel, move || {
-                let mut output = OutputCollector::new(&redactor);
+                let mut output = OutputCollector::new(redactor);
                 let ended = backend.run(&call, sandbox, &stop, &mut |bytes| output.push(bytes));
                 (ended, output.finish())
             })

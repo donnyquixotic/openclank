@@ -21,6 +21,7 @@ use commands::Refusal;
 mod apply;
 mod attach;
 mod background;
+mod background_command;
 mod bound;
 mod compact;
 mod delegate;
@@ -266,6 +267,11 @@ pub struct Session {
     background: Vec<background::Running>,
     /// The background agents that ended and aren't reported yet.
     ended: Vec<background::Ended>,
+    /// The background commands this thread started that run now, in the
+    /// order they started.
+    commands: Vec<background_command::Running>,
+    /// The background commands that ended and aren't recorded yet.
+    commands_ended: Vec<background_command::Ended>,
     /// Shared with the background agents.
     lasting: background::SharedLasting,
     /// How many of the lasting answers this session has taken.
@@ -408,6 +414,8 @@ impl Session {
             compactions_in_a_row: 0,
             background: Vec::new(),
             ended: Vec::new(),
+            commands: Vec::new(),
+            commands_ended: Vec::new(),
             lasting: background::SharedLasting::default(),
             lasting_taken: 0,
             apply_asked: Vec::new(),

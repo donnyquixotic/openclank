@@ -1211,9 +1211,9 @@ mod delegation {
     use oclank_core::frontend::{Event, EventKind, PromptAnswer};
     use oclank_core::record::{
         AgentEnding, AgentReport, Appended, Applied, AppliedFile, ApplyFailed, ApplyStarted,
-        ApprovalRequested, Delegated, JsonObject, Money, RequestOutcome, RequestStarted,
-        RequestStatus, Spending, ToolCall, ToolIntent, ToolOutcome, ToolStatus, TurnEnd,
-        TurnFinished, Usage,
+        ApprovalRequested, BackgroundCommandEnded, CommandEnding, Delegated, Exit, JsonObject,
+        Money, RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall, ToolIntent,
+        ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
     };
     use serde_json::json;
 
@@ -1836,10 +1836,7 @@ mod delegation {
         let mut app = app();
         assert_eq!(app.submitted("/tasks".to_owned()), None);
         let text = finished(&mut app).join("\n");
-        assert!(
-            text.contains("No agent has run in the background"),
-            "{text}"
-        );
+        assert!(text.contains("Nothing has run in the background"), "{text}");
         app.apply(&in_background(CHILD, "explorer-1"));
         app.apply(&tasked(CHILD, "Find the retries.\nAll of them."));
         app.apply(&in_background(SECOND, "explorer-2"));
@@ -2147,6 +2144,131 @@ mod delegation {
         assert_eq!(
             finished(&mut app),
             ["delegate explorer: Find the retries.", "In src/net.rs."]
+        );
+    }
+
+    /// The session `session` starting `command` in the background as op
+    /// `op`, as `status` answers it.
+    fn background_command(session: &str, op: u64, command: &str, status: ToolStatus) -> Vec<Event> {
+        vec![
+            in_session(
+                session,
+                RecordBody::ToolIntent(ToolIntent {
+                    op: Seq(op),
+                    tool: "shell".to_owned(),
+                    args: args(&json!({ "command": command, "background": true })),
+                    sandbox: None,
+                }),
+            ),
+            in_session(
+                session,
+                RecordBody::ToolOutcome(ToolOutcome {
+                    op: Seq(op),
+                    status,
+                    reason: None,
+                    error: None,
+                    exit: None,
+                    duration_ms: 0,
+                    result: format!("Started command-{op} in the background."),
+                    edit: None,
+                }),
+            ),
+        ]
+    }
+
+    fn command_ended(session: &str, op: u64, ending: CommandEnding, exit: Option<Exit>) -> Event {
+        in_session(
+            session,
+            RecordBody::BackgroundCommandEnded(BackgroundCommandEnded {
+                op: Seq(op),
+                ending,
+                exit,
+                text: String::new(),
+            }),
+        )
+    }
+
+    #[test]
+    fn tasks_lists_a_command_beside_the_agents_enter_shows_its_output_and_x_stops_it() {
+        let mut app = app();
+        app.apply(&in_background(CHILD, "explorer-1"));
+        for event in background_command(PARENT, 9, "npm run dev\n--port 3000", ToolStatus::Ok) {
+            app.apply(&event);
+        }
+        // A start that was refused runs nothing.
+        for event in background_command(PARENT, 11, "rm -rf /", ToolStatus::Denied) {
+            app.apply(&event);
+        }
+        app.apply(&Event {
+            session: id(PARENT),
+            kind: EventKind::CommandOutput {
+                op: Seq(9),
+                text: "compiling\nready on :3000\n".to_owned(),
+            },
+        });
+        assert!(screen(&app).contains("1 agent, 1 command running · /tasks"));
+        app.submitted("/tasks".to_owned());
+        let menu = screen(&app);
+        assert!(
+            menu.contains("command-9  npm run dev  running · ready on :3000"),
+            "{menu}"
+        );
+        assert!(!menu.contains("rm -rf"), "{menu}");
+        app.key(key(KeyCode::Down));
+        let stop = Command::StopCommand {
+            session: Some(id(PARENT)),
+            op: Seq(9),
+        };
+        assert_eq!(app.key(key(KeyCode::Char('x'))), Some(stop.clone()));
+        app.submitted("/tasks".to_owned());
+        app.key(key(KeyCode::Down));
+        app.key(key(KeyCode::Enter));
+        let view = screen(&app);
+        assert!(view.contains("command-9 · npm run dev · running"), "{view}");
+        assert!(view.contains("compiling"), "{view}");
+        assert_eq!(app.key(ctrl(KeyCode::Char('c'))), Some(stop));
+    }
+
+    #[test]
+    fn a_commands_end_shows_a_line_and_a_resume_shows_one_without_an_end_interrupted() {
+        let mut app = app();
+        for event in background_command(PARENT, 9, "make", ToolStatus::Ok) {
+            app.apply(&event);
+        }
+        app.apply(&command_ended(
+            PARENT,
+            9,
+            CommandEnding::Exited,
+            Some(Exit::Code(1)),
+        ));
+        assert!(
+            finished(&mut app)
+                .join("\n")
+                .contains("command-9 exited (1)")
+        );
+        assert!(!screen(&app).contains("running · /tasks"));
+        let mut resumed = super::app();
+        let records: Vec<Record> = background_command(PARENT, 9, "make", ToolStatus::Ok)
+            .into_iter()
+            .chain(background_command(
+                PARENT,
+                12,
+                "npm run dev",
+                ToolStatus::Ok,
+            ))
+            .chain([command_ended(PARENT, 9, CommandEnding::Stopped, None)])
+            .map(|event| match event.kind {
+                EventKind::Record(appended) => appended.record,
+                _ => unreachable!(),
+            })
+            .collect();
+        resumed.history(&records);
+        resumed.submitted("/tasks".to_owned());
+        let menu = screen(&resumed);
+        assert!(menu.contains("command-9  make  stopped"), "{menu}");
+        assert!(
+            menu.contains("command-12  npm run dev  interrupted · may still be running"),
+            "{menu}"
         );
     }
 }

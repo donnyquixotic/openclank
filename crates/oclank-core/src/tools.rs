@@ -12,6 +12,7 @@ mod output;
 mod read_output;
 mod shell;
 mod stop;
+mod stop_command;
 mod todo;
 pub mod web_fetch;
 mod write;
@@ -34,6 +35,7 @@ pub(crate) use output::{CommandOutput, OutputCollector};
 pub use read_output::ReadOutputArgs;
 pub use shell::{DEFAULT_TIMEOUT_S, ShellCall};
 pub use stop::{Stop, Stopped};
+pub use stop_command::StopCommandArgs;
 pub use todo::{TodoArgs, TodoStatus};
 pub use web_fetch::WebFetchArgs;
 pub use write::{

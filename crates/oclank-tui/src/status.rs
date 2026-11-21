@@ -63,7 +63,8 @@ impl Status {
             | EventKind::Change { .. }
             | EventKind::Permissions(_)
             | EventKind::UndoAsks { .. }
-            | EventKind::Diff(_) => {}
+            | EventKind::Diff(_)
+            | EventKind::CommandOutput { .. } => {}
         }
     }
 
@@ -131,6 +132,7 @@ impl Status {
             | RecordBody::Undone(_)
             | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
+            | RecordBody::BackgroundCommandEnded(_)
             | RecordBody::Applied(_)
             | RecordBody::ApplyStarted(_)
             | RecordBody::ApplyFailed(_)

@@ -343,6 +343,45 @@ impl AgentEnding {
     }
 }
 
+/// A command the `shell` call `op` started in the background ended, which
+/// the model gets at its next step, or with the next turn when none runs.
+/// After a crash there is none, until a resume records it interrupted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackgroundCommandEnded {
+    pub op: Op,
+    pub ending: CommandEnding,
+    /// How it exited; `None` when it was stopped, couldn't start, or the
+    /// session lost it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<Exit>,
+    /// What the model is told: how it ended, then the first and last parts
+    /// of its output; bounded as a tool result is.
+    pub text: String,
+}
+
+/// How a background command ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandEnding {
+    /// It exited by itself, or couldn't start; its end starts a turn when
+    /// none runs.
+    Exited,
+    /// It was stopped: by `stop_command`, by you, by the end of its thread,
+    /// or by a quit. Its end waits for the next turn.
+    Stopped,
+    /// The session ended without recording its end, so it may still be
+    /// running; recorded on resume, and waits for the next turn.
+    Interrupted,
+}
+
+impl CommandEnding {
+    /// Whether the end starts a turn when none runs.
+    #[must_use]
+    pub const fn wakes(self) -> bool {
+        matches!(self, Self::Exited)
+    }
+}
+
 /// This session is a delegated agent's, which the `delegate` call `op` of
 /// the session `parent` started; it follows the header, and no resume
 /// opens the session on its own.

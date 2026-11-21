@@ -27,7 +27,8 @@ pub(crate) enum Typed {
     Undo,
     /// `/diff`: the working tree's changes.
     Diff,
-    /// `/tasks`: the background agents, to stop one or all.
+    /// `/tasks`: the background agents and commands, to stop one, or all
+    /// the agents.
     Tasks,
     /// `/init`: ask the model to draft an AGENTS.md, with what the user
     /// typed after it, trimmed; empty when nothing.
@@ -67,7 +68,7 @@ pub(crate) const HELP: [&str; 29] = [
     "  /undo                put back the files the last turn changed; again for the turn before",
     "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)",
     "  /diff                the working tree's changes, untracked files included",
-    "  /tasks               the background agents: x stops one, X stops all",
+    "  /tasks               agents and commands in the background: x stops one, X stops the agents",
     "  /init [text]         have the model draft an AGENTS.md",
     "  /plan <task>         explore read-only and propose a plan to accept",
     "  /commit [text]       commit the changes in the repository's own style",

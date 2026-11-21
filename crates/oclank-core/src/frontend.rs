@@ -44,6 +44,9 @@ pub enum Command {
     StopAgent(SessionId),
     /// Stops every background agent.
     StopAgents,
+    /// Stops the background command the `shell` call `op` started in the
+    /// session `session`: a delegated agent's, or `None` for this one.
+    StopCommand { session: Option<SessionId>, op: Op },
     /// Applies the work of the writer whose session this is, which has
     /// ended, to the session's folder, once no turn runs.
     ApplyAgent(SessionId),
@@ -132,6 +135,9 @@ pub enum EventKind {
     /// none; redacted and bounded as a command's output is. Never sent to
     /// the model.
     Diff(String),
+    /// What the background command the `shell` call `op` started printed
+    /// since its last such event, redacted; nothing after its first 8 MB.
+    CommandOutput { op: Op, text: String },
 }
 
 /// How full a model's context window is.
@@ -213,6 +219,11 @@ enum Transient<'a> {
         session: SessionId,
         text: &'a str,
     },
+    CommandOutput {
+        session: SessionId,
+        op: Op,
+        text: &'a str,
+    },
 }
 
 impl Event {
@@ -269,6 +280,11 @@ impl Event {
                 text,
             },
             EventKind::Diff(text) => Transient::Diff { session, text },
+            EventKind::CommandOutput { op, text } => Transient::CommandOutput {
+                session,
+                op: *op,
+                text,
+            },
         };
         serde_json::to_string(&transient).map(Cow::Owned)
     }

@@ -1,8 +1,9 @@
 //! Resuming a session: the conversation is rebuilt from its records, and
 //! whatever the session ended in the middle of is closed. A call whose
 //! intent was written may have completed, and the model is told so; one
-//! that never reached its intent is answered as not run. Nothing reruns,
-//! and input queued before the end is given back, unsent. The session then
+//! that never reached its intent is answered as not run, and a background
+//! command with no recorded end may still be running. Nothing reruns, and
+//! input queued before the end is given back, unsent. The session then
 //! goes on in the current mode, on the current model.
 
 use std::path::Path;
@@ -11,8 +12,9 @@ use std::sync::{Arc, Mutex};
 use super::{EventSink, Session, SessionError, Setup};
 use crate::frontend::EventKind;
 use crate::record::{
-    AgentEnding, AgentReport, CommandRan, InputReturned, ModeSet, ModelSet, OpenCall, Opened,
-    RecordBody, Seq, Spending, ToolCall, ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
+    AgentEnding, AgentReport, BackgroundCommandEnded, CommandEnding, CommandRan, InputReturned,
+    ModeSet, ModelSet, OpenCall, Opened, RecordBody, Seq, Spending, ToolCall, ToolOutcome,
+    ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 use crate::tools::DelegateArgs;
 use crate::workspace::worktree::Worktree;
@@ -58,6 +60,7 @@ impl Session {
             }))?;
         }
         session.report_interrupted_agents()?;
+        session.report_interrupted_commands()?;
         session.name_checkouts_left()?;
         // A `!command` that started without an end is closed as one that may
         // have completed; it waits for the next turn, as one that ran does.
@@ -101,6 +104,57 @@ impl Session {
             session.append(RecordBody::Model(ModelSet { model }))?;
         }
         Ok(session)
+    }
+
+    /// Records each background command that started and has no recorded
+    /// end as interrupted, possibly still running; the end waits for the
+    /// next turn.
+    fn report_interrupted_commands(&mut self) -> Result<(), SessionError> {
+        let started = |op: Seq| {
+            self.records.iter().any(|record| {
+                matches!(&record.body, RecordBody::ToolOutcome(outcome)
+                    if outcome.op == op && outcome.status == ToolStatus::Ok)
+            })
+        };
+        let ended = |op: Seq| {
+            self.records.iter().any(|record| {
+                matches!(&record.body, RecordBody::BackgroundCommandEnded(ended) if ended.op == op)
+            })
+        };
+        let interrupted: Vec<BackgroundCommandEnded> = self
+            .records
+            .iter()
+            .filter_map(|record| match &record.body {
+                RecordBody::ToolIntent(intent)
+                    if intent.tool == "shell"
+                        && intent.args.get("background") == Some(&true.into()) =>
+                {
+                    Some(intent)
+                }
+                _ => None,
+            })
+            .filter(|intent| started(intent.op) && !ended(intent.op))
+            .map(|intent| {
+                let command = intent
+                    .args
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                BackgroundCommandEnded {
+                    op: intent.op,
+                    ending: CommandEnding::Interrupted,
+                    exit: None,
+                    text: format!(
+                        "The session ended while the background command command-{} `{command}` ran, without recording its end, so it may still be running. Nothing restarted it.",
+                        intent.op
+                    ),
+                }
+            })
+            .collect();
+        for ended in interrupted {
+            self.append(RecordBody::BackgroundCommandEnded(ended))?;
+        }
+        Ok(())
     }
 
     /// Reports each background agent that has no report as interrupted; the

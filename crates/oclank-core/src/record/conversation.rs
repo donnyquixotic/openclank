@@ -9,8 +9,8 @@ use std::iter;
 use std::mem;
 
 use super::{
-    AgentReport, Applied, Binding, Compacted, Op, PermissionMode, Record, RecordBody,
-    RequestOutcome, RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
+    AgentReport, Applied, BackgroundCommandEnded, Binding, Compacted, Op, PermissionMode, Record,
+    RecordBody, RequestOutcome, RequestStatus, Seq, Spending, ToolStatus, Undone, Usage, UserInput,
 };
 use crate::provider::{ContentBlock, Message, MessageRole};
 
@@ -93,8 +93,9 @@ impl Conversation {
         let mut started = Vec::new();
         // What each `/undo` since the last turn started tells the next one.
         let mut undone = Vec::new();
-        // The background agents' reports that arrived while no turn ran.
-        let mut reports: Vec<&AgentReport> = Vec::new();
+        // The background agents' reports and commands' ends that arrived
+        // while no turn ran, each with whether it starts a turn.
+        let mut reports: Vec<(Vec<ContentBlock>, bool)> = Vec::new();
         for record in records {
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
@@ -138,8 +139,8 @@ impl Conversation {
                         }
                     }
                     state.push(MessageRole::User, mem::take(&mut undone));
-                    for report in reports.drain(..) {
-                        state.push(MessageRole::User, report_content(report));
+                    for (report, _) in reports.drain(..) {
+                        state.push(MessageRole::User, report);
                     }
                     state.turn = state.turn.max(started.turn);
                     state.open_turn = Some(started.turn);
@@ -168,7 +169,8 @@ impl Conversation {
                 }
                 RecordBody::Undone(done) => undone.push(text_block(undo_note(done))),
                 RecordBody::Applied(applied) => undone.push(text_block(applied_note(applied))),
-                RecordBody::AgentReport(report) => state.report(report, &mut reports),
+                RecordBody::AgentReport(report) => state.report(reported(report), &mut reports),
+                RecordBody::BackgroundCommandEnded(end) => state.report(ended(end), &mut reports),
                 RecordBody::Repair(_)
                 | RecordBody::FileBefore(_)
                 | RecordBody::TurnFiles(_)
@@ -192,13 +194,13 @@ impl Conversation {
 
     /// Sorts what waits for the next turn: the `inputs` no turn delivered,
     /// as `ran` and `started` say of the commands among them, and the
-    /// background agents' `reports`.
+    /// background agents' reports and commands' ends, `reports`.
     fn waiting(
         &mut self,
         inputs: &BTreeMap<Seq, &UserInput>,
         ran: &BTreeMap<Seq, &str>,
         started: &[Seq],
-        reports: &[&AgentReport],
+        reports: &[(Vec<ContentBlock>, bool)],
     ) {
         for (&seq, input) in inputs {
             match input.command() {
@@ -208,15 +210,20 @@ impl Conversation {
                 None => self.message_waiting = true,
             }
         }
-        self.report_waiting = reports.iter().any(|report| report.ending.wakes());
+        self.report_waiting = reports.iter().any(|&(_, wakes)| wakes);
         self.reports_queued = !reports.is_empty();
     }
 
-    /// A background agent's report: to the model at once inside a turn,
-    /// and otherwise with the next turn.
-    fn report<'a>(&mut self, report: &'a AgentReport, waiting: &mut Vec<&'a AgentReport>) {
+    /// A background agent's report or a command's end, `report`, with
+    /// whether it wakes: to the model at once inside a turn, and otherwise
+    /// with the next turn, which it starts when it wakes.
+    fn report(
+        &mut self,
+        report: (Vec<ContentBlock>, bool),
+        waiting: &mut Vec<(Vec<ContentBlock>, bool)>,
+    ) {
         if self.open_turn.is_some() {
-            self.push(MessageRole::User, report_content(report));
+            self.push(MessageRole::User, report.0);
         } else {
             waiting.push(report);
         }
@@ -380,15 +387,20 @@ fn undo_note(undone: &Undone) -> String {
     note
 }
 
-/// What the model is told of a background agent's report: whose words they
-/// are, then the report.
-fn report_content(report: &AgentReport) -> Vec<ContentBlock> {
-    vec![ContentBlock::Text {
-        text: format!(
-            "The background agent {} reports; this is its own message, not the user's:\n\n{}",
-            report.label, report.text
-        ),
-    }]
+/// What the model is told of a background agent's report, whose words they
+/// are, then the report, with whether it starts a turn.
+fn reported(report: &AgentReport) -> (Vec<ContentBlock>, bool) {
+    let text = format!(
+        "The background agent {} reports; this is its own message, not the user's:\n\n{}",
+        report.label, report.text
+    );
+    (vec![text_block(text)], report.ending.wakes())
+}
+
+/// What the model is told of a background command's `end`, with whether
+/// it starts a turn.
+fn ended(end: &BackgroundCommandEnded) -> (Vec<ContentBlock>, bool) {
+    (vec![text_block(end.text.clone())], end.ending.wakes())
 }
 
 /// What the model is told of an apply of a writer's work.

@@ -25,7 +25,8 @@ use crate::tools::command::CommandBackend;
 use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use crate::tools::{
-    DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, TodoArgs, WebFetchArgs, WriteTool,
+    DelegateArgs, FileTools, ReadOutputArgs, ReadTool, ShellCall, StopCommandArgs, TodoArgs,
+    WebFetchArgs, WriteTool,
 };
 
 /// The tools a session can offer a model, by name, which tells a call
@@ -86,6 +87,7 @@ pub(super) enum Tool {
     Shell,
     Todo,
     ReadOutput,
+    StopCommand,
     WebFetch,
     Delegate,
 }
@@ -98,6 +100,7 @@ impl Tool {
             Self::Shell => "shell",
             Self::Todo => TodoArgs::NAME,
             Self::ReadOutput => ReadOutputArgs::NAME,
+            Self::StopCommand => StopCommandArgs::NAME,
             Self::WebFetch => WebFetchArgs::NAME,
             Self::Delegate => DelegateArgs::NAME,
         }
@@ -111,6 +114,7 @@ impl Tool {
             Self::Shell => ShellCall::spec(),
             Self::Todo => TodoArgs::spec(),
             Self::ReadOutput => ReadOutputArgs::spec(),
+            Self::StopCommand => StopCommandArgs::spec(),
             Self::WebFetch => WebFetchArgs::spec(),
             Self::Delegate => DelegateArgs::spec(&agents.listing()),
         }
@@ -155,7 +159,11 @@ impl Offering {
             .map(|_| WriteTool::ALL.map(Tool::Write));
         let mut tools: Vec<Tool> = reads.into_iter().flatten().collect();
         tools.extend(writes.into_iter().flatten());
-        tools.extend(shell.iter().flat_map(|_| [Tool::Shell, Tool::ReadOutput]));
+        tools.extend(
+            shell
+                .iter()
+                .flat_map(|_| [Tool::Shell, Tool::ReadOutput, Tool::StopCommand]),
+        );
         tools.extend(fetcher.map(|_| Tool::WebFetch));
         tools.extend(files.filter(|_| !agents.is_empty()).map(|_| Tool::Delegate));
         // The list of steps goes with the tools that do the steps.
@@ -215,6 +223,7 @@ impl Offering {
             Tool::Write(tool) => self.files.clone().map(|files| Offered::Write(tool, files)),
             Tool::Todo => Some(Offered::Todo),
             Tool::ReadOutput => Some(Offered::ReadOutput),
+            Tool::StopCommand => Some(Offered::StopCommand),
             Tool::WebFetch => self.fetcher.clone().map(Offered::WebFetch),
             Tool::Delegate => Some(Offered::Delegate),
         }
@@ -228,6 +237,7 @@ enum Offered {
     Write(WriteTool, Arc<FileTools>),
     Todo,
     ReadOutput,
+    StopCommand,
     WebFetch(Arc<dyn Fetcher>),
     Delegate,
     /// A server's tool, by name.
@@ -264,6 +274,7 @@ enum Route {
     Write(WriteTool, Arc<FileTools>, JsonObject),
     Todo(JsonObject),
     ReadOutput(JsonObject),
+    StopCommand(JsonObject),
     WebFetch(Arc<dyn Fetcher>, JsonObject),
     Delegate(JsonObject),
     Mcp(Arc<dyn McpServers>, String, JsonObject),
@@ -325,6 +336,7 @@ impl Offered {
             Self::Write(tool, backend) => Route::Write(tool, backend, args),
             Self::Todo => Route::Todo(args),
             Self::ReadOutput => Route::ReadOutput(args),
+            Self::StopCommand => Route::StopCommand(args),
             Self::WebFetch(fetcher) => Route::WebFetch(fetcher, args),
             Self::Delegate => Route::Delegate(args),
             Self::Mcp(servers, name) => Route::Mcp(servers, name, args),
@@ -357,6 +369,7 @@ impl Session {
                 | Route::Read(..)
                 | Route::Write(..)
                 | Route::ReadOutput(_)
+                | Route::StopCommand(_)
                 | Route::Todo(_)
                 | Route::WebFetch(..)
                 | Route::Delegate(_)
@@ -408,6 +421,10 @@ impl Session {
                 Route::ReadOutput(args) => match ReadOutputArgs::validate(&args) {
                     Ok(call) => self.read_output(op, args, &call)?,
                     Err(_) => self.invalid_arguments(op, ReadOutputArgs::NAME)?,
+                },
+                Route::StopCommand(args) => match StopCommandArgs::validate(&args) {
+                    Ok(call) => self.stop_command(op, args, call).await?,
+                    Err(_) => self.invalid_arguments(op, StopCommandArgs::NAME)?,
                 },
                 Route::WebFetch(fetcher, args) => {
                     ran = self.web_fetch(op, fetcher, args, cancel).await?;
