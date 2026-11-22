@@ -269,10 +269,7 @@ fn a_local_server_takes_a_model_by_name_without_a_price_or_a_key() {
     let entry = &config.models[0];
     assert_eq!(entry.model.to_string(), "local/qwen3-coder");
     assert_eq!(entry.prices, None);
-    assert_eq!(
-        (entry.context, entry.max_output),
-        (NEW_CONTEXT, NEW_MAX_OUTPUT)
-    );
+    assert_eq!((entry.context, entry.max_output), (32_768, 8_192));
     assert_eq!(run.tried, [("local/qwen3-coder".to_owned(), false)]);
 }
 
