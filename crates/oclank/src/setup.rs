@@ -33,9 +33,10 @@ use crate::{paths, report};
 pub(crate) use console::{Console, Terminal};
 
 /// The limits setup gives a model the catalog lacks, which the user can
-/// raise in the configuration.
+/// raise in the configuration; its output takes a quarter of its context,
+/// so its input keeps the rest.
 const NEW_CONTEXT: u32 = 32_768;
-const NEW_MAX_OUTPUT: u32 = 4096;
+const NEW_MAX_OUTPUT: u32 = NEW_CONTEXT / 4;
 
 /// Why setup stopped. No message carries a key.
 #[derive(Debug, thiserror::Error)]
