@@ -370,20 +370,40 @@ fn a_turn_that_ended_in_an_error_blocks_the_next() {
 }
 
 #[test]
-fn an_answer_cut_by_the_output_limit_is_recorded_as_truncated_and_ends_the_turn() {
-    let mut script = reply("Cut sh");
-    script[2] = Scripted::Yield(Ok(crate::provider::StreamEvent::Stop(
-        crate::provider::StopReason::MaxTokens,
-    )));
-    let mut h = harness(vec![script]);
-    let finished = h.say("Go.");
-    assert_eq!(finished.reason, TurnEnd::Completed);
-    let output = h.bodies().into_iter().find_map(|body| match body {
-        RecordBody::ModelOutput(output) => Some(output),
+fn a_reply_cut_by_the_output_limit_ends_the_turn_as_an_error_and_the_next_message_carries_on() {
+    use crate::provider::{StopReason, StreamEvent};
+    let mut cut = calls(&[("c1", "read", "{\"path\":\"a.txt\"}")]);
+    cut.insert(
+        1,
+        Scripted::Yield(Ok(StreamEvent::TextDelta("Writing the files.".to_owned()))),
+    );
+    let stop = cut.len() - 3;
+    cut[stop] = Scripted::Yield(Ok(StreamEvent::Stop(StopReason::MaxTokens)));
+    let mut h = harness(vec![cut, reply("Done.")]);
+    assert_eq!(h.say("Go.").reason, TurnEnd::Error);
+    let bodies = h.bodies();
+    let error = bodies.iter().find_map(|body| match body {
+        RecordBody::RequestOutcome(outcome) => outcome.error.clone(),
         _ => None,
     });
-    let output = output.unwrap();
-    assert!(output.truncated_output && !output.partial);
+    assert_eq!(
+        error.unwrap().message,
+        "The response exceeded the 4096 output token maximum."
+    );
+    let output = bodies.iter().find_map(|body| match body {
+        RecordBody::ModelOutput(output) => Some(output.clone()),
+        _ => None,
+    });
+    assert!(output.unwrap().truncated_output);
+    assert!(!bodies.iter().any(|body| matches!(
+        body,
+        RecordBody::ToolOutcome(outcome) if outcome.status == crate::record::ToolStatus::Ok
+    )));
+    assert_eq!(h.say("continue").reason, TurnEnd::Completed);
+    let resent = &h.provider.requests()[1].messages;
+    assert!(resent.iter().any(|message| message.content.iter().any(
+        |block| matches!(block, ContentBlock::Text { text, .. } if text == "Writing the files.")
+    )));
 }
 
 #[test]

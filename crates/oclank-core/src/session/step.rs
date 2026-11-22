@@ -59,24 +59,36 @@ pub(super) struct Ended {
 }
 
 impl Ended {
-    /// How `outcome` ended, `next` being the attempt a retry would make
-    /// and `jitter` the uniform value in −1 to 1 its backoff moves by.
-    pub(super) fn of(outcome: Outcome, redactor: &Redactor, next: u32, jitter: f64) -> Self {
+    /// How `outcome` ended, `next` being the attempt a retry would make,
+    /// `jitter` the uniform value in −1 to 1 its backoff moves by, and
+    /// `limit` the output the request asked for at most.
+    pub(super) fn of(
+        outcome: Outcome,
+        redactor: &Redactor,
+        (next, jitter): (u32, f64),
+        limit: u32,
+    ) -> Self {
         match outcome {
-            Outcome::Done { completion } => Self::done(completion),
+            Outcome::Done { completion } => Self::done(completion, limit),
             Outcome::Failed { partial, error } => {
                 Self::failed(partial, &error, redactor, next, jitter)
             }
         }
     }
 
-    fn done(completion: Completion) -> Self {
+    /// A completed attempt; one the output limit cut ends the turn as an
+    /// error naming the limit, its text kept and its calls not run.
+    fn done(completion: Completion, limit: u32) -> Self {
+        let cut = completion.stop == Some(WireStop::MaxTokens);
         Self {
             status: RequestStatus::Completed,
-            error: None,
+            error: cut.then(|| ErrorInfo {
+                class: ErrorClass::Final,
+                message: format!("The response exceeded the {limit} output token maximum."),
+            }),
             usage: completion.usage(),
             stop: completion.stop.clone(),
-            end: None,
+            end: cut.then_some(TurnEnd::Error),
             retry: None,
             completion: Some(completion),
         }
@@ -222,7 +234,12 @@ impl Session {
             }
             request.tags.attempt = attempt;
             let outcome = self.stream(request.clone(), true, cancel).await?;
-            let ended = Ended::of(outcome, &self.redactor, attempt + 1, self.pause.jitter());
+            let ended = Ended::of(
+                outcome,
+                &self.redactor,
+                (attempt + 1, self.pause.jitter()),
+                request.limits.max_output_tokens,
+            );
             let retry = ended.retry;
             let (next, calls) = self.record_outcome(op, attempt, ended, totals)?;
             let ran = match calls {
