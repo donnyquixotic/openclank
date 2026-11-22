@@ -83,7 +83,12 @@ impl Session {
             }))?;
             request.tags.attempt = attempt;
             let outcome = self.stream(request.clone(), false, cancel).await?;
-            let ended = Ended::of(outcome, &self.redactor, attempt + 1, self.pause.jitter());
+            let ended = Ended::of(
+                outcome,
+                &self.redactor,
+                (attempt + 1, self.pause.jitter()),
+                request.limits.max_output_tokens,
+            );
             let cost = self.cost(&ended.usage)?;
             self.append(RecordBody::RequestOutcome(RequestOutcome {
                 op,
@@ -107,7 +112,7 @@ impl Session {
         self.emit(EventKind::Meter(spent));
         let summary = ended
             .completion
-            .filter(|_| ended.status == RequestStatus::Completed)
+            .filter(|_| ended.status == RequestStatus::Completed && ended.error.is_none())
             .map(|completion| text_of(&completion.content))
             .filter(|summary| !summary.trim().is_empty());
         let Some(summary) = summary else {

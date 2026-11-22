@@ -197,9 +197,6 @@ impl Transcript {
             }
             RecordBody::ModelOutput(output) => {
                 self.end_reply_of(output.op, output.attempt);
-                if output.truncated_output {
-                    self.note("the reply was cut at the output limit");
-                }
             }
             RecordBody::RequestOutcome(outcome) => {
                 self.end_reply_of(outcome.op, outcome.attempt);
