@@ -1,0 +1,81 @@
+//! A signal that ends the interactive session stops what it started, as
+//! quitting does, and records the stop.
+
+use rustix::process::{Pid, Signal, kill_process};
+
+use super::*;
+use crate::endpoint::{
+    assert_ends_within_a_second, fixture_config, long_command, serve, shell_call, started_group,
+};
+
+/// The interactive session in full-auto, its model asking for a command
+/// that runs for five minutes, and the command's process group once it has
+/// started.
+fn running_a_long_command(name: &str) -> (PathBuf, Terminal, Pid) {
+    let dir = scratch(name);
+    let group = dir.join("group");
+    let (port, _server) = serve(vec![shell_call(&long_command(&group))]);
+    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+    let terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
+    terminal.wait_for("Trust this folder? [y/N]");
+    terminal.answer("y");
+    terminal.wait_for("fixture/small");
+    terminal.submit("Wait.");
+    let group = started_group(&group);
+    (dir, terminal, group)
+}
+
+/// Waits for the session to end, and asserts its records show the command
+/// stopped, the turn cancelled and a clean shutdown last.
+fn assert_stopped_and_recorded(dir: &Path, terminal: &mut Terminal) {
+    let deadline = Instant::now() + PATIENCE;
+    while terminal.child.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the session did not end: {}",
+            terminal.shown()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let records = records(dir);
+    assert!(
+        has(&records, "tool_outcome", "status", &json!("cancelled")),
+        "{records:#?}"
+    );
+    assert!(
+        has(&records, "turn_finished", "reason", &json!("cancelled")),
+        "{records:#?}"
+    );
+    assert_eq!(records.last().unwrap()["type"], "shutdown", "{records:#?}");
+}
+
+fn process(terminal: &Terminal) -> Pid {
+    let id = terminal.child.process_id().unwrap();
+    Pid::from_raw(i32::try_from(id).unwrap()).unwrap()
+}
+
+#[test]
+fn sigterm_stops_the_running_command_and_restores_the_terminal() {
+    let (dir, mut terminal, group) = running_a_long_command("sigterm");
+    let before = terminal.output.lock().unwrap().len();
+    kill_process(process(&terminal), Signal::TERM).unwrap();
+    assert_ends_within_a_second(group);
+    assert_stopped_and_recorded(&dir, &mut terminal);
+    let after = terminal.output.lock().unwrap()[before..].to_vec();
+    // Leaving paste mode and showing the cursor is what a quit writes last.
+    let restore = b"\x1b[?2004l\x1b[?25h";
+    assert!(
+        after.windows(restore.len()).any(|window| window == restore),
+        "{}",
+        String::from_utf8_lossy(&after)
+    );
+    assert!(terminal.cooked(), "the terminal is back in its line mode");
+}
+
+#[test]
+fn a_closed_terminal_stops_the_running_command_and_the_stop_is_recorded() {
+    let (dir, mut terminal, group) = running_a_long_command("sighup");
+    terminal.hang_up();
+    assert_ends_within_a_second(group);
+    assert_stopped_and_recorded(&dir, &mut terminal);
+}

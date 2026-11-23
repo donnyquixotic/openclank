@@ -80,6 +80,10 @@ mod fixture;
 use fixture::{data_dir, worktree};
 #[path = "cli/configuration.rs"]
 mod configuration;
+mod endpoint;
+#[cfg(unix)]
+#[path = "cli/stopping.rs"]
+mod stopping;
 
 /// Runs `oclank exec` with `args`, `stdin` piped in, sessions under `data`.
 fn exec(data: &Path, args: &[&str], stdin: &str) -> Output {
