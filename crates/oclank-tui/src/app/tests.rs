@@ -1030,6 +1030,73 @@ mod permissions {
         );
     }
 
+    fn shift_tab() -> KeyEvent {
+        KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)
+    }
+
+    fn in_mode(app: &mut App, mode: PermissionMode) {
+        app.apply(&record(RecordBody::Mode(oclank_core::record::ModeSet {
+            mode,
+        })));
+    }
+
+    #[test]
+    fn shift_tab_switches_to_ask_auto_edit_and_read_only_in_turn_and_never_to_full_auto() {
+        let mut app = app();
+        // Before the records name a mode, there is none to switch from.
+        assert_eq!(app.key(shift_tab()), None);
+        for (from, to) in [
+            (PermissionMode::Ask, PermissionMode::AutoEdit),
+            (PermissionMode::AutoEdit, PermissionMode::ReadOnly),
+            (PermissionMode::ReadOnly, PermissionMode::Ask),
+            (PermissionMode::FullAuto, PermissionMode::Ask),
+        ] {
+            in_mode(&mut app, from);
+            assert_eq!(app.key(shift_tab()), Some(Command::SetMode(to)), "{from:?}");
+        }
+    }
+
+    #[test]
+    fn shift_tab_is_ignored_while_a_question_is_open() {
+        let mut app = app();
+        in_mode(&mut app, PermissionMode::Ask);
+        app.apply(&turn_started());
+        app.apply(&record(RecordBody::ToolCall(
+            oclank_core::record::ToolCall {
+                op: Seq(5),
+                call_id: "c".to_owned(),
+                tool: "shell".to_owned(),
+                args_display: String::new(),
+            },
+        )));
+        app.apply(&record(RecordBody::ApprovalRequested(
+            oclank_core::record::ApprovalRequested {
+                op: Seq(5),
+                display: "$ make".to_owned(),
+                for_session: None,
+                always: Vec::new(),
+                outside_sandbox: false,
+            },
+        )));
+        assert_eq!(app.key(shift_tab()), None);
+        assert!(screen(&app).contains("Run this command?"));
+        app.apply(&record(RecordBody::ApprovalAnswered(
+            oclank_core::record::ApprovalAnswered {
+                op: Seq(5),
+                answer: oclank_core::record::Answer::No,
+                always: Vec::new(),
+            },
+        )));
+        app.apply(&turn_finished(TurnEnd::Completed));
+        submit(&mut app, "/undo");
+        app.apply(&event(EventKind::UndoAsks {
+            turn: 1,
+            text: "Undo turn 1?".to_owned(),
+        }));
+        assert_eq!(app.key(shift_tab()), None);
+        assert!(app.picker.is_some());
+    }
+
     #[test]
     fn the_listing_shows_the_mode_and_each_rule_with_its_source() {
         let mut app = app();

@@ -520,6 +520,10 @@ impl App {
                 self.open_tasks();
                 None
             }
+            KeyCode::BackTab => self
+                .status
+                .mode()
+                .map(|mode| Command::SetMode(cycled(mode))),
             // As the idle status line's hint says.
             KeyCode::Char('?') if !ctrl && self.input.is_empty() => {
                 self.transcript.notice(&command::HELP);
@@ -879,6 +883,16 @@ fn fit_units(units: &[Vec<Row>], width: u16) -> Vec<Vec<Line<'static>>> {
         .iter()
         .map(|unit| screen::fit_unit(unit, width))
         .collect()
+}
+
+/// The mode Shift+Tab switches to from `mode`: ask, auto-edit and
+/// read-only in turn, and ask from full-auto, so no key turns approvals off.
+const fn cycled(mode: PermissionMode) -> PermissionMode {
+    match mode {
+        PermissionMode::Ask => PermissionMode::AutoEdit,
+        PermissionMode::AutoEdit => PermissionMode::ReadOnly,
+        PermissionMode::ReadOnly | PermissionMode::FullAuto => PermissionMode::Ask,
+    }
 }
 
 #[cfg(test)]
