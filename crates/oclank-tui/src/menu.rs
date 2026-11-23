@@ -189,7 +189,8 @@ pub(crate) struct Menu {
     skills: Vec<(String, String)>,
     /// Among the entries that match.
     selected: usize,
-    /// Esc closed it, until the input changes.
+    /// Esc closed it, or Up or Down recalled the line, until the input
+    /// changes.
     closed: bool,
 }
 
@@ -247,6 +248,11 @@ impl Menu {
         self.closed = false;
     }
 
+    /// Closes the menu until the input changes.
+    pub(crate) const fn close(&mut self) {
+        self.closed = true;
+    }
+
     /// Whether `code` is one of the open menu's keys.
     pub(crate) const fn takes(code: KeyCode) -> bool {
         matches!(
@@ -269,7 +275,7 @@ impl Menu {
                 return Chose::Fill(format!("/{} ", selected.name));
             }
             KeyCode::Enter => return Chose::Send(format!("/{}", selected.name)),
-            KeyCode::Esc => self.closed = true,
+            KeyCode::Esc => self.close(),
             _ => {}
         }
         Chose::Nothing
