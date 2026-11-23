@@ -7,8 +7,8 @@ use super::compact::text_of;
 use super::{Refusal, Session, SessionError};
 use crate::record::{Compacted, InputSource, InputState, Op, PermissionMode, RecordBody};
 
-/// What accepting a plan sends the model.
-const IMPLEMENT: &str = "The plan is accepted. Implement it now.";
+/// What accepting a plan sends the model, recorded as typed input.
+pub const IMPLEMENT: &str = "The plan is accepted. Implement it now.";
 
 impl Session {
     /// Switches to read-only mode, remembering the mode to come back to,

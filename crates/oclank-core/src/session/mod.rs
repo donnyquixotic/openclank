@@ -71,6 +71,7 @@ pub use commands::Ending;
 use error::error_message;
 use model::{Active, RoleModels};
 pub use model::{ModelUnavailable, Models, Opened, Roles};
+pub use plan::IMPLEMENT;
 
 /// Receives every event the session emits, in order.
 pub type EventSink = Box<dyn FnMut(Event) + Send>;
