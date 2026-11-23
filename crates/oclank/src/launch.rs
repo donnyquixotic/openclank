@@ -36,7 +36,8 @@ mod interaction;
 pub(crate) mod trust;
 pub(crate) use interaction::Interaction;
 
-/// The most output a request asks for; a model that allows less lowers it.
+/// The most output a request asks for; a model that allows less, or whose
+/// window holds less than four times as much, lowers it.
 const MAX_OUTPUT_TOKENS: u32 = 128_000;
 
 /// The longest a response may go silent before its request fails.
