@@ -460,7 +460,7 @@ pub(crate) fn start(
         folder: shown_folder(files.workspace().root()),
         model: connection.binding.clone(),
         guidance: !files.guidance().is_empty(),
-        skills: skills.len(),
+        skills: menu_skills(&skills),
         mcp_servers: mcp_started,
         sandbox: sandbox_check(mode, sandboxing),
     };
@@ -493,6 +493,16 @@ pub(crate) fn start(
         history,
         start,
     })
+}
+
+/// Each of `skills` as the `/` menu lists it: its name, and the first line
+/// of what it's for.
+fn menu_skills(skills: &Skills) -> Vec<(String, String)> {
+    let listed = skills.as_slice().iter().map(|skill| {
+        let says = skill.description.lines().next().unwrap_or_default();
+        (skill.name.clone(), says.trim().to_owned())
+    });
+    listed.collect()
 }
 
 /// What a start in `mode` says of the sandbox: only full-auto probes it,

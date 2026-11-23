@@ -29,6 +29,7 @@ use crate::command::{
     Typed,
 };
 use crate::input::{Edit, Input};
+use crate::menu::{Chose, Menu};
 use crate::picker::{Picked, Picker};
 use crate::prompt::{Kind, Prompt};
 use crate::row::Row;
@@ -107,6 +108,8 @@ pub struct App {
     /// Whether the last key was an Esc on a draft that a second Esc
     /// clears; an Esc that stopped a turn doesn't count.
     esc_once: bool,
+    /// The `/` menu, open while a command's name is typed.
+    menu: Menu,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -495,6 +498,10 @@ impl App {
                 }
             };
         }
+        if Menu::takes(key.code) && key.modifiers.is_empty() && self.menu_typed().is_some() {
+            let chose = self.menu.key(key.code, self.input.text().0);
+            return self.menu_chose(chose);
+        }
         if key.code == KeyCode::Tab {
             self.complete();
             return None;
@@ -548,13 +555,40 @@ impl App {
                 .map(|mode| Command::SetMode(cycled(mode))),
             // As the idle status line's hint says.
             KeyCode::Char('?') if !ctrl && self.input.is_empty() => {
-                self.transcript.notice(&command::HELP);
+                self.transcript.notice(&command::help());
                 None
             }
             _ => match self.input.key(key) {
                 Edit::Submitted(text) => self.submitted(text),
-                Edit::Edited | Edit::Ignored => None,
+                Edit::Edited => {
+                    self.menu.edited(self.input.text().0);
+                    None
+                }
+                Edit::Ignored => None,
             },
+        }
+    }
+
+    /// What's typed, when the `/` menu shows over it.
+    fn menu_typed(&self) -> Option<&str> {
+        let (typed, _) = self.input.text();
+        (!self.input.searching() && self.menu.is_open(typed)).then_some(typed)
+    }
+
+    /// What the menu's `chose` does: fills the input, or sends the line as
+    /// Enter sends it, into the history.
+    fn menu_chose(&mut self, chose: Chose) -> Option<Command> {
+        match chose {
+            Chose::Nothing => None,
+            Chose::Fill(line) => {
+                self.input.replace(line);
+                None
+            }
+            Chose::Send(line) => {
+                self.input.replace(line.clone());
+                self.input.clear_into_history();
+                self.submitted(line)
+            }
         }
     }
 
@@ -669,7 +703,7 @@ impl App {
                 None
             }
             Typed::Help => {
-                self.transcript.notice(&command::HELP);
+                self.transcript.notice(&command::help());
                 None
             }
             Typed::Cost => {
@@ -743,7 +777,10 @@ impl App {
     pub fn paste(&mut self, text: &str) {
         match &mut self.prompt {
             Some(prompt) if prompt.editing() => prompt.paste(text),
-            _ => self.input.paste(text),
+            _ => {
+                self.input.paste(text);
+                self.menu.edited(self.input.text().0);
+            }
         }
     }
 
@@ -840,6 +877,7 @@ impl App {
                 .as_ref()
                 .map(|prompt| prompt.rows(width))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
+                .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
                 .or_else(|| self.tasks_rows(width, now))
         };
         let reply = match (self.thread_units(), self.screen) {

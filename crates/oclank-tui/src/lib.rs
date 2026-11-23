@@ -9,6 +9,7 @@ mod command;
 mod input;
 mod mark;
 mod markdown;
+mod menu;
 mod picker;
 mod prompt;
 mod row;

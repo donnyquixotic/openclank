@@ -9,12 +9,14 @@ use ratatui::text::Span;
 use super::App;
 use super::tasks::counted;
 use crate::mark::{self, Mark};
+use crate::menu::Menu;
 use crate::row::Row;
 
 /// The cells a check's name and the space after it take.
 const NAME: usize = 9;
 
-/// What launch knows as a session starts, which its first lines show.
+/// What launch knows as a session starts, which its first lines and the
+/// `/` menu show.
 #[derive(Clone, Debug)]
 pub struct Start {
     /// The folder the session works in, as you'd type it: `~/src/demo`.
@@ -24,8 +26,9 @@ pub struct Start {
     /// Whether the session reads an `AGENTS.md`: yours, or one in the
     /// project from its top down to the folder.
     pub guidance: bool,
-    /// Your skills and the project's, beside the built-in ones.
-    pub skills: usize,
+    /// Your skills and the project's, beside the built-in ones: each name,
+    /// and the first line of what it's for.
+    pub skills: Vec<(String, String)>,
     /// The MCP servers that started.
     pub mcp_servers: usize,
     /// What the start found of the sandbox.
@@ -49,6 +52,7 @@ impl App {
     #[must_use]
     pub fn with_start(mut self, start: &Start) -> Self {
         self.transcript.show(start_rows(start));
+        self.menu = Menu::new(start.skills.clone());
         self
     }
 }
@@ -64,7 +68,7 @@ fn start_rows(start: &Start) -> Vec<Row> {
     };
     let project = [
         Some(guidance.to_owned()),
-        counted(start.skills, "skill"),
+        counted(start.skills.len(), "skill"),
         counted(start.mcp_servers, "MCP server"),
     ];
     let project = project.into_iter().flatten().collect::<Vec<_>>().join(sep);
@@ -122,7 +126,9 @@ mod tests {
                 effort: None,
             },
             guidance: true,
-            skills: 4,
+            skills: ["deploy", "release-notes", "triage", "upgrade"]
+                .map(|name| (name.to_owned(), format!("what {name} does")))
+                .into(),
             mcp_servers: 2,
             sandbox: SandboxCheck::NotChecked,
         }
@@ -175,7 +181,7 @@ mod tests {
     fn a_project_without_guidance_says_so_and_leaves_out_what_it_has_none_of() {
         let start = Start {
             guidance: false,
-            skills: 1,
+            skills: vec![("deploy".to_owned(), "ship it".to_owned())],
             mcp_servers: 0,
             ..a1()
         };
