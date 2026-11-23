@@ -55,6 +55,24 @@ pub(crate) fn record(body: RecordBody) -> Event {
     })))
 }
 
+/// The intent of the `todo` call `op`, setting the list to `steps`, each
+/// its text and its status as the model writes it.
+pub(crate) fn todo(op: u64, steps: &[(&str, &str)]) -> Event {
+    let items: Vec<_> = steps
+        .iter()
+        .map(|(text, status)| serde_json::json!({ "text": text, "status": status }))
+        .collect();
+    record(RecordBody::ToolIntent(oclank_core::record::ToolIntent {
+        op: Seq(op),
+        tool: "todo".to_owned(),
+        args: serde_json::json!({ "items": items })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        sandbox: None,
+    }))
+}
+
 /// Reply text streamed for `attempt` of [`OP`].
 pub(crate) fn delta(attempt: u32, text: &str) -> Event {
     event(EventKind::TextDelta {

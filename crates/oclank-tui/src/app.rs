@@ -40,6 +40,7 @@ use crate::transcript::Transcript;
 mod agents;
 mod background_commands;
 mod config;
+mod tasks;
 
 /// Whether a model takes an effort level.
 type Reasons = Box<dyn Fn(&ModelRef) -> bool>;
@@ -97,6 +98,9 @@ pub struct App {
     /// The background agent whose thread, or the command whose output, the
     /// live area shows, read-only.
     viewing: Option<background_commands::Task>,
+    /// `/tasks`, while it's open; an approval or another list open shows
+    /// in its place and takes the keys.
+    tasks: Option<tasks::Tasks>,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -123,9 +127,6 @@ enum Picking {
     Plan,
     /// `/config`'s panel.
     Settings,
-    /// `/tasks`, whose keys stop agents and apply or discard a writer's
-    /// work.
-    Tasks,
     /// The confirmation before discarding this writer's checkout.
     Discard(SessionId),
     /// The choices for one of the panel's settings.
@@ -283,14 +284,14 @@ impl App {
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
         for record in records {
-            self.command_record(record.session, &record.body);
+            self.command_record(record.session, &record.body, None);
             if self.agents.contains_key(&record.session) {
                 self.agent_record(record.session, &record.body);
                 continue;
             }
             match &record.body {
-                RecordBody::Delegated(delegated) => self.delegated(delegated),
-                RecordBody::AgentReport(report) => self.reported(report),
+                RecordBody::Delegated(delegated) => self.delegated(delegated, None),
+                RecordBody::AgentReport(report) => self.reported(report, None),
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
                 _ => {}
@@ -303,11 +304,18 @@ impl App {
 
     /// Takes in one event from the engine.
     pub fn apply(&mut self, event: &Event) {
+        self.apply_at(event, Instant::now());
+    }
+
+    /// Takes in one event from the engine as it arrives at `now`, when what
+    /// it starts or ends is timed from.
+    pub(crate) fn apply_at(&mut self, event: &Event, now: Instant) {
         if self.command_output(event) {
             return;
         }
+        let now = Some(now);
         if let EventKind::Record(appended) = &event.kind {
-            self.command_record(event.session, &appended.record.body);
+            self.command_record(event.session, &appended.record.body, now);
         }
         if self.agent_event(event) {
             return;
@@ -325,7 +333,7 @@ impl App {
                 // Live only: a session resumed again does not give it back
                 // twice.
                 RecordBody::InputReturned(returned) => self.input.prepend(&returned.text),
-                RecordBody::Delegated(delegated) => self.delegated(delegated),
+                RecordBody::Delegated(delegated) => self.delegated(delegated, now),
                 RecordBody::ApprovalRequested(requested) => {
                     let op = requested.op;
                     let kind = kind(
@@ -339,7 +347,7 @@ impl App {
                 RecordBody::ApprovalAnswered(answered) => {
                     self.close_prompt(None, Some(answered.op));
                 }
-                RecordBody::AgentReport(report) => self.reported(report),
+                RecordBody::AgentReport(report) => self.reported(report, now),
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
                 RecordBody::TurnFinished(finished) => {
@@ -433,7 +441,7 @@ impl App {
             }
             return answer;
         }
-        if self.is_tasks_key(key.code) {
+        if self.tasks.is_some() && self.picker.is_none() && !ctrl {
             return self.tasks_key(key.code);
         }
         // A thread is read-only: Esc returns, and Ctrl-C stops its agent or
@@ -499,6 +507,10 @@ impl App {
                 }
             }
             KeyCode::Char('d') if ctrl && self.input.is_empty() => Some(Command::Quit),
+            KeyCode::Char('t') if ctrl => {
+                self.open_tasks();
+                None
+            }
             // As the idle status line's hint says.
             KeyCode::Char('?') if !ctrl && self.input.is_empty() => {
                 self.transcript.notice(&command::HELP);
@@ -540,10 +552,6 @@ impl App {
                 Some(Command::AcceptPlan { clear: index == 1 })
             }
             Picking::Plan => None,
-            Picking::Tasks => {
-                self.open_task(index);
-                None
-            }
             Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
@@ -762,21 +770,33 @@ impl App {
     }
 
     /// The whole seconds the turn, `!command` or summary under way has run
-    /// at `now`; `None` when nothing runs.
+    /// at `now`, or else the longest-running background agent or command;
+    /// `None` when nothing runs.
     #[must_use]
     pub(crate) fn running_second(&self, now: Instant) -> Option<u64> {
-        self.status.running_for(now).map(|time| time.as_secs())
+        let background = [self.agents_since(), self.commands_since()]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|since| now.saturating_duration_since(since));
+        self.status
+            .running_for(now)
+            .or(background)
+            .map(|time| time.as_secs())
     }
 
     /// How many rows the viewport wants at `width`; in fullscreen, the
     /// reply is drawn above it, so it isn't counted.
     #[must_use]
     pub fn height(&self, width: u16) -> usize {
-        let view = self.view(width);
+        let view = self.view(width, Instant::now());
         view.live.len() + view.input.len() + FIXED_ROWS
     }
 
-    fn view(&self, width: u16) -> View {
+    /// The viewport at `width` and `now`: from top to bottom the reply or
+    /// the thread open, the question or list open, and the activity line,
+    /// which `/tasks` and a thread stand in for.
+    fn view(&self, width: u16, now: Instant) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
         let prompt = if self.answers_blocked && self.question().is_some() {
             Some(vec![Row::plain("Review the display above.")])
@@ -785,27 +805,27 @@ impl App {
                 .as_ref()
                 .map(|prompt| prompt.rows(width))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
+                .or_else(|| self.tasks_rows(width, now))
         };
         let reply = match (self.thread_units(), self.screen) {
             (Some(thread), _) => thread,
             (None, Screen::Scrollback) => self.transcript.live(),
             (None, Screen::Fullscreen) => Vec::new(),
         };
-        let running = self
-            .viewing()
-            .is_none()
-            .then(|| self.running_line())
-            .flatten();
+        let activity = (self.viewing().is_none() && self.tasks.is_none())
+            .then(|| self.activity_line(width, now))
+            .flatten()
+            .map(|line| vec![line]);
         View {
             live: reply
                 .iter()
-                .chain(running.as_ref())
                 .chain(prompt.as_ref())
+                .chain(activity.as_ref())
                 .flat_map(|unit| screen::fit_unit(unit, width))
                 .collect(),
             input,
             cursor,
-            status: self.status.line(width, self.question().is_some()),
+            status: self.status.line(width, self.needs_you() > 0, now),
         }
     }
 
@@ -813,7 +833,7 @@ impl App {
     /// line always, then as much of the input as fits around the cursor,
     /// and the newest live rows in what is left.
     pub fn draw(&self, frame: &mut Frame<'_>, area: Rect) {
-        let view = self.view(area.width);
+        let view = self.view(area.width, Instant::now());
         let height = usize::from(area.height);
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
         let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));

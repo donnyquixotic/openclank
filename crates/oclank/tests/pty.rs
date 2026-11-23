@@ -29,6 +29,8 @@ const ROWS: u16 = 30;
 /// The cursor-position query a terminal answers.
 const QUERY: &[u8] = b"\x1b[6n";
 
+#[path = "pty/activity.rs"]
+mod activity;
 #[path = "endpoint/mod.rs"]
 mod endpoint;
 #[path = "pty/resume.rs"]

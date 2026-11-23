@@ -275,6 +275,7 @@ fn tools_shown(view: oclank_core::frontend::View) -> Vec<String> {
         change(2, "$ ls"),
         tool_outcome(2, Some(0), "lib.rs"),
         tool_call(3, "todo"),
+        crate::testing::todo(3, &[("one", "done")]),
         change(3, "Todo\n[x] one"),
         tool_outcome(3, None, "Todo\n[x] one"),
     ] {
@@ -404,6 +405,14 @@ fn the_todo_list_marks_each_step_and_says_which_is_working() {
     use ratatui::style::{Color, Modifier};
     let mut transcript = transcript();
     transcript.apply(&tool_call(1, "todo"));
+    transcript.apply(&crate::testing::todo(
+        1,
+        &[
+            ("parse", "done"),
+            ("wire", "in_progress"),
+            ("test", "pending"),
+        ],
+    ));
     transcript.apply(&change(1, "Todo\n[x] parse\n[~] wire\n[ ] test"));
     let (shown, buffer) = finished_drawn(&mut transcript);
     assert_eq!(shown, ["Todo", "● parse", "● wire · working", "○ test"]);
@@ -420,6 +429,14 @@ fn the_plain_forms_change_only_openclanks_own_marks() {
     transcript.apply(&delta(1, "naïve ○ … ·"));
     transcript.apply(&output(1));
     transcript.apply(&tool_call(1, "todo"));
+    transcript.apply(&crate::testing::todo(
+        1,
+        &[
+            ("été", "done"),
+            ("wire", "in_progress"),
+            ("test", "pending"),
+        ],
+    ));
     transcript.apply(&change(1, "Todo\n[x] été\n[~] wire\n[ ] test"));
     assert_eq!(
         finished(&mut transcript),

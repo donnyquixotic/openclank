@@ -1248,7 +1248,7 @@ fn diff_asks_the_engine_and_shows_what_it_sends() {
 mod delegation {
     use oclank_core::frontend::{Event, EventKind, PromptAnswer};
     use oclank_core::record::{
-        AgentEnding, AgentReport, Appended, Applied, AppliedFile, ApplyFailed, ApplyStarted,
+        AgentEnding, AgentReport, Appended, AppliedFile, ApplyFailed, ApplyStarted,
         ApprovalRequested, BackgroundCommandEnded, CommandEnding, Delegated, Exit, JsonObject,
         Money, RequestOutcome, RequestStarted, RequestStatus, Spending, ToolCall, ToolIntent,
         ToolOutcome, ToolStatus, TurnEnd, TurnFinished, Usage,
@@ -1258,14 +1258,14 @@ mod delegation {
     use super::*;
 
     /// The session's own id, and its agent's.
-    const PARENT: &str = "019a6d0e-7c00-7000-8000-0000000000a1";
-    const CHILD: &str = "019a6d0e-7c00-7000-8000-0000000000c1";
+    pub(super) const PARENT: &str = "019a6d0e-7c00-7000-8000-0000000000a1";
+    pub(super) const CHILD: &str = "019a6d0e-7c00-7000-8000-0000000000c1";
 
-    fn id(text: &str) -> SessionId {
+    pub(super) fn id(text: &str) -> SessionId {
         text.parse().unwrap()
     }
 
-    fn in_session(session: &str, body: RecordBody) -> Event {
+    pub(super) fn in_session(session: &str, body: RecordBody) -> Event {
         Event {
             session: id(session),
             kind: EventKind::Record(Box::new(Appended {
@@ -1280,7 +1280,7 @@ mod delegation {
         }
     }
 
-    fn args(value: &serde_json::Value) -> JsonObject {
+    pub(super) fn args(value: &serde_json::Value) -> JsonObject {
         value.as_object().unwrap().clone()
     }
 
@@ -1470,10 +1470,10 @@ mod delegation {
         );
     }
 
-    const SECOND: &str = "019a6d0e-7c00-7000-8000-0000000000c2";
+    pub(super) const SECOND: &str = "019a6d0e-7c00-7000-8000-0000000000c2";
 
     /// The session starting `child` in the background as `label`.
-    fn in_background(child: &str, label: &str) -> Event {
+    pub(super) fn in_background(child: &str, label: &str) -> Event {
         in_session(
             PARENT,
             RecordBody::Delegated(Delegated {
@@ -1487,7 +1487,7 @@ mod delegation {
     }
 
     /// `child` asking to run `command` as op 7.
-    fn asking(child: &str, command: &str) -> [Event; 2] {
+    pub(super) fn asking(child: &str, command: &str) -> [Event; 2] {
         [
             in_session(
                 child,
@@ -1673,7 +1673,7 @@ mod delegation {
     }
 
     /// `child`'s writer report, with `files` changed in its checkout.
-    fn writer_report(child: &str, label: &str, files: &[&str]) -> Event {
+    pub(super) fn writer_report(child: &str, label: &str, files: &[&str]) -> Event {
         in_session(
             PARENT,
             RecordBody::AgentReport(AgentReport {
@@ -1684,50 +1684,6 @@ mod delegation {
                 files: files.iter().map(|&file| file.to_owned()).collect(),
             }),
         )
-    }
-
-    #[test]
-    fn a_in_tasks_applies_a_finished_writers_work_and_only_then() {
-        let mut app = app();
-        app.apply(&in_background(CHILD, "worker-1"));
-        app.apply(&in_background(SECOND, "worker-2"));
-        app.submitted("/tasks".to_owned());
-        // The keys' line is wider than the screen, so it wraps.
-        let keys = screen(&app).replace('\n', " ");
-        assert!(keys.contains("a to apply, d to"), "{keys}");
-        assert!(keys.contains("discard, Esc to close"), "{keys}");
-        // Still running: nothing to apply.
-        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-        app.apply(&writer_report(CHILD, "worker-1", &["a.txt", "b.txt"]));
-        app.apply(&writer_report(SECOND, "worker-2", &[]));
-        app.submitted("/tasks".to_owned());
-        assert!(screen(&app).contains("worker-1    finished · 0 steps · $0 · 2 files changed"));
-        assert_eq!(
-            app.key(key(KeyCode::Char('a'))),
-            Some(Command::ApplyAgent(id(CHILD)))
-        );
-        // One that changed nothing has nothing to apply.
-        app.submitted("/tasks".to_owned());
-        app.key(key(KeyCode::Down));
-        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-        app.apply(&in_session(
-            PARENT,
-            RecordBody::Applied(Applied {
-                child: id(CHILD),
-                label: "worker-1".to_owned(),
-                files: vec!["a.txt".to_owned(), "b.txt".to_owned()],
-            }),
-        ));
-        let text = finished(&mut app).join("\n");
-        assert!(
-            text.contains(
-                "Applied worker-1's changes to your folder: 2 files · /undo takes them back"
-            ),
-            "{text}"
-        );
-        app.submitted("/tasks".to_owned());
-        assert!(screen(&app).contains("· applied"));
-        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
     }
 
     /// The start of an apply of `child`'s work, which no outcome followed.
@@ -1861,7 +1817,7 @@ mod delegation {
     }
 
     /// `child`'s task, as its session records it.
-    fn tasked(child: &str, task: &str) -> Event {
+    pub(super) fn tasked(child: &str, task: &str) -> Event {
         in_session(
             child,
             RecordBody::UserInput(UserInput {
@@ -1870,47 +1826,6 @@ mod delegation {
                 state: InputState::Immediate,
             }),
         )
-    }
-
-    #[test]
-    fn tasks_lists_the_background_agents_and_x_stops_the_selected_one_and_capital_x_all() {
-        let mut app = app();
-        assert_eq!(app.submitted("/tasks".to_owned()), None);
-        let text = finished(&mut app).join("\n");
-        assert!(text.contains("Nothing has run in the background"), "{text}");
-        app.apply(&in_background(CHILD, "explorer-1"));
-        app.apply(&tasked(CHILD, "Find the retries.\nAll of them."));
-        app.apply(&in_background(SECOND, "explorer-2"));
-        app.apply(&tasked(SECOND, "List the callers."));
-        app.submitted("/tasks".to_owned());
-        let menu = screen(&app);
-        assert!(
-            menu.contains("explorer-1  Find the retries.  0 steps"),
-            "{menu}"
-        );
-        assert!(menu.contains("explorer-2  List the callers."), "{menu}");
-        assert!(menu.contains("x to stop, X to stop the agents"), "{menu}");
-        app.key(key(KeyCode::Down));
-        assert_eq!(
-            app.key(key(KeyCode::Char('x'))),
-            Some(Command::StopAgent(id(SECOND)))
-        );
-        app.submitted("/tasks".to_owned());
-        assert_eq!(app.key(key(KeyCode::Char('X'))), Some(Command::StopAgents));
-        // An agent that ended has nothing to stop.
-        app.apply(&in_session(
-            PARENT,
-            RecordBody::AgentReport(AgentReport {
-                child: id(CHILD),
-                label: "explorer-1".to_owned(),
-                ending: AgentEnding::Finished,
-                text: "Done.".to_owned(),
-                files: Vec::new(),
-            }),
-        ));
-        app.submitted("/tasks".to_owned());
-        assert!(screen(&app).contains("explorer-1  Find the retries.  finished"));
-        assert_eq!(app.key(key(KeyCode::Char('x'))), None);
     }
 
     #[test]
@@ -1943,7 +1858,7 @@ mod delegation {
 
     /// `child`'s request of `model` as op `op`, started and then done for
     /// a cent.
-    fn requested(child: &str, model: &str, op: u64) -> [Event; 2] {
+    pub(super) fn requested(child: &str, model: &str, op: u64) -> [Event; 2] {
         [
             in_session(
                 child,
@@ -2005,23 +1920,6 @@ mod delegation {
     }
 
     #[test]
-    fn an_open_tasks_list_shows_the_agents_as_they_are_now() {
-        let mut app = app();
-        app.apply(&in_background(CHILD, "explorer-1"));
-        app.apply(&tasked(CHILD, "Find the retries."));
-        app.submitted("/tasks".to_owned());
-        assert!(screen(&app).contains("0 steps"));
-        for event in requested(CHILD, "vendor/cheap", 4) {
-            app.apply(&event);
-        }
-        let menu = screen(&app);
-        assert!(
-            menu.contains("explorer-1  Find the retries.  1 step · $0.01"),
-            "{menu}"
-        );
-    }
-
-    #[test]
     fn a_resumed_session_rebuilds_its_background_agents_for_tasks() {
         let mut app = app();
         let mut records = vec![
@@ -2060,7 +1958,7 @@ mod delegation {
         );
     }
 
-    fn finished_report(child: &str, label: &str) -> Event {
+    pub(super) fn finished_report(child: &str, label: &str) -> Event {
         in_session(
             PARENT,
             RecordBody::AgentReport(AgentReport {
@@ -2073,41 +1971,8 @@ mod delegation {
         )
     }
 
-    fn ctrl(code: KeyCode) -> KeyEvent {
+    pub(super) fn ctrl(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::CONTROL)
-    }
-
-    #[test]
-    fn enter_in_tasks_opens_an_agents_thread_with_its_text_and_esc_returns() {
-        let mut app = app();
-        app.apply(&turn_started());
-        app.apply(&in_background(CHILD, "explorer-1"));
-        app.apply(&tasked(CHILD, "Find the retries."));
-        app.submitted("/tasks".to_owned());
-        assert!(screen(&app).contains("Enter to open"));
-        app.key(key(KeyCode::Enter));
-        app.apply(&Event {
-            session: id(CHILD),
-            kind: EventKind::TextDelta {
-                op: Seq(4),
-                attempt: 1,
-                text: "Looking under src/net.".to_owned(),
-            },
-        });
-        let thread = screen(&app);
-        assert!(
-            thread.contains("explorer-1 · Find the retries. · 0 steps"),
-            "{thread}"
-        );
-        assert!(thread.contains("Looking under src/net."), "{thread}");
-        // The agent's text shows only in its thread.
-        assert!(!finished(&mut app).join("\n").contains("Looking under"));
-        // Typing goes nowhere while the thread is open.
-        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-        app.key(key(KeyCode::Esc));
-        let main = screen(&app);
-        assert!(!main.contains("Looking under src/net."), "{main}");
-        assert!(main.contains("1 agent running · /tasks"), "{main}");
     }
 
     #[test]
@@ -2153,18 +2018,6 @@ mod delegation {
     }
 
     #[test]
-    fn a_line_counts_the_agents_running_until_none_is() {
-        let mut app = app();
-        app.apply(&in_background(CHILD, "explorer-1"));
-        app.apply(&in_background(SECOND, "explorer-2"));
-        assert!(screen(&app).contains("2 agents running · /tasks"));
-        app.apply(&finished_report(CHILD, "explorer-1"));
-        assert!(screen(&app).contains("1 agent running · /tasks"));
-        app.apply(&finished_report(SECOND, "explorer-2"));
-        assert!(!screen(&app).contains("running · /tasks"));
-    }
-
-    #[test]
     fn a_resumed_session_counts_its_agents_spending() {
         let mut app = app();
         let records: Vec<Record> = delegating()
@@ -2190,7 +2043,12 @@ mod delegation {
 
     /// The session `session` starting `command` in the background as op
     /// `op`, as `status` answers it.
-    fn background_command(session: &str, op: u64, command: &str, status: ToolStatus) -> Vec<Event> {
+    pub(super) fn background_command(
+        session: &str,
+        op: u64,
+        command: &str,
+        status: ToolStatus,
+    ) -> Vec<Event> {
         vec![
             in_session(
                 session,
@@ -2217,7 +2075,12 @@ mod delegation {
         ]
     }
 
-    fn command_ended(session: &str, op: u64, ending: CommandEnding, exit: Option<Exit>) -> Event {
+    pub(super) fn command_ended(
+        session: &str,
+        op: u64,
+        ending: CommandEnding,
+        exit: Option<Exit>,
+    ) -> Event {
         in_session(
             session,
             RecordBody::BackgroundCommandEnded(BackgroundCommandEnded {
@@ -2227,81 +2090,6 @@ mod delegation {
                 text: String::new(),
             }),
         )
-    }
-
-    #[test]
-    fn tasks_lists_a_command_beside_the_agents_enter_shows_its_output_and_x_stops_it() {
-        let mut app = app();
-        app.apply(&in_background(CHILD, "explorer-1"));
-        for event in background_command(PARENT, 9, "npm run dev\n--port 3000", ToolStatus::Ok) {
-            app.apply(&event);
-        }
-        app.apply(&Event {
-            session: id(PARENT),
-            kind: EventKind::CommandOutput {
-                op: Seq(9),
-                text: "compiling\nready on :3000\n".to_owned(),
-            },
-        });
-        assert!(screen(&app).contains("1 agent, 1 command running · /tasks"));
-        app.submitted("/tasks".to_owned());
-        let menu = screen(&app);
-        assert!(
-            menu.contains("command-9  npm run dev  running · ready on :3000"),
-            "{menu}"
-        );
-        app.key(key(KeyCode::Down));
-        let stop = Command::StopCommand {
-            session: Some(id(PARENT)),
-            op: Seq(9),
-        };
-        assert_eq!(app.key(key(KeyCode::Char('x'))), Some(stop.clone()));
-        app.submitted("/tasks".to_owned());
-        app.key(key(KeyCode::Down));
-        app.key(key(KeyCode::Enter));
-        let view = screen(&app);
-        assert!(view.contains("command-9 · npm run dev · running"), "{view}");
-        assert!(view.contains("compiling"), "{view}");
-        assert_eq!(app.key(ctrl(KeyCode::Char('c'))), Some(stop));
-    }
-
-    #[test]
-    fn a_commands_end_shows_a_line_and_a_resume_shows_one_without_an_end_interrupted() {
-        let mut app = app();
-        for event in background_command(PARENT, 9, "make", ToolStatus::Ok) {
-            app.apply(&event);
-        }
-        app.apply(&command_ended(
-            PARENT,
-            9,
-            CommandEnding::Exited,
-            Some(Exit::Code(1)),
-        ));
-        assert!(
-            finished(&mut app)
-                .join("\n")
-                .contains("command-9 exited (1)")
-        );
-        assert!(!screen(&app).contains("running · /tasks"));
-        let mut resumed = super::app();
-        let records: Vec<Record> = background_command(PARENT, 9, "make", ToolStatus::Ok)
-            .into_iter()
-            // A start whose outcome a crash lost.
-            .chain(background_command(PARENT, 12, "npm run dev", ToolStatus::Ok).into_iter().take(1))
-            .chain([command_ended(PARENT, 9, CommandEnding::Stopped, None)])
-            .map(|event| match event.kind {
-                EventKind::Record(appended) => appended.record,
-                _ => unreachable!(),
-            })
-            .collect();
-        resumed.history(&records);
-        resumed.submitted("/tasks".to_owned());
-        let menu = screen(&resumed);
-        assert!(menu.contains("command-9  make  stopped"), "{menu}");
-        assert!(
-            menu.contains("command-12  npm run dev  interrupted · may still be running"),
-            "{menu}"
-        );
     }
 }
 
@@ -2359,3 +2147,5 @@ fn the_seconds_a_turn_has_run_tick_only_while_it_runs() {
     app.apply(&turn_finished(TurnEnd::Completed));
     assert_eq!(app.running_second(later), None);
 }
+
+mod tasks;
