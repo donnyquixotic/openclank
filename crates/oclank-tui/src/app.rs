@@ -284,19 +284,21 @@ impl App {
     /// and the status line saw them then; no prompt among them opens again.
     pub fn history(&mut self, records: &[Record]) {
         for record in records {
-            self.command_record(record.session, &record.body, None);
+            self.command_record(record.session, record, None);
             if self.agents.contains_key(&record.session) {
                 self.agent_record(record.session, &record.body);
                 continue;
             }
             match &record.body {
-                RecordBody::Delegated(delegated) => self.delegated(delegated, None),
-                RecordBody::AgentReport(report) => self.reported(report, None),
+                RecordBody::Delegated(delegated) => {
+                    self.delegated(delegated, record.millis(), None);
+                }
+                RecordBody::AgentReport(report) => self.reported(report, record.millis()),
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
                 _ => {}
             }
-            self.transcript.history(&record.body);
+            self.transcript.history(record);
             self.status.record(&record.body);
         }
         self.commands_interrupted();
@@ -315,7 +317,7 @@ impl App {
         }
         let now = Some(now);
         if let EventKind::Record(appended) = &event.kind {
-            self.command_record(event.session, &appended.record.body, now);
+            self.command_record(event.session, &appended.record, now);
         }
         if self.agent_event(event) {
             return;
@@ -333,7 +335,9 @@ impl App {
                 // Live only: a session resumed again does not give it back
                 // twice.
                 RecordBody::InputReturned(returned) => self.input.prepend(&returned.text),
-                RecordBody::Delegated(delegated) => self.delegated(delegated, now),
+                RecordBody::Delegated(delegated) => {
+                    self.delegated(delegated, appended.record.millis(), now);
+                }
                 RecordBody::ApprovalRequested(requested) => {
                     let op = requested.op;
                     let kind = kind(
@@ -347,7 +351,9 @@ impl App {
                 RecordBody::ApprovalAnswered(answered) => {
                     self.close_prompt(None, Some(answered.op));
                 }
-                RecordBody::AgentReport(report) => self.reported(report, now),
+                RecordBody::AgentReport(report) => {
+                    self.reported(report, appended.record.millis());
+                }
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
                 RecordBody::TurnFinished(finished) => {

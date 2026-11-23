@@ -604,6 +604,8 @@ fn a_note_made_during_a_turn_waits_below_the_reply_until_the_turn_ends() {
         [
             "Still going, done.",
             "",
+            "● done · $0",
+            "",
             "switch with /model endpoint/model",
             "",
             "switched to openrouter/vendor/other, from the next turn",

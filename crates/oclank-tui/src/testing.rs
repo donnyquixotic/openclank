@@ -55,6 +55,15 @@ pub(crate) fn record(body: RecordBody) -> Event {
     })))
 }
 
+/// A record of `body` written `at`, as the session writes the time.
+pub(crate) fn written(at: &str, body: RecordBody) -> Event {
+    let mut event = record(body);
+    if let EventKind::Record(appended) = &mut event.kind {
+        at.clone_into(&mut appended.record.at);
+    }
+    event
+}
+
 /// The intent of the `todo` call `op`, setting the list to `steps`, each
 /// its text and its status as the model writes it.
 pub(crate) fn todo(op: u64, steps: &[(&str, &str)]) -> Event {
@@ -84,12 +93,17 @@ pub(crate) fn delta(attempt: u32, text: &str) -> Event {
 
 /// The first turn starting.
 pub(crate) fn turn_started() -> Event {
-    record(RecordBody::TurnStarted(TurnStarted {
+    record(turn_body())
+}
+
+/// The first turn's start, as its record holds it.
+pub(crate) fn turn_body() -> RecordBody {
+    RecordBody::TurnStarted(TurnStarted {
         turn: 1,
         inputs: Vec::new(),
         mode: PermissionMode::Ask,
         model: on_openrouter("vendor/model"),
-    }))
+    })
 }
 
 /// The first turn ending for `reason`.
