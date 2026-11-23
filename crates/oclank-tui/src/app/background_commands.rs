@@ -3,10 +3,12 @@
 //! shows its output as it arrives, and a line says when one of the
 //! session's own ends.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use oclank_core::frontend::{Command, Event, EventKind};
-use oclank_core::record::{BackgroundCommandEnded, CommandEnding, Exit, Op, RecordBody, SessionId};
+use oclank_core::record::{
+    BackgroundCommandEnded, CommandEnding, Exit, Op, Record, RecordBody, SessionId,
+};
 use serde_json::Value;
 
 use super::App;
@@ -56,6 +58,8 @@ pub(super) struct BackgroundCommand {
     /// When it started, as the interface saw it; `None` from a resumed
     /// session's history.
     started: Option<Instant>,
+    /// When it started, in milliseconds since 1970, as its record says.
+    began: Option<u64>,
 }
 
 /// How a background command ended.
@@ -64,8 +68,9 @@ struct Ended {
     ending: CommandEnding,
     /// Its exit, for one that exited.
     exit: Option<Exit>,
-    /// As the interface saw it; `None` from a resumed session's history.
-    at: Option<Instant>,
+    /// How long it ran, from its records; `None` for one interrupted,
+    /// whose end is written on resume.
+    took: Option<Duration>,
 }
 
 impl Ended {
@@ -103,10 +108,10 @@ impl App {
     pub(super) fn command_record(
         &mut self,
         session: SessionId,
-        body: &RecordBody,
+        record: &Record,
         at: Option<Instant>,
     ) {
-        match body {
+        match &record.body {
             RecordBody::ToolIntent(intent)
                 if intent.tool == "shell"
                     && intent.args.get("background") == Some(&true.into()) =>
@@ -123,31 +128,36 @@ impl App {
                     output: String::new(),
                     ending: None,
                     started: at,
+                    began: record.millis(),
                 };
                 self.commands.insert((session, intent.op), started);
                 self.background.push(Task::Command(session, intent.op));
             }
-            RecordBody::BackgroundCommandEnded(ended) => self.command_ended(session, ended, at),
+            RecordBody::BackgroundCommandEnded(ended) => {
+                self.command_ended(session, ended, record.millis());
+            }
             _ => {}
         }
     }
 
-    /// Notes how the background command of `ended` ended, with a line for
-    /// one of the session's own.
+    /// Notes how the background command of `ended` ended, its record
+    /// written at `written`, with a line for one of the session's own.
     fn command_ended(
         &mut self,
         session: SessionId,
         ended: &BackgroundCommandEnded,
-        at: Option<Instant>,
+        written: Option<u64>,
     ) {
         let own = !self.agents.contains_key(&session);
         let Some(command) = self.commands.get_mut(&(session, ended.op)) else {
             return;
         };
+        let took = status::between(command.began, written)
+            .filter(|_| ended.ending != CommandEnding::Interrupted);
         let ended = Ended {
             ending: ended.ending,
             exit: ended.exit,
-            at,
+            took,
         };
         if own {
             self.transcript
@@ -178,7 +188,7 @@ impl App {
             command.ending.get_or_insert(Ended {
                 ending: CommandEnding::Interrupted,
                 exit: None,
-                at: None,
+                took: None,
             });
         }
     }
@@ -188,11 +198,13 @@ impl App {
     pub(super) fn command_task(&self, key: (SessionId, Op), now: Instant) -> Option<TaskRow> {
         let sep = mark::separator();
         let command = self.commands.get(&key)?;
-        let end = command.ending.map_or(Some(now), |ended| ended.at);
-        let time = command
-            .started
-            .zip(end)
-            .map(|(started, end)| status::elapsed(end.saturating_duration_since(started)));
+        let time = match command.ending {
+            None => command
+                .started
+                .map(|started| now.saturating_duration_since(started)),
+            Some(ended) => ended.took,
+        }
+        .map(status::elapsed);
         let (mark, state) = match command.ending {
             None => {
                 let running =

@@ -1,11 +1,17 @@
 use oclank_core::frontend::Event;
 use oclank_core::record::{
-    EngineError, ErrorClass, ErrorInfo, InputSource, InputState, ModelOutput, RecordBody,
-    RequestOutcome, RequestStatus, TurnEnd, Usage, UserInput,
+    EngineError, ErrorClass, ErrorInfo, FileAtEnd, InputSource, InputState, ModelOutput,
+    RecordBody, RequestOutcome, RequestStatus, Seq, Spending, TurnEnd, TurnFiles, TurnFinished,
+    Usage, UserInput,
 };
 
+use ratatui::style::Color;
+
 use super::Transcript;
-use crate::testing::{OP, delta, record, texts, turn_finished, turn_started};
+use crate::row::Row;
+use crate::testing::{
+    OP, delta, draw, record, texts, turn_body, turn_finished, turn_started, written,
+};
 
 const NONE: [&str; 0] = [];
 
@@ -137,7 +143,10 @@ fn shows_immediate_input_at_once_and_queued_input_after_the_turn() {
     transcript.apply(&output(1));
     assert_eq!(finished(&mut transcript), ["", "answer"]);
     transcript.apply(&turn_finished(TurnEnd::Cancelled));
-    assert_eq!(finished(&mut transcript), ["", "cancelled", "", "❯ next"]);
+    assert_eq!(
+        finished(&mut transcript),
+        ["", "● cancelled · $0", "", "❯ next"]
+    );
     assert_eq!(live(&transcript), NONE);
 }
 
@@ -175,21 +184,71 @@ fn shows_a_failed_request_and_an_engine_error() {
     );
 }
 
+/// What a turn shows as it ends for `reason`, 4m 12s after it started
+/// as its records say, having changed `files` files and spent $0.31.
+fn turn_end(reason: TurnEnd, files: u64) -> Vec<Row> {
+    let mut transcript = transcript();
+    transcript.apply(&written("2026-11-23T10:00:00.000Z", turn_body()));
+    let files = (0..files)
+        .map(|op| FileAtEnd {
+            op: Seq(op),
+            hash: None,
+        })
+        .collect();
+    transcript.apply(&record(RecordBody::TurnFiles(TurnFiles { turn: 1, files })));
+    let mut finished = TurnFinished {
+        turn: 1,
+        reason,
+        steps: 3,
+        usage: Usage::default(),
+        cost_usd: Spending::default(),
+    };
+    finished.cost_usd.usd = "0.31".parse().unwrap();
+    let end = written(
+        "2026-11-23T10:04:12.000Z",
+        RecordBody::TurnFinished(finished),
+    );
+    transcript.apply(&end);
+    transcript.take_finished().concat()
+}
+
 #[test]
-fn notes_how_a_turn_stopped_early() {
-    for (reason, note) in [
-        (TurnEnd::Interrupted, Some("interrupted")),
-        (TurnEnd::Completed, None),
-        (TurnEnd::Error, None),
-    ] {
-        let mut transcript = transcript();
-        transcript.apply(&turn_finished(reason));
-        assert_eq!(
-            finished(&mut transcript),
-            Vec::from_iter(note),
-            "{reason:?}"
-        );
-    }
+fn a_turn_ends_with_how_it_ended_its_time_its_files_and_its_cost_as_a4_draws_it() {
+    let shown = |reason, files| texts(&turn_end(reason, files), 80);
+    assert_eq!(
+        shown(TurnEnd::Completed, 5),
+        ["● done · 4m 12s · 5 files changed · $0.31"]
+    );
+    assert_eq!(
+        shown(TurnEnd::Completed, 1),
+        ["● done · 4m 12s · 1 file changed · $0.31"]
+    );
+    assert_eq!(
+        shown(TurnEnd::Cancelled, 0),
+        ["● cancelled · 4m 12s · $0.31"]
+    );
+    assert_eq!(shown(TurnEnd::Error, 0), ["● failed · 4m 12s · $0.31"]);
+    // Written on resume, so it has no time of its own.
+    assert_eq!(shown(TurnEnd::Interrupted, 2), ["interrupted"]);
+    let colors = |reason| {
+        let buffer = draw(&turn_end(reason, 0), 80);
+        (buffer[(0, 0)].fg, buffer[(2, 0)].fg)
+    };
+    assert_eq!(colors(TurnEnd::Completed), (Color::Green, Color::Reset));
+    assert_eq!(colors(TurnEnd::Error), (Color::Red, Color::Red));
+}
+
+#[test]
+fn a_turn_end_in_its_plain_form_is_ascii_and_without_times_it_has_none() {
+    crate::mark::use_plain_forms();
+    assert_eq!(
+        texts(&turn_end(TurnEnd::Completed, 5), 80),
+        ["* done | 4m 12s | 5 files changed | $0.31"]
+    );
+    let mut transcript = transcript();
+    transcript.apply(&turn_started());
+    transcript.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(finished(&mut transcript), ["* done | $0"]);
 }
 
 #[test]
@@ -236,7 +295,7 @@ fn an_engine_error_during_a_turn_leaves_the_reply_whole_and_follows_it() {
 
 fn tool_call(op: u64, tool: &str) -> Event {
     record(RecordBody::ToolCall(oclank_core::record::ToolCall {
-        op: oclank_core::record::Seq(op),
+        op: Seq(op),
         call_id: format!("call-{op}"),
         tool: tool.to_owned(),
         args_display: String::new(),
@@ -259,7 +318,7 @@ fn tool_outcome(op: u64, exit: Option<i32>, result: &str) -> Event {
 
 fn change(op: u64, display: &str) -> Event {
     crate::testing::event(oclank_core::frontend::EventKind::Change {
-        op: oclank_core::record::Seq(op),
+        op: Seq(op),
         display: display.to_owned(),
     })
 }
@@ -352,7 +411,7 @@ fn finished_drawn(transcript: &mut Transcript) -> (Vec<String>, ratatui::buffer:
         .flatten()
         .cloned()
         .collect();
-    (texts(&rows, 80), crate::testing::draw(&rows, 80))
+    (texts(&rows, 80), draw(&rows, 80))
 }
 
 #[test]
@@ -362,7 +421,7 @@ fn a_queued_message_waits_dim_and_reads_as_sent_once_delivered() {
     transcript.apply(&turn_started());
     transcript.apply(&input("also the changelog", InputState::Queued));
     assert_eq!(live(&transcript), ["○ also the changelog"]);
-    let waiting = crate::testing::draw(&transcript.live().concat(), 80);
+    let waiting = draw(&transcript.live().concat(), 80);
     assert!(
         waiting[(2, 0)]
             .modifier
@@ -393,16 +452,16 @@ fn a_failed_step_adds_a_red_failed_line_below_it() {
     })));
     let (shown, buffer) = finished_drawn(&mut transcript);
     assert_eq!(shown, ["● $ false", "", "error: exit 1", "● failed"]);
-    let color = ratatui::style::Color::Red;
+    let color = Color::Red;
     assert_eq!(buffer[(0, 3)].fg, color);
     assert_eq!(buffer[(2, 3)].fg, color);
     // A step as it starts has no color: scrollback can't turn it red.
-    assert_eq!(buffer[(0, 0)].fg, ratatui::style::Color::Reset);
+    assert_eq!(buffer[(0, 0)].fg, Color::Reset);
 }
 
 #[test]
 fn the_todo_list_marks_each_step_and_says_which_is_working() {
-    use ratatui::style::{Color, Modifier};
+    use ratatui::style::Modifier;
     let mut transcript = transcript();
     transcript.apply(&tool_call(1, "todo"));
     transcript.apply(&crate::testing::todo(

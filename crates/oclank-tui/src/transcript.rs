@@ -9,11 +9,12 @@
 //! its text, never on how the text was split into deltas.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 use std::{iter, mem};
 
 use oclank_core::frontend::{Activity, Event, EventKind, View};
 use oclank_core::provider::ContentBlock;
-use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, Undone};
+use oclank_core::record::{InputState, Op, Record, RecordBody, TurnEnd, TurnFinished, Undone};
 use oclank_core::tools::TodoArgs;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
@@ -21,6 +22,7 @@ use ratatui::text::Span;
 use crate::mark::{self, Mark};
 use crate::markdown;
 use crate::row::{self, Row};
+use crate::status;
 
 /// The transcript of one session, fed its events in order.
 #[derive(Default)]
@@ -50,6 +52,11 @@ pub(crate) struct Transcript {
     /// The model's todo list, as the latest `todo` call the tool accepted
     /// set it; `None` for an empty one.
     todo: Option<TodoArgs>,
+    /// When the turn running started, in milliseconds since 1970, as its
+    /// record says.
+    turn_began: Option<u64>,
+    /// How many files the turn ending changed with `edit` or `write`.
+    turn_files: usize,
 }
 
 /// The reasoning summary of one attempt, as it streams.
@@ -108,7 +115,7 @@ impl Transcript {
                 body @ RecordBody::ApprovalRequested(_) => {
                     self.activity.record(body);
                 }
-                body => self.record(body),
+                _ => self.record(&appended.record),
             },
             EventKind::Change { op, display } => self.change(*op, display),
             EventKind::Permissions(permissions) => self.permissions(permissions),
@@ -177,8 +184,8 @@ impl Transcript {
 
     /// Takes in one record of a resumed session's history, whose replies
     /// were never streamed: a reply is shown from its recorded text.
-    pub(crate) fn history(&mut self, body: &RecordBody) {
-        if let RecordBody::ModelOutput(output) = body {
+    pub(crate) fn history(&mut self, record: &Record) {
+        if let RecordBody::ModelOutput(output) = &record.body {
             for block in &output.content {
                 match block {
                     ContentBlock::Text { text } => self.stream(output.op, output.attempt, text),
@@ -189,11 +196,12 @@ impl Transcript {
                 }
             }
         }
-        self.record(body);
+        self.record(record);
     }
 
     /// Takes in one record.
-    pub(crate) fn record(&mut self, body: &RecordBody) {
+    fn record(&mut self, record: &Record) {
+        let body = &record.body;
         match body {
             RecordBody::UserInput(input) => match input.state {
                 InputState::Immediate => {
@@ -274,22 +282,20 @@ impl Transcript {
             }
             RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome.op, body),
             // A command holds what is queued behind it, as a turn does.
-            RecordBody::TurnStarted(_) | RecordBody::CommandStarted(_) => self.running = true,
-            RecordBody::TurnFinished(finished) => {
-                self.running = false;
-                self.end_reply();
-                if let Some(note) = turn_note(finished.reason) {
-                    self.note(note);
-                }
-                self.release_held();
+            RecordBody::CommandStarted(_) => self.running = true,
+            RecordBody::TurnStarted(_) => {
+                self.running = true;
+                self.turn_began = record.millis();
+                self.turn_files = 0;
             }
+            RecordBody::TurnFiles(files) => self.turn_files = files.files.len(),
+            RecordBody::TurnFinished(finished) => self.turn_finished(finished, record.millis()),
             RecordBody::Header(_)
             | RecordBody::Shutdown(_)
             | RecordBody::Mode(_)
             | RecordBody::RequestStarted(_)
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::FileBefore(_)
-            | RecordBody::TurnFiles(_)
             | RecordBody::Delegated(_)
             | RecordBody::AgentReport(_)
             | RecordBody::BackgroundCommandEnded(_)
@@ -377,6 +383,17 @@ impl Transcript {
     fn error(&mut self, message: &str) {
         let rows = vec![error_row(message)];
         self.finish(rows);
+    }
+
+    /// Ends the turn `finished`, written at `written`, with its line, and
+    /// shows what waited for it.
+    fn turn_finished(&mut self, finished: &TurnFinished, written: Option<u64>) {
+        self.running = false;
+        self.end_reply();
+        let took = status::between(self.turn_began.take(), written);
+        let row = turn_end(finished, took, self.turn_files);
+        self.finish(vec![row]);
+        self.release_held();
     }
 
     fn note(&mut self, note: &str) {
@@ -574,13 +591,35 @@ fn message_rows(text: &str, lead: &[Span<'static>], style: Style) -> Vec<Row> {
         .collect()
 }
 
-/// What the transcript says about how a turn ended, when it says anything.
-const fn turn_note(reason: TurnEnd) -> Option<&'static str> {
-    match reason {
-        TurnEnd::Completed | TurnEnd::Error => None,
-        TurnEnd::Cancelled => Some("cancelled"),
-        TurnEnd::Interrupted => Some("interrupted"),
-    }
+/// The line a turn ends with: how it ended, its time when its records give
+/// one, the files it changed and its cost.
+fn turn_end(finished: &TurnFinished, took: Option<Duration>, files: usize) -> Row {
+    let (mark, how) = match finished.reason {
+        TurnEnd::Completed => (Mark::Finished, "done"),
+        TurnEnd::Cancelled => (Mark::Stopped, "cancelled"),
+        TurnEnd::Error => (Mark::Failed, "failed"),
+        // Written on resume, so its time would count the time between.
+        TurnEnd::Interrupted => return note_row("interrupted"),
+    };
+    let parts = [
+        Some(how.to_owned()),
+        took.map(status::elapsed),
+        (files > 0).then(|| status::files_changed(files)),
+        Some(status::spent(finished.cost_usd)),
+    ];
+    let text = parts
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(mark::separator());
+    let style = if mark == Mark::Failed {
+        mark.style()
+    } else {
+        Style::new()
+    };
+    let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
+    row.push(&text, style);
+    row
 }
 
 /// Finds the cuts in a reply as its text grows, resuming where the last
