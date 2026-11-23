@@ -1003,6 +1003,76 @@ mod prompt {
     }
 }
 
+mod history {
+    use super::*;
+
+    /// What the input holds.
+    fn draft(app: &App) -> &str {
+        app.input.text().0
+    }
+
+    #[test]
+    fn esc_twice_and_ctrl_c_clear_a_draft_into_the_history() {
+        let mut app = app();
+        app.paste("first draft");
+        app.key(key(KeyCode::Esc));
+        assert_eq!(draft(&app), "first draft", "one Esc keeps it");
+        app.key(key(KeyCode::Esc));
+        assert_eq!(draft(&app), "");
+        app.paste("second draft");
+        app.key(key(KeyCode::Esc));
+        app.key(key(KeyCode::Char('!')));
+        app.key(key(KeyCode::Esc));
+        assert_eq!(draft(&app), "second draft!", "another key between");
+        app.key(ctrl('c'));
+        assert_eq!(draft(&app), "");
+        app.key(key(KeyCode::Up));
+        assert_eq!(draft(&app), "second draft!");
+        app.key(key(KeyCode::Up));
+        assert_eq!(draft(&app), "first draft");
+    }
+
+    #[test]
+    fn an_esc_that_stops_a_turn_is_not_the_first_of_two() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.paste("next");
+        assert_eq!(app.key(key(KeyCode::Esc)), Some(Command::Cancel));
+        app.apply(&turn_finished(TurnEnd::Cancelled));
+        app.key(key(KeyCode::Esc));
+        assert_eq!(draft(&app), "next");
+    }
+
+    #[test]
+    fn a_resumed_sessions_messages_are_in_the_history_for_up_and_ctrl_r() {
+        let mut app = app();
+        let input = |text: &str, source| Record {
+            seq: Seq(1),
+            session: SessionId::generate(),
+            at: String::new(),
+            body: RecordBody::UserInput(UserInput {
+                text: text.to_owned(),
+                source,
+                state: InputState::Immediate,
+            }),
+        };
+        app.history(&[
+            input("fix the parser", InputSource::Tui),
+            input("add tests", InputSource::Tui),
+            input("a task piped in", InputSource::Stdin),
+        ]);
+        app.key(key(KeyCode::Up));
+        assert_eq!(draft(&app), "add tests");
+        app.key(key(KeyCode::Down));
+        app.key(ctrl('r'));
+        for c in "pars".chars() {
+            app.key(key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.key(key(KeyCode::Enter)), None, "taken unsent");
+        assert_eq!(draft(&app), "fix the parser");
+    }
+}
+
 mod permissions {
     use oclank_core::frontend::{EventKind, ListedRule, Permissions};
     use oclank_core::permissions::Decision;

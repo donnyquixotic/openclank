@@ -244,3 +244,69 @@ fn a_key_is_drawn_as_the_marker_and_submitted_as_typed() {
         Edit::Submitted("use abcdefgh-1234 now".to_owned())
     );
 }
+
+/// An input whose history holds `sent`, oldest first, with `draft` written.
+fn with_history(sent: &[&str], draft: &str) -> Input {
+    let mut input = Input::default();
+    for text in sent {
+        input.remember((*text).to_owned());
+    }
+    input.paste(draft);
+    input
+}
+
+fn type_in(input: &mut Input, text: &str) {
+    for c in text.chars() {
+        input.key(key(KeyCode::Char(c)));
+    }
+}
+
+#[test]
+fn a_draft_cleared_into_the_history_comes_back_with_up() {
+    let mut input = typed("half a thought");
+    input.clear_into_history();
+    assert!(input.is_empty());
+    input.key(key(KeyCode::Up));
+    assert_eq!(input.text().0, "half a thought");
+    // Blank text isn't kept.
+    let mut input = typed("  ");
+    input.clear_into_history();
+    input.key(key(KeyCode::Up));
+    assert_eq!(input.text().0, "");
+}
+
+#[test]
+fn ctrl_r_finds_the_newest_match_steps_older_and_enter_takes_it_unsent() {
+    let mut input = with_history(&["fix the parser", "add tests", "fix the docs"], "draft");
+    input.key(ctrl('r'));
+    assert!(input.searching());
+    assert_eq!(lines(&input, 40), ["search: ", "❯ fix the docs"]);
+    type_in(&mut input, "fix");
+    assert_eq!(lines(&input, 40), ["search: fix", "❯ fix the docs"]);
+    let cursor = input.layout(40, &Redactor::new()).1;
+    assert_eq!(cursor, Some(Position::new(11, 0)));
+    input.key(ctrl('r'));
+    assert_eq!(lines(&input, 40), ["search: fix", "❯ fix the parser"]);
+    // The oldest match stays.
+    input.key(ctrl('r'));
+    assert_eq!(lines(&input, 40)[1], "❯ fix the parser");
+    assert_eq!(submit(&mut input), Edit::Edited);
+    assert!(!input.searching());
+    assert_eq!(input.text(), ("fix the parser", true));
+}
+
+#[test]
+fn esc_or_ctrl_c_gives_the_draft_back_and_a_query_nothing_holds_says_so() {
+    for close in [key(KeyCode::Esc), ctrl('c')] {
+        let mut input = with_history(&["add tests"], "draft");
+        input.key(ctrl('r'));
+        type_in(&mut input, "zz");
+        assert_eq!(lines(&input, 40), ["search: zz", "no match"]);
+        input.key(KeyCode::Backspace.into());
+        input.key(KeyCode::Backspace.into());
+        assert_eq!(lines(&input, 40)[1], "❯ add tests");
+        input.key(close);
+        assert!(!input.searching());
+        assert_eq!(input.text().0, "draft");
+    }
+}

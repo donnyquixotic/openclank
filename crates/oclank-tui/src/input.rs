@@ -2,8 +2,8 @@
 //! submits; Alt+Enter, Ctrl+J or a trailing backslash starts a new line,
 //! since a terminal without the kitty keyboard protocol sends Shift+Enter as
 //! Enter. Up and Down move between lines, and past the first or the last
-//! one recall earlier submissions. A configured key is drawn as the
-//! redaction marker, while the text keeps it as typed.
+//! one recall earlier submissions, and Ctrl+R searches them. A configured
+//! key is drawn as the redaction marker, while the text keeps it as typed.
 
 use std::mem;
 use std::ops::Range;
@@ -13,6 +13,7 @@ use oclank_core::redact::{MARKER, Redactor};
 use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -26,11 +27,26 @@ pub(crate) struct Input {
     text: String,
     /// A byte offset in `text`, on a character boundary.
     cursor: usize,
-    /// Submissions, oldest first, without repeats in a row.
+    /// Messages sent and drafts cleared, oldest first, without repeats in
+    /// a row.
     history: Vec<String>,
     /// The history entry shown, and the draft it replaced.
     recall: Option<(usize, String)>,
+    /// Ctrl+R's search while it's open; the text stays the draft until a
+    /// match is taken.
+    search: Option<Search>,
 }
+
+/// A search of the history for the entries that hold `query`.
+#[derive(Debug, Default)]
+struct Search {
+    query: String,
+    /// The entry matched; `None` when none holds the query.
+    found: Option<usize>,
+}
+
+/// What the search line starts with.
+const SEARCH: &str = "search: ";
 
 /// What a key did to the input.
 #[derive(Debug, PartialEq, Eq)]
@@ -62,10 +78,29 @@ impl Input {
     }
 
     /// Clears the text, keeping the history.
-    pub(crate) fn clear(&mut self) {
+    fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
         self.recall = None;
+    }
+
+    /// Clears the text into the history, so Up or Ctrl+R gives it back.
+    pub(crate) fn clear_into_history(&mut self) {
+        let text = mem::take(&mut self.text);
+        self.clear();
+        self.remember(text);
+    }
+
+    /// Adds `text` to the history, unless it's blank or the newest entry.
+    pub(crate) fn remember(&mut self, text: String) {
+        if !text.trim().is_empty() && self.history.last() != Some(&text) {
+            self.history.push(text);
+        }
+    }
+
+    /// Whether Ctrl+R's search is open.
+    pub(crate) const fn searching(&self) -> bool {
+        self.search.is_some()
     }
 
     /// Puts `text` on the lines ahead of the draft, the cursor at its end.
@@ -95,7 +130,17 @@ impl Input {
     pub(crate) fn key(&mut self, key: KeyEvent) -> Edit {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        if self.search.is_some() {
+            self.search_key(key.code, ctrl || alt);
+            return Edit::Edited;
+        }
         match key.code {
+            KeyCode::Char('r') if ctrl => {
+                self.search = Some(Search {
+                    query: String::new(),
+                    found: self.history.len().checked_sub(1),
+                });
+            }
             KeyCode::Enter if alt => self.insert("\n"),
             KeyCode::Char('j') if ctrl => self.insert("\n"),
             KeyCode::Enter => return self.enter(),
@@ -131,10 +176,59 @@ impl Input {
         }
         let text = mem::take(&mut self.text);
         self.clear();
-        if self.history.last() != Some(&text) {
-            self.history.push(text.clone());
-        }
+        self.remember(text.clone());
         Edit::Submitted(text)
+    }
+
+    /// What a key does while the search is open, `modified` with Ctrl or
+    /// Alt: typing narrows it to the newest entry holding the query, Ctrl+R
+    /// steps to an older one, Enter takes the match unsent, and Esc or
+    /// Ctrl+C gives the draft back.
+    fn search_key(&mut self, code: KeyCode, modified: bool) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let older = match code {
+            KeyCode::Char('r') if modified => true,
+            KeyCode::Char('c') if modified => {
+                self.search = None;
+                return;
+            }
+            KeyCode::Char(typed) if !modified => {
+                search.query.push(typed);
+                false
+            }
+            KeyCode::Backspace => {
+                search.query.pop();
+                false
+            }
+            KeyCode::Esc => {
+                self.search = None;
+                return;
+            }
+            KeyCode::Enter => {
+                if let Some(found) = self.search.take().and_then(|search| search.found) {
+                    self.show(self.history[found].clone());
+                    self.recall = None;
+                }
+                return;
+            }
+            _ => return,
+        };
+        let below = match (older, search.found) {
+            (true, Some(found)) => found,
+            (true, None) => return,
+            (false, _) => self.history.len(),
+        };
+        let query = &search.query;
+        if let Some(found) = self.history[..below]
+            .iter()
+            .rposition(|entry| entry.contains(query.as_str()))
+        {
+            search.found = Some(found);
+        } else if !older {
+            search.found = None;
+        }
     }
 
     fn insert(&mut self, text: &str) {
@@ -259,8 +353,26 @@ impl Input {
         // A prompt leaves at least one cell, so every line advances.
         let prompt = screen::fitting_prefix(mark::selector(), width - 1);
         let hang = screen::fitting_prefix(HANG, width - 1);
-        let (shown, cursor) = displayed(&self.text, self.cursor, redactor);
-        Laid::out(&shown, cursor, width, prompt, hang).into_parts()
+        let Some(search) = &self.search else {
+            let (shown, cursor) = displayed(&self.text, self.cursor, redactor);
+            return Laid::out(&shown, cursor, width, prompt, hang).into_parts();
+        };
+        // The query, with the cursor at its end, above the match.
+        let lead = screen::fitting_prefix(SEARCH, width - 1);
+        let (query, end) = displayed(&search.query, search.query.len(), redactor);
+        let (mut lines, cursor) = Laid::out(&query, end, width, lead, hang).into_parts();
+        match search.found {
+            Some(found) => {
+                let (shown, _) = displayed(&self.history[found], 0, redactor);
+                let (found, _) = Laid::out(&shown, usize::MAX, width, prompt, hang).into_parts();
+                lines.extend(found);
+            }
+            None => lines.push(Line::styled(
+                "no match",
+                Style::new().add_modifier(Modifier::DIM),
+            )),
+        }
+        (lines, cursor)
     }
 }
 
