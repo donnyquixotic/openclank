@@ -55,7 +55,7 @@ pub(crate) const PLAN_CHOICES: [&str; 3] = [
 pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 31] = [
+pub(crate) const HELP: [&str; 32] = [
     "commands:",
     "  /help                this list",
     "  /models              the models you can switch to, with prices and context",
@@ -86,6 +86,7 @@ pub(crate) const HELP: [&str; 31] = [
     "  Ctrl+C               cancel, clear the input, or quit when it is empty",
     "  Ctrl+D               quit when the input is empty",
     "  Ctrl+T               /tasks",
+    "  Shift+Tab            switch to ask, auto-edit or read-only in turn",
     "  ?                    this list, when the input is empty",
 ];
 

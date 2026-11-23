@@ -486,6 +486,11 @@ pub(crate) const fn mode_name(mode: PermissionMode) -> &'static str {
 }
 
 impl Status {
+    /// The session's mode, once the records name it.
+    pub(crate) const fn mode(&self) -> Option<PermissionMode> {
+        self.mode
+    }
+
     /// The session model, as `endpoint/model`, once the records name it;
     /// not a planner's, which only the line shows.
     pub(crate) fn model(&self) -> Option<&str> {
