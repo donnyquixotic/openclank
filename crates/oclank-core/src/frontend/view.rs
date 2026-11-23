@@ -122,6 +122,12 @@ impl Activity {
         self.tool(op) == Some(Tool::Fetch)
     }
 
+    /// Whether the call `op` sets the todo list.
+    #[must_use]
+    pub fn is_todo(&self, op: Op) -> bool {
+        self.tool(op) == Some(Tool::Todo)
+    }
+
     /// Whether the call `op` is of an MCP server's tool.
     #[must_use]
     pub fn is_mcp(&self, op: Op) -> bool {

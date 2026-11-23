@@ -133,7 +133,7 @@ fn config_opens_a_panel_of_the_nine_settings_under_the_files_it_read() {
         list(&app),
         [
             "Settings:",
-            "› Default model    openrouter/vendor/model",
+            "❯ Default model    openrouter/vendor/model",
             "  Default mode     ask",
             "  Effort           model default",
             "  View             normal",
@@ -152,14 +152,14 @@ fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel()
     let file = File::holding(Values::default());
     let mut app = app(&file);
     open(&mut app);
-    assert_eq!(list(&app)[1], "› Default model    not set");
+    assert_eq!(list(&app)[1], "❯ Default model    not set");
     assert_eq!(pick(&mut app, 1), None);
     assert_eq!(
         list(&app),
         [
             "Default mode",
             "  read-only",
-            "› ask",
+            "❯ ask",
             "  auto-edit",
             "  full-auto",
             "↑↓ to move, Enter to pick, Esc to close",
@@ -171,11 +171,11 @@ fn a_picked_value_is_saved_and_shown_and_esc_closes_the_choices_then_the_panel()
         "the mode applies at the next session"
     );
     assert_eq!(file.saved(), [Change::Mode(PermissionMode::FullAuto)]);
-    assert_eq!(list(&app)[2], "› Default mode     full-auto");
+    assert_eq!(list(&app)[2], "❯ Default mode     full-auto");
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(list(&app)[0], "Default mode");
     assert_eq!(press(&mut app, KeyCode::Esc), None);
-    assert_eq!(list(&app)[2], "› Default mode     full-auto");
+    assert_eq!(list(&app)[2], "❯ Default mode     full-auto");
     assert_eq!(press(&mut app, KeyCode::Esc), None);
     assert!(app.picker.is_none());
     assert_eq!(file.saved().len(), 1);
@@ -189,7 +189,7 @@ fn effort_offers_the_levels_of_a_model_that_reasons_and_applies_from_the_next_tu
     assert_eq!(pick(&mut app, 2), None);
     assert_eq!(
         list(&app)[1..6],
-        ["› model default", "  low", "  medium", "  high", "  max"]
+        ["❯ model default", "  low", "  medium", "  high", "  max"]
     );
     assert_eq!(
         pick(&mut app, 3),
@@ -211,7 +211,7 @@ fn effort_offers_the_levels_of_a_model_that_reasons_and_applies_from_the_next_tu
     assert_eq!(pick(&mut app, 2), None);
     assert_eq!(
         list(&app)[1..],
-        ["› model default", "↑↓ to move, Enter to pick, Esc to close"]
+        ["❯ model default", "↑↓ to move, Enter to pick, Esc to close"]
     );
 }
 
@@ -259,7 +259,7 @@ fn a_role_set_to_its_fallback_has_its_key_removed() {
         [
             "  use fallback: session model",
             "  openrouter/vendor/model",
-            "› openrouter/vendor/next"
+            "❯ openrouter/vendor/next"
         ]
     );
     assert_eq!(press(&mut app, KeyCode::Home), None);
@@ -267,7 +267,7 @@ fn a_role_set_to_its_fallback_has_its_key_removed() {
     assert_eq!(file.saved(), [Change::Agents(None)]);
     assert_eq!(
         list(&app)[7],
-        "› Agents           use fallback: session model"
+        "❯ Agents           use fallback: session model"
     );
 }
 
@@ -313,7 +313,7 @@ fn a_failed_save_changes_nothing_and_says_why() {
         notices(&mut app),
         ["", "Not saved: config.toml: Permission denied"]
     );
-    assert_eq!(list(&app)[8], "› Sandbox network  off");
+    assert_eq!(list(&app)[8], "❯ Sandbox network  off");
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(pick(&mut app, 2), None);
     app.apply(&event(EventKind::ReasoningDelta {

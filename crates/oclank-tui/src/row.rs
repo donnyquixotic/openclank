@@ -8,21 +8,18 @@ use std::borrow::Cow;
 use std::mem;
 
 use ratatui::buffer::CellWidth;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::screen;
 
-/// What starts the first line of the user's input, in the editor and in
-/// the transcript.
-pub(crate) const PROMPT: &str = "› ";
-
 /// What starts every later line of the user's input.
 pub(crate) const HANG: &str = "  ";
 
-/// How [`PROMPT`] is drawn.
-pub(crate) const PROMPT_STYLE: Style = Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+/// How the selector that starts the user's input is drawn: bold, in no
+/// color.
+pub(crate) const PROMPT_STYLE: Style = Style::new().add_modifier(Modifier::BOLD);
 
 /// One line before wrapping: a lead such as a bullet or a quote bar, the
 /// text, and the prefix that continues the lead on every wrapped line after

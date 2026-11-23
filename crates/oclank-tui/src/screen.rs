@@ -28,6 +28,13 @@ pub(crate) fn fitting_prefix(text: &str, cells: u16) -> &str {
     text
 }
 
+/// How many cells `text` takes.
+pub(crate) fn width(text: &str) -> u16 {
+    text.graphemes(true).fold(0, |used, grapheme| {
+        used.saturating_add(grapheme.cell_width())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{fit_unit, fitting_prefix};

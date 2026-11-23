@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use super::background_commands::Task;
 use super::{App, Picking, kind};
+use crate::mark;
 use crate::picker::Picker;
 use crate::prompt::Prompt;
 use crate::row::Row;
@@ -69,7 +70,7 @@ impl Agent {
             .cloned()
             .chain([steps, status::spent(self.spent)])
             .collect::<Vec<_>>()
-            .join(" · ")
+            .join(mark::separator())
     }
 }
 
@@ -198,17 +199,18 @@ impl App {
 
     /// Shows the line a background agent's report ends it with.
     pub(super) fn reported(&mut self, report: &AgentReport) {
+        let sep = mark::separator();
         let how = ended(report.ending);
         let changed = match report.files.len() {
             0 => String::new(),
-            1 => " · 1 file changed · /tasks to apply".to_owned(),
-            count => format!(" · {count} files changed · /tasks to apply"),
+            1 => format!("{sep}1 file changed{sep}/tasks to apply"),
+            count => format!("{sep}{count} files changed{sep}/tasks to apply"),
         };
         let line = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
                 agent.changed = report.files.len();
-                format!("{} {how} · {}{changed}", report.label, agent.progress())
+                format!("{} {how}{sep}{}{changed}", report.label, agent.progress())
             }
             None => format!("{} {how}{changed}", report.label),
         };
@@ -256,17 +258,18 @@ impl App {
 
     /// The row of `/tasks` for the background agent `child`.
     fn agent_row(&self, child: SessionId) -> Option<String> {
+        let sep = mark::separator();
         self.agents.get(&child).map(|agent| {
             let state = match agent.ending {
                 None => agent.progress(),
-                Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
+                Some(ending) => format!("{}{sep}{}", ended(ending), agent.progress()),
             };
             let work = match (agent.settled, agent.changed) {
-                (Some(true), _) => " · applied".to_owned(),
-                (Some(false), _) => " · discarded".to_owned(),
+                (Some(true), _) => format!("{sep}applied"),
+                (Some(false), _) => format!("{sep}discarded"),
                 (None, 0) => String::new(),
-                (None, 1) => " · 1 file changed".to_owned(),
-                (None, count) => format!(" · {count} files changed"),
+                (None, 1) => format!("{sep}1 file changed"),
+                (None, count) => format!("{sep}{count} files changed"),
             };
             format!("{}  {}  {state}{work}", agent.name, agent.task)
         })
@@ -343,6 +346,7 @@ impl App {
     /// Notes that the writer `child`'s work landed in your folder, `files`
     /// of it.
     pub(super) fn applied(&mut self, child: SessionId, files: usize) {
+        let sep = mark::separator();
         let Some(agent) = self.agents.get_mut(&child) else {
             return;
         };
@@ -353,7 +357,7 @@ impl App {
             format!("{files} files")
         };
         let line = format!(
-            "Applied {}'s changes to your folder: {files} · /undo takes them back",
+            "Applied {}'s changes to your folder: {files}{sep}/undo takes them back",
             agent.name
         );
         self.transcript.notice(&[line]);
@@ -455,13 +459,14 @@ impl App {
     /// The thread of the agent `child`: a line naming it and the keys, then
     /// its text and calls.
     fn agent_units(&self, child: SessionId) -> Option<Vec<Vec<Row>>> {
+        let sep = mark::separator();
         let agent = self.agents.get(&child)?;
         let state = match agent.ending {
             None => agent.progress(),
-            Some(ending) => format!("{} · {}", ended(ending), agent.progress()),
+            Some(ending) => format!("{}{sep}{}", ended(ending), agent.progress()),
         };
         let head = Row::plain(&format!(
-            "{} · {} · {state} · Esc returns, Ctrl-C stops it",
+            "{}{sep}{}{sep}{state}{sep}Esc returns, Ctrl-C stops it",
             agent.name, agent.task
         ));
         let mut units = vec![vec![head]];
@@ -472,6 +477,7 @@ impl App {
     /// The line saying how many background agents and commands run, if
     /// any do.
     pub(super) fn running_line(&self) -> Option<Vec<Row>> {
+        let sep = mark::separator();
         let agents = self
             .background
             .iter()
@@ -496,7 +502,7 @@ impl App {
         if running.is_empty() {
             return None;
         }
-        let line = format!("{} running · /tasks", running.join(", "));
+        let line = format!("{} running{sep}/tasks", running.join(", "));
         Some(vec![Row::plain(&line)])
     }
 

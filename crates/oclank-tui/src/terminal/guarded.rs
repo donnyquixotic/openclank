@@ -6,11 +6,13 @@
 //! was last placed, which ratatui keeps to itself. And it never reports a
 //! failure to show the cursor to ratatui, whose terminal prints such a
 //! failure itself when dropped; the failure is kept for the interface to
-//! report itself.
+//! report itself. Without color, it draws every cell in the terminal's
+//! own colors.
 
 use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::Cell as BufferCell;
 use ratatui::layout::{Position, Size};
+use ratatui::style::Color;
 
 /// A backend that reports a settled size, tracks the cursor and keeps
 /// cursor failures to itself.
@@ -69,8 +71,23 @@ impl<B: Backend> Backend for Guarded<B> {
         I: Iterator<Item = (u16, u16, &'a BufferCell)>,
     {
         let cursor = &mut self.cursor;
-        self.inner
-            .draw(content.inspect(|&(x, y, _)| *cursor = Position::new(x, y)))
+        let placed = |&(x, y, _): &(u16, u16, &BufferCell)| *cursor = Position::new(x, y);
+        if crate::mark::colored() {
+            return self.inner.draw(content.inspect(placed));
+        }
+        let uncolored: Vec<(u16, u16, BufferCell)> = content
+            .map(|(x, y, cell)| {
+                let mut cell = cell.clone();
+                cell.set_fg(Color::Reset).set_bg(Color::Reset);
+                (x, y, cell)
+            })
+            .collect();
+        self.inner.draw(
+            uncolored
+                .iter()
+                .map(|(x, y, cell)| (*x, *y, cell))
+                .inspect(placed),
+        )
     }
 
     fn append_lines(&mut self, n: u16) -> Result<(), B::Error> {

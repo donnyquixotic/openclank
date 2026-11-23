@@ -533,7 +533,7 @@ fn model_alone_opens_a_list_that_the_arrows_pick_from() {
     let menu = screen(&app);
     assert!(menu.contains("Switch the model:"), "{menu}");
     assert!(
-        menu.contains("› openrouter/vendor/model"),
+        menu.contains("❯ ● openrouter/vendor/model"),
         "the current model first: {menu}"
     );
     assert_eq!(app.key(key(KeyCode::Up)), None);
@@ -629,7 +629,7 @@ fn resume_opens_a_list_of_the_folders_sessions_or_picks_by_number() {
     let mut listing = app().with_sessions(sessions());
     assert_eq!(submit(&mut listing, "/resume"), None);
     let menu = screen(&listing);
-    assert!(menu.contains("› 1  2026-11-16 10:00  the docs"), "{menu}");
+    assert!(menu.contains("❯ 1  2026-11-16 10:00  the docs"), "{menu}");
     assert_eq!(listing.key(key(KeyCode::Down)), None);
     assert_eq!(listing.key(key(KeyCode::Enter)), Some(Command::Quit));
     assert_eq!(listing.resume_picked(), Some(older.parse().unwrap()));
@@ -925,7 +925,7 @@ mod prompt {
         assert!(shown.contains("+two"), "{shown}");
         let menu = screen(&app);
         assert!(menu.contains("Make this change?"), "{menu}");
-        assert!(menu.contains("› Yes (y)"), "{menu}");
+        assert!(menu.contains("❯ Yes (y)"), "{menu}");
         assert_eq!(app.key(key(KeyCode::Char('x'))), None);
         assert_eq!(app.key(key(KeyCode::Down)), None);
         assert_eq!(
@@ -1396,7 +1396,7 @@ mod delegation {
         });
         let live = screen(&app);
         assert!(
-            live.contains("delegate explorer: Find the retries."),
+            live.contains("● delegate explorer: Find the retries."),
             "{live}"
         );
         assert!(live.contains("└ grep retry · 1 step · $0.01"), "{live}");
@@ -1408,7 +1408,7 @@ mod delegation {
         app.apply(&outcome());
         assert_eq!(
             finished(&mut app),
-            ["delegate explorer: Find the retries.", "In src/net.rs."]
+            ["● delegate explorer: Find the retries.", "In src/net.rs."]
         );
         assert!(!screen(&app).contains("└"));
         assert!(
@@ -2184,7 +2184,7 @@ mod delegation {
         );
         assert_eq!(
             finished(&mut app),
-            ["delegate explorer: Find the retries.", "In src/net.rs."]
+            ["● delegate explorer: Find the retries.", "In src/net.rs."]
         );
     }
 

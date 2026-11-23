@@ -16,7 +16,8 @@ use ratatui::layout::Position;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::row::{self, HANG, PROMPT};
+use crate::mark;
+use crate::row::{self, HANG};
 use crate::screen;
 
 /// The text being written, the cursor in it, and what was submitted before.
@@ -256,7 +257,7 @@ impl Input {
             return (Vec::new(), None);
         }
         // A prompt leaves at least one cell, so every line advances.
-        let prompt = screen::fitting_prefix(PROMPT, width - 1);
+        let prompt = screen::fitting_prefix(mark::selector(), width - 1);
         let hang = screen::fitting_prefix(HANG, width - 1);
         let (shown, cursor) = displayed(&self.text, self.cursor, redactor);
         Laid::out(&shown, cursor, width, prompt, hang).into_parts()

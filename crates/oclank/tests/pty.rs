@@ -110,6 +110,7 @@ impl Terminal {
         command.env("PATH", std::env::var_os("PATH").unwrap_or_default());
         command.env("HOME", dir);
         command.env("TERM", "xterm-256color");
+        command.env("LANG", "C.UTF-8");
         command.env("OCLANK_CONFIG_DIR", dir.join("config"));
         command.env("OCLANK_DATA_DIR", dir.join("data"));
         command.env("OCLANK_TEST_KEY", endpoint::KEY);

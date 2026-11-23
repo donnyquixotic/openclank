@@ -5,8 +5,10 @@ use oclank_core::frontend::{Permissions, Shown, delegation_line};
 use oclank_core::permissions::Decision;
 use oclank_core::record::{Op, RecordBody, ToolIntent};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::Span;
 
-use super::{Transcript, error_row, note_row};
+use super::{Transcript, error_row, note_row, note_style};
+use crate::mark::{self, Mark};
 use crate::row::Row;
 
 /// A `delegate` call while its agent runs.
@@ -20,9 +22,10 @@ pub(super) struct Delegation {
 
 impl Delegation {
     pub(super) fn rows(&self) -> Vec<Row> {
-        let mut call = Row::default();
-        call.push(&self.call, Style::new().add_modifier(Modifier::BOLD));
-        let mut rows = vec![call];
+        let mut rows = vec![step_row(
+            &self.call,
+            Style::new().add_modifier(Modifier::BOLD),
+        )];
         rows.extend(self.progress.as_deref().map(|progress| {
             let mut row = Row::default();
             row.push(
@@ -84,10 +87,17 @@ impl Transcript {
         self.activity.is_command(op)
     }
 
-    /// Shows what the view shows of a change allowed without a prompt.
+    /// Shows what the view shows of a change allowed without a prompt, the
+    /// todo list with each step's mark.
     pub(super) fn change(&mut self, op: Op, display: &str) {
-        let shown = self.activity.change(op, display);
-        self.shown(shown, None);
+        let todo = self.activity.is_todo(op);
+        match self.activity.change(op, display) {
+            Some(Shown::Display(list)) if todo => {
+                self.end_reply();
+                self.finish(todo_rows(&list));
+            }
+            shown => self.shown(shown, None),
+        }
     }
 
     /// Shows what the view shows of a tool call's record.
@@ -112,22 +122,25 @@ impl Transcript {
     fn shown(&mut self, shown: Option<Shown>, call: Option<&str>) {
         let mut rows: Vec<Row> = call
             .iter()
-            .map(|call| {
-                let mut row = Row::default();
-                row.push(call, Style::new().add_modifier(Modifier::BOLD));
-                row
-            })
+            .map(|call| step_row(call, Style::new().add_modifier(Modifier::BOLD)))
             .collect();
         match shown {
             Some(Shown::Display(display)) => rows.extend(change_rows(&display)),
-            Some(Shown::Line(line)) => rows.push(note_row(&line)),
-            Some(Shown::Result { text, failed }) => rows.extend(text.split('\n').map(|line| {
+            Some(Shown::Line(line)) => rows.push(step_row(&line, note_style())),
+            Some(Shown::Result { text, failed }) => {
+                rows.extend(text.split('\n').map(|line| {
+                    if failed {
+                        error_row(line)
+                    } else {
+                        note_row(line)
+                    }
+                }));
+                // Scrollback can't be redrawn, so a step that failed says so
+                // below it.
                 if failed {
-                    error_row(line)
-                } else {
-                    note_row(line)
+                    rows.push(marked(Mark::Failed, "failed", Mark::Failed.style()));
                 }
-            })),
+            }
             None => {}
         }
         if !rows.is_empty() {
@@ -181,22 +194,53 @@ impl Transcript {
     }
 }
 
-/// A change's display as rows: its header bold, then its diff.
+/// A change's display as rows: its header bold, as a step, then its diff.
 fn change_rows(display: &str) -> Vec<Row> {
-    let row = Row::default;
     let mut lines = display.lines();
     let mut rows = Vec::new();
     if let Some(header) = lines.next() {
-        let mut row = row();
-        row.push(header, Style::new().add_modifier(Modifier::BOLD));
-        rows.push(row);
+        rows.push(step_row(header, Style::new().add_modifier(Modifier::BOLD)));
     }
     for line in lines {
-        let mut row = row();
+        let mut row = Row::default();
         row.push(line, diff_style(line));
         rows.push(row);
     }
     rows
+}
+
+/// The todo list as the `todo` tool renders it, `[x]`, `[~]` and `[ ]`
+/// read as each step's mark; the step in progress also says so, so it
+/// differs from a finished one without color.
+fn todo_rows(list: &str) -> Vec<Row> {
+    list.lines()
+        .map(|line| {
+            if let Some(step) = line.strip_prefix("[x] ") {
+                marked(Mark::Finished, step, Style::new())
+            } else if let Some(step) = line.strip_prefix("[~] ") {
+                let working = format!("{step}{}working", mark::separator());
+                marked(Mark::Working, &working, Style::new())
+            } else if let Some(step) = line.strip_prefix("[ ] ") {
+                marked(Mark::Waiting, step, Mark::Waiting.style())
+            } else {
+                let mut row = Row::default();
+                row.push(line, Style::new().add_modifier(Modifier::BOLD));
+                row
+            }
+        })
+        .collect()
+}
+
+/// A step's row: ●, uncolored, then `text` in `style`.
+fn step_row(text: &str, style: Style) -> Row {
+    marked(Mark::Step, text, style)
+}
+
+/// `text` in `style` after `mark`, wrapped lines hung under the text.
+fn marked(mark: Mark, text: &str, style: Style) -> Row {
+    let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
+    row.push(text, style);
+    row
 }
 
 /// How a line of a diff is drawn: removed lines red, added lines green,

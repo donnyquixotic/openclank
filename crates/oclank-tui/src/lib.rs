@@ -7,6 +7,7 @@
 mod app;
 mod command;
 mod input;
+mod mark;
 mod markdown;
 mod picker;
 mod prompt;
@@ -25,6 +26,7 @@ mod transcript;
 
 pub use app::App;
 pub use command::COMMANDS;
+pub use mark::{use_no_color, use_plain_forms};
 pub use row::inert;
 pub use terminal::{restore, run};
 

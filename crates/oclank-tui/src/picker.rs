@@ -5,6 +5,7 @@
 use ratatui::crossterm::event::KeyCode;
 use ratatui::style::{Modifier, Style};
 
+use crate::mark;
 use crate::row::Row;
 
 /// The most items shown at once.
@@ -16,6 +17,8 @@ pub(crate) struct Picker {
     /// Never empty.
     items: Vec<String>,
     selected: usize,
+    /// The item in force, such as the current model, marked ●.
+    current: Option<usize>,
     /// How the keys work, in place of picking with Enter.
     keys: Option<String>,
 }
@@ -39,8 +42,19 @@ impl Picker {
             heading: heading.to_owned(),
             selected: selected.min(items.len() - 1),
             items,
+            current: None,
             keys: None,
         })
+    }
+
+    /// The list, with the item at `current` marked as the one in force and
+    /// selected first.
+    pub(crate) fn with_current(self, current: usize) -> Self {
+        Self {
+            current: Some(current),
+            selected: current.min(self.items.len() - 1),
+            ..self
+        }
     }
 
     /// The list, saying `keys` is how its keys work.
@@ -90,14 +104,17 @@ impl Picker {
         let mut rows = vec![Row::plain(&self.heading)];
         for (index, item) in self.items.iter().enumerate().skip(first).take(SHOWN) {
             let mut row = Row::default();
-            if index == self.selected {
-                row.push(
-                    &format!("› {item}"),
-                    Style::new().add_modifier(Modifier::BOLD),
-                );
+            let (selector, style) = if index == self.selected {
+                (mark::selector(), Style::new().add_modifier(Modifier::BOLD))
             } else {
-                row.push(&format!("  {item}"), Style::new());
-            }
+                ("  ", Style::new())
+            };
+            let current = match self.current {
+                Some(current) if current == index => mark::in_force(),
+                Some(_) => "  ",
+                None => "",
+            };
+            row.push(&format!("{selector}{current}{item}"), style);
             rows.push(row);
         }
         let more = if self.items.len() > SHOWN {
@@ -131,7 +148,7 @@ mod tests {
             [
                 "Pick:",
                 "  a",
-                "› b",
+                "❯ b",
                 "  c",
                 "↑↓ to move, Enter to pick, Esc to close"
             ]
@@ -155,7 +172,7 @@ mod tests {
         let shown = labels(&picker);
         assert_eq!(shown.len(), SHOWN + 2);
         assert_eq!(shown[1], "  21");
-        assert_eq!(shown[SHOWN], "› 30");
+        assert_eq!(shown[SHOWN], "❯ 30");
         assert_eq!(
             shown[SHOWN + 1],
             "↑↓ to move, Enter to pick, Esc to close (30 of 30)"
