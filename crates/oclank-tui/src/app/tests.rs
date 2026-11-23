@@ -1079,6 +1079,97 @@ mod history {
     }
 }
 
+mod menu {
+    use super::*;
+    use crate::menu::Menu;
+
+    fn typing(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.key(key(KeyCode::Char(c)));
+        }
+    }
+
+    fn draft(app: &App) -> &str {
+        app.input.text().0
+    }
+
+    /// The viewport's lines at `width` by `height`, trimmed.
+    fn lines(app: &App, width: u16, height: u16) -> Vec<String> {
+        let (backend, _) = drawn(app, width, height);
+        let buffer = backend.buffer();
+        (0..height)
+            .map(|y| {
+                let line: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                line.trim_end().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a6_typing_re_lists_the_names_that_start_with_it_above_the_input() {
+        let mut app = app();
+        app.menu = Menu::new(vec![(
+            "release-notes".to_owned(),
+            "draft release notes from the merged pull requests".to_owned(),
+        )]);
+        typing(&mut app, "/re");
+        assert_eq!(
+            lines(&app, 80, 9)[..8],
+            [
+                "Session",
+                "❯ /resume [number]  pick one of this folder's other sessions to resume",
+                "Skills",
+                "  /review [text]    have the reviewer agent review the current changes",
+                "  /release-notes    draft release notes from the merged pull requests",
+                "↑↓ move · Tab complete · Enter run · Esc close",
+                &"─".repeat(80),
+                "❯ /re",
+            ]
+        );
+    }
+
+    #[test]
+    fn enter_sends_the_selected_command_into_the_history() {
+        let mut app = app();
+        typing(&mut app, "/co");
+        app.key(key(KeyCode::Down));
+        assert_eq!(app.key(key(KeyCode::Enter)), None, "/cost shows a note");
+        typing(&mut app, "/comp");
+        assert_eq!(app.key(key(KeyCode::Enter)), Some(Command::Compact));
+        assert_eq!(draft(&app), "");
+        app.key(key(KeyCode::Up));
+        assert_eq!(draft(&app), "/compact");
+    }
+
+    #[test]
+    fn enter_on_plan_waits_for_its_task_and_tab_completes_a_name() {
+        let mut app = app();
+        typing(&mut app, "/pl");
+        assert_eq!(app.key(key(KeyCode::Enter)), None);
+        assert_eq!(draft(&app), "/plan ");
+        typing(&mut app, "fix it");
+        assert_eq!(
+            app.key(key(KeyCode::Enter)),
+            Some(Command::Plan(crate::command::plan_prompt("fix it")))
+        );
+        typing(&mut app, "/perm");
+        app.key(key(KeyCode::Tab));
+        assert_eq!(draft(&app), "/permissions ");
+    }
+
+    #[test]
+    fn esc_closes_the_menu_and_keeps_the_text_until_it_changes() {
+        let mut app = app();
+        app.apply(&turn_started());
+        typing(&mut app, "/re");
+        assert_eq!(app.key(key(KeyCode::Esc)), None, "not a cancel");
+        assert_eq!(draft(&app), "/re");
+        assert!(!lines(&app, 80, 6).iter().any(|line| line == "Session"));
+        typing(&mut app, "s");
+        assert!(lines(&app, 80, 6).iter().any(|line| line == "Session"));
+    }
+}
+
 mod permissions {
     use oclank_core::frontend::{EventKind, ListedRule, Permissions};
     use oclank_core::permissions::Decision;
@@ -1370,7 +1461,9 @@ mod plan {
     #[test]
     fn plan_without_a_task_says_how_to_use_it() {
         let mut app = app();
-        assert_eq!(submit(&mut app, "/plan"), None);
+        // Past the name, so the menu, where Enter waits for the task, is
+        // closed.
+        assert_eq!(submit(&mut app, "/plan "), None);
         assert!(finished(&mut app).join("\n").contains("/plan <task>"));
     }
 }

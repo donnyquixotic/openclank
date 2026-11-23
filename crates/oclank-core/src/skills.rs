@@ -191,6 +191,12 @@ impl Skills {
         self.skills.is_empty()
     }
 
+    /// Each skill beside the built-in ones, sorted by name.
+    #[must_use]
+    pub fn as_slice(&self) -> &[Skill] {
+        &self.skills
+    }
+
     /// The skill called `name`.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Skill> {

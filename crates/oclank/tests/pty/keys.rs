@@ -1,6 +1,7 @@
 //! Keys the terminal sends as escape sequences reach the interface: Shift+Tab
 //! switches the mode in turn and never into full-auto, and Esc twice clears
-//! a draft into the history, where Up and Ctrl+R find it.
+//! a draft into the history, where Up and Ctrl+R find it, and the `/` menu
+//! completes and sends a command.
 
 use super::*;
 use crate::endpoint::{fixture_config, serve};
@@ -97,5 +98,43 @@ fn esc_twice_clears_a_draft_that_up_and_ctrl_r_bring_back() {
     terminal.send(b"\r");
     terminal.wait_for("Two.");
     assert_eq!(sent(&dir), [json!("a draft"), json!("a draft")]);
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+#[test]
+fn the_menu_lists_your_skills_completes_with_tab_and_waits_for_plans_task() {
+    let dir = scratch("slash-menu");
+    let (port, _server) = serve(vec![reply("Drafted."), reply("A plan.")]);
+    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+    let skill = dir.join("config/skills/release-notes");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: release-notes\ndescription: |\n  draft release notes\n  from the merged pull requests\n---\n",
+    )
+    .unwrap();
+    let mut terminal = Terminal::arguments(&dir, &[]);
+    terminal.wait_for("Trust this folder? [y/N]");
+    terminal.answer("y");
+    terminal.wait_for("· Small ·");
+    // Your skill shows with the first line of what it's for.
+    terminal.send(b"/rel");
+    terminal.wait_for("/release-notes  draft release notes");
+    terminal.send(b"\x7f\x7f\x7f\x7f");
+    terminal.send(b"/ini\t\r");
+    terminal.wait_for("Drafted.");
+    // Enter on `/plan` puts it in the input, to wait for the task.
+    terminal.send(b"/pl\r");
+    terminal.send(b"look\r");
+    terminal.wait_for("A plan.");
+    let sent = sent(&dir);
+    let [init, plan] = &sent[..] else {
+        panic!("two messages, not {sent:?}");
+    };
+    assert!(
+        init.as_str().unwrap().starts_with("Write an AGENTS.md"),
+        "{init}"
+    );
+    assert!(plan.as_str().unwrap().ends_with("The task: look"), "{plan}");
     assert!(terminal.quit(), "the session ends cleanly");
 }
