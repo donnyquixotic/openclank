@@ -47,7 +47,8 @@ pub(crate) struct Transcript {
     /// The `delegate` calls running, shown live with their agents'
     /// progress.
     delegations: BTreeMap<Op, changes::Delegation>,
-    /// The model's todo list, as its latest `todo` call set it.
+    /// The model's todo list, as the latest `todo` call the tool accepted
+    /// set it; `None` for an empty one.
     todo: Option<TodoArgs>,
 }
 
@@ -264,8 +265,11 @@ impl Transcript {
             RecordBody::ToolIntent(intent) => {
                 self.show_activity(body);
                 self.delegation(intent);
-                if intent.tool == TodoArgs::NAME {
-                    self.todo = TodoArgs::validate(&intent.args).ok();
+                // A call the tool rejects leaves the list it last accepted.
+                if intent.tool == TodoArgs::NAME
+                    && let Ok(list) = TodoArgs::validate(&intent.args)
+                {
+                    self.todo = (!list.steps().is_empty()).then_some(list);
                 }
             }
             RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome.op, body),

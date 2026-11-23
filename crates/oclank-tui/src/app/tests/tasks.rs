@@ -103,7 +103,7 @@ fn a5(start: Instant) -> App {
         mode: PermissionMode::AutoEdit,
     })));
     app.apply(&event(EventKind::Meter(Spending {
-        usd: "0.19".parse().unwrap(),
+        usd: "0.15".parse().unwrap(),
         unpriced: false,
     })));
     app.apply(&event(EventKind::Context(ContextUse {
@@ -169,6 +169,8 @@ fn a5(start: Instant) -> App {
             }),
         )],
     );
+    let six = (40..46).flat_map(|op| costing(REVIEWER, op, if op == 40 { "0.04" } else { "0" }));
+    timed(&mut app, at(10), six);
     timed(&mut app, at(290), asking(REVIEWER, "npm test"));
     app.open_tasks();
     app
@@ -190,8 +192,8 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
         a5_tasks(80),
         [
             "In the background, what needs you first:",
-            "❯ ● reviewer-1  review the curre…  needs you · $ npm test",
-            "  ● worker-1    write tests/stat…  needs you · finished · 1 file changed",
+            "❯ ● worker-1    write tests/stat…  needs you · finished · 1 file changed",
+            "  ● reviewer-1  review the curre…  $ npm test · 6 steps · 4m 50s · $0.04",
             "  ● explorer-1  find where retri…  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
             "  ● command-3   npm run dev        running 4m 10s · ready on :3000",
             "  ● explorer-2  list who calls f…  finished · 9 steps · 48s · $0.02",
@@ -208,8 +210,8 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
     assert_eq!(
         a5_tasks(120)[1..6],
         [
-            "❯ ● reviewer-1  review the current changes         needs you · $ npm test",
-            "  ● worker-1    write tests/status_json.rs         needs you · finished · 1 file changed",
+            "❯ ● worker-1    write tests/status_json.rs         needs you · finished · 1 file changed",
+            "  ● reviewer-1  review the current changes         $ npm test · 6 steps · 4m 50s · $0.04",
             "  ● explorer-1  find where retries are configured  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
             "  ● command-3   npm run dev                        running 4m 10s · ready on :3000",
             "  ● explorer-2  list who calls fetch               finished · 9 steps · 48s · $0.02",
@@ -228,8 +230,8 @@ fn tasks_in_its_plain_forms_is_ascii_as_d92_draws_it() {
         a5_tasks(80),
         [
             "In the background, what needs you first:",
-            "> * reviewer-1  review the cur...  needs you | $ npm test",
-            "  * worker-1    write tests/st...  needs you | finished | 1 file changed",
+            "> * worker-1    write tests/st...  needs you | finished | 1 file changed",
+            "  * reviewer-1  review the cur...  $ npm test | 6 steps | 4m 50s | $0.04",
             "  * explorer-1  find where ret...  grep \"retry\" src/ | 12 steps | 1m 02s | $0.03",
             "  * command-3   npm run dev        running 4m 10s | ready on :3000",
             "  * explorer-2  list who calls...  finished | 9 steps | 48s | $0.02",
@@ -260,13 +262,14 @@ fn each_row_of_tasks_has_its_states_mark_and_the_running_ones_move_each_second()
     };
     let even = marks(300);
     assert_eq!(even[0].0, Color::Yellow);
-    assert_eq!(even[1].0, Color::Yellow);
-    assert!(even[2].1.contains(Modifier::BOLD));
-    assert!(even[3].1.contains(Modifier::BOLD));
+    for running in &even[1..4] {
+        assert!(running.1.contains(Modifier::BOLD), "{even:?}");
+    }
     assert_eq!(even[4].0, Color::Green);
     let odd = marks(301);
-    assert!(odd[2].1.contains(Modifier::DIM), "{odd:?}");
-    assert!(odd[3].1.contains(Modifier::DIM), "{odd:?}");
+    for running in &odd[1..4] {
+        assert!(running.1.contains(Modifier::DIM), "{odd:?}");
+    }
 }
 
 #[test]
@@ -416,6 +419,24 @@ fn ctrl_t_opens_tasks_and_with_only_a_todo_list_tasks_shows_it() {
     // Ctrl+C still quits while it's open.
     app.key(ctrl(KeyCode::Char('t')));
     assert_eq!(app.key(ctrl(KeyCode::Char('c'))), Some(Command::Quit));
+}
+
+#[test]
+fn a_rejected_todo_call_keeps_the_last_list_and_an_empty_one_is_no_list() {
+    let mut app = app();
+    app.apply(&todo(40, &[("one", "done"), ("two", "pending")]));
+    // The tool refuses a step without text.
+    app.apply(&todo(41, &[("", "pending")]));
+    assert_eq!(
+        activity(&app, 30).as_deref(),
+        Some("○ todo 1/2        ctrl+t tasks")
+    );
+    app.apply(&todo(42, &[]));
+    assert_eq!(activity(&app, 80), None);
+    app.key(ctrl(KeyCode::Char('t')));
+    assert!(app.tasks.is_none());
+    let text = finished(&mut app).join("\n");
+    assert!(text.contains("Nothing has run in the background"), "{text}");
 }
 
 /// The rows of `/tasks` that list tasks, without the heading and the

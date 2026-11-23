@@ -34,7 +34,7 @@ pub(super) struct Agent {
     /// Its model requests so far.
     steps: u32,
     spent: Spending,
-    /// What its last call does.
+    /// What its last call does, or asks to do.
     latest: Option<String>,
     /// The tool each of its calls names, which decides a prompt's kind.
     tools: HashMap<Op, String>,
@@ -193,6 +193,9 @@ impl App {
                 agent.tools.insert(call.op, call.tool.clone());
             }
             RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
+            RecordBody::ApprovalRequested(asked) => {
+                agent.latest = asked.display.lines().next().map(str::to_owned);
+            }
             RecordBody::UserInput(input) if agent.task.is_empty() => {
                 input
                     .text
@@ -226,17 +229,13 @@ impl App {
         self.transcript.notice(&[line]);
     }
 
-    /// The row of `/tasks` for the background agent `child` at `now`: what
-    /// it asks or left for you, or else what it does or how it ended, with
-    /// its steps, time and cost.
+    /// The row of `/tasks` for the background agent `child` at `now`: the
+    /// work it left for you, or else what it does or how it ended, with its
+    /// steps, time and cost. An agent that asks shows as running, since its
+    /// approval stands in `/tasks`' place until it's answered.
     pub(super) fn agent_task(&self, child: SessionId, now: Instant) -> Option<TaskRow> {
         let sep = mark::separator();
         let agent = self.agents.get(&child)?;
-        let asked = self
-            .prompt
-            .iter()
-            .chain(&self.waiting)
-            .find(|prompt| prompt.agent_session() == Some(child));
         let time = agent.started.map(|started| {
             let end = agent.ended.unwrap_or(now);
             status::elapsed(end.saturating_duration_since(started))
@@ -254,13 +253,9 @@ impl App {
                 .collect::<Vec<_>>()
                 .join(sep)
         };
-        let (mark, state) = match (asked, agent.ending) {
-            (Some(prompt), _) => (
-                Mark::NeedsYou,
-                format!("needs you{sep}{}", prompt.summary()),
-            ),
-            (None, None) => (Mark::Working, after(agent.latest.clone())),
-            (None, Some(ending)) if agent.has_work() => (
+        let (mark, state) = match agent.ending {
+            None => (Mark::Working, after(agent.latest.clone())),
+            Some(ending) if agent.has_work() => (
                 Mark::NeedsYou,
                 format!(
                     "needs you{sep}{}{sep}{}",
@@ -268,7 +263,7 @@ impl App {
                     files(agent.changed)
                 ),
             ),
-            (None, Some(ending)) => {
+            Some(ending) => {
                 let settled = match agent.settled {
                     Some(true) => format!("{sep}applied"),
                     Some(false) => format!("{sep}discarded"),
