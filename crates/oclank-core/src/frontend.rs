@@ -21,8 +21,9 @@ pub use view::{Activity, Shown, View, delegation_line};
 /// What a front-end asks the engine to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Input from the user, delivered at the next turn start; recorded as
-    /// queued when it arrives while a turn runs.
+    /// Input from the user, delivered when the next turn starts; recorded
+    /// as queued when it arrives while a turn runs, which delivers it at its
+    /// next step.
     Submit(Submission),
     /// The user's answer to the approval prompt for `op` in the session
     /// `session` asked from: a delegated agent's, or `None` for this one.
@@ -66,6 +67,9 @@ pub enum Command {
     ShowPermissions,
     /// Asks for the working tree's changes, shown once no turn runs.
     ShowDiff,
+    /// Gives the input still queued for the running turn back to the input
+    /// box, so that no step delivers it.
+    TakeBack,
     /// Compacts the conversation once no turn runs.
     Compact,
     /// Undoes the newest turn's file changes not yet undone, between turns.

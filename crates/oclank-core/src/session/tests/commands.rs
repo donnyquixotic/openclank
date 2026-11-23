@@ -8,6 +8,7 @@ use crate::frontend::{Command, Submission};
 use crate::record::{InputState, ShutdownReason, UserInput};
 
 mod model;
+mod queue;
 
 /// What the front-end sends in answer to an event.
 type Reaction = Box<dyn FnMut(&Event) -> Vec<Command> + Send>;

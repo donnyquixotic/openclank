@@ -34,8 +34,8 @@ pub(crate) struct Transcript {
     started: bool,
     reply: Option<Reply>,
     /// Input that arrived while a turn ran, and notes made then, shown live
-    /// until the turn ends.
-    queued: Vec<Vec<Row>>,
+    /// until the turn takes the input or ends.
+    queued: Vec<Held>,
     running: bool,
     /// The tool calls under way, as the view shows them.
     activity: Activity,
@@ -149,7 +149,7 @@ impl Transcript {
         for entry in iter::once(&reasoning)
             .chain(iter::once(&tail))
             .chain(&delegations)
-            .chain(&self.queued)
+            .chain(self.queued.iter().map(Held::rows))
         {
             if entry.is_empty() {
                 continue;
@@ -192,7 +192,7 @@ impl Transcript {
                         self.end_reply();
                         self.finish(rows);
                     }
-                    InputState::Queued => self.queued.push(rows),
+                    InputState::Queued => self.queued.push(Held::Input(rows)),
                 }
             }
             RecordBody::ModelOutput(output) => {
@@ -215,9 +215,16 @@ impl Transcript {
                 self.notice(&[format!("switched to {}, from the next turn", set.model)]);
             }
             RecordBody::Resumed => self.note("resumed; nothing that was interrupted runs again"),
+            // Taken back while a turn runs; otherwise given back on resume.
             RecordBody::InputReturned(_) => {
-                self.note("input queued before the session ended is back in the input box, unsent");
+                self.queued.retain(|held| matches!(held, Held::Note(_)));
+                if !self.running {
+                    self.note(
+                        "input queued before the session ended is back in the input box, unsent",
+                    );
+                }
             }
+            RecordBody::InputDelivered(delivered) => self.delivered(delivered.inputs.len()),
             RecordBody::FileAttached(attached) => self.note(&format!("attached {}", attached.path)),
             RecordBody::ImageAttached(attached) => {
                 self.note(&format!("attached image {}", attached.path));
@@ -236,9 +243,7 @@ impl Transcript {
                     .collect();
                 self.end_reply();
                 self.finish(rows);
-                for rows in mem::take(&mut self.queued) {
-                    self.finish(rows);
-                }
+                self.release_held();
             }
             RecordBody::Repair(_) => self.note("a torn last record was cut off"),
             RecordBody::Compacted(compacted) => self.note(&format!(
@@ -260,9 +265,7 @@ impl Transcript {
                 if let Some(note) = turn_note(finished.reason) {
                     self.note(note);
                 }
-                for rows in mem::take(&mut self.queued) {
-                    self.finish(rows);
-                }
+                self.release_held();
             }
             RecordBody::Header(_)
             | RecordBody::Shutdown(_)
@@ -365,6 +368,38 @@ impl Transcript {
         self.finish(rows);
     }
 
+    /// Whether input waits for the running turn.
+    pub(crate) fn holds_input(&self) -> bool {
+        self.queued
+            .iter()
+            .any(|held| matches!(held, Held::Input(_)))
+    }
+
+    /// Moves the first `count` inputs held into the transcript, which the
+    /// running turn has just taken; notes made meanwhile wait for its end.
+    fn delivered(&mut self, count: usize) {
+        let mut taken = 0;
+        let mut kept = Vec::with_capacity(self.queued.len());
+        for held in mem::take(&mut self.queued) {
+            match held {
+                Held::Input(rows) if taken < count => {
+                    taken += 1;
+                    self.end_reply();
+                    self.finish(rows);
+                }
+                held => kept.push(held),
+            }
+        }
+        self.queued = kept;
+    }
+
+    /// Shows everything held, in order, once nothing runs.
+    fn release_held(&mut self) {
+        for held in mem::take(&mut self.queued) {
+            self.finish(held.into_rows());
+        }
+    }
+
     /// Shows a note of `lines` made outside a turn's own course, placed as
     /// [`Self::show`] places it, so a reply is never split by it.
     pub(crate) fn notice(&mut self, lines: &[impl AsRef<str>]) {
@@ -376,7 +411,7 @@ impl Transcript {
     /// rows while one runs.
     fn show(&mut self, rows: Vec<Row>) {
         if self.running {
-            self.queued.push(rows);
+            self.queued.push(Held::Note(rows));
         } else {
             self.end_reply();
             self.finish(rows);
@@ -468,6 +503,26 @@ fn undone_lines(undone: &Undone) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// What waits below the running turn: input it hasn't taken, or a note.
+enum Held {
+    Input(Vec<Row>),
+    Note(Vec<Row>),
+}
+
+impl Held {
+    const fn rows(&self) -> &Vec<Row> {
+        match self {
+            Self::Input(rows) | Self::Note(rows) => rows,
+        }
+    }
+
+    fn into_rows(self) -> Vec<Row> {
+        match self {
+            Self::Input(rows) | Self::Note(rows) => rows,
+        }
+    }
 }
 
 fn input_rows(input: &UserInput) -> Vec<Row> {

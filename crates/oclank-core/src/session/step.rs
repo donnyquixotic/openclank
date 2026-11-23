@@ -210,6 +210,7 @@ impl Session {
         if cancel.is_cancelled() {
             return Ok(Next::End(TurnEnd::Cancelled));
         }
+        self.deliver_queued(cancel).await?;
         if !self.compact_if_full(cancel).await? {
             return Ok(Next::End(TurnEnd::Error));
         }

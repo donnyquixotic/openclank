@@ -167,14 +167,23 @@ pub struct CommandRan {
     pub text: String,
 }
 
-/// Input queued before the session ended, given back unsent when it
-/// resumed, so that no turn delivers it.
+/// Queued input given back to the input box unsent, so that no turn
+/// delivers it: what a session that ended left queued, when it resumes, and
+/// what you take back while a turn runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputReturned {
     /// The `user_input` records given back, in order.
     pub inputs: Vec<Seq>,
-    /// Their texts, a blank line between each, as the input box takes them.
+    /// Their texts, one per line, as the input box takes them.
     pub text: String,
+}
+
+/// Queued input the running turn took at a step, before its next request,
+/// after the results of the calls that step answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputDelivered {
+    /// The `user_input` records delivered, in order.
+    pub inputs: Vec<Seq>,
 }
 
 /// The file the `edit` or `write` `op` changes, as it was before its turn,

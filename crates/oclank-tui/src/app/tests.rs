@@ -3,8 +3,8 @@ use std::sync::Arc;
 use insta::assert_snapshot;
 use oclank_core::frontend::{Command, Submission};
 use oclank_core::record::{
-    Binding, CommandRan, CommandStarted, Exit, FileAttached, InputReturned, InputSource,
-    InputState, Record, RecordBody, Seq, SessionId, SkillLoaded, TurnEnd, UserInput,
+    Binding, CommandRan, CommandStarted, Exit, FileAttached, InputDelivered, InputReturned,
+    InputSource, InputState, Record, RecordBody, Seq, SessionId, SkillLoaded, TurnEnd, UserInput,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -206,6 +206,44 @@ fn an_idle_viewport_is_the_rule_the_prompt_and_the_status() {
     let (backend, cursor) = drawn(&app, 20, 3);
     assert_snapshot!(backend);
     assert_eq!(cursor, Position::new(2, 1));
+}
+
+#[test]
+fn up_during_a_turn_takes_queued_input_back_ahead_of_the_draft() {
+    let mut app = app();
+    app.apply(&turn_started());
+    app.apply(&record(queued("and then this")));
+    for c in "draft".chars() {
+        app.key(key(KeyCode::Char(c)));
+    }
+    assert_eq!(app.key(key(KeyCode::Up)), Some(Command::TakeBack));
+    app.apply(&record(returned("and then this")));
+    assert!(!screen(&app).contains("(queued)"), "{}", screen(&app));
+    let sent = app.key(key(KeyCode::Enter));
+    assert!(
+        matches!(sent, Some(Command::Submit(Submission { ref text, .. })) if text == "and then this\ndraft"),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_turn_takes_queued_input_into_the_transcript_at_its_next_step() {
+    let mut app = app();
+    app.apply(&turn_started());
+    app.apply(&record(queued("and then this")));
+    app.apply(&record(RecordBody::InputDelivered(InputDelivered {
+        inputs: vec![Seq(5)],
+    })));
+    let shown: Vec<String> = app
+        .take_finished(80)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        shown.iter().any(|line| line.contains("and then this")),
+        "{shown:?}"
+    );
+    assert_ne!(app.key(key(KeyCode::Up)), Some(Command::TakeBack));
 }
 
 #[test]

@@ -32,6 +32,7 @@ mod mcp;
 mod model;
 mod permissions;
 mod plan;
+mod queue;
 mod read_output;
 mod resume;
 mod shell;

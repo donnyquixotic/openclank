@@ -312,7 +312,7 @@ impl App {
             match &appended.record.body {
                 // Live only: a session resumed again does not give it back
                 // twice.
-                RecordBody::InputReturned(returned) => self.input.paste(&returned.text),
+                RecordBody::InputReturned(returned) => self.input.prepend(&returned.text),
                 RecordBody::Delegated(delegated) => self.delegated(delegated),
                 RecordBody::ApprovalRequested(requested) => {
                     let op = requested.op;
@@ -462,8 +462,20 @@ impl App {
             self.complete();
             return None;
         }
+        self.prompt_key(key, ctrl)
+    }
+
+    /// What `key` does at the prompt, with no picker or panel open.
+    fn prompt_key(&mut self, key: KeyEvent, ctrl: bool) -> Option<Command> {
         match key.code {
             KeyCode::Esc if self.working() => Some(Command::Cancel),
+            KeyCode::Up
+                if key.modifiers.is_empty()
+                    && self.input.on_first_line()
+                    && self.transcript.holds_input() =>
+            {
+                Some(Command::TakeBack)
+            }
             KeyCode::Char('c') if ctrl => {
                 if self.working() {
                     Some(Command::Cancel)

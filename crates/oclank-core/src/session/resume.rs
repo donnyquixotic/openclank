@@ -199,24 +199,6 @@ impl Session {
         Ok(())
     }
 
-    /// The texts of the `user_input` records `inputs` names, in that order,
-    /// a blank line between each.
-    fn texts(&self, inputs: &[Seq]) -> String {
-        inputs
-            .iter()
-            .filter_map(|seq| {
-                self.records
-                    .iter()
-                    .find(|record| record.seq == *seq)
-                    .and_then(|record| match &record.body {
-                        RecordBody::UserInput(input) => Some(input.text.as_str()),
-                        _ => None,
-                    })
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
-    }
-
     /// Answers a call the session ended without answering.
     fn close(&mut self, call: OpenCall) -> Result<(), SessionError> {
         let delegation = call.tool == DelegateArgs::NAME;
