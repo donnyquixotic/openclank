@@ -21,7 +21,8 @@ pub struct Start {
     pub folder: String,
     /// The session's model, shown as `endpoint/model`.
     pub model: Binding,
-    /// Whether the project holds an `AGENTS.md` the session reads.
+    /// Whether the session reads an `AGENTS.md`: yours, or one in the
+    /// project from its top down to the folder.
     pub guidance: bool,
     /// Your skills and the project's, beside the built-in ones.
     pub skills: usize,
@@ -127,13 +128,18 @@ mod tests {
         }
     }
 
+    /// The version line as it reads in this build, separated by `sep`.
+    fn version(sep: &str) -> String {
+        format!("oclank {}{sep}~/src/oclank-demo", env!("CARGO_PKG_VERSION"))
+    }
+
     #[test]
     fn an_ordinary_start_says_the_sandbox_is_not_checked_as_a1_draws_it() {
         let rows = start_rows(&a1());
         assert_eq!(
             texts(&rows, 80),
             [
-                "oclank 0.1.0 · ~/src/oclank-demo",
+                &version(" · "),
                 "● model    openrouter/anthropic/claude-haiku-5.5",
                 "● project  AGENTS.md · 4 skills · 2 MCP servers",
                 "○ sandbox  not checked · oclank doctor checks it",
@@ -185,7 +191,7 @@ mod tests {
         assert_eq!(
             texts(&start_rows(&a1()), 80),
             [
-                "oclank 0.1.0 | ~/src/oclank-demo",
+                &version(" | "),
                 "* model    openrouter/anthropic/claude-haiku-5.5",
                 "* project  AGENTS.md | 4 skills | 2 MCP servers",
                 "o sandbox  not checked | oclank doctor checks it",

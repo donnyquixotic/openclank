@@ -3,8 +3,9 @@ use std::time::{Duration, Instant};
 
 use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::record::{
-    Applied, CommandEnding, Exit, ModeSet, Money, PermissionMode, RequestOutcome, RequestStarted,
-    RequestStatus, Spending, ToolIntent, ToolStatus, TurnEnd, TurnFinished, Usage,
+    Answer, Applied, ApprovalAnswered, CommandEnding, Exit, ModeSet, Money, PermissionMode,
+    RequestOutcome, RequestStarted, RequestStatus, Spending, ToolIntent, ToolStatus, TurnEnd,
+    TurnFinished, Usage,
 };
 use ratatui::style::{Color, Modifier};
 use serde_json::json;
@@ -85,6 +86,19 @@ fn on_branch(app: App, branch: &str) -> App {
     app
 }
 
+/// `child`'s `shell` call `op` starting `command`.
+fn shell_step(child: &str, op: u64, command: &str) -> Event {
+    in_session(
+        child,
+        RecordBody::ToolIntent(ToolIntent {
+            op: Seq(op),
+            tool: "shell".to_owned(),
+            args: args(&json!({ "command": command })),
+            sandbox: None,
+        }),
+    )
+}
+
 /// A5's todo list, two of its five steps done.
 fn a5_todo() -> Event {
     todo(
@@ -100,7 +114,7 @@ fn a5_todo() -> Event {
 }
 
 /// A5's session from `start`, as it stands five minutes in: the reviewer
-/// asking to run a command, the writer's work left to apply, an explorer
+/// running the command it was allowed, the writer's work left to apply, an explorer
 /// and a command running, another explorer finished, and the todo list.
 fn a5(start: Instant) -> App {
     let mut app = on_branch(
@@ -179,19 +193,25 @@ fn a5(start: Instant) -> App {
         &mut app,
         start,
         238,
-        [in_session(
-            CHILD,
-            RecordBody::ToolIntent(ToolIntent {
-                op: Seq(30),
-                tool: "shell".to_owned(),
-                args: args(&json!({ "command": "grep \"retry\" src/" })),
-                sandbox: None,
-            }),
-        )],
+        [shell_step(CHILD, 30, "grep \"retry\" src/")],
     );
     let six = (40..46).flat_map(|op| costing(REVIEWER, op, if op == 40 { "0.04" } else { "0" }));
     timed(&mut app, start, 10, six);
     timed(&mut app, start, 290, asking(REVIEWER, "npm test"));
+    let answered = in_session(
+        REVIEWER,
+        RecordBody::ApprovalAnswered(ApprovalAnswered {
+            op: Seq(7),
+            answer: Answer::Yes,
+            always: Vec::new(),
+        }),
+    );
+    timed(
+        &mut app,
+        start,
+        290,
+        [answered, shell_step(REVIEWER, 7, "npm test")],
+    );
     app.open_tasks();
     app
 }
@@ -213,7 +233,7 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
         [
             "In the background, what needs you first:",
             "❯ ● worker-1    write tests/stat…  needs you · finished · 1 file changed",
-            "  ● reviewer-1  review the curre…  $ npm test · 6 steps · 4m 50s · $0.04",
+            "  ● reviewer-1  review the curre…  npm test · 6 steps · 4m 50s · $0.04",
             "  ● explorer-1  find where retri…  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
             "  ● command-3   npm run dev        running 4m 10s · ready on :3000",
             "  ● explorer-2  list who calls f…  finished · 9 steps · 48s · $0.02",
@@ -231,7 +251,7 @@ fn tasks_lists_what_needs_you_then_what_runs_then_what_ended_as_d92_draws_it() {
         a5_tasks(120)[1..6],
         [
             "❯ ● worker-1    write tests/status_json.rs         needs you · finished · 1 file changed",
-            "  ● reviewer-1  review the current changes         $ npm test · 6 steps · 4m 50s · $0.04",
+            "  ● reviewer-1  review the current changes         npm test · 6 steps · 4m 50s · $0.04",
             "  ● explorer-1  find where retries are configured  grep \"retry\" src/ · 12 steps · 1m 02s · $0.03",
             "  ● command-3   npm run dev                        running 4m 10s · ready on :3000",
             "  ● explorer-2  list who calls fetch               finished · 9 steps · 48s · $0.02",
@@ -251,7 +271,7 @@ fn tasks_in_its_plain_forms_is_ascii_as_d92_draws_it() {
         [
             "In the background, what needs you first:",
             "> * worker-1    write tests/st...  needs you | finished | 1 file changed",
-            "  * reviewer-1  review the cur...  $ npm test | 6 steps | 4m 50s | $0.04",
+            "  * reviewer-1  review the cur...  npm test | 6 steps | 4m 50s | $0.04",
             "  * explorer-1  find where ret...  grep \"retry\" src/ | 12 steps | 1m 02s | $0.03",
             "  * command-3   npm run dev        running 4m 10s | ready on :3000",
             "  * explorer-2  list who calls...  finished | 9 steps | 48s | $0.02",
@@ -301,14 +321,11 @@ fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_as_a5_draw
             .status
             .to_string()
     };
+    // The writer's work needs you.
     assert_eq!(
         line(&app),
         "● needs you · auto-edit · Haiku 5.5 · $0.24 · 33% of context · feat/json-status"
     );
-    app.tasks = None;
-    assert!(app.key(key(KeyCode::Char('y'))).is_some());
-    // The writer's work still needs you.
-    assert!(line(&app).starts_with("● needs you · "), "{}", line(&app));
     app.apply(&in_session(
         PARENT,
         RecordBody::Applied(Applied {
@@ -317,6 +334,13 @@ fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_as_a5_draw
             files: vec!["tests/status_json.rs".to_owned()],
         }),
     ));
+    assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
+    for event in asking(REVIEWER, "npm run lint") {
+        app.apply(&event);
+    }
+    assert!(line(&app).starts_with("● needs you · "), "{}", line(&app));
+    app.tasks = None;
+    assert!(app.key(key(KeyCode::Char('y'))).is_some());
     assert!(line(&app).starts_with("○ auto-edit · "), "{}", line(&app));
 }
 
@@ -467,6 +491,27 @@ fn task_lines(app: &App) -> Vec<String> {
         .skip(1)
         .take_while(|row| row.starts_with("❯ ") || row.starts_with("  ●"))
         .collect()
+}
+
+#[test]
+fn an_agent_that_asks_keeps_its_last_step_until_the_command_runs() {
+    let mut app = app();
+    app.apply(&in_background(CHILD, "explorer-1"));
+    app.apply(&in_session(
+        CHILD,
+        RecordBody::ToolIntent(ToolIntent {
+            op: Seq(3),
+            tool: "grep".to_owned(),
+            args: args(&json!({ "pattern": "retry" })),
+            sandbox: None,
+        }),
+    ));
+    for event in asking(CHILD, "npm test") {
+        app.apply(&event);
+    }
+    app.open_tasks();
+    let rows = task_lines(&app);
+    assert!(rows[0].contains("  grep retry · 0 steps · "), "{rows:?}");
 }
 
 #[test]

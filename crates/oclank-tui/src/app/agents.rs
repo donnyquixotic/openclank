@@ -34,7 +34,7 @@ pub(super) struct Agent {
     /// Its model requests so far.
     steps: u32,
     spent: Spending,
-    /// What its last call does, or asks to do.
+    /// What its last call does.
     latest: Option<String>,
     /// The tool each of its calls names, which decides a prompt's kind.
     tools: HashMap<Op, String>,
@@ -203,9 +203,6 @@ impl App {
                 agent.tools.insert(call.op, call.tool.clone());
             }
             RecordBody::ToolIntent(intent) => agent.latest = Some(step(intent)),
-            RecordBody::ApprovalRequested(asked) => {
-                agent.latest = asked.display.lines().next().map(str::to_owned);
-            }
             RecordBody::UserInput(input) if agent.task.is_empty() => {
                 input
                     .text
