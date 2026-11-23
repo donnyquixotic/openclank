@@ -4,6 +4,7 @@
 
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{Listed, PermissionMode};
+use oclank_core::session::IMPLEMENT;
 
 /// What a submitted line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -215,6 +216,12 @@ pub(crate) fn init_prompt(extra: &str) -> String {
     } else {
         format!("{INIT_PROMPT}\n\nThe user adds: {extra}")
     }
+}
+
+/// Whether OpenClank wrote `text`, recorded as typed input: `/plan`'s or
+/// `/init`'s prompt, or what accepting a plan sends.
+pub(crate) fn written_for_you(text: &str) -> bool {
+    text.starts_with(PLAN_PROMPT) || text.starts_with(INIT_PROMPT) || text == IMPLEMENT
 }
 
 /// The items `/resume` alone lists: `sessions`, newest first and numbered

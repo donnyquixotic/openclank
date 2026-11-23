@@ -1060,9 +1060,15 @@ mod history {
             input("fix the parser", InputSource::Tui),
             input("add tests", InputSource::Tui),
             input("a task piped in", InputSource::Stdin),
+            input(
+                &crate::command::plan_prompt("split the parser"),
+                InputSource::Tui,
+            ),
+            input(&crate::command::init_prompt(""), InputSource::Tui),
+            input(oclank_core::session::IMPLEMENT, InputSource::Tui),
         ]);
         app.key(key(KeyCode::Up));
-        assert_eq!(draft(&app), "add tests");
+        assert_eq!(draft(&app), "add tests", "what OpenClank wrote is left out");
         app.key(key(KeyCode::Down));
         app.key(ctrl('r'));
         for c in "pars".chars() {
