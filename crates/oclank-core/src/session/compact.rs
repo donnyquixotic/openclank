@@ -134,27 +134,27 @@ impl Session {
         Ok(true)
     }
 
-    /// Compacts before a request when the last one left too little room:
-    /// less than a quarter window's tool result and a reply, which comes
-    /// before 90% of the window. Returns `false` when the turn must
-    /// stop: two compactions in a row compacted nothing or freed too little.
+    /// Compacts before a request that wouldn't fit the window: the context
+    /// the last completed request held, what the conversation gained since,
+    /// and the reply the request asks for. Returns `false` when the turn
+    /// must stop: two compactions in a row compacted nothing or freed too
+    /// little.
     pub(super) async fn compact_if_full(
         &mut self,
         cancel: &CancellationToken,
     ) -> Result<bool, SessionError> {
         let caps = self.capabilities();
-        let context = self.fold()?.context;
-        let window = u64::from(caps.max_context);
-        let reply = u64::from(self.limits.max_output_tokens.min(caps.max_output));
-        // A quarter of the window is more than the tenth that 90% leaves, so
-        // this room always runs out first.
-        let full = window.saturating_sub(context) < window / 4 + reply;
-        if context == 0 {
+        let folded = self.fold()?;
+        if folded.context == 0 {
             // Nothing is known since the last compaction: the next request
             // says whether it freed enough.
             return Ok(true);
         }
-        if !full {
+        let needed = folded
+            .context
+            .saturating_add(super::bound::tokens(folded.gained(), caps.max_context))
+            .saturating_add(u64::from(self.reply_limit(&caps)));
+        if needed <= u64::from(caps.max_context) {
             self.compactions_in_a_row = 0;
             return Ok(true);
         }

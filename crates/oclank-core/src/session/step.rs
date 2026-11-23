@@ -153,6 +153,16 @@ impl Session {
         self.active.provider.capabilities(&self.active.model.model)
     }
 
+    /// The most output a request to the model `caps` describes asks for:
+    /// the session's limit, within what the model produces and a quarter of
+    /// its window, so that its input keeps room.
+    pub(super) fn reply_limit(&self, caps: &Capabilities) -> u32 {
+        self.limits
+            .max_output_tokens
+            .min(caps.max_output)
+            .min(caps.max_context / 4)
+    }
+
     /// The request for the first attempt of `op`, carrying `messages`,
     /// each tool result within a quarter of the model's window, and each
     /// image replaced by a note for a model that takes none.
@@ -184,7 +194,7 @@ impl Session {
                 .effort
                 .filter(|_| caps.reasoning != Reasoning::None),
             limits: Limits {
-                max_output_tokens: self.limits.max_output_tokens.min(caps.max_output),
+                max_output_tokens: self.reply_limit(caps),
                 ..self.limits
             },
             tags: Tags {

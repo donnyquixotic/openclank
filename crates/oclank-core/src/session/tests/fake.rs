@@ -40,6 +40,7 @@ pub(super) enum Scripted {
 
 pub(super) struct FakeProvider {
     endpoint: EndpointId,
+    max_context: u32,
     max_output: u32,
     images: bool,
     reasoning: Reasoning,
@@ -51,6 +52,7 @@ impl FakeProvider {
     pub(super) fn new(responses: Vec<Vec<Scripted>>) -> Self {
         Self {
             endpoint: "fake".parse::<EndpointId>().unwrap(),
+            max_context: 128_000,
             max_output: MAX_OUTPUT,
             images: false,
             reasoning: Reasoning::None,
@@ -64,6 +66,16 @@ impl FakeProvider {
         Self {
             max_output,
             ..Self::new(responses)
+        }
+    }
+
+    /// This provider, its model's window `max_context` tokens and its
+    /// output at most `max_output`.
+    pub(super) fn with_window(self, max_context: u32, max_output: u32) -> Self {
+        Self {
+            max_context,
+            max_output,
+            ..self
         }
     }
 
@@ -109,7 +121,7 @@ impl Provider for FakeProvider {
             images: self.images,
             reasoning: self.reasoning,
             cache: Cache::Automatic,
-            max_context: 128_000,
+            max_context: self.max_context,
             max_output: self.max_output,
         }
     }

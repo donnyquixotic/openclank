@@ -9,11 +9,43 @@ use crate::provider::{ContentBlock, Message};
 /// The bytes a token is taken to hold: few, so the bound errs small.
 const BYTES_PER_TOKEN: usize = 3;
 
+/// The tokens an image is taken to hold: more than Claude's largest,
+/// 4,784.
+const IMAGE_TOKENS: u64 = 5_000;
+
+/// The most bytes a tool result keeps for a model with a window of
+/// `max_context` tokens: a quarter of it.
+fn result_bound(max_context: u32) -> usize {
+    let tokens = usize::try_from(max_context).unwrap_or(usize::MAX) / 4;
+    tokens.saturating_mul(BYTES_PER_TOKEN)
+}
+
+/// About how many tokens `messages` take in a request to a model with a
+/// window of `max_context` tokens: text at [`BYTES_PER_TOKEN`], each tool
+/// result within the bound [`bound_results`] cuts it to, and each image at
+/// [`IMAGE_TOKENS`].
+pub(super) fn tokens(messages: &[Message], max_context: u32) -> u64 {
+    let bound = result_bound(max_context);
+    let of_bytes = |len: usize| u64::try_from(len / BYTES_PER_TOKEN).unwrap_or(u64::MAX);
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .map(|block| match block {
+            ContentBlock::Text { text } => of_bytes(text.len()),
+            ContentBlock::ToolResult { text, .. } => of_bytes(text.len().min(bound)),
+            ContentBlock::Image { .. } => IMAGE_TOKENS,
+            // Only a reply holds these, and the context counts the last one.
+            ContentBlock::ToolUse { .. }
+            | ContentBlock::ReasoningSummary { .. }
+            | ContentBlock::Opaque { .. } => 0,
+        })
+        .fold(0, u64::saturating_add)
+}
+
 /// Cuts the middle out of each tool result in `messages` longer than a
 /// quarter of `max_context` tokens, with a note saying how much.
 pub(super) fn bound_results(messages: &mut [Message], max_context: u32) {
-    let tokens = usize::try_from(max_context).unwrap_or(usize::MAX) / 4;
-    let bound = tokens.saturating_mul(BYTES_PER_TOKEN);
+    let bound = result_bound(max_context);
     for block in messages.iter_mut().flat_map(|message| &mut message.content) {
         if let ContentBlock::ToolResult { text, .. } = block
             && text.len() > bound
@@ -123,6 +155,22 @@ mod tests {
         let note = cut.lines().find(|line| line.starts_with('[')).unwrap();
         let cut_bytes: usize = note[1..].split(' ').next().unwrap().parse().unwrap();
         assert_eq!(cut.len() - note.len() - 2 + cut_bytes, long.len());
+    }
+
+    #[test]
+    fn a_result_counts_at_most_its_bound_and_an_image_as_5000_tokens() {
+        // 4,000 tokens: a result keeps at most 3,000 bytes, 1,000 tokens.
+        let mut messages = vec![result(&"r".repeat(9_000)), result(&"r".repeat(300))];
+        messages[1].content.extend([
+            ContentBlock::Text {
+                text: "t".repeat(30),
+            },
+            ContentBlock::Image {
+                kind: ImageKind::Png,
+                data: "i".repeat(30_000),
+            },
+        ]);
+        assert_eq!(tokens(&messages, 4_000), 1_000 + 100 + 10 + 5_000);
     }
 
     #[test]

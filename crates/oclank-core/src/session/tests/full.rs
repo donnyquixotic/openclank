@@ -1,0 +1,287 @@
+//! Compaction before a request that wouldn't fit the window: the context
+//! the last request held, what the conversation gained since and the reply
+//! asked for, which is at most a quarter of the window.
+
+use std::fs;
+
+use super::compact::{compacted, errors, first_text};
+use super::*;
+use crate::permissions::Exclusions;
+use crate::provider::{ContentBlock, PendingUsage, StreamEvent, ToolChoice};
+use crate::workspace::Workspace;
+
+/// The most output `oclank` asks a request for, before a model lowers it.
+const ASKED: u32 = 128_000;
+
+/// A reply whose request reported `input` prompt tokens.
+fn reply_holding(text: &str, input: u64) -> Vec<Scripted> {
+    holding(reply(text), input)
+}
+
+/// `script` with its final usage reporting `input` prompt tokens.
+fn holding(mut script: Vec<Scripted>, input: u64) -> Vec<Scripted> {
+    for step in &mut script {
+        if let Scripted::Yield(Ok(StreamEvent::Usage {
+            usage: PendingUsage { input: held, .. },
+            ..
+        })) = step
+        {
+            *held = Some(input);
+        }
+    }
+    script
+}
+
+/// `h` with the file tools, and so `todo`, over a scratch directory.
+fn with_file_tools(mut h: Harness) -> (Harness, Scratch) {
+    let scratch = Scratch::new();
+    h.session.files = Some(Arc::new(FileTools::new(
+        Workspace::open(&scratch, &[]).unwrap(),
+        None,
+        &Exclusions::default(),
+        Arc::default(),
+    )));
+    (h, scratch)
+}
+
+/// A harness whose turns offer the file tools, and so `todo`.
+fn harness_with_tools(responses: Vec<Vec<Scripted>>) -> (Harness, Scratch) {
+    with_file_tools(harness(responses))
+}
+
+/// A harness on `provider` asking for [`ASKED`], as `oclank` does, with
+/// the file tools.
+fn on_window(provider: FakeProvider) -> (Harness, Scratch) {
+    let (mut h, scratch) = with_file_tools(harness_of(provider, &PLAIN));
+    h.session.limits.max_output_tokens = ASKED;
+    (h, scratch)
+}
+
+/// As [`on_window`], on a model with a 1,000,000-token window that takes
+/// images and produces [`ASKED`].
+fn on_a_million(responses: Vec<Vec<Scripted>>) -> (Harness, Scratch) {
+    on_window(FakeProvider::seeing(responses).with_window(1_000_000, ASKED))
+}
+
+const TODO: &str = r#"{"items":[{"text":"look","status":"in_progress"}]}"#;
+
+#[test]
+fn a_model_whose_cap_nears_its_window_asks_for_a_quarter_and_never_compacts() {
+    let replies = ["One.", "Two.", "Three.", "Four."].map(reply).into();
+    let (mut h, _scratch) = on_window(FakeProvider::new(replies).with_window(163_840, 147_456));
+    for input in ["a", "b", "c", "d"] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
+    }
+    assert_eq!(compacted(&h), []);
+    assert_eq!(errors(&h), Vec::<String>::new());
+    let asked: Vec<u32> = h
+        .provider
+        .requests()
+        .iter()
+        .map(|request| request.limits.max_output_tokens)
+        .collect();
+    assert_eq!(asked, [40_960; 4]);
+}
+
+#[test]
+fn a_million_token_window_still_asks_for_128_000() {
+    let (mut h, _scratch) =
+        on_window(FakeProvider::new(vec![reply("One.")]).with_window(1_000_000, 200_000));
+    h.say("a");
+    assert_eq!(h.provider.requests()[0].limits.max_output_tokens, ASKED);
+}
+
+/// Whether a fourth turn compacted first, after three on a 1,000,000-token
+/// window, the third's request holding `context` tokens; the fourth says
+/// `fourth`.
+fn fourth_compacts(context: u64, fourth: &str) -> (bool, Harness) {
+    let (mut h, scratch) = on_a_million(vec![
+        reply("One."),
+        reply("Two."),
+        reply_holding("Three.", context),
+        reply("Four, or a summary."),
+        reply("Four, after a summary."),
+    ]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.resize(2_000_000, 0);
+    fs::write(scratch.join("shot.png"), png).unwrap();
+    for input in ["a", "b", "c", fourth] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
+    }
+    (!compacted(&h).is_empty(), h)
+}
+
+#[test]
+fn a_request_that_would_not_fit_the_window_compacts_first() {
+    // With a 128,000-token reply, 850,020 fits and 880,020 doesn't.
+    assert!(!fourth_compacts(850_000, "d").0, "850,000 sends");
+    let (compacts, h) = fourth_compacts(880_000, "d");
+    assert!(compacts, "880,000 compacts first");
+    let [record] = compacted(&h).try_into().unwrap();
+    assert_eq!(
+        record.kept_from, 3,
+        "the open turn and the one before are kept"
+    );
+    let turn_four = &h.provider.requests()[4];
+    assert!(first_text(&turn_four.messages[0]).ends_with("Four, or a summary."));
+}
+
+#[test]
+fn an_image_counts_as_5000_tokens_not_its_bytes() {
+    let (compacts, h) = fourth_compacts(700_000, "what is in shot.png?");
+    assert!(!compacts, "a 2 MB image sends");
+    let turn_four = &h.provider.requests()[3];
+    assert!(
+        turn_four
+            .messages
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|block| matches!(block, ContentBlock::Image { .. })),
+        "the image is attached"
+    );
+}
+
+/// Whether a third turn compacted before its second request, its first
+/// holding 700,000 tokens of a 1,000,000 window and reading `notes.txt`,
+/// holding `notes`, six times.
+fn compacts_after_reading(notes: &str) -> bool {
+    const READ: &str = r#"{"path":"notes.txt"}"#;
+    let reads = ["r1", "r2", "r3", "r4", "r5", "r6"].map(|id| (id, "read", READ));
+    let (mut h, scratch) = on_a_million(vec![
+        reply("One."),
+        reply("Two."),
+        holding(calls(&reads), 700_000),
+        reply("Done, or a summary."),
+        reply("Done, after a summary."),
+    ]);
+    scratch.file("notes.txt", notes);
+    for input in ["a", "b", "c"] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
+    }
+    !compacted(&h).is_empty()
+}
+
+#[test]
+fn what_the_conversation_gained_since_the_last_request_counts() {
+    assert!(!compacts_after_reading("short\n"), "700,000 alone sends");
+    // Each read shows about 100,000 bytes: 600,000 in all, about 200,000
+    // tokens.
+    let notes = format!("{}\n", "x".repeat(99)).repeat(1_000);
+    assert!(
+        compacts_after_reading(&notes),
+        "600,000 bytes of results compact first"
+    );
+}
+
+#[test]
+fn two_compactions_that_leave_the_request_too_large_stop_the_next_turn() {
+    let (mut h, _scratch) = on_a_million(vec![
+        reply("One."),
+        reply("Two."),
+        reply_holding("Three.", 900_000),
+        reply("First summary."),
+        reply_holding("Four.", 900_000),
+        reply("Second summary."),
+        reply_holding("Five.", 900_000),
+    ]);
+    for input in ["a", "b", "c", "d", "e"] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed);
+    }
+    let requests = h.provider.requests().len();
+    assert_eq!(h.say("f").reason, TurnEnd::Error);
+    assert_eq!(
+        h.provider.requests().len(),
+        requests,
+        "nothing more is sent"
+    );
+    assert_eq!(compacted(&h).len(), 2);
+    assert!(
+        errors(&h)
+            .last()
+            .unwrap()
+            .starts_with("The context is still full after two compactions"),
+        "{:?}",
+        errors(&h)
+    );
+}
+
+#[test]
+fn a_request_with_room_left_starts_the_count_again() {
+    let mut h = harness(vec![
+        reply("One."),
+        reply("Two."),
+        reply_holding("Three.", 125_000),
+        reply("First summary."),
+        reply_holding("Four.", 50_000),
+        reply_holding("Five.", 125_000),
+        reply("Second summary."),
+        reply_holding("Six.", 125_000),
+        reply("Third summary."),
+        reply("Seven."),
+    ]);
+    for input in ["a", "b", "c", "d", "e", "f", "g"] {
+        assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
+    }
+    assert_eq!(compacted(&h).len(), 3);
+}
+
+#[test]
+fn a_compaction_between_steps_keeps_the_open_turns_calls_and_results() {
+    let (mut h, _scratch) = harness_with_tools(vec![
+        reply("One."),
+        reply("Two."),
+        holding(calls(&[("t1", "todo", TODO)]), 125_000),
+        reply("The summary."),
+        reply("Done."),
+    ]);
+    for input in ["a", "b", "c"] {
+        h.say(input);
+    }
+    let [record] = compacted(&h).try_into().unwrap();
+    assert_eq!(record.kept_from, 2);
+    // The summary is asked for with the turn's tools, none of which may be
+    // called, since earlier calls need them.
+    let requests = h.provider.requests();
+    let summary = &requests[3];
+    assert_ne!(summary.tools, []);
+    assert_eq!(summary.tools, requests[2].tools);
+    assert_eq!(summary.tool_choice, ToolChoice::None);
+    let after = &requests[4];
+    let blocks: Vec<&ContentBlock> = after
+        .messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .collect();
+    assert!(
+        blocks
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == "t1"))
+    );
+    assert!(blocks.iter().any(
+        |block| matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "t1")
+    ));
+}
+
+#[test]
+fn the_second_refused_compaction_stops_the_turn_before_another_request() {
+    // One turn: nothing comes before it, so each compaction is refused.
+    let (mut h, _scratch) = harness_with_tools(vec![
+        holding(calls(&[("t1", "todo", TODO)]), 125_000),
+        holding(calls(&[("t2", "todo", TODO)]), 125_000),
+        reply("Never sent."),
+    ]);
+    assert_eq!(h.say("a").reason, TurnEnd::Error);
+    assert_eq!(
+        h.provider.requests().len(),
+        2,
+        "no request after the second refusal"
+    );
+    assert!(
+        errors(&h)
+            .last()
+            .unwrap()
+            .starts_with("The context is still full"),
+        "{:?}",
+        errors(&h)
+    );
+}
