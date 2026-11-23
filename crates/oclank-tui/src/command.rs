@@ -2,9 +2,13 @@
 //! of one is read here; every other line, a `/` the
 //! interface does not know included, goes to the model as written.
 
+use std::iter;
+
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{Listed, PermissionMode};
 use oclank_core::session::IMPLEMENT;
+
+use crate::menu::ENTRIES;
 
 /// What a submitted line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -55,28 +59,26 @@ pub(crate) const PLAN_CHOICES: [&str; 3] = [
 /// How `/plan` is used, for the note that teaches it.
 pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 
-/// What `/help` shows.
-pub(crate) const HELP: [&str; 34] = [
-    "commands:",
-    "  /help                this list",
-    "  /models              the models you can switch to, with prices and context",
-    "  /model [name]        pick a model, or switch to the one named; Tab completes it",
-    "  /permissions [mode]  show the mode and the rules, or switch the mode",
-    "  /resume [number]     pick one of this folder's other sessions to resume",
-    "  /cost                what this session has spent",
-    "  /config              change your settings; lists the files they come from",
-    "  /compact             summarize the earlier turns to free context",
-    "  /undo                put back the files the last turn changed; again for the turn before",
-    "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)",
-    "  /diff                the working tree's changes, untracked files included",
-    "  /tasks               what needs you, the agents and commands in the background, the todo list",
-    "  /init [text]         have the model draft an AGENTS.md",
-    "  /plan <task>         explore read-only and propose a plan to accept",
-    "  /commit [text]       commit the changes in the repository's own style",
-    "  /pr [text]           push the branch and open a pull request",
-    "  /review [text]       have the reviewer agent review the current changes",
-    "  /test [text]         run the tests and explain any failure",
-    "  /fix [text]          fix what you name, or the last review's findings",
+/// What `/help` shows: the menu's commands and built-in skills, then the
+/// rest of what you can type, and the keys.
+pub(crate) fn help() -> Vec<String> {
+    let commands = ENTRIES.iter().flat_map(|entry| {
+        let line = format!("  {:<21}{}", entry.label(), entry.says);
+        let undo = (entry.name == "undo").then(|| format!("  {:<21}{UNDO_KEEPS}", ""));
+        iter::once(line).chain(undo)
+    });
+    iter::once("commands:".to_owned())
+        .chain(commands)
+        .chain(HELP_REST.iter().map(|&line| line.to_owned()))
+        .collect()
+}
+
+/// What `/undo` leaves, under its line in `/help`.
+const UNDO_KEEPS: &str =
+    "(a command's or an agent's changes stay, except to a file the turn's edits changed)";
+
+/// What `/help` shows after the menu's entries.
+const HELP_REST: [&str; 15] = [
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
     "  @path                attach a file to your message",
@@ -90,6 +92,7 @@ pub(crate) const HELP: [&str; 34] = [
     "  Ctrl+R               search what you sent earlier",
     "  Ctrl+T               /tasks",
     "  Shift+Tab            switch to ask, auto-edit or read-only in turn",
+    "  /                    the commands and skills; Tab completes, Enter runs",
     "  ?                    this list, when the input is empty",
 ];
 
