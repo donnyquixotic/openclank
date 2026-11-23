@@ -442,7 +442,7 @@ impl Transcript {
 
     /// Shows `rows` at once between turns, and after the running turn's
     /// rows while one runs.
-    fn show(&mut self, rows: Vec<Row>) {
+    pub(crate) fn show(&mut self, rows: Vec<Row>) {
         if self.running {
             self.queued.push(Held::Note(rows));
         } else {

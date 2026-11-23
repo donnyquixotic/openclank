@@ -40,7 +40,10 @@ use crate::transcript::Transcript;
 mod agents;
 mod background_commands;
 mod config;
+mod start;
 mod tasks;
+
+pub use start::{SandboxCheck, Start};
 
 /// Whether a model takes an effort level.
 type Reasons = Box<dyn Fn(&ModelRef) -> bool>;

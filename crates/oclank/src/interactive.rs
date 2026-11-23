@@ -234,7 +234,7 @@ fn run(
     if let Some(personal) = place.personal() {
         app = app.with_personal(Box::new(personal));
     }
-    let mut app = app
+    let app = app
         .with_full_auto(sandboxing.full_auto(connection.network))
         .with_models(connection.models.names())
         .with_reasoning(connection.models.reasoning())
@@ -260,6 +260,7 @@ fn run(
         events_sink,
         launch::Interaction::Terminal,
     )?;
+    let mut app = app.with_start(&started.start);
     app.history(&started.history);
     let session = started.session;
     let runtime = runtime.handle().clone();
