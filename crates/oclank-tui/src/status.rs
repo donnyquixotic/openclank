@@ -541,6 +541,21 @@ fn context_part(context: ContextUse) -> String {
     format!("{percent}% of context")
 }
 
+/// The time between two records written `began` and `ended`, in
+/// milliseconds since 1970; zero when the clock moved back between them.
+pub(crate) fn between(began: Option<u64>, ended: Option<u64>) -> Option<Duration> {
+    let (began, ended) = began.zip(ended)?;
+    Some(Duration::from_millis(ended.saturating_sub(began)))
+}
+
+/// `count` files changed: `1 file changed`, `5 files changed`.
+pub(crate) fn files_changed(count: usize) -> String {
+    match count {
+        1 => "1 file changed".to_owned(),
+        count => format!("{count} files changed"),
+    }
+}
+
 /// The amount spent, and whether some of it has no price.
 pub(crate) fn spent(spent: Spending) -> String {
     match spent {

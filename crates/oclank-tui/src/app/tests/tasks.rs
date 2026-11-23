@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use oclank_core::frontend::{ContextUse, Event, EventKind};
 use oclank_core::record::{
     Applied, CommandEnding, Exit, ModeSet, Money, PermissionMode, RequestOutcome, RequestStarted,
-    RequestStatus, Spending, ToolIntent, ToolStatus, Usage,
+    RequestStatus, Spending, ToolIntent, ToolStatus, TurnEnd, TurnFinished, Usage,
 };
 use ratatui::style::{Color, Modifier};
 use serde_json::json;
@@ -14,16 +14,26 @@ use super::delegation::{
     id, in_background, in_session, requested, tasked, writer_report,
 };
 use super::*;
-use crate::testing::{event, header, texts, todo};
+use crate::testing::{event, header, texts, todo, turn_body};
 
 const REVIEWER: &str = "019a6d0e-7c00-7000-8000-0000000000c3";
 const WORKER: &str = "019a6d0e-7c00-7000-8000-0000000000c4";
 
-/// Takes in each of `events` at `now`.
-fn timed(app: &mut App, now: Instant, events: impl IntoIterator<Item = Event>) {
+/// Takes in each of `events` `seconds` after `start`, each record written
+/// then as the interface sees it.
+fn timed(app: &mut App, start: Instant, seconds: u64, events: impl IntoIterator<Item = Event>) {
     for event in events {
-        app.apply_at(&event, now);
+        let event = written(seconds, event);
+        app.apply_at(&event, start + Duration::from_secs(seconds));
     }
+}
+
+/// `event`, its record written `seconds` into the hour.
+fn written(seconds: u64, mut event: Event) -> Event {
+    if let EventKind::Record(appended) = &mut event.kind {
+        appended.record.at = format!("2026-11-23T10:{:02}:{:02}.000Z", seconds / 60, seconds % 60);
+    }
+    event
 }
 
 /// `child`'s request as op `op`, costing `usd`.
@@ -93,7 +103,6 @@ fn a5_todo() -> Event {
 /// asking to run a command, the writer's work left to apply, an explorer
 /// and a command running, another explorer finished, and the todo list.
 fn a5(start: Instant) -> App {
-    let at = |seconds| start + Duration::from_secs(seconds);
     let mut app = on_branch(
         app().with_model_names(|_| Some("Haiku 5.5".to_owned())),
         "feat/json-status",
@@ -113,7 +122,8 @@ fn a5(start: Instant) -> App {
     app.apply(&a5_todo());
     timed(
         &mut app,
-        at(10),
+        start,
+        10,
         [
             in_background(REVIEWER, "reviewer-1"),
             tasked(REVIEWER, "review the current changes"),
@@ -121,7 +131,8 @@ fn a5(start: Instant) -> App {
     );
     timed(
         &mut app,
-        at(20),
+        start,
+        20,
         [
             in_background(WORKER, "worker-1"),
             tasked(WORKER, "write tests/status_json.rs"),
@@ -129,36 +140,45 @@ fn a5(start: Instant) -> App {
     );
     let mut command = background_command(PARENT, 3, "npm run dev", ToolStatus::Ok);
     command.push(output(3, "compiling\nready on :3000\n"));
-    timed(&mut app, at(50), command);
+    timed(&mut app, start, 50, command);
     timed(
         &mut app,
-        at(100),
+        start,
+        100,
         [writer_report(WORKER, "worker-1", &["tests/status_json.rs"])],
     );
     timed(
         &mut app,
-        at(200),
+        start,
+        200,
         [
             in_background(SECOND, "explorer-2"),
             tasked(SECOND, "list who calls fetch"),
         ],
     );
     let nine = (0..9).flat_map(|op| costing(SECOND, op, if op == 0 { "0.02" } else { "0" }));
-    timed(&mut app, at(200), nine);
-    timed(&mut app, at(248), [finished_report(SECOND, "explorer-2")]);
+    timed(&mut app, start, 200, nine);
     timed(
         &mut app,
-        at(238),
+        start,
+        248,
+        [finished_report(SECOND, "explorer-2")],
+    );
+    timed(
+        &mut app,
+        start,
+        238,
         [
             in_background(CHILD, "explorer-1"),
             tasked(CHILD, "find where retries are configured"),
         ],
     );
     let twelve = (10..22).flat_map(|op| costing(CHILD, op, if op == 10 { "0.03" } else { "0" }));
-    timed(&mut app, at(238), twelve);
+    timed(&mut app, start, 238, twelve);
     timed(
         &mut app,
-        at(238),
+        start,
+        238,
         [in_session(
             CHILD,
             RecordBody::ToolIntent(ToolIntent {
@@ -170,8 +190,8 @@ fn a5(start: Instant) -> App {
         )],
     );
     let six = (40..46).flat_map(|op| costing(REVIEWER, op, if op == 40 { "0.04" } else { "0" }));
-    timed(&mut app, at(10), six);
-    timed(&mut app, at(290), asking(REVIEWER, "npm test"));
+    timed(&mut app, start, 10, six);
+    timed(&mut app, start, 290, asking(REVIEWER, "npm test"));
     app.open_tasks();
     app
 }
@@ -491,6 +511,7 @@ fn an_open_tasks_list_advances_a_background_commands_time_and_mark_each_second()
     timed(
         &mut app,
         start,
+        0,
         background_command(PARENT, 9, "npm run dev", ToolStatus::Ok),
     );
     app.open_tasks();
@@ -509,7 +530,8 @@ fn an_open_tasks_list_advances_a_background_commands_time_and_mark_each_second()
     assert_eq!(app.running_second(start + Duration::from_secs(3)), Some(3));
     timed(
         &mut app,
-        start + Duration::from_secs(5),
+        start,
+        5,
         [command_ended(
             PARENT,
             9,
@@ -599,6 +621,7 @@ fn an_open_tasks_list_shows_the_agents_as_they_are_now() {
     timed(
         &mut app,
         start,
+        0,
         [
             in_background(CHILD, "explorer-1"),
             tasked(CHILD, "Find the retries."),
@@ -613,7 +636,7 @@ fn an_open_tasks_list_shows_the_agents_as_they_are_now() {
         row(&app),
         "❯ ● explorer-1  Find the retries.  0 steps · 9s · $0"
     );
-    timed(&mut app, start, requested(CHILD, "vendor/cheap", 4));
+    timed(&mut app, start, 0, requested(CHILD, "vendor/cheap", 4));
     assert_eq!(
         row(&app),
         "❯ ● explorer-1  Find the retries.  1 step · 9s · $0.01"
@@ -682,6 +705,80 @@ fn tasks_lists_a_command_beside_the_agents_enter_shows_its_output_and_x_stops_it
     assert!(view.contains("command-9 · npm run dev · running"), "{view}");
     assert!(view.contains("compiling"), "{view}");
     assert_eq!(app.key(ctrl(KeyCode::Char('c'))), Some(stop));
+}
+
+#[test]
+fn a_resumed_session_shows_the_times_its_records_give_as_they_were_shown_live() {
+    let start = Instant::now();
+    let events = || {
+        let mut turn = TurnFinished {
+            turn: 1,
+            reason: TurnEnd::Completed,
+            steps: 1,
+            usage: Usage::default(),
+            cost_usd: Spending::default(),
+        };
+        turn.cost_usd.usd = "0.31".parse().unwrap();
+        [
+            (0, record(turn_body())),
+            (0, in_background(SECOND, "explorer-2")),
+            (0, tasked(SECOND, "list who calls fetch")),
+            (48, finished_report(SECOND, "explorer-2")),
+        ]
+        .into_iter()
+        .chain(
+            background_command(PARENT, 9, "make", ToolStatus::Ok)
+                .into_iter()
+                .chain(background_command(
+                    PARENT,
+                    12,
+                    "npm run dev",
+                    ToolStatus::Ok,
+                ))
+                .map(|event| (0, event)),
+        )
+        .chain([
+            (65, command_ended(PARENT, 9, CommandEnding::Stopped, None)),
+            (252, record(RecordBody::TurnFinished(turn))),
+            // Written as the session resumes, an hour on.
+            (
+                3599,
+                command_ended(PARENT, 12, CommandEnding::Interrupted, None),
+            ),
+        ])
+        .map(|(seconds, event)| written(seconds, event))
+    };
+    let shown = |app: &mut App| {
+        app.open_tasks();
+        let rows = task_lines(app);
+        let done = finished(app)
+            .into_iter()
+            .find(|row| row.starts_with("● done"));
+        (rows, done)
+    };
+    let mut live = app();
+    for event in events() {
+        live.apply_at(&event, start);
+    }
+    let mut resumed = app();
+    let records: Vec<Record> = events()
+        .map(|event| match event.kind {
+            EventKind::Record(appended) => appended.record,
+            _ => unreachable!(),
+        })
+        .collect();
+    resumed.history(&records);
+    let (rows, done) = shown(&mut resumed);
+    assert_eq!(
+        rows,
+        [
+            "❯ ● explorer-2  list who calls fetch  finished · 0 steps · 48s · $0",
+            "  ● command-9   make                  stopped · 1m 05s",
+            "  ● command-12  npm run dev           interrupted · may still be running",
+        ]
+    );
+    assert_eq!(done.as_deref(), Some("● done · 4m 12s · $0.31"));
+    assert_eq!(shown(&mut live), (rows, done));
 }
 
 #[test]

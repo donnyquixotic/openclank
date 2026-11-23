@@ -6,7 +6,7 @@
 //! line says when it ends.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use oclank_core::frontend::{Event, EventKind};
 use oclank_core::record::{
@@ -51,10 +51,14 @@ pub(super) struct Agent {
     changed: usize,
     /// Whether its work was applied (`true`) or discarded.
     settled: Option<bool>,
-    /// When it started and ended, as the interface saw it; `None` from a
-    /// resumed session's history.
+    /// When it started, as the interface saw it; `None` from a resumed
+    /// session's history.
     started: Option<Instant>,
-    ended: Option<Instant>,
+    /// When it started, in milliseconds since 1970, as its record says.
+    began: Option<u64>,
+    /// How long it ran, from its records; `None` for one interrupted,
+    /// whose end is written on resume.
+    took: Option<Duration>,
 }
 
 impl Agent {
@@ -81,9 +85,14 @@ impl Agent {
 }
 
 impl App {
-    /// Remembers the agent a `delegate` call started, `at` now when it
-    /// happens live.
-    pub(super) fn delegated(&mut self, delegated: &Delegated, at: Option<Instant>) {
+    /// Remembers the agent a `delegate` call started, its record written at
+    /// `written`, and `at` now when it happens live.
+    pub(super) fn delegated(
+        &mut self,
+        delegated: &Delegated,
+        written: Option<u64>,
+        at: Option<Instant>,
+    ) {
         self.agents.insert(
             delegated.child,
             Agent {
@@ -103,7 +112,8 @@ impl App {
                 changed: 0,
                 settled: None,
                 started: at,
-                ended: None,
+                began: written,
+                took: None,
             },
         );
         if delegated.label.is_some() {
@@ -208,19 +218,20 @@ impl App {
         }
     }
 
-    /// Shows the line a background agent's report ends it with, `at` now
-    /// when it happens live.
-    pub(super) fn reported(&mut self, report: &AgentReport, at: Option<Instant>) {
+    /// Shows the line a background agent's report ends it with, the report
+    /// written at `written`.
+    pub(super) fn reported(&mut self, report: &AgentReport, written: Option<u64>) {
         let sep = mark::separator();
         let how = ended(report.ending);
         let changed = match report.files.len() {
             0 => String::new(),
-            count => format!("{sep}{}{sep}/tasks to apply", files(count)),
+            count => format!("{sep}{}{sep}/tasks to apply", status::files_changed(count)),
         };
         let line = match self.agents.get_mut(&report.child) {
             Some(agent) => {
                 agent.ending = Some(report.ending);
-                agent.ended = at;
+                agent.took = status::between(agent.began, written)
+                    .filter(|_| report.ending != AgentEnding::Interrupted);
                 agent.changed = report.files.len();
                 format!("{} {how}{sep}{}{changed}", report.label, agent.progress())
             }
@@ -236,10 +247,13 @@ impl App {
     pub(super) fn agent_task(&self, child: SessionId, now: Instant) -> Option<TaskRow> {
         let sep = mark::separator();
         let agent = self.agents.get(&child)?;
-        let time = agent.started.map(|started| {
-            let end = agent.ended.unwrap_or(now);
-            status::elapsed(end.saturating_duration_since(started))
-        });
+        let time = match agent.ending {
+            None => agent
+                .started
+                .map(|started| now.saturating_duration_since(started)),
+            Some(_) => agent.took,
+        }
+        .map(status::elapsed);
         let counts = [
             Some(steps(agent.steps)),
             time,
@@ -260,7 +274,7 @@ impl App {
                 format!(
                     "needs you{sep}{}{sep}{}",
                     ended(ending),
-                    files(agent.changed)
+                    status::files_changed(agent.changed)
                 ),
             ),
             Some(ending) => {
@@ -470,14 +484,6 @@ fn steps(count: u32) -> String {
     match count {
         1 => "1 step".to_owned(),
         count => format!("{count} steps"),
-    }
-}
-
-/// `count` files changed.
-fn files(count: usize) -> String {
-    match count {
-        1 => "1 file changed".to_owned(),
-        count => format!("{count} files changed"),
     }
 }
 
