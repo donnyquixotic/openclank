@@ -8,6 +8,8 @@ use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::Rect;
 use ratatui::widgets::{Paragraph, Widget};
 
+use std::time::{Duration, Instant};
+
 use super::{FullAuto, Status};
 use crate::testing::{event, header, record, turn_finished, turn_started};
 
@@ -16,13 +18,13 @@ fn money(text: &str) -> Money {
 }
 
 fn shown(status: &Status) -> String {
-    status.line(120).to_string()
+    status.line(120, false).to_string()
 }
 
 #[test]
 fn shows_the_model_the_spending_and_a_running_turn() {
     let mut status = Status::default();
-    assert_eq!(shown(&status), "$0");
+    assert_eq!(shown(&status), "○ $0 · ? for help");
     status.apply(&record(header("anthropic/claude-haiku-5.5")));
     status.apply(&event(EventKind::Meter(Spending {
         usd: money("0.0000038"),
@@ -30,7 +32,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "openrouter/anthropic/claude-haiku-5.5 · $0.0000038"
+        "○ anthropic/claude-haiku-5.5 · $0.0000038 · ? for help"
     );
     // A turn shows the model it runs on, which a planner makes another.
     status.apply(&turn_started());
@@ -41,7 +43,7 @@ fn shows_the_model_the_spending_and_a_running_turn() {
     })));
     assert_eq!(
         shown(&status),
-        "openrouter/vendor/model · $0.01 + price unknown · working, Esc to stop"
+        "● 0s · esc to stop · vendor/model · $0.01 + price unknown"
     );
     status.apply(&turn_finished(TurnEnd::Completed));
     assert!(!status.working());
@@ -54,20 +56,18 @@ fn a_model_without_a_price_shows_its_spending_as_unknown() {
         usd: Money::ZERO,
         unpriced: true,
     })));
-    assert_eq!(shown(&status), "price unknown");
+    assert_eq!(shown(&status), "○ price unknown · ? for help");
 }
 
 #[test]
-fn fits_the_line_without_skipping_a_grapheme_too_wide_for_it() {
-    let mut status = Status::default();
-    let model = format!("abcd\u{754C}{}efgh", "\u{FF9E}".repeat(24));
-    status.apply(&record(header(&model)));
-    let line = status.line(20);
-    let mut buffer = Buffer::empty(Rect::new(0, 0, 20, 1));
+fn a_line_too_narrow_is_cut_without_skipping_a_grapheme_too_wide_for_it() {
+    let spans = vec![ratatui::text::Span::raw("○ abcd\u{754C}efgh")];
+    let line = super::cut(spans, 7);
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 7, 1));
     Paragraph::new(line.clone()).render(buffer.area, &mut buffer);
     let drawn: String = buffer.content.iter().map(Cell::symbol).collect();
-    assert_eq!(drawn.trim_end(), "openrouter/abcd");
-    assert_eq!(line.to_string(), "openrouter/abcd");
+    assert_eq!(drawn.trim_end(), "○ abcd");
+    assert_eq!(line.to_string(), "○ abcd");
 }
 
 #[test]
@@ -108,17 +108,17 @@ fn cost_sums_every_request_and_shows_the_meter() {
 fn the_line_shows_how_full_the_window_is_once_a_request_says() {
     use oclank_core::frontend::ContextUse;
     let mut status = Status::default();
-    assert_eq!(shown(&status), "$0");
+    assert_eq!(shown(&status), "○ $0 · ? for help");
     status.apply(&event(EventKind::Context(ContextUse {
         tokens: 1,
         window: 200_000,
     })));
-    assert_eq!(shown(&status), "$0 · 1% of context");
+    assert_eq!(shown(&status), "○ $0 · 1% of context · ? for help");
     status.apply(&event(EventKind::Context(ContextUse {
         tokens: 150_000,
         window: 200_000,
     })));
-    assert_eq!(shown(&status), "$0 · 75% of context");
+    assert_eq!(shown(&status), "○ $0 · 75% of context · ? for help");
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn a_summary_outside_a_turn_shows_as_work_until_its_own_end() {
         window: 200_000,
     })));
     status.record(&started);
-    assert_eq!(shown(&status), "$0 · 90% of context · working, Esc to stop");
+    assert_eq!(shown(&status), "● 0s · esc to stop · $0 · 90% of context");
     status.record(&error("model"));
     assert!(status.working(), "an unrelated refusal leaves it running");
     status.record(&RecordBody::Compacted(Compacted {
@@ -151,7 +151,11 @@ fn a_summary_outside_a_turn_shows_as_work_until_its_own_end() {
         kept_from: 3,
         summary: "The summary.".to_owned(),
     }));
-    assert_eq!(shown(&status), "$0", "done, and the meter cleared");
+    assert_eq!(
+        shown(&status),
+        "○ $0 · ? for help",
+        "done, and the meter cleared"
+    );
     status.record(&started);
     status.record(&error("compact"));
     assert!(!status.working(), "a compaction that failed is over");
@@ -244,7 +248,7 @@ fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
     status.apply(&record(header("vendor/session")));
     // `turn_started` runs on openrouter/vendor/model, as a planner would.
     status.apply(&turn_started());
-    assert!(shown(&status).starts_with("openrouter/vendor/model · "));
+    assert!(shown(&status).contains(" · vendor/model · "));
     assert_eq!(status.model(), Some("openrouter/vendor/session"));
     // A switch while the planner runs shows once that turn ends.
     status.apply(&record(RecordBody::Model(ModelSet {
@@ -254,10 +258,10 @@ fn the_line_shows_the_running_model_and_the_picker_the_sessions() {
             effort: None,
         },
     })));
-    assert!(shown(&status).starts_with("openrouter/vendor/model · "));
+    assert!(shown(&status).contains(" · vendor/model · "));
     assert_eq!(status.model(), Some("openrouter/vendor/next"));
     status.apply(&turn_finished(TurnEnd::Completed));
-    assert!(shown(&status).starts_with("openrouter/vendor/next · "));
+    assert!(shown(&status).starts_with("○ vendor/next · "));
 }
 
 #[test]
@@ -267,14 +271,17 @@ fn full_auto_shows_the_network_and_without_the_sandbox_says_so_in_the_warning_co
         mode: PermissionMode::FullAuto,
     });
     status.apply(&record(full_auto));
-    assert_eq!(shown(&status), "full-auto · $0");
+    assert_eq!(shown(&status), "○ full-auto · $0 · ? for help");
     status.full_auto = FullAuto::SandboxedWithNetwork;
-    let line = status.line(120);
-    assert_eq!(line.to_string(), "full-auto (network) · $0");
+    let line = status.line(120, false);
+    assert_eq!(line.to_string(), "○ full-auto (network) · $0 · ? for help");
     assert!(line.spans.iter().all(|span| span.style.fg.is_none()));
     status.full_auto = FullAuto::Unsandboxed;
-    let line = status.line(120);
-    assert_eq!(line.to_string(), "full-auto (no sandbox) · $0");
+    let line = status.line(120, false);
+    assert_eq!(
+        line.to_string(),
+        "○ full-auto (no sandbox) · $0 · ? for help"
+    );
     let warned: Vec<_> = line
         .spans
         .iter()
@@ -298,11 +305,11 @@ fn the_line_shows_the_branch_as_head_names_it_after_each_turn() {
         ..Status::default()
     };
     status.read_branch();
-    assert_eq!(shown(&status), "$0 · main");
+    assert_eq!(shown(&status), "○ $0 · main · ? for help");
     std::fs::write(&head, "ref: refs/heads/feat/topic\n").unwrap();
     status.apply(&turn_started());
     status.apply(&turn_finished(TurnEnd::Completed));
-    assert_eq!(shown(&status), "$0 · feat/topic");
+    assert_eq!(shown(&status), "○ $0 · feat/topic · ? for help");
     // A `!command` may switch the branch too.
     std::fs::write(&head, "ref: refs/heads/main\n").unwrap();
     status.apply(&record(RecordBody::CommandRan(CommandRan {
@@ -310,7 +317,205 @@ fn the_line_shows_the_branch_as_head_names_it_after_each_turn() {
         exit: Some(Exit::Code(0)),
         text: String::new(),
     })));
-    assert_eq!(shown(&status), "$0 · main");
+    assert_eq!(shown(&status), "○ $0 · main · ? for help");
     std::fs::remove_dir_all(&root).unwrap();
-    assert_eq!(shown(&Status::default()), "$0");
+    assert_eq!(shown(&Status::default()), "○ $0 · ? for help");
+}
+
+/// A screen's session on `Haiku 5.5` in `mode`, with full-auto as
+/// `full_auto` says, `spent` so far, `context` percent of the window used
+/// when known, on `branch`.
+fn session(
+    mode: PermissionMode,
+    full_auto: FullAuto,
+    spent: &str,
+    context: Option<u64>,
+    branch: &str,
+) -> Status {
+    let mut status = Status {
+        names: Some(Box::new(|_| Some("Haiku 5.5".to_owned()))),
+        full_auto,
+        ..Status::default()
+    };
+    status.apply(&record(header("anthropic/claude-haiku-5.5")));
+    status.apply(&record(RecordBody::Mode(ModeSet { mode })));
+    status.apply(&event(EventKind::Meter(Spending {
+        usd: money(spent),
+        unpriced: false,
+    })));
+    if let Some(tokens) = context {
+        status.apply(&event(EventKind::Context(
+            oclank_core::frontend::ContextUse {
+                tokens,
+                window: 100,
+            },
+        )));
+    }
+    status.branch = Some(branch.to_owned());
+    status
+}
+
+/// A7's session.
+fn a7(mode: PermissionMode, full_auto: FullAuto) -> Status {
+    session(
+        mode,
+        full_auto,
+        "0.0412",
+        Some(12),
+        "feat/background-agents",
+    )
+}
+
+/// The line at each of `widths`, idle, then 2m 14s into a turn.
+fn narrowing(status: &mut Status, widths: &[u16]) -> Vec<String> {
+    let idle = Instant::now();
+    let mut lines: Vec<String> = widths
+        .iter()
+        .map(|&width| status.line_at(width, false, idle).to_string())
+        .collect();
+    status.apply(&turn_started());
+    let now = status.since.unwrap() + Duration::from_secs(134);
+    lines.extend(
+        widths
+            .iter()
+            .map(|&width| status.line_at(width, false, now).to_string()),
+    );
+    lines
+}
+
+#[test]
+fn the_line_narrows_as_d92_draws_it() {
+    let widths = [120, 80, 50, 30];
+    let mut ask = a7(PermissionMode::Ask, FullAuto::Sandboxed);
+    assert_eq!(
+        narrowing(&mut ask, &widths)[..4],
+        [
+            "○ ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents · ? for help",
+            "○ ask · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "○ ask · Haiku 5.5 · $0.0412 · 12% of context",
+            "○ ask · Haiku 5.5 · $0.0412",
+        ]
+    );
+    let mut auto_edit = a7(PermissionMode::AutoEdit, FullAuto::Sandboxed);
+    assert_eq!(
+        narrowing(&mut auto_edit, &widths)[4..],
+        [
+            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.0412 · 12% of context",
+            "● 2m 14s · esc to stop · auto-edit · $0.0412",
+            "● 2m 14s · auto-edit · $0.0412",
+        ]
+    );
+    let widths = [120, 80, 50, 30, 24];
+    let mut unsandboxed = a7(PermissionMode::FullAuto, FullAuto::Unsandboxed);
+    assert_eq!(
+        narrowing(&mut unsandboxed, &widths)[5..],
+        [
+            "● 2m 14s · esc to stop · full-auto (no sandbox) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● 2m 14s · esc to stop · full-auto (no sandbox) · $0.0412 · 12% of context",
+            "● 2m 14s · full-auto (no sandbox) · $0.0412",
+            "● no sandbox · $0.0412",
+            "● no sandbox · $0.0412",
+        ]
+    );
+    let mut network = a7(PermissionMode::FullAuto, FullAuto::SandboxedWithNetwork);
+    assert_eq!(
+        narrowing(&mut network, &widths)[5..],
+        [
+            "● 2m 14s · esc to stop · full-auto (network) · Haiku 5.5 · $0.0412 · 12% of context · feat/background-agents",
+            "● 2m 14s · esc to stop · full-auto (network) · $0.0412 · 12% of context",
+            "● 2m 14s · full-auto (network) · $0.0412",
+            "● 2m 14s · network · $0.0412",
+            "● network · $0.0412",
+        ]
+    );
+}
+
+#[test]
+fn the_screens_status_lines_at_80_columns_are_as_d92_draws_them() {
+    let start = session(PermissionMode::Ask, FullAuto::Sandboxed, "0", None, "main");
+    assert_eq!(
+        start.line(80, false).to_string(),
+        "○ ask · Haiku 5.5 · $0 · main · ? for help"
+    );
+    let mut working = session(
+        PermissionMode::AutoEdit,
+        FullAuto::Sandboxed,
+        "0.19",
+        Some(27),
+        "feat/json-status",
+    );
+    working.apply(&turn_started());
+    let now = working.since.unwrap() + Duration::from_secs(134);
+    assert_eq!(
+        working.line_at(80, false, now).to_string(),
+        "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context"
+    );
+    let asking = session(
+        PermissionMode::Ask,
+        FullAuto::Sandboxed,
+        "0.27",
+        Some(41),
+        "feat/json-status",
+    );
+    let line = asking.line(80, true);
+    assert_eq!(
+        line.to_string(),
+        "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status"
+    );
+    let yellow: Vec<_> = line
+        .spans
+        .iter()
+        .filter(|span| span.style.fg == Some(Color::Yellow))
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(yellow, ["●", "needs you"]);
+    let done = session(
+        PermissionMode::AutoEdit,
+        FullAuto::Sandboxed,
+        "0.31",
+        Some(46),
+        "feat/json-status",
+    );
+    assert_eq!(
+        done.line(80, false).to_string(),
+        "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help"
+    );
+}
+
+#[test]
+fn a_model_the_catalog_does_not_know_shows_its_id_after_the_endpoint() {
+    let mut status = Status::default();
+    status.apply(&record(header("vendor/model")));
+    assert_eq!(
+        status.line(120, false).to_string(),
+        "○ vendor/model · $0 · ? for help"
+    );
+    status.names = Some(Box::new(|_| None));
+    assert_eq!(
+        status.line(120, false).to_string(),
+        "○ vendor/model · $0 · ? for help"
+    );
+}
+
+#[test]
+fn the_line_narrows_the_same_in_its_plain_forms() {
+    crate::mark::use_plain_forms();
+    let widths = [120, 30];
+    let mut ask = a7(PermissionMode::Ask, FullAuto::Sandboxed);
+    assert_eq!(
+        narrowing(&mut ask, &widths)[..2],
+        [
+            "o ask | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents | ? for help",
+            "o ask | Haiku 5.5 | $0.0412",
+        ]
+    );
+    let mut unsandboxed = a7(PermissionMode::FullAuto, FullAuto::Unsandboxed);
+    assert_eq!(
+        narrowing(&mut unsandboxed, &widths)[2..],
+        [
+            "* 2m 14s | esc to stop | full-auto (no sandbox) | Haiku 5.5 | $0.0412 | 12% of context | feat/background-agents",
+            "* no sandbox | $0.0412",
+        ]
+    );
 }

@@ -238,6 +238,7 @@ fn run(
         .with_full_auto(sandboxing.full_auto(connection.network))
         .with_models(connection.models.names())
         .with_reasoning(connection.models.reasoning())
+        .with_model_names(connection.models.short_names())
         .with_listing(connection.models.listing())
         .with_view(connection.view)
         .with_screen(connection.tui)

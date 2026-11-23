@@ -55,7 +55,7 @@ pub(crate) const PLAN_CHOICES: [&str; 3] = [
 pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 29] = [
+pub(crate) const HELP: [&str; 30] = [
     "commands:",
     "  /help                this list",
     "  /models              the models you can switch to, with prices and context",
@@ -85,6 +85,7 @@ pub(crate) const HELP: [&str; 29] = [
     "  Esc                  cancel the running turn",
     "  Ctrl+C               cancel, clear the input, or quit when it is empty",
     "  Ctrl+D               quit when the input is empty",
+    "  ?                    this list, when the input is empty",
 ];
 
 /// What `/resume` asks for.

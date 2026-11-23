@@ -349,7 +349,7 @@ fn a_configured_session_answers_and_leaves_the_terminal_as_it_found_it() {
     let mut terminal = Terminal::bare(&dir);
     terminal.wait_for("Trust this folder? [y/N]");
     terminal.answer("y");
-    terminal.wait_for("echo/echo");
+    terminal.wait_for("○ ask · echo · $0");
     assert!(!terminal.cooked(), "the session runs in raw mode");
     terminal.submit("ping from the test");
     until(
@@ -400,8 +400,8 @@ fn the_first_oclank_sets_up_and_then_opens_the_session_it_set_up() {
         "the session to start",
         || terminal.shown(),
     );
-    // Only the status line puts the mode after the model.
-    terminal.wait_for("local/qwen3-coder · ask");
+    // The status line names the model by its short name.
+    terminal.wait_for("○ ask · qwen3-coder · $0");
     assert!(terminal.quit(), "the session ends cleanly");
     assert!(terminal.cooked());
     assert!(has(&records(&dir), "shutdown", "reason", &json!("quit")));
@@ -428,10 +428,10 @@ fn a_trusted_folder_is_not_asked_again() {
     let mut first = Terminal::bare(&dir);
     first.wait_for("Trust this folder? [y/N]");
     first.answer("y");
-    first.wait_for("echo/echo");
+    first.wait_for("○ ask · echo · $0");
     assert!(first.quit());
     let mut second = Terminal::bare(&dir);
-    second.wait_for("echo/echo");
+    second.wait_for("○ ask · echo · $0");
     assert!(!second.shown().contains("Do you trust"));
     assert!(second.quit());
 }
