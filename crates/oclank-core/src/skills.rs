@@ -179,6 +179,18 @@ impl Skills {
         Ok(left_out)
     }
 
+    /// How many skills it holds, beside the built-in ones.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.skills.len()
+    }
+
+    /// Whether it holds no skill beside the built-in ones.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.skills.is_empty()
+    }
+
     /// The skill called `name`.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Skill> {
@@ -188,7 +200,7 @@ impl Skills {
     /// What the prompt says about the skills, or empty when there are none.
     #[must_use]
     pub fn listing(&self) -> String {
-        if self.skills.is_empty() {
+        if self.is_empty() {
             return String::new();
         }
         let skills = self.skills.iter().map(|skill| {

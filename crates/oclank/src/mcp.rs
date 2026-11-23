@@ -47,6 +47,13 @@ pub(crate) struct Servers {
     running: Vec<Running>,
 }
 
+impl Servers {
+    /// How many started.
+    pub(crate) const fn started(&self) -> usize {
+        self.running.len()
+    }
+}
+
 /// One started server and its tools, by the names the session offers.
 struct Running {
     client: Client,

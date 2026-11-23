@@ -24,6 +24,7 @@ use oclank_core::tools::FileTools;
 use oclank_core::tools::command::{CommandBackend, FullAuto};
 use oclank_core::tools::mcp::McpServers;
 use oclank_core::workspace::Workspace;
+use oclank_tui::SandboxCheck;
 
 use crate::config::panel::PersonalFile;
 use crate::config::{self, ConfigError};
@@ -234,6 +235,8 @@ pub(crate) struct Started {
     /// The records a resumed session already held, for the interface to
     /// show; empty for a new one.
     pub(crate) history: Vec<Record>,
+    /// What the session's first lines say.
+    pub(crate) start: oclank_tui::Start,
 }
 
 /// The runtime a session's engine runs on: one worker thread, with timers
@@ -445,7 +448,7 @@ pub(crate) fn start(
     {
         return Err(LaunchError::FullAuto(why));
     }
-    let mcp = mcp_servers(&connection, workspace.root())?;
+    let (mcp, mcp_started) = mcp_servers(&connection, workspace.root())?;
     let personal = config.map(|dir| dir.join("AGENTS.md"));
     let files = Arc::new(FileTools::new(
         workspace,
@@ -453,6 +456,14 @@ pub(crate) fn start(
         rules.exclusions(),
         Arc::clone(&connection.redactor),
     ));
+    let start = oclank_tui::Start {
+        folder: shown_folder(files.workspace().root()),
+        model: connection.binding.clone(),
+        guidance: !files.guidance().is_empty(),
+        skills: skills.len(),
+        mcp_servers: mcp_started,
+        sandbox: sandbox_check(mode, sandboxing),
+    };
     let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = oclank_providers::WebFetcher::new(&connection.proxy)?;
@@ -465,22 +476,44 @@ pub(crate) fn start(
     setup.mcp = mcp;
     setup.skills = skills;
     setup.agents = agents;
-    match resume {
+    let (session, history) = match resume {
         None => {
             let writer = Writer::create(&sessions, redactor)?;
-            let session = Session::start(writer, setup, events)?;
-            Ok(Started {
-                session,
-                history: Vec::new(),
-            })
+            (Session::start(writer, setup, events)?, Vec::new())
         }
         Some(id) => {
             let opened = oclank_core::record::open(&sessions, id, Arc::clone(&redactor))?;
             let (history, problems) = with_agents(&sessions, &opened.records);
             interaction::left_out(&problems, &redactor).map_err(LaunchError::Output)?;
-            let session = Session::resume(opened, setup, events)?;
-            Ok(Started { session, history })
+            (Session::resume(opened, setup, events)?, history)
         }
+    };
+    Ok(Started {
+        session,
+        history,
+        start,
+    })
+}
+
+/// What a start in `mode` says of the sandbox: only full-auto probes it,
+/// and a full-auto start that couldn't use it has stopped.
+const fn sandbox_check(mode: PermissionMode, sandboxing: Sandboxing) -> SandboxCheck {
+    match (mode, sandboxing) {
+        (PermissionMode::FullAuto, Sandboxing::On) => SandboxCheck::Ready,
+        (PermissionMode::FullAuto, Sandboxing::Off) => SandboxCheck::Off,
+        (PermissionMode::ReadOnly | PermissionMode::Ask | PermissionMode::AutoEdit, _) => {
+            SandboxCheck::NotChecked
+        }
+    }
+}
+
+/// `folder` as you'd type it, under your home as `~`.
+fn shown_folder(folder: &Path) -> String {
+    let under_home = env::home_dir().and_then(|home| folder.strip_prefix(home).ok());
+    match under_home {
+        Some(under) if under.as_os_str().is_empty() => "~".to_owned(),
+        Some(under) => format!("~/{}", under.display()),
+        None => folder.display().to_string(),
     }
 }
 
@@ -595,14 +628,15 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
 }
 
 /// The MCP servers the configuration starts in `workspace`, with a line
-/// said for each problem; none without a configured server.
+/// said for each problem, and how many started; none without a configured
+/// server.
 #[cfg(unix)]
 fn mcp_servers(
     connection: &Connection,
     workspace: &Path,
-) -> Result<Option<Arc<dyn McpServers>>, LaunchError> {
+) -> Result<(Option<Arc<dyn McpServers>>, usize), LaunchError> {
     if connection.mcp_servers.is_empty() {
-        return Ok(None);
+        return Ok((None, 0));
     }
     let (servers, problems) = crate::mcp::start(
         &connection.mcp_servers,
@@ -610,7 +644,8 @@ fn mcp_servers(
         &connection.excluded_variables,
     );
     interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
-    Ok(Some(Arc::new(servers)))
+    let started = servers.started();
+    Ok((Some(Arc::new(servers)), started))
 }
 
 /// No MCP server starts on Windows until its beta, as no command runs.
@@ -622,8 +657,8 @@ fn mcp_servers(
 fn mcp_servers(
     _connection: &Connection,
     _workspace: &Path,
-) -> Result<Option<Arc<dyn McpServers>>, LaunchError> {
-    Ok(None)
+) -> Result<(Option<Arc<dyn McpServers>>, usize), LaunchError> {
+    Ok((None, 0))
 }
 
 /// Waits on the runtime's clock.
@@ -647,6 +682,22 @@ impl Pause for Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_full_auto_start_says_whether_the_sandbox_is_ready() {
+        for mode in [
+            PermissionMode::ReadOnly,
+            PermissionMode::Ask,
+            PermissionMode::AutoEdit,
+        ] {
+            for sandboxing in [Sandboxing::On, Sandboxing::Off] {
+                assert_eq!(sandbox_check(mode, sandboxing), SandboxCheck::NotChecked);
+            }
+        }
+        let full_auto = |sandboxing| sandbox_check(PermissionMode::FullAuto, sandboxing);
+        assert_eq!(full_auto(Sandboxing::On), SandboxCheck::Ready);
+        assert_eq!(full_auto(Sandboxing::Off), SandboxCheck::Off);
+    }
 
     #[test]
     fn full_auto_has_the_network_only_in_the_sandbox_and_only_when_turned_on() {

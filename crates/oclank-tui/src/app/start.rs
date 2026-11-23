@@ -1,0 +1,195 @@
+//! The lines a session starts with: the version and the folder, then three
+//! checks from what launch knows, running nothing: the model, the project
+//! and the sandbox.
+
+use oclank_core::record::Binding;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
+
+use super::App;
+use super::tasks::counted;
+use crate::mark::{self, Mark};
+use crate::row::Row;
+
+/// The cells a check's name and the space after it take.
+const NAME: usize = 9;
+
+/// What launch knows as a session starts, which its first lines show.
+#[derive(Clone, Debug)]
+pub struct Start {
+    /// The folder the session works in, as you'd type it: `~/src/demo`.
+    pub folder: String,
+    /// The session's model, shown as `endpoint/model`.
+    pub model: Binding,
+    /// Whether the project holds an `AGENTS.md` the session reads.
+    pub guidance: bool,
+    /// Your skills and the project's, beside the built-in ones.
+    pub skills: usize,
+    /// The MCP servers that started.
+    pub mcp_servers: usize,
+    /// What the start found of the sandbox.
+    pub sandbox: SandboxCheck,
+}
+
+/// What a start knows of the sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SandboxCheck {
+    /// A start outside full-auto doesn't probe it.
+    NotChecked,
+    /// A full-auto start probed it, and it works.
+    Ready,
+    /// `--no-sandbox`: full-auto runs commands as you.
+    Off,
+}
+
+impl App {
+    /// The interface for a session that starts as `start` says, which its
+    /// first lines show.
+    #[must_use]
+    pub fn with_start(mut self, start: &Start) -> Self {
+        self.transcript.show(start_rows(start));
+        self
+    }
+}
+
+/// The version and the folder, then each check with its mark.
+fn start_rows(start: &Start) -> Vec<Row> {
+    let sep = mark::separator();
+    let version = env!("CARGO_PKG_VERSION");
+    let guidance = if start.guidance {
+        "AGENTS.md"
+    } else {
+        "no AGENTS.md"
+    };
+    let project = [
+        Some(guidance.to_owned()),
+        counted(start.skills, "skill"),
+        counted(start.mcp_servers, "MCP server"),
+    ];
+    let project = project.into_iter().flatten().collect::<Vec<_>>().join(sep);
+    let model = start.model.to_string();
+    let found = Style::new();
+    let sandbox = match start.sandbox {
+        SandboxCheck::NotChecked => {
+            let dim = Style::new().add_modifier(Modifier::DIM);
+            let text = format!("not checked{sep}oclank doctor checks it");
+            check(Mark::Waiting, "sandbox", &text, dim)
+        }
+        SandboxCheck::Ready => check(Mark::Finished, "sandbox", "ready", found),
+        SandboxCheck::Off => check(
+            Mark::NeedsYou,
+            "sandbox",
+            "no sandbox",
+            Mark::NeedsYou.style(),
+        ),
+    };
+    vec![
+        Row::plain(&format!("oclank {version}{sep}{}", start.folder)),
+        check(Mark::Finished, "model", &model, found),
+        check(Mark::Finished, "project", &project, found),
+        sandbox,
+    ]
+}
+
+/// The check `name` with `mark`, saying `text` in `style`.
+fn check(mark: Mark, name: &str, text: &str, style: Style) -> Row {
+    let mut row = Row::new(mark.lead(), vec![Span::raw("  ")]);
+    let name_style = if mark == Mark::Waiting {
+        style
+    } else {
+        Style::new()
+    };
+    row.push(&format!("{name:NAME$}"), name_style);
+    row.push(text, style);
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::style::Color;
+
+    use super::*;
+    use crate::testing::{draw, texts};
+
+    /// A1's start: an ordinary one, in ask.
+    fn a1() -> Start {
+        Start {
+            folder: "~/src/oclank-demo".to_owned(),
+            model: Binding {
+                endpoint: "openrouter".to_owned(),
+                model: "anthropic/claude-haiku-5.5".to_owned(),
+                effort: None,
+            },
+            guidance: true,
+            skills: 4,
+            mcp_servers: 2,
+            sandbox: SandboxCheck::NotChecked,
+        }
+    }
+
+    #[test]
+    fn an_ordinary_start_says_the_sandbox_is_not_checked_as_a1_draws_it() {
+        let rows = start_rows(&a1());
+        assert_eq!(
+            texts(&rows, 80),
+            [
+                "oclank 0.1.0 · ~/src/oclank-demo",
+                "● model    openrouter/anthropic/claude-haiku-5.5",
+                "● project  AGENTS.md · 4 skills · 2 MCP servers",
+                "○ sandbox  not checked · oclank doctor checks it",
+            ]
+        );
+        let buffer = draw(&rows, 80);
+        assert_eq!(buffer[(0, 1)].fg, Color::Green);
+        assert_eq!(buffer[(0, 2)].fg, Color::Green);
+        assert_eq!(buffer[(2, 1)].fg, Color::Reset);
+        for x in [0, 2, 11] {
+            assert!(buffer[(x, 3)].modifier.contains(Modifier::DIM), "{x}");
+        }
+    }
+
+    #[test]
+    fn a_full_auto_start_says_whether_the_sandbox_is_ready() {
+        let sandbox = |sandbox| {
+            let rows = start_rows(&Start { sandbox, ..a1() });
+            let color = draw(&rows, 80)[(11, 3)].fg;
+            (texts(&rows, 80)[3].clone(), color)
+        };
+        assert_eq!(
+            sandbox(SandboxCheck::Ready),
+            ("● sandbox  ready".to_owned(), Color::Reset)
+        );
+        assert_eq!(
+            sandbox(SandboxCheck::Off),
+            ("● sandbox  no sandbox".to_owned(), Color::Yellow)
+        );
+    }
+
+    #[test]
+    fn a_project_without_guidance_says_so_and_leaves_out_what_it_has_none_of() {
+        let start = Start {
+            guidance: false,
+            skills: 1,
+            mcp_servers: 0,
+            ..a1()
+        };
+        assert_eq!(
+            texts(&start_rows(&start), 80)[2],
+            "● project  no AGENTS.md · 1 skill"
+        );
+    }
+
+    #[test]
+    fn the_start_in_its_plain_form_is_ascii_as_a1_draws_it() {
+        mark::use_plain_forms();
+        assert_eq!(
+            texts(&start_rows(&a1()), 80),
+            [
+                "oclank 0.1.0 | ~/src/oclank-demo",
+                "* model    openrouter/anthropic/claude-haiku-5.5",
+                "* project  AGENTS.md | 4 skills | 2 MCP servers",
+                "o sandbox  not checked | oclank doctor checks it",
+            ]
+        );
+    }
+}

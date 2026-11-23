@@ -320,7 +320,7 @@ fn done_of(todo: &TodoArgs) -> String {
 }
 
 /// `count` of `one`, plural past one; `None` for none.
-fn counted(count: usize, one: &str) -> Option<String> {
+pub(super) fn counted(count: usize, one: &str) -> Option<String> {
     match count {
         0 => None,
         1 => Some(format!("1 {one}")),

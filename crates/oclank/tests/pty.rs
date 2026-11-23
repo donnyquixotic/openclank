@@ -35,6 +35,8 @@ mod activity;
 mod endpoint;
 #[path = "pty/resume.rs"]
 mod resume;
+#[path = "pty/start.rs"]
+mod start;
 #[path = "pty/stopping.rs"]
 mod stopping;
 
