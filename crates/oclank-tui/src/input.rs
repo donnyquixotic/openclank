@@ -67,6 +67,23 @@ impl Input {
         self.recall = None;
     }
 
+    /// Puts `text` on the lines ahead of the draft, the cursor at its end.
+    pub(crate) fn prepend(&mut self, text: &str) {
+        let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let end = text.len();
+        if !self.text.is_empty() {
+            text.push('\n');
+        }
+        self.text.insert_str(0, &text);
+        self.cursor = end;
+        self.recall = None;
+    }
+
+    /// Whether the cursor is on the input's first line.
+    pub(crate) fn on_first_line(&self) -> bool {
+        self.line_start() == 0
+    }
+
     /// Inserts pasted text at the cursor, its line endings as line feeds.
     pub(crate) fn paste(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");

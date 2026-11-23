@@ -115,6 +115,7 @@ impl Text {
             | RecordBody::TurnStarted(_)
             | RecordBody::UserInput(_)
             | RecordBody::InputReturned(_)
+            | RecordBody::InputDelivered(_)
             | RecordBody::SkillLoaded(_)
             | RecordBody::FileAttached(_)
             | RecordBody::ImageAttached(_)

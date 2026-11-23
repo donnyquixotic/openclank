@@ -241,7 +241,7 @@ fn input_queued_before_the_end_is_given_back_unsent() {
     assert_eq!(returned.inputs, [Seq(5), Seq(6)]);
     assert_eq!(
         returned.text,
-        "Also update the changelog.\n\nAnd bump the version."
+        "Also update the changelog.\nAnd bump the version."
     );
     // Opened again, nothing is given back twice.
     drop(h);
@@ -278,7 +278,7 @@ fn unstarted_commands_come_back_after_messages_so_no_draft_runs_a_message() {
     });
     let returned = returned.unwrap();
     assert_eq!(returned.inputs, [Seq(8), Seq(7)]);
-    assert_eq!(returned.text, "explain this:\ngit clean -fd\n\n!git status");
+    assert_eq!(returned.text, "explain this:\ngit clean -fd\n!git status");
     let left = h.conversation();
     assert_eq!(left.ran, [Seq(5)]);
     assert!(left.commands.is_empty() && !left.message_waiting);

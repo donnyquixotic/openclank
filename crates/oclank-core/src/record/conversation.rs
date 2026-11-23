@@ -130,20 +130,18 @@ impl Conversation {
                 }
                 RecordBody::TurnStarted(started) => {
                     state.starts.insert(started.turn, state.messages.len());
-                    for seq in &started.inputs {
-                        if let Some(input) = inputs.remove(seq) {
-                            let skill = skills.remove(seq);
-                            let content = input_content(input, ran.get(seq).copied(), skill);
-                            state.push(MessageRole::User, content);
-                            delivered.insert(*seq, state.messages.len() - 1);
-                        }
-                    }
+                    let waiting = (&mut inputs, &mut skills, &ran);
+                    state.deliver(&started.inputs, waiting, &mut delivered);
                     state.push(MessageRole::User, mem::take(&mut undone));
                     for (report, _) in reports.drain(..) {
                         state.push(MessageRole::User, report);
                     }
                     state.turn = state.turn.max(started.turn);
                     state.open_turn = Some(started.turn);
+                }
+                RecordBody::InputDelivered(given) => {
+                    let waiting = (&mut inputs, &mut skills, &ran);
+                    state.deliver(&given.inputs, waiting, &mut delivered);
                 }
                 RecordBody::TurnFinished(_) => state.open_turn = None,
                 RecordBody::RequestOutcome(outcome) => state.request_outcome(outcome)?,
@@ -212,6 +210,25 @@ impl Conversation {
         }
         self.report_waiting = reports.iter().any(|&(_, wakes)| wakes);
         self.reports_queued = !reports.is_empty();
+    }
+
+    /// Sends the model each of `seqs` still waiting, as `waiting` holds
+    /// them with their skills and commands' results, noting in `delivered`
+    /// where each went for the files attached to it.
+    fn deliver(
+        &mut self,
+        seqs: &[Seq],
+        (inputs, skills, ran): Waiting<'_, '_>,
+        delivered: &mut BTreeMap<Seq, usize>,
+    ) {
+        for seq in seqs {
+            if let Some(input) = inputs.remove(seq) {
+                let skill = skills.remove(seq);
+                let content = input_content(input, ran.get(seq).copied(), skill);
+                self.push(MessageRole::User, content);
+                delivered.insert(*seq, self.messages.len() - 1);
+            }
+        }
     }
 
     /// A background agent's report or a command's end, `report`, with
@@ -346,6 +363,14 @@ impl Conversation {
         );
     }
 }
+
+/// The inputs no turn has delivered yet, the skill text each invoked, and
+/// each `!command`'s result.
+type Waiting<'m, 'a> = (
+    &'m mut BTreeMap<Seq, &'a UserInput>,
+    &'m mut BTreeMap<Seq, &'a str>,
+    &'m BTreeMap<Seq, &'a str>,
+);
 
 /// What a delivered input sends the model: its text, or for a `!command`
 /// that ran, the command and `result`, then any skill text it invoked.

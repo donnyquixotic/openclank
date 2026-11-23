@@ -138,17 +138,21 @@ fn a_switch_between_turns_is_recorded_and_the_next_turn_runs_on_the_new_model() 
 fn a_switch_during_a_turn_is_recorded_at_once_and_leaves_that_turn_on_its_model() {
     let other = Arc::new(FakeProvider::new(vec![reply("From the other.")]));
     // The first turn takes two steps, and the switch comes during the
-    // first.
+    // first; the next message comes once that turn has ended.
     let ran = drive_switching(
         vec![calls(&[("c1", "read", "{}")]), reply("First.")],
         &other,
         vec![say("One.")],
         Some(Box::new({
             let mut quit = quit_after(2);
-            let mut next = Some(vec![switch_to("fake", "vendor/other"), say("Two.")]);
+            let mut switch = Some(vec![switch_to("fake", "vendor/other")]);
+            let mut next = Some(vec![say("Two.")]);
             move |event| {
                 let quitting = quit(event);
                 if is(event, "request_started") {
+                    return switch.take().unwrap_or(quitting);
+                }
+                if is(event, "turn_finished") {
                     return next.take().unwrap_or(quitting);
                 }
                 quitting

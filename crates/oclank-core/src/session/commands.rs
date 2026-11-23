@@ -302,6 +302,7 @@ impl Session {
                 self.plan_accepted = Some(clear);
                 Ok(())
             }
+            Command::TakeBack => self.take_back(turn.is_some()),
             Command::ShowDiff => {
                 self.diff_asked = true;
                 Ok(())

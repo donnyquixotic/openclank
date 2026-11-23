@@ -63,6 +63,7 @@ pub enum RecordBody {
     Model(ModelSet),
     UserInput(UserInput),
     InputReturned(InputReturned),
+    InputDelivered(InputDelivered),
     SkillLoaded(SkillLoaded),
     FileAttached(FileAttached),
     ImageAttached(ImageAttached),
