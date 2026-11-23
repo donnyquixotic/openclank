@@ -140,6 +140,11 @@ impl Prompt {
         &self.display
     }
 
+    /// The first line of what the call will do: `$ npm test`.
+    pub(crate) fn summary(&self) -> &str {
+        self.display.lines().next().unwrap_or_default()
+    }
+
     /// The session of the agent that asks; `None` for the session's own.
     pub(crate) fn agent_session(&self) -> Option<SessionId> {
         self.agent.as_ref().map(|(session, _)| *session)
@@ -255,7 +260,7 @@ impl Prompt {
             Kind::Fetch { .. } => ("Fetch this page?", "fetch this page"),
             Kind::Tool { .. } => ("Use this tool?", "use this tool"),
         };
-        let first = self.display.lines().next().unwrap_or_default();
+        let first = self.summary();
         let heading = match &self.agent {
             Some((_, name)) => format!("{name} wants to {wants}: {first}"),
             None => format!("{heading} {first}"),
@@ -266,7 +271,7 @@ impl Prompt {
         first.push(&needs_you, Mark::NeedsYou.style());
         first.push(separator, Style::new());
         let room = width.saturating_sub(screen::width(&needs_you) + screen::width(separator));
-        first.push(&cut(heading.trim_end(), room), Style::new());
+        first.push(&screen::cut(heading.trim_end(), room), Style::new());
         let mut rows = vec![first];
         if let Some((_, name)) = &self.agent {
             rows.push(Row::plain(&format!("o opens {name}'s thread")));
@@ -285,19 +290,6 @@ impl Prompt {
         }
         rows
     }
-}
-
-/// `text` as drawn, in at most `width` cells, ending in an ellipsis when
-/// cut.
-fn cut(text: &str, width: u16) -> String {
-    let text = crate::row::sanitize(text);
-    let whole = screen::fitting_prefix(&text, width);
-    if whole.len() == text.len() {
-        return whole.to_owned();
-    }
-    let ellipsis = mark::ellipsis();
-    let room = width.saturating_sub(screen::width(ellipsis));
-    format!("{}{ellipsis}", screen::fitting_prefix(&text, room))
 }
 
 impl Editing {

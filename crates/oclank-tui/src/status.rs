@@ -224,12 +224,6 @@ impl Status {
             .map(|since| now.saturating_duration_since(since))
     }
 
-    /// The line at `width` now, as [`Self::line_at`] draws it.
-    #[must_use]
-    pub(crate) fn line(&self, width: u16, needs_you: bool) -> Line<'static> {
-        self.line_at(width, needs_you, Instant::now())
-    }
-
     /// The line at `width` at `now`: the state first, ● needs you while
     /// `needs_you`. The state's mark, the mode and the cost are always
     /// there. Too narrow for them, a full-auto warning shortens, then the
@@ -237,7 +231,7 @@ impl Status {
     /// beside those kept: "esc to stop", the context, the model, the branch,
     /// the hint. Under the fewest columns the line is cut at the edge.
     #[must_use]
-    pub(crate) fn line_at(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
+    pub(crate) fn line(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
         let running = self.running_for(now);
         let mut state = match (needs_you, running) {
             (true, _) => State::needs_you(),
@@ -399,13 +393,8 @@ impl State {
     /// While something runs: the mark bold and dim by turns each second,
     /// and the time.
     fn working(time: Duration) -> Self {
-        let style = if time.as_secs().is_multiple_of(2) {
-            Mark::Working.style()
-        } else {
-            dim_style()
-        };
         Self {
-            mark: Span::styled(Mark::Working.glyph(), style),
+            mark: Span::styled(Mark::Working.glyph(), mark::working_at(time.as_secs())),
             label: Some(dim(&elapsed(time))),
         }
     }
@@ -469,13 +458,14 @@ fn dim(text: &str) -> Span<'static> {
 }
 
 /// A running time: seconds under a minute, then minutes and seconds, then
-/// hours and minutes.
-fn elapsed(time: Duration) -> String {
+/// hours and minutes, the smaller unit in two digits: `48s`, `1m 02s`,
+/// `1h 05m`.
+pub(crate) fn elapsed(time: Duration) -> String {
     let seconds = time.as_secs();
     match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
         (0, 0, s) => format!("{s}s"),
-        (0, m, s) => format!("{m}m {s}s"),
-        (h, m, _) => format!("{h}h {m}m"),
+        (0, m, s) => format!("{m}m {s:02}s"),
+        (h, m, _) => format!("{h}h {m:02}m"),
     }
 }
 

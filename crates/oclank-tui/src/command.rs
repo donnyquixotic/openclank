@@ -27,8 +27,8 @@ pub(crate) enum Typed {
     Undo,
     /// `/diff`: the working tree's changes.
     Diff,
-    /// `/tasks`: the background agents and commands, to stop one, or all
-    /// the agents.
+    /// `/tasks`: what needs you, the background agents and commands, and
+    /// the todo list.
     Tasks,
     /// `/init`: ask the model to draft an AGENTS.md, with what the user
     /// typed after it, trimmed; empty when nothing.
@@ -55,7 +55,7 @@ pub(crate) const PLAN_CHOICES: [&str; 3] = [
 pub(crate) const PLAN_USAGE: &str = "describe what to plan: /plan <task>";
 
 /// What `/help` shows.
-pub(crate) const HELP: [&str; 30] = [
+pub(crate) const HELP: [&str; 31] = [
     "commands:",
     "  /help                this list",
     "  /models              the models you can switch to, with prices and context",
@@ -68,7 +68,7 @@ pub(crate) const HELP: [&str; 30] = [
     "  /undo                put back the files the last turn changed; again for the turn before",
     "                       (a command's or an agent's changes stay, except to a file the turn's edits changed)",
     "  /diff                the working tree's changes, untracked files included",
-    "  /tasks               agents and commands in the background: x stops one, X stops the agents",
+    "  /tasks               what needs you, the agents and commands in the background, the todo list",
     "  /init [text]         have the model draft an AGENTS.md",
     "  /plan <task>         explore read-only and propose a plan to accept",
     "  /commit [text]       commit the changes in the repository's own style",
@@ -85,6 +85,7 @@ pub(crate) const HELP: [&str; 30] = [
     "  Esc                  cancel the running turn",
     "  Ctrl+C               cancel, clear the input, or quit when it is empty",
     "  Ctrl+D               quit when the input is empty",
+    "  Ctrl+T               /tasks",
     "  ?                    this list, when the input is empty",
 ];
 

@@ -50,6 +50,8 @@ pub(crate) enum Mark {
     NeedsYou,
     /// ●, red.
     Failed,
+    /// ●, dim.
+    Stopped,
     /// A step as it starts: ●, uncolored, since scrollback can't be
     /// redrawn once it ends.
     Step,
@@ -68,7 +70,7 @@ impl Mark {
 
     pub(crate) const fn style(self) -> Style {
         match self {
-            Self::Waiting => Style::new().add_modifier(Modifier::DIM),
+            Self::Waiting | Self::Stopped => Style::new().add_modifier(Modifier::DIM),
             Self::Working => Style::new().add_modifier(Modifier::BOLD),
             Self::Finished => Style::new().fg(Color::Green),
             Self::NeedsYou => Style::new().fg(Color::Yellow),
@@ -80,6 +82,16 @@ impl Mark {
     /// The mark and a space, as the lead of a row.
     pub(crate) fn lead(self) -> Vec<Span<'static>> {
         vec![Span::styled(format!("{} ", self.glyph()), self.style())]
+    }
+}
+
+/// The working mark's style in its `second` of running: bold and dim by
+/// turns, so it moves once a second.
+pub(crate) const fn working_at(second: u64) -> Style {
+    if second.is_multiple_of(2) {
+        Mark::Working.style()
+    } else {
+        Style::new().add_modifier(Modifier::DIM)
     }
 }
 
@@ -103,6 +115,11 @@ pub(crate) fn ellipsis() -> &'static str {
     if plain() { "..." } else { "…" }
 }
 
+/// The arrow keys, as a list's keys line names them.
+pub(crate) fn arrows() -> &'static str {
+    if plain() { "Up/Down" } else { "↑↓" }
+}
+
 /// One cell of the rule above the input.
 pub(crate) fn rule() -> &'static str {
     if plain() { "-" } else { "─" }
@@ -121,8 +138,9 @@ mod tests {
             separator(),
             ellipsis(),
             rule(),
+            arrows(),
         ];
-        assert_eq!(unicode, ["○", "●", "❯ ", " · ", "…", "─"]);
+        assert_eq!(unicode, ["○", "●", "❯ ", " · ", "…", "─", "↑↓"]);
         use_plain_forms();
         let plain = [
             Mark::Waiting.glyph(),
@@ -131,8 +149,9 @@ mod tests {
             separator(),
             ellipsis(),
             rule(),
+            arrows(),
         ];
-        assert_eq!(plain, ["o", "*", "> ", " | ", "...", "-"]);
+        assert_eq!(plain, ["o", "*", "> ", " | ", "...", "-", "Up/Down"]);
     }
 
     #[test]
@@ -143,7 +162,10 @@ mod tests {
             [Some(Color::Green), Some(Color::Yellow), Some(Color::Red)]
         );
         assert!(Mark::Waiting.style().add_modifier.contains(Modifier::DIM));
+        assert!(Mark::Stopped.style().add_modifier.contains(Modifier::DIM));
         assert!(Mark::Working.style().add_modifier.contains(Modifier::BOLD));
+        assert_eq!(working_at(4), Mark::Working.style());
+        assert!(working_at(5).add_modifier.contains(Modifier::DIM));
         assert_eq!(Mark::Step.style(), Style::new());
     }
 }

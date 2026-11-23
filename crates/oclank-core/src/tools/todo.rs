@@ -73,6 +73,12 @@ impl TodoArgs {
         Ok(Self { items })
     }
 
+    /// Each step's text and where it stands, in order.
+    #[must_use]
+    pub fn steps(&self) -> &[(String, TodoStatus)] {
+        &self.items
+    }
+
     /// The list as you see it: a heading, then one line per step marked
     /// `[ ]`, `[~]` or `[x]`.
     #[must_use]

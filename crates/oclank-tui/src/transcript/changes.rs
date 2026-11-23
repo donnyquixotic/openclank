@@ -1,9 +1,12 @@
 //! Tool previews and outcomes, each shown once per operation: an edit's
 //! change or a command, then how it ended.
 
+use std::iter;
+
 use oclank_core::frontend::{Permissions, Shown, delegation_line};
 use oclank_core::permissions::Decision;
 use oclank_core::record::{Op, RecordBody, ToolIntent};
+use oclank_core::tools::{TodoArgs, TodoStatus};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
@@ -92,9 +95,11 @@ impl Transcript {
     pub(super) fn change(&mut self, op: Op, display: &str) {
         let todo = self.activity.is_todo(op);
         match self.activity.change(op, display) {
-            Some(Shown::Display(list)) if todo => {
-                self.end_reply();
-                self.finish(todo_rows(&list));
+            Some(Shown::Display(_)) if todo => {
+                if let Some(rows) = self.todo.as_ref().map(todo_rows) {
+                    self.end_reply();
+                    self.finish(rows);
+                }
             }
             shown => self.shown(shown, None),
         }
@@ -209,26 +214,42 @@ fn change_rows(display: &str) -> Vec<Row> {
     rows
 }
 
-/// The todo list as the `todo` tool renders it, `[x]`, `[~]` and `[ ]`
-/// read as each step's mark; the step in progress also says so, so it
+/// The todo list under its bold heading, each step marked.
+fn todo_rows(list: &TodoArgs) -> Vec<Row> {
+    let mut heading = Row::default();
+    heading.push("Todo", Style::new().add_modifier(Modifier::BOLD));
+    let steps = list
+        .steps()
+        .iter()
+        .map(|(text, status)| todo_step("", text, *status, Mark::Working.style()));
+    iter::once(heading).chain(steps).collect()
+}
+
+/// A todo step's row after `indent`: its mark, the step in progress's in
+/// `working`, then its text. The step in progress also says so, so it
 /// differs from a finished one without color.
-fn todo_rows(list: &str) -> Vec<Row> {
-    list.lines()
-        .map(|line| {
-            if let Some(step) = line.strip_prefix("[x] ") {
-                marked(Mark::Finished, step, Style::new())
-            } else if let Some(step) = line.strip_prefix("[~] ") {
-                let working = format!("{step}{}working", mark::separator());
-                marked(Mark::Working, &working, Style::new())
-            } else if let Some(step) = line.strip_prefix("[ ] ") {
-                marked(Mark::Waiting, step, Mark::Waiting.style())
-            } else {
-                let mut row = Row::default();
-                row.push(line, Style::new().add_modifier(Modifier::BOLD));
-                row
-            }
-        })
-        .collect()
+pub(crate) fn todo_step(indent: &str, text: &str, status: TodoStatus, working: Style) -> Row {
+    let (mark, style, text) = match status {
+        TodoStatus::Done => (Mark::Finished, Style::new(), text.to_owned()),
+        TodoStatus::InProgress => (
+            Mark::Working,
+            Style::new(),
+            format!("{text}{}working", mark::separator()),
+        ),
+        TodoStatus::Pending => (Mark::Waiting, Mark::Waiting.style(), text.to_owned()),
+    };
+    let mark_style = if mark == Mark::Working {
+        working
+    } else {
+        mark.style()
+    };
+    let lead = vec![
+        Span::raw(indent.to_owned()),
+        Span::styled(format!("{} ", mark.glyph()), mark_style),
+    ];
+    let mut row = Row::new(lead, vec![Span::raw(format!("{indent}  "))]);
+    row.push(&text, style);
+    row
 }
 
 /// A step's row: ●, uncolored, then `text` in `style`.

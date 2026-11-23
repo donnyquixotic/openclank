@@ -18,7 +18,7 @@ fn money(text: &str) -> Money {
 }
 
 fn shown(status: &Status) -> String {
-    status.line(120, false).to_string()
+    status.line(120, false, Instant::now()).to_string()
 }
 
 #[test]
@@ -273,11 +273,11 @@ fn full_auto_shows_the_network_and_without_the_sandbox_says_so_in_the_warning_co
     status.apply(&record(full_auto));
     assert_eq!(shown(&status), "○ full-auto · $0 · ? for help");
     status.full_auto = FullAuto::SandboxedWithNetwork;
-    let line = status.line(120, false);
+    let line = status.line(120, false, Instant::now());
     assert_eq!(line.to_string(), "○ full-auto (network) · $0 · ? for help");
     assert!(line.spans.iter().all(|span| span.style.fg.is_none()));
     status.full_auto = FullAuto::Unsandboxed;
-    let line = status.line(120, false);
+    let line = status.line(120, false, Instant::now());
     assert_eq!(
         line.to_string(),
         "○ full-auto (no sandbox) · $0 · ? for help"
@@ -371,14 +371,14 @@ fn narrowing(status: &mut Status, widths: &[u16]) -> Vec<String> {
     let idle = Instant::now();
     let mut lines: Vec<String> = widths
         .iter()
-        .map(|&width| status.line_at(width, false, idle).to_string())
+        .map(|&width| status.line(width, false, idle).to_string())
         .collect();
     status.apply(&turn_started());
     let now = status.since.unwrap() + Duration::from_secs(134);
     lines.extend(
         widths
             .iter()
-            .map(|&width| status.line_at(width, false, now).to_string()),
+            .map(|&width| status.line(width, false, now).to_string()),
     );
     lines
 }
@@ -432,12 +432,28 @@ fn the_line_narrows_as_d92_draws_it() {
 }
 
 #[test]
-fn the_screens_status_lines_at_80_columns_are_as_d92_draws_them() {
-    let start = session(PermissionMode::Ask, FullAuto::Sandboxed, "0", None, "main");
-    assert_eq!(
-        start.line(80, false).to_string(),
-        "○ ask · Haiku 5.5 · $0 · main · ? for help"
+fn needs_you_on_the_status_line_is_yellow() {
+    let asking = session(
+        PermissionMode::Ask,
+        FullAuto::Sandboxed,
+        "0.27",
+        Some(41),
+        "feat/json-status",
     );
+    let line = asking.line(80, true, Instant::now());
+    let yellow: Vec<_> = line
+        .spans
+        .iter()
+        .filter(|span| span.style.fg == Some(Color::Yellow))
+        .map(|span| span.content.as_ref())
+        .collect();
+    assert_eq!(yellow, ["●", "needs you"]);
+}
+
+/// The status lines of A1, A2, A3, A4 and A6 at `width`, A2's 2m 14s
+/// into its turn; A5's needs the interface's count of what needs you.
+fn screens(width: u16) -> Vec<String> {
+    let start = session(PermissionMode::Ask, FullAuto::Sandboxed, "0", None, "main");
     let mut working = session(
         PermissionMode::AutoEdit,
         FullAuto::Sandboxed,
@@ -446,11 +462,7 @@ fn the_screens_status_lines_at_80_columns_are_as_d92_draws_them() {
         "feat/json-status",
     );
     working.apply(&turn_started());
-    let now = working.since.unwrap() + Duration::from_secs(134);
-    assert_eq!(
-        working.line_at(80, false, now).to_string(),
-        "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context"
-    );
+    let at = working.since.unwrap() + Duration::from_secs(134);
     let asking = session(
         PermissionMode::Ask,
         FullAuto::Sandboxed,
@@ -458,18 +470,6 @@ fn the_screens_status_lines_at_80_columns_are_as_d92_draws_them() {
         Some(41),
         "feat/json-status",
     );
-    let line = asking.line(80, true);
-    assert_eq!(
-        line.to_string(),
-        "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status"
-    );
-    let yellow: Vec<_> = line
-        .spans
-        .iter()
-        .filter(|span| span.style.fg == Some(Color::Yellow))
-        .map(|span| span.content.as_ref())
-        .collect();
-    assert_eq!(yellow, ["●", "needs you"]);
     let done = session(
         PermissionMode::AutoEdit,
         FullAuto::Sandboxed,
@@ -477,10 +477,73 @@ fn the_screens_status_lines_at_80_columns_are_as_d92_draws_them() {
         Some(46),
         "feat/json-status",
     );
-    assert_eq!(
-        done.line(80, false).to_string(),
-        "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help"
+    let menu = session(
+        PermissionMode::Ask,
+        FullAuto::Sandboxed,
+        "0.31",
+        Some(46),
+        "feat/json-status",
     );
+    let now = Instant::now();
+    [
+        start.line(width, false, now),
+        working.line(width, false, at),
+        asking.line(width, true, now),
+        done.line(width, false, now),
+        menu.line(width, false, now),
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect()
+}
+
+#[test]
+fn every_screens_status_line_is_as_d92_draws_it_at_80_and_120_columns() {
+    assert_eq!(
+        screens(80),
+        [
+            "○ ask · Haiku 5.5 · $0 · main · ? for help",
+            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context",
+            "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
+            "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
+            "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
+        ]
+    );
+    assert_eq!(
+        screens(120),
+        [
+            "○ ask · Haiku 5.5 · $0 · main · ? for help",
+            "● 2m 14s · esc to stop · auto-edit · Haiku 5.5 · $0.19 · 27% of context · feat/json-status",
+            "● needs you · ask · Haiku 5.5 · $0.27 · 41% of context · feat/json-status",
+            "○ auto-edit · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
+            "○ ask · Haiku 5.5 · $0.31 · 46% of context · feat/json-status · ? for help",
+        ]
+    );
+}
+
+#[test]
+fn every_screens_status_line_is_as_d92_draws_it_without_utf_8() {
+    crate::mark::use_plain_forms();
+    assert_eq!(
+        screens(80),
+        [
+            "o ask | Haiku 5.5 | $0 | main | ? for help",
+            "* 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context",
+            "* needs you | ask | Haiku 5.5 | $0.27 | 41% of context | feat/json-status",
+            "o auto-edit | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
+            "o ask | Haiku 5.5 | $0.31 | 46% of context | feat/json-status | ? for help",
+        ]
+    );
+    assert_eq!(
+        screens(120)[1],
+        "* 2m 14s | esc to stop | auto-edit | Haiku 5.5 | $0.19 | 27% of context | feat/json-status"
+    );
+}
+
+#[test]
+fn a_running_time_shows_its_smaller_unit_in_two_digits() {
+    let times = [48, 62, 250, 3900].map(|seconds| super::elapsed(Duration::from_secs(seconds)));
+    assert_eq!(times, ["48s", "1m 02s", "4m 10s", "1h 05m"]);
 }
 
 #[test]
@@ -488,12 +551,12 @@ fn a_model_the_catalog_does_not_know_shows_its_id_after_the_endpoint() {
     let mut status = Status::default();
     status.apply(&record(header("vendor/model")));
     assert_eq!(
-        status.line(120, false).to_string(),
+        status.line(120, false, Instant::now()).to_string(),
         "○ vendor/model · $0 · ? for help"
     );
     status.names = Some(Box::new(|_| None));
     assert_eq!(
-        status.line(120, false).to_string(),
+        status.line(120, false, Instant::now()).to_string(),
         "○ vendor/model · $0 · ? for help"
     );
 }

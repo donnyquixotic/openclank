@@ -1,5 +1,6 @@
 //! What may be drawn: a unit fitted to its width as ratatui will draw it,
-//! and the start of a text that fits a number of cells.
+//! and the start of a text that fits a number of cells, or the text cut
+//! to them.
 
 use ratatui::buffer::CellWidth;
 use ratatui::text::Line;
@@ -26,6 +27,19 @@ pub(crate) fn fitting_prefix(text: &str, cells: u16) -> &str {
         }
     }
     text
+}
+
+/// `text` as drawn, in at most `width` cells, ending in an ellipsis when
+/// cut.
+pub(crate) fn cut(text: &str, width: u16) -> String {
+    let text = crate::row::sanitize(text);
+    let whole = fitting_prefix(&text, width);
+    if whole.len() == text.len() {
+        return whole.to_owned();
+    }
+    let ellipsis = crate::mark::ellipsis();
+    let room = width.saturating_sub(self::width(ellipsis));
+    format!("{}{ellipsis}", fitting_prefix(&text, room))
 }
 
 /// How many cells `text` takes.

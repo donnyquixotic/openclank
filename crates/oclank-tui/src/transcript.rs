@@ -14,6 +14,7 @@ use std::{iter, mem};
 use oclank_core::frontend::{Activity, Event, EventKind, View};
 use oclank_core::provider::ContentBlock;
 use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, Undone};
+use oclank_core::tools::TodoArgs;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
@@ -46,6 +47,8 @@ pub(crate) struct Transcript {
     /// The `delegate` calls running, shown live with their agents'
     /// progress.
     delegations: BTreeMap<Op, changes::Delegation>,
+    /// The model's todo list, as its latest `todo` call set it.
+    todo: Option<TodoArgs>,
 }
 
 /// The reasoning summary of one attempt, as it streams.
@@ -82,6 +85,11 @@ impl Transcript {
     /// An empty transcript showing as much as this one does.
     pub(crate) fn alike(&self) -> Self {
         Self::new(self.activity.view())
+    }
+
+    /// The model's todo list, once a `todo` call has set one.
+    pub(crate) const fn todo(&self) -> Option<&TodoArgs> {
+        self.todo.as_ref()
     }
 
     /// Every unit, finished and still changing, oldest first.
@@ -256,6 +264,9 @@ impl Transcript {
             RecordBody::ToolIntent(intent) => {
                 self.show_activity(body);
                 self.delegation(intent);
+                if intent.tool == TodoArgs::NAME {
+                    self.todo = TodoArgs::validate(&intent.args).ok();
+                }
             }
             RecordBody::ToolOutcome(outcome) => self.tool_outcome(outcome.op, body),
             // A command holds what is queued behind it, as a turn does.
@@ -628,5 +639,7 @@ fn fence_after(line: &str, open: Option<(char, usize)>) -> Option<(char, usize)>
 }
 
 mod changes;
+
+pub(crate) use changes::todo_step;
 #[cfg(test)]
 mod tests;

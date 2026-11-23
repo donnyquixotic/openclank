@@ -19,8 +19,6 @@ pub(crate) struct Picker {
     selected: usize,
     /// The item in force, such as the current model, marked ●.
     current: Option<usize>,
-    /// How the keys work, in place of picking with Enter.
-    keys: Option<String>,
 }
 
 /// What a key did to the list.
@@ -43,7 +41,6 @@ impl Picker {
             selected: selected.min(items.len() - 1),
             items,
             current: None,
-            keys: None,
         })
     }
 
@@ -55,29 +52,6 @@ impl Picker {
             selected: current.min(self.items.len() - 1),
             ..self
         }
-    }
-
-    /// The list, saying `keys` is how its keys work.
-    pub(crate) fn with_keys(self, keys: &str) -> Self {
-        Self {
-            keys: Some(keys.to_owned()),
-            ..self
-        }
-    }
-
-    /// Replaces the items with `items`, as they are now, keeping the
-    /// selection where it can; an empty list leaves them as they were.
-    pub(crate) fn set_items(&mut self, items: Vec<String>) {
-        if items.is_empty() {
-            return;
-        }
-        self.selected = self.selected.min(items.len() - 1);
-        self.items = items;
-    }
-
-    /// The index of the selected item.
-    pub(crate) const fn selected(&self) -> usize {
-        self.selected
     }
 
     /// Moves, picks or closes; any other key leaves the list as it is.
@@ -122,10 +96,7 @@ impl Picker {
         } else {
             String::new()
         };
-        let keys = self
-            .keys
-            .as_deref()
-            .unwrap_or("↑↓ to move, Enter to pick, Esc to close");
+        let keys = format!("{} to move, Enter to pick, Esc to close", mark::arrows());
         rows.push(Row::plain(&format!("{keys}{more}")));
         rows
     }

@@ -3,13 +3,17 @@
 //! shows its output as it arrives, and a line says when one of the
 //! session's own ends.
 
+use std::time::Instant;
+
 use oclank_core::frontend::{Command, Event, EventKind};
 use oclank_core::record::{BackgroundCommandEnded, CommandEnding, Exit, Op, RecordBody, SessionId};
 use serde_json::Value;
 
 use super::App;
-use crate::mark;
+use super::tasks::TaskRow;
+use crate::mark::{self, Mark};
 use crate::row::Row;
+use crate::status;
 
 /// At most this many of a command's last lines show in its view.
 const SHOWN_LINES: usize = 200;
@@ -48,15 +52,60 @@ pub(super) struct BackgroundCommand {
     /// The last part of what it printed so far.
     output: String,
     /// How it ended, once its end came.
-    ending: Option<String>,
+    ending: Option<Ended>,
+    /// When it started, as the interface saw it; `None` from a resumed
+    /// session's history.
+    started: Option<Instant>,
+}
+
+/// How a background command ended.
+#[derive(Clone, Copy)]
+struct Ended {
+    ending: CommandEnding,
+    /// Its exit, for one that exited.
+    exit: Option<Exit>,
+    /// As the interface saw it; `None` from a resumed session's history.
+    at: Option<Instant>,
+}
+
+impl Ended {
+    /// How it's described.
+    fn how(self) -> String {
+        match (self.ending, self.exit) {
+            (CommandEnding::Exited, Some(Exit::Code(code))) => format!("exited ({code})"),
+            (CommandEnding::Exited, Some(Exit::Signal(signal))) => {
+                format!("exited (signal {signal})")
+            }
+            (CommandEnding::Exited, None) => "failed".to_owned(),
+            (CommandEnding::Stopped, _) => "stopped".to_owned(),
+            (CommandEnding::Interrupted, _) => {
+                format!("interrupted{}may still be running", mark::separator())
+            }
+        }
+    }
+
+    /// Finished for an exit of 0, failed for another, and otherwise
+    /// stopped.
+    const fn mark(self) -> Mark {
+        match (self.ending, self.exit) {
+            (CommandEnding::Exited, Some(Exit::Code(0))) => Mark::Finished,
+            (CommandEnding::Exited, _) => Mark::Failed,
+            (CommandEnding::Stopped | CommandEnding::Interrupted, _) => Mark::Stopped,
+        }
+    }
 }
 
 impl App {
     /// Takes in one record of `session` about its background commands, as
-    /// it happens or from a resumed session's history: a `shell` call with
-    /// `background` writes its intent only as the command starts, and each
-    /// end.
-    pub(super) fn command_record(&mut self, session: SessionId, body: &RecordBody) {
+    /// it happens, `at` now, or from a resumed session's history: a `shell`
+    /// call with `background` writes its intent only as the command starts,
+    /// and each end.
+    pub(super) fn command_record(
+        &mut self,
+        session: SessionId,
+        body: &RecordBody,
+        at: Option<Instant>,
+    ) {
         match body {
             RecordBody::ToolIntent(intent)
                 if intent.tool == "shell"
@@ -73,37 +122,38 @@ impl App {
                     command: first.unwrap_or_default().to_owned(),
                     output: String::new(),
                     ending: None,
+                    started: at,
                 };
                 self.commands.insert((session, intent.op), started);
                 self.background.push(Task::Command(session, intent.op));
             }
-            RecordBody::BackgroundCommandEnded(ended) => self.command_ended(session, ended),
-            _ => return,
+            RecordBody::BackgroundCommandEnded(ended) => self.command_ended(session, ended, at),
+            _ => {}
         }
-        self.refresh_tasks();
     }
 
     /// Notes how the background command of `ended` ended, with a line for
     /// one of the session's own.
-    fn command_ended(&mut self, session: SessionId, ended: &BackgroundCommandEnded) {
-        let sep = mark::separator();
+    fn command_ended(
+        &mut self,
+        session: SessionId,
+        ended: &BackgroundCommandEnded,
+        at: Option<Instant>,
+    ) {
         let own = !self.agents.contains_key(&session);
         let Some(command) = self.commands.get_mut(&(session, ended.op)) else {
             return;
         };
-        let how = match (ended.ending, ended.exit) {
-            (CommandEnding::Exited, Some(Exit::Code(code))) => format!("exited ({code})"),
-            (CommandEnding::Exited, Some(Exit::Signal(signal))) => {
-                format!("exited (signal {signal})")
-            }
-            (CommandEnding::Exited, None) => "failed".to_owned(),
-            (CommandEnding::Stopped, _) => "stopped".to_owned(),
-            (CommandEnding::Interrupted, _) => format!("interrupted{sep}may still be running"),
+        let ended = Ended {
+            ending: ended.ending,
+            exit: ended.exit,
+            at,
         };
         if own {
-            self.transcript.notice(&[format!("{} {how}", command.name)]);
+            self.transcript
+                .notice(&[format!("{} {}", command.name, ended.how())]);
         }
-        command.ending = Some(how);
+        command.ending = Some(ended);
     }
 
     /// Takes in what a background command printed, from `event`; whether it
@@ -117,7 +167,6 @@ impl App {
             let excess = command.output.len().saturating_sub(KEPT_BYTES);
             let cut = command.output.ceil_char_boundary(excess);
             command.output.drain(..cut);
-            self.refresh_tasks();
         }
         true
     }
@@ -125,30 +174,51 @@ impl App {
     /// Marks each background command a resumed session's history leaves
     /// without an end as interrupted: nothing runs it now.
     pub(super) fn commands_interrupted(&mut self) {
-        let sep = mark::separator();
         for command in self.commands.values_mut() {
-            command
-                .ending
-                .get_or_insert_with(|| format!("interrupted{sep}may still be running"));
+            command.ending.get_or_insert(Ended {
+                ending: CommandEnding::Interrupted,
+                exit: None,
+                at: None,
+            });
         }
     }
 
-    /// The row of `/tasks` for the command `key`.
-    pub(super) fn command_row(&self, key: (SessionId, Op)) -> Option<String> {
+    /// The row of `/tasks` for the command `key` at `now`: running, with its
+    /// time and its last line of output, or how it ended and its time.
+    pub(super) fn command_task(&self, key: (SessionId, Op), now: Instant) -> Option<TaskRow> {
         let sep = mark::separator();
         let command = self.commands.get(&key)?;
-        let state = command.ending.clone().unwrap_or_else(|| {
-            match command
-                .output
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-            {
-                Some(last) => format!("running{sep}{}", last.trim()),
-                None => "running".to_owned(),
+        let end = command.ending.map_or(Some(now), |ended| ended.at);
+        let time = command
+            .started
+            .zip(end)
+            .map(|(started, end)| status::elapsed(end.saturating_duration_since(started)));
+        let (mark, state) = match command.ending {
+            None => {
+                let running =
+                    time.map_or_else(|| "running".to_owned(), |time| format!("running {time}"));
+                let last = command
+                    .output
+                    .lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty());
+                let state = match last {
+                    Some(last) => format!("{running}{sep}{}", last.trim()),
+                    None => running,
+                };
+                (Mark::Working, state)
             }
-        });
-        Some(format!("{}  {}  {state}", command.name, command.command))
+            Some(ended) => {
+                let time = time.map(|time| format!("{sep}{time}")).unwrap_or_default();
+                (ended.mark(), format!("{}{time}", ended.how()))
+            }
+        };
+        Some(TaskRow {
+            mark,
+            name: command.name.clone(),
+            work: command.command.clone(),
+            state,
+        })
     }
 
     /// Whether the command `key` still runs.
@@ -156,6 +226,15 @@ impl App {
         self.commands
             .get(&key)
             .is_some_and(|command| command.ending.is_none())
+    }
+
+    /// When the longest-running background command started, if one runs.
+    pub(super) fn commands_since(&self) -> Option<Instant> {
+        self.commands
+            .values()
+            .filter(|command| command.ending.is_none())
+            .filter_map(|command| command.started)
+            .min()
     }
 
     /// How many background commands run now.
@@ -171,7 +250,9 @@ impl App {
     pub(super) fn command_units(&self, key: (SessionId, Op)) -> Option<Vec<Vec<Row>>> {
         let sep = mark::separator();
         let command = self.commands.get(&key)?;
-        let state = command.ending.as_deref().unwrap_or("running");
+        let state = command
+            .ending
+            .map_or_else(|| "running".to_owned(), Ended::how);
         let head = Row::plain(&format!(
             "{}{sep}{}{sep}{state}{sep}Esc returns, Ctrl-C stops it",
             command.name, command.command
