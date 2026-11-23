@@ -10,9 +10,11 @@
 //! synchronized update, so it shows whole. With the screen set to
 //! fullscreen, the interface draws on the terminal's alternate screen
 //! instead and scrolls the conversation itself, and a resize redraws the
-//! next frame at the new size. Raw mode, paste and the fullscreen view are
-//! undone on every way out; on a panic, by [`restore`], which the program's
-//! panic hook calls.
+//! next frame at the new size. The tab title follows the session's state,
+//! and the bell rings after the terminal reports losing focus. Raw mode,
+//! paste, focus reports, the title and the fullscreen view are undone on
+//! every way out; on a panic, by [`restore`], which the program's panic
+//! hook calls.
 
 use std::io::{self, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,8 +25,9 @@ use oclank_core::frontend::{Command, Event};
 use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use ratatui::buffer::Cell;
 use ratatui::crossterm::event::{
-    self as terminal_event, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
-    EnableMouseCapture, Event as TerminalEvent, KeyEventKind,
+    self as terminal_event, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture,
+    EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event as TerminalEvent,
+    KeyEventKind,
 };
 use ratatui::crossterm::style::Print;
 use ratatui::crossterm::{cursor, execute, queue, terminal};
@@ -73,7 +76,7 @@ pub fn run(
     let Some(started) = activity::run(|| {
         terminal::enable_raw_mode()?;
         let restore = Restore;
-        execute!(io::stdout(), EnableBracketedPaste)?;
+        execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
         Screen::new(app).map(|screen| (restore, screen))
     }) else {
         return Ok(());
@@ -90,21 +93,16 @@ fn drive(
     events: &Receiver<Event>,
     send: &mut dyn FnMut(Command),
 ) -> io::Result<()> {
-    // Drawing renders the live rows again, so an idle tick draws nothing.
-    let mut changed = true;
-    let mut displayed = None;
-    let mut second = None;
+    let mut drawn = Drawn {
+        // Drawing renders the live rows again, so an idle tick draws
+        // nothing.
+        changed: true,
+        question: None,
+        second: None,
+        title: String::new(),
+    };
     loop {
-        let Some(step) = activity::run(|| {
-            tick(
-                app,
-                screen,
-                events,
-                &mut changed,
-                &mut displayed,
-                &mut second,
-            )
-        }) else {
+        let Some(step) = activity::run(|| tick(app, screen, events, &mut drawn)) else {
             return Ok(());
         };
         match step? {
@@ -133,14 +131,31 @@ enum Step {
     Finished,
 }
 
+/// What the loop has drawn and written, so it does again only what
+/// changed.
+struct Drawn {
+    /// Whether the interface changed since it was last drawn.
+    changed: bool,
+    /// The question last drawn whole.
+    question: Option<Question>,
+    /// The running turn's second last drawn.
+    second: Option<u64>,
+    /// The tab title last written.
+    title: String,
+}
+
 fn tick(
     app: &mut App,
     screen: &mut Screen<CrosstermBackend<Stdout>>,
     events: &Receiver<Event>,
-    changed: &mut bool,
-    displayed: &mut Option<Question>,
-    second: &mut Option<u64>,
+    drawn: &mut Drawn,
 ) -> io::Result<Step> {
+    let Drawn {
+        changed,
+        question: displayed,
+        second,
+        title,
+    } = drawn;
     let ended = loop {
         match events.try_recv() {
             Ok(event) => {
@@ -151,6 +166,7 @@ fn tick(
             Err(TryRecvError::Disconnected) => break true,
         }
     };
+    signal(app, title)?;
     if app.question() != *displayed {
         app.block_answers(true);
     }
@@ -195,6 +211,20 @@ fn tick(
         }
     }
     Ok(Step::Continue)
+}
+
+/// Writes the tab title when it changed from `title`, and rings the bell
+/// when it is due.
+fn signal(app: &mut App, title: &mut String) -> io::Result<()> {
+    let now = app.title();
+    if now != *title {
+        execute!(io::stdout(), terminal::SetTitle(&now))?;
+        *title = now;
+    }
+    if app.take_bell() {
+        execute!(io::stdout(), Print('\x07'))?;
+    }
+    Ok(())
 }
 
 /// Drains a bounded batch while new choices are unavailable; denial and interruption still pass.
@@ -259,7 +289,16 @@ fn input<B: Surface>(
             app.paste(&text);
             None
         }
-        _ => None,
+        TerminalEvent::FocusGained => {
+            app.focus(true);
+            None
+        }
+        TerminalEvent::FocusLost => {
+            app.focus(false);
+            None
+        }
+        // A key's release; the next draw reads the size a resize left.
+        TerminalEvent::Key(_) | TerminalEvent::Resize(..) => None,
     }
 }
 
@@ -590,14 +629,20 @@ fn restore_terminal() {
 }
 
 /// Writes to `out` what undoes the interface on the screen: the fullscreen
-/// view, if it is shown, left as quitting leaves it, then paste, and the
-/// cursor shown.
+/// view, if it is shown, left as quitting leaves it, then paste, focus
+/// reports and the tab title, and the cursor shown.
 fn undo<W: Write>(out: W) -> io::Result<()> {
     let mut backend = CrosstermBackend::new(out);
     if FULLSCREEN.load(Ordering::Relaxed) {
         backend.leave_fullscreen(Some(CONTINUE))?;
     }
-    queue!(backend, DisableBracketedPaste, cursor::Show)?;
+    queue!(
+        backend,
+        DisableBracketedPaste,
+        DisableFocusChange,
+        terminal::SetTitle(""),
+        cursor::Show
+    )?;
     Write::flush(&mut backend)
 }
 
