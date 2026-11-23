@@ -285,3 +285,52 @@ fn the_second_refused_compaction_stops_the_turn_before_another_request() {
         errors(&h)
     );
 }
+
+/// A reply that finishes three `write` calls with 200,000 bytes of content
+/// each, under the 256 KiB a call's arguments may hold, then ends with
+/// `end`.
+fn large_writes_then(end: Scripted) -> Vec<Scripted> {
+    let args = serde_json::json!({ "path": "big.txt", "content": "x".repeat(200_000) });
+    let args = args.to_string();
+    let mut script = calls(&[
+        ("w1", "write", &args),
+        ("w2", "write", &args),
+        ("w3", "write", &args),
+    ]);
+    // Started, then each call's start, arguments and end.
+    script.truncate(1 + 3 * 3);
+    script.push(end);
+    script
+}
+
+/// Whether a fourth turn compacted first, after three on a
+/// 1,000,000-token window, the last request holding 700,000 tokens, and
+/// a third turn's reply that `stopped` after its finished call.
+fn compacts_after_a_stopped_call(stopped: Vec<Scripted>) -> bool {
+    let (mut h, _scratch) = on_a_million(vec![
+        reply("One."),
+        reply_holding("Two.", 700_000),
+        stopped,
+        reply("Four, or a summary."),
+        reply("Four, after a summary."),
+    ]);
+    for input in ["a", "b", "c", "d"] {
+        h.say(input);
+    }
+    !compacted(&h).is_empty()
+}
+
+#[test]
+fn the_finished_calls_of_a_stopped_reply_count_as_gained() {
+    let refused = crate::provider::ProviderError::Refused {
+        reason: crate::provider::RefusedReason::RequestTooLarge,
+    };
+    assert!(
+        compacts_after_a_stopped_call(large_writes_then(Scripted::Cancel)),
+        "a cancelled reply's 600,000 bytes of writes compact first"
+    );
+    assert!(
+        compacts_after_a_stopped_call(large_writes_then(Scripted::Yield(Err(refused)))),
+        "a failed reply's 600,000 bytes of writes compact first"
+    );
+}

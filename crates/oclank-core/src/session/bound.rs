@@ -4,6 +4,10 @@
 //! none. The records keep everything; a request built for another model is
 //! shaped for that model.
 
+use std::io;
+
+use serde::Serialize;
+
 use crate::provider::{ContentBlock, Message};
 
 /// The bytes a token is taken to hold: few, so the bound errs small.
@@ -21,9 +25,10 @@ fn result_bound(max_context: u32) -> usize {
 }
 
 /// About how many tokens `messages` take in a request to a model with a
-/// window of `max_context` tokens: text at [`BYTES_PER_TOKEN`], each tool
-/// result within the bound [`bound_results`] cuts it to, and each image at
-/// [`IMAGE_TOKENS`].
+/// window of `max_context` tokens: text, and a call's arguments and
+/// provider state as JSON, at [`BYTES_PER_TOKEN`], each tool result within
+/// the bound [`bound_results`] cuts it to, and each image at
+/// [`IMAGE_TOKENS`]. A reasoning summary is never sent, so it counts none.
 pub(super) fn tokens(messages: &[Message], max_context: u32) -> u64 {
     let bound = result_bound(max_context);
     let of_bytes = |len: usize| u64::try_from(len / BYTES_PER_TOKEN).unwrap_or(u64::MAX);
@@ -34,12 +39,29 @@ pub(super) fn tokens(messages: &[Message], max_context: u32) -> u64 {
             ContentBlock::Text { text } => of_bytes(text.len()),
             ContentBlock::ToolResult { text, .. } => of_bytes(text.len().min(bound)),
             ContentBlock::Image { .. } => IMAGE_TOKENS,
-            // Only a reply holds these, and the context counts the last one.
-            ContentBlock::ToolUse { .. }
-            | ContentBlock::ReasoningSummary { .. }
-            | ContentBlock::Opaque { .. } => 0,
+            // A stopped reply's finished calls are sent again.
+            ContentBlock::ToolUse { args, .. } => of_bytes(json_len(args)),
+            ContentBlock::Opaque { payload, .. } => of_bytes(json_len(payload)),
+            ContentBlock::ReasoningSummary { .. } => 0,
         })
         .fold(0, u64::saturating_add)
+}
+
+/// How many bytes `value` takes as JSON, counted without writing it out.
+fn json_len(value: &impl Serialize) -> usize {
+    struct Counted(usize);
+    impl io::Write for Counted {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counted = Counted(0);
+    // A JSON value always serializes, and the count never fails to write.
+    serde_json::to_writer(&mut counted, value).map_or(0, |()| counted.0)
 }
 
 /// Cuts the middle out of each tool result in `messages` longer than a
@@ -171,6 +193,34 @@ mod tests {
             },
         ]);
         assert_eq!(tokens(&messages, 4_000), 1_000 + 100 + 10 + 5_000);
+    }
+
+    #[test]
+    fn a_calls_arguments_and_provider_state_count_as_json_and_reasoning_not() {
+        let mut args = crate::record::JsonObject::new();
+        args.insert("content".to_owned(), "x".repeat(286).into());
+        let messages = [Message {
+            role: MessageRole::Assistant,
+            content: vec![
+                // `{"content":"x…"}` is 300 bytes, 100 tokens.
+                ContentBlock::ToolUse {
+                    id: "a".to_owned(),
+                    name: "write".to_owned(),
+                    disposition: crate::provider::Disposition::Executable,
+                    args,
+                    display: None,
+                },
+                // `"…"` is 60 bytes, 20 tokens.
+                ContentBlock::Opaque {
+                    protocol: crate::provider::Protocol::AnthropicMessages,
+                    payload: "y".repeat(58).into(),
+                },
+                ContentBlock::ReasoningSummary {
+                    text: "z".repeat(3_000),
+                },
+            ],
+        }];
+        assert_eq!(tokens(&messages, 4_000), 100 + 20);
     }
 
     #[test]
