@@ -140,11 +140,6 @@ impl Prompt {
         &self.display
     }
 
-    /// The first line of what the call will do: `$ npm test`.
-    pub(crate) fn summary(&self) -> &str {
-        self.display.lines().next().unwrap_or_default()
-    }
-
     /// The session of the agent that asks; `None` for the session's own.
     pub(crate) fn agent_session(&self) -> Option<SessionId> {
         self.agent.as_ref().map(|(session, _)| *session)
@@ -260,7 +255,7 @@ impl Prompt {
             Kind::Fetch { .. } => ("Fetch this page?", "fetch this page"),
             Kind::Tool { .. } => ("Use this tool?", "use this tool"),
         };
-        let first = self.summary();
+        let first = self.display.lines().next().unwrap_or_default();
         let heading = match &self.agent {
             Some((_, name)) => format!("{name} wants to {wants}: {first}"),
             None => format!("{heading} {first}"),
