@@ -222,7 +222,7 @@ impl Status {
         }
         // Fitted as ratatui will draw it, which drops what it cannot show
         // and would skip a grapheme wider than the line.
-        let text = row::sanitize(&parts.join(" · ")).into_owned();
+        let text = row::sanitize(&parts.join(crate::mark::separator())).into_owned();
         let fitting = screen::fitting_prefix(&text, width);
         let dim =
             |text: &str| Span::styled(text.to_owned(), Style::new().add_modifier(Modifier::DIM));

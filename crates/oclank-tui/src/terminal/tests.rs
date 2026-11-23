@@ -587,7 +587,7 @@ fn an_approval_open_across_a_rewrite_is_shown_whole_and_still_answers() {
     screen.draw(&mut app, after(100)).unwrap();
     assert_eq!(screen.written, 30);
     let shown = everything(&screen, &[]).join("\n");
-    for line in ["Make this change?", "› Yes (y)", "No (n)"] {
+    for line in ["● needs you · Make this", "❯ Yes (y)", "No (n)"] {
         assert!(shown.contains(line), "{shown}");
     }
     assert_eq!(app.question(), question);
@@ -616,3 +616,56 @@ fn the_terminal_is_sent_the_synchronized_update_and_purge_sequences() {
 }
 
 mod fullscreen;
+
+/// A screen of 40 by 12 with an approval open, whose heading is colored.
+fn approving() -> (Screen<TestBackend>, App) {
+    let mut screen = open(TestBackend::new(40, 12), 3);
+    let mut app = App::new(Arc::default());
+    app.apply(&turn_started());
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "command".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ApprovalRequested(ApprovalRequested {
+        op: Seq(5),
+        display: "$ cargo test".to_owned(),
+        for_session: None,
+        always: Vec::new(),
+        outside_sandbox: false,
+    })));
+    screen.draw(&mut app, *START).unwrap();
+    (screen, app)
+}
+
+/// Whether any cell of the screen is drawn in a color of its own.
+fn colored(screen: &Screen<TestBackend>) -> bool {
+    let buffer = screen.terminal.backend().inner().buffer();
+    buffer.content().iter().any(|cell| {
+        cell.fg != ratatui::style::Color::Reset || cell.bg != ratatui::style::Color::Reset
+    })
+}
+
+#[test]
+fn an_approval_says_it_needs_you_in_yellow() {
+    let (screen, _app) = approving();
+    assert!(
+        everything(&screen, &[])
+            .iter()
+            .any(|row| row.starts_with("● needs you · "))
+    );
+    assert!(colored(&screen));
+}
+
+#[test]
+fn without_color_every_cell_is_drawn_in_the_terminals_own_colors() {
+    crate::mark::use_no_color();
+    let (screen, _app) = approving();
+    assert!(
+        everything(&screen, &[])
+            .iter()
+            .any(|row| row.starts_with("● needs you · "))
+    );
+    assert!(!colored(&screen));
+}

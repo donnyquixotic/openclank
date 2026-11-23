@@ -3,5 +3,5 @@ source: crates/oclank-tui/src/app/tests.rs
 expression: backend
 ---
 "────────────────────"
-"›                   "
+"❯                   "
 "$0                  "

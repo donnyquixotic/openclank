@@ -8,6 +8,7 @@ use oclank_core::record::{BackgroundCommandEnded, CommandEnding, Exit, Op, Recor
 use serde_json::Value;
 
 use super::App;
+use crate::mark;
 use crate::row::Row;
 
 /// At most this many of a command's last lines show in its view.
@@ -85,6 +86,7 @@ impl App {
     /// Notes how the background command of `ended` ended, with a line for
     /// one of the session's own.
     fn command_ended(&mut self, session: SessionId, ended: &BackgroundCommandEnded) {
+        let sep = mark::separator();
         let own = !self.agents.contains_key(&session);
         let Some(command) = self.commands.get_mut(&(session, ended.op)) else {
             return;
@@ -96,7 +98,7 @@ impl App {
             }
             (CommandEnding::Exited, None) => "failed".to_owned(),
             (CommandEnding::Stopped, _) => "stopped".to_owned(),
-            (CommandEnding::Interrupted, _) => "interrupted · may still be running".to_owned(),
+            (CommandEnding::Interrupted, _) => format!("interrupted{sep}may still be running"),
         };
         if own {
             self.transcript.notice(&[format!("{} {how}", command.name)]);
@@ -123,15 +125,17 @@ impl App {
     /// Marks each background command a resumed session's history leaves
     /// without an end as interrupted: nothing runs it now.
     pub(super) fn commands_interrupted(&mut self) {
+        let sep = mark::separator();
         for command in self.commands.values_mut() {
             command
                 .ending
-                .get_or_insert_with(|| "interrupted · may still be running".to_owned());
+                .get_or_insert_with(|| format!("interrupted{sep}may still be running"));
         }
     }
 
     /// The row of `/tasks` for the command `key`.
     pub(super) fn command_row(&self, key: (SessionId, Op)) -> Option<String> {
+        let sep = mark::separator();
         let command = self.commands.get(&key)?;
         let state = command.ending.clone().unwrap_or_else(|| {
             match command
@@ -140,7 +144,7 @@ impl App {
                 .rev()
                 .find(|line| !line.trim().is_empty())
             {
-                Some(last) => format!("running · {}", last.trim()),
+                Some(last) => format!("running{sep}{}", last.trim()),
                 None => "running".to_owned(),
             }
         });
@@ -165,10 +169,11 @@ impl App {
     /// The command `key`'s view: a line naming it and the keys, then its
     /// last lines of output.
     pub(super) fn command_units(&self, key: (SessionId, Op)) -> Option<Vec<Vec<Row>>> {
+        let sep = mark::separator();
         let command = self.commands.get(&key)?;
         let state = command.ending.as_deref().unwrap_or("running");
         let head = Row::plain(&format!(
-            "{} · {} · {state} · Esc returns, Ctrl-C stops it",
+            "{}{sep}{}{sep}{state}{sep}Esc returns, Ctrl-C stops it",
             command.name, command.command
         ));
         let lines: Vec<&str> = command.output.lines().collect();

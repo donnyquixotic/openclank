@@ -13,10 +13,11 @@ use std::{iter, mem};
 
 use oclank_core::frontend::{Activity, Event, EventKind, View};
 use oclank_core::provider::ContentBlock;
-use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, Undone, UserInput};
+use oclank_core::record::{InputState, Op, RecordBody, TurnEnd, Undone};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
+use crate::mark::{self, Mark};
 use crate::markdown;
 use crate::row::{self, Row};
 
@@ -185,16 +186,16 @@ impl Transcript {
     /// Takes in one record.
     pub(crate) fn record(&mut self, body: &RecordBody) {
         match body {
-            RecordBody::UserInput(input) => {
-                let rows = input_rows(input);
-                match input.state {
-                    InputState::Immediate => {
-                        self.end_reply();
-                        self.finish(rows);
-                    }
-                    InputState::Queued => self.queued.push(Held::Input(rows)),
+            RecordBody::UserInput(input) => match input.state {
+                InputState::Immediate => {
+                    self.end_reply();
+                    self.finish(sent_rows(&input.text));
                 }
-            }
+                InputState::Queued => self.queued.push(Held::Input {
+                    waiting: waiting_rows(&input.text),
+                    sent: sent_rows(&input.text),
+                }),
+            },
             RecordBody::ModelOutput(output) => {
                 self.end_reply_of(output.op, output.attempt);
             }
@@ -372,7 +373,7 @@ impl Transcript {
     pub(crate) fn holds_input(&self) -> bool {
         self.queued
             .iter()
-            .any(|held| matches!(held, Held::Input(_)))
+            .any(|held| matches!(held, Held::Input { .. }))
     }
 
     /// Moves the first `count` inputs held into the transcript, which the
@@ -382,10 +383,10 @@ impl Transcript {
         let mut kept = Vec::with_capacity(self.queued.len());
         for held in mem::take(&mut self.queued) {
             match held {
-                Held::Input(rows) if taken < count => {
+                Held::Input { sent, .. } if taken < count => {
                     taken += 1;
                     self.end_reply();
-                    self.finish(rows);
+                    self.finish(sent);
                 }
                 held => kept.push(held),
             }
@@ -448,11 +449,15 @@ fn reasoning_rows(text: &str) -> Vec<Row> {
 
 pub(super) fn note_row(text: &str) -> Row {
     let mut row = Row::default();
-    row.push(
-        text,
-        Style::new().add_modifier(Modifier::DIM | Modifier::ITALIC),
-    );
+    row.push(text, note_style());
     row
+}
+
+/// How a note is drawn: dim and italic.
+pub(super) const fn note_style() -> Style {
+    Style::new()
+        .add_modifier(Modifier::DIM)
+        .add_modifier(Modifier::ITALIC)
 }
 
 /// What the transcript says of an undo: what it put back, what it left
@@ -505,45 +510,53 @@ fn undone_lines(undone: &Undone) -> Vec<String> {
     lines
 }
 
-/// What waits below the running turn: input it hasn't taken, or a note.
+/// What waits below the running turn: input it hasn't taken, drawn as
+/// waiting until it is taken and then as sent, or a note.
 enum Held {
-    Input(Vec<Row>),
+    Input { waiting: Vec<Row>, sent: Vec<Row> },
     Note(Vec<Row>),
 }
 
 impl Held {
+    /// The rows shown while it waits.
     const fn rows(&self) -> &Vec<Row> {
         match self {
-            Self::Input(rows) | Self::Note(rows) => rows,
+            Self::Input { waiting: rows, .. } | Self::Note(rows) => rows,
         }
     }
 
+    /// The rows the transcript keeps once nothing holds it.
     fn into_rows(self) -> Vec<Row> {
         match self {
-            Self::Input(rows) | Self::Note(rows) => rows,
+            Self::Input { sent: rows, .. } | Self::Note(rows) => rows,
         }
     }
 }
 
-fn input_rows(input: &UserInput) -> Vec<Row> {
-    let prompt = row::PROMPT_STYLE;
-    let mut rows: Vec<Row> = input
-        .text
-        .lines()
+/// A message as sent: the selector, then its lines.
+fn sent_rows(text: &str) -> Vec<Row> {
+    let lead = vec![Span::styled(mark::selector(), row::PROMPT_STYLE)];
+    message_rows(text, &lead, Style::new())
+}
+
+/// A message waiting for the running turn: ○, and its lines, dim.
+fn waiting_rows(text: &str) -> Vec<Row> {
+    message_rows(text, &Mark::Waiting.lead(), Mark::Waiting.style())
+}
+
+/// `text`'s lines in `style`, the first after `lead` and the rest hung
+/// under it.
+fn message_rows(text: &str, lead: &[Span<'static>], style: Style) -> Vec<Row> {
+    let hang = || vec![Span::raw(row::HANG)];
+    text.lines()
         .enumerate()
         .map(|(index, line)| {
-            let lead = if index == 0 { row::PROMPT } else { row::HANG };
-            let mut row = Row::new(vec![Span::styled(lead, prompt)], vec![Span::raw(row::HANG)]);
-            row.push(line, Style::new());
+            let first = if index == 0 { lead.to_vec() } else { hang() };
+            let mut row = Row::new(first, hang());
+            row.push(line, style);
             row
         })
-        .collect();
-    if input.state == InputState::Queued
-        && let Some(last) = rows.last_mut()
-    {
-        last.push(" (queued)", Style::new().add_modifier(Modifier::DIM));
-    }
-    rows
+        .collect()
 }
 
 /// What the transcript says about how a turn ended, when it says anything.

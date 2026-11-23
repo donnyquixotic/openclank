@@ -190,7 +190,7 @@ fn an_approval_is_whole_and_answers_while_scrolled_up_and_across_a_resize() {
     screen.terminal.backend_mut().inner_mut().resize(50, 14);
     screen.draw(&mut app, *START).unwrap();
     let text = shown(&screen).join("\n");
-    for line in ["Make this change?", "› Yes (y)", "No (n)", SCROLLED] {
+    for line in ["Make this change?", "❯ Yes (y)", "No (n)", SCROLLED] {
         assert!(text.contains(line), "{text}");
     }
     let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);

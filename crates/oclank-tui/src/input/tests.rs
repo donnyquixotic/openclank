@@ -44,7 +44,7 @@ fn enter_submits_and_clears() {
 fn blank_text_is_not_submitted() {
     let mut input = typed("  ");
     assert_eq!(submit(&mut input), Edit::Edited);
-    assert_eq!(lines(&input, 20), ["›   "]);
+    assert_eq!(lines(&input, 20), ["❯   "]);
 }
 
 #[test]
@@ -73,10 +73,10 @@ fn edits_by_character_and_by_line() {
     input.key(key(KeyCode::Backspace));
     input.key(key(KeyCode::Home));
     input.key(key(KeyCode::Delete));
-    assert_eq!(lines(&input, 40), ["› éllo wörd"]);
+    assert_eq!(lines(&input, 40), ["❯ éllo wörd"]);
     input.key(ctrl('e'));
     input.key(ctrl('w'));
-    assert_eq!(lines(&input, 40), ["› éllo "]);
+    assert_eq!(lines(&input, 40), ["❯ éllo "]);
     input.key(ctrl('a'));
     input.key(ctrl('k'));
     assert!(input.is_empty());
@@ -98,11 +98,11 @@ fn up_and_down_move_between_lines_before_recalling() {
     }
     input.key(key(KeyCode::Up));
     input.key(key(KeyCode::Char('X')));
-    assert_eq!(lines(&input, 40), ["› abX", "  cdef"]);
+    assert_eq!(lines(&input, 40), ["❯ abX", "  cdef"]);
     input.key(key(KeyCode::Up));
-    assert_eq!(lines(&input, 40), ["› first"]);
+    assert_eq!(lines(&input, 40), ["❯ first"]);
     input.key(key(KeyCode::Down));
-    assert_eq!(lines(&input, 40), ["› abX", "  cdef"]);
+    assert_eq!(lines(&input, 40), ["❯ abX", "  cdef"]);
 }
 
 #[test]
@@ -118,11 +118,11 @@ fn recalls_history_newest_first_and_restores_the_draft() {
         input.key(key(KeyCode::Up));
         seen.extend(lines(&input, 40));
     }
-    assert_eq!(seen, ["› three", "› two", "› one", "› one"]);
+    assert_eq!(seen, ["❯ three", "❯ two", "❯ one", "❯ one"]);
     for _ in 0..3 {
         input.key(key(KeyCode::Down));
     }
-    assert_eq!(lines(&input, 40), ["› draft"]);
+    assert_eq!(lines(&input, 40), ["❯ draft"]);
 }
 
 #[test]
@@ -150,7 +150,7 @@ fn wraps_by_character_and_places_the_cursor() {
         input.layout(6, &Redactor::new()).1,
         Some(Position::new(5, 1))
     );
-    assert_eq!(lines(&input, 6), ["› abcd", "  efg"]);
+    assert_eq!(lines(&input, 6), ["❯ abcd", "  efg"]);
     input.key(key(KeyCode::Home));
     assert_eq!(
         input.layout(6, &Redactor::new()).1,
@@ -167,7 +167,7 @@ fn wraps_by_character_and_places_the_cursor() {
 #[test]
 fn wide_characters_wrap_whole() {
     let input = typed("日本語");
-    assert_eq!(lines(&input, 6), ["› 日本", "  語"]);
+    assert_eq!(lines(&input, 6), ["❯ 日本", "  語"]);
     assert_eq!(
         input.layout(6, &Redactor::new()).1,
         Some(Position::new(4, 1))
@@ -178,7 +178,7 @@ fn wide_characters_wrap_whole() {
 fn shows_a_pasted_escape_without_sending_it() {
     let mut input = Input::default();
     input.paste("a\u{1b}[2J\tb");
-    assert_eq!(lines(&input, 40), ["› a\u{FFFD}[2J b"]);
+    assert_eq!(lines(&input, 40), ["❯ a\u{FFFD}[2J b"]);
     assert_eq!(
         submit(&mut input),
         Edit::Submitted("a\u{1b}[2J\tb".to_owned())
@@ -191,7 +191,7 @@ fn lays_out_graphemes_by_the_cells_ratatui_gives_them() {
     marks.paste("\u{FF8A}\u{FF9E}\u{FF8A}\u{FF9E}");
     assert_eq!(
         lines(&marks, 7),
-        ["› \u{FF8A}\u{FF9E}", "  \u{FF8A}\u{FF9E}"]
+        ["❯ \u{FF8A}\u{FF9E}", "  \u{FF8A}\u{FF9E}"]
     );
     assert_eq!(
         marks.layout(7, &Redactor::new()).1,
@@ -207,7 +207,7 @@ fn lays_out_graphemes_by_the_cells_ratatui_gives_them() {
     );
     let mut hidden = Input::default();
     hidden.paste("a\u{200B}b");
-    assert_eq!(lines(&hidden, 20), ["› ab"]);
+    assert_eq!(lines(&hidden, 20), ["❯ ab"]);
     hidden.key(key(KeyCode::Left));
     assert_eq!(
         hidden.layout(20, &Redactor::new()).1,
@@ -219,7 +219,7 @@ fn lays_out_graphemes_by_the_cells_ratatui_gives_them() {
 fn a_narrow_input_cuts_its_prompt_and_stands_in_for_what_cannot_fit() {
     let input = typed("\u{754C}a");
     // The last line is the cursor's, after a full one.
-    assert_eq!(lines(&input, 2), ["›\u{FFFD}", " a", " "]);
+    assert_eq!(lines(&input, 2), ["❯\u{FFFD}", " a", " "]);
     assert_eq!(lines(&input, 1), ["\u{FFFD}", "a", ""]);
     assert_eq!(input.layout(0, &Redactor::new()), (Vec::new(), None));
 }
@@ -232,7 +232,7 @@ fn a_key_is_drawn_as_the_marker_and_submitted_as_typed() {
     input.paste("use abcdefgh-1234 now");
     let (lines, cursor) = input.layout(60, &redactor);
     let shown: Vec<String> = lines.iter().map(ToString::to_string).collect();
-    assert_eq!(shown, ["› use [REDACTED:credential] now"]);
+    assert_eq!(shown, ["❯ use [REDACTED:credential] now"]);
     assert_eq!(cursor, Some(Position::new(31, 0)));
     for _ in 0..6 {
         input.key(key(KeyCode::Left));

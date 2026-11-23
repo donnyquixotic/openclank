@@ -6,7 +6,9 @@
 
 use std::path::Path;
 
+use crate::mark::{self, Mark};
 use crate::row::Row;
+use crate::screen;
 use oclank_core::frontend::{Command, PromptAnswer};
 use oclank_core::permissions::Decision;
 use oclank_core::permissions::{MAX_ALWAYS_RULES, Rule};
@@ -258,7 +260,14 @@ impl Prompt {
             Some((_, name)) => format!("{name} wants to {wants}: {first}"),
             None => format!("{heading} {first}"),
         };
-        let mut rows = vec![Row::plain(&cut(heading.trim_end(), width))];
+        let needs_you = format!("{} needs you", Mark::NeedsYou.glyph());
+        let separator = mark::separator();
+        let mut first = Row::default();
+        first.push(&needs_you, Mark::NeedsYou.style());
+        first.push(separator, Style::new());
+        let room = width.saturating_sub(screen::width(&needs_you) + screen::width(separator));
+        first.push(&cut(heading.trim_end(), room), Style::new());
+        let mut rows = vec![first];
         if let Some((_, name)) = &self.agent {
             rows.push(Row::plain(&format!("o opens {name}'s thread")));
         }
@@ -266,7 +275,7 @@ impl Prompt {
             let mut row = Row::default();
             if index == self.selected {
                 row.push(
-                    &format!("› {text} ({key})"),
+                    &format!("{}{text} ({key})", mark::selector()),
                     Style::new().add_modifier(Modifier::BOLD),
                 );
             } else {
@@ -278,17 +287,17 @@ impl Prompt {
     }
 }
 
-/// `text` as drawn, in at most `width` cells, ending in `…` when cut.
+/// `text` as drawn, in at most `width` cells, ending in an ellipsis when
+/// cut.
 fn cut(text: &str, width: u16) -> String {
     let text = crate::row::sanitize(text);
-    let whole = crate::screen::fitting_prefix(&text, width);
+    let whole = screen::fitting_prefix(&text, width);
     if whole.len() == text.len() {
         return whole.to_owned();
     }
-    format!(
-        "{}…",
-        crate::screen::fitting_prefix(&text, width.saturating_sub(1))
-    )
+    let ellipsis = mark::ellipsis();
+    let room = width.saturating_sub(screen::width(ellipsis));
+    format!("{}{ellipsis}", screen::fitting_prefix(&text, room))
 }
 
 impl Editing {
@@ -343,7 +352,7 @@ impl Editing {
 
     fn rows(&self) -> Vec<Row> {
         let mut line = Row::default();
-        line.push("› ", Style::new());
+        line.push(mark::selector(), Style::new());
         line.push(&self.text[..self.cursor], Style::new());
         line.push("▏", Style::new().add_modifier(Modifier::BOLD));
         line.push(&self.text[self.cursor..], Style::new());
@@ -395,10 +404,7 @@ mod tests {
         let wide = Prompt::new(Seq(7), Kind::Edit).showing(&format!("touch {}", "字".repeat(20)));
         let heading = wide.rows(40)[0].text();
         assert!(heading.ends_with('…'), "{heading}");
-        assert!(
-            crate::screen::fitting_prefix(&heading, 40) == heading,
-            "{heading}"
-        );
+        assert!(screen::fitting_prefix(&heading, 40) == heading, "{heading}");
         let tabbed = Prompt::new(Seq(7), Kind::Edit).showing("printf 'a\tb'");
         let heading = tabbed.rows(80)[0].text();
         assert!(!heading.contains('\t'), "{heading}");
@@ -430,7 +436,7 @@ mod tests {
         let mut prompt = Prompt::new(Seq(7), Kind::Edit);
         assert_eq!(answer(&mut prompt, KeyCode::Up), None);
         assert_eq!(answer(&mut prompt, KeyCode::Down), None);
-        assert!(labels(&prompt)[2].starts_with("› Yes, and allow edits"));
+        assert!(labels(&prompt)[2].starts_with("❯ Yes, and allow edits"));
         assert_eq!(answer(&mut prompt, KeyCode::Down), None);
         assert_eq!(answer(&mut prompt, KeyCode::Down), None);
         assert_eq!(answer(&mut prompt, KeyCode::Enter), Some(PromptAnswer::No));
@@ -440,7 +446,7 @@ mod tests {
     fn outside_reads_offer_the_directory_for_the_session_and_outside_edits_do_not() {
         let mut read = Prompt::new(Seq(7), Kind::Outside { read: true });
         let rows = labels(&read);
-        assert_eq!(rows[0], "Read outside the workspace?");
+        assert_eq!(rows[0], "● needs you · Read outside the workspace?");
         assert!(
             rows[2].contains("allow reads in this directory"),
             "{rows:?}"
@@ -465,7 +471,7 @@ mod tests {
             },
         );
         assert_eq!(command(&mut prompt, KeyCode::Char('a')), None);
-        assert_eq!(labels(&prompt)[1], "› npm run▏");
+        assert_eq!(labels(&prompt)[1], "❯ npm run▏");
         for c in " build".chars() {
             assert_eq!(command(&mut prompt, KeyCode::Char(c)), None);
         }
@@ -498,7 +504,7 @@ mod tests {
         ] {
             command(&mut prompt, code);
         }
-        assert_eq!(labels(&prompt)[1], "› k▏e");
+        assert_eq!(labels(&prompt)[1], "❯ k▏e");
         command(&mut prompt, KeyCode::End);
         for c in " > out".chars() {
             command(&mut prompt, KeyCode::Char(c));
@@ -506,7 +512,7 @@ mod tests {
         assert_eq!(command(&mut prompt, KeyCode::Enter), None);
         assert!(labels(&prompt)[2].starts_with("Not saved: a rule is a command prefix"));
         assert_eq!(command(&mut prompt, KeyCode::Esc), None);
-        assert_eq!(labels(&prompt)[0], "Run this command?");
+        assert_eq!(labels(&prompt)[0], "● needs you · Run this command?");
         assert_eq!(
             answer(&mut prompt, KeyCode::Char('n')),
             Some(PromptAnswer::No)
@@ -520,8 +526,8 @@ mod tests {
         assert_eq!(
             labels(&prompt),
             [
-                "Fetch this page?",
-                "› Yes (y)",
+                "● needs you · Fetch this page?",
+                "❯ Yes (y)",
                 "  Yes, and don't ask again for example.com (a)",
                 "  No (n)",
             ]
@@ -551,8 +557,8 @@ mod tests {
         assert_eq!(
             labels(&prompt),
             [
-                "Run this command?",
-                "› Yes (y)",
+                "● needs you · Run this command?",
+                "❯ Yes (y)",
                 "  Yes, and don't ask again for `cargo build`, `npm test` (a)",
                 "  No (n)",
             ]
@@ -579,6 +585,6 @@ mod tests {
                 outside_sandbox: true,
             },
         );
-        assert_eq!(labels(&prompt)[0], "Run outside the sandbox?");
+        assert_eq!(labels(&prompt)[0], "● needs you · Run outside the sandbox?");
     }
 }

@@ -5,6 +5,8 @@
 //! once the terminal is restored. A session picked with `/resume` opens
 //! once the current one has ended.
 
+use std::env;
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::panic;
 use std::path::Path;
@@ -53,6 +55,13 @@ pub(crate) fn main(opening: Opening, mode: Option<Mode>, sandboxing: Sandboxing)
     let mut redactor = Redactor::new();
     let known = Arc::new(RwLock::new(None));
     install_panic_hook(Arc::clone(&known));
+    if !utf8_locale(|name| env::var_os(name)) {
+        oclank_tui::use_plain_forms();
+    }
+    // As no-color.org asks: set and not empty.
+    if env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        oclank_tui::use_no_color();
+    }
     match sessions(opening, mode, sandboxing, &mut redactor, &known) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -60,6 +69,22 @@ pub(crate) fn main(opening: Opening, mode: Option<Mode>, sandboxing: Sandboxing)
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whether the locale the first of `LC_ALL`, `LC_CTYPE` and `LANG` that
+/// `variable` holds names is UTF-8; none names the C locale, which isn't.
+/// Windows terminals take UTF-8 whatever the variables say.
+fn utf8_locale(variable: impl Fn(&str) -> Option<OsString>) -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|name| variable(name).filter(|value| !value.is_empty()))
+        .is_some_and(|locale| {
+            let locale = locale.to_string_lossy().to_ascii_lowercase();
+            locale.contains("utf-8") || locale.contains("utf8")
+        })
 }
 
 /// Runs the session `opening` names, then each one `/resume` picks, until
@@ -271,6 +296,23 @@ mod tests {
     use oclank_core::redact::Redactor;
 
     use super::panic_line;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_first_locale_variable_set_decides_whether_it_is_utf8() {
+        let locale = |values: [&str; 3]| {
+            super::utf8_locale(|name| {
+                let at = ["LC_ALL", "LC_CTYPE", "LANG"]
+                    .iter()
+                    .position(|&n| n == name)?;
+                Some(values[at].into())
+            })
+        };
+        assert!(locale(["", "", "en_US.UTF-8"]));
+        assert!(locale(["", "C.utf8", "C"]));
+        assert!(!locale(["C", "", "en_US.UTF-8"]));
+        assert!(!locale(["", "", ""]));
+    }
 
     #[test]
     fn a_panic_is_one_redacted_line_once_the_keys_are_held() {

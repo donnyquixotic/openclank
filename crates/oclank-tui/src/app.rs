@@ -568,6 +568,30 @@ impl App {
         self.transcript.notice(&lines);
     }
 
+    /// Opens `/model`'s list, the model in force marked and selected.
+    fn pick_model(&mut self) {
+        let names: Vec<String> = self
+            .models
+            .iter()
+            .map(|model| self.redactor.redact(&model.to_string()).into_owned())
+            .collect();
+        let current = self.status.model().and_then(|current| {
+            self.models
+                .iter()
+                .position(|model| model.to_string() == current)
+        });
+        let picker = Picker::new("Switch the model:", names, 0);
+        self.picker = match current {
+            Some(current) => picker.map(|picker| picker.with_current(current)),
+            None => picker,
+        }
+        .map(|picker| (picker, Picking::Model));
+        if self.picker.is_none() {
+            self.transcript
+                .notice(&["no model to switch to is configured"]);
+        }
+    }
+
     fn submitted(&mut self, text: String) -> Option<Command> {
         match command::parse(text) {
             Typed::Permissions(PermissionCommand::Show) => Some(Command::ShowPermissions),
@@ -645,22 +669,7 @@ impl App {
                 effort: None,
             })),
             Typed::Model(ModelCommand::List) => {
-                let names: Vec<String> = self
-                    .models
-                    .iter()
-                    .map(|model| self.redactor.redact(&model.to_string()).into_owned())
-                    .collect();
-                let current = self.status.model().and_then(|current| {
-                    self.models
-                        .iter()
-                        .position(|model| model.to_string() == current)
-                });
-                self.picker = Picker::new("Switch the model:", names, current.unwrap_or(0))
-                    .map(|picker| (picker, Picking::Model));
-                if self.picker.is_none() {
-                    self.transcript
-                        .notice(&["no model to switch to is configured"]);
-                }
+                self.pick_model();
                 None
             }
             Typed::Model(ModelCommand::Usage) => {
@@ -792,7 +801,7 @@ impl App {
         let rows = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
         let [live_area, rule_area, input_area, status_area] =
             Layout::vertical([rows(live_room), rows(1), rows(input.len()), rows(1)]).areas(area);
-        let rule = "─".repeat(usize::from(area.width));
+        let rule = crate::mark::rule().repeat(usize::from(area.width));
         frame.render_widget(Paragraph::new(live), live_area);
         frame.render_widget(
             Paragraph::new(rule).style(Style::new().add_modifier(Modifier::DIM)),

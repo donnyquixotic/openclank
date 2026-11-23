@@ -130,17 +130,14 @@ fn an_indented_line_after_a_blank_continues_the_block() {
 fn shows_immediate_input_at_once_and_queued_input_after_the_turn() {
     let mut transcript = transcript();
     transcript.apply(&input("hello\nthere", InputState::Immediate));
-    assert_eq!(finished(&mut transcript), ["› hello", "  there"]);
+    assert_eq!(finished(&mut transcript), ["❯ hello", "  there"]);
     transcript.apply(&delta(1, "answer"));
     transcript.apply(&input("next", InputState::Queued));
-    assert_eq!(live(&transcript), ["", "answer", "", "› next (queued)"]);
+    assert_eq!(live(&transcript), ["", "answer", "", "○ next"]);
     transcript.apply(&output(1));
     assert_eq!(finished(&mut transcript), ["", "answer"]);
     transcript.apply(&turn_finished(TurnEnd::Cancelled));
-    assert_eq!(
-        finished(&mut transcript),
-        ["", "cancelled", "", "› next (queued)"]
-    );
+    assert_eq!(finished(&mut transcript), ["", "cancelled", "", "❯ next"]);
     assert_eq!(live(&transcript), NONE);
 }
 
@@ -292,30 +289,30 @@ fn minimal_shows_a_line_per_edit_and_command_and_normal_their_diff_and_output() 
     assert_eq!(
         tools_shown(View::Minimal),
         [
-            "edit src/lib.rs (+1 -0)",
+            "● edit src/lib.rs (+1 -0)",
             "",
-            "$ ls (exit 0)",
+            "● $ ls (exit 0)",
             "",
             "Todo",
-            "[x] one",
+            "● one",
         ]
     );
     assert_eq!(
         tools_shown(View::Normal),
         [
-            "edit src/lib.rs (+1 -0)",
+            "● edit src/lib.rs (+1 -0)",
             "@@ -1 +1,2 @@",
             " a",
             "+b",
             "",
             "Wrote src/lib.rs (4 bytes).",
             "",
-            "$ ls",
+            "● $ ls",
             "",
             "lib.rs",
             "",
             "Todo",
-            "[x] one",
+            "● one",
         ]
     );
 }
@@ -344,4 +341,97 @@ fn verbose_streams_the_reasoning_before_the_reply() {
     let mut normal = Transcript::new(View::Normal);
     normal.apply(&reasoning("Checking."));
     assert_eq!(live(&normal), NONE);
+}
+
+/// The finished rows' text, and the rows drawn at 80 columns.
+fn finished_drawn(transcript: &mut Transcript) -> (Vec<String>, ratatui::buffer::Buffer) {
+    let rows: Vec<_> = transcript
+        .take_finished()
+        .iter()
+        .flatten()
+        .cloned()
+        .collect();
+    (texts(&rows, 80), crate::testing::draw(&rows, 80))
+}
+
+#[test]
+fn a_queued_message_waits_dim_and_reads_as_sent_once_delivered() {
+    use oclank_core::record::{InputDelivered, Seq};
+    let mut transcript = transcript();
+    transcript.apply(&turn_started());
+    transcript.apply(&input("also the changelog", InputState::Queued));
+    assert_eq!(live(&transcript), ["○ also the changelog"]);
+    let waiting = crate::testing::draw(&transcript.live().concat(), 80);
+    assert!(
+        waiting[(2, 0)]
+            .modifier
+            .contains(ratatui::style::Modifier::DIM)
+    );
+    transcript.apply(&record(RecordBody::InputDelivered(InputDelivered {
+        inputs: vec![Seq(1)],
+    })));
+    assert_eq!(live(&transcript), NONE);
+    assert_eq!(finished(&mut transcript), ["❯ also the changelog"]);
+}
+
+#[test]
+fn a_failed_step_adds_a_red_failed_line_below_it() {
+    use oclank_core::record::{Exit, Seq, ToolOutcome, ToolStatus};
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "shell"));
+    transcript.apply(&change(1, "$ false"));
+    transcript.apply(&record(RecordBody::ToolOutcome(ToolOutcome {
+        op: Seq(1),
+        status: ToolStatus::Error,
+        reason: None,
+        error: None,
+        exit: Some(Exit::Code(1)),
+        duration_ms: 1,
+        result: "exit 1".to_owned(),
+        edit: None,
+    })));
+    let (shown, buffer) = finished_drawn(&mut transcript);
+    assert_eq!(shown, ["● $ false", "", "error: exit 1", "● failed"]);
+    let color = ratatui::style::Color::Red;
+    assert_eq!(buffer[(0, 3)].fg, color);
+    assert_eq!(buffer[(2, 3)].fg, color);
+    // A step as it starts has no color: scrollback can't turn it red.
+    assert_eq!(buffer[(0, 0)].fg, ratatui::style::Color::Reset);
+}
+
+#[test]
+fn the_todo_list_marks_each_step_and_says_which_is_working() {
+    use ratatui::style::{Color, Modifier};
+    let mut transcript = transcript();
+    transcript.apply(&tool_call(1, "todo"));
+    transcript.apply(&change(1, "Todo\n[x] parse\n[~] wire\n[ ] test"));
+    let (shown, buffer) = finished_drawn(&mut transcript);
+    assert_eq!(shown, ["Todo", "● parse", "● wire · working", "○ test"]);
+    assert_eq!(buffer[(0, 1)].fg, Color::Green);
+    assert!(buffer[(0, 2)].modifier.contains(Modifier::BOLD));
+    assert!(buffer[(0, 3)].modifier.contains(Modifier::DIM));
+}
+
+#[test]
+fn the_plain_forms_change_only_openclanks_own_marks() {
+    crate::mark::use_plain_forms();
+    let mut transcript = transcript();
+    transcript.apply(&input("café ● 日本", InputState::Immediate));
+    transcript.apply(&delta(1, "naïve ○ … ·"));
+    transcript.apply(&output(1));
+    transcript.apply(&tool_call(1, "todo"));
+    transcript.apply(&change(1, "Todo\n[x] été\n[~] wire\n[ ] test"));
+    assert_eq!(
+        finished(&mut transcript),
+        [
+            "> café ● 日本",
+            "",
+            "naïve ○ … ·",
+            "",
+            "Todo",
+            "* été",
+            "* wire | working",
+            "o test"
+        ]
+    );
 }
