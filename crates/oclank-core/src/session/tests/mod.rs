@@ -23,6 +23,7 @@ mod delegate;
 mod diff;
 mod fake;
 mod files;
+mod full;
 mod mcp;
 mod plan;
 mod resume;
@@ -176,8 +177,13 @@ fn setup_with(provider: Arc<FakeProvider>, options: &Options, waits: Arc<Waits>)
 }
 
 fn harness_with(responses: Vec<Vec<Scripted>>, options: &Options) -> Harness {
+    harness_of(FakeProvider::new(responses), options)
+}
+
+/// A harness on `provider`.
+fn harness_of(provider: FakeProvider, options: &Options) -> Harness {
     let store = Store::new();
-    let provider = Arc::new(FakeProvider::new(responses));
+    let provider = Arc::new(provider);
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&events);
     let waits = Arc::new(Waits::default());

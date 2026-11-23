@@ -3,12 +3,10 @@
 
 use super::fake::failing;
 use super::*;
-use crate::permissions::Exclusions;
 use crate::provider::{ContentBlock, ProviderError, RefusedReason, ToolChoice};
 use crate::record::{Compacted, Op};
-use crate::workspace::Workspace;
 
-fn compacted(h: &Harness) -> Vec<Compacted> {
+pub(super) fn compacted(h: &Harness) -> Vec<Compacted> {
     h.bodies()
         .into_iter()
         .filter_map(|body| match body {
@@ -18,7 +16,7 @@ fn compacted(h: &Harness) -> Vec<Compacted> {
         .collect()
 }
 
-fn errors(h: &Harness) -> Vec<String> {
+pub(super) fn errors(h: &Harness) -> Vec<String> {
     h.bodies()
         .into_iter()
         .filter_map(|body| match body {
@@ -28,7 +26,7 @@ fn errors(h: &Harness) -> Vec<String> {
         .collect()
 }
 
-fn first_text(message: &Message) -> &str {
+pub(super) fn first_text(message: &Message) -> &str {
     match &message.content[0] {
         ContentBlock::Text { text } => text,
         other => panic!("{other:?}"),
@@ -394,196 +392,5 @@ fn a_command_and_a_message_typed_during_a_summary_reach_the_next_turn_as_a_resul
     assert!(
         !texts.contains(&"!git status"),
         "not delivered as literal text"
-    );
-}
-
-/// A reply whose request reported `input` prompt tokens.
-fn reply_holding(text: &str, input: u64) -> Vec<Scripted> {
-    let mut script = reply(text);
-    script[3] = Scripted::Yield(Ok(crate::provider::StreamEvent::Usage {
-        usage: crate::provider::PendingUsage {
-            input: Some(input),
-            output: Some(20),
-            cache_read: None,
-            cache_write: None,
-        },
-        is_final: true,
-    }));
-    script
-}
-
-#[test]
-fn a_request_that_left_too_little_room_is_followed_by_a_compaction() {
-    // 128,000 tokens: a quarter-window result and a 4,096-token reply need
-    // 36,096 free, so 95,000 is too full though under 90%.
-    let mut h = harness(vec![
-        reply("One."),
-        reply("Two."),
-        reply_holding("Three.", 95_000),
-        reply("The summary."),
-        reply("Four."),
-    ]);
-    for input in ["a", "b", "c", "d"] {
-        h.say(input);
-    }
-    let [record] = compacted(&h).try_into().unwrap();
-    assert_eq!(
-        record.kept_from, 3,
-        "the open turn and the one before are kept"
-    );
-    let turn_four = &h.provider.requests()[4];
-    assert!(first_text(&turn_four.messages[0]).ends_with("The summary."));
-}
-
-#[test]
-fn a_request_with_room_left_compacts_nothing() {
-    let mut h = harness(vec![
-        reply("One."),
-        reply("Two."),
-        reply_holding("Three.", 90_000),
-        reply("Four."),
-    ]);
-    for input in ["a", "b", "c", "d"] {
-        h.say(input);
-    }
-    assert_eq!(compacted(&h), []);
-}
-
-#[test]
-fn two_compactions_that_leave_the_window_full_stop_the_next_turn() {
-    let mut h = harness(vec![
-        reply("One."),
-        reply("Two."),
-        reply_holding("Three.", 120_000),
-        reply("First summary."),
-        reply_holding("Four.", 120_000),
-        reply("Second summary."),
-        reply_holding("Five.", 120_000),
-    ]);
-    for input in ["a", "b", "c", "d", "e"] {
-        assert_eq!(h.say(input).reason, TurnEnd::Completed);
-    }
-    let requests = h.provider.requests().len();
-    assert_eq!(h.say("f").reason, TurnEnd::Error);
-    assert_eq!(
-        h.provider.requests().len(),
-        requests,
-        "nothing more is sent"
-    );
-    assert_eq!(compacted(&h).len(), 2);
-    assert!(
-        errors(&h)
-            .last()
-            .unwrap()
-            .starts_with("The context is still full after two compactions"),
-        "{:?}",
-        errors(&h)
-    );
-}
-
-#[test]
-fn a_request_with_room_left_starts_the_count_again() {
-    let mut h = harness(vec![
-        reply("One."),
-        reply("Two."),
-        reply_holding("Three.", 120_000),
-        reply("First summary."),
-        reply_holding("Four.", 50_000),
-        reply_holding("Five.", 120_000),
-        reply("Second summary."),
-        reply_holding("Six.", 120_000),
-        reply("Third summary."),
-        reply("Seven."),
-    ]);
-    for input in ["a", "b", "c", "d", "e", "f", "g"] {
-        assert_eq!(h.say(input).reason, TurnEnd::Completed, "{input}");
-    }
-    assert_eq!(compacted(&h).len(), 3);
-}
-
-/// `script` with its final usage reporting `input` prompt tokens.
-fn holding(mut script: Vec<Scripted>, input: u64) -> Vec<Scripted> {
-    for step in &mut script {
-        if let Scripted::Yield(Ok(crate::provider::StreamEvent::Usage { usage, .. })) = step {
-            usage.input = Some(input);
-        }
-    }
-    script
-}
-
-/// A harness whose turns offer the file tools, and so `todo`, over a
-/// scratch directory.
-fn harness_with_tools(responses: Vec<Vec<Scripted>>) -> (Harness, Scratch) {
-    let scratch = Scratch::new();
-    let mut h = harness(responses);
-    h.session.files = Some(Arc::new(FileTools::new(
-        Workspace::open(&scratch, &[]).unwrap(),
-        None,
-        &Exclusions::default(),
-        Arc::default(),
-    )));
-    (h, scratch)
-}
-
-const TODO: &str = r#"{"items":[{"text":"look","status":"in_progress"}]}"#;
-
-#[test]
-fn a_compaction_between_steps_keeps_the_open_turns_calls_and_results() {
-    let (mut h, _scratch) = harness_with_tools(vec![
-        reply("One."),
-        reply("Two."),
-        holding(calls(&[("t1", "todo", TODO)]), 120_000),
-        reply("The summary."),
-        reply("Done."),
-    ]);
-    for input in ["a", "b", "c"] {
-        h.say(input);
-    }
-    let [record] = compacted(&h).try_into().unwrap();
-    assert_eq!(record.kept_from, 2);
-    // The summary is asked for with the turn's tools, none of which may be
-    // called, since earlier calls need them.
-    let requests = h.provider.requests();
-    let summary = &requests[3];
-    assert_ne!(summary.tools, []);
-    assert_eq!(summary.tools, requests[2].tools);
-    assert_eq!(summary.tool_choice, ToolChoice::None);
-    let after = &requests[4];
-    let blocks: Vec<&ContentBlock> = after
-        .messages
-        .iter()
-        .flat_map(|message| &message.content)
-        .collect();
-    assert!(
-        blocks
-            .iter()
-            .any(|block| matches!(block, ContentBlock::ToolUse { id, .. } if id == "t1"))
-    );
-    assert!(blocks.iter().any(
-        |block| matches!(block, ContentBlock::ToolResult { tool_use_id, .. } if tool_use_id == "t1")
-    ));
-}
-
-#[test]
-fn the_second_refused_compaction_stops_the_turn_before_another_request() {
-    // One turn: nothing comes before it, so each compaction is refused.
-    let (mut h, _scratch) = harness_with_tools(vec![
-        holding(calls(&[("t1", "todo", TODO)]), 120_000),
-        holding(calls(&[("t2", "todo", TODO)]), 120_000),
-        reply("Never sent."),
-    ]);
-    assert_eq!(h.say("a").reason, TurnEnd::Error);
-    assert_eq!(
-        h.provider.requests().len(),
-        2,
-        "no request after the second refusal"
-    );
-    assert!(
-        errors(&h)
-            .last()
-            .unwrap()
-            .starts_with("The context is still full"),
-        "{:?}",
-        errors(&h)
     );
 }

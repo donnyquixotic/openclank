@@ -54,6 +54,9 @@ pub struct Conversation {
     /// Where each turn's messages start, for the turns `messages` still
     /// holds whole.
     starts: BTreeMap<u32, usize>,
+    /// How many of `messages` the last completed request held, its reply
+    /// included; 0 after a compaction.
+    known: usize,
 }
 
 /// A tool use of the model's that has no outcome.
@@ -275,6 +278,14 @@ impl Conversation {
         (at > 0).then(|| &self.messages[..at])
     }
 
+    /// The messages the conversation took in after the last completed
+    /// request, which [`Conversation::context`] doesn't count; all of them
+    /// before the first and after a compaction.
+    #[must_use]
+    pub fn gained(&self) -> &[Message] {
+        &self.messages[self.known..]
+    }
+
     /// Adds `block` to the message `input` became, once `delivered` says
     /// where that is; before then nothing attaches.
     fn attach(&mut self, delivered: &BTreeMap<Seq, usize>, input: Seq, block: ContentBlock) {
@@ -314,6 +325,7 @@ impl Conversation {
             .map(|(&turn, &start)| (turn, start - at + 1))
             .collect();
         self.context = 0;
+        self.known = 0;
     }
 
     /// Adds an attempt's cost, and for a completed one takes its tokens as
@@ -333,6 +345,7 @@ impl Conversation {
             self.context = [input, output, cache_read, cache_write]
                 .into_iter()
                 .fold(0, u64::saturating_add);
+            self.known = self.messages.len();
         }
         Ok(())
     }
