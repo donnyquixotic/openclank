@@ -1158,6 +1158,39 @@ mod menu {
     }
 
     #[test]
+    fn up_walks_the_history_past_a_command() {
+        let mut app = app();
+        for line in ["first message", "/diff", "last message"] {
+            submit(&mut app, line);
+        }
+        for _ in 0..3 {
+            app.key(key(KeyCode::Up));
+        }
+        assert_eq!(draft(&app), "first message");
+    }
+
+    #[test]
+    fn down_past_a_recalled_command_gives_the_draft_back() {
+        let mut app = app();
+        submit(&mut app, "/cost");
+        typing(&mut app, "my draft");
+        app.key(key(KeyCode::Up));
+        assert_eq!(draft(&app), "/cost");
+        app.key(key(KeyCode::Down));
+        assert_eq!(draft(&app), "my draft");
+    }
+
+    #[test]
+    fn an_edit_to_a_recalled_command_opens_the_menu() {
+        let mut app = app();
+        submit(&mut app, "/diff");
+        app.key(key(KeyCode::Up));
+        assert!(app.menu_typed().is_none(), "recalled, not typed");
+        app.key(key(KeyCode::Backspace));
+        assert_eq!(app.menu_typed(), Some("/dif"));
+    }
+
+    #[test]
     fn esc_closes_the_menu_and_keeps_the_text_until_it_changes() {
         let mut app = app();
         app.apply(&turn_started());

@@ -574,6 +574,12 @@ impl App {
             }
             _ => match self.input.key(key) {
                 Edit::Submitted(text) => self.submitted(text),
+                // A line Up or Down recalls doesn't open the menu, so they
+                // keep walking the history; the next edit to it does.
+                Edit::Edited if matches!(key.code, KeyCode::Up | KeyCode::Down) => {
+                    self.menu.close();
+                    None
+                }
                 Edit::Edited => {
                     self.menu.edited(self.input.text().0);
                     None
