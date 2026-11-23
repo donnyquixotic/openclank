@@ -12,8 +12,9 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -28,8 +29,12 @@ const ROWS: u16 = 30;
 /// The cursor-position query a terminal answers.
 const QUERY: &[u8] = b"\x1b[6n";
 
+#[path = "endpoint/mod.rs"]
+mod endpoint;
 #[path = "pty/resume.rs"]
 mod resume;
+#[path = "pty/stopping.rs"]
+mod stopping;
 
 /// A fresh directory for one test, under the system's temporary one.
 fn scratch(name: &str) -> PathBuf {
@@ -73,11 +78,14 @@ impl Queries {
 }
 
 /// The binary running in a pseudo-terminal, and everything it has written.
+/// The terminal's side is `None` once [`Terminal::hang_up`] has closed it.
 struct Terminal {
-    master: Box<dyn MasterPty + Send>,
+    master: Option<Box<dyn MasterPty + Send>>,
     child: Box<dyn Child + Send + Sync>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     output: Arc<Mutex<Vec<u8>>>,
+    reader: Option<JoinHandle<()>>,
+    hanging_up: Arc<AtomicBool>,
 }
 
 impl Terminal {
@@ -104,17 +112,20 @@ impl Terminal {
         command.env("TERM", "xterm-256color");
         command.env("OCLANK_CONFIG_DIR", dir.join("config"));
         command.env("OCLANK_DATA_DIR", dir.join("data"));
+        command.env("OCLANK_TEST_KEY", endpoint::KEY);
         command.cwd(dir.join("work"));
         let child = pty.slave.spawn_command(command).unwrap();
-        let writer = Arc::new(Mutex::new(pty.master.take_writer().unwrap()));
+        let writer = Arc::new(Mutex::new(Some(pty.master.take_writer().unwrap())));
         let output = Arc::new(Mutex::new(Vec::new()));
+        let hanging_up = Arc::new(AtomicBool::new(false));
         let mut reader = pty.master.try_clone_reader().unwrap();
         let (sink, replies) = (Arc::clone(&output), Arc::clone(&writer));
-        thread::spawn(move || {
+        let stop = Arc::clone(&hanging_up);
+        let reader = thread::spawn(move || {
             let mut buffer = [0; 4096];
             let mut queries = Queries::default();
             while let Ok(read) = reader.read(&mut buffer) {
-                if read == 0 {
+                if read == 0 || stop.load(Ordering::SeqCst) {
                     break;
                 }
                 let chunk = &buffer[..read];
@@ -123,22 +134,45 @@ impl Terminal {
                 // answers, and without an answer the session waits.
                 for _ in 0..queries.count(chunk) {
                     let reply = format!("\x1b[{};1R", ROWS - 5);
-                    let _ = replies.lock().unwrap().write_all(reply.as_bytes());
+                    if let Some(replies) = replies.lock().unwrap().as_mut() {
+                        let _ = replies.write_all(reply.as_bytes());
+                    }
                 }
             }
         });
         Self {
-            master: pty.master,
+            master: Some(pty.master),
             child,
             writer,
             output,
+            reader: Some(reader),
+            hanging_up,
         }
     }
 
     fn send(&self, bytes: &[u8]) {
         let mut writer = self.writer.lock().unwrap();
+        let writer = writer.as_mut().unwrap();
         writer.write_all(bytes).unwrap();
         writer.flush().unwrap();
+    }
+
+    /// Closes the terminal, as closing its window does, so the session's
+    /// side of it hangs up.
+    fn hang_up(&mut self) {
+        self.hanging_up.store(true, Ordering::SeqCst);
+        // The reader stops after its next read, so something has to be
+        // drawn: the key typed.
+        self.send(b"x");
+        let reader = self.reader.take().unwrap();
+        until(
+            || reader.is_finished(),
+            "the reader to stop",
+            || self.shown(),
+        );
+        reader.join().unwrap();
+        self.writer.lock().unwrap().take();
+        self.master.take();
     }
 
     /// Types `line` and Enter, as a line-reading prompt takes it.
@@ -189,7 +223,8 @@ impl Terminal {
 
     /// Whether the terminal is in its line-by-line mode with echo.
     fn cooked(&self) -> bool {
-        let termios: libc::termios = self.master.get_termios().unwrap().into();
+        let master = self.master.as_ref().unwrap();
+        let termios: libc::termios = master.get_termios().unwrap().into();
         termios.c_lflag & libc::ICANON != 0 && termios.c_lflag & libc::ECHO != 0
     }
 

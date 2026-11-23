@@ -12,8 +12,7 @@ use std::collections::HashSet;
 use std::io::{self, IsTerminal, Read, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission, View};
 use oclank_core::record::{InputSource, PermissionMode, RecordBody};
@@ -41,6 +40,11 @@ const SET_ASIDE: &str =
 /// Headless mode's exit code when the turn was cancelled, as a shell
 /// reports an interrupt.
 const CANCELLED: u8 = 130;
+
+/// Headless mode's exit code when SIGTERM stopped the run, as a shell
+/// reports one.
+#[cfg(unix)]
+const TERMINATED: u8 = 143;
 
 /// Runs a prompt without the interface and prints what happens.
 #[derive(Debug, clap::Args)]
@@ -87,7 +91,7 @@ enum ExecError {
     Runtime(io::Error),
     #[error("reading standard input: {0}")]
     Stdin(io::Error),
-    #[error("listening for Ctrl-C: {0}")]
+    #[error("listening for Ctrl-C and SIGTERM: {0}")]
     Signal(io::Error),
     #[error("writing the output: {0}")]
     Output(io::Error),
@@ -144,8 +148,8 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
         printer(args, view, output.clone(), lines),
         launch::Interaction::Headless,
     )?;
-    // The interrupt listener runs on the worker, so a session that never
-    // yields cannot keep Ctrl-C from being seen.
+    // The signal listener runs on the worker, so a session that never
+    // yields cannot keep Ctrl-C or SIGTERM from being seen.
     let runtime = launch::runtime().map_err(ExecError::Runtime)?;
     let (sender, commands) = mpsc::channel(1);
     // A fresh channel has room, and its receiver lives until the session
@@ -153,20 +157,18 @@ fn run(args: &Args, redactor: &mut Redactor) -> Result<u8, ExecError> {
     let _ = sender.try_send(Command::Submit(Submission { text, source }));
     drop(sender);
     let quit = CancellationToken::new();
-    let interrupted = Arc::new(AtomicBool::new(false));
-    let interrupt = {
+    let stopped = Arc::new(OnceLock::new());
+    let stop = {
         let _context = runtime.enter();
-        interrupt().map_err(ExecError::Signal)?
+        stop().map_err(ExecError::Signal)?
     };
-    let (signal, flag) = (quit.clone(), Arc::clone(&interrupted));
+    let (signal, code) = (quit.clone(), Arc::clone(&stopped));
     runtime.spawn(async move {
-        if interrupt.await {
-            flag.store(true, Ordering::SeqCst);
-            signal.cancel();
-        }
+        let _ = code.set(stop.await);
+        signal.cancel();
     });
     let completion = runtime.block_on(started.session.run(commands, Ending::Exec, quit));
-    finish::run(completion, interrupted.load(Ordering::SeqCst), &output)
+    finish::run(completion, stopped.get().copied(), &output)
 }
 
 /// The task's text and where it came from: the argument, with piped input
@@ -184,21 +186,36 @@ fn prompt(argument: Option<&str>, piped: Option<String>) -> Option<(String, Inpu
     }
 }
 
-/// Resolves to true on Ctrl-C. The handler is installed before this returns,
-/// so no interrupt between here and the first poll is lost.
+/// Resolves to the exit code of the first stop signal: Ctrl-C's, or
+/// SIGTERM's. The handlers are installed before this returns, so no signal
+/// between here and the first poll is lost.
 #[cfg(unix)]
-fn interrupt() -> io::Result<impl Future<Output = bool> + Send> {
+fn stop() -> io::Result<impl Future<Output = u8> + Send> {
+    use std::task::Poll;
     use tokio::signal::unix::{SignalKind, signal};
     let mut interrupts = signal(SignalKind::interrupt())?;
-    Ok(async move { interrupts.recv().await.is_some() })
+    let mut terminations = signal(SignalKind::terminate())?;
+    Ok(std::future::poll_fn(move |context| {
+        if interrupts.poll_recv(context).is_ready() {
+            Poll::Ready(CANCELLED)
+        } else if terminations.poll_recv(context).is_ready() {
+            Poll::Ready(TERMINATED)
+        } else {
+            Poll::Pending
+        }
+    }))
 }
 
-/// Resolves to true on Ctrl-C. The handler is installed before this returns,
-/// so no interrupt between here and the first poll is lost.
+/// Resolves to Ctrl-C's exit code on Ctrl-C. The handler is installed
+/// before this returns, so no interrupt between here and the first poll is
+/// lost.
 #[cfg(windows)]
-fn interrupt() -> io::Result<impl Future<Output = bool> + Send> {
+fn stop() -> io::Result<impl Future<Output = u8> + Send> {
     let mut interrupts = tokio::signal::windows::ctrl_c()?;
-    Ok(async move { interrupts.recv().await.is_some() })
+    Ok(async move {
+        interrupts.recv().await;
+        CANCELLED
+    })
 }
 
 /// The first failure to print, kept so `exec` can report it once the

@@ -1,13 +1,14 @@
 //! `oclank` at a terminal: a session in the inline interface, new or
 //! resumed. The engine runs on its own thread and the interface on this
-//! one; the session ends when the user quits or the interface stops, and
-//! what went wrong is said once the terminal is restored. A session picked
-//! with `/resume` opens once the current one has ended.
+//! one; the session ends when the user quits, the interface stops, or
+//! SIGTERM or SIGHUP asks the process to end, and what went wrong is said
+//! once the terminal is restored. A session picked with `/resume` opens
+//! once the current one has ended.
 
 use std::io::{self, Write};
 use std::panic;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{self, ExitCode};
 use std::sync::{Arc, RwLock, mpsc as std_mpsc};
 use std::thread;
 
@@ -16,6 +17,7 @@ use oclank_core::record::SessionId;
 use oclank_core::redact::Redactor;
 use oclank_core::session::{Ending, EventSink, SessionError};
 use oclank_tui::App;
+use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +31,8 @@ enum InteractiveError {
     Launch(#[from] LaunchError),
     #[error("starting the runtime: {0}")]
     Runtime(io::Error),
+    #[error("listening for SIGTERM and SIGHUP: {0}")]
+    Signal(io::Error),
     #[error("the terminal: {0}")]
     Terminal(io::Error),
     #[error("the session stopped unexpectedly")]
@@ -49,17 +53,94 @@ pub(crate) fn main(opening: Opening, mode: Option<Mode>, sandboxing: Sandboxing)
     let mut redactor = Redactor::new();
     let known = Arc::new(RwLock::new(None));
     install_panic_hook(Arc::clone(&known));
-    let mut opening = opening;
-    loop {
-        match run(opening, mode, sandboxing, &mut redactor, &known) {
-            Ok(None) => return ExitCode::SUCCESS,
-            Ok(Some(picked)) => opening = Opening::Resume(picked),
-            Err(error) => {
-                report::failure(&error, &redactor);
-                return ExitCode::FAILURE;
-            }
+    match sessions(opening, mode, sandboxing, &mut redactor, &known) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            report::failure(&error, &redactor);
+            ExitCode::FAILURE
         }
     }
+}
+
+/// Runs the session `opening` names, then each one `/resume` picks, until
+/// one ends without a pick or a signal ends the process.
+fn sessions(
+    mut opening: Opening,
+    mode: Option<Mode>,
+    sandboxing: Sandboxing,
+    redactor: &mut Redactor,
+    known: &Known,
+) -> Result<(), InteractiveError> {
+    // One runtime for the process, so a signal between two sessions is seen
+    // too.
+    let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
+    let signals = Signals::listen(&runtime).map_err(InteractiveError::Signal)?;
+    loop {
+        match run(
+            opening, mode, sandboxing, redactor, known, &runtime, &signals,
+        )? {
+            Some(picked) if !signals.quit.is_cancelled() => opening = Opening::Resume(picked),
+            _ => return Ok(()),
+        }
+    }
+}
+
+/// What ends the session from outside: SIGTERM or SIGHUP cancels `quit`,
+/// and SIGHUP, sent when the terminal closes, cancels `hung_up` too.
+struct Signals {
+    quit: CancellationToken,
+    hung_up: CancellationToken,
+}
+
+impl Signals {
+    /// Installs the handlers and listens on `runtime`'s worker, so a session
+    /// that never yields cannot keep a signal from being seen. Replacing
+    /// SIGHUP's default lets a closed terminal stop what the session started
+    /// before the process ends.
+    #[cfg(unix)]
+    fn listen(runtime: &Runtime) -> io::Result<Self> {
+        use tokio::signal::unix::{SignalKind, signal};
+        let hung_up = CancellationToken::new();
+        let quit = hung_up.child_token();
+        let _context = runtime.enter();
+        for (kind, token) in [
+            (SignalKind::terminate(), quit.clone()),
+            (SignalKind::hangup(), hung_up.clone()),
+        ] {
+            let mut received = signal(kind)?;
+            runtime.spawn(async move {
+                received.recv().await;
+                token.cancel();
+            });
+        }
+        Ok(Self { quit, hung_up })
+    }
+
+    /// Nothing: on Windows only the interface ends the session.
+    #[cfg(windows)]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "installing Unix's handlers can fail"
+    )]
+    fn listen(_: &Runtime) -> io::Result<Self> {
+        let hung_up = CancellationToken::new();
+        Ok(Self {
+            quit: hung_up.child_token(),
+            hung_up,
+        })
+    }
+}
+
+/// Ends the process once the session of a terminal that hung up has
+/// written its last record, with 1 if the session `failed`: the interface
+/// cannot return, since reading a terminal that hung up loops for good
+/// (<https://github.com/crossterm-rs/crossterm/issues/793>).
+#[expect(
+    clippy::exit,
+    reason = "the interface's thread never returns from a terminal that hung up"
+)]
+fn end_hung_up(failed: bool) -> ! {
+    process::exit(i32::from(failed))
 }
 
 /// Installs, for the rest of the process and every thread, the hook that
@@ -101,14 +182,16 @@ fn panic_line(known: Option<&Redactor>, location: &str, message: &str) -> String
     )
 }
 
-/// Runs one session to its end, and returns the session `/resume` picked
-/// to open next, if any.
+/// Runs one session on `runtime` to its end, a quit when `signals` say so,
+/// and returns the session `/resume` picked to open next, if any.
 fn run(
     opening: Opening,
     mode: Option<Mode>,
     sandboxing: Sandboxing,
     redactor: &mut Redactor,
     known: &Known,
+    runtime: &Runtime,
+    signals: &Signals,
 ) -> Result<Option<SessionId>, InteractiveError> {
     let mut place = launch::place(opening)?;
     let connection = launch::connection_at(&place, None, redactor)?;
@@ -153,12 +236,17 @@ fn run(
     )?;
     app.history(&started.history);
     let session = started.session;
-    let runtime = launch::runtime().map_err(InteractiveError::Runtime)?;
+    let runtime = runtime.handle().clone();
+    let (quit, hung_up) = (signals.quit.clone(), signals.hung_up.clone());
     let (sender, commands) = mpsc::channel(64);
     let engine = thread::spawn(move || {
         #[cfg(all(test, unix))]
         process_tests::register_engine();
-        runtime.block_on(session.run(commands, Ending::Interactive, CancellationToken::new()))
+        let ended = runtime.block_on(session.run(commands, Ending::Interactive, quit));
+        if hung_up.is_cancelled() {
+            end_hung_up(ended.is_err());
+        }
+        ended
     });
     let mut send = |command: Command| {
         #[cfg(all(test, unix))]
