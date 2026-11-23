@@ -62,8 +62,9 @@ fn sigterm_stops_the_running_command_and_restores_the_terminal() {
     assert_ends_within_a_second(group);
     assert_stopped_and_recorded(&dir, &mut terminal);
     let after = terminal.output.lock().unwrap()[before..].to_vec();
-    // Leaving paste mode and showing the cursor is what a quit writes last.
-    let restore = b"\x1b[?2004l\x1b[?25h";
+    // Leaving paste mode and focus reports, clearing the title and showing
+    // the cursor is what a quit writes last.
+    let restore = b"\x1b[?2004l\x1b[?1004l\x1b]0;\x07\x1b[?25h";
     assert!(
         after.windows(restore.len()).any(|window| window == restore),
         "{}",

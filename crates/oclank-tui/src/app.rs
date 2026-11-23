@@ -39,6 +39,7 @@ use crate::status::Status;
 use crate::transcript::Transcript;
 
 mod agents;
+mod attention;
 mod background_commands;
 mod config;
 mod start;
@@ -108,6 +109,8 @@ pub struct App {
     /// Whether the last key was an Esc on a draft that a second Esc
     /// clears; an Esc that stopped a turn doesn't count.
     esc_once: bool,
+    /// The tab title's folder and the bell.
+    attention: attention::Attention,
     /// The `/` menu, open while a command's name is typed.
     menu: Menu,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
@@ -326,8 +329,16 @@ impl App {
     }
 
     /// Takes in one event from the engine as it arrives at `now`, when what
-    /// it starts or ends is timed from.
+    /// it starts or ends is timed from, and makes the bell due when it
+    /// should ring.
     pub(crate) fn apply_at(&mut self, event: &Event, now: Instant) {
+        let before = self.watched();
+        self.take_in(event, now);
+        self.ring_since(before);
+    }
+
+    /// Takes in one event from the engine as it arrives at `now`.
+    fn take_in(&mut self, event: &Event, now: Instant) {
         if self.command_output(event) {
             return;
         }

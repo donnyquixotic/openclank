@@ -52,6 +52,7 @@ impl App {
     #[must_use]
     pub fn with_start(mut self, start: &Start) -> Self {
         self.transcript.show(start_rows(start));
+        self.name_folder(&start.folder);
         self.menu = Menu::new(start.skills.clone());
         self
     }

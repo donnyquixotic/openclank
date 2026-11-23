@@ -31,6 +31,8 @@ const QUERY: &[u8] = b"\x1b[6n";
 
 #[path = "pty/activity.rs"]
 mod activity;
+#[path = "pty/attention.rs"]
+mod attention;
 #[path = "endpoint/mod.rs"]
 mod endpoint;
 #[path = "pty/keys.rs"]
@@ -193,22 +195,29 @@ impl Terminal {
         self.send(b"\r");
     }
 
+    /// What has been written so far, as written.
+    fn written(&self) -> String {
+        String::from_utf8_lossy(&self.output.lock().unwrap()).into_owned()
+    }
+
     /// What has been written so far, its escape sequences left out.
     fn shown(&self) -> String {
-        let bytes = self.output.lock().unwrap().clone();
-        let text = String::from_utf8_lossy(&bytes);
+        let text = self.written();
         let mut shown = String::with_capacity(text.len());
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
             if c == '\x1b' {
-                // A CSI sequence ends at its first letter; others are two
-                // characters long.
+                // A CSI sequence ends at its first letter, and an OSC one,
+                // such as the title, at a bell; others are two characters
+                // long.
                 if chars.next_if_eq(&'[').is_some() {
                     for next in chars.by_ref() {
                         if next.is_ascii_alphabetic() || next == '~' {
                             break;
                         }
                     }
+                } else if chars.next_if_eq(&']').is_some() {
+                    chars.by_ref().find(|&next| next == '\x07');
                 } else {
                     chars.next();
                 }
