@@ -2,10 +2,10 @@
 //! input and the status line, and the viewport they are drawn in, from top
 //! to bottom the live rows, a rule, the input and the status line.
 
-use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
+use std::{iter, mem};
 
 use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use oclank_core::provider::ModelRef;
@@ -104,6 +104,9 @@ pub struct App {
     /// `/tasks`, while it's open; an approval or another list open shows
     /// in its place and takes the keys.
     tasks: Option<tasks::Tasks>,
+    /// Whether the last key was an Esc on a draft that a second Esc
+    /// clears; an Esc that stopped a turn doesn't count.
+    esc_once: bool,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
 }
@@ -299,6 +302,10 @@ impl App {
                 RecordBody::AgentReport(report) => self.reported(report, record.millis()),
                 RecordBody::Applied(applied) => self.applied(applied.child, applied.files.len()),
                 RecordBody::Discarded(discarded) => self.discarded(discarded.child),
+                // Up and Ctrl+R reach what you sent before the session ended.
+                RecordBody::UserInput(input) if input.source == InputSource::Tui => {
+                    self.input.remember(input.text.clone());
+                }
                 _ => {}
             }
             self.transcript.history(record);
@@ -421,6 +428,7 @@ impl App {
     /// quits; Ctrl+D quits when the input is empty. A submitted line is
     /// input for the model, except `/model`, `/permissions` and `/resume`.
     pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
+        let esc_once = mem::take(&mut self.esc_once);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let interrupt = ctrl && matches!(key.code, KeyCode::Char('c' | 'd'));
         if self.answers_blocked && !interrupt {
@@ -491,13 +499,27 @@ impl App {
             self.complete();
             return None;
         }
-        self.prompt_key(key, ctrl)
+        self.prompt_key(key, ctrl, esc_once)
     }
 
     /// What `key` does at the prompt, with no picker or panel open.
-    fn prompt_key(&mut self, key: KeyEvent, ctrl: bool) -> Option<Command> {
+    fn prompt_key(&mut self, key: KeyEvent, ctrl: bool, esc_once: bool) -> Option<Command> {
+        if self.input.searching() && !(key.code == KeyCode::Esc && self.working()) {
+            self.input.key(key);
+            return None;
+        }
         match key.code {
             KeyCode::Esc if self.working() => Some(Command::Cancel),
+            // Twice on a draft, with no turn running, clears it into the
+            // history.
+            KeyCode::Esc if !self.input.is_empty() => {
+                if esc_once {
+                    self.input.clear_into_history();
+                } else {
+                    self.esc_once = true;
+                }
+                None
+            }
             KeyCode::Up
                 if key.modifiers.is_empty()
                     && self.input.on_first_line()
@@ -511,7 +533,7 @@ impl App {
                 } else if self.input.is_empty() {
                     Some(Command::Quit)
                 } else {
-                    self.input.clear();
+                    self.input.clear_into_history();
                     None
                 }
             }
