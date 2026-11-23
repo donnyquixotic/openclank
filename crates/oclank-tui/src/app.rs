@@ -5,6 +5,7 @@
 use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use oclank_core::provider::ModelRef;
@@ -211,6 +212,17 @@ impl App {
     #[must_use]
     pub fn with_reasoning(mut self, reasoning: impl Fn(&ModelRef) -> bool + 'static) -> Self {
         self.reasoning = Some(Box::new(reasoning));
+        self
+    }
+
+    /// The status line naming each model by what `names` gives, its short
+    /// name such as `Haiku 5.5`, or by its id where that's `None`.
+    #[must_use]
+    pub fn with_model_names(
+        mut self,
+        names: impl Fn(&ModelRef) -> Option<String> + 'static,
+    ) -> Self {
+        self.status.names = Some(Box::new(names));
         self
     }
 
@@ -487,6 +499,11 @@ impl App {
                 }
             }
             KeyCode::Char('d') if ctrl && self.input.is_empty() => Some(Command::Quit),
+            // As the idle status line's hint says.
+            KeyCode::Char('?') if !ctrl && self.input.is_empty() => {
+                self.transcript.notice(&command::HELP);
+                None
+            }
             _ => match self.input.key(key) {
                 Edit::Submitted(text) => self.submitted(text),
                 Edit::Edited | Edit::Ignored => None,
@@ -744,6 +761,13 @@ impl App {
         lines
     }
 
+    /// The whole seconds the turn, `!command` or summary under way has run
+    /// at `now`; `None` when nothing runs.
+    #[must_use]
+    pub(crate) fn running_second(&self, now: Instant) -> Option<u64> {
+        self.status.running_for(now).map(|time| time.as_secs())
+    }
+
     /// How many rows the viewport wants at `width`; in fullscreen, the
     /// reply is drawn above it, so it isn't counted.
     #[must_use]
@@ -781,7 +805,7 @@ impl App {
                 .collect(),
             input,
             cursor,
-            status: self.status.line(width),
+            status: self.status.line(width, self.question().is_some()),
         }
     }
 

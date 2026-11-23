@@ -225,7 +225,7 @@ fn exercise_with_resize(point: Point, key: &str, resize: bool) {
     let mut control = BufReader::new(stream);
     let mut restore_start = 0;
     if point.running() {
-        terminal.wait_for(b"fixture/small");
+        terminal.wait_for(b"Small");
         assert!(
             !terminal.cooked(),
             "the running interface must be in raw mode"

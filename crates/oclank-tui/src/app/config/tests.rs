@@ -284,7 +284,7 @@ fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line
     assert_eq!(file.saved(), [Change::Network(true)]);
     assert!(
         app.status
-            .line(120)
+            .line(120, false)
             .to_string()
             .contains("full-auto (network)")
     );
@@ -294,7 +294,7 @@ fn turning_the_network_on_reaches_the_next_sandboxed_command_and_the_status_line
         press(&mut app, KeyCode::Enter),
         Some(Command::SetNetwork(false))
     );
-    assert!(!app.status.line(120).to_string().contains("network"));
+    assert!(!app.status.line(120, false).to_string().contains("network"));
 }
 
 #[test]

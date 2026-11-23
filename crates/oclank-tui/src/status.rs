@@ -1,20 +1,28 @@
-//! The status line under the input: the model the turn runs on, the
-//! permission mode, what the session has spent, how full the context is,
-//! the Git branch and whether a turn is running, each taken from the
-//! records and the meter as they arrive.
+//! The status line under the input: what the session is doing first, and
+//! how long a turn has run, then "esc to stop", the permission mode, the
+//! model by its short name, what the session has spent, how full the
+//! context is, the Git branch and a hint, each taken from the records and
+//! the meter as they arrive. Too narrow, it keeps whole parts by
+//! importance.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use oclank_core::frontend::{ContextUse, Event, EventKind};
+use oclank_core::provider::ModelRef;
 use oclank_core::record::{Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage};
 use oclank_core::tools::command::FullAuto;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::mark::{self, Mark};
 use crate::{row, screen};
 
+/// Gives a model's short name, as the catalog has it.
+pub(crate) type Names = Box<dyn Fn(&ModelRef) -> Option<String>>;
+
 /// What the status line shows.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Status {
     /// The session's model, as `endpoint/model`, from the header or the
     /// latest switch.
@@ -44,6 +52,11 @@ pub(crate) struct Status {
     turn: bool,
     /// A `!command` or a compaction's summary is running outside a turn.
     working: bool,
+    /// When the turn, `!command` or summary under way began.
+    since: Option<Instant>,
+    /// The catalog's short name of a model, such as `Haiku 5.5`; `None`
+    /// for a model it doesn't know.
+    pub(crate) names: Option<Names>,
     /// The top of the workspace's Git working tree; `None` outside Git.
     pub(crate) git_root: Option<PathBuf>,
     /// As `HEAD` named it when the session opened, or when the last turn or
@@ -68,8 +81,17 @@ impl Status {
         }
     }
 
-    /// Takes in one record.
+    /// Takes in one record, and notes when what runs began.
     pub(crate) fn record(&mut self, body: &RecordBody) {
+        self.take(body);
+        if self.working() {
+            self.since.get_or_insert_with(Instant::now);
+        } else {
+            self.since = None;
+        }
+    }
+
+    fn take(&mut self, body: &RecordBody) {
         match body {
             RecordBody::Header(header) => self.model = Some(header.model.to_string()),
             RecordBody::Model(set) => self.model = Some(set.model.to_string()),
@@ -194,49 +216,266 @@ impl Status {
         self.turn || self.working
     }
 
-    /// The line at `width`, cut to the start of it that fits.
+    /// How long the turn, `!command` or summary under way has run, at
+    /// `now`; `None` when nothing runs.
+    pub(crate) fn running_for(&self, now: Instant) -> Option<Duration> {
+        self.since
+            .filter(|_| self.working())
+            .map(|since| now.saturating_duration_since(since))
+    }
+
+    /// The line at `width` now, as [`Self::line_at`] draws it.
     #[must_use]
-    pub(crate) fn line(&self, width: u16) -> Line<'static> {
-        let spent = spent(self.total());
-        let context = self.context.map(context);
-        let mut parts = Vec::new();
-        if let Some(model) = self.running.as_ref().or(self.model.as_ref()) {
-            parts.push(model.as_str());
-        }
+    pub(crate) fn line(&self, width: u16, needs_you: bool) -> Line<'static> {
+        self.line_at(width, needs_you, Instant::now())
+    }
+
+    /// The line at `width` at `now`: the state first, ● needs you while
+    /// `needs_you`. The state's mark, the mode and the cost are always
+    /// there. Too narrow for them, a full-auto warning shortens, then the
+    /// time goes. Each other part is kept by importance, only if it fits
+    /// beside those kept: "esc to stop", the context, the model, the branch,
+    /// the hint. Under the fewest columns the line is cut at the edge.
+    #[must_use]
+    pub(crate) fn line_at(&self, width: u16, needs_you: bool, now: Instant) -> Line<'static> {
+        let running = self.running_for(now);
+        let mut state = match (needs_you, running) {
+            (true, _) => State::needs_you(),
+            (false, Some(time)) => State::working(time),
+            (false, None) => State::idle(),
+        };
         let mode = self.mode.map(|mode| match (mode, self.full_auto) {
-            (PermissionMode::FullAuto, FullAuto::Unsandboxed) => NO_SANDBOX,
-            (PermissionMode::FullAuto, FullAuto::SandboxedWithNetwork) => NETWORK,
-            _ => mode_name(mode),
+            (PermissionMode::FullAuto, FullAuto::Unsandboxed) => Mode::Warning(NO_SANDBOX),
+            (PermissionMode::FullAuto, FullAuto::SandboxedWithNetwork) => Mode::Warning(NETWORK),
+            _ => Mode::Plain(mode_name(mode)),
         });
-        let warned = mode.filter(|&mode| mode == NO_SANDBOX);
-        parts.extend(mode);
-        parts.push(&spent);
-        if let Some(context) = &context {
-            parts.push(context);
+        let mut parts = Vec::new();
+        if let Some(mode) = mode {
+            let (span, short) = mode.part();
+            parts.push(Part {
+                place: Place::Mode,
+                span,
+                short,
+            });
         }
-        if let Some(branch) = &self.branch {
-            parts.push(branch);
+        parts.push(Part {
+            place: Place::Cost,
+            span: dim(&spent(self.total())),
+            short: None,
+        });
+        let fits = |state: &State, parts: &[Part]| state.width(parts) <= width;
+        if !fits(&state, &parts) {
+            for part in &mut parts {
+                part.shorten();
+            }
         }
-        if self.working() {
-            parts.push("working, Esc to stop");
+        if !fits(&state, &parts) {
+            state.label = None;
         }
-        // Fitted as ratatui will draw it, which drops what it cannot show
-        // and would skip a grapheme wider than the line.
-        let text = row::sanitize(&parts.join(crate::mark::separator())).into_owned();
-        let fitting = screen::fitting_prefix(&text, width);
-        let dim =
-            |text: &str| Span::styled(text.to_owned(), Style::new().add_modifier(Modifier::DIM));
-        match warned.and_then(|label| Some((fitting.find(label)?, label.len()))) {
-            Some((at, len)) => Line::from(vec![
-                dim(&fitting[..at]),
-                Span::styled(
-                    fitting[at..at + len].to_owned(),
-                    Style::new().fg(Color::Yellow),
-                ),
-                dim(&fitting[at + len..]),
-            ]),
-            None => Line::from(dim(fitting)),
+        let model = self
+            .running
+            .as_ref()
+            .or(self.model.as_ref())
+            .map(|model| dim(&self.name(model)));
+        let optional = [
+            (
+                Place::Esc,
+                running.filter(|_| !needs_you).map(|_| dim("esc to stop")),
+            ),
+            (
+                Place::Context,
+                self.context.map(|context| dim(&context_part(context))),
+            ),
+            (Place::Model, model),
+            (Place::Branch, self.branch.as_deref().map(dim)),
+            (
+                Place::Hint,
+                (running.is_none() && !needs_you).then(|| dim("? for help")),
+            ),
+        ];
+        for (place, span) in optional {
+            if let Some(span) = span {
+                let mut tried = parts.clone();
+                tried.push(Part {
+                    place,
+                    span,
+                    short: None,
+                });
+                if fits(&state, &tried) {
+                    parts = tried;
+                }
+            }
         }
+        parts.sort_by_key(|part| part.place);
+        cut(state.spans(&parts), width)
+    }
+
+    /// The short name of `model`, an `endpoint/model`: the catalog's name
+    /// as `names` gives it, or else its id after the endpoint.
+    fn name(&self, model: &str) -> String {
+        let Ok(parsed) = model.parse::<ModelRef>() else {
+            return model.to_owned();
+        };
+        self.names
+            .as_ref()
+            .and_then(|names| names(&parsed))
+            .unwrap_or_else(|| parsed.model.to_string())
+    }
+}
+
+/// Where a part goes on the line, in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Esc,
+    Mode,
+    Model,
+    Cost,
+    Context,
+    Branch,
+    Hint,
+}
+
+/// One part of the line after the state, and the shorter form a
+/// full-auto warning takes at the last.
+#[derive(Clone)]
+struct Part {
+    place: Place,
+    span: Span<'static>,
+    short: Option<Span<'static>>,
+}
+
+impl Part {
+    /// Takes the shorter form, if there is one.
+    fn shorten(&mut self) {
+        if let Some(short) = self.short.take() {
+            self.span = short;
+        }
+    }
+}
+
+/// The mode as the line shows it: a full-auto warning in the warning
+/// color, with its shorter form, or the mode's name.
+#[derive(Clone, Copy)]
+enum Mode {
+    Warning(&'static str),
+    Plain(&'static str),
+}
+
+impl Mode {
+    fn part(self) -> (Span<'static>, Option<Span<'static>>) {
+        match self {
+            Self::Warning(text) => {
+                let style = if text == NO_SANDBOX {
+                    Mark::NeedsYou.style()
+                } else {
+                    dim_style()
+                };
+                let short = text
+                    .strip_prefix("full-auto (")
+                    .and_then(|rest| rest.strip_suffix(')'))
+                    .unwrap_or(text);
+                (Span::styled(text, style), Some(Span::styled(short, style)))
+            }
+            Self::Plain(text) => (dim(text), None),
+        }
+    }
+}
+
+/// What the line leads with: the state's mark, and the time or "needs
+/// you" beside it.
+struct State {
+    mark: Span<'static>,
+    label: Option<Span<'static>>,
+}
+
+impl State {
+    fn idle() -> Self {
+        Self {
+            mark: Span::styled(Mark::Waiting.glyph(), Mark::Waiting.style()),
+            label: None,
+        }
+    }
+
+    /// While something runs: the mark bold and dim by turns each second,
+    /// and the time.
+    fn working(time: Duration) -> Self {
+        let style = if time.as_secs().is_multiple_of(2) {
+            Mark::Working.style()
+        } else {
+            dim_style()
+        };
+        Self {
+            mark: Span::styled(Mark::Working.glyph(), style),
+            label: Some(dim(&elapsed(time))),
+        }
+    }
+
+    fn needs_you() -> Self {
+        let style = Mark::NeedsYou.style();
+        Self {
+            mark: Span::styled(Mark::NeedsYou.glyph(), style),
+            label: Some(Span::styled("needs you", style)),
+        }
+    }
+
+    /// The line's spans: the mark, a space, then the label and `parts`
+    /// separated.
+    fn spans(&self, parts: &[Part]) -> Vec<Span<'static>> {
+        let separator = || dim(mark::separator());
+        let mut spans = vec![self.mark.clone()];
+        let mut rest = self.label.iter().chain(parts.iter().map(|part| &part.span));
+        if let Some(first) = rest.next() {
+            spans.push(dim(" "));
+            spans.push(first.clone());
+        }
+        for span in rest {
+            spans.push(separator());
+            spans.push(span.clone());
+        }
+        spans
+    }
+
+    fn width(&self, parts: &[Part]) -> u16 {
+        self.spans(parts).iter().fold(0, |used, span| {
+            used.saturating_add(screen::width(&span.content))
+        })
+    }
+}
+
+/// `spans`, sanitized and cut to the start that fits `width`, as ratatui
+/// will draw them.
+fn cut(spans: Vec<Span<'static>>, width: u16) -> Line<'static> {
+    let mut room = width;
+    let mut kept = Vec::with_capacity(spans.len());
+    for span in spans {
+        let text = row::sanitize(&span.content).into_owned();
+        let fitting = screen::fitting_prefix(&text, room);
+        room = room.saturating_sub(screen::width(fitting));
+        let whole = fitting.len() == text.len();
+        kept.push(Span::styled(fitting.to_owned(), span.style));
+        if !whole {
+            break;
+        }
+    }
+    Line::from(kept)
+}
+
+const fn dim_style() -> Style {
+    Style::new().add_modifier(Modifier::DIM)
+}
+
+fn dim(text: &str) -> Span<'static> {
+    Span::styled(text.to_owned(), dim_style())
+}
+
+/// A running time: seconds under a minute, then minutes and seconds, then
+/// hours and minutes.
+fn elapsed(time: Duration) -> String {
+    let seconds = time.as_secs();
+    match (seconds / 3600, seconds / 60 % 60, seconds % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m {s}s"),
+        (h, m, _) => format!("{h}h {m}m"),
     }
 }
 
@@ -306,7 +545,7 @@ impl Status {
 
 /// How full the window is, in whole percent, rounded up so that a little
 /// use never reads as none.
-fn context(context: ContextUse) -> String {
+fn context_part(context: ContextUse) -> String {
     let window = u64::from(context.window).max(1);
     let percent = context.tokens.saturating_mul(100).div_ceil(window);
     format!("{percent}% of context")

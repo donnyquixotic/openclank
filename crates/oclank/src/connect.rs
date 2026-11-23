@@ -288,6 +288,16 @@ impl Switchable {
         }
     }
 
+    /// A model's short name, as the status line shows it: the catalog's
+    /// name for it, as the catalog spells it, without a leading "Claude".
+    pub(crate) fn short_names(&self) -> impl Fn(&ModelRef) -> Option<String> + use<> {
+        let catalog = self.catalog.clone();
+        move |model| {
+            let name = &catalog.as_ref()?.entry(model)?.name;
+            Some(name.strip_prefix("Claude ").unwrap_or(name).to_owned())
+        }
+    }
+
     /// What `/models` shows: one line for each model [`Self::names`]
     /// lists, with its price per million tokens and its context.
     pub(crate) fn listing(&self) -> Vec<String> {

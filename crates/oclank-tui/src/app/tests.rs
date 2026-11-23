@@ -696,7 +696,7 @@ fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
     );
     assert_eq!(app.answer_context(), None);
     let (backend, _) = drawn(&app, 60, 4);
-    assert!(format!("{backend:?}").contains("openrouter/vendor/model"));
+    assert!(format!("{backend:?}").contains("○ vendor/model · "));
 }
 
 #[test]
@@ -2333,4 +2333,29 @@ fn full_auto_with_the_sandbox_off_says_so_each_time_it_starts() {
         })));
     }
     assert!(screen(&off).contains("ask"));
+}
+
+#[test]
+fn a_question_mark_on_an_empty_input_shows_help_and_otherwise_is_typed() {
+    let mut empty = app();
+    assert_eq!(empty.key(key(KeyCode::Char('?'))), None);
+    let help = finished(&mut empty);
+    assert!(help.iter().any(|line| line == "commands:"), "{help:?}");
+    let mut typing = app();
+    assert_eq!(typing.key(key(KeyCode::Char('a'))), None);
+    assert_eq!(typing.key(key(KeyCode::Char('?'))), None);
+    assert_eq!(finished(&mut typing), Vec::<String>::new());
+    assert!(screen(&typing).contains("❯ a?"), "{}", screen(&typing));
+}
+
+#[test]
+fn the_seconds_a_turn_has_run_tick_only_while_it_runs() {
+    let mut app = App::new(Arc::default());
+    let now = std::time::Instant::now();
+    assert_eq!(app.running_second(now), None);
+    app.apply(&turn_started());
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    assert_eq!(app.running_second(later), Some(3));
+    app.apply(&turn_finished(TurnEnd::Completed));
+    assert_eq!(app.running_second(later), None);
 }

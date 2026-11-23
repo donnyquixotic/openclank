@@ -335,6 +335,20 @@ fn a_model_takes_an_effort_level_when_its_catalog_entry_reasons() {
 }
 
 #[test]
+fn a_models_short_name_is_the_catalogs_without_a_leading_claude() {
+    let keychain = FakeKeychain::with("openrouter", KEY);
+    let connection = attempt(&keychain, "openrouter", "anthropic/claude-sonnet-5.5").unwrap();
+    let names = connection.models.short_names();
+    let name = |endpoint, id| names(&model(endpoint, id));
+    assert_eq!(
+        name("openrouter", "anthropic/claude-sonnet-5.5").as_deref(),
+        Some("Sonnet 5.5")
+    );
+    assert_eq!(name("local", "unpriced").as_deref(), Some("Unpriced"));
+    assert_eq!(name("openrouter", "nobody/listed"), None);
+}
+
+#[test]
 fn a_session_on_the_echo_can_switch_only_to_the_echo() {
     let connection = echo(&model("echo", "echo")).unwrap();
     assert!(connection.models.opened(&model("echo", "echo")).is_ok());

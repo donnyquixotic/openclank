@@ -93,9 +93,18 @@ fn drive(
     // Drawing renders the live rows again, so an idle tick draws nothing.
     let mut changed = true;
     let mut displayed = None;
+    let mut second = None;
     loop {
-        let Some(step) = activity::run(|| tick(app, screen, events, &mut changed, &mut displayed))
-        else {
+        let Some(step) = activity::run(|| {
+            tick(
+                app,
+                screen,
+                events,
+                &mut changed,
+                &mut displayed,
+                &mut second,
+            )
+        }) else {
             return Ok(());
         };
         match step? {
@@ -130,6 +139,7 @@ fn tick(
     events: &Receiver<Event>,
     changed: &mut bool,
     displayed: &mut Option<Question>,
+    second: &mut Option<u64>,
 ) -> io::Result<Step> {
     let ended = loop {
         match events.try_recv() {
@@ -145,6 +155,13 @@ fn tick(
         app.block_answers(true);
     }
     let now = Instant::now();
+    // A running turn's time and mark move once a second; nothing running,
+    // nothing redraws.
+    let running = app.running_second(now);
+    if running != *second {
+        *second = running;
+        *changed = true;
+    }
     let shown = if *changed || ended || app.answers_blocked() || screen.settled(now) {
         *changed = false;
         let shown = screen.draw(app, now)?;
