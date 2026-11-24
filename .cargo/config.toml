@@ -3,3 +3,8 @@
 # stay on your machine: nothing routes them to Windows's diagnostic data.
 # `oclank`'s Windows build fails without it.
 MXC_TELEMETRY_COMPONENT_PATH = ""
+
+# A static C runtime, so the Windows binary runs without the Visual C++
+# redistributable installed.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -62,6 +62,26 @@ jobs:
       - name: Install script
         if: runner.os == 'Linux'
         run: ci/install_test.sh
+      - name: Install script on Windows, in both PowerShells
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./ci/install_test.ps1 -Shell pwsh
+          if ($LASTEXITCODE) { exit 1 }
+          ./ci/install_test.ps1 -Shell powershell
+          if ($LASTEXITCODE) { exit 1 }
+      - name: The unrouted check finds a routed binary's group and passes oclank
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json
+          $sdk = $metadata.packages | Where-Object { $_.name -eq 'mxc-sdk' }
+          $component = Get-ChildItem (Join-Path (Split-Path $sdk.manifest_path) 'resources\telemetry-component') -Recurse -Filter mxc_telemetry.dll | Select-Object -First 1
+          $routed = $true
+          try { ./ci/unrouted.ps1 $component.FullName } catch { $routed = $false }
+          if ($routed) { throw 'the check passed a file that holds the group' }
+          cargo build -p oclank --bin oclank --locked
+          ./ci/unrouted.ps1 target\debug\oclank.exe
       - name: Speed budgets
         if: github.event_name == 'schedule' && runner.os == 'Linux'
         run: cargo nextest run --workspace --locked --release --run-ignored only -E 'test(/budget_/)'
