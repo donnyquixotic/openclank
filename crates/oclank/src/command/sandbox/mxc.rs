@@ -10,7 +10,7 @@
 
 use std::ffi::OsStr;
 use std::iter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mxc_sdk::v1::configs::ProcessContainerConfig;
@@ -64,18 +64,19 @@ impl Sandbox {
         _path: Option<&OsStr>,
         workspace: &Path,
         temp: &Path,
-        own: &[std::path::PathBuf],
+        own: &[PathBuf],
         network: bool,
     ) -> Result<Self, Unavailable> {
         let probe = v1::probe(None).map_err(|error| Unavailable::NoMxc(error.to_string()))?;
         if let Some(error) = probe.error.filter(|_| probe.tier.is_none()) {
             return Err(Unavailable::NoMxc(error));
         }
+        let (workspace, temp) = (real(workspace), real(temp));
+        let launcher = launcher(&[&workspace, &temp])?;
         Ok(Self {
-            launcher: std::env::current_exe()
-                .map_err(|error| Unavailable::Mxc(error.to_string()))?,
-            workspace: real(workspace),
-            temp: real(temp),
+            launcher,
+            workspace,
+            temp,
             own: own.to_vec(),
             network: network.into(),
         })
@@ -181,6 +182,19 @@ impl Sandbox {
             network: self.network(),
         })
     }
+}
+
+/// This `oclank`, links followed, which launches each command outside the
+/// container, so it mustn't be in any of `outside`, where a command could
+/// put its own in its place.
+fn launcher(outside: &[&Path]) -> Result<PathBuf, Unavailable> {
+    let launcher = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| Unavailable::Mxc(error.to_string()))?;
+    if outside.iter().any(|place| launcher.starts_with(place)) {
+        return Err(Unavailable::Replaceable(launcher));
+    }
+    Ok(launcher)
 }
 
 /// `path` as you would type it, as MXC takes it.

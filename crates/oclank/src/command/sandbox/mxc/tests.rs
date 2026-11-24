@@ -93,7 +93,7 @@ fn the_protected_paths_are_found_under_a_drive() {
         std::fs::create_dir(workspace.join(folder)).unwrap();
     }
     let sandbox = Sandbox {
-        launcher: std::path::PathBuf::from("oclank.exe"),
+        launcher: PathBuf::from("oclank.exe"),
         workspace: workspace.clone(),
         temp: workspace.join("temp"),
         own: vec![workspace.join("own")],
@@ -112,7 +112,7 @@ fn nothing_runs_where_a_command_could_rename_a_folder_above_a_protected_path() {
     std::fs::create_dir_all(workspace.join(r"store\repo")).unwrap();
     std::fs::create_dir_all(workspace.join("repo")).unwrap();
     let sandbox = Sandbox {
-        launcher: std::path::PathBuf::from("oclank.exe"),
+        launcher: PathBuf::from("oclank.exe"),
         workspace: workspace.clone(),
         temp: workspace.join("temp"),
         own: Vec::new(),
@@ -137,7 +137,7 @@ fn the_probe_runs_windowss_own_cmd_with_only_the_variables_mxc_needs() {
     let root = crate::fixture::Scratch::created("probe");
     let workspace = std::fs::canonicalize(&root).unwrap();
     let sandbox = Sandbox {
-        launcher: std::path::PathBuf::from("oclank.exe"),
+        launcher: PathBuf::from("oclank.exe"),
         workspace: workspace.clone(),
         temp: workspace.join("temp"),
         own: Vec::new(),
@@ -156,4 +156,17 @@ fn the_probe_runs_windowss_own_cmd_with_only_the_variables_mxc_needs() {
         names.iter().all(|name| PROBE_VARIABLES.contains(name)),
         "{names:?}"
     );
+}
+
+#[test]
+fn the_launcher_is_refused_where_a_command_could_replace_it() {
+    let here = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
+    let folder = here.parent().unwrap();
+    let Err(Unavailable::Replaceable(found)) = launcher(&[folder]) else {
+        panic!("a launcher inside a writable place");
+    };
+    assert_eq!(found, here);
+    let elsewhere = crate::fixture::Scratch::created("elsewhere");
+    let elsewhere = std::fs::canonicalize(&elsewhere).unwrap();
+    assert_eq!(launcher(&[&elsewhere]).unwrap(), here);
 }

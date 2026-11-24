@@ -113,6 +113,12 @@ pub(crate) enum Unavailable {
     #[cfg(windows)]
     #[error("MXC failed: {0}")]
     Mxc(String),
+    #[cfg(windows)]
+    #[error(
+        "OpenClank runs from {}, where a command could replace it; run it from outside the workspace",
+        .0.display()
+    )]
+    Replaceable(PathBuf),
     #[error(transparent)]
     NotRun(#[from] NotRun),
 }
