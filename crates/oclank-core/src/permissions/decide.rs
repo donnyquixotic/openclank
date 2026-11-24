@@ -9,10 +9,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use super::command::{CommandLine, Part, Word, join, patterned};
+use super::command::{CommandLine, Part, Word, join, patterned, values};
+use super::powershell;
 use super::rules::{Rule, Rules};
 use crate::hash::ContentHash;
 use crate::record::PermissionMode;
+use crate::tools::command::Shell;
 use crate::workspace::Workspace;
 
 /// Whether a call runs, asks first or is refused.
@@ -34,6 +36,17 @@ const EXACT: [&str; 17] = [
     "deno", "bun", "sudo", "env", "xargs",
 ];
 
+/// What PowerShell adds to [`EXACT`]: its own launchers, and the cmdlets
+/// that run what they're given.
+const EXACT_IN_POWERSHELL: [&str; 6] = [
+    "powershell",
+    "pwsh",
+    "cmd",
+    "wsl",
+    "invoke-command",
+    "start-process",
+];
+
 /// Commands that read and never write, as long as no flag below makes them
 /// write files or run programs.
 const READ_ONLY: [&str; 37] = [
@@ -41,6 +54,32 @@ const READ_ONLY: [&str; 37] = [
     "printf", "date", "uname", "whoami", "true", "false", "test", "[", "grep", "rg", "find",
     "diff", "sort", "uniq", "cut", "tr", "nl", "sed", "tree", "basename", "dirname", "realpath",
     "ps", "git", "cd",
+];
+
+/// What runs without asking in PowerShell, as long as no argument makes it
+/// ask: cmdlets that read, and from the bash list `git`'s reading forms,
+/// `rg` and `whoami`.
+const READ_ONLY_IN_POWERSHELL: [&str; 20] = [
+    "get-childitem",
+    "get-content",
+    "get-item",
+    "get-location",
+    "test-path",
+    "resolve-path",
+    "select-string",
+    "select-object",
+    "sort-object",
+    "measure-object",
+    "format-table",
+    "format-list",
+    "out-string",
+    "out-null",
+    "write-output",
+    "get-date",
+    "set-location",
+    "git",
+    "rg",
+    "whoami",
 ];
 
 /// Names the shell itself reads as running the next word, so with them a
@@ -117,6 +156,8 @@ pub struct Context<'a> {
     /// The files the session's own writes created, with what its last
     /// write left in each, which auto-edit lets `rm` remove.
     pub created: &'a HashMap<PathBuf, Written>,
+    /// The shell the command runs in, which says how its text is read.
+    pub shell: Shell,
 }
 
 /// What a write left in a file.
@@ -152,10 +193,24 @@ enum Need {
 /// Decides `command` under `context`.
 #[must_use]
 pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
-    let Some(line) = CommandLine::parse(command) else {
-        return asks("The command uses syntax OpenClank does not read, so it asks.");
-    };
-    if let Some(reason) = line.all().find_map(|part| denial(part, context.rules)) {
+    read(command, context.shell).map_or_else(
+        || asks("The command uses syntax OpenClank does not read, so it asks."),
+        |line| decide_line(&line, context),
+    )
+}
+
+/// How the rules read `command` in `shell`; `None` for one they can't
+/// follow, which asks in every mode.
+fn read(command: &str, shell: Shell) -> Option<CommandLine> {
+    match shell {
+        Shell::Posix => CommandLine::parse(command),
+        Shell::PowerShell | Shell::WindowsPowerShell => powershell::read(command),
+    }
+}
+
+/// Decides a command whose parts the rules read.
+fn decide_line(line: &CommandLine, context: &Context<'_>) -> Verdict {
+    if let Some(reason) = line.all().find_map(|part| context.denial(part)) {
         return Verdict {
             decision: Decision::Deny,
             reason,
@@ -167,7 +222,7 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
     }
     if let Some(rule) = line
         .all()
-        .find_map(|part| context.rules.matching(Decision::Ask, part))
+        .find_map(|part| context.matching(Decision::Ask, part))
     {
         return asks(&format!(
             "Rule `{rule}` in {} asks.",
@@ -190,7 +245,7 @@ pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
     let changes_directory = line
         .parts()
         .iter()
-        .any(|part| part.program() == "cd" && part.arguments().iter().any(|w| w.text() != "."));
+        .any(|part| context.changes_directory(part));
     // A part that writes could replace a created file before `rm` runs, so
     // `rm` removes one without asking only alongside parts that read.
     let only_reads = line
@@ -221,23 +276,16 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
         ..*context
     };
     let verdict = decide(command, &asked);
-    let covered = CommandLine::parse(command).is_some_and(|line| {
+    let covered = read(command, context.shell).is_some_and(|line| {
         !line.parts().is_empty()
             && line.all().all(|part| {
-                !part.words().is_empty() && context.rules.matching(Decision::Allow, part).is_some()
+                !part.words().is_empty() && context.matching(Decision::Allow, part).is_some()
             })
     });
     if verdict.decision == Decision::Allow && !covered {
         return asks("Only your allow rules run a command outside the sandbox without asking.");
     }
     verdict
-}
-
-/// Decides a command for PowerShell, whose syntax OpenClank doesn't read:
-/// it asks, in every mode, as a command that can't be parsed does.
-#[must_use]
-pub fn decide_powershell() -> Verdict {
-    asks("OpenClank doesn't read PowerShell commands, so each one asks.")
 }
 
 /// Combines what each part needs: the command runs only if every part does.
@@ -304,20 +352,8 @@ fn asks(reason: &str) -> Verdict {
     }
 }
 
-/// Why a deny rule refuses `part`, if one does.
-fn denial(part: &Part, rules: &Rules) -> Option<String> {
-    if let Some(what) = built_in_denial(part) {
-        return Some(format!("The built-in deny list refuses {what}."));
-    }
-    rules.matching(Decision::Deny, part).map(|rule| {
-        format!(
-            "Rule `{rule}` in {} denies this command.",
-            rule.source().display()
-        )
-    })
-}
-
-/// What the built-in deny list refuses in `part`, if anything.
+/// What the built-in deny list refuses in `part`, a bash command's, if
+/// anything.
 fn built_in_denial(part: &Part) -> Option<&'static str> {
     let program = basename(part.program());
     let arguments = part.arguments();
@@ -355,7 +391,7 @@ fn removes_root(arguments: &[Word]) -> bool {
 }
 
 /// Whether `git` is told to push by force.
-fn force_push(arguments: &[Word]) -> bool {
+pub(super) fn force_push(arguments: &[Word]) -> bool {
     let Some(("push", rest)) = git_subcommand(arguments) else {
         return false;
     };
@@ -391,6 +427,45 @@ fn basename(program: &str) -> &str {
 }
 
 impl Context<'_> {
+    /// Why a deny rule refuses `part`, if one does.
+    fn denial(&self, part: &Part) -> Option<String> {
+        let built_in = match self.shell {
+            Shell::Posix => built_in_denial(part),
+            Shell::PowerShell | Shell::WindowsPowerShell => powershell::built_in_denial(part),
+        };
+        if let Some(what) = built_in {
+            return Some(format!("The built-in deny list refuses {what}."));
+        }
+        self.matching(Decision::Deny, part).map(|rule| {
+            format!(
+                "Rule `{rule}` in {} denies this command.",
+                rule.source().display()
+            )
+        })
+    }
+
+    /// The first rule with `decision` that `part` starts with, words read
+    /// as the shell reads them.
+    fn matching(&self, decision: Decision, part: &Part) -> Option<&Rule> {
+        match self.shell {
+            Shell::Posix => self.rules.matching(decision, part),
+            Shell::PowerShell | Shell::WindowsPowerShell => self
+                .rules
+                .rules()
+                .iter()
+                .find(|rule| rule.decision() == decision && powershell::matches(rule, part)),
+        }
+    }
+
+    /// Whether `part` changes the directory later parts run in.
+    fn changes_directory(&self, part: &Part) -> bool {
+        let program = match self.shell {
+            Shell::Posix => "cd",
+            Shell::PowerShell | Shell::WindowsPowerShell => "set-location",
+        };
+        part.program() == program && part.arguments().iter().any(|w| w.text() != ".")
+    }
+
     /// What one top-level part needs under the mode and the rules, when the
     /// command changes directory, when its every part only reads, and when
     /// the part is the whole command.
@@ -401,7 +476,7 @@ impl Context<'_> {
                 .iter()
                 .all(|name| SAFE_VARIABLES.contains(&name.as_str()));
         let allow = (self.mode != PermissionMode::ReadOnly && safe)
-            .then(|| self.rules.matching(Decision::Allow, part))
+            .then(|| self.matching(Decision::Allow, part))
             .flatten();
         let allowed =
             |rule: &Rule| format!("Rule `{rule}` in {} allows it.", rule.source().display());
@@ -441,7 +516,7 @@ impl Context<'_> {
         if let Some(rule) = allow {
             return Need::Runs(allowed(rule));
         }
-        if basename(part.program()) == "git"
+        if self.basename(part.program()) == "git"
             && matches!(git_subcommand(part.arguments()), Some(("push", _)))
         {
             return if safe {
@@ -456,13 +531,14 @@ impl Context<'_> {
         if !safe {
             return unsafe_assignment();
         }
-        if self.read_only(part, changes_directory) {
+        if self.reads(part, changes_directory) {
             return Need::Runs("A built-in read-only command.".to_owned());
         }
         if alone && self.version_check(part) {
             return Need::Runs("A version check of a program outside the workspace.".to_owned());
         }
-        if self.mode == PermissionMode::AutoEdit && !changes_directory {
+        if self.mode == PermissionMode::AutoEdit && self.shell == Shell::Posix && !changes_directory
+        {
             if self.file_command(part) {
                 return Need::Runs("Auto-edit runs file commands inside the workspace.".to_owned());
             }
@@ -476,7 +552,10 @@ impl Context<'_> {
     /// A part that asks, with the rule "always" would save for it.
     fn asks(&self, part: &Part, reason: Option<&str>) -> Need {
         let words = part.words();
-        let take = if EXACT.contains(&basename(part.program())) {
+        let program = self.basename(part.program());
+        let exact = EXACT.contains(&program)
+            || (self.shell != Shell::Posix && EXACT_IN_POWERSHELL.contains(&program));
+        let take = if exact {
             words.len()
         } else {
             words.len().min(2)
@@ -487,8 +566,52 @@ impl Context<'_> {
         }
     }
 
+    /// The name a version check of `part` looks for on the `PATH`.
+    fn located_name(&self, part: &Part) -> Option<String> {
+        match self.shell {
+            Shell::Posix => Some(part.program().to_owned()),
+            Shell::PowerShell | Shell::WindowsPowerShell => powershell::located_name(part),
+        }
+    }
+
+    /// The program's name without its directory.
+    fn basename<'b>(&self, program: &'b str) -> &'b str {
+        match self.shell {
+            Shell::Posix => basename(program),
+            Shell::PowerShell | Shell::WindowsPowerShell => powershell::basename(program),
+        }
+    }
+
+    /// Whether `part` is a built-in read-only command with nothing that
+    /// makes it ask, in the shell's list.
+    fn reads(&self, part: &Part, changes_directory: bool) -> bool {
+        match self.shell {
+            Shell::Posix => self.read_only(part, changes_directory),
+            Shell::PowerShell | Shell::WindowsPowerShell => {
+                self.reads_in_powershell(part, changes_directory)
+            }
+        }
+    }
+
+    /// Whether `part`, a PowerShell command's, reads only: one of
+    /// [`READ_ONLY_IN_POWERSHELL`], with no argument that names a drive, a
+    /// stream or a network path, starts at a root or `~`, climbs out with
+    /// `..` or holds a wildcard.
+    fn reads_in_powershell(&self, part: &Part, changes_directory: bool) -> bool {
+        let program = part.program();
+        let arguments = part.arguments();
+        READ_ONLY_IN_POWERSHELL.contains(&program)
+            && arguments.iter().all(powershell::local_literal)
+            && match program {
+                "set-location" => self.cd_inside(arguments),
+                "git" => !changes_directory && git_reads(arguments),
+                "rg" => !has_option(arguments, &["--pre"]),
+                _ => true,
+            }
+    }
+
     /// Whether `word` names a secret-excluded file, relative to the
-    /// workspace.
+    /// workspace, also as an option's value.
     fn secret(&self, word: &Word) -> bool {
         values(word).any(|text| {
             self.rules
@@ -560,7 +683,9 @@ impl Context<'_> {
             && !program.expanded()
             && !program.text().contains(['/', '\\'])
             && !RUNS_NEXT_WORD.contains(&program.text())
-            && (self.locate)(program.text())
+            && self
+                .located_name(part)
+                .and_then(|name| (self.locate)(&name))
                 .and_then(|found| self.workspace.locate(found.to_str()?).ok())
                 .is_some_and(|location| !location.inside() && location.path().is_file())
     }
@@ -678,16 +803,6 @@ impl Context<'_> {
 const FIND_ACTIONS: [&str; 9] = [
     "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
 ];
-
-/// The word, and the value of an `--option=value`.
-fn values(word: &Word) -> impl Iterator<Item = &str> {
-    let text = word.text();
-    let value = text
-        .starts_with('-')
-        .then(|| text.split_once('=').map(|(_, value)| value))
-        .flatten();
-    std::iter::once(text).chain(value)
-}
 
 /// Whether `word` is nothing a built-in read-only command asks for: an
 /// absolute path, a path starting with `~`, a `..` component or an

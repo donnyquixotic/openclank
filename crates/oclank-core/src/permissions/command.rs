@@ -155,6 +155,24 @@ impl Word {
     }
 }
 
+impl Word {
+    /// The word as the command text has it.
+    pub(super) fn written(&self) -> &str {
+        &self.written
+    }
+
+    /// A word read as `text` from `written` in the command, with nothing
+    /// expanded.
+    pub(super) const fn literal(text: String, written: String) -> Self {
+        Self {
+            text,
+            written,
+            expanded: false,
+            braced: false,
+        }
+    }
+}
+
 /// The words of one plain command such as a rule's text, or `None` when it
 /// holds anything but words.
 pub(super) fn words(text: &str) -> Option<Vec<Word>> {
@@ -197,6 +215,20 @@ pub(super) fn word_lists(text: &str) -> Option<Vec<Vec<Word>>> {
     }
     lists.retain(|list| !list.is_empty());
     (!lists.is_empty()).then_some(lists)
+}
+
+/// The word, and an option's value: what follows the first `=` in an
+/// `--option=value`, or else the first `:` in PowerShell's
+/// `-Parameter:value`. Every check of what a word names reads it through
+/// this.
+pub(super) fn values(word: &Word) -> impl Iterator<Item = &str> {
+    let text = word.text();
+    let value = text
+        .starts_with('-')
+        .then(|| text.split_once('=').or_else(|| text.split_once(':')))
+        .flatten()
+        .map(|(_, value)| value);
+    std::iter::once(text).chain(value)
 }
 
 /// `words` as a shell would read them back.
@@ -822,7 +854,29 @@ enum Keyword {
     None,
 }
 
+impl CommandLine {
+    /// The command line of top-level `parts`, as a PowerShell command that
+    /// is only parts gives one.
+    pub(super) const fn of(parts: Vec<Part>) -> Self {
+        Self {
+            parts,
+            nested: Vec::new(),
+            compound: false,
+        }
+    }
+}
+
 impl Part {
+    /// The part of `words`, with no assignment or wrapper before them.
+    pub(super) const fn of(words: Vec<Word>) -> Self {
+        Self {
+            assignments: Vec::new(),
+            assignment_expands: false,
+            wrapped: false,
+            words,
+        }
+    }
+
     /// The command these words form, its assignments and wrappers set
     /// aside. Assignments alone are a part with no words, since they change
     /// what later parts run.

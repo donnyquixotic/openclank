@@ -172,7 +172,7 @@ impl CommandBackend for Backend {
 
     fn locate(&self, program: &str) -> Option<PathBuf> {
         std::env::split_paths(self.environment.path()?)
-            .map(|directory| self.workspace.join(directory).join(program))
+            .flat_map(|directory| super::named(&self.workspace.join(directory), program))
             .find(|candidate| super::executable(candidate))
     }
 
