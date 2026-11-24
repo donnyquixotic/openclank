@@ -100,27 +100,40 @@ fn anything_else_is_not_plain() {
 }
 
 #[test]
-fn text_that_isnt_plain_is_searched_word_by_word_from_every_start() {
-    let Reading::Opaque(runs) =
-        read("if ($ok) { & \"git\" PUSH '--force' }; Write-Output `\n@\"\nrm -rf x\n\"@")
-    else {
+fn text_that_isnt_plain_is_its_words_read_alike_from_a_rule_and_a_script() {
+    let Reading::Opaque(found) = read(
+        "if ($ok) { & \"C:\\Tools\\GIT.exe\" -C 'my repo' P`ush '--force' }; $out=npm --prefix=app publish\n@\"\nrm -rf x\n\"@",
+    ) else {
         panic!("not plain");
     };
-    let starts: Vec<String> = every_start(&runs)
-        .map(|part| {
-            part.words()
-                .iter()
-                .map(Word::text)
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect();
-    for expected in ["git push --force", "push --force", "remove-item -rf x"] {
-        assert!(
-            starts.iter().any(|start| start == expected),
-            "{expected}: {starts:?}"
-        );
-    }
+    let texts: Vec<&str> = found.iter().map(Word::text).collect();
+    assert_eq!(
+        texts,
+        [
+            "if",
+            "ok",
+            "git",
+            "-c",
+            "my",
+            "repo",
+            "push",
+            "--force",
+            "out",
+            "npm",
+            "--prefix",
+            "app",
+            "publish",
+            "remove-item",
+            "-rf",
+            "x"
+        ]
+    );
+    assert_eq!(found[2].written(), r"c:\tools\git.exe");
+    let rule = Rule::parse(Decision::Deny, "npm --prefix=app publish", Path::new("")).unwrap();
+    assert!(mentions(&found, &rule));
+    let rule = Rule::parse(Decision::Deny, "publish npm", Path::new("")).unwrap();
+    assert!(!mentions(&found, &rule));
+    assert!(mentions_push(&found));
 }
 
 #[test]

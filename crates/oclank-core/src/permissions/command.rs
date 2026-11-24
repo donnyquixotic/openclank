@@ -222,7 +222,11 @@ pub(super) fn word_lists(text: &str) -> Option<Vec<Vec<Word>>> {
 /// `-Parameter:value`. Every check of what a word names reads it through
 /// this.
 pub(super) fn values(word: &Word) -> impl Iterator<Item = &str> {
-    let text = word.text();
+    values_of(word.text())
+}
+
+/// [`values`] of a word's `text`.
+pub(super) fn values_of(text: &str) -> impl Iterator<Item = &str> {
     let value = text
         .starts_with('-')
         .then(|| text.split_once('=').or_else(|| text.split_once(':')))

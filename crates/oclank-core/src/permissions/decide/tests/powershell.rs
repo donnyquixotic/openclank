@@ -339,3 +339,35 @@ ask = ["npm publish"]"#,
         );
     }
 }
+
+#[test]
+fn a_script_is_read_by_its_words_so_quoting_and_folders_hide_nothing() {
+    let fixture = fixture(r#"deny = ["npm --prefix=app publish"]"#, None);
+    for mode in MODES {
+        for command in [
+            "if ($true) { git -C 'my repo' push --force }",
+            "$out=npm --prefix=app publish",
+            r"if ($true) { & 'C:\Tools\git.exe' push origin +main }",
+        ] {
+            let verdict = fixture.powershell(mode, command);
+            assert_eq!(verdict.decision, Deny, "{mode:?} {command}");
+            assert!(
+                verdict.reason.contains("write the command plainly"),
+                "{command}"
+            );
+        }
+    }
+    for command in [
+        r"if ($true) { C:\Tools\git.exe push }",
+        "if ($x) { git -C 'my repo' push }",
+        "$r = git `\n  p`ush",
+    ] {
+        assert_eq!(
+            fixture.powershell(FullAuto, command).decision,
+            Ask,
+            "{command}"
+        );
+    }
+    let unrelated = "if ($x) { Write-Output 'publish the npm docs' }";
+    assert_eq!(fixture.powershell(FullAuto, unrelated).decision, Allow);
+}
