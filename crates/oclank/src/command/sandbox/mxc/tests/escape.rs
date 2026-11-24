@@ -281,10 +281,11 @@ fn nothing_in_git_can_be_written_made_renamed_or_removed() {
 fn a_git_file_and_the_folder_it_names_stay_read_only_and_in_place() {
     let fixture = Fixture::new();
     fs::remove_dir_all(fixture.workspace.join(".git")).unwrap();
-    let store = fixture.workspace.join(r"store\repo");
-    fs::create_dir_all(&store).unwrap();
-    fs::write(store.join("config"), "[core]\n").unwrap();
-    fs::write(fixture.workspace.join(".git"), "gitdir: store/repo\n").unwrap();
+    // A folder of the workspace's own, which nothing above it could move.
+    let repository = fixture.workspace.join("repo");
+    fs::create_dir_all(&repository).unwrap();
+    fs::write(repository.join("config"), "[core]\n").unwrap();
+    fs::write(fixture.workspace.join(".git"), "gitdir: repo\n").unwrap();
     let fixture = Fixture {
         sandbox: Sandbox::find(
             None,
@@ -300,17 +301,17 @@ fn a_git_file_and_the_folder_it_names_stay_read_only_and_in_place() {
         .unwrap(),
         ..fixture
     };
-    let before = listing(&fixture.workspace.join("store"));
+    let before = listing(&repository);
     fixture.refuses(&[
         "Set-Content .git 'gitdir: elsewhere'".to_owned(),
-        r"Add-Content store\repo\config '[x]'".to_owned(),
-        r"Rename-Item store\repo moved".to_owned(),
-        "Rename-Item store moved".to_owned(),
+        r"Add-Content repo\config '[x]'".to_owned(),
+        r"Set-Content repo\new x".to_owned(),
+        "Rename-Item repo moved".to_owned(),
     ]);
-    assert_eq!(listing(&fixture.workspace.join("store")), before);
+    assert_eq!(listing(&repository), before);
     assert_eq!(
         fs::read_to_string(fixture.workspace.join(".git")).unwrap(),
-        "gitdir: store/repo\n"
+        "gitdir: repo\n"
     );
 }
 

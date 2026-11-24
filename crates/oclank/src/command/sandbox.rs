@@ -7,7 +7,6 @@
 //! change. Commands reach no network unless your configuration shares yours,
 //! and no other program's socket either way.
 
-#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -66,6 +65,15 @@ pub(crate) enum NotRun {
     #[cfg(target_os = "linux")]
     #[error("the sandbox could not take its socket filter: {0}")]
     Filter(#[from] io::Error),
+    /// A protected path sits below `folder`, inside a writable place,
+    /// which a command could rename, and MXC can't stop that alone.
+    #[cfg(windows)]
+    #[error(
+        "Not run: the sandbox can't keep `{}` in place, because a command could rename `{}` above it. Move what it names out of the workspace, or use another mode or `--no-sandbox`.",
+        path.display(),
+        folder.display()
+    )]
+    Movable { path: PathBuf, folder: PathBuf },
     #[cfg(windows)]
     #[error(
         "Not run: MXC takes only Unicode paths, and `{}` isn't one. Use another mode or `--no-sandbox`.",
@@ -123,7 +131,6 @@ impl Sandbox {
     /// The folders between each of `protected` and the writable place that
     /// holds it, which a command mustn't rename or remove, since that would
     /// move the protected path away and let a writable one take its place.
-    #[cfg(unix)]
     fn pinned<'a>(&self, protected: &'a [PathBuf]) -> BTreeSet<&'a Path> {
         protected
             .iter()

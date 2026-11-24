@@ -104,3 +104,30 @@ fn the_protected_paths_are_found_under_a_drive() {
         [".git", ".oclank", "own"].map(|folder| workspace.join(folder))
     );
 }
+
+#[test]
+fn nothing_runs_where_a_command_could_rename_a_folder_above_a_protected_path() {
+    let root = crate::fixture::Scratch::created("movable");
+    let workspace = std::fs::canonicalize(&root).unwrap();
+    std::fs::create_dir_all(workspace.join(r"store\repo")).unwrap();
+    std::fs::create_dir_all(workspace.join("repo")).unwrap();
+    let sandbox = Sandbox {
+        launcher: std::path::PathBuf::from("oclank.exe"),
+        workspace: workspace.clone(),
+        temp: workspace.join("temp"),
+        own: Vec::new(),
+        network: false.into(),
+    };
+    let environment = Environment::new(std::env::vars_os(), &[]);
+    let launch = || sandbox.launch(Path::new("pwsh.exe"), "Get-Date", &environment);
+    std::fs::write(workspace.join(".git"), "gitdir: store/repo\n").unwrap();
+    let Err(NotRun::Movable { path, folder }) = launch() else {
+        panic!("a launch below a movable folder");
+    };
+    assert_eq!(
+        (path, folder),
+        (workspace.join(r"store\repo"), workspace.join("store"))
+    );
+    std::fs::write(workspace.join(".git"), "gitdir: repo\n").unwrap();
+    assert!(launch().is_ok());
+}
