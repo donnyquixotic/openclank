@@ -22,13 +22,12 @@ impl Session {
         self.change_mode(mode)
     }
 
-    /// Why full-auto can't start, as the command backend says or, without
-    /// one, as the session was set up to say.
+    /// Why full-auto can't start, as the command backend says; nothing
+    /// stops it where no command runs.
     fn full_auto_refused(&self) -> Option<String> {
-        match &self.shell {
-            Some(shell) => shell.full_auto().err(),
-            None => self.full_auto_without_shell.clone(),
-        }
+        self.shell
+            .as_ref()
+            .and_then(|shell| shell.full_auto().err())
     }
 
     /// Records `mode` as the mode from now on, unless it already is.

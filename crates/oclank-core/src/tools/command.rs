@@ -56,6 +56,21 @@ pub trait CommandBackend: Send + Sync {
     ///
     /// Returns the failure to make the temp directory.
     fn in_workspace(&self, workspace: &mut Workspace) -> io::Result<Arc<dyn CommandBackend>>;
+
+    /// The shell every command runs in.
+    fn shell(&self) -> Shell;
+}
+
+/// The shell a backend runs commands in, which decides how the `shell` tool
+/// describes itself and how a command is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shell {
+    /// bash, or `/bin/sh` where there is no bash.
+    Posix,
+    /// PowerShell 7, `pwsh`.
+    PowerShell,
+    /// Windows PowerShell 5.1, which has no `&&` or `||`.
+    WindowsPowerShell,
 }
 
 /// How full-auto runs the commands it doesn't ask about.

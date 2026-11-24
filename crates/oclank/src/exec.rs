@@ -206,16 +206,22 @@ fn stop() -> io::Result<impl Future<Output = u8> + Send> {
     }))
 }
 
-/// Resolves to Ctrl-C's exit code on Ctrl-C. The handler is installed
-/// before this returns, so no interrupt between here and the first poll is
-/// lost.
+/// Resolves to Ctrl-C's exit code on Ctrl-C or Ctrl-Break. The handlers
+/// are installed before this returns, so no interrupt between here and the
+/// first poll is lost.
 #[cfg(windows)]
 fn stop() -> io::Result<impl Future<Output = u8> + Send> {
-    let mut interrupts = tokio::signal::windows::ctrl_c()?;
-    Ok(async move {
-        interrupts.recv().await;
-        CANCELLED
-    })
+    use std::task::Poll;
+    use tokio::signal::windows::{ctrl_break, ctrl_c};
+    let mut interrupts = ctrl_c()?;
+    let mut breaks = ctrl_break()?;
+    Ok(std::future::poll_fn(move |context| {
+        if interrupts.poll_recv(context).is_ready() || breaks.poll_recv(context).is_ready() {
+            Poll::Ready(CANCELLED)
+        } else {
+            Poll::Pending
+        }
+    }))
 }
 
 /// The first failure to print, kept so `exec` can report it once the

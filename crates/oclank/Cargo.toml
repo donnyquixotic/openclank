@@ -35,6 +35,10 @@ libc = { workspace = true }
 # Killing a command's process group.
 rustix = { workspace = true, features = ["process"] }
 
+[target.'cfg(windows)'.dependencies]
+process-wrap = { workspace = true }
+win32job = { workspace = true }
+
 [dev-dependencies]
 oclank-tui = { workspace = true, features = ["test-support"] }
 oclank-core = { workspace = true, features = ["test-support"] }

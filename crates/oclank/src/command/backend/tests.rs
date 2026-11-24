@@ -13,6 +13,7 @@ use super::*;
 fn sandboxed(shell: &Path, work: &Path, runs: FullAuto) -> Backend {
     Backend {
         shell: shell.to_owned(),
+        runs_in: Shell::Posix,
         workspace: work.to_owned(),
         environment: Environment::new(
             [

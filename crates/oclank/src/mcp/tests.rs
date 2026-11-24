@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Servers, plain, start};
 use crate::config::McpServer;
-use crate::fixture::Scratch;
+use crate::fixture::{Scratch, ends_within, running};
 
 /// A stdio server for the tests. Its first argument picks the protocol:
 /// `current` answers `server/discover`, `legacy` refuses it and needs
@@ -25,7 +25,7 @@ use crate::fixture::Scratch;
 const SERVER: &str = r#"
 import json, subprocess, sys, time
 mode, log = sys.argv[1], sys.argv[2]
-child = subprocess.Popen(["sh", "-c", "trap '' INT; exec sleep 30"])
+child = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); time.sleep(30)"])
 with open(log + ".child", "w") as f:
     f.write(str(child.pid))
 if mode == "exit":
@@ -74,7 +74,8 @@ fn server(dir: &Path, mode: &str) -> McpServer {
     let script = dir.join("server.py");
     fs::write(&script, SERVER).unwrap();
     McpServer {
-        command: "python3".to_owned(),
+        // Windows's Python installs as `python`.
+        command: if cfg!(windows) { "python" } else { "python3" }.to_owned(),
         args: vec![
             script.display().to_string(),
             mode.to_owned(),
@@ -221,22 +222,17 @@ fn a_server_starts_only_in_a_folder_it_lists_or_one_inside_it() {
 fn ending_the_session_leaves_no_process_in_a_servers_group() {
     let dir = Scratch::created("mcp");
     let (servers, _) = started(&dir, &[("srv", server(&dir, "current"))]);
-    let child: i32 = fs::read_to_string(dir.join("current.log.child"))
+    let child: u32 = fs::read_to_string(dir.join("current.log.child"))
         .unwrap()
         .parse()
         .unwrap();
-    let alive = || {
-        rustix::process::Pid::from_raw(child)
-            .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
-    };
-    assert!(alive());
+    assert!(running(child));
     drop(servers);
     // The child is reaped by its own parent's exit, which may take a moment.
-    let gone = Instant::now() + Duration::from_secs(5);
-    while alive() && Instant::now() < gone {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(!alive(), "the server's child still runs");
+    assert!(
+        ends_within(child, Duration::from_secs(5)),
+        "the server's child still runs"
+    );
 }
 
 #[test]
