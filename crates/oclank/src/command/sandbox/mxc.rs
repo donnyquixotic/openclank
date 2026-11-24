@@ -10,7 +10,7 @@
 
 use std::ffi::OsStr;
 use std::iter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mxc_sdk::v1::configs::ProcessContainerConfig;
@@ -29,6 +29,10 @@ use crate::command::runner::{Launch, powershell_arguments};
 
 /// The argument that makes `oclank` the launcher.
 const LAUNCH: &str = "--mxc-launch";
+
+/// The variables MXC needs to start a process, and the only ones the probe
+/// gets.
+const PROBE_VARIABLES: [&str; 3] = ["SystemRoot", "SystemDrive", "LOCALAPPDATA"];
 
 /// The variable that carries the launcher its request.
 const REQUEST: &str = "OCLANK_MXC_REQUEST";
@@ -60,32 +64,34 @@ impl Sandbox {
         _path: Option<&OsStr>,
         workspace: &Path,
         temp: &Path,
-        own: &[std::path::PathBuf],
+        own: &[PathBuf],
         network: bool,
     ) -> Result<Self, Unavailable> {
         let probe = v1::probe(None).map_err(|error| Unavailable::NoMxc(error.to_string()))?;
         if let Some(error) = probe.error.filter(|_| probe.tier.is_none()) {
             return Err(Unavailable::NoMxc(error));
         }
+        let (workspace, temp) = (real(workspace), real(temp));
+        let launcher = launcher(&[&workspace, &temp])?;
         Ok(Self {
-            launcher: std::env::current_exe()
-                .map_err(|error| Unavailable::Mxc(error.to_string()))?,
-            workspace: real(workspace),
-            temp: real(temp),
+            launcher,
+            workspace,
+            temp,
             own: own.to_vec(),
             network: network.into(),
         })
     }
 
-    /// The sandbox's name, once a command ran in it.
+    /// The sandbox's name, once a command ran in it: Windows's own
+    /// `cmd.exe`, named by its path so that a workspace's `cmd.exe` can't
+    /// stand in for it, with only the variables MXC needs.
     ///
     /// # Errors
     ///
     /// Returns [`Unavailable::NotRun`] when no command could start, and
     /// [`Unavailable::Mxc`] with MXC's complaint for any other failure.
     pub(crate) fn probe(&self) -> Result<String, Unavailable> {
-        let request = self.request("cmd.exe /d /c exit 0".to_owned())?;
-        let environment = environment(std::env::vars_os()).map_err(Unavailable::Mxc)?;
+        let (request, environment) = self.probe_request()?;
         match v1::run(container(&request, environment), v1::RunOptions::default()) {
             Ok(ran) if ran.outcome == WaitResult::Exited(0) => Ok("MXC".to_owned()),
             Ok(ran) => Err(Unavailable::Mxc(format!(
@@ -95,6 +101,19 @@ impl Sandbox {
             ))),
             Err(error) => Err(Unavailable::Mxc(error.to_string())),
         }
+    }
+
+    /// What the probe runs, and the variables it runs with.
+    fn probe_request(&self) -> Result<(Request, Vec<(String, String)>), Unavailable> {
+        let root = std::env::var_os("SystemRoot")
+            .ok_or_else(|| Unavailable::Mxc("SystemRoot isn't set".to_owned()))?;
+        let cmd = Path::new(&root).join(r"System32\cmd.exe");
+        let request = self.request(format!("{} /d /c exit 0", quoted(&text(&cmd)?)))?;
+        let variables = PROBE_VARIABLES
+            .iter()
+            .filter_map(|name| Some(((*name).into(), std::env::var_os(name)?)));
+        let environment = environment(variables).map_err(Unavailable::Mxc)?;
+        Ok((request, environment))
     }
 
     /// `command` in PowerShell at `shell` in this sandbox, in the workspace
@@ -163,6 +182,19 @@ impl Sandbox {
             network: self.network(),
         })
     }
+}
+
+/// This `oclank`, links followed, which launches each command outside the
+/// container, so it mustn't be in any of `outside`, where a command could
+/// put its own in its place.
+fn launcher(outside: &[&Path]) -> Result<PathBuf, Unavailable> {
+    let launcher = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| Unavailable::Mxc(error.to_string()))?;
+    if outside.iter().any(|place| launcher.starts_with(place)) {
+        return Err(Unavailable::Replaceable(launcher));
+    }
+    Ok(launcher)
 }
 
 /// `path` as you would type it, as MXC takes it.
