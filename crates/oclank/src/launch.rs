@@ -520,10 +520,11 @@ const fn sandbox_check(mode: PermissionMode, sandboxing: Sandboxing) -> SandboxC
 
 /// `folder` as you'd type it, under your home as `~`.
 fn shown_folder(folder: &Path) -> String {
+    let folder = oclank_core::workspace::plain(folder);
     let under_home = env::home_dir().and_then(|home| folder.strip_prefix(home).ok());
     match under_home {
         Some(under) if under.as_os_str().is_empty() => "~".to_owned(),
-        Some(under) => format!("~/{}", under.display()),
+        Some(under) => format!("~{}{}", std::path::MAIN_SEPARATOR, under.display()),
         None => folder.display().to_string(),
     }
 }

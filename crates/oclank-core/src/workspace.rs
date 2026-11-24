@@ -131,7 +131,7 @@ impl Workspace {
         let shown = match path.strip_prefix(&self.root) {
             Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
             Ok(relative) => relative.display().to_string(),
-            Err(_) => path.display().to_string(),
+            Err(_) => plain(&path).display().to_string(),
         };
         Ok(Location {
             requested: requested.to_owned(),
@@ -273,17 +273,43 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
+/// Whether `path` names a `.git` or an `.oclank/config.toml`, also as
+/// Windows reads a name: in any case, without trailing dots and spaces, and
+/// without a `:stream` after it.
 fn protected_name(path: &Path) -> bool {
     let mut names = path.components().filter_map(|component| match component {
-        Component::Normal(name) => Some(name),
+        Component::Normal(name) => Some(windows_name(&name.to_string_lossy())),
         _ => None,
     });
     let mut previous = None;
     names.any(|name| {
-        let config = previous == Some(".oclank") && name == "config.toml";
-        previous = name.to_str();
-        name == ".git" || config
+        let config = previous.as_deref() == Some(".oclank") && name == "config.toml";
+        let git = name == ".git";
+        previous = Some(name);
+        git || config
     })
+}
+
+/// The file `name` opens on Windows, in lower case: up to its first `:`,
+/// without trailing dots and spaces.
+fn windows_name(name: &str) -> String {
+    let file = name.split(':').next().unwrap_or(name);
+    file.trim_end_matches(['.', ' ']).to_lowercase()
+}
+
+/// `path` without the `\\?\` prefix a resolved path has on Windows, as you
+/// would type it and as `git` takes it; any other path as it is.
+#[must_use]
+pub fn plain(path: &Path) -> PathBuf {
+    let shown = path.as_os_str().to_string_lossy();
+    match shown.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        Some(rest) => rest.strip_prefix(r"UNC\").map_or_else(
+            || path.to_owned(),
+            |share| PathBuf::from(format!(r"\\{share}")),
+        ),
+        None => path.to_owned(),
+    }
 }
 
 pub mod worktree;

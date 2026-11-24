@@ -40,7 +40,7 @@ fn paths_resolve_against_the_workspace_and_say_whether_they_are_inside() {
     assert!(!absolute.inside());
     assert_eq!(
         absolute.shown(),
-        root.parent().unwrap().display().to_string()
+        plain(root.parent().unwrap()).display().to_string()
     );
 }
 
@@ -54,7 +54,7 @@ fn the_sessions_temp_directory_is_inside_and_shown_absolute() {
     let temp = root.join("temp").join("notes.txt");
     let located = workspace.locate(temp.to_str().unwrap()).unwrap();
     assert!(located.inside());
-    assert_eq!(located.shown(), temp.display().to_string());
+    assert_eq!(located.shown(), plain(&temp).display().to_string());
     assert!(!workspace.locate("..").unwrap().inside());
     assert!(!workspace.locate("../tempest").unwrap().inside());
 }
@@ -182,4 +182,61 @@ fn a_head_that_isnt_a_regular_file_is_not_read() {
     let root = Scratch::new();
     fs::create_dir_all(root.join(".git/HEAD")).unwrap();
     assert_eq!(branch(&root), None);
+}
+
+#[test]
+fn git_and_the_project_config_are_protected_however_windows_would_spell_them() {
+    let root = Scratch::new();
+    root.file(".git/config", "");
+    root.file(".oclank/config.toml", "");
+    let workspace = Workspace::open(&root, &[]).unwrap();
+    // On Windows a stream name may not resolve; refusing to locate it
+    // protects it as well.
+    let refused = |requested: &str| {
+        workspace.locate(requested).is_err_and(|_| cfg!(windows))
+            || workspace
+                .locate(requested)
+                .is_ok_and(|location| workspace.is_protected(&location))
+    };
+    for requested in [
+        ".git/config",
+        ".GIT/config",
+        ".Git/hooks/pre-commit",
+        ".git./config",
+        ".git. /config",
+        ".git::$INDEX_ALLOCATION/config",
+        ".oclank/CONFIG.TOML",
+        ".oclank/config.toml.",
+        ".OCLANK/config.toml::$DATA",
+    ] {
+        assert!(refused(requested), "{requested}");
+    }
+    for requested in [
+        ".github/workflows/ci.yml",
+        ".gitignore",
+        ".oclank/rules.toml",
+    ] {
+        assert!(!refused(requested), "{requested}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn on_windows_a_short_name_is_protected_and_a_folder_is_one_project_in_any_case() {
+    let root = Scratch::new();
+    root.file(".git/config", "");
+    root.file("Proj/src/lib.rs", "");
+    let workspace = Workspace::open(&root, &[]).unwrap();
+    // Only volumes that keep short names have one for `.git`.
+    if fs::canonicalize(root.join("GIT~1")).is_ok_and(|real| real.ends_with(".git")) {
+        let location = workspace.locate(r"GIT~1\config").unwrap();
+        assert!(workspace.is_protected(&location));
+    }
+    let shown = plain(&root).display().to_string();
+    let upper = Workspace::open(Path::new(&format!(r"{shown}\PROJ")), &[]).unwrap();
+    let lower = Workspace::open(Path::new(&format!(r"{shown}\proj")), &[]).unwrap();
+    assert_eq!(upper.root(), lower.root());
+    let outside = workspace.locate(r"C:\Windows").unwrap();
+    assert!(!outside.inside());
+    assert_eq!(outside.shown(), r"C:\Windows");
 }
