@@ -56,10 +56,6 @@ pub(crate) const COMMANDS: &str =
 pub(crate) const COMMANDS: &str =
     "available in PowerShell; Ctrl-C and a timeout end everything the command started";
 
-/// Doctor's line on the sandbox on Windows, which has none.
-#[cfg(not(unix))]
-pub(crate) const NO_WINDOWS_SANDBOX: &str = "none on Windows. Full-auto needs --no-sandbox";
-
 /// Why a session could not start.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum LaunchError {

@@ -15,9 +15,7 @@ use oclank_core::workspace::Workspace;
 
 use super::environment::Environment;
 use super::runner::Launch;
-#[cfg(unix)]
 use super::sandbox;
-#[cfg(unix)]
 use super::temp::TempDir;
 
 /// What every command of a session runs with.
@@ -33,10 +31,8 @@ pub(super) struct Backend {
     /// Whether sandboxed commands share your network.
     pub(super) network: AtomicBool,
     /// OpenClank's configuration and data directories.
-    #[cfg(unix)]
     pub(super) own: Vec<PathBuf>,
     /// The session's temp directory, where sandboxed commands write.
-    #[cfg(unix)]
     pub(super) temp: TempDir,
     /// How full-auto runs commands, settled the first time it starts.
     pub(super) full_auto: OnceLock<Placing>,
@@ -44,7 +40,6 @@ pub(super) struct Backend {
 
 /// Where full-auto runs the commands it doesn't ask about.
 pub(super) enum Placing {
-    #[cfg(unix)]
     Sandbox(sandbox::Sandbox),
     Unsandboxed,
 }
@@ -59,23 +54,13 @@ pub(super) enum Placing {
 ///
 /// Returns the failure to find a shell or to make the session's temp
 /// directory.
-#[cfg_attr(
-    not(unix),
-    expect(
-        unused_variables,
-        clippy::needless_pass_by_ref_mut,
-        reason = "only the sandbox on Linux and macOS keeps OpenClank's own directories read-only and adds its temp directory to the workspace"
-    )
-)]
 pub(crate) fn open(
     workspace: &mut Workspace,
     excluded: &[String],
     runs: FullAuto,
     own: &[PathBuf],
 ) -> io::Result<Arc<dyn CommandBackend>> {
-    #[cfg(unix)]
     let temp = TempDir::create()?;
-    #[cfg(unix)]
     workspace.add_temp(temp.path())?;
     let (shell, runs_in) = super::shell(std::env::var_os("PATH").as_deref(), workspace.root())?;
     Ok(Arc::new(Backend {
@@ -85,9 +70,7 @@ pub(crate) fn open(
         environment: Environment::new(std::env::vars_os(), excluded),
         unsandboxed: runs == FullAuto::Unsandboxed,
         network: (runs == FullAuto::SandboxedWithNetwork).into(),
-        #[cfg(unix)]
         own: own.to_vec(),
-        #[cfg(unix)]
         temp,
         full_auto: OnceLock::new(),
     }))
@@ -105,16 +88,19 @@ impl Backend {
         }
     }
 
-    /// Starts full-auto: never in your home directory or `/`, where the
+    /// Starts full-auto: never in your home directory or at a root, where the
     /// sandbox would protect nothing, and only once one command ran in the
     /// sandbox, unless it is off.
     fn start_full_auto(&self) -> Result<Placing, String> {
         let real = |path: &Path| fs::canonicalize(path).ok();
         let workspace = real(&self.workspace);
-        if workspace.as_deref() == Some(Path::new("/"))
+        // A root has no parent: `/`, or a drive's on Windows.
+        if workspace
+            .as_deref()
+            .is_some_and(|path| path.parent().is_none())
             || std::env::home_dir().is_some_and(|home| real(&home) == workspace)
         {
-            return Err("Full-auto doesn't start in your home directory or /, where the sandbox would protect nothing. Start it in a project folder.".to_owned());
+            return Err("Full-auto doesn't start in your home directory or at a root, such as / or C:\\, where the sandbox would protect nothing. Start it in a project folder.".to_owned());
         }
         match self.runs() {
             FullAuto::Unsandboxed => Ok(Placing::Unsandboxed),
@@ -124,7 +110,6 @@ impl Backend {
     }
 
     /// The sandbox for full-auto, with the `network` or without.
-    #[cfg(unix)]
     fn sandbox(&self, network: bool) -> Result<Placing, String> {
         sandbox::Sandbox::find(
             self.environment.path(),
@@ -142,15 +127,6 @@ impl Backend {
         })
     }
 
-    #[cfg(not(unix))]
-    #[expect(
-        clippy::unused_self,
-        reason = "the same signature as the sandbox's on Linux and macOS"
-    )]
-    fn sandbox(&self, _network: bool) -> Result<Placing, String> {
-        Err(format!("sandbox: {}", crate::launch::NO_WINDOWS_SANDBOX))
-    }
-
     /// How `call` starts where `sandbox` says.
     fn launch(&self, call: &ShellCall, sandbox: Sandbox) -> Result<Launch, CommandError> {
         match (sandbox, self.full_auto.get()) {
@@ -160,7 +136,6 @@ impl Backend {
                 &self.workspace,
                 &self.environment,
             )),
-            #[cfg(unix)]
             (
                 Sandbox::Sandboxed | Sandbox::SandboxedWithNetwork,
                 Some(Placing::Sandbox(sandbox)),
@@ -169,6 +144,10 @@ impl Backend {
                 .map_err(|error| match error {
                     #[cfg(target_os = "linux")]
                     sandbox::NotRun::Filter(error) => CommandError::Start(error),
+                    #[cfg(windows)]
+                    unrun @ (sandbox::NotRun::Unicode(_) | sandbox::NotRun::Request(_)) => {
+                        CommandError::NotRun(unrun.to_string())
+                    }
                     linked @ sandbox::NotRun::Linked { .. } => {
                         CommandError::NotRun(linked.to_string())
                     }
@@ -212,16 +191,13 @@ impl CommandBackend for Backend {
 
     fn set_network(&self, network: bool) {
         self.network.store(network, Ordering::Relaxed);
-        #[cfg(unix)]
         if let Some(Placing::Sandbox(sandbox)) = self.full_auto.get() {
             sandbox.share_network(network);
         }
     }
 
     fn in_workspace(&self, workspace: &mut Workspace) -> io::Result<Arc<dyn CommandBackend>> {
-        #[cfg(unix)]
         let temp = TempDir::create()?;
-        #[cfg(unix)]
         workspace.add_temp(temp.path())?;
         Ok(Arc::new(Self {
             shell: self.shell.clone(),
@@ -230,9 +206,7 @@ impl CommandBackend for Backend {
             environment: self.environment.clone(),
             unsandboxed: self.unsandboxed,
             network: self.network.load(Ordering::Relaxed).into(),
-            #[cfg(unix)]
             own: self.own.clone(),
-            #[cfg(unix)]
             temp,
             full_auto: OnceLock::new(),
         }))

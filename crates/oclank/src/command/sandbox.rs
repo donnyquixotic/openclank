@@ -1,5 +1,5 @@
 //! The sandbox full-auto's commands run in: bubblewrap on Linux, Seatbelt
-//! on macOS. Everything is read-only but the workspace and the session's temp
+//! on macOS, Microsoft's MXC process container on Windows. Everything is read-only but the workspace and the session's temp
 //! directory, and within those the workspace's `.git` and `.oclank` and
 //! OpenClank's own files stay read-only, so a Git command that writes `.git`
 //! has to run outside. A command doesn't run when the path to one of these
@@ -7,12 +7,12 @@
 //! change. Commands reach no network unless your configuration shares yours,
 //! and no other program's socket either way.
 
+#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::io;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,6 +20,8 @@ use super::temp::TempDir;
 
 #[cfg(target_os = "linux")]
 mod bubblewrap;
+#[cfg(windows)]
+mod mxc;
 #[cfg(target_os = "macos")]
 mod seatbelt;
 #[cfg(target_os = "linux")]
@@ -29,6 +31,8 @@ mod seccomp;
 pub(in crate::command) use bubblewrap::members;
 #[cfg(target_os = "linux")]
 pub(crate) use bubblewrap::status;
+#[cfg(windows)]
+pub(crate) use mxc::{launched, status};
 #[cfg(target_os = "macos")]
 pub(crate) use seatbelt::status;
 
@@ -61,6 +65,15 @@ pub(crate) enum NotRun {
     #[cfg(target_os = "linux")]
     #[error("the sandbox could not take its socket filter: {0}")]
     Filter(#[from] io::Error),
+    #[cfg(windows)]
+    #[error(
+        "Not run: MXC takes only Unicode paths, and `{}` isn't one. Use another mode or `--no-sandbox`.",
+        .0.display()
+    )]
+    Unicode(PathBuf),
+    #[cfg(windows)]
+    #[error("Not run: the sandbox's request couldn't be written: {0}")]
+    Request(String),
 }
 
 /// Why commands can't run in the sandbox here.
@@ -83,6 +96,14 @@ pub(crate) enum Unavailable {
     #[cfg(target_os = "macos")]
     #[error("Seatbelt failed: {0}")]
     Seatbelt(String),
+    #[cfg(windows)]
+    #[error(
+        "this Windows has no MXC sandbox ({0}); it needs Windows 11 24H2 build 26100.9278 or 25H2 build 26200.9278, or later"
+    )]
+    NoMxc(String),
+    #[cfg(windows)]
+    #[error("MXC failed: {0}")]
+    Mxc(String),
     #[error(transparent)]
     NotRun(#[from] NotRun),
 }
@@ -101,6 +122,7 @@ impl Sandbox {
     /// The folders between each of `protected` and the writable place that
     /// holds it, which a command mustn't rename or remove, since that would
     /// move the protected path away and let a writable one take its place.
+    #[cfg(unix)]
     fn pinned<'a>(&self, protected: &'a [PathBuf]) -> BTreeSet<&'a Path> {
         protected
             .iter()
@@ -132,7 +154,7 @@ impl Sandbox {
                 while let [rest @ .., b'\r' | b'\n'] = named {
                     named = rest;
                 }
-                Some(self.workspace.join(OsStr::from_bytes(named)))
+                Some(self.workspace.join(os_str(named)?))
             });
         let mut protected = Vec::new();
         for path in std::iter::once(&git)
@@ -204,6 +226,23 @@ impl Sandbox {
     }
 }
 
+/// The path a `.git` file names, from its bytes.
+#[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as on Windows, where the bytes may not be UTF-8"
+)]
+fn os_str(bytes: &[u8]) -> Option<&OsStr> {
+    Some(std::os::unix::ffi::OsStrExt::from_bytes(bytes))
+}
+
+/// The path a `.git` file names, from its bytes, which Git for Windows
+/// writes as UTF-8.
+#[cfg(windows)]
+fn os_str(bytes: &[u8]) -> Option<&OsStr> {
+    std::str::from_utf8(bytes).ok().map(OsStr::new)
+}
+
 /// The parts of `path`, last first, `/` included and `.` left out.
 fn parts(path: &Path) -> Vec<OsString> {
     path.components()
@@ -252,4 +291,5 @@ pub(crate) fn unavailable(error: &Unavailable) -> String {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

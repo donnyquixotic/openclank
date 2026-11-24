@@ -491,7 +491,7 @@ fn full_auto_refuses_to_start_in_your_home_directory() {
     assert!(
         String::from_utf8(refused.stderr)
             .unwrap()
-            .contains("Full-auto doesn't start in your home directory or /"),
+            .contains("Full-auto doesn't start in your home directory or at a root"),
     );
 }
 

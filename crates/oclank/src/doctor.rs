@@ -167,15 +167,8 @@ fn checks(
 
 /// Whether a command runs in the sandbox here, with the `network` or
 /// without.
-#[cfg(unix)]
 fn sandbox(network: bool) -> String {
     crate::command::sandbox::status(network)
-}
-
-/// Whether a command runs in the sandbox here.
-#[cfg(not(unix))]
-fn sandbox(_network: bool) -> String {
-    launch::NO_WINDOWS_SANDBOX.to_owned()
 }
 
 /// Whether sessions can be kept in `dir`: a directory, or nothing yet,

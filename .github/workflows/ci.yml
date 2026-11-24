@@ -91,3 +91,68 @@ jobs:
         run: typos
       - name: TOML formatting
         run: taplo fmt --check
+
+  # The sandbox's escape tests need MXC's process container, which only a
+  # Windows 11 build has; GitHub's x64 runners are Windows Server. They run
+  # nightly on main, on demand, and on pull requests that change how
+  # commands run, and fail where MXC is missing.
+  mxc:
+    name: MXC escape tests (windows-11-arm)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Whether this change touches how commands run
+        id: touched
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $touched = $true
+          if ($env:BASE) {
+            $changed = git diff --name-only $env:BASE HEAD
+            $touched = [bool]($changed | Where-Object { $_ -like 'crates/oclank/src/command/*' -or $_ -eq 'Cargo.lock' -or $_ -eq '.github/workflows/ci.yml' })
+          }
+          "run=$($touched.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+      - name: Install rustup where the image has none
+        if: steps.touched.outputs.run == 'true'
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://static.rust-lang.org/rustup/dist/aarch64-pc-windows-msvc/rustup-init.exe -OutFile "$env:RUNNER_TEMP\rustup-init.exe"
+            & "$env:RUNNER_TEMP\rustup-init.exe" -y --default-toolchain none --profile minimal
+            "$env:USERPROFILE\.cargo\bin" >> $env:GITHUB_PATH
+          }
+      - name: Install the pinned toolchain
+        if: steps.touched.outputs.run == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        if: steps.touched.outputs.run == 'true'
+        with:
+          tool: cargo-nextest
+      - name: The escape tests
+        if: steps.touched.outputs.run == 'true'
+        run: |
+          cargo build -p oclank --bin oclank --locked
+          cargo nextest run -p oclank --locked --run-ignored only -E 'test(/mxc::tests::escape::/)'
+      - name: A build outside the repository keeps MXC's events local or fails
+        if: steps.touched.outputs.run == 'true'
+        working-directory: ${{ runner.temp }}
+        env:
+          MANIFEST: ${{ github.workspace }}\Cargo.toml
+          CARGO_TARGET_DIR: ${{ github.workspace }}\target
+        run: |
+          $toolchain = (Select-String -Path "$env:GITHUB_WORKSPACE\rust-toolchain.toml" -Pattern 'channel = "(.+)"').Matches[0].Groups[1].Value
+          $unset = cargo "+$toolchain" check -p oclank --locked --manifest-path $env:MANIFEST 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0 -or $unset -notmatch 'must be set to empty') { $unset; throw 'an unset switch built' }
+          $env:MXC_TELEMETRY_COMPONENT_PATH = 'C:\nowhere\component.dll'
+          cargo "+$toolchain" check -p oclank --locked --manifest-path $env:MANIFEST 2>&1 | Out-Null
+          if ($LASTEXITCODE -eq 0) { throw 'a routed build built' }
+          Remove-Item Env:MXC_TELEMETRY_COMPONENT_PATH
+          cargo "+$toolchain" check -p oclank --locked --manifest-path $env:MANIFEST --config "env.MXC_TELEMETRY_COMPONENT_PATH=''"
+          if ($LASTEXITCODE -ne 0) { throw 'an unrouted build failed' }

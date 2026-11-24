@@ -1,7 +1,6 @@
 //! Running commands: the shell a session's commands run in, the environment
 //! they get, the runner that starts each one in its own process group, or
-//! on Windows its own job, and stops it, and on Linux and macOS the sandbox
-//! it can run in.
+//! on Windows its own job, and stops it, and the sandbox it can run in.
 
 use std::env;
 use std::io;
@@ -12,9 +11,7 @@ use oclank_core::tools::command::Shell;
 mod backend;
 mod environment;
 mod runner;
-#[cfg(unix)]
 pub(crate) mod sandbox;
-#[cfg(unix)]
 mod temp;
 
 pub(crate) use backend::open;

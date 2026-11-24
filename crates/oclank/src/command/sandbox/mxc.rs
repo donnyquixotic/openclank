@@ -1,0 +1,307 @@
+//! MXC, the sandbox on Windows: each command runs in a process container of
+//! Microsoft Execution Containers, launched by OpenClank itself. The
+//! launcher, `oclank --mxc-launch`, gets the command's pipe and job from the
+//! runner as any command does, has MXC run the command attached to them, and
+//! exits as the command does; MXC ends what the command started when the
+//! launcher ends. The container reads every local drive and the registry,
+//! writes the workspace and the session's temp folder but not the protected
+//! paths, keeps its own windows but reaches no other program's, and reaches
+//! no network unless your configuration shares yours.
+
+use std::ffi::OsStr;
+use std::iter;
+use std::path::Path;
+use std::process::Command;
+
+use mxc_sdk::v1::configs::ProcessContainerConfig;
+use mxc_sdk::v1::{
+    self, ContainerRequest, Containment, FilesystemPolicy, NetworkAction, NetworkEgressPolicy,
+    NetworkIngressPolicy, NetworkPolicy, SpawnExtendedOptions, SpawnStdio, UiPolicy, WaitResult,
+};
+use oclank_core::workspace::plain;
+use serde::{Deserialize, Serialize};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows::core::PCWSTR;
+
+use super::{NotRun, Sandbox, Unavailable, real, status_line};
+use crate::command::environment::Environment;
+use crate::command::runner::{Launch, powershell_arguments};
+
+/// The argument that makes `oclank` the launcher.
+const LAUNCH: &str = "--mxc-launch";
+
+/// The variable that carries the launcher its request.
+const REQUEST: &str = "OCLANK_MXC_REQUEST";
+
+/// What the launcher runs, and where the container may write. Paths are as
+/// you would type them, which is how MXC takes them.
+#[derive(Serialize, Deserialize)]
+struct Request {
+    /// The command line, as Windows passes one to a program.
+    command: String,
+    directory: String,
+    writable: Vec<String>,
+    /// Read-only inside the writable places.
+    protected: Vec<String>,
+    network: bool,
+}
+
+impl Sandbox {
+    /// The sandbox for `workspace` and `temp`, its commands sharing your
+    /// network when `network` says, where the host has MXC's process
+    /// container.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unavailable::NoMxc`] where MXC's probe finds none, and
+    /// [`Unavailable::Mxc`] when OpenClank can't find its own executable to
+    /// launch commands with.
+    pub(crate) fn find(
+        _path: Option<&OsStr>,
+        workspace: &Path,
+        temp: &Path,
+        own: &[std::path::PathBuf],
+        network: bool,
+    ) -> Result<Self, Unavailable> {
+        let probe = v1::probe(None).map_err(|error| Unavailable::NoMxc(error.to_string()))?;
+        if let Some(error) = probe.error.filter(|_| probe.tier.is_none()) {
+            return Err(Unavailable::NoMxc(error));
+        }
+        Ok(Self {
+            launcher: std::env::current_exe()
+                .map_err(|error| Unavailable::Mxc(error.to_string()))?,
+            workspace: real(workspace),
+            temp: real(temp),
+            own: own.to_vec(),
+            network: network.into(),
+        })
+    }
+
+    /// The sandbox's name, once a command ran in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Unavailable::NotRun`] when no command could start, and
+    /// [`Unavailable::Mxc`] with MXC's complaint for any other failure.
+    pub(crate) fn probe(&self) -> Result<String, Unavailable> {
+        let request = self.request("cmd.exe /d /c exit 0".to_owned())?;
+        let environment = environment(std::env::vars_os()).map_err(Unavailable::Mxc)?;
+        match v1::run(container(&request, environment), v1::RunOptions::default()) {
+            Ok(ran) if ran.outcome == WaitResult::Exited(0) => Ok("MXC".to_owned()),
+            Ok(ran) => Err(Unavailable::Mxc(format!(
+                "a command in it ended {:?}: {}",
+                ran.outcome,
+                String::from_utf8_lossy(&ran.stderr).trim()
+            ))),
+            Err(error) => Err(Unavailable::Mxc(error.to_string())),
+        }
+    }
+
+    /// `command` in PowerShell at `shell` in this sandbox, in the workspace
+    /// with `environment`, and `TEMP` and `TMP` at the temp folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotRun::Linked`] when a protected folder is reached through
+    /// a link a command could change, and [`NotRun::Unicode`] for a path
+    /// MXC can't take.
+    pub(in crate::command) fn launch(
+        &self,
+        shell: &Path,
+        command: &str,
+        environment: &Environment,
+    ) -> Result<Launch, NotRun> {
+        let line = iter::once(text(shell)?)
+            .chain(powershell_arguments(command))
+            .map(|argument| quoted(&argument))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let request = self.request(line)?;
+        let mut launched = Command::new(&self.launcher);
+        launched
+            .arg(LAUNCH)
+            .current_dir(&self.workspace)
+            .env_clear()
+            .envs(environment.variables())
+            .env("TEMP", &self.temp)
+            .env("TMP", &self.temp)
+            .env(
+                REQUEST,
+                serde_json::to_string(&request)
+                    .map_err(|error| NotRun::Request(error.to_string()))?,
+            );
+        Ok(Launch { command: launched })
+    }
+
+    /// What the launcher runs `command` with.
+    fn request(&self, command: String) -> Result<Request, NotRun> {
+        let protected = self.protected()?;
+        Ok(Request {
+            command,
+            directory: text(&self.workspace)?,
+            writable: vec![text(&self.workspace)?, text(&self.temp)?],
+            protected: protected
+                .iter()
+                .map(|path| text(path))
+                .collect::<Result<_, _>>()?,
+            network: self.network(),
+        })
+    }
+}
+
+/// `path` as you would type it, as MXC takes it.
+fn text(path: &Path) -> Result<String, NotRun> {
+    plain(path)
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| NotRun::Unicode(path.to_owned()))
+}
+
+/// The container `request` asks for, with `environment` as its variables.
+fn container(request: &Request, environment: Vec<(String, String)>) -> ContainerRequest {
+    let mut config = ProcessContainerConfig::default();
+    // Read as in Codex; nothing grants a write.
+    config.capabilities = vec!["registryRead".to_owned()];
+    let mut readonly = local_drives();
+    readonly.extend(request.protected.iter().cloned());
+    ContainerRequest {
+        filesystem: Some(FilesystemPolicy {
+            readwrite_paths: request.writable.clone(),
+            readonly_paths: readonly,
+            ..FilesystemPolicy::default()
+        }),
+        network: request.network.then(everything),
+        // PowerShell can't start without its desktop; the container's other
+        // restrictions keep other programs' windows, the clipboard and
+        // keystrokes out of reach.
+        ui: Some(UiPolicy {
+            disable: false,
+            ..UiPolicy::default()
+        }),
+        containment: Containment::ProcessContainer(config),
+        working_directory: Some(request.directory.clone()),
+        environment: Some(environment),
+        ..ContainerRequest::new(request.command.clone())
+    }
+}
+
+/// The network in and out, your machine's loopback included, as on Linux.
+fn everything() -> NetworkPolicy {
+    NetworkPolicy {
+        egress: Some(NetworkEgressPolicy {
+            default: Some(NetworkAction::Allow),
+            ..NetworkEgressPolicy::default()
+        }),
+        ingress: Some(NetworkIngressPolicy {
+            default: Some(NetworkAction::Allow),
+            host_loopback: Some(NetworkAction::Allow),
+        }),
+        runtime_config: None,
+    }
+}
+
+/// `variables` as MXC takes them, without the launcher's request.
+///
+/// # Errors
+///
+/// Returns the name of a variable whose name or value isn't Unicode.
+fn environment(
+    variables: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Result<Vec<(String, String)>, String> {
+    variables
+        .into_iter()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case(REQUEST))
+        .map(|(name, value)| {
+            let shown = name.to_string_lossy().into_owned();
+            match (name.into_string(), value.into_string()) {
+                (Ok(name), Ok(value)) => Ok((name, value)),
+                _ => Err(format!(
+                    "MXC takes only Unicode variables, and `{shown}` isn't"
+                )),
+            }
+        })
+        .collect()
+}
+
+/// `argument` quoted for a Windows command line, as a program's C runtime
+/// splits it back: in quotes when it is empty or holds a space, a tab or a
+/// quote, with the backslashes before a quote doubled.
+fn quoted(argument: &str) -> String {
+    if !argument.is_empty() && !argument.contains([' ', '\t', '\n', '"']) {
+        return argument.to_owned();
+    }
+    let mut quoted = String::from('"');
+    let mut backslashes = 0;
+    for c in argument.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                quoted.extend(iter::repeat_n('\\', backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            c => {
+                quoted.extend(iter::repeat_n('\\', backslashes));
+                quoted.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    quoted.extend(iter::repeat_n('\\', backslashes * 2));
+    quoted.push('"');
+    quoted
+}
+
+/// Every local drive's root: Windows's drive letters, less network drives.
+#[expect(
+    unsafe_code,
+    reason = "GetLogicalDrives and GetDriveTypeW, the only way Windows lists its drives and tells a network one; each reads only a null-terminated string that outlives the call"
+)]
+fn local_drives() -> Vec<String> {
+    use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
+    // SAFETY: takes nothing and returns a bit mask.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26_u8)
+        .filter(|letter| mask & (1 << letter) != 0)
+        .map(|letter| format!("{}:\\", char::from(b'A' + letter)))
+        .filter(|root| {
+            let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+            // SAFETY: `wide` is null-terminated and lives past the call.
+            let kind = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
+            kind != DRIVE_REMOTE
+        })
+        .collect()
+}
+
+/// When this `oclank` is the launcher, runs the command its request names
+/// in the container and gives the code the command exited with, or why it
+/// couldn't run; `None` for any other `oclank`.
+pub(crate) fn launched() -> Option<Result<i32, String>> {
+    (std::env::args_os().nth(1).as_deref() == Some(OsStr::new(LAUNCH))).then(launch_requested)
+}
+
+fn launch_requested() -> Result<i32, String> {
+    let request = std::env::var(REQUEST).map_err(|error| format!("{REQUEST}: {error}"))?;
+    let request: Request =
+        serde_json::from_str(&request).map_err(|error| format!("{REQUEST}: {error}"))?;
+    let environment = environment(std::env::vars_os())?;
+    let mut options = SpawnExtendedOptions::default();
+    options.stdio = SpawnStdio::Inherit;
+    let mut child = v1::spawn_with_extended_options(container(&request, environment), options)
+        .map_err(|error| error.to_string())?;
+    match child.wait().map_err(|error| error.to_string())? {
+        WaitResult::Exited(code) => Ok(code),
+        WaitResult::TimedOut => Err("the sandboxed command timed out".to_owned()),
+    }
+}
+
+/// `doctor`'s line on the sandbox: whether a command runs in it here, with
+/// the `network` or without, tried in an empty temp folder.
+pub(crate) fn status(network: bool) -> String {
+    status_line(network, |temp| {
+        Sandbox::find(None, temp, temp, &[], network)?.probe()
+    })
+}
+
+#[cfg(test)]
+mod tests;

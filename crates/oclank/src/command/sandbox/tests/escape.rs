@@ -11,6 +11,8 @@ use std::os::unix::net::{SocketAddr, UnixDatagram};
 
 use oclank_core::record::SessionId;
 
+use std::os::unix::ffi::OsStrExt as _;
+
 use super::*;
 
 /// A file outside the workspace, its content and mode checked unchanged
