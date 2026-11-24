@@ -2,14 +2,35 @@ use super::*;
 
 mod escape;
 
-/// A request with `network`, writing `C:\work` and its temp folder.
+/// A request with `network`, reading the drives a host with an empty DVD
+/// drive at `D:` and a second disk at `T:` has ready, and writing `C:\work`
+/// and its temp folder.
 fn request(network: bool) -> Request {
     Request {
         command: "cmd.exe /d /c exit 0".to_owned(),
         directory: r"C:\work".to_owned(),
+        readable: readable([
+            (r"C:\".to_owned(), Drive::Ready),
+            (r"D:\".to_owned(), Drive::NotReady),
+            (r"T:\".to_owned(), Drive::Ready),
+            (r"Z:\".to_owned(), Drive::Remote),
+        ]),
         writable: vec![r"C:\work".to_owned(), r"C:\temp\oclank-1".to_owned()],
         protected: vec![r"C:\work\.git".to_owned(), r"C:\work\.oclank".to_owned()],
         network,
+    }
+}
+
+/// The sandbox for `workspace`, its temp folder inside it, with `own` as
+/// OpenClank's folders, reading `C:`.
+fn sandbox(workspace: &Path, own: Vec<PathBuf>) -> Sandbox {
+    Sandbox {
+        launcher: PathBuf::from("oclank.exe"),
+        workspace: workspace.to_owned(),
+        temp: workspace.join("temp"),
+        own,
+        network: false.into(),
+        drives: vec![r"C:\".to_owned()],
     }
 }
 
@@ -29,18 +50,16 @@ fn an_argument_is_quoted_as_a_c_runtime_splits_it_back() {
 }
 
 #[test]
-fn the_container_reads_every_local_drive_and_writes_only_its_places() {
+fn the_container_reads_every_ready_local_drive_and_writes_only_its_places() {
     let container = container(&request(false), vec![("Path".to_owned(), "x".to_owned())]);
     let filesystem = container.filesystem.unwrap();
     assert_eq!(
         filesystem.readwrite_paths,
         [r"C:\work", r"C:\temp\oclank-1"]
     );
-    assert!(filesystem.readonly_paths.iter().any(|path| path == r"C:\"));
-    assert!(
-        filesystem
-            .readonly_paths
-            .ends_with(&[r"C:\work\.git".to_owned(), r"C:\work\.oclank".to_owned()])
+    assert_eq!(
+        filesystem.readonly_paths,
+        [r"C:\", r"T:\", r"C:\work\.git", r"C:\work\.oclank"]
     );
     assert_eq!(filesystem.denied_paths, Vec::<String>::new());
     assert!(container.network.is_none());
@@ -92,13 +111,7 @@ fn the_protected_paths_are_found_under_a_drive() {
     for folder in [".git", ".oclank", "own"] {
         std::fs::create_dir(workspace.join(folder)).unwrap();
     }
-    let sandbox = Sandbox {
-        launcher: PathBuf::from("oclank.exe"),
-        workspace: workspace.clone(),
-        temp: workspace.join("temp"),
-        own: vec![workspace.join("own")],
-        network: false.into(),
-    };
+    let sandbox = sandbox(&workspace, vec![workspace.join("own")]);
     assert_eq!(
         sandbox.protected().unwrap(),
         [".git", ".oclank", "own"].map(|folder| workspace.join(folder))
@@ -111,13 +124,7 @@ fn nothing_runs_where_a_command_could_rename_a_folder_above_a_protected_path() {
     let workspace = std::fs::canonicalize(&root).unwrap();
     std::fs::create_dir_all(workspace.join(r"store\repo")).unwrap();
     std::fs::create_dir_all(workspace.join("repo")).unwrap();
-    let sandbox = Sandbox {
-        launcher: PathBuf::from("oclank.exe"),
-        workspace: workspace.clone(),
-        temp: workspace.join("temp"),
-        own: Vec::new(),
-        network: false.into(),
-    };
+    let sandbox = sandbox(&workspace, Vec::new());
     let environment = Environment::new(std::env::vars_os(), &[]);
     let launch = || sandbox.launch(Path::new("pwsh.exe"), "Get-Date", &environment);
     std::fs::write(workspace.join(".git"), "gitdir: store/repo\n").unwrap();
@@ -136,13 +143,7 @@ fn nothing_runs_where_a_command_could_rename_a_folder_above_a_protected_path() {
 fn the_probe_runs_windowss_own_cmd_with_only_the_variables_mxc_needs() {
     let root = crate::fixture::Scratch::created("probe");
     let workspace = std::fs::canonicalize(&root).unwrap();
-    let sandbox = Sandbox {
-        launcher: PathBuf::from("oclank.exe"),
-        workspace: workspace.clone(),
-        temp: workspace.join("temp"),
-        own: Vec::new(),
-        network: false.into(),
-    };
+    let sandbox = sandbox(&workspace, Vec::new());
     let (request, environment) = sandbox.probe_request().unwrap();
     let system = std::env::var("SystemRoot").unwrap();
     assert_eq!(

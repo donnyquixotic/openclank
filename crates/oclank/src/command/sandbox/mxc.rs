@@ -20,7 +20,7 @@ use mxc_sdk::v1::{
 };
 use oclank_core::workspace::plain;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::core::PCWSTR;
 
 use super::{NotRun, Sandbox, Unavailable, real, status_line};
@@ -44,6 +44,8 @@ struct Request {
     /// The command line, as Windows passes one to a program.
     command: String,
     directory: String,
+    /// The drives to read, which were ready when the session started.
+    readable: Vec<String>,
     writable: Vec<String>,
     /// Read-only inside the writable places.
     protected: Vec<String>,
@@ -75,6 +77,7 @@ impl Sandbox {
         let launcher = launcher(&[&workspace, &temp])?;
         Ok(Self {
             launcher,
+            drives: readable(drives()),
             workspace,
             temp,
             own: own.to_vec(),
@@ -174,6 +177,7 @@ impl Sandbox {
         Ok(Request {
             command,
             directory: text(&self.workspace)?,
+            readable: self.drives.clone(),
             writable: vec![text(&self.workspace)?, text(&self.temp)?],
             protected: protected
                 .iter()
@@ -210,7 +214,7 @@ fn container(request: &Request, environment: Vec<(String, String)>) -> Container
     let mut config = ProcessContainerConfig::default();
     // Read as in Codex; nothing grants a write.
     config.capabilities = vec!["registryRead".to_owned()];
-    let mut readonly = local_drives();
+    let mut readonly = request.readable.clone();
     readonly.extend(request.protected.iter().cloned());
     ContainerRequest {
         filesystem: Some(FilesystemPolicy {
@@ -300,23 +304,53 @@ fn quoted(argument: &str) -> String {
     quoted
 }
 
-/// Every local drive's root: Windows's drive letters, less network drives.
+/// What Windows says of a drive letter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drive {
+    /// A local drive that can be read now.
+    Ready,
+    /// A local drive with nothing to read, such as an empty DVD drive or
+    /// card reader.
+    NotReady,
+    Remote,
+}
+
+/// The roots of `drives` a container reads: the local drives that are
+/// ready, since MXC won't start a container given one that isn't.
+fn readable(drives: impl IntoIterator<Item = (String, Drive)>) -> Vec<String> {
+    drives
+        .into_iter()
+        .filter(|(_, drive)| *drive == Drive::Ready)
+        .map(|(root, _)| root)
+        .collect()
+}
+
+/// Each of Windows's drive letters, as its root, and what Windows says of
+/// it.
 #[expect(
     unsafe_code,
-    reason = "GetLogicalDrives and GetDriveTypeW, the only way Windows lists its drives and tells a network one; each reads only a null-terminated string that outlives the call"
+    reason = "GetLogicalDrives, GetDriveTypeW and GetVolumeInformationW, the only way Windows lists its drives and tells a network one or one with nothing in it; each reads only a null-terminated string that outlives the call"
 )]
-fn local_drives() -> Vec<String> {
+fn drives() -> Vec<(String, Drive)> {
     use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
     // SAFETY: takes nothing and returns a bit mask.
     let mask = unsafe { GetLogicalDrives() };
     (0..26_u8)
         .filter(|letter| mask & (1 << letter) != 0)
-        .map(|letter| format!("{}:\\", char::from(b'A' + letter)))
-        .filter(|root| {
+        .map(|letter| {
+            let root = format!("{}:\\", char::from(b'A' + letter));
             let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
-            // SAFETY: `wide` is null-terminated and lives past the call.
-            let kind = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
-            kind != DRIVE_REMOTE
+            let path = PCWSTR(wide.as_ptr());
+            // SAFETY: `wide` is null-terminated and lives past both calls,
+            // and the second is given no buffers to write.
+            let drive = if unsafe { GetDriveTypeW(path) } == DRIVE_REMOTE {
+                Drive::Remote
+            } else if unsafe { GetVolumeInformationW(path, None, None, None, None, None) }.is_ok() {
+                Drive::Ready
+            } else {
+                Drive::NotReady
+            };
+            (root, drive)
         })
         .collect()
 }
