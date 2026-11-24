@@ -145,8 +145,8 @@ impl Sandbox {
             .current_dir(&self.workspace)
             .env_clear()
             .envs(environment.variables())
-            .env("TEMP", &self.temp)
-            .env("TMP", &self.temp)
+            .env("TEMP", plain(&self.temp))
+            .env("TMP", plain(&self.temp))
             .env(
                 REQUEST,
                 serde_json::to_string(&request)

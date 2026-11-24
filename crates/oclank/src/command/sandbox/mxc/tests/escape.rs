@@ -90,6 +90,24 @@ impl Fixture {
     /// container shows it started.
     fn run_with(&self, command: &str, variables: &[(&str, &Path)]) -> (Exit, String) {
         let started = format!("started-{}", SessionId::generate());
+        let (ended, printed) = self.unchecked(
+            &format!("Set-Content (Join-Path $env:TEMP {started}) ok; {command}"),
+            variables,
+        );
+        let marker = self.temp.path().join(started);
+        if !marker.is_file() {
+            let (_, temp) = self.unchecked("$env:TEMP; Get-ChildItem -Name $env:TEMP", &[]);
+            panic!(
+                "the container never ran `{command}`, or its TEMP isn't {}: {printed}\nTEMP, and what it holds:\n{temp}",
+                self.temp.path().display()
+            );
+        }
+        fs::remove_file(marker).unwrap();
+        (ended, printed)
+    }
+
+    /// Runs `command` as [`Self::run_with`] does, without the marker.
+    fn unchecked(&self, command: &str, variables: &[(&str, &Path)]) -> (Exit, String) {
         let mut environment: Vec<_> = std::env::vars_os().collect();
         environment.extend(
             variables
@@ -100,9 +118,7 @@ impl Fixture {
             .sandbox
             .launch(
                 &self.shell,
-                &format!(
-                    "$ErrorActionPreference = 'Stop'; Set-Content (Join-Path $env:TEMP {started}) ok; {command}"
-                ),
+                &format!("$ErrorActionPreference = 'Stop'; {command}"),
                 &Environment::new(environment, &[]),
             )
             .unwrap();
@@ -110,14 +126,10 @@ impl Fixture {
         let ended = runner::run(launch, &within(Duration::from_secs(300)), &mut |bytes| {
             printed.extend_from_slice(bytes);
         });
-        let printed = String::from_utf8_lossy(&printed).into_owned();
-        let marker = self.temp.path().join(started);
-        assert!(
-            marker.is_file(),
-            "the container never ran `{command}`: {printed}"
-        );
-        fs::remove_file(marker).unwrap();
-        (ended.unwrap(), printed)
+        (
+            ended.unwrap(),
+            String::from_utf8_lossy(&printed).into_owned(),
+        )
     }
 
     fn run(&self, command: &str) -> (Exit, String) {

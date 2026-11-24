@@ -171,3 +171,23 @@ fn the_launcher_is_refused_where_a_command_could_replace_it() {
     let elsewhere = std::fs::canonicalize(&elsewhere).unwrap();
     assert_eq!(launcher(&[&elsewhere]).unwrap(), here);
 }
+
+#[test]
+fn a_commands_temp_folder_is_named_as_you_would_type_it() {
+    let root = crate::fixture::Scratch::created("temp");
+    let workspace = std::fs::canonicalize(&root).unwrap();
+    let sandbox = sandbox(&workspace, Vec::new());
+    let environment = Environment::new(std::env::vars_os(), &[]);
+    let launch = sandbox
+        .launch(Path::new("pwsh.exe"), "Get-Date", &environment)
+        .unwrap();
+    let typed = plain(&workspace.join("temp")).into_os_string();
+    for name in ["TEMP", "TMP"] {
+        let (_, value) = launch
+            .command
+            .get_envs()
+            .find(|(variable, _)| *variable == name)
+            .unwrap();
+        assert_eq!(value, Some(typed.as_os_str()), "{name}");
+    }
+}
