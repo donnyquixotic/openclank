@@ -1,7 +1,8 @@
 # Pins install.ps1's behavior against releases made in a temporary folder:
 # this machine's archive is found and installed, a newer one replaces it, a
 # mismatched sum installs nothing and leaves an install as it was, and the
-# PATH line is printed only when needed. Runs from the repository's root in
+# PATH line, which works for a folder with an apostrophe, is printed only
+# when needed, and `iex` leaves the caller's shell as it was. Runs from the repository's root in
 # the PowerShell given as -Shell, as CI runs it in Windows PowerShell 5.1 and
 # in PowerShell 7.
 
@@ -56,18 +57,29 @@ function Install([string] $From, [string] $Into, [bool] $OnPath) {
     }
 }
 
+# The folder that the PATH line in install.ps1's $Output adds, read as
+# PowerShell reads the line, or the line's parse error.
+function Added([string] $Output) {
+    $line = ($Output -split "`r?`n") | Where-Object { $_ -match 'SetEnvironmentVariable' } | Select-Object -First 1
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($line, [ref] $null, [ref] $errors)
+    if ($errors) { return "$($errors[0].Message)" }
+    $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true) |
+        Where-Object { $_.Value.EndsWith(';') } | ForEach-Object { $_.Value.TrimEnd(';') } | Select-Object -First 1
+}
+
 function Installed([string] $Into) {
     Get-Content -LiteralPath (Join-Path $Into 'oclank.exe') -Raw
 }
 
 try {
-    $bin = Join-Path $work 'bin'
+    $bin = Join-Path $work "O'Neil\bin"
     Release '1.0.0' (Join-Path $work 'one')
     Release '2.0.0' (Join-Path $work 'two')
     $first = Install (Join-Path $work 'one') $bin $false
     Check 'this machine''s archive installs' (Installed $bin) 'oclank 1.0.0'
     Check 'a first install says what it installed' ($first.Output -split "`r?`n")[0] "Installed oclank 1.0.0 in $bin"
-    Check 'a folder off PATH gets the line to add it' ([bool]($first.Output -match 'SetEnvironmentVariable')) $true
+    Check 'a folder off PATH gets the line that adds it' (Added $first.Output) $bin
     $second = Install (Join-Path $work 'two') $bin $true
     Check 'a newer release replaces the install' (Installed $bin) 'oclank 2.0.0'
     Check 'a folder on PATH gets no line' (($second.Output -split "`r?`n").Count) 1
@@ -83,6 +95,17 @@ try {
     $fresh = Join-Path $work 'fresh'
     $none = Install $bad $fresh $false
     Check 'a mismatched sum installs nothing' "$($none.Succeeded) $(@(Get-ChildItem -LiteralPath $fresh -Force -ErrorAction SilentlyContinue).Count)" 'False 0'
+
+    $env:OCLANK_DOWNLOAD_URL = Join-Path $work 'two'
+    $env:OCLANK_INSTALL_DIR = Join-Path $work 'piped'
+    $left = & $Shell -NoProfile -Command {
+        param($script)
+        Get-Content -Raw -LiteralPath $script | Invoke-Expression 6> $null
+        "$ErrorActionPreference $([bool](Get-Command Get-Release -ErrorAction SilentlyContinue))"
+    } -args (Join-Path $root 'install.ps1')
+    Remove-Item Env:OCLANK_DOWNLOAD_URL, Env:OCLANK_INSTALL_DIR
+    Check 'iex leaves the shell''s settings and functions as they were' ($left | Select-Object -Last 1) 'Continue False'
+    Check 'iex installs' (Installed (Join-Path $work 'piped')) 'oclank 2.0.0'
 
     $empty = Join-Path $work 'empty'
     New-Item -ItemType Directory -Path $empty | Out-Null
