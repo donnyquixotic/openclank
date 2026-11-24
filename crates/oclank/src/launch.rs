@@ -21,7 +21,7 @@ use oclank_core::redact::Redactor;
 use oclank_core::session::{EventSink, Pause, Session, SessionError, Setup};
 use oclank_core::skills::{Skills, Sources};
 use oclank_core::tools::FileTools;
-use oclank_core::tools::command::{CommandBackend, FullAuto};
+use oclank_core::tools::command::FullAuto;
 use oclank_core::tools::mcp::McpServers;
 use oclank_core::workspace::Workspace;
 use oclank_tui::SandboxCheck;
@@ -52,8 +52,9 @@ pub(crate) const COMMANDS: &str =
     "available; Ctrl-C and a timeout stop the command's process group";
 
 /// What commands can do on this platform, as doctor says it.
-#[cfg(not(unix))]
-pub(crate) const COMMANDS: &str = "not in this build; the Windows beta adds them";
+#[cfg(windows)]
+pub(crate) const COMMANDS: &str =
+    "available in PowerShell; Ctrl-C and a timeout end everything the command started";
 
 /// Doctor's line on the sandbox on Windows, which has none.
 #[cfg(not(unix))]
@@ -106,7 +107,6 @@ pub(crate) enum LaunchError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Session(#[from] SessionError),
-    #[cfg(unix)]
     #[error("commands: {0}")]
     Commands(io::Error),
 }
@@ -434,18 +434,15 @@ pub(crate) fn start(
         interaction::unreadable_git(reason, &connection.redactor).map_err(LaunchError::Output)?;
     }
     let own: Vec<PathBuf> = config.iter().cloned().chain([data.clone()]).collect();
-    let shell = commands(
+    let shell = crate::command::open(
         &mut workspace,
         &connection.excluded_variables,
         sandboxing.full_auto(connection.network),
         &own,
-    )?;
-    let without_shell = full_auto_without_shell(sandboxing);
+    )
+    .map_err(LaunchError::Commands)?;
     if mode == PermissionMode::FullAuto
-        && let Some(why) = match &shell {
-            Some(shell) => shell.full_auto().err(),
-            None => without_shell.clone(),
-        }
+        && let Err(why) = shell.full_auto()
     {
         return Err(LaunchError::FullAuto(why));
     }
@@ -471,8 +468,7 @@ pub(crate) fn start(
     let mut setup = setup(connection, root, mode, rules);
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
-    setup.shell = shell;
-    setup.full_auto_without_shell = without_shell;
+    setup.shell = Some(shell);
     setup.fetcher = Some(Arc::new(fetcher));
     setup.mcp = mcp;
     setup.skills = skills;
@@ -549,50 +545,6 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
     (history, problems)
 }
 
-/// The process adapter commands run in `workspace` through, without the
-/// variables `excluded` names, running full-auto as `full_auto` says, in a
-/// sandbox that keeps `own` read-only.
-#[cfg(unix)]
-fn commands(
-    workspace: &mut Workspace,
-    excluded: &[String],
-    full_auto: FullAuto,
-    own: &[PathBuf],
-) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
-    crate::command::open(workspace, excluded, full_auto, own)
-        .map(Some)
-        .map_err(LaunchError::Commands)
-}
-
-/// No process adapter: commands wait for the Windows beta.
-#[cfg(not(unix))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the same signature as the Linux adapter's"
-)]
-fn commands(
-    _workspace: &mut Workspace,
-    _excluded: &[String],
-    _full_auto: FullAuto,
-    _own: &[PathBuf],
-) -> Result<Option<Arc<dyn CommandBackend>>, LaunchError> {
-    Ok(None)
-}
-
-/// Why full-auto can't start where no command runs: never on Unix, where
-/// commands always run and their backend says.
-#[cfg(unix)]
-const fn full_auto_without_shell(_sandboxing: Sandboxing) -> Option<String> {
-    None
-}
-
-/// Why full-auto can't start where no command runs: on Windows, unless the
-/// sandbox is off.
-#[cfg(not(unix))]
-fn full_auto_without_shell(sandboxing: Sandboxing) -> Option<String> {
-    (sandboxing == Sandboxing::On).then(|| format!("sandbox: {NO_WINDOWS_SANDBOX}"))
-}
-
 /// Asks whether you trust `folder` unless it is listed already, and lists
 /// it on a yes; a headless start does not ask.
 fn check_trust(interaction: Interaction, data: &Path, folder: &Path) -> Result<(), LaunchError> {
@@ -628,7 +580,6 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         },
         files: None,
         shell: None,
-        full_auto_without_shell: None,
         fetcher: None,
         mcp: None,
         skills: Skills::default(),
@@ -641,7 +592,6 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
 /// The MCP servers the configuration starts in `workspace`, with a line
 /// said for each problem, and how many started; none without a configured
 /// server.
-#[cfg(unix)]
 fn mcp_servers(
     connection: &Connection,
     workspace: &Path,
@@ -657,19 +607,6 @@ fn mcp_servers(
     interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
     let started = servers.started();
     Ok((Some(Arc::new(servers)), started))
-}
-
-/// No MCP server starts on Windows until its beta, as no command runs.
-#[cfg(not(unix))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "the same signature as on Linux and macOS, which can fail"
-)]
-fn mcp_servers(
-    _connection: &Connection,
-    _workspace: &Path,
-) -> Result<(Option<Arc<dyn McpServers>>, usize), LaunchError> {
-    Ok((None, 0))
 }
 
 /// Waits on the runtime's clock.

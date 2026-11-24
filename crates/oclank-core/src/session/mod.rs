@@ -116,9 +116,6 @@ pub struct Setup {
     pub files: Option<Arc<FileTools>>,
     /// The process adapter; without it, a turn offers no shell.
     pub shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
-    /// Why full-auto can't start without a process adapter; `None` when it
-    /// can. With one, the adapter says.
-    pub full_auto_without_shell: Option<String>,
     /// The page fetcher; without it, a turn offers no `web_fetch`.
     pub fetcher: Option<Arc<dyn Fetcher>>,
     /// The MCP servers started for the session; without them, a turn
@@ -209,7 +206,6 @@ pub struct Session {
     tools: Registry,
     files: Option<Arc<FileTools>>,
     shell: Option<Arc<dyn crate::tools::command::CommandBackend>>,
-    full_auto_without_shell: Option<String>,
     fetcher: Option<Arc<dyn Fetcher>>,
     mcp: Option<Arc<dyn McpServers>>,
     skills: Skills,
@@ -385,7 +381,6 @@ impl Session {
             ),
             files: setup.files,
             shell: setup.shell,
-            full_auto_without_shell: setup.full_auto_without_shell,
             fetcher: setup.fetcher,
             mcp: setup.mcp,
             skills: setup.skills,

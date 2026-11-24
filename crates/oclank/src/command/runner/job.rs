@@ -1,0 +1,156 @@
+//! The runner on Windows: the launched program runs in a job of its own,
+//! with its standard output and error on one pipe. A stop ends everything
+//! in the job at once, since Windows has no interrupt to send first, reading
+//! output throughout; whatever the program leaves running in its job when it
+//! exits ends with it.
+
+use std::io::{self, PipeReader, Read as _};
+use std::path::Path;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use oclank_core::record::Exit;
+use oclank_core::tools::Stop;
+use oclank_core::tools::command::CommandError;
+use process_wrap::std::{ChildWrapper, CommandWrap, JobObject};
+
+use super::super::environment::Environment;
+
+/// How often a running command is checked for its stop and its exit.
+const POLL: Duration = Duration::from_millis(10);
+
+/// A command ready to start.
+pub(in crate::command) struct Launch {
+    pub(in crate::command) command: Command,
+}
+
+impl Launch {
+    /// `command` run by the PowerShell at `shell` in `workspace` with
+    /// `environment`, without your profile and with the execution policy
+    /// bypassed for that process only, so script shims such as `npm`'s run.
+    pub(in crate::command) fn plain(
+        shell: &Path,
+        command: &str,
+        workspace: &Path,
+        environment: &Environment,
+    ) -> Self {
+        let mut launched = Command::new(shell);
+        launched
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
+            .arg(command)
+            .current_dir(workspace)
+            .env_clear()
+            .envs(environment.variables());
+        Self { command: launched }
+    }
+}
+
+/// Runs `launch` until its program exits and its output closes, or `stop`
+/// fires.
+///
+/// # Errors
+///
+/// Returns [`CommandError::Stopped`] once the command was stopped,
+/// [`CommandError::Start`] when nothing could start, and
+/// [`CommandError::Unconfirmed`] when the program could not be waited for.
+pub(in crate::command) fn run(
+    launch: Launch,
+    stop: &Stop,
+    output: &mut dyn FnMut(&[u8]),
+) -> Result<Exit, CommandError> {
+    stop.check()?;
+    let (reader, writer) = io::pipe().map_err(CommandError::Start)?;
+    let mut command = launch.command;
+    command
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone().map_err(CommandError::Start)?)
+        .stderr(writer);
+    let mut wrapped = CommandWrap::from(command);
+    let spawned = wrapped.wrap(JobObject).spawn();
+    // The builder holds the pipe's write ends until it is dropped, so only
+    // the job's processes keep the pipe open afterwards.
+    drop(wrapped);
+    let mut child = spawned.map_err(CommandError::Start)?;
+    let chunks = read(reader).map_err(CommandError::Start)?;
+    let mut open = true;
+    let mut exited = None;
+    loop {
+        if open {
+            match chunks.recv_timeout(POLL) {
+                Ok(chunk) => output(&chunk),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => open = false,
+            }
+        } else {
+            thread::sleep(POLL);
+        }
+        if exited.is_none() {
+            exited = child.try_wait().map_err(|error| unconfirmed(&error))?;
+            // What the program left running in its job goes with it.
+            if exited.is_some() {
+                child.start_kill().map_err(|error| unconfirmed(&error))?;
+            }
+        }
+        if let Err(stopped) = stop.check() {
+            end(child.as_mut(), exited)?;
+            while let Ok(chunk) = chunks.recv_timeout(POLL) {
+                output(&chunk);
+            }
+            return Err(stopped.into());
+        }
+        if let (false, Some(status)) = (open, exited) {
+            return exit(status);
+        }
+    }
+}
+
+/// Starts the thread that passes on what `reader` reads, one bufferful at
+/// a time, until the pipe closes.
+fn read(mut reader: PipeReader) -> io::Result<Receiver<Vec<u8>>> {
+    let (chunks, received) = mpsc::channel();
+    thread::Builder::new()
+        .name("command-output".to_owned())
+        .spawn(move || {
+            let mut buffer = vec![0; 64 * 1024];
+            while let Ok(count @ 1..) = reader.read(&mut buffer) {
+                if chunks.send(buffer[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(received)
+}
+
+/// Ends everything in `child`'s job and waits for the program itself,
+/// unless it had `exited`.
+fn end(child: &mut dyn ChildWrapper, exited: Option<ExitStatus>) -> Result<(), CommandError> {
+    child.start_kill().map_err(|error| unconfirmed(&error))?;
+    // Waiting through the job would block on job notifications that the
+    // polling above may already have taken.
+    if exited.is_none() {
+        while child
+            .try_wait()
+            .map_err(|error| unconfirmed(&error))?
+            .is_none()
+        {
+            thread::sleep(POLL);
+        }
+    }
+    Ok(())
+}
+
+fn exit(status: ExitStatus) -> Result<Exit, CommandError> {
+    status
+        .code()
+        .map(Exit::Code)
+        .ok_or_else(|| CommandError::Unconfirmed("the command reported no exit status".to_owned()))
+}
+
+fn unconfirmed(error: &io::Error) -> CommandError {
+    CommandError::Unconfirmed(error.to_string())
+}
+
+#[cfg(test)]
+mod tests;

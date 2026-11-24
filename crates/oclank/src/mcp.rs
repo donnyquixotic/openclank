@@ -1,16 +1,17 @@
 //! The MCP servers in your own configuration: each a program started in its
-//! own process group and spoken to over its standard input and output, one
-//! JSON-RPC message a line. A server answering `server/discover` speaks the
-//! current protocol, every request carrying its version; any other answer
-//! falls back to the `initialize` handshake of earlier versions. Only tools
-//! are used. When the session ends, each server's group gets an interrupt,
-//! then a kill 50 ms later, as a stopped command does.
+//! own process group, or on Windows its own job, and spoken to over its
+//! standard input and output, one JSON-RPC message a line. A server
+//! answering `server/discover` speaks the current protocol, every request
+//! carrying its version; any other answer falls back to the `initialize`
+//! handshake of earlier versions. Only tools are used. When the session
+//! ends, each server's input closes, and its group gets an interrupt, then
+//! a kill 50 ms later, as a stopped command does; on Windows its job ends
+//! 50 ms later.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,7 +22,6 @@ use oclank_core::provider::ToolSpec;
 use oclank_core::record::JsonObject;
 use oclank_core::tools::Stop;
 use oclank_core::tools::mcp::{McpError, McpResult, McpServers, PREFIX};
-use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +32,7 @@ mod content;
 /// How long a server has to start and list its tools (Codex's default).
 const STARTUP: Duration = Duration::from_secs(10);
 
-/// How long a stopped server has between the interrupt and the kill.
+/// How long a stopped server has between its input closing and the kill.
 const GRACE: Duration = Duration::from_millis(50);
 
 /// How often a waiting request checks its stop.
@@ -232,7 +232,7 @@ impl McpServers for Servers {
 /// A started server: its process, its input, and the requests waiting for
 /// its answers.
 struct Client {
-    child: Mutex<Child>,
+    child: Mutex<Process>,
     /// Lines for the thread that writes the server's input, so a server
     /// that stops reading never blocks a request; `None` once closed.
     input: Mutex<Option<Sender<String>>>,
@@ -260,18 +260,15 @@ impl Client {
             .current_dir(server.cwd.as_deref().unwrap_or(workspace))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .process_group(0);
+            .stderr(Stdio::null());
         for variable in excluded {
             command.env_remove(variable);
         }
         for (variable, value) in &server.env {
             command.env(variable, expand(value));
         }
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("`{}`: {error}", server.command))?;
-        let (input, output) = (child.stdin.take(), child.stdout.take());
+        let (child, input, output) =
+            spawn(command).map_err(|error| format!("`{}`: {error}", server.command))?;
         let client = Self {
             child: Mutex::new(child),
             input: Mutex::new(input.map(|input| write(name, input))),
@@ -430,17 +427,63 @@ impl Client {
 }
 
 impl Drop for Client {
-    /// Closes the server's input, then interrupts its group and kills it
-    /// [`GRACE`] later.
+    /// Closes the server's input, then ends it [`GRACE`] later.
     fn drop(&mut self) {
         lock(&self.input).take();
-        let mut child = lock(&self.child);
-        if let Some(group) = Pid::from_raw(i32::try_from(child.id()).unwrap_or(0)) {
-            kill_process_group(group, Signal::INT).ok();
-            thread::sleep(GRACE);
-            kill_process_group(group, Signal::KILL).ok();
+        end(&mut lock(&self.child));
+    }
+}
+
+/// A started server's process.
+#[cfg(unix)]
+type Process = std::process::Child;
+
+/// A started server's process, in its own job.
+#[cfg(windows)]
+type Process = Box<dyn process_wrap::std::ChildWrapper>;
+
+/// Starts `command` in its own process group, with its input and output.
+#[cfg(unix)]
+fn spawn(
+    mut command: Command,
+) -> std::io::Result<(Process, Option<ChildStdin>, Option<ChildStdout>)> {
+    use std::os::unix::process::CommandExt as _;
+    let mut child = command.process_group(0).spawn()?;
+    let (input, output) = (child.stdin.take(), child.stdout.take());
+    Ok((child, input, output))
+}
+
+/// Starts `command` in its own job, with its input and output.
+#[cfg(windows)]
+fn spawn(command: Command) -> std::io::Result<(Process, Option<ChildStdin>, Option<ChildStdout>)> {
+    use process_wrap::std::{CommandWrap, JobObject};
+    let mut child = CommandWrap::from(command).wrap(JobObject).spawn()?;
+    let (input, output) = (child.stdin().take(), child.stdout().take());
+    Ok((child, input, output))
+}
+
+/// Interrupts the server's group, kills it [`GRACE`] later and reaps it.
+#[cfg(unix)]
+fn end(child: &mut Process) {
+    use rustix::process::{Pid, Signal, kill_process_group};
+    if let Some(group) = Pid::from_raw(i32::try_from(child.id()).unwrap_or(0)) {
+        kill_process_group(group, Signal::INT).ok();
+        thread::sleep(GRACE);
+        kill_process_group(group, Signal::KILL).ok();
+    }
+    child.wait().ok();
+}
+
+/// Ends everything in the server's job [`GRACE`] after its input closed,
+/// and waits for the server: waiting through the job could block on job
+/// notifications already taken.
+#[cfg(windows)]
+fn end(child: &mut Process) {
+    thread::sleep(GRACE);
+    if child.start_kill().is_ok() {
+        while matches!(child.try_wait(), Ok(None)) {
+            thread::sleep(POLL);
         }
-        child.wait().ok();
     }
 }
 

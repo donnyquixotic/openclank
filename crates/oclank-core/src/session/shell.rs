@@ -14,12 +14,12 @@ use super::approval::Offer;
 use super::change_display::change_display;
 use super::{Session, SessionError, error_message};
 use crate::frontend::EventKind;
-use crate::permissions::{Decision, decide, decide_outside_sandbox};
+use crate::permissions::{Decision, decide, decide_outside_sandbox, decide_powershell};
 use crate::record::{
     DenyReason, ErrorClass, ErrorInfo, Exit, JsonObject, Op, PermissionMode, RecordBody, Sandbox,
     ToolIntent, ToolOutcome, ToolStatus,
 };
-use crate::tools::command::{CommandBackend, CommandError, FullAuto};
+use crate::tools::command::{CommandBackend, CommandError, FullAuto, Shell};
 use crate::tools::{CommandOutput, FileTools, OutputCollector, ShellCall, Stop, Stopped};
 
 impl Session {
@@ -43,10 +43,12 @@ impl Session {
         };
         let sandboxed = inside.is_some();
         let context = self.context(files.workspace(), &locate);
-        let verdict = if sandboxed && call.outside_sandbox() {
-            decide_outside_sandbox(call.command(), &context)
-        } else {
-            decide(call.command(), &context)
+        let verdict = match backend.shell() {
+            Shell::Posix if sandboxed && call.outside_sandbox() => {
+                decide_outside_sandbox(call.command(), &context)
+            }
+            Shell::Posix => decide(call.command(), &context),
+            Shell::PowerShell | Shell::WindowsPowerShell => decide_powershell(),
         };
         // What you approve runs as you; an allow rule removes only the
         // prompt.

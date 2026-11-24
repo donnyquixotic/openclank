@@ -2,7 +2,6 @@
 //! its application tests. Configuration, sessions and output remain private
 //! to this entry point.
 
-#[cfg(unix)]
 mod command;
 mod config;
 mod connect;
@@ -14,7 +13,6 @@ mod fixture;
 mod interactive;
 mod keys;
 mod launch;
-#[cfg(unix)]
 mod mcp;
 mod models;
 mod paths;
@@ -82,6 +80,14 @@ enum Commands {
 #[must_use]
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
+    #[cfg(windows)]
+    if let Err(error) = command::contain() {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "oclank: Windows wouldn't put OpenClank in a job that ends its commands with it: {error}"
+        );
+        return ExitCode::FAILURE;
+    }
     let opening = cli.opening();
     let sandboxing = Sandboxing::from_flag(cli.no_sandbox);
     if opening != Opening::New {

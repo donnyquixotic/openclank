@@ -1,5 +1,5 @@
-//! Fixtures the binary's unit tests share: a key no output may show, and a
-//! temporary directory that removes itself.
+//! Fixtures the binary's unit tests share: a key no output may show, a
+//! temporary directory that removes itself, and whether a process runs.
 
 use std::env;
 use std::fs;
@@ -54,4 +54,39 @@ impl Drop for Scratch {
         // leaves litter in the temporary directory, so neither fails the test.
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Whether the process `pid` still runs, waiting up to `for_up_to` for it
+/// to end.
+pub(crate) fn ends_within(pid: u32, for_up_to: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + for_up_to;
+    loop {
+        if !running(pid) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Whether the process `pid` still runs.
+#[cfg(unix)]
+pub(crate) fn running(pid: u32) -> bool {
+    rustix::process::Pid::from_raw(i32::try_from(pid).unwrap())
+        .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+/// Whether the process `pid` still runs, as `tasklist` lists it.
+#[cfg(windows)]
+pub(crate) fn running(pid: u32) -> bool {
+    let listed = std::process::Command::new("tasklist")
+        .args(["/NH", "/FI", &format!("PID eq {pid}")])
+        .output()
+        .unwrap();
+    let pid = pid.to_string();
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .any(|line| line.split_whitespace().nth(1) == Some(pid.as_str()))
 }
