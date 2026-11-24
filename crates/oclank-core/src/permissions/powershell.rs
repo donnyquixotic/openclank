@@ -9,18 +9,6 @@
 use super::command::{CommandLine, Part, Word, values};
 use super::rules::Rule;
 
-/// What the rules can read in a PowerShell command.
-pub(super) enum Reading {
-    Plain(CommandLine),
-    /// Text the reader doesn't follow.
-    Opaque,
-}
-
-/// Reads `text` as PowerShell.
-pub(super) fn read(text: &str) -> Reading {
-    plain(text).map_or(Reading::Opaque, Reading::Plain)
-}
-
 /// Whether `part`, a PowerShell command's, starts with `rule`'s words, its
 /// program read as a program is.
 pub(super) fn matches(rule: &Rule, part: &Part) -> bool {
@@ -155,8 +143,8 @@ const KEYWORDS: [&str; 26] = [
     "try",
 ];
 
-/// The command's parts, when it is plain.
-fn plain(text: &str) -> Option<CommandLine> {
+/// The parts of `text` as PowerShell, or `None` when it isn't plain.
+pub(super) fn read(text: &str) -> Option<CommandLine> {
     let mut lexer = Lexer {
         chars: text.chars().peekable(),
         parts: vec![Vec::new()],

@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use super::command::{CommandLine, Part, Word, join, patterned, values};
-use super::powershell::{self, Reading};
+use super::powershell;
 use super::rules::{Rule, Rules};
 use crate::hash::ContentHash;
 use crate::record::PermissionMode;
@@ -193,20 +193,18 @@ enum Need {
 /// Decides `command` under `context`.
 #[must_use]
 pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
-    match read(command, context.shell) {
-        Some(Reading::Plain(line)) => decide_line(&line, context),
-        Some(Reading::Opaque) | None => {
-            asks("The command uses syntax OpenClank does not read, so it asks.")
-        }
-    }
+    read(command, context.shell).map_or_else(
+        || asks("The command uses syntax OpenClank does not read, so it asks."),
+        |line| decide_line(&line, context),
+    )
 }
 
-/// How the rules read `command` in `shell`: one they can't follow asks, in
-/// every mode, as `None` from bash or opaque from PowerShell.
-fn read(command: &str, shell: Shell) -> Option<Reading> {
+/// How the rules read `command` in `shell`; `None` for one they can't
+/// follow, which asks in every mode.
+fn read(command: &str, shell: Shell) -> Option<CommandLine> {
     match shell {
-        Shell::Posix => CommandLine::parse(command).map(Reading::Plain),
-        Shell::PowerShell | Shell::WindowsPowerShell => Some(powershell::read(command)),
+        Shell::Posix => CommandLine::parse(command),
+        Shell::PowerShell | Shell::WindowsPowerShell => powershell::read(command),
     }
 }
 
@@ -278,15 +276,12 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
         ..*context
     };
     let verdict = decide(command, &asked);
-    let covered = match read(command, context.shell) {
-        Some(Reading::Plain(line)) => {
-            !line.parts().is_empty()
-                && line.all().all(|part| {
-                    !part.words().is_empty() && context.matching(Decision::Allow, part).is_some()
-                })
-        }
-        Some(Reading::Opaque) | None => false,
-    };
+    let covered = read(command, context.shell).is_some_and(|line| {
+        !line.parts().is_empty()
+            && line.all().all(|part| {
+                !part.words().is_empty() && context.matching(Decision::Allow, part).is_some()
+            })
+    });
     if verdict.decision == Decision::Allow && !covered {
         return asks("Only your allow rules run a command outside the sandbox without asking.");
     }

@@ -5,15 +5,12 @@ use crate::permissions::Decision;
 
 /// The parts of `text`, each as its words, or `None` when it isn't plain.
 fn parts(text: &str) -> Option<Vec<Vec<String>>> {
-    match read(text) {
-        Reading::Plain(line) => Some(
-            line.parts()
-                .iter()
-                .map(|part| part.words().iter().map(|w| w.text().to_owned()).collect())
-                .collect(),
-        ),
-        Reading::Opaque => None,
-    }
+    read(text).map(|line| {
+        line.parts()
+            .iter()
+            .map(|part| part.words().iter().map(|w| w.text().to_owned()).collect())
+            .collect()
+    })
 }
 
 fn split(text: &str) -> Vec<Vec<String>> {
@@ -21,10 +18,7 @@ fn split(text: &str) -> Vec<Vec<String>> {
 }
 
 fn line(text: &str) -> CommandLine {
-    match read(text) {
-        Reading::Plain(line) => line,
-        Reading::Opaque => panic!("`{text}` is plain"),
-    }
+    read(text).unwrap_or_else(|| panic!("`{text}` is plain"))
 }
 
 #[test]
