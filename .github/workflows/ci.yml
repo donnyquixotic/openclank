@@ -77,7 +77,7 @@ jobs:
           $metadata = cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc | ConvertFrom-Json
           $sdk = $metadata.packages | Where-Object { $_.name -eq 'mxc-sdk' }
           $component = Get-ChildItem (Join-Path (Split-Path $sdk.manifest_path) 'resources\telemetry-component') -Recurse -Filter mxc_telemetry.dll | Select-Object -First 1
-          function Refused($file) { try { ./ci/unrouted.ps1 $file; $false } catch { $_.Exception.Message -match 'is routed' } }
+          function Refused($file) { try { ./ci/unrouted.ps1 $file | Out-Null; $false } catch { $_.Exception.Message -match 'is routed' } }
           # The group as text, as the component holds it, and as the bytes a
           # routed build's provider metadata holds.
           $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($component.FullName))
