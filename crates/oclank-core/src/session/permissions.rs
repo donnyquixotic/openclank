@@ -86,14 +86,16 @@ impl Session {
         Ok(())
     }
 
-    /// What a command is decided under right now.
+    /// What a command in `shell` is decided under right now.
     pub(super) fn context<'a>(
         &'a self,
         workspace: &'a crate::workspace::Workspace,
         locate: &'a (dyn Fn(&str) -> Option<std::path::PathBuf> + Sync),
+        shell: crate::tools::command::Shell,
     ) -> Context<'a> {
         Context {
             locate,
+            shell,
             mode: self.mode(),
             rules: &self.rules,
             workspace,

@@ -277,6 +277,7 @@ fn auto_edit_asks_before_removing_a_link_to_a_file_the_session_created() {
         project_rules: Path::new(""),
         locate: &|_| None,
         created: &created,
+        shell: oclank_core::tools::command::Shell::Posix,
     };
     assert_eq!(decide("rm scratch.txt", &context).decision, Decision::Allow);
     assert_eq!(decide("rm link.txt", &context).decision, Decision::Ask);

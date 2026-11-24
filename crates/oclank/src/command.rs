@@ -96,6 +96,22 @@ pub(crate) fn contain() -> io::Result<()> {
         .map_err(|error| io::Error::other(error.clone()))
 }
 
+/// The file `program` names in `directory`.
+#[cfg(unix)]
+fn named(directory: &Path, program: &str) -> Vec<PathBuf> {
+    vec![directory.join(program)]
+}
+
+/// The files `program` names in `directory`: as written, then with each
+/// extension Windows runs, and as a PowerShell script.
+#[cfg(windows)]
+fn named(directory: &Path, program: &str) -> Vec<PathBuf> {
+    std::iter::once(String::new())
+        .chain([".exe", ".cmd", ".bat", ".com", ".ps1"].map(str::to_owned))
+        .map(|extension| directory.join(format!("{program}{extension}")))
+        .collect()
+}
+
 #[cfg(unix)]
 fn executable(path: &Path) -> bool {
     path.is_file()
@@ -152,6 +168,49 @@ mod tests {
         let path = env::join_paths([&none]).unwrap();
         assert_eq!(found(Some(&path)), (PathBuf::from("/bin/sh"), Shell::Posix));
         assert_eq!(found(None), (PathBuf::from("/bin/sh"), Shell::Posix));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_is_found_with_the_extensions_windows_runs_and_as_a_script() {
+        let root = Scratch::created("named");
+        fs::write(root.join("git.exe"), "").unwrap();
+        let found = named(&root, "git")
+            .into_iter()
+            .find(|path| executable(path));
+        assert_eq!(found, Some(root.join("git.exe")));
+        fs::write(root.join("build.ps1"), "").unwrap();
+        let script = named(&root, "build")
+            .into_iter()
+            .find(|path| executable(path));
+        assert_eq!(script, Some(root.join("build.ps1")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_is_located_where_powershell_finds_it_on_the_path() {
+        use oclank_core::tools::command::CommandBackend as _;
+        let root = Scratch::created("locate");
+        let (workspace, outside) = (root.join("work"), root.join("outside"));
+        for (directory, name) in [(&workspace.join("bin"), "git.ps1"), (&outside, "git.exe")] {
+            fs::create_dir_all(directory).unwrap();
+            fs::write(directory.join(name), "").unwrap();
+        }
+        let path = env::join_paths([workspace.join("bin"), outside.clone()]).unwrap();
+        let backend = backend::Backend {
+            shell: PathBuf::from("pwsh.exe"),
+            runs_in: Shell::PowerShell,
+            workspace,
+            environment: environment::Environment::new([("Path".into(), path)], &[]),
+            unsandboxed: true,
+            network: false.into(),
+            full_auto: std::sync::OnceLock::new(),
+        };
+        // The workspace's script comes first, so `git --version` can't be
+        // taken for the program outside.
+        assert_eq!(backend.locate("git"), Some(root.join(r"work\bin\git.ps1")));
+        assert_eq!(backend.locate("git.exe"), Some(outside.join("git.exe")));
+        assert_eq!(backend.locate("git.cmd"), None);
     }
 
     #[cfg(windows)]

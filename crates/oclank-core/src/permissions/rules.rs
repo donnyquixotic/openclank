@@ -150,6 +150,11 @@ impl Rule {
         &self.source
     }
 
+    /// The words a matching command starts with.
+    pub(super) fn words(&self) -> &[Word] {
+        &self.prefix
+    }
+
     /// Whether the prefix reaches the word at `index`, so the rule names it.
     #[must_use]
     pub const fn reaches(&self, index: usize) -> bool {

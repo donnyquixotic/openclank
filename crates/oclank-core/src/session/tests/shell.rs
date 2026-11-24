@@ -378,38 +378,42 @@ fn every_mode_offers_the_shell() {
 }
 
 #[test]
-fn in_powershell_every_command_asks_even_an_allowed_one_and_the_tool_names_the_shell() {
+fn in_powershell_a_plain_command_is_decided_by_the_rules_and_the_tool_names_the_shell() {
     let project = Project::new(r#"allow = ["cargo test"]"#);
     for (shell, named) in [
         (Shell::PowerShell, "with PowerShell 7"),
         (Shell::WindowsPowerShell, "with Windows PowerShell 5.1"),
     ] {
-        for mode in [PermissionMode::Ask, PermissionMode::FullAuto] {
-            let backend = Backend {
-                shell,
-                full_auto: Ok(FullAuto::Unsandboxed),
-                ..Backend::default()
-            };
-            let ran = turn_with(
-                &project,
-                mode,
-                Ending::Interactive,
-                &["Get-ChildItem", "cargo test"],
-                vec![NO, NO],
-                &[],
-                &|| {},
-                backend,
-            );
-            assert_eq!(
-                ran.prompts(),
-                [Vec::<String>::new(), Vec::new()],
-                "{mode:?}"
-            );
-            assert!(ran.commands.is_empty(), "{mode:?}");
-            let requests = ran.provider.requests();
-            let tool = requests[0].tools.iter().find(|tool| tool.name == "shell");
-            assert!(tool.unwrap().description.contains(named), "{shell:?}");
-        }
+        let backend = Backend {
+            shell,
+            ..Backend::default()
+        };
+        let ran = turn_with(
+            &project,
+            PermissionMode::Ask,
+            Ending::Interactive,
+            &[
+                "Get-ChildItem src | sort Length",
+                "CARGO.EXE test",
+                "$x = 1",
+                "rm build",
+            ],
+            vec![NO, NO],
+            &[],
+            &|| {},
+            backend,
+        );
+        assert_eq!(
+            ran.commands,
+            ["Get-ChildItem src | sort Length", "CARGO.EXE test"]
+        );
+        assert_eq!(
+            ran.prompts(),
+            [Vec::<String>::new(), vec!["remove-item build".to_owned()]]
+        );
+        let requests = ran.provider.requests();
+        let tool = requests[0].tools.iter().find(|tool| tool.name == "shell");
+        assert!(tool.unwrap().description.contains(named), "{shell:?}");
     }
 }
 
