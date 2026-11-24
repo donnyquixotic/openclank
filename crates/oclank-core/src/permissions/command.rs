@@ -217,6 +217,20 @@ pub(super) fn word_lists(text: &str) -> Option<Vec<Vec<Word>>> {
     (!lists.is_empty()).then_some(lists)
 }
 
+/// The word, and an option's value: what follows the first `=` in an
+/// `--option=value`, or else the first `:` in PowerShell's
+/// `-Parameter:value`. Every check of what a word names reads it through
+/// this.
+pub(super) fn values(word: &Word) -> impl Iterator<Item = &str> {
+    let text = word.text();
+    let value = text
+        .starts_with('-')
+        .then(|| text.split_once('=').or_else(|| text.split_once(':')))
+        .flatten()
+        .map(|(_, value)| value);
+    std::iter::once(text).chain(value)
+}
+
 /// `words` as a shell would read them back.
 pub(super) fn join(words: &[Word]) -> String {
     words

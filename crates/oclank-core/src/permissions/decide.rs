@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use super::command::{CommandLine, Part, Word, join, patterned};
+use super::command::{CommandLine, Part, Word, join, patterned, values};
 use super::powershell::{self, Reading};
 use super::rules::{Rule, Rules};
 use crate::hash::ContentHash;
@@ -665,15 +665,9 @@ impl Context<'_> {
     }
 
     /// Whether `word` names a secret-excluded file, relative to the
-    /// workspace, also as an `--option=value`'s or a `-Parameter:value`'s
-    /// value.
+    /// workspace, also as an option's value.
     fn secret(&self, word: &Word) -> bool {
-        let parameter = word
-            .text()
-            .strip_prefix('-')
-            .and_then(|text| text.split_once(':'))
-            .map(|(_, value)| value);
-        values(word).chain(parameter).any(|text| {
+        values(word).any(|text| {
             self.rules
                 .exclusions()
                 .excludes(&self.workspace.root().join(text))
@@ -863,16 +857,6 @@ impl Context<'_> {
 const FIND_ACTIONS: [&str; 9] = [
     "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
 ];
-
-/// The word, and the value of an `--option=value`.
-fn values(word: &Word) -> impl Iterator<Item = &str> {
-    let text = word.text();
-    let value = text
-        .starts_with('-')
-        .then(|| text.split_once('=').map(|(_, value)| value))
-        .flatten();
-    std::iter::once(text).chain(value)
-}
 
 /// Whether `word` is nothing a built-in read-only command asks for: an
 /// absolute path, a path starting with `~`, a `..` component or an

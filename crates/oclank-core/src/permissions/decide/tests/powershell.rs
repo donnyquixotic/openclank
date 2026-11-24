@@ -286,3 +286,56 @@ fn a_version_check_finds_the_program_as_written() {
         (AskMode, "git.cmd --version", Ask),
     ]);
 }
+
+#[test]
+fn every_path_check_reads_an_options_value_too() {
+    let fixture = fixture("", None);
+    for command in [
+        r"rg --ignore-file=\\server\share\ignore --files",
+        "rg --ignore-file=../ignore --files",
+        r"Get-ChildItem -Path:\\server\share",
+        "Get-Content -Path:..\\secrets.txt",
+    ] {
+        for mode in [ReadOnly, AskMode] {
+            let verdict = fixture.powershell(mode, command);
+            assert_eq!(verdict.decision, Ask, "{mode:?} {command}");
+        }
+    }
+    assert_eq!(
+        fixture.powershell(AskMode, "rg --files src").decision,
+        Allow
+    );
+}
+
+#[test]
+fn a_command_whose_output_is_assigned_is_still_searched() {
+    let fixture = fixture(
+        r#"deny = ["make clean"]
+ask = ["npm publish"]"#,
+        None,
+    );
+    for mode in MODES {
+        for command in [
+            "$result=git push --force",
+            "$out = make clean",
+            "[void](git push -f)",
+        ] {
+            assert_eq!(
+                fixture.powershell(mode, command).decision,
+                Deny,
+                "{mode:?} {command}"
+            );
+        }
+    }
+    for command in [
+        "$result=git push",
+        "$out=npm publish",
+        "$x,$y = npm publish",
+    ] {
+        assert_eq!(
+            fixture.powershell(FullAuto, command).decision,
+            Ask,
+            "{command}"
+        );
+    }
+}

@@ -7,7 +7,7 @@
 //! else in it is not followed: only its words are searched, wherever they
 //! stand, for the words of deny and ask rules, `git push` and secret names.
 
-use super::command::{CommandLine, Part, Word};
+use super::command::{CommandLine, Part, Word, values};
 use super::rules::Rule;
 
 /// What the rules can read in a PowerShell command.
@@ -83,10 +83,11 @@ pub(super) fn basename(program: &str) -> &str {
 /// stream, no provider such as `HKLM:` and no network path, nothing from
 /// a root or `~`, no `..` and no wildcard.
 pub(super) fn local_literal(word: &Word) -> bool {
-    let text = word.text();
-    !text.contains([':', '*', '?', '[', ']'])
-        && !text.starts_with(['\\', '/', '~'])
-        && !text.split(['\\', '/']).any(|part| part == "..")
+    values(word).all(|text| {
+        !text.contains([':', '*', '?', '[', ']'])
+            && !text.starts_with(['\\', '/', '~'])
+            && !text.split(['\\', '/']).any(|part| part == "..")
+    })
 }
 
 /// What the built-in deny list refuses in `part`, a PowerShell command's,
@@ -108,18 +109,14 @@ pub(super) fn built_in_denial(part: &Part) -> Option<&'static str> {
 /// `-Parameter:value`'s value.
 fn removes_root(arguments: &[Word]) -> bool {
     let profile = std::env::home_dir().map(|home| home.display().to_string().to_lowercase());
-    let (mut recursive, mut root) = (false, false);
-    for text in arguments.iter().map(Word::text) {
-        let (name, value) = match text.split_once(':') {
-            Some((name, value)) if name.starts_with('-') => (Some(name), Some(value)),
-            _ if text.starts_with('-') => (Some(text), None),
-            _ => (None, Some(text)),
-        };
-        recursive |= text == "/s"
-            || name.is_some_and(|name| name.len() >= 2 && "-recurse".starts_with(name));
-        root |=
-            value.is_some_and(|target| target != "/s" && names_root(target, profile.as_deref()));
-    }
+    let recursive = arguments.iter().map(Word::text).any(|text| {
+        let name = text.split(':').next().unwrap_or(text);
+        text == "/s" || (name.len() >= 2 && "-recurse".starts_with(name))
+    });
+    let root = arguments
+        .iter()
+        .flat_map(values)
+        .any(|target| target != "/s" && names_root(target, profile.as_deref()));
     recursive && root
 }
 
@@ -334,9 +331,10 @@ impl Lexer<'_> {
     }
 }
 
-/// The text's words, in lower case with quotes and backticks removed and
-/// a comma's names apart, split into runs at every character that could end
-/// or open a command; a line a backtick continues stays one.
+/// The text's words, in lower case, split into runs at every character
+/// that could end or open a command, and into words at every character a
+/// command's word can't hold, such as `=`, `,`, `$`, quotes and brackets, so
+/// that `$out=git` reads as `git`; a line a backtick continues stays one.
 fn runs(text: &str) -> Vec<Vec<Word>> {
     let joined = text.replace("`\r\n", " ").replace("`\n", " ");
     joined
@@ -347,17 +345,16 @@ fn runs(text: &str) -> Vec<Vec<Word>> {
             )
         })
         .map(|run| {
-            run.split(|c: char| c.is_whitespace() || c == ',')
-                .map(|word| {
-                    let text: String = word
-                        .chars()
-                        .filter(|c| !matches!(c, '\'' | '"' | '`'))
-                        .flat_map(char::to_lowercase)
-                        .collect();
-                    Word::literal(text, word.to_owned())
-                })
-                .filter(|word| !word.text().is_empty())
-                .collect::<Vec<_>>()
+            run.split(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '=' | ',' | '$' | '\'' | '"' | '`' | '[' | ']' | '<' | '>'
+                    )
+            })
+            .filter(|word| !word.is_empty())
+            .map(|word| Word::literal(word.to_lowercase(), word.to_owned()))
+            .collect::<Vec<_>>()
         })
         .filter(|run| !run.is_empty())
         .collect()
