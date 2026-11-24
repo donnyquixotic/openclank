@@ -96,6 +96,22 @@ pub(crate) fn contain() -> io::Result<()> {
         .map_err(|error| io::Error::other(error.clone()))
 }
 
+/// The file `program` names in `directory`.
+#[cfg(unix)]
+fn named(directory: &Path, program: &str) -> Vec<PathBuf> {
+    vec![directory.join(program)]
+}
+
+/// The files `program` names in `directory`, in the order Windows tries
+/// them: as written, then with each extension it runs.
+#[cfg(windows)]
+fn named(directory: &Path, program: &str) -> Vec<PathBuf> {
+    std::iter::once(String::new())
+        .chain([".exe", ".cmd", ".bat", ".com"].map(str::to_owned))
+        .map(|extension| directory.join(format!("{program}{extension}")))
+        .collect()
+}
+
 #[cfg(unix)]
 fn executable(path: &Path) -> bool {
     path.is_file()
@@ -152,6 +168,17 @@ mod tests {
         let path = env::join_paths([&none]).unwrap();
         assert_eq!(found(Some(&path)), (PathBuf::from("/bin/sh"), Shell::Posix));
         assert_eq!(found(None), (PathBuf::from("/bin/sh"), Shell::Posix));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_is_found_with_the_extensions_windows_runs() {
+        let root = Scratch::created("named");
+        fs::write(root.join("git.exe"), "").unwrap();
+        let found = named(&root, "git")
+            .into_iter()
+            .find(|path| executable(path));
+        assert_eq!(found, Some(root.join("git.exe")));
     }
 
     #[cfg(windows)]

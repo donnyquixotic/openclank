@@ -73,6 +73,19 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
 
 impl Fixture {
     fn verdict(&self, mode: PermissionMode, command: &str) -> Verdict {
+        self.verdict_in(Shell::Posix, true, mode, command, false)
+    }
+
+    /// The verdict on `command` in `shell`, where full-auto is `sandboxed`
+    /// or not, for a call that asks to leave the sandbox when `leaving`.
+    fn verdict_in(
+        &self,
+        shell: Shell,
+        sandboxed: bool,
+        mode: PermissionMode,
+        command: &str,
+        leaving: bool,
+    ) -> Verdict {
         let rules = self.files.load();
         // The `PATH` finds `cargo` and `node` outside the workspace,
         // `devtool` inside it, `climbs` through `..` into it, and `dangling`
@@ -85,17 +98,21 @@ impl Fixture {
             "dangling" => Some(outside.join("missing/dangling")),
             _ => None,
         };
-        decide(
-            command,
-            &Context {
-                mode,
-                rules: &rules,
-                workspace: &self.workspace,
-                project_rules: self.files.project(),
-                locate: &locate,
-                created: &self.created,
-            },
-        )
+        let context = Context {
+            mode,
+            rules: &rules,
+            workspace: &self.workspace,
+            project_rules: self.files.project(),
+            locate: &locate,
+            created: &self.created,
+            shell,
+            sandboxed,
+        };
+        if leaving {
+            decide_outside_sandbox(command, &context)
+        } else {
+            decide(command, &context)
+        }
     }
 
     fn check(&self, rows: &[(PermissionMode, &str, Decision)]) {
@@ -603,3 +620,5 @@ fn your_rule_overrides_an_exclusion_only_for_the_files_it_names() {
         (AskMode, "cat .env.local .env.production", Ask),
     ]);
 }
+
+mod powershell;

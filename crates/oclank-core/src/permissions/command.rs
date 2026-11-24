@@ -155,6 +155,24 @@ impl Word {
     }
 }
 
+impl Word {
+    /// The word as the command text has it.
+    pub(super) fn written(&self) -> &str {
+        &self.written
+    }
+
+    /// A word read as `text` from `written` in the command, with nothing
+    /// expanded.
+    pub(super) const fn literal(text: String, written: String) -> Self {
+        Self {
+            text,
+            written,
+            expanded: false,
+            braced: false,
+        }
+    }
+}
+
 /// The words of one plain command such as a rule's text, or `None` when it
 /// holds anything but words.
 pub(super) fn words(text: &str) -> Option<Vec<Word>> {
@@ -822,7 +840,29 @@ enum Keyword {
     None,
 }
 
+impl CommandLine {
+    /// The command line of top-level `parts`, as a PowerShell command that
+    /// is only parts gives one.
+    pub(super) const fn of(parts: Vec<Part>) -> Self {
+        Self {
+            parts,
+            nested: Vec::new(),
+            compound: false,
+        }
+    }
+}
+
 impl Part {
+    /// The part of `words`, with no assignment or wrapper before them.
+    pub(super) const fn of(words: Vec<Word>) -> Self {
+        Self {
+            assignments: Vec::new(),
+            assignment_expands: false,
+            wrapped: false,
+            words,
+        }
+    }
+
     /// The command these words form, its assignments and wrappers set
     /// aside. Assignments alone are a part with no words, since they change
     /// what later parts run.

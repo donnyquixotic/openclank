@@ -86,14 +86,19 @@ impl Session {
         Ok(())
     }
 
-    /// What a command is decided under right now.
+    /// What a command in `shell` is decided under right now, with whether
+    /// full-auto runs it `sandboxed`.
     pub(super) fn context<'a>(
         &'a self,
         workspace: &'a crate::workspace::Workspace,
         locate: &'a (dyn Fn(&str) -> Option<std::path::PathBuf> + Sync),
+        shell: crate::tools::command::Shell,
+        sandboxed: bool,
     ) -> Context<'a> {
         Context {
             locate,
+            shell,
+            sandboxed,
             mode: self.mode(),
             rules: &self.rules,
             workspace,
