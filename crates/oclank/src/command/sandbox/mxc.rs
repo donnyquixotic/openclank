@@ -329,13 +329,20 @@ fn readable(drives: impl IntoIterator<Item = (String, Drive)>) -> Vec<String> {
 /// it.
 #[expect(
     unsafe_code,
-    reason = "GetLogicalDrives, GetDriveTypeW and GetVolumeInformationW, the only way Windows lists its drives and tells a network one or one with nothing in it; each reads only a null-terminated string that outlives the call"
+    reason = "GetLogicalDrives, GetDriveTypeW and GetVolumeInformationW, the only way Windows lists its drives and tells a network one or one with nothing in it, each reading only a null-terminated string that outlives the call; and SetThreadErrorMode, Microsoft's way to make a check of an empty drive fail instead of opening a \"There is no disk in the drive\" box that would hold up the session's start"
 )]
 fn drives() -> Vec<(String, Drive)> {
+    use windows::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
+    };
     use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
+    let mut previous = THREAD_ERROR_MODE::default();
+    // SAFETY: `previous` outlives the call that writes it.
+    let quiet =
+        unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&raw mut previous)) }.is_ok();
     // SAFETY: takes nothing and returns a bit mask.
     let mask = unsafe { GetLogicalDrives() };
-    (0..26_u8)
+    let drives = (0..26_u8)
         .filter(|letter| mask & (1 << letter) != 0)
         .map(|letter| {
             let root = format!("{}:\\", char::from(b'A' + letter));
@@ -352,7 +359,13 @@ fn drives() -> Vec<(String, Drive)> {
             };
             (root, drive)
         })
-        .collect()
+        .collect();
+    if quiet {
+        // SAFETY: gives Windows back the mode it had, and asks for nothing.
+        // Should that fail, the thread only stays quiet about empty drives.
+        unsafe { SetThreadErrorMode(previous, None) }.ok();
+    }
+    drives
 }
 
 /// When this `oclank` is the launcher, runs the command its request names
