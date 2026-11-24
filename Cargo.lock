@@ -1783,7 +1783,7 @@ dependencies = [
  "insta",
  "keyring",
  "libc",
- "nix 0.28.0",
+ "nix 0.31.4",
  "oclank-core",
  "oclank-providers",
  "oclank-tui",
