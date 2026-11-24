@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::plain;
+
 /// Where the worktrees live, under the repository's top.
 const WORKTREES: &str = ".oclank/worktrees";
 
@@ -498,20 +500,6 @@ fn fed(command: &mut Command, input: &[u8]) -> io::Result<Output> {
         .join()
         .map_err(|_| io::Error::other("git's input stopped"))??;
     Ok(output)
-}
-
-/// `path` without the `\\?\` prefix a resolved path has on Windows,
-/// which `git` doesn't take; any other path as it is.
-fn plain(path: &Path) -> PathBuf {
-    let shown = path.as_os_str().to_string_lossy();
-    match shown.strip_prefix(r"\\?\") {
-        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
-        Some(rest) => rest.strip_prefix(r"UNC\").map_or_else(
-            || path.to_owned(),
-            |share| PathBuf::from(format!(r"\\{share}")),
-        ),
-        None => path.to_owned(),
-    }
 }
 
 /// A file a writer's patch touches.

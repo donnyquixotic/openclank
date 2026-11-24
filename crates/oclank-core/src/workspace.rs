@@ -26,6 +26,9 @@ pub struct Workspace {
     /// the workspace without a repository.
     unreadable_git: Option<String>,
     own: Vec<PathBuf>,
+    /// Whether a name is compared as Windows compares it, which
+    /// [`Workspace::with_windows_names`] sets.
+    windows_names: bool,
 }
 
 /// A path a tool call names, resolved.
@@ -63,7 +66,17 @@ impl Workspace {
             git_root,
             unreadable_git,
             own,
+            windows_names: false,
         })
+    }
+
+    /// The workspace with names compared as Windows compares them when it
+    /// checks what the tools never write: in any case, without trailing
+    /// dots and spaces, and without a `:stream` after a name.
+    #[must_use]
+    pub const fn with_windows_names(mut self) -> Self {
+        self.windows_names = true;
+        self
     }
 
     /// The workspace at `start` instead, with the same directories the
@@ -74,7 +87,10 @@ impl Workspace {
     ///
     /// Returns the error of a `start` that cannot be resolved.
     pub fn elsewhere(&self, start: &Path) -> io::Result<Self> {
-        Self::open(start, &self.own)
+        Self::open(start, &self.own).map(|workspace| Self {
+            windows_names: self.windows_names,
+            ..workspace
+        })
     }
 
     /// Why a `.git` around the workspace could not be read, so that the
@@ -131,7 +147,7 @@ impl Workspace {
         let shown = match path.strip_prefix(&self.root) {
             Ok(relative) if relative.as_os_str().is_empty() => ".".to_owned(),
             Ok(relative) => relative.display().to_string(),
-            Err(_) => path.display().to_string(),
+            Err(_) => plain(&path).display().to_string(),
         };
         Ok(Location {
             requested: requested.to_owned(),
@@ -155,7 +171,7 @@ impl Workspace {
     pub fn is_protected(&self, location: &Location) -> bool {
         [location.requested.as_path(), location.path.as_path()]
             .into_iter()
-            .any(protected_name)
+            .any(|path| protected_name(path, self.windows_names))
             || self.own.iter().any(|dir| location.path.starts_with(dir))
     }
 }
@@ -273,17 +289,51 @@ fn resolve(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn protected_name(path: &Path) -> bool {
-    let mut names = path.components().filter_map(|component| match component {
-        Component::Normal(name) => Some(name),
-        _ => None,
-    });
-    let mut previous = None;
-    names.any(|name| {
-        let config = previous == Some(".oclank") && name == "config.toml";
-        previous = name.to_str();
-        name == ".git" || config
+/// Whether `path` names a `.git` or an `.oclank/config.toml`, as Windows
+/// reads a name when `windows` says so.
+fn protected_name(path: &Path, windows: bool) -> bool {
+    let mut after_oclank = false;
+    path.components().any(|component| {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        let name = name.to_string_lossy();
+        let name = if windows { windows_name(&name) } else { &name };
+        let same = |reserved: &str| {
+            if windows {
+                name.eq_ignore_ascii_case(reserved)
+            } else {
+                name == reserved
+            }
+        };
+        let protected = same(".git") || (after_oclank && same("config.toml"));
+        after_oclank = same(".oclank");
+        protected
     })
+}
+
+/// The name of the file `name` opens on Windows: up to its first `:`,
+/// without trailing dots and spaces.
+fn windows_name(name: &str) -> &str {
+    name.split(':')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(['.', ' '])
+}
+
+/// `path` without the `\\?\` prefix a resolved path has on Windows, as you
+/// would type it and as `git` takes it; any other path as it is.
+#[must_use]
+pub fn plain(path: &Path) -> PathBuf {
+    let shown = path.as_os_str().to_string_lossy();
+    match shown.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        Some(rest) => rest.strip_prefix(r"UNC\").map_or_else(
+            || path.to_owned(),
+            |share| PathBuf::from(format!(r"\\{share}")),
+        ),
+        None => path.to_owned(),
+    }
 }
 
 pub mod worktree;

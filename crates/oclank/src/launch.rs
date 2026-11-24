@@ -260,6 +260,8 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     let config = paths::config_dir();
     let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
     let workspace = Workspace::open(&cwd, &own).map_err(LaunchError::WorkingDir)?;
+    #[cfg(windows)]
+    let workspace = workspace.with_windows_names();
     let listed =
         oclank_core::record::list(&data.join("sessions")).map_err(LaunchError::DataDirectory)?;
     let root = recorded(&workspace);
@@ -516,10 +518,11 @@ const fn sandbox_check(mode: PermissionMode, sandboxing: Sandboxing) -> SandboxC
 
 /// `folder` as you'd type it, under your home as `~`.
 fn shown_folder(folder: &Path) -> String {
+    let folder = oclank_core::workspace::plain(folder);
     let under_home = env::home_dir().and_then(|home| folder.strip_prefix(home).ok());
     match under_home {
         Some(under) if under.as_os_str().is_empty() => "~".to_owned(),
-        Some(under) => format!("~/{}", under.display()),
+        Some(under) => format!("~{}{}", std::path::MAIN_SEPARATOR, under.display()),
         None => folder.display().to_string(),
     }
 }
