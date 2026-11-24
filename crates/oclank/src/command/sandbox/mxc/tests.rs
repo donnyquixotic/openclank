@@ -84,3 +84,23 @@ fn the_container_gets_the_launchers_variables_without_its_request() {
     let unpaired = std::os::windows::ffi::OsStringExt::from_wide(&[0xD800]);
     assert!(environment([("BAD".into(), unpaired)]).is_err());
 }
+
+#[test]
+fn the_protected_paths_are_found_under_a_drive() {
+    let root = crate::fixture::Scratch::created("protected");
+    let workspace = std::fs::canonicalize(&root).unwrap();
+    for folder in [".git", ".oclank", "own"] {
+        std::fs::create_dir(workspace.join(folder)).unwrap();
+    }
+    let sandbox = Sandbox {
+        launcher: std::path::PathBuf::from("oclank.exe"),
+        workspace: workspace.clone(),
+        temp: workspace.join("temp"),
+        own: vec![workspace.join("own")],
+        network: false.into(),
+    };
+    assert_eq!(
+        sandbox.protected().unwrap(),
+        [".git", ".oclank", "own"].map(|folder| workspace.join(folder))
+    );
+}

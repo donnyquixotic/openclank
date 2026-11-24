@@ -13,6 +13,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::io;
+use std::iter;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -157,7 +158,7 @@ impl Sandbox {
                 Some(self.workspace.join(os_str(named)?))
             });
         let mut protected = Vec::new();
-        for path in std::iter::once(&git)
+        for path in iter::once(&git)
             .chain(&named)
             .chain([&project])
             .chain(&self.own)
@@ -243,13 +244,23 @@ fn os_str(bytes: &[u8]) -> Option<&OsStr> {
     std::str::from_utf8(bytes).ok().map(OsStr::new)
 }
 
-/// The parts of `path`, last first, `/` included and `.` left out.
+/// The parts of `path`, last first, `.` left out and its root one part:
+/// `/`, or on Windows a drive's or a share's with its prefix, as `C:\`,
+/// which alone has no metadata to follow.
 fn parts(path: &Path) -> Vec<OsString> {
-    path.components()
-        .rev()
+    let is_root = |part: &Component<'_>| matches!(part, Component::Prefix(_) | Component::RootDir);
+    let root: PathBuf = path.components().take_while(is_root).collect();
+    let rest = path
+        .components()
+        .skip_while(is_root)
         .filter(|part| *part != Component::CurDir)
-        .map(|part| part.as_os_str().to_owned())
-        .collect()
+        .map(|part| part.as_os_str().to_owned());
+    let mut parts: Vec<OsString> = iter::once(root.into_os_string())
+        .filter(|root| !root.is_empty())
+        .chain(rest)
+        .collect();
+    parts.reverse();
+    parts
 }
 
 /// The largest `.git` file read for the directory it names, as Git reads
