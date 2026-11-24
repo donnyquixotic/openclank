@@ -73,15 +73,14 @@ fn fixture(global: &str, config: Option<&str>) -> Fixture {
 
 impl Fixture {
     fn verdict(&self, mode: PermissionMode, command: &str) -> Verdict {
-        self.verdict_in(Shell::Posix, true, mode, command, false)
+        self.verdict_in(Shell::Posix, mode, command, false)
     }
 
-    /// The verdict on `command` in `shell`, where full-auto is `sandboxed`
-    /// or not, for a call that asks to leave the sandbox when `leaving`.
+    /// The verdict on `command` in `shell`, for a call that asks to leave
+    /// the sandbox when `leaving`.
     fn verdict_in(
         &self,
         shell: Shell,
-        sandboxed: bool,
         mode: PermissionMode,
         command: &str,
         leaving: bool,
@@ -108,7 +107,6 @@ impl Fixture {
             locate: &locate,
             created: &self.created,
             shell,
-            sandboxed,
         };
         if leaving {
             decide_outside_sandbox(command, &context)

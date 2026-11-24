@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use super::command::{CommandLine, Part, Word, join, patterned, values, values_of};
+use super::command::{CommandLine, Part, Word, join, patterned, values};
 use super::powershell::{self, Reading};
 use super::rules::{Rule, Rules};
 use crate::hash::ContentHash;
@@ -158,9 +158,6 @@ pub struct Context<'a> {
     pub created: &'a HashMap<PathBuf, Written>,
     /// The shell the command runs in, which says how its text is read.
     pub shell: Shell,
-    /// Whether full-auto runs what it doesn't ask about in the sandbox,
-    /// where a PowerShell command the rules can't read runs unasked.
-    pub sandboxed: bool,
 }
 
 /// What a write left in a file.
@@ -198,13 +195,14 @@ enum Need {
 pub fn decide(command: &str, context: &Context<'_>) -> Verdict {
     match read(command, context.shell) {
         Some(Reading::Plain(line)) => decide_line(&line, context),
-        Some(Reading::Opaque(words)) => decide_opaque(&words, context),
-        None => asks("The command uses syntax OpenClank does not read, so it asks."),
+        Some(Reading::Opaque) | None => {
+            asks("The command uses syntax OpenClank does not read, so it asks.")
+        }
     }
 }
 
-/// How the rules read `command` in `shell`: a bash command they can't
-/// follow is `None`, a PowerShell one is opaque text.
+/// How the rules read `command` in `shell`: one they can't follow asks, in
+/// every mode, as `None` from bash or opaque from PowerShell.
 fn read(command: &str, shell: Shell) -> Option<Reading> {
     match shell {
         Shell::Posix => CommandLine::parse(command).map(Reading::Plain),
@@ -287,77 +285,12 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
                     !part.words().is_empty() && context.matching(Decision::Allow, part).is_some()
                 })
         }
-        Some(Reading::Opaque(_)) | None => false,
+        Some(Reading::Opaque) | None => false,
     };
     if verdict.decision == Decision::Allow && !covered {
         return asks("Only your allow rules run a command outside the sandbox without asking.");
     }
     verdict
-}
-
-/// Decides a PowerShell command the rules can't read by its `words` alone,
-/// in order but not side by side, so no structure rebuilt from text the
-/// reader can't follow can hide one: a built-in deny's word set or a deny
-/// rule's words refuse it. Otherwise it asks, except in full-auto in the
-/// sandbox, where it runs unless an ask rule's words, `git push` or a
-/// secret-excluded name appear in it.
-fn decide_opaque(words: &[Word], context: &Context<'_>) -> Verdict {
-    let plainly = "OpenClank reads only the words of PowerShell it can't follow; write the command plainly, without variables or script blocks.";
-    let mentioned = |decision| {
-        context
-            .rules
-            .rules()
-            .iter()
-            .find(|rule| rule.decision() == decision && powershell::mentions(words, rule))
-    };
-    let refusal = powershell::built_in_mention(words)
-        .map(|what| format!("The built-in deny list refuses {what}. {plainly}"))
-        .or_else(|| {
-            mentioned(Decision::Deny).map(|rule| {
-                format!(
-                    "Rule `{rule}` in {} denies this command. {plainly}",
-                    rule.source().display()
-                )
-            })
-        });
-    if let Some(reason) = refusal {
-        return Verdict {
-            decision: Decision::Deny,
-            reason,
-            always: Vec::new(),
-        };
-    }
-    if let Some(problem) = context.rules.problems().first() {
-        return asks(&format!("{problem}; every command asks until it is fixed."));
-    }
-    if context.mode != PermissionMode::FullAuto || !context.sandboxed {
-        return asks("OpenClank doesn't follow this PowerShell syntax, so it asks.");
-    }
-    if let Some(rule) = mentioned(Decision::Ask) {
-        return asks(&format!(
-            "Rule `{rule}` in {} asks.",
-            rule.source().display()
-        ));
-    }
-    if powershell::mentions_push(words) {
-        return asks("Pushing asks unless a rule allows it.");
-    }
-    let secret = words.iter().find(|word| {
-        values_of(word.text())
-            .chain(values_of(word.written()))
-            .any(|text| context.secret_text(text))
-    });
-    if let Some(word) = secret {
-        return asks(&format!(
-            "It names {}, which is excluded as a secret.",
-            word.written()
-        ));
-    }
-    Verdict {
-        decision: Decision::Allow,
-        reason: "Full-auto runs it in the sandbox.".to_owned(),
-        always: Vec::new(),
-    }
 }
 
 /// Combines what each part needs: the command runs only if every part does.
@@ -467,16 +400,12 @@ pub(super) fn force_push(arguments: &[Word]) -> bool {
     let Some(("push", rest)) = git_subcommand(arguments) else {
         return false;
     };
-    rest.iter().map(Word::text).any(forces)
-}
-
-/// Whether `text` is one of `git push`'s ways to push by force: `--force`,
-/// `-f` alone or among short flags, `--force-with-lease`, or a `+ref`.
-pub(super) fn forces(text: &str) -> bool {
-    matches!(text, "--force" | "-f")
-        || text.starts_with("--force-with-lease")
-        || text.starts_with('+')
-        || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
+    rest.iter().map(Word::text).any(|text| {
+        matches!(text, "--force" | "-f")
+            || text.starts_with("--force-with-lease")
+            || text.starts_with('+')
+            || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
+    })
 }
 
 /// Git's subcommand and its arguments, past Git's own options.
@@ -689,15 +618,11 @@ impl Context<'_> {
     /// Whether `word` names a secret-excluded file, relative to the
     /// workspace, also as an option's value.
     fn secret(&self, word: &Word) -> bool {
-        values(word).any(|text| self.secret_text(text))
-    }
-
-    /// Whether `text` names a secret-excluded file, relative to the
-    /// workspace.
-    fn secret_text(&self, text: &str) -> bool {
-        self.rules
-            .exclusions()
-            .excludes(&self.workspace.root().join(text))
+        values(word).any(|text| {
+            self.rules
+                .exclusions()
+                .excludes(&self.workspace.root().join(text))
+        })
     }
 
     /// Whether `part` is a built-in read-only command with nothing that

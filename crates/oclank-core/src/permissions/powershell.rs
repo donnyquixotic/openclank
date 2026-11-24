@@ -4,22 +4,21 @@
 //! command's. Names are compared without case: each word is read in lower
 //! case, `.exe`, `.cmd`, `.bat` and `.com` are dropped from the program, and
 //! PowerShell's built-in aliases read as their cmdlet. Text with anything
-//! else in it is not followed: it is only words, read as a rule's text is
-//! read, and a rule matches when its words appear in it in order, anywhere.
+//! else in it is not followed, so it asks.
 
-use super::command::{CommandLine, Part, Word, values, values_of};
+use super::command::{CommandLine, Part, Word, values};
 use super::rules::Rule;
 
 /// What the rules can read in a PowerShell command.
 pub(super) enum Reading {
     Plain(CommandLine),
-    /// Text the reader doesn't follow, as its [`words`].
-    Opaque(Vec<Word>),
+    /// Text the reader doesn't follow.
+    Opaque,
 }
 
 /// Reads `text` as PowerShell.
 pub(super) fn read(text: &str) -> Reading {
-    plain(text).map_or_else(|| Reading::Opaque(words(text)), Reading::Plain)
+    plain(text).map_or(Reading::Opaque, Reading::Plain)
 }
 
 /// Whether `part`, a PowerShell command's, starts with `rule`'s words, its
@@ -39,83 +38,6 @@ pub(super) fn matches(rule: &Rule, part: &Part) -> bool {
                 };
                 rule == word.text()
             })
-}
-
-/// The words of text the reader doesn't follow, and of a rule matched
-/// against it, so that both split alike: text cut at whitespace and at every
-/// character a command's word can't hold, such as `;`, `=`, `,`, `$` and
-/// brackets, with quotes and backticks dropped. Each word's text is the
-/// program or cmdlet it names, without its folder, as [`program`] reads it;
-/// as written, it keeps its folder, in lower case.
-pub(super) fn words(text: &str) -> Vec<Word> {
-    text.split(|c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                ';' | '|'
-                    | '&'
-                    | '{'
-                    | '}'
-                    | '('
-                    | ')'
-                    | '['
-                    | ']'
-                    | '@'
-                    | ','
-                    | '='
-                    | '$'
-                    | '<'
-                    | '>'
-            )
-    })
-    .map(|word| {
-        word.chars()
-            .filter(|c| !matches!(c, '\'' | '"' | '`'))
-            .flat_map(char::to_lowercase)
-            .collect::<String>()
-    })
-    .filter(|word| !word.is_empty())
-    .map(|word| Word::literal(program(basename(&word)), word))
-    .collect()
-}
-
-/// Whether `rule`'s words appear in `script`'s, in order, not necessarily
-/// side by side.
-pub(super) fn mentions(script: &[Word], rule: &Rule) -> bool {
-    in_order(script, &words(&rule.to_string()))
-}
-
-/// Whether `script` mentions `git push`.
-pub(super) fn mentions_push(script: &[Word]) -> bool {
-    in_order(script, &words("git push"))
-}
-
-/// Whether each of `wanted` appears in `script` after the one before it.
-fn in_order(script: &[Word], wanted: &[Word]) -> bool {
-    let mut script = script.iter();
-    !wanted.is_empty()
-        && wanted
-            .iter()
-            .all(|word| script.any(|found| found.text() == word.text()))
-}
-
-/// What the built-in deny list refuses in `script`, by the words of each
-/// deny: `git`, `push` and a way to force a push; `Remove-Item` with a
-/// recursive flag and a drive's root or your profile folder; or `format`,
-/// `Format-Volume` or `Clear-Disk`.
-pub(super) fn built_in_mention(script: &[Word]) -> Option<&'static str> {
-    let has = |name: &str| script.iter().any(|word| word.text() == name);
-    if has("git") && has("push") && script.iter().any(|word| super::decide::forces(word.text())) {
-        return Some("force pushes");
-    }
-    let written = || script.iter().map(Word::written);
-    if has("remove-item") && written().any(recursive) && written().any(names_a_root) {
-        return Some("removing a drive or your profile folder recursively");
-    }
-    ["format", "format-volume", "clear-disk"]
-        .into_iter()
-        .any(has)
-        .then_some("formatting or clearing a disk")
 }
 
 /// The cmdlet or program `name` runs, in lower case: an alias as its
@@ -156,29 +78,31 @@ pub(super) fn local_literal(word: &Word) -> bool {
 /// What the built-in deny list refuses in `part`, a PowerShell command's,
 /// if anything.
 pub(super) fn built_in_denial(part: &Part) -> Option<&'static str> {
-    let arguments = || part.arguments().iter().map(Word::text);
+    let arguments = part.arguments();
     match basename(part.program()) {
-        "remove-item" if arguments().any(recursive) && arguments().any(names_a_root) => {
+        "remove-item" if removes_root(arguments) => {
             Some("removing a drive or your profile folder recursively")
         }
         "format" | "format-volume" | "clear-disk" => Some("formatting or clearing a disk"),
-        "git" if super::decide::force_push(part.arguments()) => Some("force pushes"),
+        "git" if super::decide::force_push(arguments) => Some("force pushes"),
         _ => None,
     }
 }
 
-/// Whether `text` asks `Remove-Item` to recurse: `-Recurse` as far as
-/// PowerShell takes a prefix, also with a `:value`, or `rd`'s `/s`.
-fn recursive(text: &str) -> bool {
-    let name = text.split(':').next().unwrap_or(text);
-    text == "/s" || (name.len() >= 2 && "-recurse".starts_with(name))
-}
-
-/// Whether `text`, or an option's value in it, names a drive's root, `~`
-/// or your profile folder.
-fn names_a_root(text: &str) -> bool {
+/// Whether `Remove-Item`, or `rd /s`, is told to remove a drive's root or
+/// your profile folder recursively, a target given alone or as an option's
+/// value.
+fn removes_root(arguments: &[Word]) -> bool {
     let profile = std::env::home_dir().map(|home| home.display().to_string().to_lowercase());
-    values_of(text).any(|target| target != "/s" && names_root(target, profile.as_deref()))
+    let recursive = arguments.iter().map(Word::text).any(|text| {
+        let name = text.split(':').next().unwrap_or(text);
+        text == "/s" || (name.len() >= 2 && "-recurse".starts_with(name))
+    });
+    let root = arguments
+        .iter()
+        .flat_map(values)
+        .any(|target| target != "/s" && names_root(target, profile.as_deref()));
+    recursive && root
 }
 
 /// Whether `text` names a drive's root, `~` or the `profile` folder.

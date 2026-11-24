@@ -8,7 +8,7 @@ const MODES: [PermissionMode; 4] = [ReadOnly, AskMode, AutoEdit, FullAuto];
 
 impl Fixture {
     fn powershell(&self, mode: PermissionMode, command: &str) -> Verdict {
-        self.verdict_in(Shell::PowerShell, true, mode, command, false)
+        self.verdict_in(Shell::PowerShell, mode, command, false)
     }
 
     fn check_powershell(&self, rows: &[(PermissionMode, &str, Decision)]) {
@@ -20,19 +20,6 @@ impl Fixture {
             );
         }
     }
-}
-
-#[test]
-fn a_force_push_inside_a_script_block_is_refused_in_every_mode() {
-    let fixture = fixture("", None);
-    let command = "if ($true) { git push --force }";
-    for mode in MODES {
-        assert_eq!(fixture.powershell(mode, command).decision, Deny, "{mode:?}");
-    }
-    let outside = fixture.verdict_in(Shell::PowerShell, true, FullAuto, command, true);
-    assert_eq!(outside.decision, Deny);
-    let unsandboxed = fixture.verdict_in(Shell::WindowsPowerShell, false, FullAuto, command, false);
-    assert_eq!(unsandboxed.decision, Deny);
 }
 
 #[test]
@@ -49,13 +36,10 @@ fn allowing_git_push_lifts_the_prompt_for_a_plain_push_only() {
         let verdict = allowed.powershell(mode, "if ($ok) { git push }");
         assert_eq!(verdict.decision, Ask, "{mode:?}");
     }
-    for command in ["git push --force", "if ($ok) { git push -f origin main }"] {
-        assert_eq!(
-            allowed.powershell(AskMode, command).decision,
-            Deny,
-            "{command}"
-        );
-    }
+    assert_eq!(
+        allowed.powershell(AskMode, "git push --force").decision,
+        Deny
+    );
     let without = fixture("", None);
     assert_eq!(without.powershell(AskMode, "git push").decision, Ask);
     assert_eq!(
@@ -67,7 +51,7 @@ fn allowing_git_push_lifts_the_prompt_for_a_plain_push_only() {
 }
 
 #[test]
-fn a_secret_file_asks_unless_your_rule_names_it_and_always_asks_in_a_script() {
+fn a_secret_file_asks_unless_your_rule_names_it() {
     let named = fixture(r#"allow = ["Get-Content .env"]"#, None);
     let broad = fixture(r#"allow = ["Get-Content"]"#, None);
     assert_eq!(
@@ -85,57 +69,6 @@ fn a_secret_file_asks_unless_your_rule_names_it_and_always_asks_in_a_script() {
             assert_eq!(verdict.decision, Ask, "{mode:?}");
         }
     }
-}
-
-#[test]
-fn a_command_that_isnt_plain_runs_only_in_the_sandbox_and_never_offers_always() {
-    let fixture = fixture(r#"ask = ["npm publish"]"#, None);
-    for command in [
-        "$files = Get-ChildItem; $files.Count",
-        "Get-ChildItem | Where-Object { $_.Length -gt 0 }",
-        "powershell -EncodedCommand ZQBjAGgAbwA=",
-        "Invoke-Expression 'cargo build'",
-        "iex 'cargo build'",
-    ] {
-        assert_eq!(
-            fixture.powershell(FullAuto, command).decision,
-            Allow,
-            "{command}"
-        );
-        for mode in [ReadOnly, AskMode, AutoEdit] {
-            let verdict = fixture.powershell(mode, command);
-            assert_eq!(verdict.decision, Ask, "{mode:?} {command}");
-            assert!(verdict.always.is_empty(), "{command}");
-        }
-        let unsandboxed = fixture.verdict_in(Shell::PowerShell, false, FullAuto, command, false);
-        assert_eq!(unsandboxed.decision, Ask, "{command}");
-        let outside = fixture.verdict_in(Shell::PowerShell, true, FullAuto, command, true);
-        assert_eq!(outside.decision, Ask, "{command}");
-    }
-    for command in [
-        "if ($ok) { npm publish }",
-        "Invoke-Expression 'git push'",
-        "iex 'Get-Content .env'",
-    ] {
-        assert_eq!(
-            fixture.powershell(FullAuto, command).decision,
-            Ask,
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn quoted_words_are_one_argument_in_a_plain_command_but_searched_in_a_script() {
-    let fixture = fixture("", None);
-    assert_eq!(
-        fixture
-            .powershell(AskMode, "Write-Output 'git push --force'")
-            .decision,
-        Allow
-    );
-    let here_string = "$message = @\"\ngit push --force\n\"@";
-    assert_eq!(fixture.powershell(FullAuto, here_string).decision, Deny);
 }
 
 #[test]
@@ -160,7 +93,7 @@ fn always_saves_the_exact_command_for_a_program_that_runs_its_arguments() {
 #[test]
 fn a_deny_rule_catches_every_alias_and_spelling_and_no_rule_lifts_a_built_in_deny() {
     let denying = fixture(r#"deny = ["Remove-Item"]"#, None);
-    for command in ["rm x", "DEL x", "& { ri x }", "remove-item.exe x"] {
+    for command in ["rm x", "DEL x", "remove-item.exe x"] {
         assert_eq!(
             denying.powershell(FullAuto, command).decision,
             Deny,
@@ -239,42 +172,6 @@ fn a_root_named_as_a_parameters_value_is_still_refused() {
             "{command}"
         );
     }
-    let opaque = r"Remove-Item -Recurse:$true C:\";
-    assert_eq!(allowing.powershell(FullAuto, opaque).decision, Deny);
-}
-
-#[test]
-fn a_comma_list_isnt_plain_and_each_of_its_names_is_searched() {
-    let fixture = fixture("", None);
-    for mode in [ReadOnly, AskMode, FullAuto] {
-        let verdict = fixture.powershell(mode, "Get-Content README.md,.env");
-        assert_eq!(verdict.decision, Ask, "{mode:?}");
-    }
-    let script = "if ($x) { Get-Content README.md,.env }";
-    assert_eq!(fixture.powershell(FullAuto, script).decision, Ask);
-}
-
-#[test]
-fn a_line_a_backtick_continues_is_searched_as_one() {
-    let fixture = fixture(r#"ask = ["npm publish"]"#, None);
-    for ending in ["\n", "\r\n"] {
-        let force = format!("git `{ending}  push --force");
-        assert_eq!(
-            fixture.powershell(FullAuto, &force).decision,
-            Deny,
-            "{force:?}"
-        );
-        for asked in [
-            format!("git `{ending}  push"),
-            format!("npm `{ending}  publish"),
-        ] {
-            assert_eq!(
-                fixture.powershell(FullAuto, &asked).decision,
-                Ask,
-                "{asked:?}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -308,66 +205,36 @@ fn every_path_check_reads_an_options_value_too() {
 }
 
 #[test]
-fn a_command_whose_output_is_assigned_is_still_searched() {
+fn a_command_that_isnt_plain_asks_in_every_mode_whatever_it_names() {
     let fixture = fixture(
-        r#"deny = ["make clean"]
-ask = ["npm publish"]"#,
+        r#"allow = ["git push", "Remove-Item", "cargo build"]
+deny = ["npm --prefix=app publish"]"#,
         None,
     );
-    for mode in MODES {
-        for command in [
-            "$result=git push --force",
-            "$out = make clean",
-            "[void](git push -f)",
-        ] {
-            assert_eq!(
-                fixture.powershell(mode, command).decision,
-                Deny,
-                "{mode:?} {command}"
-            );
-        }
-    }
     for command in [
-        "$result=git push",
-        "$out=npm publish",
-        "$x,$y = npm publish",
-    ] {
-        assert_eq!(
-            fixture.powershell(FullAuto, command).decision,
-            Ask,
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn a_script_is_read_by_its_words_so_quoting_and_folders_hide_nothing() {
-    let fixture = fixture(r#"deny = ["npm --prefix=app publish"]"#, None);
-    for mode in MODES {
-        for command in [
-            "if ($true) { git -C 'my repo' push --force }",
-            "$out=npm --prefix=app publish",
-            r"if ($true) { & 'C:\Tools\git.exe' push origin +main }",
-        ] {
-            let verdict = fixture.powershell(mode, command);
-            assert_eq!(verdict.decision, Deny, "{mode:?} {command}");
-            assert!(
-                verdict.reason.contains("write the command plainly"),
-                "{command}"
-            );
-        }
-    }
-    for command in [
+        "$files = Get-ChildItem; $files.Count",
+        "Get-ChildItem | Where-Object { $_.Length -gt 0 }",
+        "if ($true) { git push --force }",
+        "if ($true) { git -C 'my repo' push --force }",
+        "if ($true) { git push origin +refs/heads/main:refs/heads/main }",
         r"if ($true) { C:\Tools\git.exe push }",
-        "if ($x) { git -C 'my repo' push }",
-        "$r = git `\n  p`ush",
+        "$out=npm --prefix=app publish",
+        "$result=git push --force",
+        "git `\n  push --force",
+        "Get-Content README.md,.env",
+        "& { ri x }",
+        r"Remove-Item -Recurse:$true C:\",
+        "$message = @\"\ngit push --force\n\"@",
+        "powershell -EncodedCommand ZQBjAGgAbwA=",
+        "Invoke-Expression 'cargo build'",
+        "iex 'cargo build'",
     ] {
-        assert_eq!(
-            fixture.powershell(FullAuto, command).decision,
-            Ask,
-            "{command}"
-        );
+        for mode in MODES {
+            let verdict = fixture.powershell(mode, command);
+            assert_eq!(verdict.decision, Ask, "{mode:?} {command}");
+            assert_eq!(verdict.always, Vec::new(), "{command}");
+        }
+        let outside = fixture.verdict_in(Shell::WindowsPowerShell, FullAuto, command, true);
+        assert_eq!(outside.decision, Ask, "{command}");
     }
-    let unrelated = "if ($x) { Write-Output 'publish the npm docs' }";
-    assert_eq!(fixture.powershell(FullAuto, unrelated).decision, Allow);
 }

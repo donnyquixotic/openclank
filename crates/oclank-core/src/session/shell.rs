@@ -42,7 +42,7 @@ impl Session {
             Some(Ok(FullAuto::Unsandboxed) | Err(_)) | None => None,
         };
         let sandboxed = inside.is_some();
-        let context = self.context(files.workspace(), &locate, backend.shell(), sandboxed);
+        let context = self.context(files.workspace(), &locate, backend.shell());
         let verdict = if sandboxed && call.outside_sandbox() {
             decide_outside_sandbox(call.command(), &context)
         } else {

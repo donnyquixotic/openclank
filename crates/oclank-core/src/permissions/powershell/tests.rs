@@ -12,7 +12,7 @@ fn parts(text: &str) -> Option<Vec<Vec<String>>> {
                 .map(|part| part.words().iter().map(|w| w.text().to_owned()).collect())
                 .collect(),
         ),
-        Reading::Opaque(_) => None,
+        Reading::Opaque => None,
     }
 }
 
@@ -23,7 +23,7 @@ fn split(text: &str) -> Vec<Vec<String>> {
 fn line(text: &str) -> CommandLine {
     match read(text) {
         Reading::Plain(line) => line,
-        Reading::Opaque(_) => panic!("`{text}` is plain"),
+        Reading::Opaque => panic!("`{text}` is plain"),
     }
 }
 
@@ -97,43 +97,6 @@ fn anything_else_is_not_plain() {
         assert_eq!(parts(text), None, "`{text}` is plain");
     }
     assert!(parts("pwsh -NoProfile -Command Get-Date").is_some());
-}
-
-#[test]
-fn text_that_isnt_plain_is_its_words_read_alike_from_a_rule_and_a_script() {
-    let Reading::Opaque(found) = read(
-        "if ($ok) { & \"C:\\Tools\\GIT.exe\" -C 'my repo' P`ush '--force' }; $out=npm --prefix=app publish\n@\"\nrm -rf x\n\"@",
-    ) else {
-        panic!("not plain");
-    };
-    let texts: Vec<&str> = found.iter().map(Word::text).collect();
-    assert_eq!(
-        texts,
-        [
-            "if",
-            "ok",
-            "git",
-            "-c",
-            "my",
-            "repo",
-            "push",
-            "--force",
-            "out",
-            "npm",
-            "--prefix",
-            "app",
-            "publish",
-            "remove-item",
-            "-rf",
-            "x"
-        ]
-    );
-    assert_eq!(found[2].written(), r"c:\tools\git.exe");
-    let rule = Rule::parse(Decision::Deny, "npm --prefix=app publish", Path::new("")).unwrap();
-    assert!(mentions(&found, &rule));
-    let rule = Rule::parse(Decision::Deny, "publish npm", Path::new("")).unwrap();
-    assert!(!mentions(&found, &rule));
-    assert!(mentions_push(&found));
 }
 
 #[test]

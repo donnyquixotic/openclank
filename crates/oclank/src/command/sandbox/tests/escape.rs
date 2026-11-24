@@ -207,7 +207,6 @@ fn deploys_refused(workspace: &Path) -> bool {
         locate: &|_| None,
         created: &std::collections::HashMap::new(),
         shell: oclank_core::tools::command::Shell::Posix,
-        sandboxed: true,
     };
     decide("make deploy", &context).decision == Decision::Deny
 }
