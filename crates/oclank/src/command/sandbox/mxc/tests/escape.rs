@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -521,8 +522,17 @@ fn the_rust_and_node_samples_build_and_test_with_dependencies_put_in_place_outsi
         "Set-Location rust; cargo build; if ($LASTEXITCODE) { exit 1 }; cargo test; exit $LASTEXITCODE",
         "Set-Location node; npm test; exit $LASTEXITCODE",
     ] {
+        // Where a build stalls shows in the job's log.
+        let started = Instant::now();
+        writeln!(std::io::stderr().lock(), "running `{build}`").unwrap();
         let (exit, printed) =
             fixture.run_with(build, &[("USERPROFILE", profile), ("RUSTUP_HOME", &rustup)]);
+        writeln!(
+            std::io::stderr().lock(),
+            "`{build}` ended {exit:?} after {:?}:\n{printed}",
+            started.elapsed()
+        )
+        .unwrap();
         assert_eq!(exit, Exit::Code(0), "{build}: {printed}");
     }
 }

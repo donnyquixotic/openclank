@@ -139,7 +139,7 @@ jobs:
         if: steps.touched.outputs.run == 'true'
         run: |
           cargo build -p oclank --bin oclank --locked
-          cargo nextest run -p oclank --locked --no-fail-fast --run-ignored only -E 'test(/mxc::tests::escape::/)'
+          cargo nextest run -p oclank --locked --no-fail-fast --no-capture --run-ignored only -E 'test(/mxc::tests::escape::/)'
       - name: A build outside the repository keeps MXC's events local or fails
         if: steps.touched.outputs.run == 'true'
         working-directory: ${{ runner.temp }}
