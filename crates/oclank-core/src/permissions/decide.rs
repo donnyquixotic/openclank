@@ -233,6 +233,13 @@ pub fn decide_outside_sandbox(command: &str, context: &Context<'_>) -> Verdict {
     verdict
 }
 
+/// Decides a command for PowerShell, whose syntax OpenClank doesn't read:
+/// it asks, in every mode, as a command that can't be parsed does.
+#[must_use]
+pub fn decide_powershell() -> Verdict {
+    asks("OpenClank doesn't read PowerShell commands, so each one asks.")
+}
+
 /// Combines what each part needs: the command runs only if every part does.
 /// When some parts would run and others ask, the reason names the ones
 /// that ask, so the model can run the rest on its own.

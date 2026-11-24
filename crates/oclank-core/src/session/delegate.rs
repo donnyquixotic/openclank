@@ -321,7 +321,6 @@ impl Session {
                 Some(place) => place.shell.clone(),
                 None => self.shell.clone(),
             },
-            full_auto_without_shell: self.full_auto_without_shell.clone(),
             fetcher: self.fetcher.clone(),
             mcp: self.mcp.clone(),
             skills: self.skills.clone(),

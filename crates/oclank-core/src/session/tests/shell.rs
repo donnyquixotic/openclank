@@ -14,7 +14,7 @@ use crate::permissions::Decision;
 use crate::permissions::RuleFiles;
 use crate::record::{DenyReason, Exit, Sandbox, ToolIntent, ToolOutcome, ToolStatus};
 use crate::scratch::Scratch;
-use crate::tools::command::{CommandBackend, CommandError, FullAuto};
+use crate::tools::command::{CommandBackend, CommandError, FullAuto, Shell};
 use crate::tools::{FileTools, ShellCall, Stop, Stopped};
 use crate::workspace::Workspace;
 
@@ -36,6 +36,7 @@ pub(super) struct Backend {
     /// printed, each runs until it's stopped, or until this holds the code
     /// it exits with.
     pub(super) runs_on: Option<Arc<Mutex<Option<i32>>>>,
+    pub(super) shell: Shell,
 }
 
 impl Default for Backend {
@@ -50,6 +51,7 @@ impl Default for Backend {
             checkout_full_auto: None,
             network: Mutex::default(),
             runs_on: None,
+            shell: Shell::Posix,
         }
     }
 }
@@ -98,7 +100,12 @@ impl CommandBackend for Backend {
             checkout_full_auto: None,
             network: Mutex::new(*self.network.lock().unwrap()),
             runs_on: self.runs_on.clone(),
+            shell: self.shell,
         }))
+    }
+
+    fn shell(&self) -> Shell {
+        self.shell
     }
 
     fn full_auto(&self) -> Result<FullAuto, String> {
@@ -367,6 +374,42 @@ fn every_mode_offers_the_shell() {
             requests[0].tools.iter().any(|tool| tool.name == "shell"),
             "{mode:?}"
         );
+    }
+}
+
+#[test]
+fn in_powershell_every_command_asks_even_an_allowed_one_and_the_tool_names_the_shell() {
+    let project = Project::new(r#"allow = ["cargo test"]"#);
+    for (shell, named) in [
+        (Shell::PowerShell, "with PowerShell 7"),
+        (Shell::WindowsPowerShell, "with Windows PowerShell 5.1"),
+    ] {
+        for mode in [PermissionMode::Ask, PermissionMode::FullAuto] {
+            let backend = Backend {
+                shell,
+                full_auto: Ok(FullAuto::Unsandboxed),
+                ..Backend::default()
+            };
+            let ran = turn_with(
+                &project,
+                mode,
+                Ending::Interactive,
+                &["Get-ChildItem", "cargo test"],
+                vec![NO, NO],
+                &[],
+                &|| {},
+                backend,
+            );
+            assert_eq!(
+                ran.prompts(),
+                [Vec::<String>::new(), Vec::new()],
+                "{mode:?}"
+            );
+            assert!(ran.commands.is_empty(), "{mode:?}");
+            let requests = ran.provider.requests();
+            let tool = requests[0].tools.iter().find(|tool| tool.name == "shell");
+            assert!(tool.unwrap().description.contains(named), "{shell:?}");
+        }
     }
 }
 
@@ -968,26 +1011,6 @@ fn a_switch_to_full_auto_is_refused_with_why_it_cannot_start_and_taken_when_it_c
         let refused = ran.bodies.iter().any(|body| {
             matches!(body, RecordBody::Error(error) if error.class == "mode" && error.message == "sandbox unavailable: bubblewrap isn't installed")
         });
-        assert_eq!(refused, !entered);
-    }
-}
-
-#[test]
-fn without_commands_full_auto_starts_only_as_the_session_was_set_up_to_allow() {
-    let why = "sandbox: none on Windows. Full-auto needs --no-sandbox";
-    for (refusal, entered) in [(Some(why), false), (None, true)] {
-        let store = Store::new();
-        let mut setup = setup(Arc::new(FakeProvider::new(Vec::new())), &PLAIN);
-        setup.full_auto_without_shell = refusal.map(str::to_owned);
-        let mut session = Session::start(writer(&store), setup, Box::new(|_| {})).unwrap();
-        let switch = Command::SetMode(PermissionMode::FullAuto);
-        session
-            .handle(inbox::Inbound::Command(switch), None)
-            .unwrap();
-        assert_eq!(session.mode() == PermissionMode::FullAuto, entered);
-        let refused = files::bodies_of(&store)
-            .into_iter()
-            .any(|body| matches!(body, RecordBody::Error(error) if error.message == why));
         assert_eq!(refused, !entered);
     }
 }

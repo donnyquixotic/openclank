@@ -21,7 +21,7 @@ use crate::record::{
     DenyReason, ErrorClass, ErrorInfo, JsonObject, Op, PermissionMode, RecordBody, ToolCall,
     ToolIntent, ToolStatus,
 };
-use crate::tools::command::CommandBackend;
+use crate::tools::command::{CommandBackend, Shell};
 use crate::tools::mcp::McpServers;
 use crate::tools::web_fetch::Fetcher;
 use crate::tools::{
@@ -106,12 +106,13 @@ impl Tool {
         }
     }
 
-    /// Its definition, `delegate`'s listing `agents`.
-    fn spec(self, agents: &Agents) -> ToolSpec {
+    /// Its definition, `delegate`'s listing `agents` and `shell`'s
+    /// describing the shell its commands run in.
+    fn spec(self, agents: &Agents, shell: Shell) -> ToolSpec {
         match self {
             Self::Read(tool) => tool.spec(),
             Self::Write(tool) => tool.spec(),
-            Self::Shell => ShellCall::spec(),
+            Self::Shell => ShellCall::spec(shell),
             Self::Todo => TodoArgs::spec(),
             Self::ReadOutput => ReadOutputArgs::spec(),
             Self::StopCommand => StopCommandArgs::spec(),
@@ -179,7 +180,7 @@ impl Offering {
         mcp_tools.sort_by(|one, other| one.name.cmp(&other.name));
         let specs: Vec<ToolSpec> = tools
             .iter()
-            .map(|tool| tool.spec(agents))
+            .map(|tool| tool.spec(agents, shell.map_or(Shell::Posix, |shell| shell.shell())))
             .chain(mcp_tools)
             .collect();
         (!specs.is_empty()).then(|| Self {

@@ -22,7 +22,7 @@ mod secret_names;
 pub use command::{CommandLine, Part, Word};
 pub use decide::{
     BUILT_IN_RULES, Context, Decision, MAX_ALWAYS_RULES, Verdict, Written, decide,
-    decide_outside_sandbox,
+    decide_outside_sandbox, decide_powershell,
 };
 pub use exclusions::Exclusions;
 pub use fetch::{DOCUMENTATION_HOSTS, fetch_allowed};

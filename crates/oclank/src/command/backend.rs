@@ -1,4 +1,4 @@
-//! The command adapter: it runs each command as `shell -c <command>` in the
+//! The command adapter: it runs each command in the session's shell in the
 //! workspace, with the environment fixed when the session started, in the
 //! sandbox or outside as the session says.
 
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use oclank_core::record::{Exit, Sandbox};
-use oclank_core::tools::command::{CommandBackend, CommandError, FullAuto};
+use oclank_core::tools::command::{CommandBackend, CommandError, FullAuto, Shell};
 use oclank_core::tools::{ShellCall, Stop};
 use oclank_core::workspace::Workspace;
 
@@ -23,6 +23,8 @@ use super::temp::TempDir;
 /// What every command of a session runs with.
 pub(super) struct Backend {
     pub(super) shell: PathBuf,
+    /// Which shell `shell` is.
+    pub(super) runs_in: Shell,
     pub(super) workspace: PathBuf,
     pub(super) environment: Environment,
     /// Whether you turned the sandbox off, so full-auto runs commands as
@@ -75,8 +77,10 @@ pub(crate) fn open(
     let temp = TempDir::create()?;
     #[cfg(unix)]
     workspace.add_temp(temp.path())?;
+    let (shell, runs_in) = super::shell(std::env::var_os("PATH").as_deref(), workspace.root())?;
     Ok(Arc::new(Backend {
-        shell: super::shell(std::env::var_os("PATH").as_deref())?,
+        shell,
+        runs_in,
         workspace: workspace.root().to_owned(),
         environment: Environment::new(std::env::vars_os(), excluded),
         unsandboxed: runs == FullAuto::Unsandboxed,
@@ -144,7 +148,7 @@ impl Backend {
         reason = "the same signature as the sandbox's on Linux and macOS"
     )]
     fn sandbox(&self, _network: bool) -> Result<Placing, String> {
-        Err(format!("sandbox {}", crate::launch::NO_WINDOWS_SANDBOX))
+        Err(format!("sandbox: {}", crate::launch::NO_WINDOWS_SANDBOX))
     }
 
     /// How `call` starts where `sandbox` says.
@@ -202,6 +206,10 @@ impl CommandBackend for Backend {
         Ok(self.runs())
     }
 
+    fn shell(&self) -> Shell {
+        self.runs_in
+    }
+
     fn set_network(&self, network: bool) {
         self.network.store(network, Ordering::Relaxed);
         #[cfg(unix)]
@@ -210,13 +218,6 @@ impl CommandBackend for Backend {
         }
     }
 
-    #[cfg_attr(
-        not(unix),
-        expect(
-            clippy::needless_pass_by_ref_mut,
-            reason = "only the sandbox on Linux and macOS adds a temp directory to the workspace"
-        )
-    )]
     fn in_workspace(&self, workspace: &mut Workspace) -> io::Result<Arc<dyn CommandBackend>> {
         #[cfg(unix)]
         let temp = TempDir::create()?;
@@ -224,6 +225,7 @@ impl CommandBackend for Backend {
         workspace.add_temp(temp.path())?;
         Ok(Arc::new(Self {
             shell: self.shell.clone(),
+            runs_in: self.runs_in,
             workspace: workspace.root().to_owned(),
             environment: self.environment.clone(),
             unsandboxed: self.unsandboxed,
@@ -238,4 +240,5 @@ impl CommandBackend for Backend {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

@@ -141,18 +141,36 @@ impl Signals {
         Ok(Self { quit, hung_up })
     }
 
-    /// Nothing: on Windows only the interface ends the session.
+    /// Installs the handlers and listens on `runtime`'s worker: Ctrl-Break
+    /// quits, and a closed window or a logoff ends the session as a hung-up
+    /// terminal does, before Windows ends the process.
     #[cfg(windows)]
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "installing Unix's handlers can fail"
-    )]
-    fn listen(_: &Runtime) -> io::Result<Self> {
+    fn listen(runtime: &Runtime) -> io::Result<Self> {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff};
         let hung_up = CancellationToken::new();
-        Ok(Self {
-            quit: hung_up.child_token(),
-            hung_up,
-        })
+        let quit = hung_up.child_token();
+        let _context = runtime.enter();
+        let (mut broken, mut closed, mut logged_off) =
+            (ctrl_break()?, ctrl_close()?, ctrl_logoff()?);
+        let quitting = quit.clone();
+        runtime.spawn(async move {
+            broken.recv().await;
+            quitting.cancel();
+        });
+        let ending = hung_up.clone();
+        runtime.spawn(async move {
+            std::future::poll_fn(|context| {
+                if closed.poll_recv(context).is_ready() || logged_off.poll_recv(context).is_ready()
+                {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+            ending.cancel();
+        });
+        Ok(Self { quit, hung_up })
     }
 }
 
