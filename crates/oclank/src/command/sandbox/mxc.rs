@@ -134,8 +134,24 @@ impl Sandbox {
     }
 
     /// What the launcher runs `command` with.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NotRun::Movable`] when a protected path sits below a folder
+    /// a command could rename, since MXC can only make that folder read-only
+    /// as a whole.
     fn request(&self, command: String) -> Result<Request, NotRun> {
         let protected = self.protected()?;
+        if let Some(folder) = self.pinned(&protected).into_iter().next() {
+            let path = protected
+                .iter()
+                .find(|path| path.starts_with(folder))
+                .map_or_else(|| folder.to_owned(), Clone::clone);
+            return Err(NotRun::Movable {
+                path,
+                folder: folder.to_owned(),
+            });
+        }
         Ok(Request {
             command,
             directory: text(&self.workspace)?,

@@ -85,6 +85,26 @@ jobs:
       - name: Speed budgets
         if: github.event_name == 'schedule' && runner.os == 'Linux'
         run: cargo nextest run --workspace --locked --release --run-ignored only -E 'test(/budget_/)'
+      # x64 Windows 11 and an ordinary user are covered by hand, in a VM:
+      # the escape tests' binary with the launcher beside it, as the tests
+      # look for it.
+      - name: The escape tests for a hand run in a Windows 11 VM
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          $built = cargo test -p oclank --lib --no-run --locked --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
+            Select-Object -Last 1
+          New-Item -ItemType Directory -Force escape\deps | Out-Null
+          Copy-Item $built.executable escape\deps\oclank-tests.exe
+          cargo build -p oclank --bin oclank --locked
+          Copy-Item target\debug\oclank.exe escape\
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        with:
+          name: mxc-escape-x64
+          path: escape/
+          retention-days: 14
       - name: Doctests
         run: cargo test --doc --workspace --locked
       - name: Documentation

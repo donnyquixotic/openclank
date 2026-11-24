@@ -123,6 +123,10 @@ impl Backend {
             sandbox::Unavailable::NotRun(linked @ sandbox::NotRun::Linked { .. }) => {
                 linked.to_string()
             }
+            #[cfg(windows)]
+            sandbox::Unavailable::NotRun(movable @ sandbox::NotRun::Movable { .. }) => {
+                movable.to_string()
+            }
             unavailable => format!("sandbox {}", sandbox::unavailable(&unavailable)),
         })
     }
@@ -145,9 +149,9 @@ impl Backend {
                     #[cfg(target_os = "linux")]
                     sandbox::NotRun::Filter(error) => CommandError::Start(error),
                     #[cfg(windows)]
-                    unrun @ (sandbox::NotRun::Unicode(_) | sandbox::NotRun::Request(_)) => {
-                        CommandError::NotRun(unrun.to_string())
-                    }
+                    unrun @ (sandbox::NotRun::Unicode(_)
+                    | sandbox::NotRun::Request(_)
+                    | sandbox::NotRun::Movable { .. }) => CommandError::NotRun(unrun.to_string()),
                     linked @ sandbox::NotRun::Linked { .. } => {
                         CommandError::NotRun(linked.to_string())
                     }
