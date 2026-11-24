@@ -131,3 +131,29 @@ fn nothing_runs_where_a_command_could_rename_a_folder_above_a_protected_path() {
     std::fs::write(workspace.join(".git"), "gitdir: repo\n").unwrap();
     assert!(launch().is_ok());
 }
+
+#[test]
+fn the_probe_runs_windowss_own_cmd_with_only_the_variables_mxc_needs() {
+    let root = crate::fixture::Scratch::created("probe");
+    let workspace = std::fs::canonicalize(&root).unwrap();
+    let sandbox = Sandbox {
+        launcher: std::path::PathBuf::from("oclank.exe"),
+        workspace: workspace.clone(),
+        temp: workspace.join("temp"),
+        own: Vec::new(),
+        network: false.into(),
+    };
+    let (request, environment) = sandbox.probe_request().unwrap();
+    let system = std::env::var("SystemRoot").unwrap();
+    assert_eq!(
+        request.command,
+        format!(r"{system}\System32\cmd.exe /d /c exit 0")
+    );
+    let names: Vec<&str> = environment.iter().map(|(name, _)| name.as_str()).collect();
+    // SystemRoot is always set; the others where the host has them.
+    assert!(names.contains(&"SystemRoot"), "{names:?}");
+    assert!(
+        names.iter().all(|name| PROBE_VARIABLES.contains(name)),
+        "{names:?}"
+    );
+}

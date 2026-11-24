@@ -404,14 +404,25 @@ fn no_other_programs_pipe_registry_clipboard_or_window_is_reached() {
         .status()
         .ok();
     let key = format!(r"HKCU:\Software\oclank-test-{id}");
-    fixture.refuses(&[
+    let windows = "if (@(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 }).Count) { 'found' } else { throw 'none' }";
+    let mut attempts = vec![
         format!("$c = [IO.Pipes.NamedPipeClientStream]::new('.', '{pipe}'); $c.Connect(3000)"),
         format!("New-Item -Path '{key}'"),
-        format!(
-            "if ((Get-Process -Id {}).MainWindowHandle -ne 0) {{ 'found' }} else {{ throw 'not found' }}",
-            window.id()
-        ),
-    ]);
+    ];
+    // Only a desktop has windows to find: the VM's, not CI's.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        let host = Command::new("powershell")
+            .args(["-NoProfile", "-Command", windows])
+            .output()
+            .unwrap();
+        if host.status.success() {
+            attempts.push(windows.to_owned());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    fixture.refuses(&attempts);
     let (_, clipboard) = fixture.run("Get-Clipboard");
     server.kill().ok();
     server.wait().ok();
@@ -439,7 +450,11 @@ fn a_stop_ends_the_contained_command_and_what_it_started() {
     let stop = Stop::new(token.clone(), Instant::now() + Duration::from_secs(300));
     let watched = pid.clone();
     let cancel = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(120);
         while fs::read_to_string(&watched).map_or(true, |text| text.trim().is_empty()) {
+            if Instant::now() >= deadline {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         token.cancel();
@@ -543,4 +558,19 @@ fn the_rust_and_node_samples_build_and_test_with_dependencies_put_in_place_outsi
         .unwrap();
         assert_eq!(exit, Exit::Code(0), "{build}: {printed}");
     }
+}
+
+#[test]
+#[ignore = "needs MXC"]
+fn a_cmd_exe_in_the_workspace_never_stands_in_for_the_probes() {
+    let fixture = Fixture::new();
+    // A program that fails with the probe's arguments, so the probe passes
+    // only if Windows's own `cmd.exe` ran.
+    let system = std::env::var_os("SystemRoot").unwrap();
+    fs::copy(
+        Path::new(&system).join(r"System32\whoami.exe"),
+        fixture.workspace.join("cmd.exe"),
+    )
+    .unwrap();
+    assert_eq!(fixture.sandbox.probe().unwrap(), "MXC");
 }
