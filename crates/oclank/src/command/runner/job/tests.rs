@@ -84,11 +84,16 @@ fn windows_powershell_and_powershell_7_each_run_a_command_and_a_script() {
         let (ended, printed) = run_with(
             &shell,
             &workspace,
-            r"$PSVersionTable.PSVersion.Major; .\shim.ps1",
+            r"$PSVersionTable.PSVersion.Major; .\shim.ps1; [Console]::WriteLine([char]0x00E9); Write-Output ([char]0x00FC)",
             &within(30),
         );
         assert_eq!(ended.unwrap(), Exit::Code(0), "{}", shell.display());
         assert!(printed.starts_with(major), "{}: {printed}", shell.display());
+        assert!(
+            printed.contains('\u{e9}') && printed.contains('\u{fc}'),
+            "{}: {printed}",
+            shell.display()
+        );
         assert!(
             printed.contains("shimmed"),
             "{}: {printed}",
@@ -161,7 +166,11 @@ fn a_stop_during_output_faster_than_it_is_read_returns_at_once() {
     let workspace = Scratch::created("runner");
     let token = CancellationToken::new();
     let stop = Stop::new(token.clone(), Instant::now() + Duration::from_secs(60));
+    let (first, seen) = mpsc::channel();
+    // Half a second into the output, long enough for it to pile up unless
+    // the command is held back.
     let cancel = thread::spawn(move || {
+        seen.recv().unwrap();
         thread::sleep(Duration::from_millis(500));
         token.cancel();
         Instant::now()
@@ -169,6 +178,7 @@ fn a_stop_during_output_faster_than_it_is_read_returns_at_once() {
     let (shell, _) =
         crate::command::shell(std::env::var_os("PATH").as_deref(), &workspace).unwrap();
     let environment = Environment::new(std::env::vars_os(), &[]);
+    let mut read = 0;
     let ended = run(
         Launch::plain(
             &shell,
@@ -177,14 +187,20 @@ fn a_stop_during_output_faster_than_it_is_read_returns_at_once() {
             &environment,
         ),
         &stop,
-        // Slower than the command writes, so output would pile up unless
-        // the command is held back.
-        &mut |_| thread::sleep(Duration::from_millis(20)),
+        // Slower than the command writes.
+        &mut |chunk| {
+            if read == 0 {
+                first.send(()).unwrap();
+            }
+            read += chunk.len();
+            thread::sleep(Duration::from_millis(20));
+        },
     );
     let cancelled = cancel.join().unwrap();
     assert!(matches!(
         ended,
         Err(CommandError::Stopped(Stopped::Cancelled))
     ));
+    assert!(read > 0);
     assert!(cancelled.elapsed() < Duration::from_secs(1));
 }

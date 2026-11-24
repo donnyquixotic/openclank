@@ -21,6 +21,11 @@ use super::super::environment::Environment;
 /// How often a running command is checked for its stop and its exit.
 const POLL: Duration = Duration::from_millis(10);
 
+/// Put before every command, so PowerShell writes UTF-8, which the session
+/// reads, instead of the console's code page; as Codex does.
+const UTF8_OUTPUT: &str =
+    "try { [Console]::OutputEncoding=[System.Text.Encoding]::UTF8 } catch {}\n";
+
 /// How many bufferfuls of output may wait to be passed on; beyond them
 /// the pipe fills, and a command that writes faster waits for it.
 const QUEUED: usize = 4;
@@ -32,8 +37,9 @@ pub(in crate::command) struct Launch {
 
 impl Launch {
     /// `command` run by the PowerShell at `shell` in `workspace` with
-    /// `environment`, without your profile and with the execution policy
-    /// bypassed for that process only, so script shims such as `npm`'s run.
+    /// `environment`, without your profile, with the execution policy
+    /// bypassed for that process only, so script shims such as `npm`'s run,
+    /// and writing UTF-8.
     pub(in crate::command) fn plain(
         shell: &Path,
         command: &str,
@@ -43,7 +49,7 @@ impl Launch {
         let mut launched = Command::new(shell);
         launched
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
-            .arg(command)
+            .arg(format!("{UTF8_OUTPUT}{command}"))
             .current_dir(workspace)
             .env_clear()
             .envs(environment.variables());
