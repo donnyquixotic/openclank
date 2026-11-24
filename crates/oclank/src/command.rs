@@ -32,16 +32,16 @@ fn shell(path: Option<&std::ffi::OsStr>, _workspace: &Path) -> io::Result<(PathB
 }
 
 /// The shell commands run in: the first `pwsh.exe` on the `PATH` outside
-/// `workspace` that isn't a Microsoft Store install, which can't run in the
-/// sandbox, or else Windows PowerShell 5.1.
+/// `workspace`, a resolved path as [`Workspace::root`] gives it, that isn't
+/// a Microsoft Store install, which can't run in the sandbox, or else
+/// Windows PowerShell 5.1.
+///
+/// [`Workspace::root`]: oclank_core::workspace::Workspace::root
 #[cfg(windows)]
 fn shell(path: Option<&std::ffi::OsStr>, workspace: &Path) -> io::Result<(PathBuf, Shell)> {
-    let store = |candidate: &Path| {
-        let in_store = |path: &Path| {
-            path.components()
-                .any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"))
-        };
-        in_store(candidate) || std::fs::canonicalize(candidate).is_ok_and(|real| in_store(&real))
+    let in_store = |path: &Path| {
+        path.components()
+            .any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"))
     };
     let pwsh = path
         .into_iter()
@@ -50,8 +50,9 @@ fn shell(path: Option<&std::ffi::OsStr>, workspace: &Path) -> io::Result<(PathBu
         .find(|candidate| {
             candidate.is_absolute()
                 && executable(candidate)
-                && !candidate.starts_with(workspace)
-                && !store(candidate)
+                && !in_store(candidate)
+                && std::fs::canonicalize(candidate)
+                    .is_ok_and(|real| !in_store(&real) && !real.starts_with(workspace))
         });
     if let Some(pwsh) = pwsh {
         return Ok((pwsh, Shell::PowerShell));
@@ -158,10 +159,12 @@ mod tests {
     fn the_shell_is_the_first_pwsh_outside_the_store_and_the_workspace_or_else_windows_powershell()
     {
         let root = Scratch::created("permissions");
-        let workspace = root.join("workspace");
+        fs::create_dir_all(root.join("workspace")).unwrap();
+        // Resolved, as the workspace's root is.
+        let workspace = fs::canonicalize(root.join("workspace")).unwrap();
         let (store, inside, installed) = (
             root.join(r"Microsoft\WindowsApps"),
-            workspace.join("tools"),
+            root.join(r"workspace\tools"),
             root.join(r"PowerShell\7"),
         );
         let path = path_of(&[&store, &inside, &installed], "pwsh.exe");

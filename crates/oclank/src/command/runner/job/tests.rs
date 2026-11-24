@@ -77,9 +77,10 @@ fn windows_powershell_and_powershell_7_each_run_a_command_and_a_script() {
     fs::write(workspace.join("shim.ps1"), "Write-Output shimmed").unwrap();
     let windows = Path::new(&std::env::var_os("SystemRoot").unwrap())
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let (found, _) =
+    let (found, kind) =
         crate::command::shell(std::env::var_os("PATH").as_deref(), &workspace).unwrap();
-    for shell in [windows, found] {
+    assert_eq!(kind, oclank_core::tools::command::Shell::PowerShell);
+    for (shell, major) in [(windows, "5"), (found, "7")] {
         let (ended, printed) = run_with(
             &shell,
             &workspace,
@@ -87,6 +88,7 @@ fn windows_powershell_and_powershell_7_each_run_a_command_and_a_script() {
             &within(30),
         );
         assert_eq!(ended.unwrap(), Exit::Code(0), "{}", shell.display());
+        assert!(printed.starts_with(major), "{}: {printed}", shell.display());
         assert!(
             printed.contains("shimmed"),
             "{}: {printed}",
@@ -152,4 +154,37 @@ fn a_cancel_ends_everything_the_command_started_at_once() {
     ));
     assert!(cancelled.elapsed() < Duration::from_secs(1));
     assert!(gone(&pid));
+}
+
+#[test]
+fn a_stop_during_output_faster_than_it_is_read_returns_at_once() {
+    let workspace = Scratch::created("runner");
+    let token = CancellationToken::new();
+    let stop = Stop::new(token.clone(), Instant::now() + Duration::from_secs(60));
+    let cancel = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        token.cancel();
+        Instant::now()
+    });
+    let (shell, _) =
+        crate::command::shell(std::env::var_os("PATH").as_deref(), &workspace).unwrap();
+    let environment = Environment::new(std::env::vars_os(), &[]);
+    let ended = run(
+        Launch::plain(
+            &shell,
+            "while ($true) { 'x' * 65536 }",
+            &workspace,
+            &environment,
+        ),
+        &stop,
+        // Slower than the command writes, so output would pile up unless
+        // the command is held back.
+        &mut |_| thread::sleep(Duration::from_millis(20)),
+    );
+    let cancelled = cancel.join().unwrap();
+    assert!(matches!(
+        ended,
+        Err(CommandError::Stopped(Stopped::Cancelled))
+    ));
+    assert!(cancelled.elapsed() < Duration::from_secs(1));
 }

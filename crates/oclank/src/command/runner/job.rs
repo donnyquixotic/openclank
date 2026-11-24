@@ -21,6 +21,10 @@ use super::super::environment::Environment;
 /// How often a running command is checked for its stop and its exit.
 const POLL: Duration = Duration::from_millis(10);
 
+/// How many bufferfuls of output may wait to be passed on; beyond them
+/// the pipe fills, and a command that writes faster waits for it.
+const QUEUED: usize = 4;
+
 /// A command ready to start.
 pub(in crate::command) struct Launch {
     pub(in crate::command) command: Command,
@@ -62,6 +66,8 @@ pub(in crate::command) fn run(
 ) -> Result<Exit, CommandError> {
     stop.check()?;
     let (reader, writer) = io::pipe().map_err(CommandError::Start)?;
+    // Started first, so no command runs without its output being read.
+    let chunks = read(reader).map_err(CommandError::Start)?;
     let mut command = launch.command;
     command
         .stdin(Stdio::null())
@@ -73,7 +79,6 @@ pub(in crate::command) fn run(
     // the job's processes keep the pipe open afterwards.
     drop(wrapped);
     let mut child = spawned.map_err(CommandError::Start)?;
-    let chunks = read(reader).map_err(CommandError::Start)?;
     let mut open = true;
     let mut exited = None;
     loop {
@@ -109,7 +114,7 @@ pub(in crate::command) fn run(
 /// Starts the thread that passes on what `reader` reads, one bufferful at
 /// a time, until the pipe closes.
 fn read(mut reader: PipeReader) -> io::Result<Receiver<Vec<u8>>> {
-    let (chunks, received) = mpsc::channel();
+    let (chunks, received) = mpsc::sync_channel(QUEUED);
     thread::Builder::new()
         .name("command-output".to_owned())
         .spawn(move || {
