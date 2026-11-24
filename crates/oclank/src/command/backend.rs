@@ -46,9 +46,9 @@ pub(super) enum Placing {
 
 /// The backend for commands in `workspace`: the shell found on the `PATH`,
 /// your environment without the variables `excluded` names, and for
-/// full-auto as `runs` says, with a sandbox that keeps `own` read-only. On
-/// Linux and macOS the session's temp directory, where sandboxed commands
-/// write, becomes part of `workspace`.
+/// full-auto as `runs` says, with a sandbox that keeps `own` read-only. The
+/// session's temp directory, where sandboxed commands write, becomes part of
+/// `workspace`.
 ///
 /// # Errors
 ///
