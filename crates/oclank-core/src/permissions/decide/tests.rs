@@ -93,7 +93,9 @@ impl Fixture {
         let outside = self.workspace.root().parent().unwrap();
         let locate = |program: &str| match program {
             "cargo" | "node" | "time" | "exec" => Some(outside.join("bin").join(program)),
-            "devtool" => Some(self.workspace.root().join("bin/devtool")),
+            // As a PowerShell command names them, an extension included.
+            "cargo.exe" => Some(outside.join("bin/cargo")),
+            "devtool" | "git.cmd" => Some(self.workspace.root().join("bin/devtool")),
             "climbs" => Some(outside.join("bin/../repo/bin/climbs")),
             "dangling" => Some(outside.join("missing/dangling")),
             _ => None,

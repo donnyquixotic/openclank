@@ -104,24 +104,43 @@ pub(super) fn built_in_denial(part: &Part) -> Option<&'static str> {
 }
 
 /// Whether `Remove-Item`, or `rd /s`, is told to remove a drive's root or
-/// your profile folder recursively.
+/// your profile folder recursively, a target given alone or as a
+/// `-Parameter:value`'s value.
 fn removes_root(arguments: &[Word]) -> bool {
-    let recursive = arguments
-        .iter()
-        .map(Word::text)
-        .any(|text| text == "/s" || (text.len() >= 2 && "-recurse".starts_with(text)));
     let profile = std::env::home_dir().map(|home| home.display().to_string().to_lowercase());
-    let root = arguments.iter().map(Word::text).any(|text| {
-        let target = text.trim_end_matches(['\\', '/', '*']);
-        let drive = target.len() == 2 && target.ends_with(':');
-        (target.is_empty() && text.starts_with(['\\', '/']))
-            || target == "~"
-            || drive
-            || profile
-                .as_deref()
-                .is_some_and(|home| home.trim_end_matches(['\\', '/']) == target)
-    });
+    let (mut recursive, mut root) = (false, false);
+    for text in arguments.iter().map(Word::text) {
+        let (name, value) = match text.split_once(':') {
+            Some((name, value)) if name.starts_with('-') => (Some(name), Some(value)),
+            _ if text.starts_with('-') => (Some(text), None),
+            _ => (None, Some(text)),
+        };
+        recursive |= text == "/s"
+            || name.is_some_and(|name| name.len() >= 2 && "-recurse".starts_with(name));
+        root |=
+            value.is_some_and(|target| target != "/s" && names_root(target, profile.as_deref()));
+    }
     recursive && root
+}
+
+/// Whether `text` names a drive's root, `~` or the `profile` folder.
+fn names_root(text: &str, profile: Option<&str>) -> bool {
+    let target = text.trim_end_matches(['\\', '/', '*']);
+    let drive = target.len() == 2 && target.ends_with(':');
+    (target.is_empty() && text.starts_with(['\\', '/']))
+        || target == "~"
+        || drive
+        || profile.is_some_and(|home| home.trim_end_matches(['\\', '/']) == target)
+}
+
+/// The name a version check looks for on the `PATH`: the program as it was
+/// written, an extension included, so the check finds what PowerShell
+/// runs; `None` for an alias, which runs a cmdlet, or a quoted name.
+pub(super) fn located_name(part: &Part) -> Option<String> {
+    let written = part.words().first()?.written();
+    let name = written.to_lowercase();
+    let alias = ALIASES.iter().any(|(alias, _)| *alias == name);
+    (!alias && !written.contains(['\'', '"'])).then_some(name)
 }
 
 /// Keywords that start a statement a plain command never holds.
@@ -232,7 +251,7 @@ impl Lexer<'_> {
                 '"' => self.double_quoted()?,
                 '>' => self.redirect()?,
                 '#' | '[' if self.word.is_none() => return None,
-                '$' | '@' | '(' | ')' | '{' | '}' | '`' | '<' | '&' => return None,
+                '$' | '@' | '(' | ')' | '{' | '}' | '`' | '<' | '&' | ',' => return None,
                 c => self.push(c, c),
             }
         }
@@ -315,30 +334,33 @@ impl Lexer<'_> {
     }
 }
 
-/// The text's words, in lower case with quotes and backticks removed,
-/// split into runs at every character that could end or open a command.
+/// The text's words, in lower case with quotes and backticks removed and
+/// a comma's names apart, split into runs at every character that could end
+/// or open a command; a line a backtick continues stays one.
 fn runs(text: &str) -> Vec<Vec<Word>> {
-    text.split(|c: char| {
-        matches!(
-            c,
-            ';' | '|' | '&' | '{' | '}' | '(' | ')' | '\n' | '\r' | '@'
-        )
-    })
-    .map(|run| {
-        run.split_whitespace()
-            .map(|word| {
-                let text: String = word
-                    .chars()
-                    .filter(|c| !matches!(c, '\'' | '"' | '`'))
-                    .flat_map(char::to_lowercase)
-                    .collect();
-                Word::literal(text, word.to_owned())
-            })
-            .filter(|word| !word.text().is_empty())
-            .collect::<Vec<_>>()
-    })
-    .filter(|run| !run.is_empty())
-    .collect()
+    let joined = text.replace("`\r\n", " ").replace("`\n", " ");
+    joined
+        .split(|c: char| {
+            matches!(
+                c,
+                ';' | '|' | '&' | '{' | '}' | '(' | ')' | '\n' | '\r' | '@'
+            )
+        })
+        .map(|run| {
+            run.split(|c: char| c.is_whitespace() || c == ',')
+                .map(|word| {
+                    let text: String = word
+                        .chars()
+                        .filter(|c| !matches!(c, '\'' | '"' | '`'))
+                        .flat_map(char::to_lowercase)
+                        .collect();
+                    Word::literal(text, word.to_owned())
+                })
+                .filter(|word| !word.text().is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|run| !run.is_empty())
+        .collect()
 }
 
 /// PowerShell's built-in aliases on Windows, PowerShell 7's with Windows

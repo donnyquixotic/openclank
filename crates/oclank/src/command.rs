@@ -102,12 +102,12 @@ fn named(directory: &Path, program: &str) -> Vec<PathBuf> {
     vec![directory.join(program)]
 }
 
-/// The files `program` names in `directory`, in the order Windows tries
-/// them: as written, then with each extension it runs.
+/// The files `program` names in `directory`: as written, then with each
+/// extension Windows runs, and as a PowerShell script.
 #[cfg(windows)]
 fn named(directory: &Path, program: &str) -> Vec<PathBuf> {
     std::iter::once(String::new())
-        .chain([".exe", ".cmd", ".bat", ".com"].map(str::to_owned))
+        .chain([".exe", ".cmd", ".bat", ".com", ".ps1"].map(str::to_owned))
         .map(|extension| directory.join(format!("{program}{extension}")))
         .collect()
 }
@@ -172,13 +172,18 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_program_is_found_with_the_extensions_windows_runs() {
+    fn a_program_is_found_with_the_extensions_windows_runs_and_as_a_script() {
         let root = Scratch::created("named");
         fs::write(root.join("git.exe"), "").unwrap();
         let found = named(&root, "git")
             .into_iter()
             .find(|path| executable(path));
         assert_eq!(found, Some(root.join("git.exe")));
+        fs::write(root.join("build.ps1"), "").unwrap();
+        let script = named(&root, "build")
+            .into_iter()
+            .find(|path| executable(path));
+        assert_eq!(script, Some(root.join("build.ps1")));
     }
 
     #[cfg(windows)]

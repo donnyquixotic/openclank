@@ -223,3 +223,66 @@ fn reading_cmdlets_run_unasked_unless_an_argument_reaches_outside() {
         (AskMode, "Set-Location ..; git status", Ask),
     ]);
 }
+
+#[test]
+fn a_root_named_as_a_parameters_value_is_still_refused() {
+    let allowing = fixture(r#"allow = ["Remove-Item"]"#, None);
+    let home = std::env::home_dir().unwrap().display().to_string();
+    for command in [
+        r"Remove-Item -Recurse -Path:C:\",
+        r"ri -r -LiteralPath:C:\*",
+        &format!("Remove-Item -Recurse -Path:{home}"),
+    ] {
+        assert_eq!(
+            allowing.powershell(AskMode, command).decision,
+            Deny,
+            "{command}"
+        );
+    }
+    let opaque = r"Remove-Item -Recurse:$true C:\";
+    assert_eq!(allowing.powershell(FullAuto, opaque).decision, Deny);
+}
+
+#[test]
+fn a_comma_list_isnt_plain_and_each_of_its_names_is_searched() {
+    let fixture = fixture("", None);
+    for mode in [ReadOnly, AskMode, FullAuto] {
+        let verdict = fixture.powershell(mode, "Get-Content README.md,.env");
+        assert_eq!(verdict.decision, Ask, "{mode:?}");
+    }
+    let script = "if ($x) { Get-Content README.md,.env }";
+    assert_eq!(fixture.powershell(FullAuto, script).decision, Ask);
+}
+
+#[test]
+fn a_line_a_backtick_continues_is_searched_as_one() {
+    let fixture = fixture(r#"ask = ["npm publish"]"#, None);
+    for ending in ["\n", "\r\n"] {
+        let force = format!("git `{ending}  push --force");
+        assert_eq!(
+            fixture.powershell(FullAuto, &force).decision,
+            Deny,
+            "{force:?}"
+        );
+        for asked in [
+            format!("git `{ending}  push"),
+            format!("npm `{ending}  publish"),
+        ] {
+            assert_eq!(
+                fixture.powershell(FullAuto, &asked).decision,
+                Ask,
+                "{asked:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_version_check_finds_the_program_as_written() {
+    fixture("", None).check_powershell(&[
+        (AskMode, "cargo --version", Allow),
+        (AskMode, "cargo.exe --version", Allow),
+        // The PATH finds `git.cmd` in the workspace, whatever `git` would be.
+        (AskMode, "git.cmd --version", Ask),
+    ]);
+}

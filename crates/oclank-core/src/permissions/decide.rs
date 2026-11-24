@@ -313,17 +313,15 @@ fn decide_opaque(runs: &[Vec<Word>], context: &Context<'_>) -> Verdict {
     if context.mode != PermissionMode::FullAuto || !context.sandboxed {
         return asks("OpenClank doesn't follow this PowerShell syntax, so it asks.");
     }
-    let parts: Vec<Part> = powershell::every_start(runs).collect();
-    if let Some(rule) = parts
-        .iter()
-        .find_map(|part| context.matching(Decision::Ask, part))
+    if let Some(rule) = powershell::every_start(runs)
+        .find_map(|part| context.matching(Decision::Ask, &part).cloned())
     {
         return asks(&format!(
             "Rule `{rule}` in {} asks.",
             rule.source().display()
         ));
     }
-    if parts.iter().any(pushes) {
+    if powershell::every_start(runs).any(|part| pushes(&part)) {
         return asks("Pushing asks unless a rule allows it.");
     }
     if let Some(word) = runs.iter().flatten().find(|word| context.secret(word)) {
@@ -622,6 +620,14 @@ impl Context<'_> {
         }
     }
 
+    /// The name a version check of `part` looks for on the `PATH`.
+    fn located_name(&self, part: &Part) -> Option<String> {
+        match self.shell {
+            Shell::Posix => Some(part.program().to_owned()),
+            Shell::PowerShell | Shell::WindowsPowerShell => powershell::located_name(part),
+        }
+    }
+
     /// The program's name without its directory.
     fn basename<'b>(&self, program: &'b str) -> &'b str {
         match self.shell {
@@ -737,7 +743,9 @@ impl Context<'_> {
             && !program.expanded()
             && !program.text().contains(['/', '\\'])
             && !RUNS_NEXT_WORD.contains(&program.text())
-            && (self.locate)(program.text())
+            && self
+                .located_name(part)
+                .and_then(|name| (self.locate)(&name))
                 .and_then(|found| self.workspace.locate(found.to_str()?).ok())
                 .is_some_and(|location| !location.inside() && location.path().is_file())
     }
