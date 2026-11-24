@@ -489,14 +489,21 @@ fn place(name: &str, to: &Path) {
     let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(r"tests\samples")
         .join(name);
-    let copied = Command::new("robocopy")
-        .arg(&sample)
-        .arg(to)
-        .args(["/E", "/NFL", "/NDL", "/NJH", "/NJS"])
-        .status()
-        .unwrap();
-    // Robocopy's codes below 8 mean it copied.
-    assert!(copied.code().is_some_and(|code| code < 8));
+    copy(&sample, to);
+}
+
+/// Copies the folder `from` to `to`, with everything in it.
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
 }
 
 #[test]
