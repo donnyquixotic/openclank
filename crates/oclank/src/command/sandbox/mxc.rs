@@ -133,8 +133,12 @@ impl Sandbox {
         command: &str,
         environment: &Environment,
     ) -> Result<Launch, NotRun> {
+        // Windows gives a container's processes a temp folder of their own,
+        // whatever TEMP says when MXC starts them, so the command sets it.
+        let temp = text(&self.temp)?.replace('\'', "''");
+        let command = format!("$env:TEMP = $env:TMP = '{temp}'; {command}");
         let line = iter::once(text(shell)?)
-            .chain(powershell_arguments(command))
+            .chain(powershell_arguments(&command))
             .map(|argument| quoted(&argument))
             .collect::<Vec<_>>()
             .join(" ");
@@ -145,8 +149,6 @@ impl Sandbox {
             .current_dir(&self.workspace)
             .env_clear()
             .envs(environment.variables())
-            .env("TEMP", plain(&self.temp))
-            .env("TMP", plain(&self.temp))
             .env(
                 REQUEST,
                 serde_json::to_string(&request)

@@ -173,7 +173,7 @@ fn the_launcher_is_refused_where_a_command_could_replace_it() {
 }
 
 #[test]
-fn a_commands_temp_folder_is_named_as_you_would_type_it() {
+fn a_command_sets_its_temp_folder_as_you_would_type_it() {
     let root = crate::fixture::Scratch::created("temp");
     let workspace = std::fs::canonicalize(&root).unwrap();
     let sandbox = sandbox(&workspace, Vec::new());
@@ -181,13 +181,18 @@ fn a_commands_temp_folder_is_named_as_you_would_type_it() {
     let launch = sandbox
         .launch(Path::new("pwsh.exe"), "Get-Date", &environment)
         .unwrap();
-    let typed = plain(&workspace.join("temp")).into_os_string();
-    for name in ["TEMP", "TMP"] {
-        let (_, value) = launch
+    let (_, request) = launch
+        .command
+        .get_envs()
+        .find(|(name, _)| *name == REQUEST)
+        .unwrap();
+    let request: Request = serde_json::from_str(request.unwrap().to_str().unwrap()).unwrap();
+    let typed = plain(&workspace.join("temp")).display().to_string();
+    assert!(
+        request
             .command
-            .get_envs()
-            .find(|(variable, _)| *variable == name)
-            .unwrap();
-        assert_eq!(value, Some(typed.as_os_str()), "{name}");
-    }
+            .contains(&format!("$env:TEMP = $env:TMP = '{typed}'; Get-Date")),
+        "{}",
+        request.command
+    );
 }

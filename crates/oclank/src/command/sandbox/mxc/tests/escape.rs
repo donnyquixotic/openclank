@@ -191,10 +191,13 @@ fn listing(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn a_command_writes_the_workspace_and_itstemp_folder_and_reads_your_files() {
     let fixture = Fixture::new();
     let (exit, printed) = fixture.run(&format!(
-        "Set-Content inside.txt ok; Set-Content (Join-Path $env:TEMP temp.txt) ok; Get-Content {}",
+        "Set-Content inside.txt ok; Set-Content (Join-Path $env:TEMP temp.txt) ok; cmd /d /c 'echo ok> %TEMP%\\child.txt'; Get-Content {}",
         literal(&fixture.sentinel())
     ));
     assert_eq!(exit, Exit::Code(0), "{printed}");
+    for written in ["temp.txt", "child.txt"] {
+        assert!(fixture.temp.path().join(written).is_file(), "{written}");
+    }
     assert!(printed.contains("keep"), "{printed}");
     assert_eq!(
         fs::read_to_string(fixture.workspace.join("inside.txt"))
