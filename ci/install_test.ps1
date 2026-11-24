@@ -97,3 +97,5 @@ if ($script:failures -ne 0) {
     Write-Output "$($script:failures) check(s) failed"
     exit 1
 }
+# The last install, meant to fail, would otherwise leave its exit code.
+exit 0
