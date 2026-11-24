@@ -260,6 +260,8 @@ pub(crate) fn place(opening: Opening) -> Result<Place, LaunchError> {
     let config = paths::config_dir();
     let own: Vec<_> = config.iter().cloned().chain([data.clone()]).collect();
     let workspace = Workspace::open(&cwd, &own).map_err(LaunchError::WorkingDir)?;
+    #[cfg(windows)]
+    let workspace = workspace.with_windows_names();
     let listed =
         oclank_core::record::list(&data.join("sessions")).map_err(LaunchError::DataDirectory)?;
     let root = recorded(&workspace);

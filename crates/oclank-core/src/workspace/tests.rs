@@ -185,18 +185,13 @@ fn a_head_that_isnt_a_regular_file_is_not_read() {
 }
 
 #[test]
-fn git_and_the_project_config_are_protected_however_windows_would_spell_them() {
+fn git_and_the_project_config_are_protected_however_windows_spells_them_there() {
     let root = Scratch::new();
     root.file(".git/config", "");
     root.file(".oclank/config.toml", "");
-    let workspace = Workspace::open(&root, &[]).unwrap();
-    // On Windows a stream name may not resolve; refusing to locate it
-    // protects it as well.
-    let refused = |requested: &str| {
-        workspace.locate(requested).is_err_and(|_| cfg!(windows))
-            || workspace
-                .locate(requested)
-                .is_ok_and(|location| workspace.is_protected(&location))
+    let windows = Workspace::open(&root, &[]).unwrap().with_windows_names();
+    let protected = |workspace: &Workspace, requested: &str| {
+        workspace.is_protected(&workspace.locate(requested).unwrap())
     };
     for requested in [
         ".git/config",
@@ -204,31 +199,67 @@ fn git_and_the_project_config_are_protected_however_windows_would_spell_them() {
         ".Git/hooks/pre-commit",
         ".git./config",
         ".git. /config",
-        ".git::$INDEX_ALLOCATION/config",
         ".oclank/CONFIG.TOML",
         ".oclank/config.toml.",
+    ] {
+        assert!(protected(&windows, requested), "{requested}");
+    }
+    // Windows may not resolve a stream name at all, which refuses it too.
+    for requested in [
+        ".git::$INDEX_ALLOCATION/config",
         ".OCLANK/config.toml::$DATA",
     ] {
-        assert!(refused(requested), "{requested}");
+        assert!(
+            windows
+                .locate(requested)
+                .is_ok_and(|location| windows.is_protected(&location))
+                || (cfg!(windows) && windows.locate(requested).is_err()),
+            "{requested}"
+        );
     }
     for requested in [
         ".github/workflows/ci.yml",
         ".gitignore",
         ".oclank/rules.toml",
     ] {
-        assert!(!refused(requested), "{requested}");
+        assert!(!protected(&windows, requested), "{requested}");
     }
+    let elsewhere = windows.elsewhere(&root.join(".oclank")).unwrap();
+    assert!(protected(&elsewhere, "CONFIG.TOML."));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_names_are_compared_exactly() {
+    let root = Scratch::new();
+    root.file(".git/config", "");
+    let workspace = Workspace::open(&root, &[]).unwrap();
+    for (requested, protected) in [
+        (".git/config", true),
+        (".GIT/config", false),
+        (".git:fixture/config", false),
+        (".oclank/CONFIG.TOML", false),
+    ] {
+        let location = workspace.locate(requested).unwrap();
+        assert_eq!(workspace.is_protected(&location), protected, "{requested}");
+    }
+}
 #[cfg(windows)]
 #[test]
 fn on_windows_a_short_name_is_protected_and_a_folder_is_one_project_in_any_case() {
     let root = Scratch::new();
-    root.file(".git/config", "");
+    root.file(".GIT/config", "");
     root.file("Proj/src/lib.rs", "");
-    let workspace = Workspace::open(&root, &[]).unwrap();
-    // Only volumes that keep short names have one for `.git`.
-    if fs::canonicalize(root.join("GIT~1")).is_ok_and(|real| real.ends_with(".git")) {
+    let workspace = Workspace::open(&root, &[]).unwrap().with_windows_names();
+    for requested in [r".git\config", r".Git\hooks\pre-commit"] {
+        let location = workspace.locate(requested).unwrap();
+        assert!(workspace.is_protected(&location), "{requested}");
+    }
+    // Only volumes that keep short names have one for `.GIT`.
+    if fs::canonicalize(root.join("GIT~1")).is_ok_and(|real| {
+        real.file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+    }) {
         let location = workspace.locate(r"GIT~1\config").unwrap();
         assert!(workspace.is_protected(&location));
     }
