@@ -20,7 +20,7 @@ use mxc_sdk::v1::{
 };
 use oclank_core::workspace::plain;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::core::PCWSTR;
 
 use super::{NotRun, Sandbox, Unavailable, real, status_line};
@@ -44,6 +44,9 @@ struct Request {
     /// The command line, as Windows passes one to a program.
     command: String,
     directory: String,
+    /// The drives to read, which were ready and kept permissions when the
+    /// session started.
+    readable: Vec<String>,
     writable: Vec<String>,
     /// Read-only inside the writable places.
     protected: Vec<String>,
@@ -75,6 +78,7 @@ impl Sandbox {
         let launcher = launcher(&[&workspace, &temp])?;
         Ok(Self {
             launcher,
+            drives: readable(drives()),
             workspace,
             temp,
             own: own.to_vec(),
@@ -130,8 +134,12 @@ impl Sandbox {
         command: &str,
         environment: &Environment,
     ) -> Result<Launch, NotRun> {
+        // Windows gives a container's processes a temp folder of their own,
+        // whatever TEMP says when MXC starts them, so the command sets it.
+        let temp = text(&self.temp)?.replace('\'', "''");
+        let command = format!("$env:TEMP = $env:TMP = '{temp}'; {command}");
         let line = iter::once(text(shell)?)
-            .chain(powershell_arguments(command))
+            .chain(powershell_arguments(&command))
             .map(|argument| quoted(&argument))
             .collect::<Vec<_>>()
             .join(" ");
@@ -142,8 +150,6 @@ impl Sandbox {
             .current_dir(&self.workspace)
             .env_clear()
             .envs(environment.variables())
-            .env("TEMP", &self.temp)
-            .env("TMP", &self.temp)
             .env(
                 REQUEST,
                 serde_json::to_string(&request)
@@ -174,6 +180,7 @@ impl Sandbox {
         Ok(Request {
             command,
             directory: text(&self.workspace)?,
+            readable: self.drives.clone(),
             writable: vec![text(&self.workspace)?, text(&self.temp)?],
             protected: protected
                 .iter()
@@ -210,7 +217,7 @@ fn container(request: &Request, environment: Vec<(String, String)>) -> Container
     let mut config = ProcessContainerConfig::default();
     // Read as in Codex; nothing grants a write.
     config.capabilities = vec!["registryRead".to_owned()];
-    let mut readonly = local_drives();
+    let mut readonly = request.readable.clone();
     readonly.extend(request.protected.iter().cloned());
     ContainerRequest {
         filesystem: Some(FilesystemPolicy {
@@ -300,25 +307,81 @@ fn quoted(argument: &str) -> String {
     quoted
 }
 
-/// Every local drive's root: Windows's drive letters, less network drives.
+/// What Windows says of a drive letter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drive {
+    /// A local drive that can be read now, whose file system keeps
+    /// permissions, as NTFS does.
+    Ready,
+    /// A local drive that can be read now, whose file system keeps no
+    /// permissions, such as a disc or a FAT or exFAT stick.
+    WithoutPermissions,
+    /// A local drive with nothing to read, such as an empty DVD drive or
+    /// card reader.
+    NotReady,
+    Remote,
+}
+
+/// The roots of `drives` a container reads: the local drives that are
+/// ready, since MXC won't start a container given one that isn't, and keep
+/// permissions, since a container is refused a drive that doesn't.
+fn readable(drives: impl IntoIterator<Item = (String, Drive)>) -> Vec<String> {
+    drives
+        .into_iter()
+        .filter(|(_, drive)| *drive == Drive::Ready)
+        .map(|(root, _)| root)
+        .collect()
+}
+
+/// Each of Windows's drive letters, as its root, and what Windows says of
+/// it.
 #[expect(
     unsafe_code,
-    reason = "GetLogicalDrives and GetDriveTypeW, the only way Windows lists its drives and tells a network one; each reads only a null-terminated string that outlives the call"
+    reason = "GetLogicalDrives, GetDriveTypeW and GetVolumeInformationW, the only way Windows lists its drives and tells a network one, one with nothing in it or one whose file system keeps no permissions, each reading only a null-terminated string and writing only a flags word that outlive the call; and SetThreadErrorMode, Microsoft's way to make a check of an empty drive fail instead of opening a \"There is no disk in the drive\" box that would hold up the session's start"
 )]
-fn local_drives() -> Vec<String> {
+fn drives() -> Vec<(String, Drive)> {
+    use windows::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
+    };
+    use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
     use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
+    let mut previous = THREAD_ERROR_MODE::default();
+    // SAFETY: `previous` outlives the call that writes it.
+    let quiet =
+        unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&raw mut previous)) }.is_ok();
     // SAFETY: takes nothing and returns a bit mask.
     let mask = unsafe { GetLogicalDrives() };
-    (0..26_u8)
+    let drives = (0..26_u8)
         .filter(|letter| mask & (1 << letter) != 0)
-        .map(|letter| format!("{}:\\", char::from(b'A' + letter)))
-        .filter(|root| {
+        .map(|letter| {
+            let root = format!("{}:\\", char::from(b'A' + letter));
             let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
-            // SAFETY: `wide` is null-terminated and lives past the call.
-            let kind = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
-            kind != DRIVE_REMOTE
+            let path = PCWSTR(wide.as_ptr());
+            let mut flags = 0;
+            // SAFETY: `wide` is null-terminated and `flags` is a `u32`, and
+            // both live past the calls; the second writes only `flags`.
+            let drive = if unsafe { GetDriveTypeW(path) } == DRIVE_REMOTE {
+                Drive::Remote
+            } else if unsafe {
+                GetVolumeInformationW(path, None, None, None, Some(&raw mut flags), None)
+            }
+            .is_err()
+            {
+                Drive::NotReady
+            } else if flags & FILE_PERSISTENT_ACLS == 0 {
+                Drive::WithoutPermissions
+            } else {
+                Drive::Ready
+            };
+            (root, drive)
         })
-        .collect()
+        .collect();
+    if quiet {
+        // SAFETY: gives Windows back the mode it had, and asks for nothing.
+        // Should that fail, the thread only stays quiet about empty drives.
+        unsafe { SetThreadErrorMode(previous, None) }.ok();
+    }
+    drives
 }
 
 /// When this `oclank` is the launcher, runs the command its request names

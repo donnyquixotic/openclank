@@ -49,6 +49,10 @@ pub(crate) struct Sandbox {
     network: AtomicBool,
     #[cfg(target_os = "linux")]
     filter: Vec<u8>,
+    /// The drives commands read, as their roots: those ready when the
+    /// session started whose file systems keep permissions.
+    #[cfg(windows)]
+    drives: Vec<String>,
 }
 
 /// Why a command didn't run in the sandbox.

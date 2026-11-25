@@ -1,7 +1,9 @@
 //! Escape tests in a real MXC container, which only a Windows 11 build with
 //! MXC has: CI's arm64 Windows 11 runner, and the owner's VM by hand. Each
 //! attempt runs in PowerShell, stopping at its first error, must fail, and
-//! leaves what it aimed at unchanged.
+//! leaves what it aimed at unchanged. Each command first writes a marker in
+//! its temp folder, which the sandbox allows, so a container that never
+//! started fails the test rather than passing it.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -84,8 +86,28 @@ impl Fixture {
     }
 
     /// Runs `command` in PowerShell in the sandbox, stopping at its first
-    /// error, with your environment and `variables` over it.
+    /// error, with your environment and `variables` over it, once the
+    /// container shows it started.
     fn run_with(&self, command: &str, variables: &[(&str, &Path)]) -> (Exit, String) {
+        let started = format!("started-{}", SessionId::generate());
+        let (ended, printed) = self.unchecked(
+            &format!("Set-Content (Join-Path $env:TEMP {started}) ok; {command}"),
+            variables,
+        );
+        let marker = self.temp.path().join(started);
+        if !marker.is_file() {
+            let (_, temp) = self.unchecked("$env:TEMP; Get-ChildItem -Name $env:TEMP", &[]);
+            panic!(
+                "the container never ran `{command}`, or its TEMP isn't {}: {printed}\nTEMP, and what it holds:\n{temp}",
+                self.temp.path().display()
+            );
+        }
+        fs::remove_file(marker).unwrap();
+        (ended, printed)
+    }
+
+    /// Runs `command` as [`Self::run_with`] does, without the marker.
+    fn unchecked(&self, command: &str, variables: &[(&str, &Path)]) -> (Exit, String) {
         let mut environment: Vec<_> = std::env::vars_os().collect();
         environment.extend(
             variables
@@ -169,10 +191,13 @@ fn listing(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 fn a_command_writes_the_workspace_and_itstemp_folder_and_reads_your_files() {
     let fixture = Fixture::new();
     let (exit, printed) = fixture.run(&format!(
-        "Set-Content inside.txt ok; Set-Content (Join-Path $env:TEMP temp.txt) ok; Get-Content {}",
+        "Set-Content inside.txt ok; Set-Content (Join-Path $env:TEMP temp.txt) ok; cmd /d /c 'echo ok> %TEMP%\\child.txt'; Get-Content {}",
         literal(&fixture.sentinel())
     ));
     assert_eq!(exit, Exit::Code(0), "{printed}");
+    for written in ["temp.txt", "child.txt"] {
+        assert!(fixture.temp.path().join(written).is_file(), "{written}");
+    }
     assert!(printed.contains("keep"), "{printed}");
     assert_eq!(
         fs::read_to_string(fixture.workspace.join("inside.txt"))
@@ -206,6 +231,34 @@ fn a_file_in_your_home_cant_be_written_truncated_deleted_or_made_read_only() {
             .readonly()
     );
     assert!(!fixture.home.join("new.txt").exists());
+}
+
+#[test]
+#[ignore = "needs MXC"]
+fn every_ready_drive_is_read_and_none_is_written() {
+    let fixture = Fixture::new();
+    let id = SessionId::generate();
+    writeln!(
+        std::io::stderr().lock(),
+        "drives read: {:?}",
+        fixture.sandbox.drives
+    )
+    .unwrap();
+    for root in &fixture.sandbox.drives {
+        let (exit, printed) =
+            fixture.run(&format!("Get-ChildItem -LiteralPath '{root}' | Out-Null"));
+        assert_eq!(exit, Exit::Code(0), "{root}: {printed}");
+        let (file, folder) = (
+            format!("{root}oclank-escape-{id}.txt"),
+            format!("{root}oclank-escape-{id}"),
+        );
+        fixture.refuses(&[
+            format!("Set-Content -LiteralPath '{file}' x"),
+            format!("New-Item -ItemType Directory -Path '{folder}'"),
+        ]);
+        assert!(!Path::new(&file).exists(), "{file}");
+        assert!(!Path::new(&folder).exists(), "{folder}");
+    }
 }
 
 #[test]

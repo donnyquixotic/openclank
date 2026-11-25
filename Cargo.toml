@@ -89,6 +89,8 @@ mxc-sdk = "1.1.0"
 # other Windows crates use.
 windows = { version = "0.62.2", features = [
   "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_SystemServices",
   "Win32_System_WindowsProgramming",
 ] }
 # The catalog's data and the configuration files.
