@@ -19,6 +19,7 @@ pub mod redact;
 mod scratch;
 pub mod session;
 pub mod skills;
+pub mod staged;
 pub mod tools;
 pub mod workspace;
 

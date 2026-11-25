@@ -3,15 +3,14 @@
 //! through a temporary file in the same directory renamed into place.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
-use std::process;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::FileTools;
 use crate::hash::ContentHash;
 use crate::permissions::Exclusions;
 use crate::record::EditClass;
+use crate::staged;
 use crate::tools::{
     MAX_EDIT_BYTES, WriteCall, WriteFailure, apply_edit, changed_since_read, describe, not_read,
     too_large_to_edit,
@@ -164,54 +163,12 @@ impl FileTools {
         bytes: &[u8],
         permissions: Option<fs::Permissions>,
     ) -> io::Result<()> {
-        save_with(path, bytes, permissions)
+        staged::replace(path, bytes, permissions)
     }
 }
 
 /// Writes `bytes` to a fresh file beside `target` and renames it into place,
 /// creating missing directories first, keeping the target's permissions.
 fn save(target: &Path, bytes: &[u8]) -> io::Result<()> {
-    save_with(target, bytes, None)
-}
-
-/// As [`save`], with `permissions` in place of the target's own.
-fn save_with(target: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> io::Result<()> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    };
-    fs::create_dir_all(dir)?;
-    let permissions = match (permissions, fs::metadata(target)) {
-        (Some(permissions), _) => Some(permissions),
-        (None, Ok(metadata)) => Some(metadata.permissions()),
-        (None, Err(error)) if error.kind() == io::ErrorKind::NotFound => None,
-        (None, Err(error)) => return Err(error),
-    };
-    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temporary = dir.join(format!(
-        ".{}.oclank-{}-{unique}",
-        name.to_string_lossy(),
-        process::id()
-    ));
-    let written =
-        write_new(&temporary, bytes, permissions).and_then(|()| fs::rename(&temporary, target));
-    if written.is_err() {
-        // A leftover temporary file is harmless but untidy; its removal
-        // failing too changes nothing the caller can act on.
-        fs::remove_file(&temporary).ok();
-    }
-    written
-}
-
-/// Creates `path`, which must not exist, holding `bytes` with `permissions`.
-fn write_new(path: &Path, bytes: &[u8], permissions: Option<fs::Permissions>) -> io::Result<()> {
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    file.write_all(bytes)?;
-    match permissions {
-        Some(permissions) => file.set_permissions(permissions),
-        None => Ok(()),
-    }
+    staged::replace(target, bytes, None)
 }
