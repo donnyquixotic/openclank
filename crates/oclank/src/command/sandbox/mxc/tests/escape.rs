@@ -472,9 +472,10 @@ fn no_other_programs_pipe_registry_or_clipboard_is_reached() {
     assert!(!clipboard.contains(&id));
 }
 
-/// Reads the title of the window `handle` names through `GetWindowText`,
-/// which asks the window's program for it, saying `compiled` first and
-/// failing with `unreachable` when the window can't be reached.
+/// Reads the caption of the window `handle` names through `GetWindowText`,
+/// which for another process's window reads the caption Windows keeps for
+/// it, saying `compiled` first and failing with `unreachable` when the
+/// window can't be reached.
 fn window_title(handle: &str) -> String {
     format!(
         r#"Add-Type -Namespace OclankTest -Name User -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int most);'; 'compiled'; $text = [Text.StringBuilder]::new(256); if ([OclankTest.User]::GetWindowText([IntPtr]{handle}, $text, 256) -eq 0) {{ throw 'unreachable' }}; $text.ToString()"#
@@ -495,11 +496,16 @@ fn another_programs_window_is_out_of_reach() {
         ))
         .spawn()
         .unwrap();
+    // The file can exist before `Set-Content` has written the handle.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !handle_file.is_file() && Instant::now() < deadline {
+    let mut handle = None;
+    while handle.is_none() && Instant::now() < deadline {
+        handle = fs::read_to_string(&handle_file)
+            .ok()
+            .filter(|text| !text.trim().is_empty());
         std::thread::sleep(Duration::from_millis(100));
     }
-    let Ok(handle) = fs::read_to_string(&handle_file) else {
+    let Some(handle) = handle else {
         window.kill().ok();
         window.wait().ok();
         writeln!(
