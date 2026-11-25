@@ -8,8 +8,7 @@
 use std::collections::BTreeMap;
 
 use oclank_core::provider::{
-    ContentBlock, InvalidReason, MAX_OPAQUE_BYTES, PendingUsage, Protocol, StopReason, StreamEvent,
-    UsageSeen,
+    ContentBlock, InvalidReason, PendingUsage, Protocol, StopReason, StreamEvent, UsageSeen,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -274,16 +273,7 @@ impl Decoder {
             (open @ Open::Thinking { .. }, Delta::Thinking { thinking }) => {
                 add_thinking(open, thinking, events)?;
             }
-            (
-                Open::Thinking {
-                    thinking,
-                    signature,
-                },
-                Delta::Signature { signature: more },
-            ) => {
-                if thinking.len() + signature.len() + more.len() > MAX_OPAQUE_BYTES {
-                    return Err(InvalidReason::Oversized);
-                }
+            (Open::Thinking { signature, .. }, Delta::Signature { signature: more }) => {
                 signature.push_str(&more);
             }
             (Open::Passed, _) => {}
@@ -338,23 +328,15 @@ impl Decoder {
     }
 }
 
-/// Adds `text` to a thinking block, streaming it as reasoning, within the
-/// bound on what is kept to send back.
+/// Adds `text` to a thinking block, streaming it as reasoning.
 fn add_thinking(
     open: &mut Open,
     text: String,
     events: &mut Vec<StreamEvent>,
 ) -> Result<(), InvalidReason> {
-    let Open::Thinking {
-        thinking,
-        signature,
-    } = open
-    else {
+    let Open::Thinking { thinking, .. } = open else {
         return Err(InvalidReason::Protocol);
     };
-    if thinking.len() + signature.len() + text.len() > MAX_OPAQUE_BYTES {
-        return Err(InvalidReason::Oversized);
-    }
     if !text.is_empty() {
         thinking.push_str(&text);
         events.push(StreamEvent::ReasoningDelta(text));
@@ -376,7 +358,7 @@ fn stop_reason(reason: &str) -> StopReason {
 /// comes before `message_start` or repeats it, starts a block at an open
 /// index or after the stop, gives a block a delta of another kind or one
 /// that never started, gives a second stop reason, or stops the message
-/// with a block open; a thinking block past its bound is oversized.
+/// with a block open.
 impl Decode for Decoder {
     fn frame(&mut self, frame: Frame) -> Result<Vec<StreamEvent>, InvalidReason> {
         let Frame::Data(text) = frame else {

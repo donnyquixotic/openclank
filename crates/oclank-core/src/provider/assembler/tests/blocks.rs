@@ -1,109 +1,6 @@
-//! The record bound of one completion: the block cap, and the strings that
-//! never spill measured as the line holds them.
+//! A rejected call's display, measured as the line holds it.
 
 use super::*;
-
-fn reasoning(chunk: &str) -> StreamEvent {
-    StreamEvent::ReasoningDelta(chunk.to_owned())
-}
-
-fn opaque(n: usize) -> StreamEvent {
-    StreamEvent::Opaque(ContentBlock::Opaque {
-        protocol: Protocol::AnthropicMessages,
-        payload: json!(n),
-    })
-}
-
-/// One-byte deltas alternating between text and reasoning, a block each.
-fn alternating(count: usize) -> Vec<StreamEvent> {
-    (0..count)
-        .map(|n| {
-            if n % 2 == 0 {
-                text("t")
-            } else {
-                reasoning("r")
-            }
-        })
-        .collect()
-}
-
-fn the_cap_fails_the_stream_keeping_every_block_before_it(events: Vec<StreamEvent>) {
-    let mut events = events;
-    events.insert(0, started());
-    events.extend(tail(StopReason::End));
-    let (partial, error) = failed(run(&Redactor::new(), events).1);
-    assert_eq!(invalid(&error), InvalidReason::Oversized);
-    let partial = partial.unwrap();
-    assert!(partial.partial);
-    assert_eq!(partial.content.len(), MAX_BLOCKS);
-}
-
-#[test]
-fn alternating_deltas_reach_the_cap_and_the_next_run_fails_the_stream() {
-    let mut events = vec![started()];
-    events.extend(alternating(MAX_BLOCKS));
-    events.extend(tail(StopReason::End));
-    assert_eq!(
-        done(run(&Redactor::new(), events).1).content.len(),
-        MAX_BLOCKS
-    );
-
-    the_cap_fails_the_stream_keeping_every_block_before_it(alternating(MAX_BLOCKS + 1));
-    // A delta that continues the open run starts no block.
-    let mut events = alternating(MAX_BLOCKS);
-    events.push(reasoning("more"));
-    events.insert(0, started());
-    events.extend(tail(StopReason::End));
-    assert_eq!(
-        done(run(&Redactor::new(), events).1).content.len(),
-        MAX_BLOCKS
-    );
-}
-
-#[test]
-fn opaque_blocks_and_calls_count_toward_the_cap() {
-    let mut events: Vec<StreamEvent> = (0_u32..32)
-        .flat_map(|n| [call(n, &format!("c{n}")), args(n, "{}"), end(n)])
-        .collect();
-    events.extend((0..MAX_BLOCKS - 32).map(opaque));
-    let mut over = events.clone();
-    events.insert(0, started());
-    events.extend(tail(StopReason::ToolUse));
-    assert_eq!(
-        done(run(&Redactor::new(), events).1).content.len(),
-        MAX_BLOCKS
-    );
-
-    over.push(opaque(0));
-    the_cap_fails_the_stream_keeping_every_block_before_it(over);
-    the_cap_fails_the_stream_keeping_every_block_before_it((0..=MAX_BLOCKS).map(opaque).collect());
-    let mut runs = alternating(MAX_BLOCKS);
-    runs.push(call(0, "c0"));
-    the_cap_fails_the_stream_keeping_every_block_before_it(runs);
-}
-
-#[test]
-fn an_id_or_name_is_bounded_in_bytes() {
-    let quotes = |n: usize| "\"".repeat(n);
-    let named = |id: String, name: String| {
-        let mut events = vec![
-            started(),
-            StreamEvent::ToolCallStart { index: 0, id, name },
-            args(0, "{}"),
-            end(0),
-        ];
-        events.extend(tail(StopReason::ToolUse));
-        calls(&done(run(&Redactor::new(), events).1))[0].1
-    };
-    assert_eq!(
-        named(quotes(256), "read".to_owned()),
-        Disposition::Executable
-    );
-    assert_eq!(named("a".to_owned(), quotes(256)), Disposition::Executable);
-    let unparsed = Disposition::NotExecutable(RejectReason::Unparsed);
-    assert_eq!(named(quotes(257), "read".to_owned()), unparsed);
-    assert_eq!(named("a".to_owned(), quotes(257)), unparsed);
-}
 
 fn display_of(redactor: &Redactor, raw: &str) -> String {
     let mut events = vec![started(), call(0, "a"), args(0, raw), end(0)];
@@ -115,7 +12,7 @@ fn display_of(redactor: &Redactor, raw: &str) -> String {
 }
 
 #[test]
-fn a_key_across_a_cut_is_redacted_before_it() {
+fn a_key_is_redacted_before_a_display_is_cut_and_in_a_named_stop() {
     let key = "hunter2-hunter2";
     let mut redactor = Redactor::new();
     redactor.add_key(key).unwrap();
@@ -124,15 +21,13 @@ fn a_key_across_a_cut_is_redacted_before_it() {
     let display = display_of(&redactor, &raw);
     assert!(!display.contains("hunter2-hunter"), "{display}");
     assert!(display.starts_with(&"y".repeat(4082)));
-    // And past the 256-byte bound of a stop label.
-    let label = format!("{}{key}", "l".repeat(256 - key.len() + 1));
+    // A named stop reason is redacted too.
     let mut events = vec![started(), text("x")];
-    events.extend(tail(StopReason::Other(label)));
+    events.extend(tail(StopReason::Other(format!("odd {key}"))));
     let Some(StopReason::Other(named)) = done(run(&redactor, events).1).stop else {
         panic!("a named stop");
     };
-    assert!(!named.contains("hunter2-hunter"), "{named}");
-    assert!(named.len() <= 256);
+    assert_eq!(named, "odd [REDACTED:credential]");
 }
 
 #[test]

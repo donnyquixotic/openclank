@@ -9,14 +9,8 @@ use serde_json::Value;
 use crate::record::JsonObject;
 use crate::redact::Redactor;
 
-/// The most calls one completion may hold, every occurrence counted.
-pub const MAX_CALLS: usize = 32;
-
 /// The most bytes one call's argument text may reach.
 pub const MAX_ARGS_BYTES: usize = 256 * 1024;
-
-/// The longest id or name a call may carry, in bytes.
-const MAX_IDENTITY_BYTES: usize = 256;
 
 /// The longest presentation copy of a rejected call's arguments, in bytes.
 const MAX_DISPLAY_BYTES: usize = 4 * 1024;
@@ -24,9 +18,6 @@ const MAX_DISPLAY_BYTES: usize = 4 * 1024;
 /// One occurrence of a call.
 struct Call {
     index: u32,
-    /// The id as the provider sent it, compared for duplicates and never
-    /// kept past the stream.
-    raw_id: String,
     id: String,
     name: String,
     /// What arrived, raw; parsed at the call's end.
@@ -53,45 +44,22 @@ pub(super) struct Calls {
 }
 
 impl Calls {
-    /// Starts a call and returns its position. One whose id or name is too
-    /// long is renamed, so that no record holds it, and rejected. A call
-    /// sharing an index or an id with another rejects every call involved.
-    pub(super) fn start(
-        &mut self,
-        index: u32,
-        id: String,
-        name: String,
-    ) -> Result<usize, InvalidReason> {
-        if self.started.len() == MAX_CALLS {
-            return Err(InvalidReason::Oversized);
-        }
-        let oversized = id.len() > MAX_IDENTITY_BYTES || name.len() > MAX_IDENTITY_BYTES;
+    /// Starts a call and returns its position. A call sharing an index or
+    /// an id with another rejects every call involved.
+    pub(super) fn start(&mut self, index: u32, id: String, name: String) -> usize {
         let duplicate =
-            self.newest.contains_key(&index) || self.started.iter().any(|other| other.raw_id == id);
-        let mut call = if oversized {
-            Call {
-                index,
-                raw_id: id,
-                id: format!("rejected-{index}"),
-                name: "rejected".to_owned(),
-                args: String::new(),
-                parsed: None,
-                disposition: Disposition::NotExecutable(RejectReason::Unparsed),
-            }
-        } else {
-            Call {
-                index,
-                raw_id: id.clone(),
-                id,
-                name,
-                args: String::new(),
-                parsed: None,
-                disposition: Disposition::Executable,
-            }
+            self.newest.contains_key(&index) || self.started.iter().any(|other| other.id == id);
+        let mut call = Call {
+            index,
+            id,
+            name,
+            args: String::new(),
+            parsed: None,
+            disposition: Disposition::Executable,
         };
         if duplicate {
             for other in &mut self.started {
-                if other.index == index || other.raw_id == call.raw_id {
+                if other.index == index || other.id == call.id {
                     other.reject(RejectReason::Duplicate);
                 }
             }
@@ -101,7 +69,7 @@ impl Calls {
         self.started.push(call);
         self.newest.insert(index, position);
         self.open.insert(index);
-        Ok(position)
+        position
     }
 
     /// Appends a fragment to the newest call at `index`, which must be open.

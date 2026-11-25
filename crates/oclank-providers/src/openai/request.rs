@@ -1,6 +1,5 @@
-//! The chat-completions request body: written through a bounded writer, so
-//! a body past its cap is refused before it exists in full, then with the
-//! configured keys replaced.
+//! The chat-completions request body, written as JSON with the configured
+//! keys replaced.
 
 use std::borrow::Cow;
 
@@ -10,7 +9,7 @@ use oclank_core::redact::Redactor;
 use serde::Serialize;
 
 use super::{Dialect, ReasoningParam};
-use crate::body::{Budget, RequestError, written};
+use crate::body::{RequestError, json, written};
 
 #[derive(Serialize)]
 struct Body<'a> {
@@ -119,17 +118,13 @@ struct WireFunction<'a> {
 /// # Errors
 ///
 /// Returns [`RequestError::Unsupported`] for an image, which this adapter
-/// does not send, and [`RequestError::Refused`] for a body past
-/// [`MAX_REQUEST_BYTES`](crate::body::MAX_REQUEST_BYTES).
+/// does not send.
 pub fn body(
     request: &ModelRequest,
     dialect: Dialect,
     cache: Cache,
     redactor: &Redactor,
 ) -> Result<Vec<u8>, RequestError> {
-    let mut budget = Budget::new();
-    let system_len = request.system.iter().map(|block| block.text.len()).sum();
-    budget.take(system_len)?;
     let system: String = request
         .system
         .iter()
@@ -145,7 +140,7 @@ pub fn body(
         });
     }
     for message in &request.messages {
-        wire_messages(message, &mut messages, &mut budget)?;
+        wire_messages(message, &mut messages)?;
     }
     let effort = request.effort.map(effort_name);
     let tools = request.tools.iter().map(|tool| WireTool {
@@ -204,7 +199,6 @@ const fn choice(choice: ToolChoice) -> &'static str {
 fn wire_messages<'a>(
     message: &'a Message,
     out: &mut Vec<WireMessage<'a>>,
-    budget: &mut Budget,
 ) -> Result<(), RequestError> {
     let mut parts = Vec::new();
     let mut calls = Vec::new();
@@ -213,7 +207,6 @@ fn wire_messages<'a>(
             ContentBlock::Text { text } => parts.push(Part::Text { text }),
             ContentBlock::Image { kind, data } => {
                 let url = format!("data:{};base64,{data}", kind.media_type());
-                budget.take(url.len())?;
                 parts.push(Part::ImageUrl {
                     image_url: ImageUrl { url },
                 });
@@ -223,7 +216,7 @@ fn wire_messages<'a>(
                 kind: "function",
                 function: WireFunctionCall {
                     name,
-                    arguments: budget.arguments(args)?,
+                    arguments: json(args)?,
                 },
             }),
             ContentBlock::ToolResult {
@@ -246,7 +239,7 @@ fn wire_messages<'a>(
         return Ok(());
     }
     let content = if message.role == MessageRole::Assistant {
-        assistant_text(&parts, budget)?
+        assistant_text(&parts)
     } else if let [Part::Text { text }] = parts[..] {
         Some(Content::Text(Cow::Borrowed(text)))
     } else {
@@ -263,10 +256,7 @@ fn wire_messages<'a>(
 
 /// An assistant message's text, as one string: `None` for one that only
 /// calls tools.
-fn assistant_text<'a>(
-    parts: &[Part<'a>],
-    budget: &mut Budget,
-) -> Result<Option<Content<'a>>, RequestError> {
+fn assistant_text<'a>(parts: &[Part<'a>]) -> Option<Content<'a>> {
     let texts: Vec<&'a str> = parts
         .iter()
         .filter_map(|part| match part {
@@ -274,14 +264,11 @@ fn assistant_text<'a>(
             Part::ImageUrl { .. } => None,
         })
         .collect();
-    Ok(match texts[..] {
+    match texts[..] {
         [] => None,
         [text] => Some(Content::Text(Cow::Borrowed(text))),
-        _ => {
-            budget.take(texts.iter().map(|text| text.len()).sum())?;
-            Some(Content::Text(Cow::Owned(texts.concat())))
-        }
-    })
+        _ => Some(Content::Text(Cow::Owned(texts.concat()))),
+    }
 }
 
 #[cfg(test)]

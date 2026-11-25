@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::frontend::ContextUse;
-use crate::provider::{ProviderError, RefusedReason, StreamEvent, UsageSeen};
+use crate::provider::{ProviderError, StreamEvent, UsageSeen};
 use crate::record::{ErrorClass, Money, RequestOutcome, RequestStatus, Spending};
 use fake::{cancelled_after, failing};
 
@@ -113,13 +113,13 @@ fn a_failed_request_ends_the_turn_by_its_class() {
             .any(|body| matches!(body, RecordBody::ModelOutput(_)))
     );
 
-    let unsent = ProviderError::Refused {
-        reason: RefusedReason::RequestTooLarge,
+    let unsent = ProviderError::Unsupported {
+        capability: "images".to_owned(),
     };
     let mut h = harness(vec![failing(unsent)]);
     h.say("Go.");
     let [outcome] = outcomes(&h).try_into().unwrap();
-    assert_eq!(outcome.error.unwrap().class, ErrorClass::Final);
+    assert_eq!(outcome.error.unwrap().class, ErrorClass::Unsupported);
     assert_eq!(outcome.cost_usd, Some(Money::ZERO));
 }
 

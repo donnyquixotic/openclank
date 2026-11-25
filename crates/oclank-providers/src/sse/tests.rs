@@ -26,12 +26,6 @@ fn ok(chunks: &[&[u8]]) -> Vec<Frame> {
     frames
 }
 
-/// Pushes one read, keeping only the error.
-fn push(framer: &mut Framer, read: &[u8]) -> Result<Vec<Frame>, InvalidReason> {
-    let mut out = Vec::new();
-    framer.push(read, &mut out).map(|()| out)
-}
-
 fn data(text: &str) -> Frame {
     Frame::Data(text.to_owned())
 }
@@ -93,66 +87,6 @@ fn a_last_frame_without_its_blank_line_still_counts() {
     assert_eq!(ok(&[b"\n\n: only a comment"]), []);
 }
 
-/// A frame of exactly `bytes` bytes, its field name and line ending
-/// included.
-fn frame_of(bytes: usize) -> Vec<u8> {
-    let mut frame = b"data: ".to_vec();
-    frame.resize(bytes - 1, b'x');
-    frame.push(b'\n');
-    frame
-}
-
-#[test]
-fn a_frame_at_its_cap_and_the_next_one_may_share_a_read() {
-    let mut chunk = frame_of(MAX_FRAME_BYTES);
-    chunk.extend_from_slice(b"\ndata: next\n\n");
-    let mut framer = Framer::new();
-    let mut out = Vec::new();
-    for read in chunk.chunks(MAX_CHUNK_BYTES) {
-        framer.push(read, &mut out).unwrap();
-    }
-    assert_eq!(out.len(), 2);
-    assert_eq!(out[1], data("next"));
-}
-
-#[test]
-fn a_frame_one_byte_past_its_cap_fails_however_it_arrives() {
-    let frame = frame_of(MAX_FRAME_BYTES + 1);
-    let mut framer = Framer::new();
-    let failed = frame
-        .chunks(MAX_CHUNK_BYTES)
-        .map(|read| push(&mut framer, read))
-        .find_map(Result::err);
-    assert_eq!(failed, Some(InvalidReason::OversizedFrame));
-    // Spread over several lines of one frame, comments included.
-    let mut lines = Vec::new();
-    while lines.len() <= MAX_FRAME_BYTES {
-        lines.extend_from_slice(b": a comment of the same frame\n");
-    }
-    let mut framer = Framer::new();
-    let failed = lines
-        .chunks(MAX_CHUNK_BYTES)
-        .map(|read| push(&mut framer, read))
-        .find_map(Result::err);
-    assert_eq!(failed, Some(InvalidReason::OversizedFrame));
-}
-
-#[test]
-fn a_stream_of_keepalives_past_its_cap_fails() {
-    let keepalives = b": keepalive\n\n".repeat(MAX_CHUNK_BYTES / 13);
-    let mut framer = Framer::new();
-    let mut read = 0;
-    let failed = loop {
-        match push(&mut framer, &keepalives) {
-            Ok(completed) => assert_eq!(completed, []),
-            Err(reason) => break reason,
-        }
-        read += keepalives.len();
-        assert!(read <= MAX_STREAM_BYTES, "the cap was never applied");
-    };
-    assert_eq!(failed, InvalidReason::OversizedStream);
-}
-
 #[test]
 fn frames_before_an_error_are_delivered_however_the_reads_fall() {
     let stream: &[u8] = b"data: valid\n\ndata: [DONE]\n\ndata: \xff\n\n";
@@ -165,37 +99,5 @@ fn frames_before_an_error_are_delivered_however_the_reads_fall() {
             vec![data("valid"), Frame::Done],
             Some(InvalidReason::Protocol)
         )
-    );
-}
-
-#[test]
-fn the_frames_before_the_stream_cap_are_delivered_however_the_reads_fall() {
-    let tail: &[u8] = b"data: [DONE]\n\n\n";
-    let fill = b": pad\n\n".repeat(MAX_CHUNK_BYTES / 7);
-    let room = MAX_STREAM_BYTES - (tail.len() - 1);
-    let deliver = |split: bool| {
-        let mut framer = Framer::new();
-        let mut out = Vec::new();
-        let mut sent = 0;
-        while sent + fill.len() <= room {
-            framer.push(&fill, &mut out).unwrap();
-            sent += fill.len();
-        }
-        let pad = b"\n".repeat(room - sent);
-        framer.push(&pad, &mut out).unwrap();
-        let result = if split {
-            framer
-                .push(&tail[..tail.len() - 1], &mut out)
-                .and_then(|()| framer.push(&tail[tail.len() - 1..], &mut out))
-        } else {
-            framer.push(tail, &mut out)
-        };
-        (out, result)
-    };
-    let together = deliver(false);
-    assert_eq!(together, deliver(true));
-    assert_eq!(
-        together,
-        (vec![Frame::Done], Err(InvalidReason::OversizedStream))
     );
 }

@@ -1,13 +1,12 @@
 use std::time::Duration;
 
 use oclank_core::provider::{
-    Disposition, EndpointId, Limits, ModelId, ModelRef, RefusedReason, SystemBlock, Tags, ToolSpec,
+    Disposition, EndpointId, Limits, ModelId, ModelRef, SystemBlock, Tags, ToolSpec,
 };
 use oclank_core::record::{Seq, SessionId};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::body::MAX_REQUEST_BYTES;
 
 fn capabilities(reasoning: Reasoning, cache: Cache) -> Capabilities {
     Capabilities {
@@ -268,7 +267,7 @@ fn a_model_told_by_budget_thinks_only_with_an_effort_within_its_cap() {
 }
 
 #[test]
-fn a_body_is_redacted_and_bounded() {
+fn a_body_is_redacted() {
     let mut redactor = Redactor::new();
     redactor.add_key("fixture-secret-0123456789").unwrap();
     let request = request(vec![message(
@@ -277,15 +276,6 @@ fn a_body_is_redacted_and_bounded() {
     )]);
     let bytes = body(&request, &plain(), &redactor).unwrap();
     assert!(!String::from_utf8(bytes).unwrap().contains("fixture-secret"));
-    let over = request_with(&"x".repeat(MAX_REQUEST_BYTES));
-    assert_eq!(
-        body(&over, &plain(), &Redactor::new()),
-        Err(RequestError::Refused(RefusedReason::RequestTooLarge))
-    );
-}
-
-fn request_with(content: &str) -> ModelRequest {
-    request(vec![message(MessageRole::User, vec![text(content)])])
 }
 
 #[test]

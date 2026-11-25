@@ -1,7 +1,7 @@
 //! One request and its streamed response, as every HTTP adapter walks them:
 //! the request is sent under the request's limits and the cancel, a
-//! non-success status becomes its failure, and the response is read in
-//! bounded chunks through the framer and the protocol's decoder. What the
+//! non-success status becomes its failure, and the response is read chunk
+//! by chunk through the framer and the protocol's decoder. What the
 //! protocols differ in, the request they send and how they decode a frame,
 //! is all each adapter supplies.
 
@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::http::{Failed, Raced, cancelled, race, refused, status_failure, transport};
-use crate::sse::{Frame, Framer, MAX_CHUNK_BYTES};
+use crate::sse::{Frame, Framer};
 
 /// What one adapter sends and how it reads what comes back.
 pub(crate) trait Wire: Sync {
@@ -154,9 +154,8 @@ impl<W: Wire> Exchange<'_, W> {
     async fn read(&mut self, mut reading: Box<Reading<W::Decoder>>) -> Phase<W::Decoder> {
         let (idle, deadline) = (reading.idle, reading.deadline);
         let failure = match race(reading.response.chunk(), &self.cancel, idle, deadline).await {
-            Raced::Done(Ok(Some(bytes))) => bytes
-                .chunks(MAX_CHUNK_BYTES)
-                .try_for_each(|piece| self.decode(&mut reading, piece))
+            Raced::Done(Ok(Some(bytes))) => self
+                .decode(&mut reading, &bytes)
                 .err()
                 .map(|reason| invalid(reason, &reading.decoder)),
             Raced::Done(Ok(None)) => self

@@ -247,20 +247,3 @@ fn a_stream_that_ends_before_message_stop_says_so_with_its_usage() {
     assert!(!decoder.is_done());
     assert_eq!(decoder.frame(Frame::Done), Err(InvalidReason::Protocol));
 }
-
-#[test]
-fn thinking_past_its_bound_is_oversized() {
-    let long = "x".repeat(MAX_OPAQUE_BYTES / 2 + 1);
-    let events = [
-        start(),
-        block_start(0, &json!({"type": "thinking", "thinking": long})),
-        delta(0, &json!({"type": "thinking_delta", "thinking": long})),
-    ];
-    assert_eq!(decode(&events).1, Err(InvalidReason::Oversized));
-    let events = [
-        start(),
-        block_start(0, &json!({"type": "thinking", "thinking": long})),
-        delta(0, &json!({"type": "signature_delta", "signature": long})),
-    ];
-    assert_eq!(decode(&events).1, Err(InvalidReason::Oversized));
-}

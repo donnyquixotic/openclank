@@ -110,8 +110,8 @@ fn only_failures_the_policy_allows_are_retried() {
         status(400, None),
         // A wait longer than the policy honours makes the failure final.
         status(429, Some(Duration::from_secs(40))),
-        ProviderError::Refused {
-            reason: RefusedReason::RequestTooLarge,
+        ProviderError::Unsupported {
+            capability: "images".to_owned(),
         },
     ] {
         let mut h = harness(vec![failing(error)]);
