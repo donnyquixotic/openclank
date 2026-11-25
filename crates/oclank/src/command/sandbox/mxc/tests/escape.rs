@@ -553,24 +553,43 @@ fn a_killed_launcher_leaves_nothing_of_its_command_running() {
     assert!(ends_within(command, Duration::from_secs(2)));
 }
 
-/// Copies the sample `name` to `to`, outside the sandbox.
-fn place(name: &str, to: &Path) {
-    let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(r"tests\samples")
-        .join(name);
-    copy(&sample, to);
+/// A sample's file, by its path under the crate's `tests/samples`.
+macro_rules! sample {
+    ($path:literal) => {
+        (
+            $path,
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/samples/",
+                $path
+            )),
+        )
+    };
 }
 
-/// Copies the folder `from` to `to`, with everything in it.
-fn copy(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
+/// The samples' files, built into the tests so that a copy of them run on
+/// another machine, such as the VM, carries them.
+const SAMPLES: [(&str, &str); 8] = [
+    sample!("rust/Cargo.toml"),
+    sample!("rust/src/lib.rs"),
+    sample!("node/package.json"),
+    sample!("node/greet.test.js"),
+    sample!("greeting-rs/Cargo.toml"),
+    sample!("greeting-rs/src/lib.rs"),
+    sample!("greeting-js/package.json"),
+    sample!("greeting-js/index.js"),
+];
+
+/// Writes the sample `name` to `to`, outside the sandbox.
+fn place(name: &str, to: &Path) {
+    for (path, text) in SAMPLES {
+        if let Some(inside) = path
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            let target = to.join(inside);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, text).unwrap();
         }
     }
 }
