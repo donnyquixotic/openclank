@@ -164,13 +164,56 @@ fn the_probe_runs_windowss_own_cmd_with_only_the_variables_mxc_needs() {
 fn the_launcher_is_refused_where_a_command_could_replace_it() {
     let here = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();
     let folder = here.parent().unwrap();
-    let Err(Unavailable::Replaceable(found)) = launcher(&[folder]) else {
+    let Err(Unavailable::Replaceable(found)) = launcher(&here, &[folder]) else {
         panic!("a launcher inside a writable place");
     };
     assert_eq!(found, here);
     let elsewhere = crate::fixture::Scratch::created("elsewhere");
     let elsewhere = std::fs::canonicalize(&elsewhere).unwrap();
-    assert_eq!(launcher(&[&elsewhere]).unwrap(), here);
+    assert_eq!(launcher(&here, &[&elsewhere]).unwrap(), here);
+}
+
+/// Points the junction `link` at `target`, replacing what it pointed at.
+fn junction(link: &Path, target: &Path) {
+    if link.exists() {
+        std::fs::remove_dir(link).unwrap();
+    }
+    let made = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(made.success());
+}
+
+#[test]
+fn a_launcher_reached_through_a_junction_is_found_where_it_lives_whatever_the_junction_names_next()
+{
+    let root = crate::fixture::Scratch::created("launcher");
+    let root = std::fs::canonicalize(&root).unwrap();
+    let (workspace, tools) = (root.join("work"), root.join("tools"));
+    for folder in [workspace.join("bin"), tools.clone()] {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("oclank.exe"), "").unwrap();
+    }
+    let link = root.join("link");
+    let reached = link.join("oclank.exe");
+
+    junction(&link, &workspace.join("bin"));
+    let Err(Unavailable::Replaceable(found)) = launcher(&reached, &[&workspace]) else {
+        panic!("a launcher whose junction leads into the workspace");
+    };
+    assert_eq!(found, workspace.join(r"bin\oclank.exe"));
+
+    junction(&link, &tools);
+    let found = launcher(&reached, &[&workspace]).unwrap();
+    assert_eq!(found, tools.join("oclank.exe"));
+    // A command that points the junction into the workspace between two
+    // commands changes nothing the next launch runs.
+    junction(&link, &workspace.join("bin"));
+    assert_eq!(std::fs::canonicalize(&found).unwrap(), found);
 }
 
 #[test]
