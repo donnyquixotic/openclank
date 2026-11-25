@@ -44,7 +44,8 @@ struct Request {
     /// The command line, as Windows passes one to a program.
     command: String,
     directory: String,
-    /// The drives to read, which were ready when the session started.
+    /// The drives to read, which were ready and kept permissions when the
+    /// session started.
     readable: Vec<String>,
     writable: Vec<String>,
     /// Read-only inside the writable places.
@@ -309,8 +310,12 @@ fn quoted(argument: &str) -> String {
 /// What Windows says of a drive letter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Drive {
-    /// A local drive that can be read now.
+    /// A local drive that can be read now, whose file system keeps
+    /// permissions, as NTFS does.
     Ready,
+    /// A local drive that can be read now, whose file system keeps no
+    /// permissions, such as a disc or a FAT or exFAT stick.
+    WithoutPermissions,
     /// A local drive with nothing to read, such as an empty DVD drive or
     /// card reader.
     NotReady,
@@ -318,7 +323,8 @@ enum Drive {
 }
 
 /// The roots of `drives` a container reads: the local drives that are
-/// ready, since MXC won't start a container given one that isn't.
+/// ready, since MXC won't start a container given one that isn't, and keep
+/// permissions, since a container is refused a drive that doesn't.
 fn readable(drives: impl IntoIterator<Item = (String, Drive)>) -> Vec<String> {
     drives
         .into_iter()
@@ -331,12 +337,13 @@ fn readable(drives: impl IntoIterator<Item = (String, Drive)>) -> Vec<String> {
 /// it.
 #[expect(
     unsafe_code,
-    reason = "GetLogicalDrives, GetDriveTypeW and GetVolumeInformationW, the only way Windows lists its drives and tells a network one or one with nothing in it, each reading only a null-terminated string that outlives the call; and SetThreadErrorMode, Microsoft's way to make a check of an empty drive fail instead of opening a \"There is no disk in the drive\" box that would hold up the session's start"
+    reason = "GetLogicalDrives, GetDriveTypeW and GetVolumeInformationW, the only way Windows lists its drives and tells a network one, one with nothing in it or one whose file system keeps no permissions, each reading only a null-terminated string and writing only a flags word that outlive the call; and SetThreadErrorMode, Microsoft's way to make a check of an empty drive fail instead of opening a \"There is no disk in the drive\" box that would hold up the session's start"
 )]
 fn drives() -> Vec<(String, Drive)> {
     use windows::Win32::System::Diagnostics::Debug::{
         SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
     };
+    use windows::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
     use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
     let mut previous = THREAD_ERROR_MODE::default();
     // SAFETY: `previous` outlives the call that writes it.
@@ -350,14 +357,21 @@ fn drives() -> Vec<(String, Drive)> {
             let root = format!("{}:\\", char::from(b'A' + letter));
             let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
             let path = PCWSTR(wide.as_ptr());
-            // SAFETY: `wide` is null-terminated and lives past both calls,
-            // and the second is given no buffers to write.
+            let mut flags = 0;
+            // SAFETY: `wide` is null-terminated and `flags` is a `u32`, and
+            // both live past the calls; the second writes only `flags`.
             let drive = if unsafe { GetDriveTypeW(path) } == DRIVE_REMOTE {
                 Drive::Remote
-            } else if unsafe { GetVolumeInformationW(path, None, None, None, None, None) }.is_ok() {
-                Drive::Ready
-            } else {
+            } else if unsafe {
+                GetVolumeInformationW(path, None, None, None, Some(&raw mut flags), None)
+            }
+            .is_err()
+            {
                 Drive::NotReady
+            } else if flags & FILE_PERSISTENT_ACLS == 0 {
+                Drive::WithoutPermissions
+            } else {
+                Drive::Ready
             };
             (root, drive)
         })

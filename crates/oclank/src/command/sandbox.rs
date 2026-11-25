@@ -50,7 +50,7 @@ pub(crate) struct Sandbox {
     #[cfg(target_os = "linux")]
     filter: Vec<u8>,
     /// The drives commands read, as their roots: those ready when the
-    /// session started.
+    /// session started whose file systems keep permissions.
     #[cfg(windows)]
     drives: Vec<String>,
 }

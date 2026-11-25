@@ -2,9 +2,9 @@ use super::*;
 
 mod escape;
 
-/// A request with `network`, reading the drives a host with an empty DVD
-/// drive at `D:` and a second disk at `T:` has ready, and writing `C:\work`
-/// and its temp folder.
+/// A request with `network`, reading the drives a container can read on a
+/// host with an empty DVD drive at `D:`, a disc at `E:` and a second disk at
+/// `T:`, and writing `C:\work` and its temp folder.
 fn request(network: bool) -> Request {
     Request {
         command: "cmd.exe /d /c exit 0".to_owned(),
@@ -12,6 +12,7 @@ fn request(network: bool) -> Request {
         readable: readable([
             (r"C:\".to_owned(), Drive::Ready),
             (r"D:\".to_owned(), Drive::NotReady),
+            (r"E:\".to_owned(), Drive::WithoutPermissions),
             (r"T:\".to_owned(), Drive::Ready),
             (r"Z:\".to_owned(), Drive::Remote),
         ]),
@@ -50,7 +51,7 @@ fn an_argument_is_quoted_as_a_c_runtime_splits_it_back() {
 }
 
 #[test]
-fn the_container_reads_every_ready_local_drive_and_writes_only_its_places() {
+fn the_container_reads_the_local_drives_it_can_and_writes_only_its_places() {
     let container = container(&request(false), vec![("Path".to_owned(), "x".to_owned())]);
     let filesystem = container.filesystem.unwrap();
     assert_eq!(
