@@ -75,7 +75,8 @@ impl Sandbox {
             return Err(Unavailable::NoMxc(error));
         }
         let (workspace, temp) = (real(workspace), real(temp));
-        let launcher = launcher(&[&workspace, &temp])?;
+        let here = std::env::current_exe().map_err(|error| Unavailable::Mxc(error.to_string()))?;
+        let launcher = launcher(&here, &[&workspace, &temp])?;
         Ok(Self {
             launcher,
             drives: readable(drives()),
@@ -191,13 +192,13 @@ impl Sandbox {
     }
 }
 
-/// This `oclank`, links followed, which launches each command outside the
-/// container, so it mustn't be in any of `outside`, where a command could
-/// put its own in its place.
-fn launcher(outside: &[&Path]) -> Result<PathBuf, Unavailable> {
-    let launcher = std::env::current_exe()
-        .and_then(std::fs::canonicalize)
-        .map_err(|error| Unavailable::Mxc(error.to_string()))?;
+/// `here`, this `oclank`, with links and junctions followed, which
+/// launches each command outside the container. It mustn't be in any of
+/// `outside`, where a command could put its own in its place, and the path
+/// it gives passes through nothing a command could later point elsewhere.
+fn launcher(here: &Path, outside: &[&Path]) -> Result<PathBuf, Unavailable> {
+    let launcher =
+        std::fs::canonicalize(here).map_err(|error| Unavailable::Mxc(error.to_string()))?;
     if outside.iter().any(|place| launcher.starts_with(place)) {
         return Err(Unavailable::Replaceable(launcher));
     }
