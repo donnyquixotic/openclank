@@ -117,8 +117,7 @@ struct WireFunction<'a> {
 ///
 /// # Errors
 ///
-/// Returns [`RequestError::Unsupported`] for an image, which this adapter
-/// does not send.
+/// Returns [`RequestError::Unsupported`] should the body not serialize.
 pub fn body(
     request: &ModelRequest,
     dialect: Dialect,
