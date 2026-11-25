@@ -194,8 +194,8 @@ fn a_launcher_reached_through_a_junction_is_found_where_it_lives_whatever_the_ju
     let root = crate::fixture::Scratch::created("launcher");
     let root = std::fs::canonicalize(&root).unwrap();
     let (workspace, tools) = (root.join("work"), root.join("tools"));
-    for folder in [workspace.join("bin"), tools.clone()] {
-        std::fs::create_dir_all(&folder).unwrap();
+    for folder in [&workspace.join("bin"), &tools] {
+        std::fs::create_dir_all(folder).unwrap();
         std::fs::write(folder.join("oclank.exe"), "").unwrap();
     }
     let link = root.join("link");
