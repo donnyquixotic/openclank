@@ -7,8 +7,6 @@ use oclank_core::record::{Seq, SessionId};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::body::{MAX_REQUEST_BYTES, RequestError};
-use oclank_core::provider::RefusedReason;
 
 fn request(messages: Vec<Message>) -> ModelRequest {
     ModelRequest {
@@ -183,32 +181,6 @@ fn the_dialect_decides_the_limit_usage_and_reasoning_fields() {
 }
 
 #[test]
-fn a_body_past_its_bound_is_refused_before_it_is_whole() {
-    let fits = "x".repeat(MAX_REQUEST_BYTES - 400);
-    let request_fits = request(vec![message(MessageRole::User, vec![text(&fits)])]);
-    assert!(
-        body(
-            &request_fits,
-            Dialect::default(),
-            Cache::Automatic,
-            &Redactor::new()
-        )
-        .is_ok()
-    );
-    let over = "x".repeat(MAX_REQUEST_BYTES);
-    let request_over = request(vec![message(MessageRole::User, vec![text(&over)])]);
-    assert_eq!(
-        body(
-            &request_over,
-            Dialect::default(),
-            Cache::Automatic,
-            &Redactor::new()
-        ),
-        Err(RequestError::Refused(RefusedReason::RequestTooLarge))
-    );
-}
-
-#[test]
 fn a_key_in_a_body_is_sent_as_the_marker() {
     let mut redactor = Redactor::new();
     redactor.add_key("hunter2-hunter2").unwrap();
@@ -232,56 +204,6 @@ fn a_key_in_a_body_is_sent_as_the_marker() {
     assert_eq!(
         sent["messages"][2]["tool_calls"][0]["function"]["arguments"],
         r#"{"x":"a [REDACTED:credential] b"}"#
-    );
-}
-
-#[test]
-fn parts_too_large_for_any_body_are_refused_before_they_are_built() {
-    let too_large = Err(RequestError::Refused(RefusedReason::RequestTooLarge));
-    let half = "x".repeat(MAX_REQUEST_BYTES / 2 + 1);
-    let call = |id: &str| ContentBlock::ToolUse {
-        id: id.to_owned(),
-        name: "write".to_owned(),
-        disposition: Disposition::Executable,
-        args: serde_json::from_value(json!({ "text": half })).unwrap(),
-        display: None,
-    };
-    let two_calls = request(vec![message(
-        MessageRole::Assistant,
-        vec![call("a"), call("b")],
-    )]);
-    assert_eq!(
-        body(
-            &two_calls,
-            Dialect::default(),
-            Cache::Automatic,
-            &Redactor::new()
-        ),
-        too_large
-    );
-    let two_texts = request(vec![message(
-        MessageRole::Assistant,
-        vec![text(&half), text(&half)],
-    )]);
-    assert_eq!(
-        body(
-            &two_texts,
-            Dialect::default(),
-            Cache::Automatic,
-            &Redactor::new()
-        ),
-        too_large
-    );
-    let mut long_system = request(Vec::new());
-    long_system.system[0].text = "x".repeat(MAX_REQUEST_BYTES + 1);
-    assert_eq!(
-        body(
-            &long_system,
-            Dialect::default(),
-            Cache::Automatic,
-            &Redactor::new()
-        ),
-        too_large
     );
 }
 

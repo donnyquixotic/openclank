@@ -102,8 +102,8 @@ fn a_session_too_short_to_compact_says_so_and_sends_nothing() {
 
 #[test]
 fn a_failed_summary_compacts_nothing_and_says_why() {
-    let refused = ProviderError::Refused {
-        reason: RefusedReason::RequestTooLarge,
+    let refused = ProviderError::Unsupported {
+        capability: "images".to_owned(),
     };
     let mut h = harness(vec![
         reply("One."),

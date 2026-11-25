@@ -116,8 +116,6 @@ pub enum RefusedReason {
     /// The connection never opened: refused, or the host did not resolve;
     /// retryable.
     ConnectionRefused,
-    /// The request body passes its bound.
-    RequestTooLarge,
 }
 
 /// How a stream broke its contract.
@@ -125,10 +123,8 @@ pub enum RefusedReason {
 pub enum InvalidReason {
     /// An event out of order, or an error inside a success stream.
     Protocol,
-    /// A completion passed a semantic bound.
+    /// A call's arguments passed their bound.
     Oversized,
-    OversizedStream,
-    OversizedFrame,
     EofBeforeDone,
 }
 

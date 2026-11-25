@@ -70,13 +70,9 @@ fn a_retry_after_is_honored_up_to_thirty_seconds_and_otherwise_final() {
 /// One failure of every variant, every refused reason included.
 fn every_failure() -> Vec<ProviderError> {
     let usage = UsageSeen::default();
-    let mut failures: Vec<ProviderError> = [
-        RefusedReason::ConnectionRefused,
-        RefusedReason::RequestTooLarge,
-    ]
-    .into_iter()
-    .map(|reason| ProviderError::Refused { reason })
-    .collect();
+    let mut failures = vec![ProviderError::Refused {
+        reason: RefusedReason::ConnectionRefused,
+    }];
     failures.push(ProviderError::Unsupported {
         capability: "images".to_owned(),
     });
@@ -90,8 +86,6 @@ fn every_failure() -> Vec<ProviderError> {
         [
             InvalidReason::Protocol,
             InvalidReason::Oversized,
-            InvalidReason::OversizedStream,
-            InvalidReason::OversizedFrame,
             InvalidReason::EofBeforeDone,
         ]
         .map(|reason| ProviderError::InvalidDelivery { reason, usage }),

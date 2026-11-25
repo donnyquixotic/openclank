@@ -1,49 +1,7 @@
-//! The bound on serialized provider state: a serialization stops at its cap.
+//! What the assembler keeps of a failed stream's usage, and of provider state.
 
 use super::*;
-
-#[test]
-fn a_capped_serialization_stops_at_its_cap() {
-    let block = ContentBlock::Opaque {
-        protocol: Protocol::AnthropicMessages,
-        payload: json!("p".repeat(1000)),
-    };
-    let full = serde_json::to_string(&block).unwrap();
-    assert_eq!(
-        super::super::bound::serialized_within(&block, full.len()),
-        Some(full.clone())
-    );
-    assert_eq!(
-        super::super::bound::serialized_within(&block, full.len() - 1),
-        None
-    );
-}
-
-/// Serializes as a long sequence and counts the items it produced.
-struct Counted(std::cell::Cell<usize>);
-
-impl serde::Serialize for Counted {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeSeq;
-        let mut seq = serializer.serialize_seq(Some(10_000))?;
-        for _ in 0..10_000 {
-            self.0.set(self.0.get() + 1);
-            seq.serialize_element("item")?;
-        }
-        seq.end()
-    }
-}
-
-#[test]
-fn a_capped_serialization_stops_as_soon_as_it_passes_its_cap() {
-    let counted = Counted(std::cell::Cell::new(0));
-    assert_eq!(super::super::bound::serialized_within(&counted, 64), None);
-    assert!(
-        counted.0.get() < 20,
-        "stopped after {} items",
-        counted.0.get()
-    );
-}
+use crate::provider::Protocol;
 
 #[test]
 fn an_adapter_error_takes_the_assemblers_usage() {

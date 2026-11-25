@@ -322,8 +322,8 @@ fn compacts_after_a_stopped_call(stopped: Vec<Scripted>) -> bool {
 
 #[test]
 fn the_finished_calls_of_a_stopped_reply_count_as_gained() {
-    let refused = crate::provider::ProviderError::Refused {
-        reason: crate::provider::RefusedReason::RequestTooLarge,
+    let refused = crate::provider::ProviderError::Unsupported {
+        capability: "images".to_owned(),
     };
     assert!(
         compacts_after_a_stopped_call(large_writes_then(Scripted::Cancel)),

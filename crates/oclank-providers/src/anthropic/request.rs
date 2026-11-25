@@ -142,8 +142,7 @@ struct WireTool<'a> {
 ///
 /// # Errors
 ///
-/// Returns [`RequestError::Refused`] for a body past
-/// [`MAX_REQUEST_BYTES`](crate::body::MAX_REQUEST_BYTES).
+/// Returns [`RequestError::Unsupported`] should the body not serialize.
 pub(super) fn body(
     request: &ModelRequest,
     capabilities: &Capabilities,

@@ -1,11 +1,11 @@
 //! The `Assembler`: the stream state machine every adapter's events pass
-//! through. It enforces the order and the semantic bounds, redacts text and
+//! through. It enforces the order and the bound on a call's arguments,
+//! redacts text and
 //! reasoning as they arrive, decides each tool call's disposition, and ends
 //! in exactly one outcome: a final completion, a failure with the content
 //! accepted before it, or a failure alone. It never retries; that is the
 //! engine's.
 
-mod bound;
 mod calls;
 
 use super::stream::{Completion, StopReason, StreamEvent};
@@ -13,21 +13,7 @@ use super::usage::UsageSeen;
 use super::{ContentBlock, InvalidReason, ProviderError};
 use crate::redact::{Redactor, StreamRedactor};
 use calls::Calls;
-pub use calls::{MAX_ARGS_BYTES, MAX_CALLS};
-
-/// The most text and reasoning one completion may hold, in bytes as they
-/// arrived.
-pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
-
-/// The most one opaque block may hold, serialized.
-pub const MAX_OPAQUE_BYTES: usize = 256 * 1024;
-
-/// The most content blocks one completion may hold: text and reasoning runs,
-/// opaque blocks and call occurrences.
-pub const MAX_BLOCKS: usize = 256;
-
-/// The longest response id or named stop reason kept, in bytes.
-const MAX_LABEL_BYTES: usize = 256;
+pub use calls::MAX_ARGS_BYTES;
 
 /// Redacted text the engine may show as it streams.
 #[expect(missing_docs, reason = "plain data: names carry the meaning")]
@@ -84,7 +70,6 @@ pub struct Assembler<'r> {
     phase: Phase,
     parts: Vec<Part>,
     run: Option<Run<'r>>,
-    text_bytes: usize,
     calls: Calls,
     usage: UsageSeen,
     stop: Option<StopReason>,
@@ -100,7 +85,6 @@ impl<'r> Assembler<'r> {
             phase: Phase::Idle,
             parts: Vec::new(),
             run: None,
-            text_bytes: 0,
             calls: Calls::default(),
             usage: UsageSeen::default(),
             stop: None,
@@ -172,7 +156,7 @@ impl<'r> Assembler<'r> {
     fn event(&mut self, event: StreamEvent) -> Vec<Shown> {
         match (&self.phase, event) {
             (Phase::Idle, StreamEvent::Started { response_id }) => {
-                self.response_id = response_id.filter(|id| id.len() <= MAX_LABEL_BYTES);
+                self.response_id = response_id;
                 self.phase = Phase::Streaming;
                 Vec::new()
             }
@@ -200,15 +184,10 @@ impl<'r> Assembler<'r> {
         match event {
             StreamEvent::TextDelta(text) => self.text(&text, false),
             StreamEvent::ReasoningDelta(text) => self.text(&text, true),
-            StreamEvent::ToolCallStart { .. } | StreamEvent::Opaque(_) if self.is_full() => {
-                self.invalid(InvalidReason::Oversized)
-            }
             StreamEvent::ToolCallStart { index, id, name } => {
-                let mut shown = self.close_run();
-                match self.calls.start(index, id, name) {
-                    Ok(position) => self.parts.push(Part::Call(position)),
-                    Err(reason) => shown.extend(self.invalid(reason)),
-                }
+                let shown = self.close_run();
+                let position = self.calls.start(index, id, name);
+                self.parts.push(Part::Call(position));
                 shown
             }
             StreamEvent::ToolCallArgsDelta { index, text } => {
@@ -234,7 +213,7 @@ impl<'r> Assembler<'r> {
                     return self.invalid(InvalidReason::Protocol);
                 }
                 let shown = self.close_run();
-                self.stop = Some(bounded(reason, self.redactor));
+                self.stop = Some(redacted(reason, self.redactor));
                 self.phase = Phase::Stopped;
                 shown
             }
@@ -244,17 +223,12 @@ impl<'r> Assembler<'r> {
         }
     }
 
-    /// Appends text or reasoning, within the completion's bound, and
-    /// returns what the redactor released.
+    /// Appends text or reasoning and returns what the redactor released.
     fn text(&mut self, text: &str, reasoning: bool) -> Vec<Shown> {
         let starts_block = self
             .run
             .as_ref()
             .is_none_or(|run| run.reasoning != reasoning);
-        if self.text_bytes + text.len() > MAX_TEXT_BYTES || (starts_block && self.is_full()) {
-            return self.invalid(InvalidReason::Oversized);
-        }
-        self.text_bytes += text.len();
         let mut shown = Vec::new();
         if starts_block {
             shown = self.close_run();
@@ -271,12 +245,6 @@ impl<'r> Assembler<'r> {
             shown.push(shown_as(reasoning, released));
         }
         shown
-    }
-
-    /// Whether the completion holds as many blocks as it may, the run still
-    /// arriving included.
-    fn is_full(&self) -> bool {
-        self.parts.len() + usize::from(self.run.is_some()) >= MAX_BLOCKS
     }
 
     /// Ends the text or reasoning still arriving, releasing what the
@@ -300,13 +268,10 @@ impl<'r> Assembler<'r> {
         }
     }
 
-    /// Keeps an opaque block within its bound.
+    /// Keeps an opaque block.
     fn opaque(&mut self, block: ContentBlock) -> Vec<Shown> {
         if !matches!(block, ContentBlock::Opaque { .. }) {
             return self.invalid(InvalidReason::Protocol);
-        }
-        if bound::serialized_within(&block, MAX_OPAQUE_BYTES).is_none() {
-            return self.invalid(InvalidReason::Oversized);
         }
         let shown = self.close_run();
         self.parts.push(Part::Block(block));
@@ -362,16 +327,10 @@ const fn shown_as(reasoning: bool, text: String) -> Shown {
     }
 }
 
-/// `reason`, a named one redacted and then cut to its bound at a character
-/// boundary. Redacting first matters, since a cut through a key leaves a
-/// part of it that redaction no longer recognizes.
-fn bounded(reason: StopReason, redactor: &Redactor) -> StopReason {
+/// `reason`, a named one redacted.
+fn redacted(reason: StopReason, redactor: &Redactor) -> StopReason {
     match reason {
-        StopReason::Other(named) => {
-            let mut named = redactor.redact(&named).into_owned();
-            named.truncate(named.floor_char_boundary(MAX_LABEL_BYTES));
-            StopReason::Other(named)
-        }
+        StopReason::Other(named) => StopReason::Other(redactor.redact(&named).into_owned()),
         known => known,
     }
 }
