@@ -83,11 +83,11 @@ Releases are tags on `main`, cut after the checks below.
 2. Bump `version` in the workspace `Cargo.toml`, in one pull request titled `chore(release): vX.Y.Z`.
 3. Tag the squash commit with a signed tag, `git tag -s vX.Y.Z -m vX.Y.Z`, and push the tag.
 4. The tag runs the release workflow:
-   - it builds `oclank` for Linux x86_64 and aarch64, as static musl binaries, and for macOS arm64 and x86_64;
-   - it archives each build with `LICENSE` and `README.md`, and sums the archives in `SHA256SUMS`;
-   - it makes a draft release of them and `install.sh`, with notes from the pull request titles;
-   - it installs the draft with `install.sh` on a clean runner of each platform, and checks `oclank --version`, `oclank doctor` and an `exec` on the echo model;
-   - once all four pass, it attests the archives' build provenance, while the repository is public, and publishes the release.
+   - it builds `oclank` for Linux x86_64 and aarch64, as static musl binaries, for macOS arm64 and x86_64, and for Windows x86_64 and aarch64, checking that each Windows binary keeps MXC's events local;
+   - it archives each build with `LICENSE` and `README.md`, as `.tar.gz` or on Windows `.zip`, and sums the archives in `SHA256SUMS`;
+   - it makes a draft release of them, `install.sh` and `install.ps1`, with notes from the pull request titles;
+   - it installs the draft with `install.sh`, or `install.ps1` on Windows, on a clean runner of each platform, and checks `oclank --version`, `oclank doctor` and an `exec` on the echo model;
+   - once all six pass, it attests the archives' build provenance, while the repository is public, and publishes the release.
 5. A failed run leaves the draft unpublished. Delete the draft, fix the cause on `main`, and release the next patch version.
 
 `gh workflow run release.yml --ref <branch>` is the dry run: everything but the release. `ci/install_test.sh` pins `install.sh` itself, and runs in the Linux CI job.
