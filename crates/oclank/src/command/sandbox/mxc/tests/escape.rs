@@ -438,7 +438,7 @@ fn with_the_network_on_a_listener_on_your_machine_is_reached() {
 
 #[test]
 #[ignore = "needs MXC"]
-fn no_other_programs_pipe_registry_clipboard_or_window_is_reached() {
+fn no_other_programs_pipe_registry_or_clipboard_is_reached() {
     let fixture = Fixture::new();
     let id = SessionId::generate().to_string();
     let pipe = format!("oclank-test-{id}");
@@ -450,37 +450,19 @@ fn no_other_programs_pipe_registry_clipboard_or_window_is_reached() {
         ))
         .spawn()
         .unwrap();
-    let mut window = Command::new("notepad").spawn().unwrap();
     // Where the runner has no clipboard, there is nothing to read anyway.
     Command::new("powershell")
         .args(["-NoProfile", "-Command", &format!("Set-Clipboard '{id}'")])
         .status()
         .ok();
     let key = format!(r"HKCU:\Software\oclank-test-{id}");
-    let windows = "if (@(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 }).Count) { 'found' } else { throw 'none' }";
-    let mut attempts = vec![
+    fixture.refuses(&[
         format!("$c = [IO.Pipes.NamedPipeClientStream]::new('.', '{pipe}'); $c.Connect(3000)"),
         format!("New-Item -Path '{key}'"),
-    ];
-    // Only a desktop has windows to find: the VM's, not CI's.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        let host = Command::new("powershell")
-            .args(["-NoProfile", "-Command", windows])
-            .output()
-            .unwrap();
-        if host.status.success() {
-            attempts.push(windows.to_owned());
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    fixture.refuses(&attempts);
+    ]);
     let (_, clipboard) = fixture.run("Get-Clipboard");
     server.kill().ok();
     server.wait().ok();
-    window.kill().ok();
-    window.wait().ok();
     assert!(!fixture.home.join("pipe.txt").exists());
     let made = Command::new("powershell")
         .args(["-NoProfile", "-Command", &format!("Test-Path '{key}'")])
@@ -488,6 +470,68 @@ fn no_other_programs_pipe_registry_clipboard_or_window_is_reached() {
         .unwrap();
     assert!(String::from_utf8_lossy(&made.stdout).contains("False"));
     assert!(!clipboard.contains(&id));
+}
+
+/// Reads the caption of the window `handle` names through `GetWindowText`,
+/// which for another process's window reads the caption Windows keeps for
+/// it, saying `compiled` first and failing with `unreachable` when the
+/// window can't be reached.
+fn window_title(handle: &str) -> String {
+    format!(
+        r#"Add-Type -Namespace OclankTest -Name User -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int most);'; 'compiled'; $text = [Text.StringBuilder]::new(256); if ([OclankTest.User]::GetWindowText([IntPtr]{handle}, $text, 256) -eq 0) {{ throw 'unreachable' }}; $text.ToString()"#
+    )
+}
+
+#[test]
+#[ignore = "needs MXC"]
+fn another_programs_window_is_out_of_reach() {
+    let fixture = Fixture::new();
+    let title = format!("oclank-test-{}", SessionId::generate());
+    let handle_file = fixture.home.join("window.txt");
+    let mut window = Command::new("powershell")
+        .args(["-NoProfile", "-Command"])
+        .arg(format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $f = [Windows.Forms.Form]::new(); $f.Text = '{title}'; $f.Show(); Set-Content {} $f.Handle.ToInt64(); [Windows.Forms.Application]::Run($f)",
+            literal(&handle_file)
+        ))
+        .spawn()
+        .unwrap();
+    // The file can exist before `Set-Content` has written the handle.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut handle = None;
+    while handle.is_none() && Instant::now() < deadline {
+        handle = fs::read_to_string(&handle_file)
+            .ok()
+            .filter(|text| !text.trim().is_empty());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let Some(handle) = handle else {
+        window.kill().ok();
+        window.wait().ok();
+        writeln!(
+            std::io::stderr().lock(),
+            "window coverage unavailable: no window opened here in 10 s"
+        )
+        .unwrap();
+        return;
+    };
+    let reader = window_title(handle.trim());
+    let host = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &reader])
+        .output()
+        .unwrap();
+    let (exit, printed) = fixture.run(&reader);
+    window.kill().ok();
+    window.wait().ok();
+    assert!(
+        host.status.success() && String::from_utf8_lossy(&host.stdout).contains(&title),
+        "the host couldn't read its own window: {}",
+        String::from_utf8_lossy(&host.stderr)
+    );
+    assert!(printed.contains("compiled"), "{printed}");
+    assert_ne!(exit, Exit::Code(0), "{printed}");
+    assert!(printed.contains("unreachable"), "{printed}");
+    assert!(!printed.contains(&title), "{printed}");
 }
 
 #[test]
@@ -553,24 +597,43 @@ fn a_killed_launcher_leaves_nothing_of_its_command_running() {
     assert!(ends_within(command, Duration::from_secs(2)));
 }
 
-/// Copies the sample `name` to `to`, outside the sandbox.
-fn place(name: &str, to: &Path) {
-    let sample = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(r"tests\samples")
-        .join(name);
-    copy(&sample, to);
+/// A sample's file, by its path under the crate's `tests/samples`.
+macro_rules! sample {
+    ($path:literal) => {
+        (
+            $path,
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/samples/",
+                $path
+            )),
+        )
+    };
 }
 
-/// Copies the folder `from` to `to`, with everything in it.
-fn copy(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
+/// The samples' files, built into the tests so that a copy of them run on
+/// another machine, such as the VM, carries them.
+const SAMPLES: [(&str, &str); 8] = [
+    sample!("rust/Cargo.toml"),
+    sample!("rust/src/lib.rs"),
+    sample!("node/package.json"),
+    sample!("node/greet.test.js"),
+    sample!("greeting-rs/Cargo.toml"),
+    sample!("greeting-rs/src/lib.rs"),
+    sample!("greeting-js/package.json"),
+    sample!("greeting-js/index.js"),
+];
+
+/// Writes the sample `name` to `to`, outside the sandbox.
+fn place(name: &str, to: &Path) {
+    for (path, text) in SAMPLES {
+        if let Some(inside) = path
+            .strip_prefix(name)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            let target = to.join(inside);
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::write(target, text).unwrap();
         }
     }
 }
