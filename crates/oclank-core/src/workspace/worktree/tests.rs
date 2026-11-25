@@ -55,6 +55,19 @@ fn a_worktree_starts_from_the_current_commit_on_its_branch_without_uncommitted_w
 }
 
 #[test]
+fn under_test_git_reads_only_the_configuration_of_the_repository_and_its_command_line() {
+    let (_scratch, repo) = repository();
+    let listed =
+        String::from_utf8(git(&repo, ["config", "--list", "--show-scope"]).unwrap()).unwrap();
+    assert!(
+        listed
+            .lines()
+            .all(|line| line.starts_with("local\t") || line.starts_with("command\t")),
+        "{listed}"
+    );
+}
+
+#[test]
 fn a_repository_without_a_commit_has_no_worktree() {
     let scratch = Scratch::new();
     let repo = scratch.join("repo");
