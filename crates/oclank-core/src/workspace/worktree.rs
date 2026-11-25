@@ -459,6 +459,12 @@ where
     let mut hooks_path = std::ffi::OsString::from("core.hooksPath=");
     hooks_path.push(&hooks);
     let mut command = Command::new("git");
+    // A test's `git` reads none of the developer's configuration, as its
+    // fixtures don't; yours reads yours.
+    #[cfg(any(test, feature = "test-support"))]
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
     command
         .arg("-C")
         .arg(plain(dir))
