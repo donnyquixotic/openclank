@@ -25,9 +25,7 @@ pub(crate) fn trusted(data: &Path, folder: &Path) -> io::Result<bool> {
 pub(crate) fn trust(data: &Path, folder: &Path) -> io::Result<()> {
     let mut folders = read(data)?;
     folders.push(folder.to_owned());
-    let temporary = data.join(format!(".{FILE}.tmp"));
-    fs::write(&temporary, serde_json::to_vec(&folders)?)?;
-    fs::rename(temporary, data.join(FILE))
+    oclank_core::staged::replace(&data.join(FILE), &serde_json::to_vec(&folders)?, None)
 }
 
 fn read(data: &Path) -> io::Result<Vec<PathBuf>> {

@@ -18,6 +18,7 @@ use super::Decision;
 use super::Exclusions;
 use super::command::{Part, Word, join, word_lists, words};
 use crate::hash::ContentHash;
+use crate::staged;
 use crate::tools::mcp::server_rule;
 use crate::workspace::Workspace;
 
@@ -417,11 +418,7 @@ impl RuleFiles {
                 list.push(text);
             }
         }
-        let dir = path.parent().unwrap_or(path);
-        fs::create_dir_all(dir).map_err(io)?;
-        let temporary = dir.join(".rules.toml.tmp");
-        fs::write(&temporary, document.to_string()).map_err(io)?;
-        fs::rename(&temporary, path).map_err(io)
+        staged::replace(path, document.to_string().as_bytes(), None).map_err(io)
     }
 }
 
