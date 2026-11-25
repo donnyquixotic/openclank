@@ -1,5 +1,5 @@
 //! The sandbox full-auto's commands run in: bubblewrap on Linux, Seatbelt
-//! on macOS. Everything is read-only but the workspace and the session's temp
+//! on macOS, Microsoft's MXC process container on Windows. Everything is read-only but the workspace and the session's temp
 //! directory, and within those the workspace's `.git` and `.oclank` and
 //! OpenClank's own files stay read-only, so a Git command that writes `.git`
 //! has to run outside. A command doesn't run when the path to one of these
@@ -12,7 +12,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::io;
-use std::os::unix::ffi::OsStrExt as _;
+use std::iter;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,6 +20,8 @@ use super::temp::TempDir;
 
 #[cfg(target_os = "linux")]
 mod bubblewrap;
+#[cfg(windows)]
+mod mxc;
 #[cfg(target_os = "macos")]
 mod seatbelt;
 #[cfg(target_os = "linux")]
@@ -29,6 +31,8 @@ mod seccomp;
 pub(in crate::command) use bubblewrap::members;
 #[cfg(target_os = "linux")]
 pub(crate) use bubblewrap::status;
+#[cfg(windows)]
+pub(crate) use mxc::{launched, status};
 #[cfg(target_os = "macos")]
 pub(crate) use seatbelt::status;
 
@@ -45,6 +49,10 @@ pub(crate) struct Sandbox {
     network: AtomicBool,
     #[cfg(target_os = "linux")]
     filter: Vec<u8>,
+    /// The drives commands read, as their roots: those ready when the
+    /// session started whose file systems keep permissions.
+    #[cfg(windows)]
+    drives: Vec<String>,
 }
 
 /// Why a command didn't run in the sandbox.
@@ -61,6 +69,24 @@ pub(crate) enum NotRun {
     #[cfg(target_os = "linux")]
     #[error("the sandbox could not take its socket filter: {0}")]
     Filter(#[from] io::Error),
+    /// A protected path sits below `folder`, inside a writable place,
+    /// which a command could rename, and MXC can't stop that alone.
+    #[cfg(windows)]
+    #[error(
+        "Not run: the sandbox can't keep `{}` in place, because a command could rename `{}` above it. Move what it names out of the workspace, or use another mode or `--no-sandbox`.",
+        path.display(),
+        folder.display()
+    )]
+    Movable { path: PathBuf, folder: PathBuf },
+    #[cfg(windows)]
+    #[error(
+        "Not run: MXC takes only Unicode paths, and `{}` isn't one. Use another mode or `--no-sandbox`.",
+        .0.display()
+    )]
+    Unicode(PathBuf),
+    #[cfg(windows)]
+    #[error("Not run: the sandbox's request couldn't be written: {0}")]
+    Request(String),
 }
 
 /// Why commands can't run in the sandbox here.
@@ -83,6 +109,20 @@ pub(crate) enum Unavailable {
     #[cfg(target_os = "macos")]
     #[error("Seatbelt failed: {0}")]
     Seatbelt(String),
+    #[cfg(windows)]
+    #[error(
+        "this Windows has no MXC sandbox ({0}); it needs Windows 11 24H2 build 26100.9278 or 25H2 build 26200.9278, or later"
+    )]
+    NoMxc(String),
+    #[cfg(windows)]
+    #[error("MXC failed: {0}")]
+    Mxc(String),
+    #[cfg(windows)]
+    #[error(
+        "OpenClank runs from {}, where a command could replace it; run it from outside the workspace",
+        .0.display()
+    )]
+    Replaceable(PathBuf),
     #[error(transparent)]
     NotRun(#[from] NotRun),
 }
@@ -132,10 +172,10 @@ impl Sandbox {
                 while let [rest @ .., b'\r' | b'\n'] = named {
                     named = rest;
                 }
-                Some(self.workspace.join(OsStr::from_bytes(named)))
+                Some(self.workspace.join(os_str(named)?))
             });
         let mut protected = Vec::new();
-        for path in std::iter::once(&git)
+        for path in iter::once(&git)
             .chain(&named)
             .chain([&project])
             .chain(&self.own)
@@ -204,13 +244,40 @@ impl Sandbox {
     }
 }
 
-/// The parts of `path`, last first, `/` included and `.` left out.
+/// The path a `.git` file names, from its bytes.
+#[cfg(unix)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as on Windows, where the bytes may not be UTF-8"
+)]
+fn os_str(bytes: &[u8]) -> Option<&OsStr> {
+    Some(std::os::unix::ffi::OsStrExt::from_bytes(bytes))
+}
+
+/// The path a `.git` file names, from its bytes, which Git for Windows
+/// writes as UTF-8.
+#[cfg(windows)]
+fn os_str(bytes: &[u8]) -> Option<&OsStr> {
+    std::str::from_utf8(bytes).ok().map(OsStr::new)
+}
+
+/// The parts of `path`, last first, `.` left out and its root one part:
+/// `/`, or on Windows a drive's or a share's with its prefix, as `C:\`,
+/// which alone has no metadata to follow.
 fn parts(path: &Path) -> Vec<OsString> {
-    path.components()
-        .rev()
+    let is_root = |part: &Component<'_>| matches!(part, Component::Prefix(_) | Component::RootDir);
+    let root: PathBuf = path.components().take_while(is_root).collect();
+    let rest = path
+        .components()
+        .skip_while(is_root)
         .filter(|part| *part != Component::CurDir)
-        .map(|part| part.as_os_str().to_owned())
-        .collect()
+        .map(|part| part.as_os_str().to_owned());
+    let mut parts: Vec<OsString> = iter::once(root.into_os_string())
+        .filter(|root| !root.is_empty())
+        .chain(rest)
+        .collect();
+    parts.reverse();
+    parts
 }
 
 /// The largest `.git` file read for the directory it names, as Git reads
@@ -252,4 +319,5 @@ pub(crate) fn unavailable(error: &Unavailable) -> String {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests;

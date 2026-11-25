@@ -79,6 +79,10 @@ enum Commands {
 /// Parses the command line, runs the selected command and returns its exit code.
 #[must_use]
 pub fn run() -> ExitCode {
+    #[cfg(windows)]
+    if let Some(ended) = command::sandbox::launched() {
+        launcher_exit(ended);
+    }
     let cli = Cli::parse();
     #[cfg(windows)]
     if let Err(error) = command::contain() {
@@ -110,6 +114,22 @@ pub fn run() -> ExitCode {
             Bare::NeedsTerminal => needs_terminal(),
         },
     }
+}
+
+/// Ends the sandbox's launcher as its command `ended`: with the command's
+/// exit code, or 1 after saying why it couldn't run.
+#[cfg(windows)]
+#[expect(
+    clippy::exit,
+    reason = "a Windows exit code has 32 bits, which ExitCode can't hold"
+)]
+fn launcher_exit(ended: Result<i32, String>) -> ! {
+    let code = ended.unwrap_or_else(|why| {
+        // Best effort: the command's output pipe may be gone.
+        let _ = writeln!(io::stderr().lock(), "oclank: the sandbox: {why}");
+        1
+    });
+    std::process::exit(code)
 }
 
 /// Prints `shell`'s completion script on standard output.

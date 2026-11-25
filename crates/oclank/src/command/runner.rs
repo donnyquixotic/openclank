@@ -10,4 +10,4 @@ mod job;
 #[cfg(unix)]
 pub(super) use group::{Launch, Reach, run};
 #[cfg(windows)]
-pub(super) use job::{Launch, run};
+pub(super) use job::{Launch, powershell_arguments, run};

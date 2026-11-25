@@ -37,9 +37,7 @@ pub(in crate::command) struct Launch {
 
 impl Launch {
     /// `command` run by the PowerShell at `shell` in `workspace` with
-    /// `environment`, without your profile, with the execution policy
-    /// bypassed for that process only, so script shims such as `npm`'s run,
-    /// and writing UTF-8.
+    /// `environment`, with [`powershell_arguments`].
     pub(in crate::command) fn plain(
         shell: &Path,
         command: &str,
@@ -48,13 +46,25 @@ impl Launch {
     ) -> Self {
         let mut launched = Command::new(shell);
         launched
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
-            .arg(format!("{UTF8_OUTPUT}{command}"))
+            .args(powershell_arguments(command))
             .current_dir(workspace)
             .env_clear()
             .envs(environment.variables());
         Self { command: launched }
     }
+}
+
+/// The arguments PowerShell runs `command` with: without your profile,
+/// with the execution policy bypassed for that process only, so script
+/// shims such as `npm`'s run, and writing UTF-8.
+pub(in crate::command) fn powershell_arguments(command: &str) -> [String; 5] {
+    [
+        "-NoProfile".to_owned(),
+        "-ExecutionPolicy".to_owned(),
+        "Bypass".to_owned(),
+        "-Command".to_owned(),
+        format!("{UTF8_OUTPUT}{command}"),
+    ]
 }
 
 /// Runs `launch` until its program exits and its output closes, or `stop`
