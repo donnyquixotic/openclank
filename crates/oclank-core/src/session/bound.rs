@@ -4,8 +4,6 @@
 //! none. The records keep everything; a request built for another model is
 //! shaped for that model.
 
-use std::io;
-
 use serde::Serialize;
 
 use crate::provider::{ContentBlock, Message};
@@ -47,21 +45,9 @@ pub(super) fn tokens(messages: &[Message], max_context: u32) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-/// How many bytes `value` takes as JSON, counted without writing it out.
+/// How many bytes `value` takes as JSON.
 fn json_len(value: &impl Serialize) -> usize {
-    struct Counted(usize);
-    impl io::Write for Counted {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counted = Counted(0);
-    // A JSON value always serializes, and the count never fails to write.
-    serde_json::to_writer(&mut counted, value).map_or(0, |()| counted.0)
+    serde_json::to_vec(value).map_or(0, |bytes| bytes.len())
 }
 
 /// Cuts the middle out of each tool result in `messages` longer than a
