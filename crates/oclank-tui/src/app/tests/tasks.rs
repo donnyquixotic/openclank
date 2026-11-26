@@ -317,7 +317,7 @@ fn the_status_line_needs_you_for_an_agents_request_and_a_writers_work_as_a5_draw
     let start = Instant::now();
     let mut app = a5(start);
     let line = |app: &App| {
-        app.view(80, start + Duration::from_secs(300))
+        app.view(80, start + Duration::from_secs(300), false)
             .status
             .to_string()
     };

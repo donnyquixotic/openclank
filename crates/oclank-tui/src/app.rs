@@ -902,14 +902,17 @@ impl App {
     /// reply is drawn above it, so it isn't counted.
     #[must_use]
     pub fn height(&self, width: u16) -> usize {
-        let view = self.view(width, Instant::now());
+        let view = self.view(width, Instant::now(), false);
         view.live.len() + view.input.len() + FIXED_ROWS
     }
 
     /// The viewport at `width` and `now`: from top to bottom the reply or
     /// the thread open, the question or list open, and the activity line,
-    /// which `/tasks` and a thread stand in for.
-    fn view(&self, width: u16, now: Instant) -> View {
+    /// which `/tasks` and a thread stand in for. A `compact` view, for a
+    /// terminal too short for an open question, leaves out the activity
+    /// line and the question's extra rows, so the question and its answers
+    /// show together.
+    fn view(&self, width: u16, now: Instant, compact: bool) -> View {
         let (input, cursor) = self.input.layout(width, &self.redactor);
         let blocked = self.answers_blocked && self.question().is_some();
         let prompt = if blocked && self.prompt.is_none() {
@@ -917,7 +920,7 @@ impl App {
         } else {
             self.prompt
                 .as_ref()
-                .map(|prompt| prompt.rows(!blocked))
+                .map(|prompt| prompt.rows(!blocked, compact))
                 .or_else(|| self.picker.as_ref().map(|(picker, _)| picker.rows()))
                 .or_else(|| self.menu_typed().map(|typed| self.menu.rows(typed, width)))
                 .or_else(|| self.tasks_rows(width, now))
@@ -927,7 +930,7 @@ impl App {
             (None, Screen::Scrollback) => self.transcript.live(),
             (None, Screen::Fullscreen) => Vec::new(),
         };
-        let activity = (self.viewing().is_none() && self.tasks.is_none())
+        let activity = (!compact && self.viewing().is_none() && self.tasks.is_none())
             .then(|| self.activity_line(width, now))
             .flatten()
             .map(|line| vec![line]);
@@ -952,8 +955,12 @@ impl App {
     /// line always, then as much of the input as fits around the cursor,
     /// and the newest live rows in what is left.
     pub fn draw(&self, frame: &mut Frame<'_>, area: Rect) {
-        let view = self.view(area.width, Instant::now());
+        let now = Instant::now();
         let height = usize::from(area.height);
+        let mut view = self.view(area.width, now, false);
+        if self.prompt.is_some() && view.live.len() + view.input.len() + FIXED_ROWS > height {
+            view = self.view(area.width, now, true);
+        }
         let input_room = height.saturating_sub(FIXED_ROWS).max(1);
         let cursor_row = view.cursor.map_or(0, |cursor| usize::from(cursor.y));
         let skip = cursor_row.saturating_sub(input_room - 1);

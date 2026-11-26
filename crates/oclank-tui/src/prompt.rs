@@ -194,8 +194,10 @@ impl Prompt {
     /// The question, naming who asks and holding a one-line display, then
     /// unless `choices` is false the answers with the selected one marked.
     /// Under "don't ask again", a dim line names what it saves when that
-    /// isn't the display itself.
-    pub(crate) fn rows(&self, choices: bool) -> Vec<Row> {
+    /// isn't the display itself. A `compact` prompt, for a terminal too
+    /// short for the rest, leaves out that line and the hint that opens an
+    /// agent's thread.
+    pub(crate) fn rows(&self, choices: bool, compact: bool) -> Vec<Row> {
         let (heading, wants) = match self.kind {
             Kind::Edit | Kind::Outside { read: false } => ("Make this change?", "make this change"),
             Kind::Outside { read: true } => {
@@ -221,12 +223,12 @@ impl Prompt {
         if !choices {
             return rows;
         }
-        if let Some((_, name)) = &self.agent {
+        if let Some((_, name)) = self.agent.as_ref().filter(|_| !compact) {
             rows.push(Row::plain(&format!("o opens {name}'s thread")));
         }
-        let saves = self
-            .saved()
-            .filter(|saved| self.display.strip_prefix("$ ").unwrap_or(&self.display) != saved);
+        let saves = self.saved().filter(|saved| {
+            !compact && self.display.strip_prefix("$ ").unwrap_or(&self.display) != saved
+        });
         for (index, (choice, key, text)) in self.choices.iter().enumerate() {
             let mut row = Row::default();
             if index == self.selected {
@@ -285,7 +287,7 @@ mod tests {
     }
 
     fn labels(prompt: &Prompt) -> Vec<String> {
-        prompt.rows(true).iter().map(Row::text).collect()
+        prompt.rows(true, false).iter().map(Row::text).collect()
     }
 
     fn command_prompt(always: &[&str], display: &str) -> Prompt {
@@ -321,7 +323,11 @@ mod tests {
     fn without_its_choices_a_prompt_is_its_question() {
         let prompt = command_prompt(&["make"], "$ make");
         assert_eq!(
-            prompt.rows(false).iter().map(Row::text).collect::<Vec<_>>(),
+            prompt
+                .rows(false, false)
+                .iter()
+                .map(Row::text)
+                .collect::<Vec<_>>(),
             ["Run this command? $ make"]
         );
     }
