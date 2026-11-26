@@ -72,11 +72,11 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends musl-tools
       - name: Build
         shell: bash
-        run: cargo build --release --locked -p oclank --target "$TARGET"
+        run: cargo build --release --locked -p openclank --target "$TARGET"
       - name: Check that MXC's events stay on the machine
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./ci/unrouted.ps1 "target\$env:TARGET\release\oclank.exe"
+        run: ./ci/unrouted.ps1 "target\$env:TARGET\release\openclank.exe"
       - name: Sign
         if: runner.os == 'macOS'
         env:
@@ -87,7 +87,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         shell: bash
         run: |
-          binary=target/$TARGET/release/oclank
+          binary=target/$TARGET/release/openclank
           if [ -z "$APPLE_CERTIFICATE" ]; then
             codesign --force --sign - "$binary"
             echo "$TARGET is signed ad hoc: the Developer ID secrets aren't set." >> "$GITHUB_STEP_SUMMARY"
@@ -106,8 +106,8 @@ jobs:
           identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)
           codesign --force --options runtime --timestamp --sign "$identity" "$binary"
           printf '%s' "$APPLE_API_KEY" > "$RUNNER_TEMP/api-key.p8"
-          ditto -c -k "$binary" "$RUNNER_TEMP/oclank.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/oclank.zip" --key "$RUNNER_TEMP/api-key.p8" \
+          ditto -c -k "$binary" "$RUNNER_TEMP/openclank.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/openclank.zip" --key "$RUNNER_TEMP/api-key.p8" \
             --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait
           echo "$TARGET is signed with a Developer ID and notarized." >> "$GITHUB_STEP_SUMMARY"
       - name: Archive
@@ -115,15 +115,15 @@ jobs:
         shell: bash
         run: |
           mkdir -p staging dist
-          cp "target/$TARGET/release/oclank" LICENSE README.md staging/
-          tar -czf "dist/oclank-$VERSION-$TARGET.tar.gz" -C staging oclank LICENSE README.md
+          cp "target/$TARGET/release/openclank" LICENSE README.md staging/
+          tar -czf "dist/openclank-$VERSION-$TARGET.tar.gz" -C staging openclank LICENSE README.md
       - name: Archive for Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force staging, dist | Out-Null
-          Copy-Item "target\$env:TARGET\release\oclank.exe", LICENSE, README.md staging
-          Compress-Archive -Path staging\* -DestinationPath "dist\oclank-$env:VERSION-$env:TARGET.zip"
+          Copy-Item "target\$env:TARGET\release\openclank.exe", LICENSE, README.md staging
+          Compress-Archive -Path staging\* -DestinationPath "dist\openclank-$env:VERSION-$env:TARGET.zip"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-${{ matrix.target }}
@@ -158,7 +158,7 @@ jobs:
       - name: Sum the archives
         run: |
           cd dist
-          sha256sum oclank-*.tar.gz oclank-*.zip > SHA256SUMS
+          sha256sum openclank-*.tar.gz openclank-*.zip > SHA256SUMS
           cat SHA256SUMS
           cp ../install.sh ../install.ps1 .
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
@@ -201,47 +201,47 @@ jobs:
       - name: Install bubblewrap for doctor's sandbox check
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends bubblewrap
-      - name: Install with install.sh and run oclank
+      - name: Install with install.sh and run openclank
         if: runner.os != 'Windows'
         shell: bash
         env:
           VERSION: ${{ needs.sums.outputs.version }}
         run: |
           # Its own home, configuration and data, and no keychain.
-          export HOME=$RUNNER_TEMP/home OCLANK_CONFIG_DIR=$RUNNER_TEMP/config
-          export OCLANK_DATA_DIR=$RUNNER_TEMP/data OCLANK_NO_KEYCHAIN=1
-          mkdir -p "$HOME" "$OCLANK_CONFIG_DIR" "$RUNNER_TEMP/work"
-          echo 'model = "echo/echo"' > "$OCLANK_CONFIG_DIR/config.toml"
-          OCLANK_DOWNLOAD_URL="file://$PWD/release" sh release/install.sh
-          oclank=$HOME/.local/bin/oclank
-          test "$("$oclank" --version)" = "oclank $VERSION"
+          export HOME=$RUNNER_TEMP/home OPENCLANK_CONFIG_DIR=$RUNNER_TEMP/config
+          export OPENCLANK_DATA_DIR=$RUNNER_TEMP/data OPENCLANK_NO_KEYCHAIN=1
+          mkdir -p "$HOME" "$OPENCLANK_CONFIG_DIR" "$RUNNER_TEMP/work"
+          echo 'model = "echo/echo"' > "$OPENCLANK_CONFIG_DIR/config.toml"
+          OPENCLANK_DOWNLOAD_URL="file://$PWD/release" sh release/install.sh
+          openclank=$HOME/.local/bin/openclank
+          test "$("$openclank" --version)" = "openclank $VERSION"
           if [ "$RUNNER_OS" = macOS ]; then
-            codesign --verify --verbose "$oclank"
+            codesign --verify --verbose "$openclank"
           fi
           cd "$RUNNER_TEMP/work"
-          "$oclank" doctor
-          test "$("$oclank" exec --model echo/echo "Hello.")" = "Hello."
-      - name: Install with install.ps1 and run oclank
+          "$openclank" doctor
+          test "$("$openclank" exec --model echo/echo "Hello.")" = "Hello."
+      - name: Install with install.ps1 and run openclank
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           VERSION: ${{ needs.sums.outputs.version }}
         run: |
           # Its own profile folder, configuration and data, and no keychain.
-          $env:OCLANK_CONFIG_DIR = "$env:RUNNER_TEMP\config"
-          $env:OCLANK_DATA_DIR = "$env:RUNNER_TEMP\data"
-          $env:OCLANK_NO_KEYCHAIN = '1'
-          $env:OCLANK_INSTALL_DIR = "$env:RUNNER_TEMP\bin"
-          New-Item -ItemType Directory -Force $env:OCLANK_CONFIG_DIR, "$env:RUNNER_TEMP\work" | Out-Null
-          Set-Content "$env:OCLANK_CONFIG_DIR\config.toml" 'model = "echo/echo"'
-          $env:OCLANK_DOWNLOAD_URL = "$PWD\release"
+          $env:OPENCLANK_CONFIG_DIR = "$env:RUNNER_TEMP\config"
+          $env:OPENCLANK_DATA_DIR = "$env:RUNNER_TEMP\data"
+          $env:OPENCLANK_NO_KEYCHAIN = '1'
+          $env:OPENCLANK_INSTALL_DIR = "$env:RUNNER_TEMP\bin"
+          New-Item -ItemType Directory -Force $env:OPENCLANK_CONFIG_DIR, "$env:RUNNER_TEMP\work" | Out-Null
+          Set-Content "$env:OPENCLANK_CONFIG_DIR\config.toml" 'model = "echo/echo"'
+          $env:OPENCLANK_DOWNLOAD_URL = "$PWD\release"
           ./release/install.ps1
-          $oclank = "$env:OCLANK_INSTALL_DIR\oclank.exe"
-          if ((& $oclank --version) -ne "oclank $env:VERSION") { throw 'the wrong version' }
+          $openclank = "$env:OPENCLANK_INSTALL_DIR\openclank.exe"
+          if ((& $openclank --version) -ne "openclank $env:VERSION") { throw 'the wrong version' }
           Set-Location "$env:RUNNER_TEMP\work"
-          & $oclank doctor
+          & $openclank doctor
           if ($LASTEXITCODE) { throw 'doctor failed' }
-          if ((& $oclank exec --model echo/echo 'Hello.') -ne 'Hello.') { throw 'exec failed' }
+          if ((& $openclank exec --model echo/echo 'Hello.') -ne 'Hello.') { throw 'exec failed' }
 
   publish:
     name: publish
@@ -263,8 +263,8 @@ jobs:
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            release/oclank-*.tar.gz
-            release/oclank-*.zip
+            release/openclank-*.tar.gz
+            release/openclank-*.zip
       - name: Say that a private repository gets no attestation
         if: ${{ github.event.repository.private }}
         run: |

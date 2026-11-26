@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/oclank", "crates/oclank-core", "crates/oclank-providers", "crates/oclank-tui"]
+members = [
+  "crates/openclank",
+  "crates/openclank-core",
+  "crates/openclank-providers",
+  "crates/openclank-tui",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,16 +13,16 @@ edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
 repository = "https://github.com/donnyquixotic/openclank"
-homepage = "https://oclank.ai"
+homepage = "https://openclank.ai"
 publish = false
 
 [workspace.dependencies]
 # The engine, which every other crate builds on.
-oclank-core = { path = "crates/oclank-core" }
+openclank-core = { path = "crates/openclank-core" }
 # The model provider adapters.
-oclank-providers = { path = "crates/oclank-providers" }
+openclank-providers = { path = "crates/openclank-providers" }
 # The terminal interface.
-oclank-tui = { path = "crates/oclank-tui" }
+openclank-tui = { path = "crates/openclank-tui" }
 # The `Stream` trait a provider's response is, without the rest of `futures`.
 futures-core = "0.3.34"
 # The cancellation token every await and every provider stream honors.

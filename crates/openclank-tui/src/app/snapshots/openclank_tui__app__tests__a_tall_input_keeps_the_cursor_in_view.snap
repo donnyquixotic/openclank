@@ -1,0 +1,8 @@
+---
+source: crates/openclank-tui/src/app/tests.rs
+expression: backend
+---
+"────────────"
+"  4         "
+"  5         "
+"○ $0        "

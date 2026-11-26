@@ -1,0 +1,182 @@
+//! Keys the terminal sends as escape sequences reach the interface: Shift+Tab
+//! switches the mode in turn and never into full-auto, and Esc twice clears
+//! a draft into the history, where Up and Ctrl+R find it, the `/` menu
+//! completes and sends a command, and Ctrl+Z leaves the screen and draws it
+//! again once continued.
+
+use super::*;
+use crate::endpoint::{fixture_config, serve};
+
+/// Each message the session in `dir` has recorded, in order.
+fn sent(dir: &Path) -> Vec<Value> {
+    records(dir)
+        .into_iter()
+        .filter(|record| record["type"] == "user_input")
+        .map(|record| record["text"].clone())
+        .collect()
+}
+
+/// A stream whose reply is `text`.
+fn reply(text: &str) -> String {
+    let chunk =
+        json!({"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": "stop"}]});
+    format!("data: {chunk}\n\ndata: [DONE]\n\n")
+}
+
+/// Each mode the session in `dir` has recorded switching to, in order.
+fn modes(dir: &Path) -> Vec<Value> {
+    records(dir)
+        .into_iter()
+        .filter(|record| record["type"] == "mode")
+        .map(|record| record["mode"].clone())
+        .collect()
+}
+
+#[test]
+fn shift_tab_switches_the_mode_in_turn_and_never_into_full_auto() {
+    let dir = scratch("shift-tab");
+    let (port, _server) = serve(Vec::<String>::new());
+    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+    let mut terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    let started = modes(&dir).len();
+    // The status line redraws only the cells that change: after ask,
+    // auto-edit's `a` stays, and after auto-edit, read-only's `-` does.
+    for drawn in ["ask", "uto-edit", "read", "ask"] {
+        let before = terminal.shown().len();
+        // Shift+Tab.
+        terminal.send(b"\x1b[Z");
+        until(
+            || terminal.shown()[before..].contains(drawn),
+            &format!("the status line to show {drawn}"),
+            || terminal.shown(),
+        );
+    }
+    until(
+        || modes(&dir).len() == started + 4,
+        "the four switches to be recorded",
+        || format!("{:?}", modes(&dir)),
+    );
+    assert_eq!(
+        modes(&dir)[started..],
+        [
+            json!("ask"),
+            json!("auto-edit"),
+            json!("read-only"),
+            json!("ask")
+        ]
+    );
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+#[test]
+fn esc_twice_clears_a_draft_that_up_and_ctrl_r_bring_back() {
+    let dir = scratch("history-keys");
+    let (port, _server) = serve(vec![reply("One."), reply("Two.")]);
+    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+    let mut terminal = Terminal::arguments(&dir, &[]);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    terminal.send(b"a draft");
+    // Two presses, as a person makes them, so the terminal sends each Esc
+    // on its own.
+    for _ in 0..2 {
+        thread::sleep(Duration::from_millis(150));
+        terminal.send(b"\x1b");
+    }
+    thread::sleep(Duration::from_millis(150));
+    // Enter on the cleared input sends nothing; Up brings the draft back.
+    terminal.send(b"\r");
+    terminal.send(b"\x1b[A");
+    terminal.send(b"\r");
+    terminal.wait_for("One.");
+    // Ctrl+R, a query, Enter to take the match, Enter to send it.
+    terminal.send(b"\x12dra");
+    terminal.send(b"\r");
+    terminal.send(b"\r");
+    terminal.wait_for("Two.");
+    assert_eq!(sent(&dir), [json!("a draft"), json!("a draft")]);
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+#[test]
+fn the_menu_lists_your_skills_completes_with_tab_and_waits_for_plans_task() {
+    let dir = scratch("slash-menu");
+    let (port, _server) = serve(vec![reply("Drafted."), reply("A plan.")]);
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("{SCROLLBACK}{}", fixture_config(port)),
+    )
+    .unwrap();
+    let skill = dir.join("config/skills/release-notes");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: release-notes\ndescription: |\n  draft release notes\n  from the merged pull requests\n---\n",
+    )
+    .unwrap();
+    let mut terminal = Terminal::arguments(&dir, &[]);
+    terminal.trust();
+    terminal.wait_for("· Small ·");
+    // Your skill shows with the first line of what it's for.
+    terminal.send(b"/rel");
+    terminal.wait_for("/release-notes  draft release notes");
+    terminal.send(b"\x7f\x7f\x7f\x7f");
+    terminal.send(b"/ini\t\r");
+    terminal.wait_for("Drafted.");
+    // Enter on `/plan` puts it in the input, to wait for the task.
+    terminal.send(b"/pl\r");
+    terminal.send(b"look\r");
+    terminal.wait_for("A plan.");
+    let sent = sent(&dir);
+    let [init, plan] = &sent[..] else {
+        panic!("two messages, not {sent:?}");
+    };
+    assert!(
+        init.as_str().unwrap().starts_with("Write an AGENTS.md"),
+        "{init}"
+    );
+    assert!(plan.as_str().unwrap().ends_with("The task: look"), "{plan}");
+    assert!(terminal.quit(), "the session ends cleanly");
+}
+
+#[test]
+fn ctrl_z_leaves_the_screen_and_draws_it_again_once_continued() {
+    let dir = scratch("suspend");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    terminal.wait_for("? for help");
+    let entered = |terminal: &Terminal| terminal.written().matches("\x1b[?1049h").count();
+    let before = entered(&terminal);
+    let left = |terminal: &Terminal| terminal.written().matches("\x1b[?1049l").count();
+    let left_before = left(&terminal);
+    terminal.send(b"\x1a");
+    until(
+        || left(&terminal) > left_before,
+        "the screen to be left",
+        || terminal.written(),
+    );
+    // This terminal's session leads its own process group, which Linux
+    // treats as orphaned and doesn't stop; where it is stopped, this is
+    // `fg`.
+    let pid = terminal.child.process_id().unwrap().to_string();
+    let continued = std::process::Command::new("kill")
+        .args(["-CONT", &pid])
+        .status()
+        .unwrap();
+    assert!(continued.success());
+    until(
+        || entered(&terminal) == before + 1,
+        "the screen to be drawn again",
+        || terminal.written(),
+    );
+    assert!(!terminal.cooked(), "raw mode again");
+    assert!(
+        !terminal.shown().contains("openclank --continue"),
+        "{}",
+        terminal.shown()
+    );
+    assert!(terminal.quit(), "the session ends cleanly");
+}

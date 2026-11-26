@@ -1,0 +1,81 @@
+[package]
+name = "openclank"
+description = "OpenClank, a terminal coding harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+build = "build.rs"
+
+[[bin]]
+name = "openclank"
+path = "src/main.rs"
+
+[dependencies]
+# Hashing the relay's token.
+blake3 = { workspace = true }
+bytes = { workspace = true }
+# The relay's forwarding loop.
+futures-util = { workspace = true, features = ["sink"] }
+getrandom = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+rustls = { workspace = true }
+rustls-acme = { workspace = true }
+socket2 = { workspace = true }
+tokio-rustls = { workspace = true }
+tokio-tungstenite = { workspace = true }
+clap = { workspace = true }
+clap_complete = { workspace = true }
+keyring = { workspace = true }
+openclank-core = { workspace = true }
+openclank-providers = { workspace = true }
+openclank-tui = { workspace = true }
+# Your hooks' matchers.
+regex = { workspace = true }
+rpassword = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# The runtime the engine task runs on, and Ctrl-C.
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time", "net", "macros"] }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+toml_edit = { workspace = true }
+url = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+# Killing a command's process group.
+rustix = { workspace = true, features = ["process"] }
+
+[target.'cfg(windows)'.dependencies]
+mxc-sdk = { workspace = true }
+process-wrap = { workspace = true }
+win32job = { workspace = true }
+windows = { workspace = true }
+
+[dev-dependencies]
+openclank-tui = { workspace = true, features = ["test-support"] }
+openclank-core = { workspace = true, features = ["test-support"] }
+insta = { workspace = true }
+# Composes real session question events with the public interface key boundary.
+ratatui = { workspace = true }
+
+# Drives the binary at a terminal: the interactive session needs one.
+[target.'cfg(unix)'.dev-dependencies]
+nix = { workspace = true }
+portable-pty = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The application fixtures adopt a crashed session's orphans as a subreaper
+# and reap them.
+nix = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true
