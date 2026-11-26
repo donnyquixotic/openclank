@@ -5,11 +5,10 @@
 //! it made and what it spent. A background agent goes by its label, and a
 //! line says when it ends.
 
-use std::collections::{HashMap, VecDeque};
-use std::mem;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use oclank_core::frontend::{Command, Event, EventKind, PromptAnswer};
+use oclank_core::frontend::{Event, EventKind};
 use oclank_core::record::{
     AgentEnding, AgentReport, Delegated, Op, RecordBody, SessionId, Spending, ToolIntent,
 };
@@ -395,7 +394,7 @@ impl App {
     /// waiting, if any.
     pub(super) fn open_next(&mut self) {
         if let Some(closed) = self.prompt.take()
-            && closed.in_question()
+            && !closed.shown_above()
         {
             self.transcript.approval(closed.display());
         }
@@ -404,31 +403,33 @@ impl App {
         }
     }
 
-    /// Opens `prompt`, showing a display too long for its question, such as
-    /// an edit's diff, above it.
-    fn open(&mut self, prompt: Prompt) {
-        if !prompt.in_question() {
-            self.transcript.approval(prompt.display());
+    /// Opens `prompt`, showing a display of more than one line, such as an
+    /// edit's diff, above its question.
+    fn open(&mut self, mut prompt: Prompt) {
+        if prompt.display().contains('\n') {
+            self.show_above(&mut prompt);
         }
         self.prompt = Some(prompt);
     }
 
-    /// Answers yes to each waiting request the same as the open one, which
-    /// was just answered "don't ask again", as the rules it saved would.
-    pub(super) fn settle_same_requests(&mut self) {
-        let Some(open) = &self.prompt else {
-            return;
-        };
-        let (same, other): (VecDeque<Prompt>, VecDeque<Prompt>) = mem::take(&mut self.waiting)
-            .into_iter()
-            .partition(|waiting| open.same_request(waiting));
-        self.waiting = other;
-        self.settled
-            .extend(same.iter().map(|prompt| Command::Answer {
-                session: prompt.agent_session(),
-                op: prompt.op(),
-                answer: PromptAnswer::Yes,
-            }));
+    /// Moves the open question's request above it when the viewport at
+    /// `width` would be taller than the terminal's `rows`, so its start
+    /// can't be cut while it's answered.
+    pub(crate) fn fit_prompt(&mut self, width: u16, rows: u16) {
+        if self.height(width) > usize::from(rows)
+            && let Some(mut prompt) = self.prompt.take()
+        {
+            if !prompt.shown_above() {
+                self.show_above(&mut prompt);
+            }
+            self.prompt = Some(prompt);
+        }
+    }
+
+    /// Writes `prompt`'s display to the transcript, above its question.
+    fn show_above(&mut self, prompt: &mut Prompt) {
+        self.transcript.approval(prompt.display());
+        prompt.show_above();
     }
 
     /// Closes the prompt for `op`, or every prompt for `None`, that the

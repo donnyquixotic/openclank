@@ -1,9 +1,9 @@
 //! The approval menu the keys answer while a prompt is open: yes, no, and
 //! what else the prompt offers, "yes for this session" for edits and reads
 //! outside the workspace, or "don't ask again" for a command, a fetch or a
-//! server's tool, which saves the rules the engine offered. A short request
-//! of one line is shown in the question itself; a longer one, such as an
-//! edit's diff, is shown above it, so a short terminal can't cut its start.
+//! server's tool, which saves the rules the engine offered. A request of one
+//! line is shown in the question itself; a longer one, such as an edit's
+//! diff, or one the terminal is too short for, is shown above it.
 
 use crate::mark;
 use crate::row::Row;
@@ -50,8 +50,10 @@ pub(crate) struct Prompt {
     /// session's own prompt.
     agent: Option<(SessionId, String)>,
     /// What the call will do, as the approval shows it: in the heading
-    /// when it's short and one line, and otherwise above the question.
+    /// until it's shown above the question.
     display: String,
+    /// Whether the display was written above the question.
+    above: bool,
     /// Choices in the order shown, each with its key and label.
     choices: Vec<(Choice, char, String)>,
     selected: usize,
@@ -90,6 +92,7 @@ impl Prompt {
             choices,
             selected: 0,
             display: String::new(),
+            above: false,
         }
     }
 
@@ -115,18 +118,15 @@ impl Prompt {
         &self.display
     }
 
-    /// Whether the display is shown in the question itself, being one
-    /// line of at most [`IN_QUESTION`] characters.
-    pub(crate) fn in_question(&self) -> bool {
-        !self.display.contains('\n') && self.display.chars().count() <= IN_QUESTION
+    /// Whether the display was written above the question, instead of
+    /// being shown in it.
+    pub(crate) const fn shown_above(&self) -> bool {
+        self.above
     }
 
-    /// Whether `other` asks for the same call as this prompt: the same kind
-    /// of call, with what "don't ask again" saves, and the same display
-    /// shown in its question. A display that short is never cut, so the
-    /// same display is the same call.
-    pub(crate) fn same_request(&self, other: &Self) -> bool {
-        self.in_question() && self.kind == other.kind && self.display == other.display
+    /// Leaves the display out of the question, once it's written above.
+    pub(crate) const fn show_above(&mut self) {
+        self.above = true;
     }
 
     /// The session of the agent that asks; `None` for the session's own.
@@ -213,7 +213,7 @@ impl Prompt {
             Some((_, name)) => format!("{name} wants to {wants}"),
             None => heading.to_owned(),
         };
-        if self.in_question() {
+        if !self.above {
             let joiner = if self.agent.is_some() { ": " } else { " " };
             question = format!("{question}{joiner}{}", self.display);
         }
@@ -250,10 +250,6 @@ impl Prompt {
         rows
     }
 }
-
-/// The most characters of a request shown in its question, about two rows
-/// of a common terminal.
-const IN_QUESTION: usize = 160;
 
 /// The second choice of a prompt that saves what it allows.
 const ALWAYS: &str = "Yes, and don't ask again";
@@ -315,14 +311,10 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_display_is_left_to_the_transcript_above() {
-        let prompt = Prompt::new(Seq(7), Kind::Edit).showing("Edit a.rs\n-old\n+new");
-        assert!(!prompt.in_question());
-        assert_eq!(labels(&prompt)[0], "Make this change?");
-        let files: Vec<String> = (1..=150).map(|n| format!("src/file{n}.rs")).collect();
-        let long = command_prompt(&[], &format!("$ git add {}", files.join(" ")));
-        assert!(!long.in_question());
-        assert_eq!(labels(&long)[0], "Run this command?");
+    fn a_display_shown_above_is_left_out_of_the_question() {
+        let mut prompt = command_prompt(&[], "$ make");
+        prompt.show_above();
+        assert_eq!(labels(&prompt)[0], "Run this command?");
     }
 
     #[test]
@@ -452,19 +444,5 @@ mod tests {
         )
         .showing("$ git push");
         assert_eq!(labels(&prompt)[0], "Run outside the sandbox? $ git push");
-    }
-
-    #[test]
-    fn the_same_request_is_the_same_call_and_display() {
-        let first = command_prompt(&["make"], "$ make");
-        assert!(first.same_request(&command_prompt(&["make"], "$ make")));
-        assert!(!first.same_request(&command_prompt(&["make"], "$ make all")));
-        assert!(!first.same_request(&Prompt::new(Seq(7), Kind::Edit).showing("$ make")));
-        let long = format!("$ make {}", "x".repeat(IN_QUESTION));
-        let long_first = command_prompt(&["make"], &long);
-        assert!(
-            !long_first.same_request(&command_prompt(&["make"], &long)),
-            "a display that could have been cut settles nothing"
-        );
     }
 }

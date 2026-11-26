@@ -2,10 +2,10 @@
 //! input and the status line, and the viewport they are drawn in, from top
 //! to bottom the live rows, a rule, the input and the status line.
 
+use std::iter;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-use std::{iter, mem};
 
 use oclank_core::frontend::{Command, Event, EventKind, SANDBOX_OFF, Submission};
 use oclank_core::provider::ModelRef;
@@ -116,9 +116,6 @@ pub struct App {
     menu: Menu,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
-    /// Yes to each waiting request the same as one just answered "don't
-    /// ask again", for the terminal to send.
-    settled: Vec<Command>,
 }
 
 /// What a second press of the same key does.
@@ -456,12 +453,6 @@ impl App {
         }
     }
 
-    /// The answers given for requests the same as one answered "don't ask
-    /// again", which the terminal sends after that answer.
-    pub(crate) fn take_settled(&mut self) -> Vec<Command> {
-        mem::take(&mut self.settled)
-    }
-
     /// Keeps new answer choices unavailable while the terminal drains pre-display input.
     pub(crate) const fn block_answers(&mut self, blocked: bool) {
         self.answers_blocked = blocked;
@@ -503,9 +494,6 @@ impl App {
             // One answer per prompt; the engine's record closes it.
             let answer = prompt.key(key);
             if answer.is_some() {
-                if matches!(answer, Some(Command::AnswerAlways { .. })) {
-                    self.settle_same_requests();
-                }
                 self.open_next();
             }
             return answer;

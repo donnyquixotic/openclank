@@ -18,7 +18,6 @@
 //! undoes them too, suspends to the shell, and sets them up again on `fg`.
 
 use std::io::{self, Stdout, Write};
-use std::iter;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -219,12 +218,7 @@ fn tick(
             return Ok(Step::Continue);
         }
         if let Some(command) = input(app, screen, event) {
-            let settled = app.take_settled();
-            if settled.is_empty() {
-                return Ok(Step::Send(command));
-            }
-            // The answer that saved the rules goes first.
-            return Ok(Step::Buffered(iter::once(command).chain(settled).collect()));
+            return Ok(Step::Send(command));
         }
     }
     Ok(Step::Continue)
@@ -288,7 +282,6 @@ fn drain_buffered<B: Surface>(
         }
         if let Some(command) = input(app, screen, terminal_event::read()?) {
             commands.push(command);
-            commands.extend(app.take_settled());
         }
     }
     Ok((commands, terminal_event::poll(Duration::ZERO)?))
@@ -542,6 +535,7 @@ impl<B: Surface> Screen<B> {
             (settings::Screen::Scrollback, true) => return self.return_to_scrollback(app, size),
             (settings::Screen::Fullscreen, true) | (settings::Screen::Scrollback, false) => {}
         }
+        app.fit_prompt(size.width, size.height);
         if self.conversation.is_some() {
             return self.update_fullscreen(app, size);
         }

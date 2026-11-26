@@ -810,7 +810,7 @@ mod prompt {
     }
 
     #[test]
-    fn a_long_one_line_command_is_whole_above_its_question_at_any_height() {
+    fn a_request_the_terminal_is_too_short_for_moves_above_its_question() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("shell")));
@@ -823,6 +823,8 @@ mod prompt {
             always: Vec::new(),
             outside_sandbox: false,
         })));
+        assert_eq!(app.take_finished(80), [], "in its question first");
+        app.fit_prompt(80, 24);
         let written = app.take_finished(80);
         let written: String = written.iter().map(ToString::to_string).collect();
         assert!(written.contains("src/file1.rs") && written.contains("src/file150.rs"));
@@ -834,6 +836,27 @@ mod prompt {
             "{menu}"
         );
         assert!(!menu.contains("src/file"), "{menu}");
+        app.key(key(KeyCode::Char('n')));
+        let written: String = app
+            .take_finished(80)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(!written.contains("src/file1.rs"), "written once");
+        app.apply(&record(call("shell")));
+        app.apply(&record(command_requested(&[])));
+        app.fit_prompt(80, 40);
+        assert_eq!(app.take_finished(80), [], "a question that fits keeps it");
+        app.fit_prompt(80, 5);
+        let written: String = app
+            .take_finished(80)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(
+            written.contains("$ cargo test --release"),
+            "after a resize too"
+        );
     }
 
     #[test]
@@ -1774,7 +1797,6 @@ mod delegation {
     }
 
     pub(super) const SECOND: &str = "019a6d0e-7c00-7000-8000-0000000000c2";
-    pub(super) const THIRD: &str = "019a6d0e-7c00-7000-8000-0000000000c3";
 
     /// The session starting `child` in the background as `label`.
     pub(super) fn in_background(child: &str, label: &str) -> Event {
@@ -1916,59 +1938,6 @@ mod delegation {
         assert!(
             screen(&app)
                 .contains("explorer-2 wants to run this command: $ git push origin feature")
-        );
-    }
-
-    #[test]
-    fn dont_ask_again_settles_the_same_request_waiting_from_another_agent() {
-        let mut app = app();
-        app.apply(&turn_started());
-        for (child, name) in [
-            (CHILD, "explorer-1"),
-            (SECOND, "explorer-2"),
-            (THIRD, "explorer-3"),
-        ] {
-            app.apply(&in_background(child, name));
-        }
-        for (child, command) in [
-            (CHILD, "sleep 120"),
-            (SECOND, "sleep 120"),
-            (THIRD, "sleep 60"),
-        ] {
-            let [call, asked] = asking(child, command);
-            app.apply(&call);
-            let EventKind::Record(mut appended) = asked.kind else {
-                unreachable!()
-            };
-            if let RecordBody::ApprovalRequested(requested) = &mut appended.record.body {
-                requested.always = vec![command.to_owned()];
-            }
-            app.apply(&Event {
-                kind: EventKind::Record(appended),
-                ..asked
-            });
-        }
-        assert!(screen(&app).contains("needs you 2"), "the two waiting");
-        assert_eq!(
-            app.key(key(KeyCode::Char('a'))),
-            Some(Command::AnswerAlways {
-                session: Some(id(CHILD)),
-                op: Seq(7),
-                rules: "sleep 120".to_owned(),
-            })
-        );
-        assert_eq!(
-            app.take_settled(),
-            [Command::Answer {
-                session: Some(id(SECOND)),
-                op: Seq(7),
-                answer: PromptAnswer::Yes,
-            }]
-        );
-        assert_eq!(app.take_settled(), []);
-        assert!(
-            screen(&app).contains("explorer-3 wants to run this command: $ sleep 60"),
-            "a different request still asks"
         );
     }
 
