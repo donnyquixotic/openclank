@@ -130,7 +130,7 @@ pub(crate) fn switch(theme: Theme) {
 /// background at start; switched to later, it has none and draws in the
 /// terminal's own colours.
 pub(crate) fn asks_background() -> bool {
-    palette().theme == Theme::Auto
+    with_palette(|palette| palette.theme == Theme::Auto)
 }
 
 /// Records the terminal's `background`, as it answered at start, for
@@ -140,28 +140,31 @@ pub(crate) fn set_background(background: Option<Rgb>) {
     palette.get_or_insert_with(Palette::default).background = background;
 }
 
-fn palette() -> Palette {
-    PALETTE
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-        .unwrap_or_default()
+/// What `read` makes of the palette, the default one until a theme is set.
+fn with_palette<T>(read: impl FnOnce(&Palette) -> T) -> T {
+    let palette = PALETTE.read().unwrap_or_else(PoisonError::into_inner);
+    match palette.as_ref() {
+        Some(palette) => read(palette),
+        None => read(&Palette::default()),
+    }
 }
 
 /// How `role` is drawn now.
 pub(crate) fn style(role: Role) -> Style {
-    let palette = palette();
     let dim = Style::new().add_modifier(Modifier::DIM);
     if role == Role::Dim && !mark::colored() {
         return dim;
     }
-    let chosen = palette
-        .overrides
-        .get(&role)
-        .copied()
-        .or_else(|| palette.preset().map(|preset| preset_colour(preset, role)));
+    let (chosen, truecolor) = with_palette(|palette| {
+        let chosen = palette
+            .overrides
+            .get(&role)
+            .copied()
+            .or_else(|| palette.preset().map(|preset| preset_colour(preset, role)));
+        (chosen, palette.truecolor)
+    });
     match chosen {
-        Some(rgb) => Style::new().fg(depth(rgb, palette.truecolor)),
+        Some(rgb) => Style::new().fg(depth(rgb, truecolor)),
         None if role == Role::Dim => dim,
         None => Style::new().fg(terminal_colour(role)),
     }
