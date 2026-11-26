@@ -17,6 +17,7 @@ mod mcp;
 mod models;
 mod paths;
 mod process;
+mod relay;
 mod report;
 mod servers;
 mod setup;
@@ -76,6 +77,8 @@ enum Commands {
         #[command(subcommand)]
         action: servers::Action,
     },
+    /// Serves the relay a session and its phone's page connect through.
+    Relay(relay::Args),
     /// Prints a shell's completion script for `oclank`.
     Completion {
         #[arg(value_enum, default_value_t = Shell::Bash)]
@@ -115,6 +118,7 @@ pub fn run() -> ExitCode {
         Some(Commands::Setup) => setup::main(setup::Then::Exit),
         Some(Commands::Models { action }) => models::main(&action),
         Some(Commands::Mcp { action }) => servers::main(&action),
+        Some(Commands::Relay(args)) => relay::main(&args),
         Some(Commands::Completion { shell }) => completion(shell),
         None => match bare(Streams::now(), configured()) {
             Bare::Setup => first_run(cli.mode, sandboxing),
