@@ -132,6 +132,12 @@ impl Prompt {
         self.agent.as_ref().map(|(session, _)| *session)
     }
 
+    /// Whether this asks what `other` does, offering the same answers,
+    /// whoever asks.
+    pub(crate) fn asks_as(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.display == other.display
+    }
+
     /// The operation the prompt asks about.
     pub(crate) const fn op(&self) -> Op {
         self.op

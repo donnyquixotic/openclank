@@ -1973,6 +1973,48 @@ mod delegation {
     }
 
     #[test]
+    fn dont_ask_again_answers_yes_to_the_same_request_waiting_from_another_agent() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "explorer-2"));
+        let offering = |child: &str, command: &str, always: &[&str], outside_sandbox: bool| {
+            let [call, mut asked] = asking(child, command);
+            if let EventKind::Record(record) = &mut asked.kind
+                && let RecordBody::ApprovalRequested(requested) = &mut record.record.body
+            {
+                requested.always = always.iter().map(|&rule| rule.to_owned()).collect();
+                requested.outside_sandbox = outside_sandbox;
+            }
+            [call, asked]
+        };
+        for event in offering(CHILD, "cargo test", &["cargo test"], false)
+            .into_iter()
+            .chain(offering(SECOND, "cargo test", &["cargo test"], false))
+            .chain(offering(PARENT, "cargo test", &["cargo test"], true))
+        {
+            app.apply(&event);
+        }
+        assert!(matches!(
+            app.key(key(KeyCode::Char('a'))),
+            Some(Command::AnswerAlways { session: Some(session), .. }) if session == id(CHILD)
+        ));
+        assert_eq!(
+            app.take_settled(),
+            [Command::Answer {
+                session: Some(id(SECOND)),
+                op: Seq(7),
+                answer: PromptAnswer::Yes,
+            }]
+        );
+        assert_eq!(app.take_settled(), []);
+        assert!(
+            screen(&app).contains("Run outside the sandbox?"),
+            "a request outside the sandbox is another request"
+        );
+    }
+
+    #[test]
     fn the_sessions_own_approval_behind_an_agents_prints_once_its_question_opens() {
         let mut app = app();
         app.apply(&turn_started());
