@@ -141,7 +141,7 @@ fn config_opens_a_panel_of_the_nine_settings_under_the_files_it_read() {
             "  Reviewer         use fallback: agents model (openrouter/vendor/next)",
             "  Agents           openrouter/vendor/next",
             "  Sandbox network  off",
-            "  Screen           scrollback",
+            "  Screen           fullscreen",
             "↑↓ to move, Enter to pick, Esc to close",
         ]
     );
@@ -336,8 +336,8 @@ fn the_screen_switches_at_once() {
     open(&mut app);
     assert_eq!(pick(&mut app, 8), None);
     assert_eq!(pick(&mut app, 1), None);
-    assert_eq!(file.saved(), [Change::Screen(Screen::Fullscreen)]);
-    assert_eq!(app.screen(), Screen::Fullscreen);
+    assert_eq!(file.saved(), [Change::Screen(Screen::Scrollback)]);
+    assert_eq!(app.screen(), Screen::Scrollback);
     let refusing = File {
         refuses: Some("config.toml: Permission denied"),
         ..File::holding(Values::default())
@@ -348,7 +348,7 @@ fn the_screen_switches_at_once() {
     assert_eq!(pick(&mut refused, 1), None);
     assert_eq!(
         refused.screen(),
-        Screen::Scrollback,
+        Screen::Fullscreen,
         "a failed save doesn't switch"
     );
 }

@@ -1,15 +1,21 @@
 //! The fullscreen view, on the terminal's alternate screen: every finished
 //! unit wrapped to the screen's width, then the reply still arriving, shown
-//! in the rows above the viewport's contents. The view follows the newest row until it is
-//! scrolled up, and then keeps the row at its top there, through new output
-//! and resizes, until it is scrolled to the bottom or a message is sent.
+//! in the rows above the viewport's contents. The view follows the newest
+//! row until it is scrolled up, and then keeps the row at its top there,
+//! through new output and resizes, with a "Jump to bottom" row at its foot,
+//! until it is jumped or scrolled to the bottom or a message is sent. A
+//! drag selects text, which is copied on release, and a right-click pastes.
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
-use ratatui::layout::{Constraint, Layout, Rect, Size};
+use ratatui::buffer::CellWidth;
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Constraint, Layout, Position, Rect, Size};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::guarded::Guarded;
 use super::{Screen, Surface, fitted};
@@ -18,12 +24,8 @@ use crate::app::App;
 /// How many rows a notch of the wheel scrolls.
 const NOTCH: isize = 3;
 
-/// Shown above the input while the view is scrolled up.
-pub(super) const SCROLLED: &str = "Scrolled up. Ctrl+End returns to the latest.";
-
-/// Shown after the first plain drag, which selects nothing while the mouse
-/// is captured.
-pub(super) const SELECT: &str = "Hold Shift (Option in iTerm2, Fn in Terminal.app) to select text.";
+/// The foot row while the view is scrolled up.
+pub(super) const JUMP: &str = "Jump to bottom";
 
 /// The finished units and where the view is among them.
 pub(super) struct Conversation {
@@ -34,17 +36,43 @@ pub(super) struct Conversation {
     /// unit past the last finished one is the reply. `None` while
     /// following.
     top: Option<(usize, usize)>,
-    /// The rows the last frame gave the conversation.
-    room: usize,
-    hint: Hint,
+    /// How many units finished since the view was scrolled up.
+    unseen: usize,
+    /// Where the last frame drew the conversation.
+    area: Rect,
+    selection: Option<Selection>,
+    /// A line in place of the foot row until the next key or mouse event,
+    /// such as how a copy went.
+    notice: Option<String>,
 }
 
-/// Whether the hint about selecting has been shown.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Hint {
-    Unseen,
-    Showing,
-    Seen,
+/// Text marked by a drag, from where it began to where it is now.
+#[derive(Clone, Copy)]
+struct Selection {
+    anchor: Point,
+    head: Point,
+    /// Whether the button is still held.
+    dragging: bool,
+}
+
+/// A cell of the conversation: its row among all the rows, and its column.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Point {
+    row: usize,
+    column: u16,
+}
+
+/// What a key or the mouse did in the view.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Used {
+    /// Nothing; a key goes on to the interface.
+    Not,
+    /// It moved the view or changed what is selected.
+    View,
+    /// It asks for this text to be copied.
+    Copy(String),
+    /// It asks for the clipboard to be pasted into the input.
+    Paste,
 }
 
 impl Conversation {
@@ -54,8 +82,10 @@ impl Conversation {
             units,
             width,
             top: None,
-            room: 0,
-            hint: Hint::Unseen,
+            unseen: 0,
+            area: Rect::ZERO,
+            selection: None,
+            notice: None,
         }
     }
 
@@ -64,77 +94,128 @@ impl Conversation {
         self.width
     }
 
-    /// Adds `units`, finished since the last call.
+    /// Adds `units`, finished since the last call, counting them while
+    /// scrolled up.
     pub(super) fn extend(&mut self, units: Vec<Vec<Line<'static>>>) {
+        if self.top.is_some() {
+            self.unseen += units.len();
+        }
         self.units.extend(units);
     }
 
     /// Replaces the units with every one wrapped to `width`, keeping the
-    /// unit at the top of a scrolled view there.
+    /// unit at the top of a scrolled view there; a selection doesn't
+    /// survive the new rows.
     pub(super) fn rewrap(&mut self, units: Vec<Vec<Line<'static>>>, width: u16) {
         self.units = units;
         self.width = width;
+        self.selection = None;
         if let Some((unit, row)) = &mut self.top {
             let rows = self.units.get(*unit).map_or(0, Vec::len);
             *row = (*row).min(rows.saturating_sub(1));
         }
     }
 
-    /// Scrolls for `key`, with `reply` rows after the finished ones, and
-    /// says whether it was one of the view's keys.
-    pub(super) fn key(&mut self, key: KeyEvent, reply: usize) -> bool {
-        let half = isize::try_from(self.room / 2).unwrap_or(isize::MAX).max(1);
+    /// Says `notice` in place of the foot row until the next key or mouse
+    /// event.
+    pub(super) fn notify(&mut self, notice: String) {
+        self.notice = Some(notice);
+    }
+
+    /// What `key` does to the view, with `reply` rows after the finished
+    /// ones and `overlay` saying whether a dialog, menu or search takes Esc
+    /// first. Ctrl+C copies a selection; any key clears it. While scrolled
+    /// up, Esc and End jump to the bottom, and End still reaches the input.
+    pub(super) fn key(&mut self, key: KeyEvent, reply: &[Line<'static>], overlay: bool) -> Used {
+        let half = isize::try_from(self.area.height / 2).map_or(isize::MAX, |half| half.max(1));
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        self.hide_hint();
+        self.notice = None;
+        if let Some(selection) = self.selection.take()
+            && control
+            && key.code == KeyCode::Char('c')
+        {
+            return Used::Copy(self.text(selection, reply));
+        }
         match key.code {
-            KeyCode::PageUp => self.scroll(-half, reply),
-            KeyCode::PageDown => self.scroll(half, reply),
+            KeyCode::PageUp => self.scroll(-half, reply.len()),
+            KeyCode::PageDown => self.scroll(half, reply.len()),
             KeyCode::Home if control => {
-                self.top = (self.rows(reply) > self.room).then_some((0, 0));
+                if self.rows(reply.len()) > usize::from(self.area.height) {
+                    self.scroll_to((0, 0));
+                }
             }
-            KeyCode::End if control => self.top = None,
-            _ => return false,
+            KeyCode::End if control => self.follow(),
+            KeyCode::Esc if self.top.is_some() && !overlay => self.follow(),
+            KeyCode::End if self.top.is_some() => {
+                self.follow();
+                return Used::Not;
+            }
+            _ => return Used::Not,
         }
-        true
+        Used::View
     }
 
-    /// Scrolls for the wheel, with `reply` rows after the finished ones;
-    /// the first plain drag shows how to select.
-    pub(super) fn mouse(&mut self, mouse: MouseEvent, reply: usize) {
+    /// What the mouse does to the view, with `reply` rows after the
+    /// finished ones: the wheel scrolls, a click on the foot row jumps to
+    /// the bottom, a drag selects and its release copies, and a
+    /// right-click pastes.
+    pub(super) fn mouse(&mut self, mouse: MouseEvent, reply: &[Line<'static>]) -> Used {
+        self.notice = None;
+        let at = Position::new(mouse.column, mouse.row);
         match mouse.kind {
-            MouseEventKind::ScrollUp => {
-                self.hide_hint();
-                self.scroll(-NOTCH, reply);
+            MouseEventKind::ScrollUp => self.scroll(-NOTCH, reply.len()),
+            MouseEventKind::ScrollDown => self.scroll(NOTCH, reply.len()),
+            MouseEventKind::Down(MouseButton::Right) => return Used::Paste,
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.selection = None;
+                if self.top.is_some() && at.y == self.foot() {
+                    self.follow();
+                } else if self.area.contains(at) {
+                    let point = self.point(at, reply.len());
+                    self.selection = Some(Selection {
+                        anchor: point,
+                        head: point,
+                        dragging: true,
+                    });
+                }
             }
-            MouseEventKind::ScrollDown => {
-                self.hide_hint();
-                self.scroll(NOTCH, reply);
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let head = self.point(at, reply.len());
+                match &mut self.selection {
+                    Some(selection) if selection.dragging => selection.head = head,
+                    _ => return Used::Not,
+                }
             }
-            MouseEventKind::Drag(_)
-                if self.hint == Hint::Unseen && !mouse.modifiers.contains(KeyModifiers::SHIFT) =>
-            {
-                self.hint = Hint::Showing;
+            MouseEventKind::Up(MouseButton::Left) => {
+                return match self.selection.take() {
+                    Some(selection) if selection.dragging && selection.anchor != selection.head => {
+                        self.selection = Some(Selection {
+                            dragging: false,
+                            ..selection
+                        });
+                        Used::Copy(self.text(selection, reply))
+                    }
+                    // A click without a drag selects nothing.
+                    _ => Used::View,
+                };
             }
-            _ => {}
+            _ => return Used::Not,
         }
-    }
-
-    fn hide_hint(&mut self) {
-        if self.hint == Hint::Showing {
-            self.hint = Hint::Seen;
-        }
+        Used::View
     }
 
     /// Follows the newest row again.
     pub(super) const fn follow(&mut self) {
         self.top = None;
+        self.unseen = 0;
     }
 
     /// Draws the rows in view into `area` of `frame`, with `reply` below
-    /// the finished units, and a dim line at its foot while scrolled up or
-    /// showing the hint.
+    /// the finished units, the selection reversed, and at its foot a
+    /// notice, or the jump row while scrolled up.
     pub(super) fn draw(&mut self, frame: &mut Frame<'_>, area: Rect, reply: &[Line<'static>]) {
-        self.room = usize::from(area.height);
+        self.area = area;
+        let room = usize::from(area.height);
         let top = self.top_row(reply.len());
         let mut shown: Vec<Line<'static>> = self
             .units
@@ -142,30 +223,88 @@ impl Conversation {
             .flatten()
             .chain(reply)
             .skip(top)
-            .take(self.room)
+            .take(room)
             .cloned()
             .collect();
-        let notice = match (self.hint, self.top) {
-            (Hint::Showing, _) => Some(SELECT),
-            (_, Some(_)) => Some(SCROLLED),
-            (_, None) => None,
-        };
-        if let Some(notice) = notice
-            && self.room > 0
+        let foot = self
+            .notice
+            .clone()
+            .or_else(|| self.top.map(|_| self.jump()));
+        if let Some(foot) = foot
+            && room > 0
         {
-            shown.truncate(self.room - 1);
-            shown.resize(self.room - 1, Line::default());
-            shown.push(Line::styled(
-                notice,
-                Style::new().add_modifier(Modifier::DIM),
-            ));
+            shown.truncate(room - 1);
+            shown.resize(room - 1, Line::default());
+            shown.push(Line::styled(foot, Style::new().add_modifier(Modifier::DIM)));
         }
         frame.render_widget(Paragraph::new(shown), area);
+        if let Some(selection) = self.selection {
+            let buffer = frame.buffer_mut();
+            for y in area.top()..area.bottom() {
+                let row = top + usize::from(y - area.y);
+                let Some((from, to)) = selection.columns(row) else {
+                    continue;
+                };
+                let stop = area.right().min(area.x.saturating_add(to));
+                for x in area.x.saturating_add(from)..stop {
+                    buffer[(x, y)].modifier.insert(Modifier::REVERSED);
+                }
+            }
+        }
+    }
+
+    /// The jump row, with the count of units that finished out of view.
+    fn jump(&self) -> String {
+        let arrow = crate::mark::down();
+        match self.unseen {
+            0 => format!("{arrow} {JUMP}"),
+            1 => format!("{arrow} {JUMP}{}1 new message", crate::mark::separator()),
+            count => format!(
+                "{arrow} {JUMP}{}{count} new messages",
+                crate::mark::separator()
+            ),
+        }
+    }
+
+    /// The screen row the foot line takes.
+    const fn foot(&self) -> u16 {
+        self.area.bottom().saturating_sub(1)
+    }
+
+    /// The conversation's cell at `at` on the screen, held inside the view.
+    fn point(&self, at: Position, reply: usize) -> Point {
+        let y = at.y.clamp(self.area.top(), self.foot());
+        Point {
+            row: self.top_row(reply) + usize::from(y - self.area.y),
+            column: at.x.saturating_sub(self.area.x),
+        }
+    }
+
+    /// The text `selection` covers, a line per row, without trailing
+    /// spaces.
+    fn text(&self, selection: Selection, reply: &[Line<'static>]) -> String {
+        let (start, end) = selection.ends();
+        let rows: Vec<String> = self
+            .units
+            .iter()
+            .flatten()
+            .chain(reply)
+            .enumerate()
+            .skip(start.row)
+            .take(end.row - start.row + 1)
+            .filter_map(|(row, line)| {
+                let (from, to) = selection.columns(row)?;
+                Some(cells(line, from, to).trim_end().to_owned())
+            })
+            .collect();
+        rows.join("\n")
     }
 
     /// The first row in view, with `reply` rows after the finished ones.
     fn top_row(&self, reply: usize) -> usize {
-        let last = self.rows(reply).saturating_sub(self.room);
+        let last = self
+            .rows(reply)
+            .saturating_sub(usize::from(self.area.height));
         self.top.map_or(last, |(unit, row)| {
             let start: usize = self.units.iter().take(unit).map(Vec::len).sum();
             (start + row).min(last)
@@ -179,9 +318,23 @@ impl Conversation {
     /// Moves the view `by` rows, stopping at both ends; at the bottom it
     /// follows again.
     fn scroll(&mut self, by: isize, reply: usize) {
-        let last = self.rows(reply).saturating_sub(self.room);
+        let last = self
+            .rows(reply)
+            .saturating_sub(usize::from(self.area.height));
         let row = self.top_row(reply).saturating_add_signed(by);
-        self.top = (row < last).then(|| self.unit_at(row));
+        if row < last {
+            self.scroll_to(self.unit_at(row));
+        } else {
+            self.follow();
+        }
+    }
+
+    /// Scrolls up to `top`, the unit and its row.
+    const fn scroll_to(&mut self, top: (usize, usize)) {
+        if self.top.is_none() {
+            self.unseen = 0;
+        }
+        self.top = Some(top);
     }
 
     /// The unit holding `row` and the row within it; past the finished
@@ -197,11 +350,57 @@ impl Conversation {
     }
 }
 
+impl Selection {
+    /// Where it starts and ends, in reading order.
+    fn ends(self) -> (Point, Point) {
+        (self.anchor.min(self.head), self.anchor.max(self.head))
+    }
+
+    /// The columns it covers in `row`, from the first to one past the last.
+    fn columns(self, row: usize) -> Option<(u16, u16)> {
+        let (start, end) = self.ends();
+        if row < start.row || row > end.row {
+            return None;
+        }
+        let from = if row == start.row { start.column } else { 0 };
+        let to = if row == end.row {
+            end.column.saturating_add(1)
+        } else {
+            u16::MAX
+        };
+        Some((from, to))
+    }
+}
+
+/// The graphemes of `line` that start in the columns from `from` to before
+/// `to`.
+fn cells(line: &Line<'_>, from: u16, to: u16) -> String {
+    let mut column = 0_u16;
+    let mut text = String::new();
+    for grapheme in line
+        .spans
+        .iter()
+        .flat_map(|span| span.content.graphemes(true))
+    {
+        if (from..to).contains(&column) {
+            text.push_str(grapheme);
+        }
+        column = column.saturating_add(grapheme.cell_width());
+    }
+    text
+}
+
 impl<B: Surface> Screen<B> {
     /// Clears the viewport and shows the fullscreen view of every finished
     /// unit at `size`.
     pub(super) fn enter_fullscreen(&mut self, app: &mut App, size: Size) -> Result<(), B::Error> {
         self.clear()?;
+        self.show_fullscreen(app, size)
+    }
+
+    /// Switches to the alternate screen and shows the fullscreen view of
+    /// every finished unit at `size` there.
+    pub(super) fn show_fullscreen(&mut self, app: &mut App, size: Size) -> Result<(), B::Error> {
         self.terminal.backend_mut().inner_mut().enter_fullscreen()?;
         self.conversation = Some(Conversation::new(
             app.take_all_finished_units(size.width),

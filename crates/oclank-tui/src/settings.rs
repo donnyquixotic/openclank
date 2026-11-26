@@ -68,15 +68,15 @@ pub struct Values {
     pub screen: Screen,
 }
 
-/// Where the interface draws: under your shell's output, leaving finished
-/// lines to the terminal's scrollback, or on the terminal's alternate
-/// screen, scrolling the conversation itself.
+/// Where the interface draws: on the terminal's alternate screen,
+/// scrolling the conversation itself, or under your shell's output,
+/// leaving finished lines to the terminal's scrollback.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Screen {
     #[default]
-    Scrollback,
     Fullscreen,
+    Scrollback,
 }
 
 /// A new value for one setting; `None` removes its key from the file.

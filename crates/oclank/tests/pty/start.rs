@@ -9,7 +9,11 @@ use crate::endpoint::{fixture_config, serve};
 fn started(name: &str, args: &[&str]) -> Terminal {
     let dir = scratch(name);
     let (port, _server) = serve(Vec::<String>::new());
-    fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
+    fs::write(
+        dir.join("config/config.toml"),
+        format!("{SCROLLBACK}{}", fixture_config(port)),
+    )
+    .unwrap();
     fs::write(dir.join("work/AGENTS.md"), "Run the tests.\n").unwrap();
     let terminal = Terminal::arguments(&dir, args);
     terminal.wait_for("Trust this folder? [y/N]");
