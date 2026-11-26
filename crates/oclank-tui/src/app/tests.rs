@@ -307,6 +307,41 @@ fn enter_submits_the_input_from_the_interface() {
 }
 
 #[test]
+fn up_reaches_prompts_sent_earlier_and_what_is_sent_is_kept_redacted() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Kept(Rc<RefCell<Vec<String>>>);
+    impl crate::settings::Prompts for Kept {
+        fn keep(&self, text: &str) -> Result<(), String> {
+            self.0.borrow_mut().push(text.to_owned());
+            Ok(())
+        }
+    }
+    let mut redactor = oclank_core::redact::Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let earlier = vec!["older".to_owned(), "newest".to_owned()];
+    let mut app = App::new(Arc::new(redactor))
+        .with_screen(crate::settings::Screen::Scrollback)
+        .with_prompts(Box::new(Kept(Rc::clone(&kept))), earlier);
+    app.key(key(KeyCode::Up));
+    assert!(screen(&app).contains("❯ newest"), "{}", screen(&app));
+    app.key(key(KeyCode::Up));
+    assert!(screen(&app).contains("❯ older"));
+    app.key(key(KeyCode::Esc));
+    app.key(key(KeyCode::Esc));
+    app.paste("use abcdefgh-1234");
+    assert!(matches!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::Submit(_))
+    ));
+    let kept = kept.borrow();
+    assert_eq!(kept.len(), 1);
+    assert!(!kept[0].contains("abcdefgh-1234"), "{kept:?}");
+}
+
+#[test]
 fn ctrl_c_stops_a_turn_then_clears_the_input_then_quits_on_a_second_press() {
     let mut app = app();
     app.apply(&turn_started());

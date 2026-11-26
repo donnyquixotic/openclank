@@ -39,6 +39,8 @@ enum InteractiveError {
     Terminal(io::Error),
     #[error("the session stopped unexpectedly")]
     Engine,
+    #[error("reading the prompts sent earlier: {0}")]
+    Prompts(io::Error),
     #[error(transparent)]
     Session(#[from] SessionError),
 }
@@ -252,6 +254,9 @@ fn run(
     if let Some(personal) = place.personal() {
         app = app.with_personal(Box::new(personal));
     }
+    let prompts = place.prompts();
+    let earlier = prompts.earlier().map_err(InteractiveError::Prompts)?;
+    app = app.with_prompts(Box::new(prompts), earlier);
     let app = app
         .with_full_auto(sandboxing.full_auto(connection.network))
         .with_models(connection.models.names())

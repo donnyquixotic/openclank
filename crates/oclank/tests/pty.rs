@@ -442,6 +442,37 @@ fn a_folder_you_do_not_trust_starts_no_session_and_is_asked_again() {
 }
 
 #[test]
+fn up_reaches_what_an_earlier_session_in_the_folder_sent() {
+    let dir = scratch("prompt-history");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut first = Terminal::bare(&dir);
+    first.wait_for("Trust this folder? [y/N]");
+    first.answer("y");
+    first.wait_for("○ ask · echo · $0");
+    first.submit("remembered-across-sessions");
+    until(
+        || {
+            records(&dir)
+                .iter()
+                .any(|record| record["type"] == "turn_finished")
+        },
+        "the turn to end",
+        || first.shown(),
+    );
+    assert!(first.quit());
+    let mut second = Terminal::bare(&dir);
+    second.wait_for("○ ask · echo · $0");
+    let before = second.shown().matches("remembered-across-sessions").count();
+    second.send(b"\x1b[A");
+    until(
+        || second.shown().matches("remembered-across-sessions").count() > before,
+        "Up to bring it back",
+        || second.shown(),
+    );
+    assert!(second.quit());
+}
+
+#[test]
 fn a_trusted_folder_is_not_asked_again() {
     let dir = scratch("trusted");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
