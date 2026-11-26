@@ -163,7 +163,6 @@ impl Session {
     fn hook_result(&self, event: Event, answer: &Answer) -> HookResult {
         let said = |text: &str| self.bounded(text);
         match (event, answer) {
-            (_, Answer::Nothing) => HookResult::Nothing,
             (Event::PreToolUse, Answer::Block(reason)) => HookResult::Refused {
                 reason: said(reason),
             },
@@ -174,7 +173,7 @@ impl Session {
                 reason: said(reason),
             },
             (_, Answer::End) => HookResult::Ended,
-            (_, Answer::Context(_)) => HookResult::Nothing,
+            (_, Answer::Nothing | Answer::Context(_)) => HookResult::Nothing,
             (_, Answer::Failed(why)) => HookResult::Failed { why: said(why) },
         }
     }

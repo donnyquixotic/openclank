@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::io::{self, Write};
 
 use oclank_core::frontend::{Activity, Event, EventKind, Shown, View, delegation_line};
-use oclank_core::record::{Goal, RecordBody};
+use oclank_core::record::{Goal, HookRan, HookResult, RecordBody};
 use oclank_core::redact::Redactor;
 
 /// Which streams are terminals, where control characters are shown as
@@ -87,6 +87,10 @@ impl Text {
             RecordBody::Error(error) => {
                 self.line(err, &redactor.redact(&format!("oclank: {}", error.message)))
             }
+            RecordBody::HookRan(ran) => match hook_line(ran) {
+                Some(line) => self.line(err, &redactor.redact(&format!("oclank: {line}"))),
+                None => Ok(()),
+            },
             // How it ended is said once the run ends.
             RecordBody::Goal(Goal::Verdict {
                 verdict, reason, ..
@@ -178,6 +182,20 @@ fn shown(text: &str, terminal: bool) -> Cow<'_, str> {
         oclank_tui::inert(text)
     } else {
         Cow::Borrowed(text)
+    }
+}
+
+/// What a hook's run says on standard error: a refusal, a failure, a
+/// continuation or an end; `None` for one that changed nothing or added to a
+/// result.
+fn hook_line(ran: &HookRan) -> Option<String> {
+    let command = &ran.command;
+    match &ran.result {
+        HookResult::Refused { reason } => Some(format!("hook `{command}` refused it: {reason}")),
+        HookResult::Failed { why } => Some(format!("hook failed: `{command}` {why}")),
+        HookResult::Continued { reason } => Some(format!("Stop hook `{command}`: {reason}")),
+        HookResult::Ended => Some(format!("Stop hook `{command}` ended the turn")),
+        HookResult::Nothing | HookResult::Added { .. } => None,
     }
 }
 

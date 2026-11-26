@@ -187,6 +187,7 @@ impl Status {
             | RecordBody::ApprovalAnswered(_)
             | RecordBody::ToolIntent(_)
             | RecordBody::ToolOutcome(_)
+            | RecordBody::HookRan(_)
             | RecordBody::FileBefore(_)
             | RecordBody::TurnFiles(_)
             | RecordBody::Undone(_)

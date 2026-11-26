@@ -20,6 +20,9 @@ use crate::provider::{ContentBlock, Message, MessageRole};
 pub struct Conversation {
     /// What a model would be sent.
     pub messages: Vec<Message>,
+    /// Each call's provider id, by its operation, for what a hook adds to
+    /// its result.
+    called: BTreeMap<Op, String>,
     /// The `user_input` records no turn has delivered, oldest first.
     pub queued: Vec<Seq>,
     /// The queued `!command` inputs that have not run, with their commands.
@@ -100,9 +103,6 @@ impl Conversation {
         // The background agents' reports and commands' ends that arrived
         // while no turn ran, each with whether it starts a turn.
         let mut reports: Vec<(Vec<ContentBlock>, bool)> = Vec::new();
-        // Each call's provider id, by its operation, for what a hook adds
-        // to its result.
-        let mut called: BTreeMap<Op, &str> = BTreeMap::new();
         for record in records {
             match &record.body {
                 RecordBody::Header(header) => state.model = Some(header.model.clone()),
@@ -159,21 +159,8 @@ impl Conversation {
                     state.compact(compacted);
                 }
                 RecordBody::ModelOutput(output) => state.model_output(&output.content),
-                RecordBody::ToolCall(call) => {
-                    called.insert(call.op, &call.call_id);
-                    if let Some(open) = state.open_with_id(&call.call_id) {
-                        open.op = Some(call.op);
-                    }
-                }
-                RecordBody::HookRan(HookRan {
-                    op: Some(op),
-                    result: HookResult::Added { text },
-                    ..
-                }) => {
-                    if let Some(id) = called.get(op) {
-                        state.add_to_result(id, text);
-                    }
-                }
+                RecordBody::ToolCall(call) => state.called(call.op, &call.call_id),
+                RecordBody::HookRan(ran) => state.add_to_result(ran),
                 RecordBody::ToolIntent(intent) => {
                     if let Some(open) = state.open_at(intent.op) {
                         open.started = true;
@@ -200,8 +187,7 @@ impl Conversation {
                 | RecordBody::Error(_)
                 | RecordBody::ApprovalRequested(_)
                 | RecordBody::ApprovalAnswered(_)
-                | RecordBody::Goal(_)
-                | RecordBody::HookRan(_) => {}
+                | RecordBody::Goal(_) => {}
             }
         }
         state.waiting(&inputs, &ran, &started, &reports);
@@ -377,8 +363,22 @@ impl Conversation {
     }
 
     /// Answers the open call `op` with its result.
-    /// Adds `text` to the result of the call `id`, as a hook gave it.
-    fn add_to_result(&mut self, id: &str, text: &str) {
+    /// Notes that the call `id` became the operation `op`.
+    fn called(&mut self, op: Op, id: &str) {
+        self.called.insert(op, id.to_owned());
+        if let Some(open) = self.open_with_id(id) {
+            open.op = Some(op);
+        }
+    }
+
+    /// Adds what the hook run `ran` added to its call's result.
+    fn add_to_result(&mut self, ran: &HookRan) {
+        let (Some(op), HookResult::Added { text }) = (ran.op, &ran.result) else {
+            return;
+        };
+        let Some(id) = self.called.get(&op).cloned() else {
+            return;
+        };
         let block = self
             .messages
             .iter_mut()
@@ -387,7 +387,7 @@ impl Conversation {
             .find_map(|block| match block {
                 ContentBlock::ToolResult {
                     tool_use_id, text, ..
-                } if tool_use_id == id => Some(text),
+                } if *tool_use_id == id => Some(text),
                 _ => None,
             });
         if let Some(result) = block {

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oclank_core::agents::{self, Agents};
+use oclank_core::hooks::HookRunner;
 use oclank_core::permissions::{RuleFiles, Rules};
 use oclank_core::provider::{Limits, ModelRefError};
 use oclank_core::record::{
@@ -471,7 +472,13 @@ pub(crate) fn start(
     let sessions = data.join("sessions");
     let redactor = Arc::clone(&connection.redactor);
     let fetcher = oclank_providers::WebFetcher::new(&connection.proxy)?;
+    let hooks = (!connection.hooks.is_empty()).then(|| {
+        let workspace = files.workspace().root().to_owned();
+        let excluded = connection.excluded_variables.clone();
+        Arc::new(crate::hook::Hooks::new(workspace, excluded)) as Arc<dyn HookRunner>
+    });
     let mut setup = setup(connection, root, mode, rules);
+    setup.hook_runner = hooks;
     setup.rule_files = Some(rule_files);
     setup.files = Some(files);
     setup.shell = Some(shell);
@@ -598,6 +605,8 @@ fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules:
         agents: Agents::default(),
         max_agents: connection.max_agents,
         roles: connection.roles,
+        hooks: Arc::new(connection.hooks),
+        hook_runner: None,
         pause: Arc::new(Clock),
     }
 }

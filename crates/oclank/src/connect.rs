@@ -24,6 +24,7 @@ use oclank_tui::settings::Screen;
 use crate::config::{Config, EndpointConfig, McpServer};
 use crate::keys::{Key, KeyError, KeyStore};
 use crate::setup;
+use oclank_core::hooks::Hooks;
 
 /// What a session needs to talk to its model.
 pub(crate) struct Connection {
@@ -52,6 +53,7 @@ pub(crate) struct Connection {
     pub(crate) max_agents: NonZeroUsize,
     /// The MCP servers a session starts, by name.
     pub(crate) mcp_servers: BTreeMap<String, McpServer>,
+    pub(crate) hooks: Hooks,
 }
 
 /// Why the model cannot be used. No message carries a key.
@@ -171,6 +173,7 @@ pub(crate) fn connect_with(
         network,
         max_agents,
         mcp_servers,
+        hooks,
         ..
     } = config;
     if let Some(key) = key {
@@ -204,6 +207,7 @@ pub(crate) fn connect_with(
         network,
         max_agents,
         mcp_servers,
+        hooks,
     })
 }
 
@@ -371,6 +375,7 @@ impl Connection {
         self.redactor = Arc::new(redactor);
         self.models.redactor = Arc::clone(&self.redactor);
         self.mcp_servers = config.mcp_servers;
+        self.hooks = config.hooks;
         self
     }
 }
@@ -406,6 +411,7 @@ pub(crate) fn echo(model: &ModelRef) -> Result<Connection, ConnectError> {
         network: false,
         max_agents: DEFAULT_MAX_AGENTS,
         mcp_servers: BTreeMap::new(),
+        hooks: Hooks::default(),
     })
 }
 

@@ -10,12 +10,14 @@ mod exec;
 mod filesystem;
 #[cfg(test)]
 mod fixture;
+mod hook;
 mod interactive;
 mod keys;
 mod launch;
 mod mcp;
 mod models;
 mod paths;
+mod process;
 mod report;
 mod servers;
 mod setup;

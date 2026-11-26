@@ -52,8 +52,19 @@ pub struct Hook {
     pub timeout: Duration,
 }
 
+impl PartialEq for Hook {
+    /// The same when they match by the same pattern.
+    fn eq(&self, other: &Self) -> bool {
+        self.matcher.as_ref().map(Regex::as_str) == other.matcher.as_ref().map(Regex::as_str)
+            && self.command == other.command
+            && self.timeout == other.timeout
+    }
+}
+
+impl Eq for Hook {}
+
 /// Your hooks, by event.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hooks {
     /// `[[hooks.PreToolUse]]`, in the order the file lists them.
     pub pre_tool_use: Vec<Hook>,
@@ -69,7 +80,7 @@ pub struct Hooks {
 impl Hooks {
     /// Whether there are none.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.pre_tool_use.is_empty() && self.post_tool_use.is_empty() && self.stop.is_empty()
     }
 

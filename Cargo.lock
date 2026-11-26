@@ -1955,6 +1955,7 @@ dependencies = [
  "portable-pty",
  "process-wrap",
  "ratatui",
+ "regex",
  "rpassword",
  "rustix",
  "serde",

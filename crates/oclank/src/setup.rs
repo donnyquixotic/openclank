@@ -436,6 +436,8 @@ fn try_model(
         effort: None,
         view: oclank_core::frontend::View::default(),
         tui: oclank_tui::settings::Screen::default(),
+        hooks: oclank_core::hooks::Hooks::default(),
+        hooks_unsupported: Vec::new(),
         network: false,
         max_agents: oclank_core::session::DEFAULT_MAX_AGENTS,
         mcp_servers: BTreeMap::new(),

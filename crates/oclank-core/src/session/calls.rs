@@ -404,69 +404,84 @@ impl Session {
                 self.finish_call(op, ToolStatus::Denied, reason, None, 0, &refused)?;
                 continue;
             }
-            match route {
-                Route::Shell(backend, files, args) => match ShellCall::validate(&args) {
-                    Ok(call) => {
-                        ran = self
-                            .run_shell(op, backend, &files, args, call, cancel)
-                            .await?;
-                    }
-                    Err(_) => self.invalid_arguments(op, "shell")?,
-                },
-                Route::Rejected(reason) => {
-                    self.not_executed(op, Some(DenyReason::Rejected), rejected(reason))?;
-                }
-                Route::NotOffered(text) => {
-                    self.not_executed(op, Some(DenyReason::NotOffered), &text)?;
-                }
-                Route::Stopping => self.not_executed(op, None, STOPPING)?,
-                Route::Read(tool, backend, args) => match tool.validate(&args) {
-                    Ok(call) => {
-                        let admitted = Admitted {
-                            op,
-                            tool,
-                            args,
-                            call,
-                        };
-                        ran = self.run_read(backend, admitted, cancel).await?;
-                    }
-                    Err(_) => self.invalid_arguments(op, tool.name())?,
-                },
-                Route::Todo(args) => match TodoArgs::validate(&args) {
-                    Ok(todo) => self.set_todo(op, args, &todo)?,
-                    Err(_) => self.invalid_arguments(op, TodoArgs::NAME)?,
-                },
-                Route::ReadOutput(args) => match ReadOutputArgs::validate(&args) {
-                    Ok(call) => self.read_output(op, args, &call)?,
-                    Err(_) => self.invalid_arguments(op, ReadOutputArgs::NAME)?,
-                },
-                Route::StopCommand(args) => match StopCommandArgs::validate(&args) {
-                    Ok(call) => self.stop_command(op, args, call).await?,
-                    Err(_) => self.invalid_arguments(op, StopCommandArgs::NAME)?,
-                },
-                Route::WebFetch(fetcher, args) => {
-                    ran = self.web_fetch(op, fetcher, args, cancel).await?;
-                }
-                Route::Mcp(servers, name, args) => {
-                    ran = self.mcp_call(op, servers, name, args, cancel).await?;
-                }
-                Route::Delegate(args) => match DelegateArgs::validate(&args) {
-                    Ok(call) => self.delegate(op, args, call, cancel).await?,
-                    Err(_) => self.invalid_arguments(op, DelegateArgs::NAME)?,
-                },
-                Route::Write(tool, backend, args) => match tool.validate(&args) {
-                    Ok(call) => {
-                        let admitted = AdmittedWrite { op, args, call };
-                        ran = self.run_write(backend, admitted, cancel).await?;
-                    }
-                    Err(_) => self.invalid_arguments(op, tool.name())?,
-                },
+            if let Some(next) = self.dispatch(op, route, cancel).await? {
+                ran = next;
             }
             if let Some(args) = &hooked {
                 self.hooks_after((op, &id), &name, args, cancel).await?;
             }
         }
         Ok(ran)
+    }
+
+    /// Answers the call `op` as `route` says; returns how a call that ran
+    /// ended, for those that can stop the turn's reads.
+    async fn dispatch(
+        &mut self,
+        op: Op,
+        route: Route,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Ran>, SessionError> {
+        match route {
+            Route::Shell(backend, files, args) => match ShellCall::validate(&args) {
+                Ok(call) => {
+                    return Ok(Some(
+                        self.run_shell(op, backend, &files, args, call, cancel)
+                            .await?,
+                    ));
+                }
+                Err(_) => self.invalid_arguments(op, "shell")?,
+            },
+            Route::Rejected(reason) => {
+                self.not_executed(op, Some(DenyReason::Rejected), rejected(reason))?;
+            }
+            Route::NotOffered(text) => {
+                self.not_executed(op, Some(DenyReason::NotOffered), &text)?;
+            }
+            Route::Stopping => self.not_executed(op, None, STOPPING)?,
+            Route::Read(tool, backend, args) => match tool.validate(&args) {
+                Ok(call) => {
+                    let admitted = Admitted {
+                        op,
+                        tool,
+                        args,
+                        call,
+                    };
+                    return Ok(Some(self.run_read(backend, admitted, cancel).await?));
+                }
+                Err(_) => self.invalid_arguments(op, tool.name())?,
+            },
+            Route::Todo(args) => match TodoArgs::validate(&args) {
+                Ok(todo) => self.set_todo(op, args, &todo)?,
+                Err(_) => self.invalid_arguments(op, TodoArgs::NAME)?,
+            },
+            Route::ReadOutput(args) => match ReadOutputArgs::validate(&args) {
+                Ok(call) => self.read_output(op, args, &call)?,
+                Err(_) => self.invalid_arguments(op, ReadOutputArgs::NAME)?,
+            },
+            Route::StopCommand(args) => match StopCommandArgs::validate(&args) {
+                Ok(call) => self.stop_command(op, args, call).await?,
+                Err(_) => self.invalid_arguments(op, StopCommandArgs::NAME)?,
+            },
+            Route::WebFetch(fetcher, args) => {
+                return Ok(Some(self.web_fetch(op, fetcher, args, cancel).await?));
+            }
+            Route::Mcp(servers, name, args) => {
+                return Ok(Some(self.mcp_call(op, servers, name, args, cancel).await?));
+            }
+            Route::Delegate(args) => match DelegateArgs::validate(&args) {
+                Ok(call) => self.delegate(op, args, call, cancel).await?,
+                Err(_) => self.invalid_arguments(op, DelegateArgs::NAME)?,
+            },
+            Route::Write(tool, backend, args) => match tool.validate(&args) {
+                Ok(call) => {
+                    let admitted = AdmittedWrite { op, args, call };
+                    return Ok(Some(self.run_write(backend, admitted, cancel).await?));
+                }
+                Err(_) => self.invalid_arguments(op, tool.name())?,
+            },
+        }
+        Ok(None)
     }
 
     /// Answers a call whose arguments fail its tool's schema, before any
@@ -511,7 +526,7 @@ fn call_digest(name: &str, args: &JsonObject) -> u64 {
 
 /// The arguments of a call your tool hooks see: a command, an edit or a
 /// write, and an MCP server's tool.
-fn hooked_args(route: &Route) -> Option<&JsonObject> {
+const fn hooked_args(route: &Route) -> Option<&JsonObject> {
     match route {
         Route::Shell(_, _, args) | Route::Write(_, _, args) | Route::Mcp(_, _, args) => Some(args),
         _ => None,
