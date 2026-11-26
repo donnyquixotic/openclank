@@ -58,7 +58,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         Change::Planner(Some("openrouter/vendor/model".parse().unwrap())),
         Change::Mode(PermissionMode::AutoEdit),
         Change::Effort(Some(Effort::Low)),
-        Change::View(View::Verbose),
+        Change::Output(View::Verbose),
         Change::Reviewer(Some("openrouter/vendor/model".parse().unwrap())),
         Change::Agents(Some("openrouter/vendor/model".parse().unwrap())),
         Change::Network(true),
@@ -80,7 +80,7 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
         "model = \"openrouter/vendor/next\"",
         "mode = \"auto-edit\"",
         "effort = \"low\"",
-        "view = \"verbose\"",
+        "output = \"verbose\"",
         "reviewer = \"openrouter/vendor/model\"",
         "tui = \"fullscreen\"",
     ] {
@@ -88,9 +88,20 @@ fn each_change_saves_its_key_and_keeps_the_rest_of_the_file_comments_included() 
     }
     let values = file.read().unwrap();
     assert_eq!(values.mode, Some(PermissionMode::AutoEdit));
-    assert_eq!(values.view, View::Verbose);
+    assert_eq!(values.output, View::Verbose);
     assert!(values.network);
     assert_eq!(values.screen, Screen::Fullscreen);
+}
+
+#[test]
+fn the_older_view_key_is_read_and_saving_output_takes_its_place() {
+    let (dir, file) = holding("view = \"minimal\"\n");
+    assert_eq!(file.read().unwrap().output, View::Minimal);
+    file.save(&Change::Output(View::Verbose)).unwrap();
+    let text = fs::read_to_string(dir.join(FILE)).unwrap();
+    assert_eq!(text, "output = \"verbose\"\n");
+    let (_, both) = holding("view = \"minimal\"\noutput = \"normal\"\n");
+    assert_eq!(both.read().unwrap().output, View::Normal, "output wins");
 }
 
 #[test]
@@ -113,10 +124,10 @@ fn a_key_edited_outside_the_session_survives_a_change_to_another() {
     file.read().unwrap();
     let outside = WRITTEN.replace("effort = \"high\"", "effort = \"max\"");
     fs::write(dir.join(FILE), outside).unwrap();
-    file.save(&Change::View(View::Minimal)).unwrap();
+    file.save(&Change::Output(View::Minimal)).unwrap();
     let values = file.read().unwrap();
     assert_eq!(
-        (values.effort, values.view),
+        (values.effort, values.output),
         (Some(Effort::Max), View::Minimal)
     );
 }
@@ -127,7 +138,7 @@ fn an_invalid_file_is_reported_and_left_as_it_is() {
     let (dir, file) = holding(broken);
     let error = file.read().unwrap_err();
     assert!(error.contains(FILE), "{error}");
-    let error = file.save(&Change::View(View::Verbose)).unwrap_err();
+    let error = file.save(&Change::Output(View::Verbose)).unwrap_err();
     assert!(error.contains(FILE), "{error}");
     assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), broken);
 }

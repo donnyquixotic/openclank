@@ -12,7 +12,7 @@ pub enum Setting {
     Model,
     Mode,
     Effort,
-    View,
+    Output,
     Planner,
     Reviewer,
     Agents,
@@ -26,7 +26,7 @@ impl Setting {
         Self::Model,
         Self::Mode,
         Self::Effort,
-        Self::View,
+        Self::Output,
         Self::Planner,
         Self::Reviewer,
         Self::Agents,
@@ -40,7 +40,7 @@ impl Setting {
             Self::Model => "Default model",
             Self::Mode => "Default mode",
             Self::Effort => "Effort",
-            Self::View => "View",
+            Self::Output => "Output",
             Self::Planner => "Planner",
             Self::Reviewer => "Reviewer",
             Self::Agents => "Agents",
@@ -59,7 +59,9 @@ pub struct Values {
     pub mode: Option<PermissionMode>,
     /// `None` for the model's own default.
     pub effort: Option<Effort>,
-    pub view: View,
+    /// How much the interface shows, the file's `output`, or its older
+    /// `view`.
+    pub output: View,
     /// `None` for D79's fallback, as for the other roles.
     pub planner: Option<ModelRef>,
     pub reviewer: Option<ModelRef>,
@@ -85,7 +87,7 @@ pub enum Change {
     Model(ModelRef),
     Mode(PermissionMode),
     Effort(Option<Effort>),
-    View(View),
+    Output(View),
     Planner(Option<ModelRef>),
     Reviewer(Option<ModelRef>),
     Agents(Option<ModelRef>),

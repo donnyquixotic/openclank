@@ -68,7 +68,7 @@ fn settings(config: &Config) -> Vec<String> {
     let mut lines = vec![
         format!("  model: {model}"),
         format!("  mode: {mode}"),
-        format!("  view: {view}"),
+        format!("  output: {view}"),
     ];
     if let Some(effort) = config.effort {
         let effort = match effort {
@@ -178,7 +178,7 @@ network = true
             format!("configuration: {}", file.display()),
             "  model: openrouter/vendor/model".to_owned(),
             "  mode: auto-edit".to_owned(),
-            "  view: minimal".to_owned(),
+            "  output: minimal".to_owned(),
             "  effort: high".to_owned(),
             "  sandbox.network: on".to_owned(),
             "  roles.planner: openrouter/vendor/planner".to_owned(),

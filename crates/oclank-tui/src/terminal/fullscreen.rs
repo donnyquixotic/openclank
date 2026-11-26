@@ -443,15 +443,20 @@ impl<B: Surface> Screen<B> {
     }
 
     /// Draws the conversation above the viewport's contents, at `size`;
-    /// a new width wraps every unit to it again.
-    pub(super) fn update_fullscreen(&mut self, app: &mut App, size: Size) -> Result<(), B::Error> {
+    /// a new width, or a `rewrite`, wraps every unit to it again.
+    pub(super) fn update_fullscreen(
+        &mut self,
+        app: &mut App,
+        size: Size,
+        rewrite: bool,
+    ) -> Result<(), B::Error> {
         if size != self.terminal.size()? {
             self.open_fullscreen(size)?;
         }
         let Some(conversation) = self.conversation.as_mut() else {
             return Ok(());
         };
-        if size.width == conversation.width() {
+        if size.width == conversation.width() && !rewrite {
             conversation.extend(app.take_finished_units(size.width));
         } else {
             conversation.rewrap(app.take_all_finished_units(size.width), size.width);
