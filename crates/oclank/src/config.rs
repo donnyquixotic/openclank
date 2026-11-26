@@ -27,6 +27,7 @@ use oclank_providers::http::{Credential, EndpointError};
 use oclank_providers::openai::{Dialect, OpenAiCompatible};
 use oclank_providers::{Echo, Proxy, anthropic, openai};
 use oclank_tui::settings::Screen;
+use oclank_tui::theme::{Overrides, Rgb, Role, Theme};
 use serde::Deserialize;
 use url::{Host, Url};
 
@@ -63,6 +64,9 @@ pub(crate) struct Config {
     pub(crate) view: View,
     /// Where the interface draws: `tui`.
     pub(crate) tui: Screen,
+    pub(crate) theme: Theme,
+    /// The roles `[colors]` recolours.
+    pub(crate) colors: Overrides,
     /// Whether sandboxed commands get your network: `[sandbox] network`.
     pub(crate) network: bool,
     /// The most background agents that run at once: `max_agents`.
@@ -299,6 +303,8 @@ pub(crate) enum Problem {
     McpTransport(String),
     #[error("MCP server `{0}`: `url` must use https, or http to this machine: {1}")]
     McpUrl(String, String),
+    #[error("`[colors]`: `{0}` isn't a colour written as #rrggbb")]
+    Color(String),
 }
 
 /// The file as it is spelled.
@@ -314,6 +320,10 @@ struct RawConfig {
     #[serde(default)]
     tui: Screen,
     max_agents: Option<usize>,
+    #[serde(default)]
+    theme: Theme,
+    #[serde(default)]
+    colors: BTreeMap<Role, String>,
     #[serde(default)]
     endpoints: BTreeMap<String, EndpointConfig>,
     #[serde(default)]
@@ -545,6 +555,16 @@ fn check(raw: RawConfig) -> Result<Config, Problem> {
         effort: raw.effort,
         view: raw.output.or(raw.view).unwrap_or_default(),
         tui: raw.tui,
+        theme: raw.theme,
+        colors: raw
+            .colors
+            .into_iter()
+            .map(|(role, value)| {
+                Rgb::parse(&value)
+                    .map(|rgb| (role, rgb))
+                    .ok_or(Problem::Color(value))
+            })
+            .collect::<Result<_, _>>()?,
         network: raw.sandbox.network,
         max_agents: max_agents(raw.max_agents)?,
         mcp_servers: check_servers(raw.mcp_servers)?,

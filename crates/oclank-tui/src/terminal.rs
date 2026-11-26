@@ -41,6 +41,7 @@ use crate::app::{App, Question};
 use crate::settings;
 
 mod activity;
+mod background;
 mod clipboard;
 mod fullscreen;
 mod guarded;
@@ -82,6 +83,9 @@ pub fn run(
     let Some(started) = activity::run(|| {
         terminal::enable_raw_mode()?;
         let restore = Restore;
+        if crate::theme::asks_background() {
+            crate::theme::set_background(background::background());
+        }
         execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
         Screen::new(app).map(|screen| (restore, screen))
     }) else {

@@ -7,12 +7,13 @@ use oclank_core::frontend::{Permissions, Shown, View, delegation_line};
 use oclank_core::permissions::Decision;
 use oclank_core::record::{Op, RecordBody, ToolIntent};
 use oclank_core::tools::{TodoArgs, TodoStatus};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 use super::{Transcript, error_row, note_row, note_style};
 use crate::mark::{self, Mark};
 use crate::row::Row;
+use crate::theme::{self, Role};
 
 /// How many rows of a result show until it's expanded.
 const COLLAPSED: usize = 3;
@@ -34,10 +35,7 @@ impl Delegation {
         )];
         rows.extend(self.progress.as_deref().map(|progress| {
             let mut row = Row::default();
-            row.push(
-                &format!("  └ {progress}"),
-                Style::new().add_modifier(Modifier::DIM),
-            );
+            row.push(&format!("  └ {progress}"), theme::style(Role::Dim));
             row
         }));
         rows
@@ -283,11 +281,11 @@ fn marked(mark: Mark, text: &str, style: Style) -> Row {
 /// and hunk headers and notes dim.
 fn diff_style(line: &str) -> Style {
     if line.starts_with('+') {
-        Style::new().fg(Color::Green)
+        theme::style(Role::Added)
     } else if line.starts_with('-') {
-        Style::new().fg(Color::Red)
+        theme::style(Role::Removed)
     } else if line.starts_with("@@") || line.starts_with('\\') || line.starts_with('[') {
-        Style::new().add_modifier(Modifier::DIM)
+        theme::style(Role::Dim)
     } else {
         Style::new()
     }

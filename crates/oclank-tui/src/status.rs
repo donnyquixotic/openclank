@@ -14,11 +14,12 @@ use oclank_core::record::{
     Effort, Goal, InputSource, Money, PermissionMode, RecordBody, RequestOutcome, Spending, Usage,
 };
 use oclank_core::tools::command::FullAuto;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::mark::{self, Mark};
 use crate::settings::effort_name;
+use crate::theme::{self, Role};
 use crate::{row, screen};
 
 /// Gives a model's short name, as the catalog has it.
@@ -567,8 +568,8 @@ fn cut(spans: Vec<Span<'static>>, width: u16) -> Line<'static> {
     Line::from(kept)
 }
 
-const fn dim_style() -> Style {
-    Style::new().add_modifier(Modifier::DIM)
+fn dim_style() -> Style {
+    theme::style(Role::Dim)
 }
 
 fn dim(text: &str) -> Span<'static> {

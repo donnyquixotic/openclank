@@ -1,4 +1,4 @@
-//! What `/config`'s panel changes: ten of your personal settings, read
+//! What `/config`'s panel changes: your personal settings, read
 //! from your configuration file and saved to it by the program, through
 //! [`Personal`]; and the prompts you sent, kept for later sessions through
 //! [`Prompts`].
@@ -9,6 +9,8 @@ use oclank_core::frontend::View;
 use oclank_core::provider::ModelRef;
 use oclank_core::record::{Effort, PermissionMode};
 use oclank_core::session::DEFAULT_MAX_AGENTS;
+
+use crate::theme::Theme;
 
 /// A line of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,12 +24,13 @@ pub enum Setting {
     Agents,
     Network,
     Screen,
+    Theme,
     MaxAgents,
 }
 
 impl Setting {
     /// Every line, in the panel's order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Model,
         Self::Mode,
         Self::Effort,
@@ -37,6 +40,7 @@ impl Setting {
         Self::Agents,
         Self::Network,
         Self::Screen,
+        Self::Theme,
         Self::MaxAgents,
     ];
 
@@ -52,6 +56,7 @@ impl Setting {
             Self::Agents => "Agents",
             Self::Network => "Sandbox network",
             Self::Screen => "Screen",
+            Self::Theme => "Theme",
             Self::MaxAgents => "Agents at once",
         }
     }
@@ -75,6 +80,7 @@ pub struct Values {
     pub agents: Option<ModelRef>,
     pub network: bool,
     pub screen: Screen,
+    pub theme: Theme,
     /// The most background agents that run at once.
     pub max_agents: NonZeroUsize,
 }
@@ -91,6 +97,7 @@ impl Default for Values {
             agents: None,
             network: false,
             screen: Screen::default(),
+            theme: Theme::default(),
             max_agents: DEFAULT_MAX_AGENTS,
         }
     }
@@ -119,6 +126,7 @@ pub enum Change {
     Agents(Option<ModelRef>),
     Network(bool),
     Screen(Screen),
+    Theme(Theme),
     MaxAgents(NonZeroUsize),
 }
 
@@ -188,5 +196,16 @@ pub const fn screen_name(screen: Screen) -> &'static str {
     match screen {
         Screen::Scrollback => "scrollback",
         Screen::Fullscreen => "fullscreen",
+    }
+}
+
+/// A theme as the configuration file spells it.
+#[must_use]
+pub const fn theme_name(theme: Theme) -> &'static str {
+    match theme {
+        Theme::Auto => "auto",
+        Theme::Dark => "dark",
+        Theme::Light => "light",
+        Theme::Terminal => "terminal",
     }
 }

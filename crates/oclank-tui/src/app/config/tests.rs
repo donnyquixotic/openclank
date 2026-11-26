@@ -64,6 +64,7 @@ impl Personal for File {
             Change::Network(network) => values.network = network,
             Change::MaxAgents(count) => values.max_agents = count,
             Change::Screen(screen) => values.screen = screen,
+            Change::Theme(theme) => values.theme = theme,
         }
         Ok(())
     }
@@ -121,7 +122,7 @@ fn notices(app: &mut App) -> Vec<String> {
 }
 
 #[test]
-fn config_opens_its_config_tab_of_the_ten_settings_printing_nothing() {
+fn config_opens_its_config_tab_of_the_eleven_settings_ten_at_a_time_printing_nothing() {
     let file = File::holding(Values {
         model: Some(model(MODEL)),
         agents: Some(model(NEXT)),
@@ -143,9 +144,23 @@ fn config_opens_its_config_tab_of_the_ten_settings_printing_nothing() {
             "  Agents           openrouter/vendor/next",
             "  Sandbox network  off",
             "  Screen           fullscreen",
-            "  Agents at once   6",
-            "↑↓ to move, Enter to pick, Esc to close",
+            "  Theme            auto",
+            "↑↓ to move, Enter to pick, Esc to close (1 of 11)",
         ]
+    );
+    assert_eq!(press(&mut app, KeyCode::End), None);
+    let shown = list(&app);
+    assert_eq!(shown[10], "❯ Agents at once   6");
+    assert_eq!(
+        shown[11],
+        "↑↓ to move, Enter to pick, Esc to close (11 of 11)"
+    );
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(press(&mut app, KeyCode::Home), None);
+    assert_eq!(pick(&mut app, 2), None);
+    assert_eq!(
+        file.saved(),
+        [Change::MaxAgents(std::num::NonZeroUsize::new(3).unwrap())]
     );
 }
 
@@ -232,6 +247,38 @@ fn effort_offers_the_levels_of_a_session_model_that_reasons_outside_the_model_li
 }
 
 #[test]
+fn theme_picks_from_the_files_theme_saves_the_choice_and_applies_it_at_once() {
+    use crate::theme::{self, Role, Theme};
+    let file = File::holding(Values {
+        theme: Theme::Light,
+        ..Values::default()
+    });
+    let mut app = app(&file);
+    app.paste("/theme");
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(
+        list(&app),
+        [
+            "Theme:",
+            "    auto",
+            "    dark",
+            "❯ ● light",
+            "    terminal",
+            "↑↓ to move, Enter to pick, Esc to close"
+        ]
+    );
+    assert_eq!(press(&mut app, KeyCode::Down), None);
+    assert_eq!(press(&mut app, KeyCode::Enter), None);
+    assert_eq!(file.saved(), [Change::Theme(Theme::Terminal)]);
+    assert!(app.picker.is_none(), "closed once picked");
+    assert_eq!(
+        theme::style(Role::Finished).fg,
+        Some(ratatui::style::Color::Green),
+        "the terminal's own colours, at once"
+    );
+}
+
+#[test]
 fn the_view_applies_at_once() {
     let file = File::holding(Values::default());
     let mut app = app(&file);
@@ -269,7 +316,7 @@ fn a_role_set_to_its_fallback_has_its_key_removed() {
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(file.saved(), [Change::Agents(None)]);
     assert_eq!(
-        list(&app)[7],
+        list(&app)[6],
         "❯ Agents           use fallback: session model"
     );
 }
@@ -321,7 +368,7 @@ fn a_failed_save_changes_nothing_and_says_why() {
         notices(&mut app),
         ["Not saved: config.toml: Permission denied"]
     );
-    assert_eq!(list(&app)[8], "❯ Sandbox network  off");
+    assert_eq!(list(&app)[7], "❯ Sandbox network  off");
     assert_eq!(pick(&mut app, 0), None);
     assert_eq!(pick(&mut app, 2), None);
     app.apply(&event(EventKind::ReasoningDelta {
