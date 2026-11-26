@@ -359,7 +359,7 @@ fn a_cursor_that_will_not_show_is_reported_by_the_screen_not_by_ratatui() {
     backend.cursor_fails = true;
     let mut screen = open(backend, 3);
     assert!(screen.terminal.show_cursor().is_ok());
-    let failure = screen.leave().unwrap_err();
+    let failure = screen.leave(None).unwrap_err();
     assert_eq!(failure.to_string(), "Input/output");
 }
 
