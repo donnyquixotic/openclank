@@ -307,6 +307,78 @@ fn enter_submits_the_input_from_the_interface() {
 }
 
 #[test]
+fn up_reaches_prompts_sent_earlier_and_what_is_sent_is_kept_redacted() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Kept(Rc<RefCell<Vec<String>>>);
+    impl crate::settings::Prompts for Kept {
+        fn keep(&self, text: &str) -> Result<(), String> {
+            self.0.borrow_mut().push(text.to_owned());
+            Ok(())
+        }
+    }
+    let mut redactor = oclank_core::redact::Redactor::new();
+    redactor.add_key("abcdefgh-1234").unwrap();
+    let kept = Rc::new(RefCell::new(Vec::new()));
+    let earlier = vec!["older".to_owned(), "newest".to_owned()];
+    let mut app = App::new(Arc::new(redactor))
+        .with_screen(crate::settings::Screen::Scrollback)
+        .with_prompts(Box::new(Kept(Rc::clone(&kept))), earlier);
+    app.key(key(KeyCode::Up));
+    assert!(screen(&app).contains("❯ newest"), "{}", screen(&app));
+    app.key(key(KeyCode::Up));
+    assert!(screen(&app).contains("❯ older"));
+    app.key(key(KeyCode::Esc));
+    app.key(key(KeyCode::Esc));
+    app.paste("use abcdefgh-1234");
+    assert!(matches!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::Submit(_))
+    ));
+    app.paste("/compact");
+    assert_eq!(app.key(key(KeyCode::Enter)), Some(Command::Compact));
+    let kept = kept.borrow();
+    assert_eq!(kept.len(), 2, "a command the menu sends is kept too");
+    assert!(!kept[0].contains("abcdefgh-1234"), "{kept:?}");
+    assert_eq!(kept[1], "/compact");
+}
+
+#[test]
+fn up_reaches_a_resumed_sessions_newest_message_then_the_projects_history_after_it() {
+    struct Dropped;
+    impl crate::settings::Prompts for Dropped {
+        fn keep(&self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let sent = |text: &str| Record {
+        seq: Seq(3),
+        session: SessionId::generate(),
+        at: String::new(),
+        body: RecordBody::UserInput(UserInput {
+            text: text.to_owned(),
+            source: InputSource::Tui,
+            state: InputState::Immediate,
+        }),
+    };
+    let mut older = app();
+    older.history(&[sent("one"), sent("two"), sent("one")]);
+    older.key(key(KeyCode::Up));
+    assert!(screen(&older).contains("❯ one"), "the last one sent");
+    let mut resumed = app();
+    resumed.history(&[sent("sent in the older one")]);
+    let earlier = vec!["sent in the older one".to_owned(), "sent since".to_owned()];
+    let mut resumed = resumed.with_prompts(Box::new(Dropped), earlier);
+    resumed.key(key(KeyCode::Up));
+    assert!(
+        screen(&resumed).contains("❯ sent since"),
+        "{}",
+        screen(&resumed)
+    );
+}
+
+#[test]
 fn ctrl_c_stops_a_turn_then_clears_the_input_then_quits_on_a_second_press() {
     let mut app = app();
     app.apply(&turn_started());
@@ -473,6 +545,29 @@ fn config_without_a_configuration_directory_opens_its_status_tab_and_prints_noth
     let menu = screen(&app);
     assert!(menu.contains(" Config   Status "), "{menu}");
     assert!(menu.contains("configuration: /c/config.toml"), "{menu}");
+}
+
+#[test]
+fn effort_picks_this_sessions_level_or_says_the_model_takes_none() {
+    let mut plain = app();
+    plain.apply(&record(header("vendor/model")));
+    assert_eq!(submit(&mut plain, "/effort"), None);
+    assert_eq!(
+        finished(&mut plain),
+        ["openrouter/vendor/model takes no effort level."]
+    );
+    let mut app = app().with_reasoning(|_| true);
+    app.apply(&record(header("vendor/model")));
+    assert_eq!(submit(&mut app, "/effort"), None);
+    let menu = screen(&app);
+    assert!(menu.contains("❯ ● model default"), "{menu}");
+    for _ in 0..3 {
+        app.key(key(KeyCode::Down));
+    }
+    assert_eq!(
+        app.key(key(KeyCode::Enter)),
+        Some(Command::SetEffort(Some(oclank_core::record::Effort::High)))
+    );
 }
 
 #[test]
@@ -702,6 +797,7 @@ fn a_resumed_sessions_history_is_shown_without_reopening_its_prompts() {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                call: 0,
             }),
         ),
     ]);
@@ -754,6 +850,7 @@ mod prompt {
             for_session: Some(oclank_core::record::ForSession::Edits),
             always: Vec::new(),
             outside_sandbox: false,
+            call: 0,
         })
     }
 
@@ -772,11 +869,12 @@ mod prompt {
             for_session: None,
             always: always.iter().map(|&rule| rule.to_owned()).collect(),
             outside_sandbox: false,
+            call: 0,
         })
     }
 
     #[test]
-    fn a_command_prompt_shows_the_command_and_offers_always_with_its_rules() {
+    fn a_command_prompt_shows_the_command_once_and_dont_ask_again_saves_its_rules() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("shell")));
@@ -784,18 +882,21 @@ mod prompt {
         assert!(finished_text(&mut app).contains("$ cargo test --release"));
         let menu = screen(&app);
         assert!(menu.contains("Run this command?"), "{menu}");
-        assert!(menu.contains("don't ask again for `cargo test`"), "{menu}");
-        assert_eq!(app.key(key(KeyCode::Char('a'))), None);
-        assert!(screen(&app).contains("Save these rules?"));
+        assert!(!menu.contains("--release"), "shown once, above: {menu}");
+        assert!(
+            menu.contains("Yes, and don't ask again for `cargo test` (a)"),
+            "{menu}"
+        );
+        assert!(!menu.contains("needs you 1"), "{menu}");
         assert_eq!(
-            app.key(key(KeyCode::Enter)),
+            app.key(key(KeyCode::Char('a'))),
             Some(Command::AnswerAlways {
                 session: None,
                 op: Seq(5),
                 rules: "cargo test".to_owned(),
             })
         );
-        assert!(!screen(&app).contains("Save these rules?"), "answered once");
+        assert!(!screen(&app).contains("Run this command?"), "answered once");
     }
 
     #[test]
@@ -809,6 +910,7 @@ mod prompt {
             for_session: None,
             always: vec!["example.com".to_owned()],
             outside_sandbox: false,
+            call: 0,
         })));
         let menu = screen(&app);
         assert!(menu.contains("Fetch this page?"), "{menu}");
@@ -818,24 +920,6 @@ mod prompt {
                 session: None,
                 op: Seq(5),
                 rules: "example.com".to_owned(),
-            })
-        );
-    }
-
-    #[test]
-    fn paste_goes_to_the_rules_being_edited() {
-        let mut app = app();
-        app.apply(&turn_started());
-        app.apply(&record(call("shell")));
-        app.apply(&record(command_requested(&["cargo test"])));
-        app.key(key(KeyCode::Char('a')));
-        app.paste(" --release");
-        assert_eq!(
-            app.key(key(KeyCode::Enter)),
-            Some(Command::AnswerAlways {
-                session: None,
-                op: Seq(5),
-                rules: "cargo test --release".to_owned(),
             })
         );
     }
@@ -880,7 +964,7 @@ mod prompt {
     }
 
     #[test]
-    fn shell_capture_result_lines_are_displayed_separately() {
+    fn a_long_result_shows_its_first_lines_until_ctrl_o_expands_it() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&record(call("shell")));
@@ -896,10 +980,28 @@ mod prompt {
         })));
         let shown = finished_text(&mut app);
         assert!(
-            shown.contains("first\n") && shown.contains("second\n"),
+            shown.contains("stdout:\n") && shown.contains("first\n"),
             "{shown}"
         );
-        assert!(shown.contains("stderr:") && shown.contains("warning"));
+        assert!(shown.contains("… +3 lines (ctrl+o to expand)"), "{shown}");
+        assert!(!shown.contains("warning"), "{shown}");
+        app.key(ctrl('o'));
+        let whole = text_of(&app.take_all_finished(80));
+        assert!(
+            whole.contains("second\n") && whole.contains("warning"),
+            "{whole}"
+        );
+        assert!(!whole.contains("ctrl+o to expand"), "{whole}");
+        app.key(ctrl('o'));
+        assert!(text_of(&app.take_all_finished(80)).contains("ctrl+o to expand"));
+    }
+
+    fn text_of(lines: &[ratatui::text::Line<'static>]) -> String {
+        lines
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     #[test]
@@ -913,6 +1015,7 @@ mod prompt {
             for_session: None,
             always: vec!["mcp__github__search".to_owned()],
             outside_sandbox: false,
+            call: 0,
         })));
         let menu = screen(&app);
         assert!(menu.contains("Use this tool?"), "{menu}");
@@ -1290,6 +1393,7 @@ mod permissions {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                call: 0,
             },
         )));
         assert_eq!(app.key(shift_tab()), None);
@@ -1731,13 +1835,14 @@ mod delegation {
                 for_session: None,
                 always: Vec::new(),
                 outside_sandbox: false,
+                call: 0,
             }),
         ));
-        // The command shows as its question opens, and the heading repeats it.
+        // The command shows once, above its question, as it opens.
         assert!(finished(&mut app).join("\n").contains("$ make build"));
         let menu = screen(&app);
         assert!(
-            menu.contains("explorer wants to run this command: $ make build"),
+            menu.contains("explorer wants to run this command"),
             "{menu}"
         );
         assert_eq!(
@@ -1791,6 +1896,7 @@ mod delegation {
                     for_session: None,
                     always: Vec::new(),
                     outside_sandbox: false,
+                    call: 0,
                 }),
             ),
         ]
@@ -1860,7 +1966,7 @@ mod delegation {
         let (backend, _) = drawn(&app, 80, 24);
         let menu = format!("{backend:?}");
         assert!(
-            menu.contains("explorer-1 wants to run this command: $ echo step 1"),
+            menu.contains("explorer-1 wants to run this command"),
             "{menu}"
         );
     }
@@ -1880,9 +1986,7 @@ mod delegation {
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("$ git push origin --all"), "{shown}");
         assert!(!shown.contains("git push origin feature"), "{shown}");
-        assert!(
-            screen(&app).contains("explorer-1 wants to run this command: $ git push origin --all")
-        );
+        assert!(screen(&app).contains("explorer-1 wants to run this command"));
         assert_eq!(
             app.key(key(KeyCode::Char('y'))),
             Some(Command::Answer {
@@ -1893,10 +1997,55 @@ mod delegation {
         );
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("$ git push origin feature"), "{shown}");
-        assert!(
-            screen(&app)
-                .contains("explorer-2 wants to run this command: $ git push origin feature")
+        assert!(screen(&app).contains("explorer-2 wants to run this command"));
+    }
+
+    #[test]
+    fn dont_ask_again_answers_yes_to_the_same_call_waiting_from_another_agent() {
+        let mut app = app();
+        app.apply(&turn_started());
+        app.apply(&in_background(CHILD, "explorer-1"));
+        app.apply(&in_background(SECOND, "explorer-2"));
+        let offering = |child: &str, call: u64, always: &[&str], outside_sandbox: bool| {
+            let [tool, mut asked] = asking(child, "cargo test");
+            if let EventKind::Record(record) = &mut asked.kind
+                && let RecordBody::ApprovalRequested(requested) = &mut record.record.body
+            {
+                requested.call = call;
+                requested.always = always.iter().map(|&rule| rule.to_owned()).collect();
+                requested.outside_sandbox = outside_sandbox;
+            }
+            [tool, asked]
+        };
+        let rules = ["cargo test"];
+        for event in [
+            offering(CHILD, 1, &rules, false),
+            offering(SECOND, 1, &rules, false),
+            // Displayed alike, but another call.
+            offering(SECOND, 2, &rules, false),
+            offering(SECOND, 1, &["cargo"], false),
+            offering(PARENT, 1, &rules, true),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            app.apply(&event);
+        }
+        assert!(matches!(
+            app.key(key(KeyCode::Char('a'))),
+            Some(Command::AnswerAlways { session: Some(session), .. }) if session == id(CHILD)
+        ));
+        assert_eq!(
+            app.take_settled(),
+            [Command::Answer {
+                session: Some(id(SECOND)),
+                op: Seq(7),
+                answer: PromptAnswer::Yes,
+            }]
         );
+        assert_eq!(app.take_settled(), []);
+        assert_eq!(app.waiting.len(), 2, "the other call and other rules wait");
+        assert!(screen(&app).contains("explorer-2 wants to run this command"));
     }
 
     #[test]
@@ -1915,11 +2064,11 @@ mod delegation {
         app.key(key(KeyCode::Char('n')));
         let shown = finished(&mut app).join("\n");
         assert!(shown.contains("$ git push origin main"), "{shown}");
-        assert!(screen(&app).contains("Run this command? $ git push origin main"));
+        assert!(screen(&app).contains("Run this command?"));
     }
 
     #[test]
-    fn output_streamed_while_a_question_is_open_leaves_its_heading_naming_its_command() {
+    fn output_streamed_while_a_question_is_open_leaves_its_question_and_answers() {
         let mut app = app();
         app.apply(&turn_started());
         app.apply(&in_background(CHILD, "explorer-1"));
@@ -1931,7 +2080,7 @@ mod delegation {
         }
         let menu = screen(&app);
         assert!(
-            menu.contains("explorer-1 wants to run this command: $ git push origin --all"),
+            menu.contains("explorer-1 wants to run this command"),
             "{menu}"
         );
     }
@@ -2289,7 +2438,7 @@ mod delegation {
         let thread = screen(&app);
         assert!(thread.contains("explorer-1 · Build it."), "{thread}");
         assert!(
-            thread.contains("explorer-1 wants to run this command: $ make build"),
+            thread.contains("explorer-1 wants to run this command"),
             "{thread}"
         );
         assert_eq!(

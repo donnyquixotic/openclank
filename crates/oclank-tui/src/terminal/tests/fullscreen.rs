@@ -308,6 +308,7 @@ fn an_approval_is_whole_and_answers_while_scrolled_up_and_across_a_resize() {
         for_session: None,
         always: Vec::new(),
         outside_sandbox: false,
+        call: 0,
     })));
     screen.terminal.backend_mut().inner_mut().resize(50, 14);
     screen.draw(&mut app, *START).unwrap();
@@ -347,6 +348,49 @@ fn switching_screens_writes_the_conversation_to_scrollback_once_and_back() {
 }
 
 #[test]
+fn ctrl_o_expands_and_collapses_a_long_result_in_place() {
+    let (mut screen, mut app) = fullscreen(60, 20, &paragraphs(1));
+    app.apply(&record(RecordBody::ToolCall(ToolCall {
+        op: Seq(5),
+        call_id: "c".to_owned(),
+        tool: "shell".to_owned(),
+        args_display: String::new(),
+    })));
+    app.apply(&record(RecordBody::ToolOutcome(
+        oclank_core::record::ToolOutcome {
+            op: Seq(5),
+            status: oclank_core::record::ToolStatus::Ok,
+            reason: None,
+            error: None,
+            exit: None,
+            duration_ms: 1,
+            result: "one\ntwo\nthree\nfour\nfive".into(),
+            edit: None,
+        },
+    )));
+    screen.draw(&mut app, *START).unwrap();
+    assert!(shown(&screen).contains(&"… +2 lines (ctrl+o to expand)".to_owned()));
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(
+        shown(&screen).contains(&"five".to_owned()),
+        "{:#?}",
+        shown(&screen)
+    );
+    press(
+        &mut app,
+        &mut screen,
+        KeyCode::Char('o'),
+        KeyModifiers::CONTROL,
+    );
+    assert!(!shown(&screen).contains(&"five".to_owned()));
+}
+
+#[test]
 fn starting_leaves_the_main_screen_as_it_was() {
     let lines: Vec<String> = (1..=6).map(|n| format!("$ shell line {n}")).collect();
     let mut backend = TestBackend::with_lines(lines.clone());
@@ -362,6 +406,22 @@ fn starting_leaves_the_main_screen_as_it_was() {
         .leave_fullscreen(None)
         .unwrap();
     assert_eq!(shown(&screen), lines);
+}
+
+#[test]
+fn starting_and_resizing_never_ask_where_the_cursor_is() {
+    let backend = Scripted::new(40, 8);
+    let size = backend.size().unwrap();
+    let mut app = App::new(Arc::default());
+    app.apply(&delta(1, &paragraphs(3)));
+    let mut screen = Screen::start(&mut app, backend, size, 3, Scripted::clone).unwrap();
+    screen.draw(&mut app, *START).unwrap();
+    Scripted::report(&screen, &[Size::new(30, 6)]);
+    screen.draw(&mut app, *START).unwrap();
+    let log = screen.terminal.backend().inner().log.borrow().clone();
+    assert!(log.contains(&Sent::Fullscreen), "{log:?}");
+    assert!(log.contains(&Sent::Output), "{log:?}");
+    assert!(!log.contains(&Sent::Query), "{log:?}");
 }
 
 #[test]

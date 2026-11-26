@@ -6,6 +6,7 @@
 //! until it is jumped or scrolled to the bottom or a message is sent. A
 //! drag selects text, which is copied on release, and a right-click pastes.
 
+use ratatui::backend::{Backend, ClearType};
 use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -428,7 +429,8 @@ impl<B: Surface> Screen<B> {
     }
 
     /// A fullscreen terminal at `size`, its screen cleared, so its first
-    /// frame is drawn whole.
+    /// frame is drawn whole. The backend clears it, since ratatui's clear
+    /// asks the terminal where the cursor is.
     fn open_fullscreen(&mut self, size: Size) -> Result<(), B::Error> {
         let backend = Guarded::new((self.fresh)(self.terminal.backend().inner()), size);
         self.terminal = Terminal::with_options(
@@ -437,19 +439,24 @@ impl<B: Surface> Screen<B> {
                 viewport: Viewport::Fullscreen,
             },
         )?;
-        self.terminal.clear()
+        self.terminal.backend_mut().clear_region(ClearType::All)
     }
 
     /// Draws the conversation above the viewport's contents, at `size`;
-    /// a new width wraps every unit to it again.
-    pub(super) fn update_fullscreen(&mut self, app: &mut App, size: Size) -> Result<(), B::Error> {
+    /// a new width, or a `rewrite`, wraps every unit to it again.
+    pub(super) fn update_fullscreen(
+        &mut self,
+        app: &mut App,
+        size: Size,
+        rewrite: bool,
+    ) -> Result<(), B::Error> {
         if size != self.terminal.size()? {
             self.open_fullscreen(size)?;
         }
         let Some(conversation) = self.conversation.as_mut() else {
             return Ok(());
         };
-        if size.width == conversation.width() {
+        if size.width == conversation.width() && !rewrite {
             conversation.extend(app.take_finished_units(size.width));
         } else {
             conversation.rewrap(app.take_all_finished_units(size.width), size.width);

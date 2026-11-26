@@ -26,6 +26,8 @@ pub(crate) enum Typed {
     Models,
     /// `/config`: the settings, and the status of what's in use.
     Config,
+    /// `/effort`: pick how hard this session's model reasons.
+    Effort,
     /// `/mcp`: the MCP servers and what the start found of them.
     Mcp,
     /// `/compact`: summarize the earlier turns.
@@ -80,7 +82,7 @@ const UNDO_KEEPS: &str =
     "(a command's or an agent's changes stay, except to a file the turn's edits changed)";
 
 /// What `/help` shows after the menu's entries.
-const HELP_REST: [&str; 15] = [
+const HELP_REST: [&str; 16] = [
     "  /<skill> [text]      run a skill with your text",
     "  !command             run a command yourself",
     "  @path                attach a file to your message",
@@ -89,8 +91,9 @@ const HELP_REST: [&str; 15] = [
     "  Alt+Enter, Ctrl+J    a new line",
     "  Esc                  cancel the running turn",
     "  Esc Esc              clear the input, kept in the history",
-    "  Ctrl+C               cancel, clear the input, or quit when it is empty",
+    "  Ctrl+C               cancel, clear the input, or quit on a second press",
     "  Ctrl+D               quit when the input is empty",
+    "  Ctrl+O               show long output whole, or collapse it again",
     "  Ctrl+R               search what you sent earlier",
     "  Ctrl+T               /tasks",
     "  Shift+Tab            switch to ask, auto-edit or read-only in turn",
@@ -145,11 +148,12 @@ pub(crate) enum ModelCommand {
 pub(crate) const MODEL_USAGE: &str = "switch with /model endpoint/model";
 
 /// The interface's own commands, which no skill may be named.
-pub const COMMANDS: [&str; 14] = [
+pub const COMMANDS: [&str; 15] = [
     "compact",
     "config",
     "cost",
     "diff",
+    "effort",
     "help",
     "init",
     "mcp",
@@ -172,6 +176,7 @@ pub(crate) fn parse(text: String) -> Typed {
         Some(("cost", _)) => Typed::Cost,
         Some(("models", _)) => Typed::Models,
         Some(("config", _)) => Typed::Config,
+        Some(("effort", _)) => Typed::Effort,
         Some(("mcp", _)) => Typed::Mcp,
         Some(("compact", _)) => Typed::Compact,
         Some(("undo", _)) => Typed::Undo,

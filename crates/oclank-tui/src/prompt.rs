@@ -1,17 +1,13 @@
 //! The approval menu the keys answer while a prompt is open: yes, no, and
 //! what else the prompt offers, "yes for this session" for edits and reads
-//! outside the workspace, or "always" for a command, which shows the rules
-//! it saves for editing before they are saved, or for a fetch, which saves
-//! its host.
+//! outside the workspace, or "don't ask again" for a command, a fetch or a
+//! server's tool, which saves at once the rules the engine offered. The
+//! request is shown above the question, once.
 
-use std::path::Path;
-
-use crate::mark::{self, Mark};
+use crate::mark;
 use crate::row::Row;
 use crate::screen;
 use oclank_core::frontend::{Command, PromptAnswer};
-use oclank_core::permissions::Decision;
-use oclank_core::permissions::{MAX_ALWAYS_RULES, Rule};
 use oclank_core::record::{Op, SessionId};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::style::{Modifier, Style};
@@ -41,8 +37,8 @@ pub(crate) enum Kind {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Choice {
     Answer(PromptAnswer),
-    /// Opens the rules "always" saves for editing, or for a fetch saves its
-    /// host.
+    /// Saves what "don't ask again" offers: a command's rules, a fetch's
+    /// host or a tool's rule.
     Always,
 }
 
@@ -53,23 +49,13 @@ pub(crate) struct Prompt {
     /// The delegated agent that asks, with its session; `None` for the
     /// session's own prompt.
     agent: Option<(SessionId, String)>,
-    /// What the call will do, as the approval shows it: shown when this
-    /// question opens, and its first line in the heading.
+    /// What the call will do, as the approval shows it above the question.
     display: String,
+    /// The engine's digest of the call, equal for the same call.
+    call: u64,
     /// Choices in the order shown, each with its key and label.
     choices: Vec<(Choice, char, String)>,
     selected: usize,
-    /// The rules being edited after "always", once chosen.
-    editing: Option<Editing>,
-}
-
-/// The rules to save as the user edits them, separated by `;`.
-struct Editing {
-    text: String,
-    /// A byte offset at a character boundary.
-    cursor: usize,
-    /// Why the last Enter saved nothing.
-    problem: Option<String>,
 }
 
 impl Prompt {
@@ -86,19 +72,14 @@ impl Prompt {
             )),
             Kind::Command { always, .. } if !always.is_empty() => {
                 let rules: Vec<String> = always.iter().map(|rule| format!("`{rule}`")).collect();
-                Some((
-                    Choice::Always,
-                    format!("Yes, and don't ask again for {}", rules.join(", ")),
-                ))
+                Some((Choice::Always, format!("{ALWAYS} for {}", rules.join(", "))))
             }
-            Kind::Fetch { host: Some(host) } => Some((
-                Choice::Always,
-                format!("Yes, and don't ask again for {host}"),
-            )),
-            Kind::Tool { rule: Some(rule) } => Some((
-                Choice::Always,
-                format!("Yes, and don't ask again for `{rule}`"),
-            )),
+            Kind::Fetch { host: Some(host) } => {
+                Some((Choice::Always, format!("{ALWAYS} for {host}")))
+            }
+            Kind::Tool { rule: Some(rule) } => {
+                Some((Choice::Always, format!("{ALWAYS} for `{rule}`")))
+            }
             Kind::Outside { read: false }
             | Kind::Command { .. }
             | Kind::Fetch { host: None }
@@ -113,8 +94,8 @@ impl Prompt {
             agent: None,
             choices,
             selected: 0,
-            editing: None,
             display: String::new(),
+            call: 0,
         }
     }
 
@@ -127,8 +108,17 @@ impl Prompt {
     }
 
     /// The prompt showing `display`, what the call will do, above its
-    /// question.
-    pub(crate) fn showing(self, display: &str) -> Self {
+    /// question; "don't ask again" names what it saves only when that isn't
+    /// the display itself.
+    pub(crate) fn showing(mut self, display: &str) -> Self {
+        let command = display.strip_prefix("$ ").unwrap_or(display);
+        if self.saved().as_deref() == Some(command) {
+            for (choice, _, label) in &mut self.choices {
+                if *choice == Choice::Always {
+                    ALWAYS.clone_into(label);
+                }
+            }
+        }
         Self {
             display: display.to_owned(),
             ..self
@@ -145,18 +135,15 @@ impl Prompt {
         self.agent.as_ref().map(|(session, _)| *session)
     }
 
-    /// Whether the rules "always" saves are being edited.
-    pub(crate) const fn editing(&self) -> bool {
-        self.editing.is_some()
+    /// The prompt for the call the engine's digest `call` names.
+    pub(crate) fn for_call(self, call: u64) -> Self {
+        Self { call, ..self }
     }
 
-    /// Inserts pasted text into the rules being edited, on one line.
-    pub(crate) fn paste(&mut self, text: &str) {
-        if let Some(editing) = &mut self.editing {
-            for c in text.chars().filter(|c| !c.is_control()) {
-                editing.edit(KeyCode::Char(c));
-            }
-        }
+    /// Whether this asks for the same call as `other`, offering the same
+    /// answers, whoever asks.
+    pub(crate) fn asks_as(&self, other: &Self) -> bool {
+        self.call == other.call && self.kind == other.kind
     }
 
     /// The operation the prompt asks about.
@@ -165,23 +152,8 @@ impl Prompt {
     }
 
     /// Handles one key: arrows move, Enter takes the selection, a letter
-    /// takes its answer, and Esc answers no. While the rules are edited,
-    /// keys edit them, Enter saves them and Esc goes back to the menu.
+    /// takes its answer, and Esc answers no.
     pub(crate) fn key(&mut self, key: KeyEvent) -> Option<Command> {
-        let session = self.agent_session();
-        if let Some(editing) = &mut self.editing {
-            return match key.code {
-                KeyCode::Esc => {
-                    self.editing = None;
-                    None
-                }
-                KeyCode::Enter => editing.submit(session, self.op),
-                code => {
-                    editing.edit(code);
-                    None
-                }
-            };
-        }
         let choice = match key.code {
             KeyCode::Up => {
                 self.selected = self.selected.saturating_sub(1);
@@ -207,41 +179,33 @@ impl Prompt {
                 op: self.op,
                 answer,
             }),
-            Choice::Always => match &self.kind {
-                Kind::Command { always, .. } => {
-                    let text = always.join("; ");
-                    self.editing = Some(Editing {
-                        cursor: text.len(),
-                        text,
-                        problem: None,
-                    });
-                    None
-                }
-                Kind::Fetch { host: Some(host) } => Some(Command::AnswerAlways {
-                    session: self.agent_session(),
-                    op: self.op,
-                    rules: host.clone(),
-                }),
-                Kind::Tool { rule: Some(rule) } => Some(Command::AnswerAlways {
-                    session: self.agent_session(),
-                    op: self.op,
-                    rules: rule.clone(),
-                }),
-                Kind::Edit
-                | Kind::Outside { .. }
-                | Kind::Fetch { host: None }
-                | Kind::Tool { rule: None } => None,
-            },
+            Choice::Always => self.saved().map(|rules| Command::AnswerAlways {
+                session: self.agent_session(),
+                op: self.op,
+                rules,
+            }),
         }
     }
 
-    /// The heading, naming who asks and repeating the display's first
-    /// line, cut to `width` cells, then the answers with the selected one
-    /// marked; or the rules being edited.
-    pub(crate) fn rows(&self, width: u16) -> Vec<Row> {
-        if let Some(editing) = &self.editing {
-            return editing.rows();
+    /// What "don't ask again" saves: a command's rules separated by `;`, a
+    /// fetch's host or a tool's rule.
+    fn saved(&self) -> Option<String> {
+        match &self.kind {
+            Kind::Command { always, .. } if !always.is_empty() => Some(always.join("; ")),
+            Kind::Fetch { host: Some(saved) } | Kind::Tool { rule: Some(saved) } => {
+                Some(saved.clone())
+            }
+            Kind::Edit
+            | Kind::Outside { .. }
+            | Kind::Command { .. }
+            | Kind::Fetch { host: None }
+            | Kind::Tool { rule: None } => None,
         }
+    }
+
+    /// The question, naming who asks, cut to `width` cells, then the
+    /// answers with the selected one marked.
+    pub(crate) fn rows(&self, width: u16) -> Vec<Row> {
         let (heading, wants) = match self.kind {
             Kind::Edit | Kind::Outside { read: false } => ("Make this change?", "make this change"),
             Kind::Outside { read: true } => {
@@ -255,19 +219,11 @@ impl Prompt {
             Kind::Fetch { .. } => ("Fetch this page?", "fetch this page"),
             Kind::Tool { .. } => ("Use this tool?", "use this tool"),
         };
-        let first = self.display.lines().next().unwrap_or_default();
-        let heading = match &self.agent {
-            Some((_, name)) => format!("{name} wants to {wants}: {first}"),
-            None => format!("{heading} {first}"),
+        let question = match &self.agent {
+            Some((_, name)) => format!("{name} wants to {wants}"),
+            None => heading.to_owned(),
         };
-        let needs_you = format!("{} needs you", Mark::NeedsYou.glyph());
-        let separator = mark::separator();
-        let mut first = Row::default();
-        first.push(&needs_you, Mark::NeedsYou.style());
-        first.push(separator, Style::new());
-        let room = width.saturating_sub(screen::width(&needs_you) + screen::width(separator));
-        first.push(&screen::cut(heading.trim_end(), room), Style::new());
-        let mut rows = vec![first];
+        let mut rows = vec![Row::plain(&screen::cut(&question, width))];
         if let Some((_, name)) = &self.agent {
             rows.push(Row::plain(&format!("o opens {name}'s thread")));
         }
@@ -287,70 +243,8 @@ impl Prompt {
     }
 }
 
-impl Editing {
-    /// Saves the rules when they read as rules, and otherwise says why not.
-    fn submit(&mut self, session: Option<SessionId>, op: Op) -> Option<Command> {
-        match Rule::parse_list(Decision::Allow, &self.text, Path::new("")) {
-            Ok(rules) if rules.len() <= MAX_ALWAYS_RULES => Some(Command::AnswerAlways {
-                session,
-                op,
-                rules: self.text.clone(),
-            }),
-            Ok(_) => {
-                self.problem = Some(format!("At most {MAX_ALWAYS_RULES} rules."));
-                None
-            }
-            Err(error) => {
-                self.problem = Some(format!("Not saved: {error}."));
-                None
-            }
-        }
-    }
-
-    /// Types, deletes or moves the cursor.
-    fn edit(&mut self, code: KeyCode) {
-        let before = self.text[..self.cursor]
-            .chars()
-            .next_back()
-            .map_or(0, char::len_utf8);
-        let after = self.text[self.cursor..]
-            .chars()
-            .next()
-            .map_or(0, char::len_utf8);
-        match code {
-            KeyCode::Char(c) => {
-                self.text.insert(self.cursor, c);
-                self.cursor += c.len_utf8();
-            }
-            KeyCode::Backspace if before > 0 => {
-                self.cursor -= before;
-                self.text.remove(self.cursor);
-            }
-            KeyCode::Delete if after > 0 => {
-                self.text.remove(self.cursor);
-            }
-            KeyCode::Left => self.cursor -= before,
-            KeyCode::Right => self.cursor += after,
-            KeyCode::Home => self.cursor = 0,
-            KeyCode::End => self.cursor = self.text.len(),
-            _ => {}
-        }
-    }
-
-    fn rows(&self) -> Vec<Row> {
-        let mut line = Row::default();
-        line.push(mark::selector(), Style::new());
-        line.push(&self.text[..self.cursor], Style::new());
-        line.push("▏", Style::new().add_modifier(Modifier::BOLD));
-        line.push(&self.text[self.cursor..], Style::new());
-        let mut rows = vec![
-            Row::plain("Save these rules? Separate them with ;. Enter saves, Esc goes back."),
-            line,
-        ];
-        rows.extend(self.problem.as_deref().map(Row::plain));
-        rows
-    }
-}
+/// The second choice of a prompt that saves what it allows.
+const ALWAYS: &str = "Yes, and don't ask again";
 
 #[cfg(test)]
 mod tests {
@@ -386,16 +280,26 @@ mod tests {
         prompt.rows(80).iter().map(Row::text).collect()
     }
 
+    fn command_prompt(always: &[&str], display: &str) -> Prompt {
+        Prompt::new(
+            Seq(7),
+            Kind::Command {
+                always: always.iter().map(|&rule| rule.to_owned()).collect(),
+                outside_sandbox: false,
+            },
+        )
+        .showing(display)
+    }
+
     #[test]
-    fn a_heading_is_cut_to_the_width_in_cells_with_wide_characters_and_tabs() {
-        let wide = Prompt::new(Seq(7), Kind::Edit).showing(&format!("touch {}", "字".repeat(20)));
-        let heading = wide.rows(40)[0].text();
-        assert!(heading.ends_with('…'), "{heading}");
-        assert!(screen::fitting_prefix(&heading, 40) == heading, "{heading}");
-        let tabbed = Prompt::new(Seq(7), Kind::Edit).showing("printf 'a\tb'");
-        let heading = tabbed.rows(80)[0].text();
-        assert!(!heading.contains('\t'), "{heading}");
-        assert!(!heading.ends_with('…'), "{heading}");
+    fn the_question_names_who_asks_cut_to_the_width_without_the_request() {
+        let prompt = command_prompt(&[], "$ make");
+        assert_eq!(labels(&prompt)[0], "Run this command?");
+        let agent = command_prompt(&[], "$ make").asked_by(SessionId::generate(), "字".repeat(30));
+        let question = agent.rows(40)[0].text();
+        assert!(question.ends_with('…'), "{question}");
+        assert_eq!(screen::fitting_prefix(&question, 40), question);
+        assert!(!question.contains("make"), "{question}");
     }
 
     #[test]
@@ -431,9 +335,9 @@ mod tests {
 
     #[test]
     fn outside_reads_offer_the_directory_for_the_session_and_outside_edits_do_not() {
-        let mut read = Prompt::new(Seq(7), Kind::Outside { read: true });
+        let mut read = Prompt::new(Seq(7), Kind::Outside { read: true }).showing("read /etc/hosts");
         let rows = labels(&read);
-        assert_eq!(rows[0], "● needs you · Read outside the workspace?");
+        assert_eq!(rows[0], "Read outside the workspace?");
         assert!(
             rows[2].contains("allow reads in this directory"),
             "{rows:?}"
@@ -448,72 +352,44 @@ mod tests {
     }
 
     #[test]
-    fn always_opens_the_rules_for_editing_and_enter_saves_them() {
-        let always = vec!["npm run".to_owned()];
-        let mut prompt = Prompt::new(
-            Seq(7),
-            Kind::Command {
-                always,
-                outside_sandbox: false,
-            },
+    fn dont_ask_again_saves_the_offered_rules_at_once_and_names_them_when_they_differ() {
+        let mut prompt = command_prompt(
+            &["oclank doctor", "echo 'exit=$?'"],
+            "$ oclank doctor 2>&1; echo \"exit=$?\"",
         );
-        assert_eq!(command(&mut prompt, KeyCode::Char('a')), None);
-        assert_eq!(labels(&prompt)[1], "❯ npm run▏");
-        for c in " build".chars() {
-            assert_eq!(command(&mut prompt, KeyCode::Char(c)), None);
-        }
-        assert_eq!(
-            command(&mut prompt, KeyCode::Enter),
-            Some(Command::AnswerAlways {
-                session: None,
-                op: Seq(7),
-                rules: "npm run build".to_owned()
-            })
-        );
-    }
-
-    #[test]
-    fn an_edit_that_is_not_a_rule_is_explained_and_esc_goes_back() {
-        let always = vec!["make".to_owned()];
-        let mut prompt = Prompt::new(
-            Seq(7),
-            Kind::Command {
-                always,
-                outside_sandbox: false,
-            },
-        );
-        command(&mut prompt, KeyCode::Char('a'));
-        for code in [
-            KeyCode::Home,
-            KeyCode::Delete,
-            KeyCode::Delete,
-            KeyCode::Right,
-        ] {
-            command(&mut prompt, code);
-        }
-        assert_eq!(labels(&prompt)[1], "❯ k▏e");
-        command(&mut prompt, KeyCode::End);
-        for c in " > out".chars() {
-            command(&mut prompt, KeyCode::Char(c));
-        }
-        assert_eq!(command(&mut prompt, KeyCode::Enter), None);
-        assert!(labels(&prompt)[2].starts_with("Not saved: a rule is a command prefix"));
-        assert_eq!(command(&mut prompt, KeyCode::Esc), None);
-        assert_eq!(labels(&prompt)[0], "● needs you · Run this command?");
-        assert_eq!(
-            answer(&mut prompt, KeyCode::Char('n')),
-            Some(PromptAnswer::No)
-        );
-    }
-
-    #[test]
-    fn a_fetch_offers_always_for_its_host_and_saves_it_at_once() {
-        let host = Some("example.com".to_owned());
-        let mut prompt = Prompt::new(Seq(7), Kind::Fetch { host });
         assert_eq!(
             labels(&prompt),
             [
-                "● needs you · Fetch this page?",
+                "Run this command?",
+                "❯ Yes (y)",
+                "  Yes, and don't ask again for `oclank doctor`, `echo 'exit=$?'` (a)",
+                "  No (n)",
+            ]
+        );
+        assert_eq!(
+            command(&mut prompt, KeyCode::Char('a')),
+            Some(Command::AnswerAlways {
+                session: None,
+                op: Seq(7),
+                rules: "oclank doctor; echo 'exit=$?'".to_owned()
+            })
+        );
+        let same = command_prompt(&["npm test"], "$ npm test");
+        assert_eq!(labels(&same)[2], "  Yes, and don't ask again (a)");
+        let mut plain = command_prompt(&[], "$ rm -rf build");
+        assert_eq!(labels(&plain).len(), 3);
+        assert_eq!(answer(&mut plain, KeyCode::Char('a')), None);
+    }
+
+    #[test]
+    fn a_fetch_offers_dont_ask_again_for_its_host() {
+        let host = Some("example.com".to_owned());
+        let mut prompt =
+            Prompt::new(Seq(7), Kind::Fetch { host }).showing("fetch https://example.com/a");
+        assert_eq!(
+            labels(&prompt),
+            [
+                "Fetch this page?",
                 "❯ Yes (y)",
                 "  Yes, and don't ask again for example.com (a)",
                 "  No (n)",
@@ -532,38 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn a_command_offers_always_naming_the_rules_it_saves() {
-        let always = vec!["cargo build".to_owned(), "npm test".to_owned()];
-        let mut prompt = Prompt::new(
-            Seq(7),
-            Kind::Command {
-                always,
-                outside_sandbox: false,
-            },
-        );
-        assert_eq!(
-            labels(&prompt),
-            [
-                "● needs you · Run this command?",
-                "❯ Yes (y)",
-                "  Yes, and don't ask again for `cargo build`, `npm test` (a)",
-                "  No (n)",
-            ]
-        );
-        assert_eq!(command(&mut prompt, KeyCode::Char('a')), None);
-        assert!(labels(&prompt)[0].starts_with("Save these rules?"));
-        let mut plain = Prompt::new(
-            Seq(7),
-            Kind::Command {
-                always: Vec::new(),
-                outside_sandbox: false,
-            },
-        );
-        assert_eq!(labels(&plain).len(), 3);
-        assert_eq!(answer(&mut plain, KeyCode::Char('a')), None);
-    }
-
-    #[test]
     fn a_command_to_run_outside_the_sandbox_says_so() {
         let prompt = Prompt::new(
             Seq(7),
@@ -571,7 +415,8 @@ mod tests {
                 always: Vec::new(),
                 outside_sandbox: true,
             },
-        );
-        assert_eq!(labels(&prompt)[0], "● needs you · Run outside the sandbox?");
+        )
+        .showing("$ git push");
+        assert_eq!(labels(&prompt)[0], "Run outside the sandbox?");
     }
 }

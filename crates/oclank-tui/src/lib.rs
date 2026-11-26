@@ -30,7 +30,7 @@ pub use app::{App, McpStart, SandboxCheck, Start};
 pub use command::COMMANDS;
 pub use mark::{use_no_color, use_plain_forms};
 pub use row::inert;
-pub use terminal::{restore, run};
+pub use terminal::{ask_trust, restore, run};
 
 #[cfg(test)]
 mod testing;

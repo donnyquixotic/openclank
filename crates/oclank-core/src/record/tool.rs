@@ -43,6 +43,11 @@ pub struct ApprovalRequested {
     /// Whether it asks to run a command outside the sandbox.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside_sandbox: bool,
+    /// A digest of the call's tool and arguments, equal for the same call
+    /// in this run, so a front-end can tell two requests for one call from
+    /// two that only display alike; 0 in records written before it.
+    #[serde(default)]
+    pub call: u64,
 }
 
 /// The answer to an approval prompt.

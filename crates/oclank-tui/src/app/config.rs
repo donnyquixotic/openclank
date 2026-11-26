@@ -25,7 +25,8 @@ const MODES: [PermissionMode; 4] = [
     PermissionMode::FullAuto,
 ];
 
-const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::High, Effort::Max];
+/// The effort levels, lowest first.
+pub(super) const EFFORTS: [Effort; 4] = [Effort::Low, Effort::Medium, Effort::High, Effort::Max];
 
 const VIEWS: [View; 3] = [View::Minimal, View::Normal, View::Verbose];
 
@@ -68,6 +69,37 @@ impl App {
                 "The settings can't be changed until the file is fixed: {error}"
             )]),
         }
+    }
+
+    /// Whether the session's model takes an effort level.
+    fn model_reasons(&self) -> bool {
+        self.status
+            .model()
+            .and_then(|model| model.parse::<ModelRef>().ok())
+            .zip(self.reasoning.as_ref())
+            .is_some_and(|(model, reasons)| reasons(&model))
+    }
+
+    /// Lists the effort levels `/effort` sets for this session, the one in
+    /// force marked, or says the model takes none.
+    pub(super) fn pick_effort(&mut self) {
+        if !self.model_reasons() {
+            let model = self.status.model().unwrap_or("This model");
+            self.transcript
+                .notice(&[format!("{model} takes no effort level.")]);
+            return;
+        }
+        let levels: Vec<Option<Effort>> = iter::once(None).chain(EFFORTS.map(Some)).collect();
+        let current = levels
+            .iter()
+            .position(|level| *level == self.status.effort())
+            .unwrap_or(0);
+        let items = levels
+            .iter()
+            .map(|level| self.label(&Change::Effort(*level)))
+            .collect();
+        self.picker = Picker::new("Effort for this session:", items, current)
+            .map(|picker| (picker.with_current(current), Picking::Effort));
     }
 
     /// Opens the Status tab: the version, the session's model, what the
@@ -165,7 +197,7 @@ impl App {
     fn take_effect(&mut self, change: &Change) -> Option<Command> {
         match *change {
             Change::Effort(effort) => Some(Command::SetEffort(effort)),
-            Change::View(view) => {
+            Change::Output(view) => {
                 self.transcript.set_view(view);
                 None
             }
@@ -200,16 +232,11 @@ impl App {
             Setting::Model => models().map(Change::Model).collect(),
             Setting::Mode => MODES.map(Change::Mode).to_vec(),
             Setting::Effort => {
-                let reasons = self
-                    .status
-                    .model()
-                    .and_then(|model| model.parse::<ModelRef>().ok())
-                    .zip(self.reasoning.as_ref())
-                    .is_some_and(|(model, reasons)| reasons(&model));
+                let reasons = self.model_reasons();
                 let levels = EFFORTS.into_iter().filter(|_| reasons).map(Some);
                 iter::once(None).chain(levels).map(Change::Effort).collect()
             }
-            Setting::View => VIEWS.map(Change::View).to_vec(),
+            Setting::Output => VIEWS.map(Change::Output).to_vec(),
             Setting::Planner => roles().map(Change::Planner).collect(),
             Setting::Reviewer => roles().map(Change::Reviewer).collect(),
             Setting::Agents => roles().map(Change::Agents).collect(),
@@ -226,7 +253,7 @@ impl App {
             Setting::Model => Change::Model(values.model.clone()?),
             Setting::Mode => Change::Mode(values.mode.unwrap_or(PermissionMode::Ask)),
             Setting::Effort => Change::Effort(values.effort),
-            Setting::View => Change::View(values.view),
+            Setting::Output => Change::Output(values.output),
             Setting::Planner => Change::Planner(values.planner.clone()),
             Setting::Reviewer => Change::Reviewer(values.reviewer.clone()),
             Setting::Agents => Change::Agents(values.agents.clone()),
@@ -254,7 +281,7 @@ impl App {
             Change::Mode(mode) => mode_name(*mode).to_owned(),
             Change::Effort(None) => "model default".to_owned(),
             Change::Effort(Some(effort)) => effort_name(*effort).to_owned(),
-            Change::View(view) => view_name(*view).to_owned(),
+            Change::Output(view) => view_name(*view).to_owned(),
             Change::Network(true) => "on".to_owned(),
             Change::Network(false) => "off".to_owned(),
             Change::Screen(screen) => screen_name(*screen).to_owned(),
