@@ -345,27 +345,37 @@ fn up_reaches_prompts_sent_earlier_and_what_is_sent_is_kept_redacted() {
 }
 
 #[test]
-fn resuming_an_older_session_keeps_the_projects_order_for_up() {
+fn up_reaches_a_resumed_sessions_newest_message_then_the_projects_history_after_it() {
     struct Dropped;
     impl crate::settings::Prompts for Dropped {
         fn keep(&self, _: &str) -> Result<(), String> {
             Ok(())
         }
     }
-    let earlier = vec!["sent in the older one".to_owned(), "sent since".to_owned()];
-    let mut app = app().with_prompts(Box::new(Dropped), earlier);
-    app.history(&[Record {
+    let sent = |text: &str| Record {
         seq: Seq(3),
         session: SessionId::generate(),
         at: String::new(),
         body: RecordBody::UserInput(UserInput {
-            text: "sent in the older one".to_owned(),
+            text: text.to_owned(),
             source: InputSource::Tui,
             state: InputState::Immediate,
         }),
-    }]);
-    app.key(key(KeyCode::Up));
-    assert!(screen(&app).contains("❯ sent since"), "{}", screen(&app));
+    };
+    let mut older = app();
+    older.history(&[sent("one"), sent("two"), sent("one")]);
+    older.key(key(KeyCode::Up));
+    assert!(screen(&older).contains("❯ one"), "the last one sent");
+    let mut resumed = app();
+    resumed.history(&[sent("sent in the older one")]);
+    let earlier = vec!["sent in the older one".to_owned(), "sent since".to_owned()];
+    let mut resumed = resumed.with_prompts(Box::new(Dropped), earlier);
+    resumed.key(key(KeyCode::Up));
+    assert!(
+        screen(&resumed).contains("❯ sent since"),
+        "{}",
+        screen(&resumed)
+    );
 }
 
 #[test]

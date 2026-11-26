@@ -91,14 +91,6 @@ impl Input {
         self.remember(text);
     }
 
-    /// Adds `text`, sent earlier, to the history unless it's blank or there
-    /// already, leaving the entries' order as it was.
-    pub(crate) fn recall_earlier(&mut self, text: String) {
-        if !text.trim().is_empty() && !self.history.contains(&text) {
-            self.history.push(text);
-        }
-    }
-
     /// Adds `text` to the history as its newest entry, unless it's blank;
     /// an earlier entry of the same text leaves, so each is there once.
     pub(crate) fn remember(&mut self, text: String) {

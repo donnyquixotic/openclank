@@ -235,7 +235,7 @@ impl App {
 
     /// The interface keeping what you send in `prompts`, with Up and Ctrl+R
     /// reaching `earlier`, what you sent in this project before, oldest
-    /// first.
+    /// first, after any history a resumed session gave it.
     #[must_use]
     pub fn with_prompts(mut self, prompts: Box<dyn Prompts>, earlier: Vec<String>) -> Self {
         for text in earlier {
@@ -338,7 +338,7 @@ impl App {
                     if input.source == InputSource::Tui
                         && !command::written_for_you(&input.text) =>
                 {
-                    self.input.recall_earlier(input.text.clone());
+                    self.input.remember(input.text.clone());
                 }
                 _ => {}
             }

@@ -88,12 +88,13 @@ fn append(path: &Path, line: &[u8]) -> io::Result<()> {
         .read(true)
         .append(true)
         .open(path)?;
-    let mut last = [0];
-    let cut = file.seek(SeekFrom::End(-1)).is_ok()
-        && file.read_exact(&mut last).is_ok()
-        && last[0] != b'\n';
-    if cut {
-        file.write_all(b"\n")?;
+    if file.metadata()?.len() > 0 {
+        let mut last = [0];
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            file.write_all(b"\n")?;
+        }
     }
     file.write_all(line)
 }
