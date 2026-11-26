@@ -446,6 +446,27 @@ fn an_mcp_servers_name_is_letters_digits_hyphens_and_single_underscores_not_endi
 }
 
 #[test]
+fn the_theme_and_its_colours_are_read_and_a_colour_that_isnt_rrggbb_is_named() {
+    let config = load_text(
+        "theme = \"dark\"\n[colors]\nneeds_you = \"#ff8000\"\n",
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(config.theme, Theme::Dark);
+    assert_eq!(
+        config.colors,
+        Overrides::from([(Role::NeedsYou, Rgb::parse("#ff8000").unwrap())])
+    );
+    assert_eq!(
+        problem("[colors]\nfailed = \"red\"\n").to_string(),
+        "`[colors]`: `red` isn't a colour written as #rrggbb"
+    );
+    assert!(load_text("[colors]\nbackground = \"#000000\"\n", None).is_err());
+    assert!(load_text("theme = \"solarized\"\n", None).is_err());
+}
+
+#[test]
 fn the_judge_is_a_role_beside_the_others() {
     let config = load_text("[roles]\njudge = \"openrouter/vendor/small\"\n", None)
         .unwrap()

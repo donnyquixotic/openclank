@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::{Constraint, Layout, Position, Rect, Size};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
@@ -23,6 +23,7 @@ use super::{Screen, Surface, fitted};
 use crate::app::App;
 use crate::row::Join;
 use crate::screen::Fitted;
+use crate::theme::{self, Role};
 
 /// How many rows a notch of the wheel scrolls.
 const NOTCH: isize = 3;
@@ -238,7 +239,7 @@ impl Conversation {
         {
             shown.truncate(room - 1);
             shown.resize(room - 1, Line::default());
-            shown.push(Line::styled(foot, Style::new().add_modifier(Modifier::DIM)));
+            shown.push(Line::styled(foot, theme::style(Role::Dim)));
         }
         frame.render_widget(Paragraph::new(shown), area);
         if let Some(selection) = self.selection {

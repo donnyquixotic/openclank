@@ -3,7 +3,7 @@
 //! and the sandbox.
 
 use oclank_core::record::Binding;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::Span;
 
 use super::App;
@@ -11,6 +11,7 @@ use super::tasks::counted;
 use crate::mark::{self, Mark};
 use crate::menu::Menu;
 use crate::row::Row;
+use crate::theme::{self, Role};
 
 /// The cells a check's name and the space after it take.
 const NAME: usize = 9;
@@ -99,7 +100,7 @@ fn start_rows(start: &Start) -> Vec<Row> {
     let found = Style::new();
     let sandbox = match start.sandbox {
         SandboxCheck::NotChecked => {
-            let dim = Style::new().add_modifier(Modifier::DIM);
+            let dim = theme::style(Role::Dim);
             let text = format!("not checked{sep}oclank doctor checks it");
             check(Mark::Waiting, "sandbox", &text, dim)
         }
@@ -135,6 +136,8 @@ fn check(mark: Mark, name: &str, text: &str, style: Style) -> Row {
 #[cfg(test)]
 mod tests {
     use ratatui::style::Color;
+
+    use ratatui::style::Modifier;
 
     use super::*;
     use crate::testing::{draw, texts};

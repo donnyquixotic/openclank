@@ -5,9 +5,10 @@
 //! file names and the user's input never pass through here, so they keep
 //! their Unicode.
 
+use crate::theme::{self, Role};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
 /// Whether the plain forms are drawn.
@@ -68,13 +69,13 @@ impl Mark {
         }
     }
 
-    pub(crate) const fn style(self) -> Style {
+    pub(crate) fn style(self) -> Style {
         match self {
-            Self::Waiting | Self::Stopped => Style::new().add_modifier(Modifier::DIM),
+            Self::Waiting | Self::Stopped => theme::style(Role::Dim),
             Self::Working => Style::new().add_modifier(Modifier::BOLD),
-            Self::Finished => Style::new().fg(Color::Green),
-            Self::NeedsYou => Style::new().fg(Color::Yellow),
-            Self::Failed => Style::new().fg(Color::Red),
+            Self::Finished => theme::style(Role::Finished),
+            Self::NeedsYou => theme::style(Role::NeedsYou),
+            Self::Failed => theme::style(Role::Failed),
             Self::Step => Style::new(),
         }
     }
@@ -87,7 +88,7 @@ impl Mark {
 
 /// The working mark's style in its `second` of running: bold and dim by
 /// turns, so it moves once a second.
-pub(crate) const fn working_at(second: u64) -> Style {
+pub(crate) fn working_at(second: u64) -> Style {
     if second.is_multiple_of(2) {
         Mark::Working.style()
     } else {
@@ -132,6 +133,8 @@ pub(crate) fn rule() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::style::Color;
+
     use super::*;
 
     #[test]

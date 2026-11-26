@@ -5,11 +5,12 @@
 //! and footnotes read as they were written.
 
 use pulldown_cmark::{Alignment, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::Span;
 
 use crate::row::Row;
 use crate::screen;
+use crate::theme::{self, Role};
 
 /// `source` as rows, in order.
 pub(crate) fn render(source: &str) -> Vec<Row> {
@@ -59,12 +60,12 @@ struct Table {
     head: usize,
 }
 
-const fn code_style() -> Style {
-    Style::new().fg(Color::Cyan)
+fn code_style() -> Style {
+    theme::style(Role::Accent)
 }
 
-const fn dim() -> Style {
-    Style::new().add_modifier(Modifier::DIM)
+fn dim() -> Style {
+    theme::style(Role::Dim)
 }
 
 impl Renderer {

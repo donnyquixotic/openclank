@@ -13,13 +13,13 @@ use oclank_core::redact::{MARKER, Redactor};
 use ratatui::buffer::CellWidth;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Position;
-use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::mark;
 use crate::row::{self, HANG};
 use crate::screen;
+use crate::theme::{self, Role};
 
 /// The text being written, the cursor in it, and what was submitted before.
 #[derive(Debug, Default)]
@@ -369,10 +369,7 @@ impl Input {
                 let (found, _) = Laid::out(&shown, usize::MAX, width, prompt, hang).into_parts();
                 lines.extend(found);
             }
-            None => lines.push(Line::styled(
-                "no match",
-                Style::new().add_modifier(Modifier::DIM),
-            )),
+            None => lines.push(Line::styled("no match", theme::style(Role::Dim))),
         }
         (lines, cursor)
     }

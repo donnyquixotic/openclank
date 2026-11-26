@@ -22,6 +22,7 @@ use super::{Restore, Surface};
 use crate::mark;
 use crate::row::Row;
 use crate::screen;
+use crate::theme::{self, Role};
 
 /// What trusting a folder allows.
 const WHAT: &str = "Trust this folder? OpenClank and the models you use can read, edit and run \
@@ -142,7 +143,7 @@ fn draw(frame: &mut Frame<'_>, folder: &str, selected: usize, scrolled: u16) -> 
     let [told, asked] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(5)]).areas(frame.area());
     let width = told.width;
-    let dim = Style::new().add_modifier(Modifier::DIM);
+    let dim = theme::style(Role::Dim);
     let mut lines = vec![
         Line::styled("Folder access", Style::new().add_modifier(Modifier::BOLD)),
         Line::raw(crate::row::sanitize(folder).into_owned()),
