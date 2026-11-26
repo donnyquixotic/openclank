@@ -93,7 +93,8 @@ fn with_mcp_servers(mut report: Report, dir: Option<&Path>) -> Report {
     let config = dir.and_then(|dir| config::load(dir, None).ok().flatten());
     let here = env::current_dir().unwrap_or_default();
     let servers = config.map(|config| config.mcp_servers).unwrap_or_default();
-    for (name, said) in crate::mcp::status(&servers, &here) {
+    let proxy = connect::proxy().unwrap_or_default();
+    for (name, said) in crate::mcp::status(&servers, &here, &proxy) {
         let subject = format!("mcp {name}");
         report.checks.push(match said {
             Ok(detail) => Check::new(Status::Ok, subject, detail),

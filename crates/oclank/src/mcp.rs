@@ -1,12 +1,14 @@
-//! The MCP servers in your own configuration: each a program started in its
+//! The MCP servers in your own configuration. A program is started in its
 //! own process group, or on Windows its own job, and spoken to over its
-//! standard input and output, one JSON-RPC message a line. A server
-//! answering `server/discover` speaks the current protocol, every request
-//! carrying its version; any other answer falls back to the `initialize`
-//! handshake of earlier versions. Only tools are used. When the session
-//! ends, each server's input closes, and its group gets an interrupt, then
-//! a kill 50 ms later, as a stopped command does; on Windows its job ends
-//! 50 ms later.
+//! standard input and output, one JSON-RPC message a line. A server at an
+//! address gets each message as its own POST, on a small runtime of its
+//! own, and a stop closes the request. A server answering
+//! `server/discover` speaks the current protocol, every request carrying
+//! its version; any other answer falls back to the `initialize` handshake
+//! of earlier versions, and to the session it names. Only tools are used.
+//! When the session ends, each program's input closes, and its group gets
+//! an interrupt, then a kill 50 ms later, as a stopped command does; on
+//! Windows its job ends 50 ms later.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead as _, BufReader, Write as _};
@@ -22,10 +24,13 @@ use oclank_core::provider::ToolSpec;
 use oclank_core::record::JsonObject;
 use oclank_core::tools::Stop;
 use oclank_core::tools::mcp::{McpError, McpResult, McpServers, PREFIX};
+use oclank_providers::Proxy;
+use oclank_providers::mcp_http::McpHttp;
 use serde_json::{Value, json};
+use tokio::runtime::{Handle, Runtime};
 use tokio_util::sync::CancellationToken;
 
-use crate::config::McpServer;
+use crate::config::{HttpServer, McpServer, Transport};
 
 mod content;
 
@@ -68,13 +73,19 @@ pub(crate) fn start(
     servers: &BTreeMap<String, McpServer>,
     workspace: &Path,
     excluded: &[String],
+    proxy: &Proxy,
 ) -> (Servers, Vec<String>) {
     let started: Vec<_> = thread::scope(|scope| {
         let handles: Vec<_> = servers
             .iter()
             .filter(|(_, server)| starts_in(server, workspace))
             .map(|(name, server)| {
-                scope.spawn(move || (name, Client::start(name, server, workspace, excluded)))
+                scope.spawn(move || {
+                    (
+                        name,
+                        Client::start(name, server, workspace, excluded, proxy),
+                    )
+                })
             })
             .collect();
         handles
@@ -102,12 +113,13 @@ pub(crate) fn start(
 pub(crate) fn status(
     servers: &BTreeMap<String, McpServer>,
     workspace: &Path,
+    proxy: &Proxy,
 ) -> Vec<(String, Result<String, String>)> {
     servers
         .iter()
         .map(|(name, server)| {
             let said = if starts_in(server, workspace) {
-                Client::start(name, server, workspace, &[]).map(|(_client, listed)| {
+                Client::start(name, server, workspace, &[], proxy).map(|(_client, listed)| {
                     let tools: Vec<String> = offered(name, server.enabled_tools.as_deref(), listed)
                         .into_iter()
                         .map(|(tool, _)| tool.name)
@@ -229,17 +241,39 @@ impl McpServers for Servers {
     }
 }
 
-/// A started server: its process, its input, and the requests waiting for
-/// its answers.
+/// A started server, how it is reached, and the protocol it was agreed on.
 struct Client {
+    link: Link,
+    next_id: AtomicU64,
+    /// Whether requests carry the current protocol's version.
+    current: AtomicBool,
+}
+
+/// How a started server's messages travel.
+enum Link {
+    Program(Program),
+    Http(Http),
+}
+
+/// A program started for the session: its process, its input, and the
+/// requests waiting for its answers.
+struct Program {
     child: Mutex<Process>,
     /// Lines for the thread that writes the server's input, so a server
     /// that stops reading never blocks a request; `None` once closed.
     input: Mutex<Option<Sender<String>>>,
     waiting: Arc<Mutex<HashMap<u64, Sender<Answer>>>>,
-    next_id: AtomicU64,
-    /// Whether requests carry the current protocol's version.
-    current: AtomicBool,
+}
+
+/// A server at an address, posted to on a runtime of its own.
+struct Http {
+    server: Arc<McpHttp>,
+    handle: Handle,
+    /// `None` only once dropped.
+    runtime: Option<Runtime>,
+    /// The session a server on the earlier protocol named, which later
+    /// messages carry.
+    session: Mutex<Option<String>>,
 }
 
 /// A server's answer to one request.
@@ -253,32 +287,40 @@ impl Client {
         server: &McpServer,
         workspace: &Path,
         excluded: &[String],
+        proxy: &Proxy,
     ) -> Result<(Self, Vec<ToolSpec>), String> {
-        let mut command = Command::new(&server.command);
-        command
-            .args(&server.args)
-            .current_dir(server.cwd.as_deref().unwrap_or(workspace))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        for variable in excluded {
-            command.env_remove(variable);
-        }
-        for (variable, value) in &server.env {
-            command.env(variable, expand(value));
-        }
-        let (child, input, output) =
-            spawn(command).map_err(|error| format!("`{}`: {error}", server.command))?;
+        let link = match &server.transport {
+            Transport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                let mut program = Command::new(command);
+                program
+                    .args(args)
+                    .current_dir(cwd.as_deref().unwrap_or(workspace))
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                for variable in excluded {
+                    program.env_remove(variable);
+                }
+                for (variable, value) in env {
+                    program.env(variable, expand(value));
+                }
+                Link::Program(
+                    Program::start(name, program)
+                        .map_err(|error| format!("`{command}`: {error}"))?,
+                )
+            }
+            Transport::Http(server) => Link::Http(Http::new(name, server, proxy)?),
+        };
         let client = Self {
-            child: Mutex::new(child),
-            input: Mutex::new(input.map(|input| write(name, input))),
-            waiting: Arc::default(),
+            link,
             next_id: AtomicU64::new(1),
             current: AtomicBool::new(true),
         };
-        if let Some(output) = output {
-            client.read(name, BufReader::new(output));
-        }
         let stop = Stop::new(CancellationToken::new(), Instant::now() + STARTUP);
         let failed = |error: McpError| match error {
             McpError::Stopped(_) => format!("no answer within {} seconds", STARTUP.as_secs()),
@@ -310,7 +352,11 @@ impl Client {
             }),
             stop,
         )?;
-        self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
+        self.link.notify(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            self.version(),
+            stop,
+        )
     }
 
     /// Every tool the server lists, page by page.
@@ -339,6 +385,15 @@ impl Client {
         }
     }
 
+    /// The protocol version requests name.
+    fn version(&self) -> &'static str {
+        if self.current.load(Ordering::Relaxed) {
+            CURRENT
+        } else {
+            LEGACY
+        }
+    }
+
     /// Sends `method` with `params` and waits for its answer until `stop`
     /// fires, when the server is told the request is cancelled.
     fn request(&self, method: &str, mut params: Value, stop: &Stop) -> Result<Value, McpError> {
@@ -355,11 +410,88 @@ impl Client {
                 }),
             );
         }
+        let message = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let waited = self.link.exchange(id, &message, self.version(), stop);
+        if matches!(waited, Err(McpError::Stopped(_))) {
+            // A late answer finds nothing waiting, and is dropped.
+            self.link.cancel(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/cancelled",
+                    "params": { "requestId": id, "reason": "The user or the call's timeout stopped it." },
+                }),
+                self.version(),
+            );
+        }
+        waited
+    }
+
+    /// Whether the server can still answer: a program still running, or
+    /// any server at an address.
+    fn alive(&self) -> bool {
+        match &self.link {
+            Link::Program(program) => program.alive(),
+            Link::Http(_) => true,
+        }
+    }
+}
+
+impl Link {
+    /// Sends `message`, the request `id`, as `version` names, and waits for
+    /// its answer until `stop` fires.
+    fn exchange(
+        &self,
+        id: u64,
+        message: &Value,
+        version: &str,
+        stop: &Stop,
+    ) -> Result<Value, McpError> {
+        match self {
+            Self::Program(program) => program.exchange(id, message, stop),
+            Self::Http(http) => http.exchange(message, version, stop),
+        }
+    }
+
+    /// Sends the notification `message`, waiting until `stop` for a
+    /// server at an address to take it.
+    fn notify(&self, message: &Value, version: &str, stop: &Stop) -> Result<(), McpError> {
+        match self {
+            Self::Program(program) => program.send(message),
+            Self::Http(http) => http.exchange(message, version, stop).map(drop),
+        }
+    }
+
+    /// Sends the notification `message` without waiting for it.
+    fn cancel(&self, message: &Value, version: &str) {
+        match self {
+            Self::Program(program) => drop(program.send(message)),
+            Self::Http(http) => http.send_later(message, version),
+        }
+    }
+}
+
+impl Program {
+    /// Starts `program` in its own group or job, with the threads that
+    /// write its input and read its answers.
+    fn start(name: &str, program: Command) -> std::io::Result<Self> {
+        let (child, input, output) = spawn(program)?;
+        let program = Self {
+            child: Mutex::new(child),
+            input: Mutex::new(input.map(|input| write(name, input))),
+            waiting: Arc::default(),
+        };
+        if let Some(output) = output {
+            program.read(name, BufReader::new(output));
+        }
+        Ok(program)
+    }
+
+    /// Sends the request `id` and waits for its answer until `stop` fires
+    /// or the server exits.
+    fn exchange(&self, id: u64, message: &Value, stop: &Stop) -> Result<Value, McpError> {
         let (answered, answer) = mpsc::channel();
         lock(&self.waiting).insert(id, answered);
-        let sent =
-            self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
-        let waited = sent.and_then(|()| {
+        let waited = self.send(message).and_then(|()| {
             loop {
                 if let Err(stopped) = stop.check() {
                     break Err(McpError::Stopped(stopped));
@@ -376,18 +508,8 @@ impl Client {
             }
         });
         lock(&self.waiting).remove(&id);
-        if matches!(waited, Err(McpError::Stopped(_))) {
-            // A late answer finds nothing waiting, and is dropped.
-            self.send(&json!({
-                "jsonrpc": "2.0",
-                "method": "notifications/cancelled",
-                "params": { "requestId": id, "reason": "The user or the call's timeout stopped it." },
-            }))
-            .ok();
-        }
         waited
     }
-
     /// Queues `message` as one line for the server's input.
     fn send(&self, message: &Value) -> Result<(), McpError> {
         let gone = || McpError::Failed("the server exited".to_owned());
@@ -426,12 +548,134 @@ impl Client {
     }
 }
 
-impl Drop for Client {
+impl Drop for Program {
     /// Closes the server's input, then ends it [`GRACE`] later.
     fn drop(&mut self) {
         lock(&self.input).take();
         end(&mut lock(&self.child));
     }
+}
+
+impl Http {
+    /// A client for `server`, its headers read from your environment.
+    fn new(name: &str, server: &HttpServer, proxy: &Proxy) -> Result<Self, String> {
+        let headers = headers(server, |variable| env::var(variable).ok())?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .thread_name(format!("mcp-{name}"))
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?;
+        let server =
+            McpHttp::new(server.url.clone(), &headers, proxy).map_err(|error| error.to_string())?;
+        Ok(Self {
+            server: Arc::new(server),
+            handle: runtime.handle().clone(),
+            runtime: Some(runtime),
+            session: Mutex::default(),
+        })
+    }
+
+    /// Posts `message` as `version` names, and waits until `stop` for its
+    /// answer, or for a notification to be taken; a stop closes the
+    /// request.
+    fn exchange(&self, message: &Value, version: &str, stop: &Stop) -> Result<Value, McpError> {
+        let headers = self.headers(message, version);
+        let headers: Vec<(&str, &str)> = headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        let deadline = tokio::time::Instant::from_std(stop.deadline());
+        let posted = self.handle.block_on(async {
+            let post = self.server.post(message, &headers);
+            tokio::time::timeout_at(deadline, stop.cancel().run_until_cancelled(post)).await
+        });
+        let Ok(Some(posted)) = posted else {
+            return Err(stop
+                .check()
+                .err()
+                .map_or_else(|| McpError::Failed("stopped".to_owned()), McpError::Stopped));
+        };
+        let reply = posted.map_err(|error| McpError::Failed(error.to_string()))?;
+        if let Some(session) = reply.session {
+            *lock(&self.session) = Some(session);
+        }
+        match reply.message.as_ref().map(answer) {
+            None => Ok(Value::Null),
+            Some(Some((_, answer))) => answer.map_err(McpError::Failed),
+            Some(None) => Err(McpError::Failed(
+                "the server's answer isn't a response".to_owned(),
+            )),
+        }
+    }
+
+    /// Posts the notification `message` without waiting for it.
+    fn send_later(&self, message: &Value, version: &str) {
+        let server = Arc::clone(&self.server);
+        let message = message.clone();
+        let headers = self.headers(&message, version);
+        self.handle.spawn(async move {
+            let headers: Vec<(&str, &str)> = headers
+                .iter()
+                .map(|(name, value)| (*name, value.as_str()))
+                .collect();
+            server.post(&message, &headers).await.ok();
+        });
+    }
+
+    /// The headers `message` travels with, as the protocol `version` asks:
+    /// its version, method and tool, and the session once named.
+    fn headers(&self, message: &Value, version: &str) -> Vec<(&'static str, String)> {
+        let method = message["method"].as_str().unwrap_or_default();
+        let mut headers = vec![
+            ("mcp-protocol-version", version.to_owned()),
+            ("mcp-method", method.to_owned()),
+        ];
+        if method == "tools/call"
+            && let Some(tool) = message["params"]["name"].as_str()
+        {
+            headers.push(("mcp-name", tool.to_owned()));
+        }
+        if let Some(session) = lock(&self.session).clone() {
+            headers.push(("mcp-session-id", session));
+        }
+        headers
+    }
+}
+
+impl Drop for Http {
+    /// Ends the runtime without waiting, which is allowed anywhere, even on
+    /// another runtime's thread.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// The headers every request to `server` carries, each variable's value
+/// as `read` gives it: the fixed ones, the token as `Authorization:
+/// Bearer`, then those read whole from a variable.
+fn headers(
+    server: &HttpServer,
+    read: impl Fn(&str) -> Option<String>,
+) -> Result<Vec<(String, String)>, String> {
+    let value = |variable: &str| read(variable).ok_or_else(|| format!("`{variable}` isn't set"));
+    let mut headers: Vec<(String, String)> = server
+        .http_headers
+        .iter()
+        .map(|(header, value)| (header.clone(), value.clone()))
+        .collect();
+    if let Some(variable) = &server.bearer_token_env_var {
+        headers.push((
+            "Authorization".to_owned(),
+            format!("Bearer {}", value(variable)?),
+        ));
+    }
+    for (header, variable) in &server.env_http_headers {
+        headers.push((header.clone(), value(variable)?));
+    }
+    Ok(headers)
 }
 
 /// A started server's process.

@@ -612,6 +612,7 @@ fn mcp_servers(
         &connection.mcp_servers,
         workspace,
         &connection.excluded_variables,
+        &connection.proxy,
     );
     interaction::left_out(&problems, &connection.redactor).map_err(LaunchError::Output)?;
     let started = servers.started();

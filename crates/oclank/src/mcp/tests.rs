@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use oclank_core::tools::mcp::{McpError, McpServers};
 use oclank_core::tools::{Stop, Stopped};
+use oclank_providers::Proxy;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::{Servers, plain, start};
-use crate::config::McpServer;
+use crate::config::{McpServer, Transport};
 use crate::fixture::{Scratch, ends_within, running};
 
 /// A stdio server for the tests. Its first argument picks the protocol:
@@ -74,15 +75,17 @@ fn server(dir: &Path, mode: &str) -> McpServer {
     let script = dir.join("server.py");
     fs::write(&script, SERVER).unwrap();
     McpServer {
-        // Windows's Python installs as `python`.
-        command: if cfg!(windows) { "python" } else { "python3" }.to_owned(),
-        args: vec![
-            script.display().to_string(),
-            mode.to_owned(),
-            dir.join(format!("{mode}.log")).display().to_string(),
-        ],
-        env: BTreeMap::new(),
-        cwd: None,
+        transport: Transport::Stdio {
+            // Windows's Python installs as `python`.
+            command: if cfg!(windows) { "python" } else { "python3" }.to_owned(),
+            args: vec![
+                script.display().to_string(),
+                mode.to_owned(),
+                dir.join(format!("{mode}.log")).display().to_string(),
+            ],
+            env: BTreeMap::new(),
+            cwd: None,
+        },
         enabled_tools: None,
         folders: None,
     }
@@ -93,7 +96,7 @@ fn started(dir: &Path, servers: &[(&str, McpServer)]) -> (Servers, Vec<String>) 
         .iter()
         .map(|(name, server)| ((*name).to_owned(), server.clone()))
         .collect();
-    start(&servers, dir, &[])
+    start(&servers, dir, &[], &Proxy::default())
 }
 
 fn names(servers: &Servers) -> Vec<String> {
@@ -147,7 +150,12 @@ fn enabled_tools_keeps_only_the_tools_it_names() {
 fn a_server_that_cant_start_or_exits_is_named_and_the_others_run() {
     let dir = Scratch::created("mcp");
     let missing = McpServer {
-        command: "oclank-no-such-server".to_owned(),
+        transport: Transport::Stdio {
+            command: "oclank-no-such-server".to_owned(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            cwd: None,
+        },
         ..server(&dir, "current")
     };
     let (servers, problems) = started(
@@ -204,16 +212,16 @@ fn a_server_starts_only_in_a_folder_it_lists_or_one_inside_it() {
     let mut listed = server(&dir, "current");
     listed.folders = Some(vec![dir.join("shop").display().to_string()]);
     let servers = BTreeMap::from([("srv".to_owned(), listed)]);
-    let (here, _) = start(&servers, &inside, &[]);
+    let (here, _) = start(&servers, &inside, &[], &Proxy::default());
     assert_eq!(names(&here).len(), 2);
-    let (elsewhere, problems) = start(&servers, &sibling, &[]);
+    let (elsewhere, problems) = start(&servers, &sibling, &[], &Proxy::default());
     assert_eq!(names(&elsewhere), Vec::<String>::new());
     assert_eq!(problems, Vec::<String>::new());
     #[cfg(unix)]
     {
         let link = dir.join("link");
         std::os::unix::fs::symlink(dir.join("shop"), &link).unwrap();
-        let (through, _) = start(&servers, &link, &[]);
+        let (through, _) = start(&servers, &link, &[], &Proxy::default());
         assert_eq!(names(&through).len(), 2);
     }
 }
@@ -260,3 +268,5 @@ fn a_server_that_stops_reading_its_input_still_lets_a_call_stop_on_time() {
     drop(servers);
     assert!(ending.elapsed() < Duration::from_secs(5));
 }
+
+mod http;
