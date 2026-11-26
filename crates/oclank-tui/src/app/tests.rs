@@ -479,6 +479,13 @@ fn config_shows_the_settings_it_was_given() {
 }
 
 #[test]
+fn clear_ends_this_session_for_a_new_one() {
+    let mut app = app();
+    assert_eq!(submit(&mut app, "/clear"), Some(Command::Quit));
+    assert_eq!(app.next(), Some(super::Next::New));
+}
+
+#[test]
 fn help_and_cost_show_notes_and_send_nothing() {
     let mut app = app();
     assert_eq!(submit(&mut app, "/help"), None);
@@ -651,12 +658,18 @@ fn resume_opens_a_list_of_the_folders_sessions_or_picks_by_number() {
     assert!(menu.contains("❯ 1  2026-11-16 10:00  the docs"), "{menu}");
     assert_eq!(listing.key(key(KeyCode::Down)), None);
     assert_eq!(listing.key(key(KeyCode::Enter)), Some(Command::Quit));
-    assert_eq!(listing.resume_picked(), Some(older.parse().unwrap()));
+    assert_eq!(
+        listing.next(),
+        Some(super::Next::Resume(older.parse().unwrap()))
+    );
     let mut numbered = app().with_sessions(sessions());
     assert_eq!(submit(&mut numbered, "/resume 3"), None);
-    assert_eq!(numbered.resume_picked(), None);
+    assert_eq!(numbered.next(), None);
     assert_eq!(submit(&mut numbered, "/resume 2"), Some(Command::Quit));
-    assert_eq!(numbered.resume_picked(), Some(older.parse().unwrap()));
+    assert_eq!(
+        numbered.next(),
+        Some(super::Next::Resume(older.parse().unwrap()))
+    );
     let mut alone = app();
     assert_eq!(submit(&mut alone, "/resume"), None);
     assert_eq!(finished(&mut alone), ["no other session in this folder"]);

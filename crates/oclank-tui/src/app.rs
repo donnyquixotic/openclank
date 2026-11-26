@@ -78,9 +78,9 @@ pub struct App {
     screen: Screen,
     /// Whether a model takes an effort level; `None` when none does.
     reasoning: Option<Reasons>,
-    /// The session `/resume` picked, which the program opens once this one
-    /// has ended.
-    resume: Option<SessionId>,
+    /// The session the program opens once this one has ended: the one
+    /// `/resume` picked, or a new one `/clear` asked for.
+    next: Option<Next>,
     /// The tool approval the keys answer while open.
     prompt: Option<Prompt>,
     /// The approvals asked while one was open, oldest first.
@@ -116,6 +116,15 @@ pub struct App {
     menu: Menu,
     /// Keeps keys from answering a prompt until the terminal has shown its display and drained input typed before it; only the terminal clears it.
     answers_blocked: bool,
+}
+
+/// The session the program opens once this one has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// The session of this folder `/resume` picked.
+    Resume(SessionId),
+    /// A new conversation, as `/clear` asks, leaving this one to `/resume`.
+    New,
 }
 
 /// What a second press of the same key does.
@@ -297,10 +306,10 @@ impl App {
         self
     }
 
-    /// The session `/resume` picked, which the program opens next.
+    /// The session the program opens next, once this one has ended.
     #[must_use]
-    pub const fn resume_picked(&self) -> Option<SessionId> {
-        self.resume
+    pub const fn next(&self) -> Option<Next> {
+        self.next
     }
 
     /// Shows the records a resumed session already held, as the transcript
@@ -649,13 +658,13 @@ impl App {
                 })
             }),
             Picking::Resume => {
-                self.resume = self
+                self.next = self
                     .sessions
                     .iter()
                     .rev()
                     .nth(index)
-                    .map(|session| session.id);
-                self.resume.map(|_| Command::Quit)
+                    .map(|session| Next::Resume(session.id));
+                self.next.map(|_| Command::Quit)
             }
             Picking::Undo(turn) => (index == 0).then_some(Command::Undo {
                 confirmed: Some(turn),
@@ -748,6 +757,10 @@ impl App {
                 self.open_panel(Setting::Model);
                 None
             }
+            Typed::Clear => {
+                self.next = Some(Next::New);
+                Some(Command::Quit)
+            }
             Typed::Help => {
                 self.transcript.notice(&command::help());
                 None
@@ -792,7 +805,7 @@ impl App {
             Typed::Resume(ResumeCommand::Pick(number)) => {
                 let newest_first = self.sessions.iter().rev();
                 if let Some(picked) = newest_first.map(|session| session.id).nth(number - 1) {
-                    self.resume = Some(picked);
+                    self.next = Some(Next::Resume(picked));
                     Some(Command::Quit)
                 } else {
                     self.transcript.notice(&[RESUME_USAGE]);
