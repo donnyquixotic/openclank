@@ -272,24 +272,17 @@ fn run(
     });
     // The trust question reads a terminal that, once closed, can keep it
     // from seeing the hang-up, as the interface's thread can't, so a
-    // hang-up before the session starts ends the process too.
+    // hang-up while it's open ends the process. Nothing has started yet
+    // that the exit would leave behind.
     let hung_up = signals.hung_up.clone();
     let watcher = runtime.spawn(async move {
         hung_up.cancelled().await;
         end_hung_up(true);
     });
-    let started = launch::start(
-        place,
-        connection,
-        mode,
-        sandboxing,
-        events_sink,
-        launch::Interaction::Terminal {
-            quit: &signals.quit,
-        },
-    );
+    let trusted = launch::trust_folder(&place, &connection.redactor, &signals.quit);
     watcher.abort();
-    let started = started?;
+    trusted?;
+    let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
     let mut app = app.with_start(&started.start);
     app.history(&started.history);
     let session = started.session;

@@ -25,6 +25,7 @@ use oclank_core::tools::command::FullAuto;
 use oclank_core::tools::mcp::McpServers;
 use oclank_core::workspace::Workspace;
 use oclank_tui::SandboxCheck;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::panel::PersonalFile;
 use crate::config::{self, ConfigError};
@@ -34,7 +35,6 @@ use crate::{models, paths};
 
 mod interaction;
 pub(crate) mod trust;
-pub(crate) use interaction::Interaction;
 
 /// The most output a request asks for; a model that allows less, or whose
 /// window holds less than four times as much, lowers it.
@@ -385,8 +385,8 @@ const fn no_longer_configured(error: &LaunchError) -> bool {
 }
 
 /// Starts the session at `place`: refuses a workspace whose path holds a
-/// configured key, which its records could name only redacted, asks the
-/// trust question a new folder gets, reads the rules, and creates the
+/// configured key, which its records could name only redacted, reads the
+/// rules, and creates the
 /// session or resumes it.
 pub(crate) fn start(
     place: Place,
@@ -394,7 +394,6 @@ pub(crate) fn start(
     mode: PermissionMode,
     sandboxing: Sandboxing,
     events: EventSink,
-    interaction: Interaction<'_>,
 ) -> Result<Started, LaunchError> {
     let Place {
         data,
@@ -408,7 +407,6 @@ pub(crate) fn start(
         return Err(LaunchError::KeyInPath);
     }
     let folder = workspace.project_root();
-    check_trust(interaction, &data, folder)?;
     let rule_files = RuleFiles::new(&workspace, config.as_deref(), &data);
     let rules = rule_files.load();
     let user_skills = config.as_ref().map(|dir| dir.join("skills"));
@@ -544,25 +542,26 @@ fn with_agents(sessions: &Path, records: &[Record]) -> (Vec<Record>, Vec<String>
     (history, problems)
 }
 
-/// Asks whether you trust `folder` unless it is listed already, and lists
-/// it on a yes; a headless start does not ask.
-fn check_trust(
-    interaction: Interaction<'_>,
-    data: &Path,
-    folder: &Path,
+/// Asks at the terminal whether you trust `place`'s project folder unless
+/// it is listed already, and lists it on a yes; `quit` cancelled answers
+/// no. A folder whose path holds a key `redactor` knows is refused first,
+/// so the question never shows it. A headless start doesn't ask.
+pub(crate) fn trust_folder(
+    place: &Place,
+    redactor: &Redactor,
+    quit: &CancellationToken,
 ) -> Result<(), LaunchError> {
-    match interaction {
-        Interaction::Headless => Ok(()),
-        Interaction::Terminal { quit } => {
-            if trust::trusted(data, folder).map_err(LaunchError::Trust)? {
-                return Ok(());
-            }
-            if !interaction::trust(folder, quit).map_err(LaunchError::Output)? {
-                return Err(LaunchError::Untrusted(folder.to_owned()));
-            }
-            trust::trust(data, folder).map_err(LaunchError::Trust)
-        }
+    if redactor.finds_key(&recorded(&place.workspace)) {
+        return Err(LaunchError::KeyInPath);
     }
+    let folder = place.workspace.project_root();
+    if trust::trusted(&place.data, folder).map_err(LaunchError::Trust)? {
+        return Ok(());
+    }
+    if !interaction::trust(folder, quit).map_err(LaunchError::Output)? {
+        return Err(LaunchError::Untrusted(folder.to_owned()));
+    }
+    trust::trust(&place.data, folder).map_err(LaunchError::Trust)
 }
 
 fn setup(connection: Connection, workspace: String, mode: PermissionMode, rules: Rules) -> Setup {

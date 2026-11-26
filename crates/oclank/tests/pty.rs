@@ -493,6 +493,36 @@ fn closing_the_terminal_while_the_trust_question_is_open_ends_the_process() {
 }
 
 #[test]
+fn closing_the_terminal_while_a_server_starts_leaves_no_server_running() {
+    let dir = scratch("server-closed");
+    let pid = dir.join("server.pid");
+    fs::write(
+        dir.join("config/config.toml"),
+        format!(
+            "model = \"echo/echo\"\n[mcp_servers.slow]\ncommand = \"sh\"\nargs = [\"-c\", \"echo $$ > {}; exec sleep 60\"]\n",
+            pid.display()
+        ),
+    )
+    .unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.trust();
+    until(|| pid.exists(), "the server to start", || terminal.shown());
+    terminal.hang_up();
+    let deadline = Instant::now() + PATIENCE;
+    while terminal.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the process did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let server = fs::read_to_string(&pid).unwrap();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", server.trim()])
+        .status()
+        .unwrap()
+        .success();
+    assert!(!alive, "the server {} outlived the session", server.trim());
+}
+
+#[test]
 fn a_trusted_folder_is_not_asked_again() {
     let dir = scratch("trusted");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
