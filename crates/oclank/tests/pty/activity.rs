@@ -44,8 +44,7 @@ fn nothing_running_draws_nothing_and_a_background_command_moves_an_open_tasks() 
     let (port, _server) = serve(vec![background_call("sleep 300"), reply]);
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
     let mut terminal = Terminal::arguments(&dir, &["--mode", "full-auto", "--no-sandbox"]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     thread::sleep(Duration::from_millis(500));
     let idle = terminal.output.lock().unwrap().len();

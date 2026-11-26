@@ -49,8 +49,7 @@ fn the_title_follows_the_state_and_the_bell_rings_only_after_focus_is_lost() {
     let (port, _server) = serve(replies);
     fs::write(dir.join("config/config.toml"), fixture_config(port)).unwrap();
     let mut terminal = Terminal::arguments(&dir, &[]);
-    terminal.wait_for("Trust this folder? [y/N]");
-    terminal.answer("y");
+    terminal.trust();
     terminal.wait_for("· Small ·");
     assert!(
         terminal.written().contains("\x1b[?1004h"),

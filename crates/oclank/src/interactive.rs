@@ -274,14 +274,19 @@ fn run(
         process_tests::on_event(&event);
         let _ = sink.send(event);
     });
-    let started = launch::start(
-        place,
-        connection,
-        mode,
-        sandboxing,
-        events_sink,
-        launch::Interaction::Terminal,
-    )?;
+    // The trust question reads a terminal that, once closed, can keep it
+    // from seeing the hang-up, as the interface's thread can't, so a
+    // hang-up while it's open ends the process. Nothing has started yet
+    // that the exit would leave behind.
+    let hung_up = signals.hung_up.clone();
+    let watcher = runtime.spawn(async move {
+        hung_up.cancelled().await;
+        end_hung_up(true);
+    });
+    let trusted = launch::trust_folder(&place, &connection.redactor, &signals.quit);
+    watcher.abort();
+    trusted?;
+    let started = launch::start(place, connection, mode, sandboxing, events_sink)?;
     let mut app = app.with_start(&started.start);
     // The project's history comes last, so its order wins over a resumed
     // session's own.

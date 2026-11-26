@@ -3,7 +3,7 @@
 
 use std::iter;
 
-use oclank_core::frontend::{Permissions, Shown, delegation_line};
+use oclank_core::frontend::{Permissions, Shown, View, delegation_line};
 use oclank_core::permissions::Decision;
 use oclank_core::record::{Op, RecordBody, ToolIntent};
 use oclank_core::tools::{TodoArgs, TodoStatus};
@@ -13,6 +13,9 @@ use ratatui::text::Span;
 use super::{Transcript, error_row, note_row, note_style};
 use crate::mark::{self, Mark};
 use crate::row::Row;
+
+/// How many rows of a result show until it's expanded.
+const COLLAPSED: usize = 3;
 
 /// A `delegate` call while its agent runs.
 pub(super) struct Delegation {
@@ -123,12 +126,15 @@ impl Transcript {
         );
     }
 
-    /// Finishes `shown`'s rows after a bold `call` line, if any.
+    /// Finishes `shown`'s rows after a bold `call` line, if any. Outside
+    /// the verbose view, a result longer than [`COLLAPSED`] rows and the
+    /// line saying so shows only those, until Ctrl+O expands it.
     fn shown(&mut self, shown: Option<Shown>, call: Option<&str>) {
         let mut rows: Vec<Row> = call
             .iter()
             .map(|call| step_row(call, Style::new().add_modifier(Modifier::BOLD)))
             .collect();
+        let lead = rows.len();
         match shown {
             Some(Shown::Display(display)) => rows.extend(change_rows(&display)),
             Some(Shown::Line(line)) => rows.push(step_row(&line, note_style())),
@@ -148,8 +154,17 @@ impl Transcript {
             }
             None => {}
         }
-        if !rows.is_empty() {
-            self.end_reply();
+        if rows.is_empty() {
+            return;
+        }
+        self.end_reply();
+        let hidden = rows.len().saturating_sub(lead + COLLAPSED);
+        if hidden > 1 && self.activity.view() != View::Verbose {
+            let mut collapsed = rows[..lead + COLLAPSED].to_vec();
+            let more = format!("{} +{hidden} lines (ctrl+o to expand)", mark::ellipsis());
+            collapsed.push(note_row(&more));
+            self.finish_collapsed(rows, collapsed);
+        } else {
             self.finish(rows);
         }
     }
