@@ -34,7 +34,9 @@ use crate::keys::{self, KeyStore};
 use crate::{models, paths};
 
 mod interaction;
+mod prompts;
 pub(crate) mod trust;
+use prompts::PromptFile;
 
 /// The most output a request asks for; a model that allows less, or whose
 /// window holds less than four times as much, lowers it.
@@ -182,6 +184,11 @@ pub(crate) struct Place {
 }
 
 impl Place {
+    /// The prompts sent in this place's project folder, for Up and Ctrl+R.
+    pub(crate) fn prompts(&self) -> PromptFile {
+        PromptFile::new(&self.data, self.workspace.project_root())
+    }
+
     /// What `/config` shows for this place's configuration and rules; a
     /// configuration that cannot be read shows as missing, since the
     /// session's start reports it.

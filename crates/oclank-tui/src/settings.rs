@@ -1,6 +1,7 @@
 //! What `/config`'s panel changes: nine of your personal settings, read
 //! from your configuration file and saved to it by the program, through
-//! [`Personal`].
+//! [`Personal`]; and the prompts you sent, kept for later sessions through
+//! [`Prompts`].
 
 use oclank_core::frontend::View;
 use oclank_core::provider::ModelRef;
@@ -111,6 +112,16 @@ pub trait Personal {
     ///
     /// Returns why the change wasn't saved, naming the file.
     fn save(&self, change: &Change) -> Result<(), String>;
+}
+
+/// The prompts you sent, kept for later sessions in the same project.
+pub trait Prompts {
+    /// Keeps `text`, sent just now.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it wasn't kept, naming the file.
+    fn keep(&self, text: &str) -> Result<(), String>;
 }
 
 /// A mode as the configuration file spells it.
