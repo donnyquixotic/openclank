@@ -14,7 +14,8 @@
 //! title follows the session's state, and the bell rings after the
 //! terminal reports losing focus. Raw mode, paste, focus reports, the title
 //! and the fullscreen view are undone on every way out; on a panic, by
-//! [`restore`], which the program's panic hook calls.
+//! [`restore`], which the program's panic hook calls. On Unix, Ctrl+Z
+//! undoes them too, suspends to the shell, and sets them up again on `fg`.
 
 use std::io::{self, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,7 +86,7 @@ pub fn run(
     };
     let (_restore, mut screen) = started?;
     let result = drive(app, &mut screen, events, send);
-    let leave = activity::run(|| screen.leave()).unwrap_or(Ok(()));
+    let leave = activity::run(|| screen.leave(Some(CONTINUE))).unwrap_or(Ok(()));
     result.and(leave)
 }
 
@@ -208,11 +209,46 @@ fn tick(
     }
     if terminal_event::poll(TICK)? {
         *changed = true;
-        if let Some(command) = input(app, screen, terminal_event::read()?) {
+        let event = terminal_event::read()?;
+        #[cfg(unix)]
+        if is_suspend(&event) {
+            suspend(app, screen)?;
+            // The shell may have set its own title meanwhile.
+            title.clear();
+            return Ok(Step::Continue);
+        }
+        if let Some(command) = input(app, screen, event) {
             return Ok(Step::Send(command));
         }
     }
     Ok(Step::Continue)
+}
+
+/// Whether `event` is Ctrl+Z, which raw mode delivers as a key.
+#[cfg(unix)]
+fn is_suspend(event: &TerminalEvent) -> bool {
+    matches!(
+        event,
+        TerminalEvent::Key(key)
+            if key.kind != KeyEventKind::Release
+                && key.code == terminal_event::KeyCode::Char('z')
+                && key.modifiers == terminal_event::KeyModifiers::CONTROL
+    )
+}
+
+/// Suspends to the shell as Ctrl+Z does outside raw mode: leaves the
+/// screen as quitting does, without the line on how to continue, stops the
+/// process group, and once `fg` continues it, sets the terminal up again
+/// and draws the screen anew.
+#[cfg(unix)]
+fn suspend(app: &mut App, screen: &mut Screen<CrosstermBackend<Stdout>>) -> io::Result<()> {
+    screen.leave(None)?;
+    restore_terminal();
+    rustix::process::kill_current_process_group(rustix::process::Signal::TSTP)?;
+    terminal::enable_raw_mode()?;
+    execute!(io::stdout(), EnableBracketedPaste, EnableFocusChange)?;
+    *screen = Screen::new(app)?;
+    Ok(())
 }
 
 /// Writes the tab title when it changed from `title`, and rings the bell
@@ -614,12 +650,13 @@ impl<B: Surface> Screen<B> {
     }
 
     /// Clears the viewport, so what stays on the screen is the transcript,
-    /// or leaves the fullscreen view, saying how to continue, and shows the
-    /// cursor, returning a failure to show it, which ratatui never sees.
-    fn leave(&mut self) -> Result<(), B::Error> {
+    /// or leaves the fullscreen view, writing `line` on the main screen,
+    /// and shows the cursor, returning a failure to show it, which ratatui
+    /// never sees.
+    fn leave(&mut self, line: Option<&str>) -> Result<(), B::Error> {
         if self.conversation.take().is_some() {
             let backend = self.terminal.backend_mut().inner_mut();
-            backend.leave_fullscreen(Some(CONTINUE))?;
+            backend.leave_fullscreen(line)?;
             backend.flush()?;
         } else {
             self.clear()?;
