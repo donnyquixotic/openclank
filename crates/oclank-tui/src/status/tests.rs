@@ -582,3 +582,16 @@ fn the_line_narrows_the_same_in_its_plain_forms() {
         ]
     );
 }
+
+#[test]
+fn the_sessions_effort_shows_beside_its_model() {
+    let mut status = Status::default();
+    let RecordBody::Header(mut started) = header("vendor/model") else {
+        unreachable!()
+    };
+    started.model.effort = Some(oclank_core::record::Effort::High);
+    status.apply(&record(RecordBody::Header(started)));
+    assert_eq!(shown(&status), "○ vendor/model · high · $0 · ? for help");
+    status.apply(&record(crate::testing::switched("vendor/other")));
+    assert_eq!(shown(&status), "○ vendor/other · $0 · ? for help");
+}

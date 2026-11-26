@@ -158,6 +158,8 @@ enum Picking {
     Plan,
     /// `/config`'s Config tab.
     Settings,
+    /// `/effort`'s levels: the model's default, then lowest first.
+    Effort,
     /// `/config`'s Status tab.
     Status,
     /// The confirmation before discarding this writer's checkout.
@@ -721,6 +723,11 @@ impl App {
             }
             Picking::Plan | Picking::Status => None,
             Picking::Discard(child) => (index == 0).then_some(Command::DiscardAgent(child)),
+            Picking::Effort => Some(Command::SetEffort(
+                index
+                    .checked_sub(1)
+                    .and_then(|level| config::EFFORTS.get(level).copied()),
+            )),
             Picking::Settings => {
                 self.open_choices(Setting::ALL.get(index).copied()?);
                 None
@@ -797,6 +804,10 @@ impl App {
             Typed::Compact => Some(Command::Compact),
             Typed::Undo => Some(Command::Undo { confirmed: None }),
             Typed::Diff => Some(Command::ShowDiff),
+            Typed::Effort => {
+                self.pick_effort();
+                None
+            }
             Typed::Config => {
                 self.open_panel(Setting::Model);
                 None
