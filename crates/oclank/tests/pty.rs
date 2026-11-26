@@ -478,6 +478,21 @@ fn sigterm_while_the_trust_question_is_open_restores_the_terminal() {
 }
 
 #[test]
+fn closing_the_terminal_while_the_trust_question_is_open_ends_the_process() {
+    let dir = scratch("trust-closed");
+    fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
+    let mut terminal = Terminal::bare(&dir);
+    terminal.wait_for("Trust");
+    terminal.hang_up();
+    let deadline = Instant::now() + PATIENCE;
+    while terminal.child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the process did not end");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(records(&dir), Vec::<Value>::new());
+}
+
+#[test]
 fn a_trusted_folder_is_not_asked_again() {
     let dir = scratch("trusted");
     fs::write(dir.join("config/config.toml"), "model = \"echo/echo\"\n").unwrap();
