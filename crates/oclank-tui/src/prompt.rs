@@ -193,8 +193,8 @@ impl Prompt {
 
     /// The question, naming who asks and holding a one-line display, then
     /// unless `choices` is false the answers with the selected one marked.
-    /// Under "don't ask again", a dim line names what it saves when that
-    /// isn't the display itself.
+    /// After "don't ask again", on its row, dim text names what it saves
+    /// when that isn't the display itself.
     pub(crate) fn rows(&self, choices: bool) -> Vec<Row> {
         let (heading, wants) = match self.kind {
             Kind::Edit | Kind::Outside { read: false } => ("Make this change?", "make this change"),
@@ -237,15 +237,13 @@ impl Prompt {
             } else {
                 row.push(&format!("  {text} ({key})"), Style::new());
             }
-            rows.push(row);
             if let (Choice::Always, Some(saves)) = (choice, &saves) {
-                let mut row = Row::default();
                 row.push(
-                    &format!("    saves {saves}"),
+                    &format!("{}saves {saves}", mark::separator()),
                     Style::new().add_modifier(Modifier::DIM),
                 );
-                rows.push(row);
             }
+            rows.push(row);
         }
         rows
     }
@@ -386,8 +384,7 @@ mod tests {
             [
                 "Run this command? $ oclank doctor 2>&1; echo \"exit=$?\"",
                 "❯ Yes (y)",
-                "  Yes, and don't ask again (a)",
-                "    saves oclank doctor; echo 'exit=$?'",
+                "  Yes, and don't ask again (a) · saves oclank doctor; echo 'exit=$?'",
                 "  No (n)",
             ]
         );
@@ -416,8 +413,7 @@ mod tests {
             [
                 "Fetch this page? fetch https://example.com/a",
                 "❯ Yes (y)",
-                "  Yes, and don't ask again (a)",
-                "    saves example.com",
+                "  Yes, and don't ask again (a) · saves example.com",
                 "  No (n)",
             ]
         );
