@@ -36,9 +36,10 @@ pub struct Start {
 }
 
 /// What a start knows of the sandbox.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SandboxCheck {
     /// A start outside full-auto doesn't probe it.
+    #[default]
     NotChecked,
     /// A full-auto start probed it, and it works.
     Ready,
@@ -52,6 +53,7 @@ impl App {
     #[must_use]
     pub fn with_start(mut self, start: &Start) -> Self {
         self.transcript.show(start_rows(start));
+        self.sandbox = start.sandbox;
         self.name_folder(&start.folder);
         self.menu = Menu::new(start.skills.clone());
         self
